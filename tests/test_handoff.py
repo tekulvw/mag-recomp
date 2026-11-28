@@ -149,7 +149,7 @@ class V212HandoffTests(unittest.TestCase):
         self.reviewed=git('rev-parse','HEAD')
         self.framework=dict(ps3recomp={
             'runtime':dict(commit=self.base,path='local/runtime',tag='legacy'),
-            'runtime-v212':dict(commit=self.reviewed,path='local/runtime-v212',optional=True)},
+            'runtime-v212':dict(commit=self.reviewed,path='local/ps3recomp-runtime-v212',optional=True)},
             allowed_runtime_revisions=[self.base],strict_runtime_revisions=[self.base],strict_hle_runtime_revisions=[self.base])
         self.framework_path=self.root/'profiles/framework.json';self.framework_path.write_text(json.dumps(self.framework))
         self.receipt=dict(image_name='mage_g',target='retail-v2.12',experimental=True,not_runtime_verified=True,

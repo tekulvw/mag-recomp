@@ -44,8 +44,8 @@ def runtime_pin(framework: dict, target: str = DEFAULT_TARGET) -> tuple[str, dic
     if role == 'runtime-v212':
         if (set(pin) != {'commit', 'path', 'optional'} or pin['optional'] is not True or
                 re.fullmatch(r'[0-9a-f]{40}', pin['commit']) is None or
-                Path(pin['path']).is_absolute() or '..' in Path(pin['path']).parts):
-            raise ValueError('runtime-v212 requires an optional, full source commit pin without a tag')
+                pin['path'] != 'local/ps3recomp-runtime-v212'):
+            raise ValueError('runtime-v212 requires its canonical distinct path and an optional full source commit without a tag')
     return role, pin
 
 

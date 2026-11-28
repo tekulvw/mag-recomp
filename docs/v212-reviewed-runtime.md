@@ -11,6 +11,14 @@ This is a full source commit pin without a tag or release. Fetching it produces
 a clean detached checkout. The default fetch continues to fetch the original
 four roles and skips optional roles.
 
+The role uses exactly the distinct path above. Fetch refuses symlink components
+in that path, including its parents and Git metadata, before running Git or
+creating directories. Use a canonical workspace path when fetching this role.
+Its clean checks explicitly include all untracked files, independent of Git's
+`status.showUntrackedFiles` configuration; 2.12 and candidate source validation
+uses the same policy. The normal v1 runtime retains its existing tracked-only
+clean check.
+
 Select that checkout explicitly through the existing CMake
 `-DPS3RECOMP_DIR=<workspace>/local/ps3recomp-runtime-v212` argument for a normal
 2.12 build. This profile change adds validation authority and does not alter
