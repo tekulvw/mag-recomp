@@ -233,6 +233,12 @@ class InteractiveHarnessTests(unittest.TestCase):
             with self.subTest(mode=mode), self.assertRaises(ValueError):
                 harness.probe(*(Path('/unused')/name for name in ('binary','elf','disc','hdd','settings','output')), trace_wws_fence=mode)
 
+    def test_spurs_trace_rejects_nonboolean_before_inputs_or_launch(self):
+        harness=self.module()
+        for mode in (None,1,'1',[],{}):
+            with self.subTest(mode=mode),self.assertRaises(ValueError):
+                harness.probe(*(Path('/unused')/name for name in ('binary','elf','disc','hdd','settings','output')), trace_spurs_dispatch=mode)
+
     def test_offline_launch_prepares_bound_mailboxes_before_owned_lifecycle(self):
         self.check_offline_launch()
 
@@ -241,6 +247,49 @@ class InteractiveHarnessTests(unittest.TestCase):
 
     def test_network_trace_is_explicit_and_does_not_enable_host_sockets(self):
         self.check_offline_launch(trace_network=True)
+
+    def test_spurs_dispatch_trace_requires_fixed_window_capability_and_no_sockets(self):
+        import inspect
+        self.assertIn('trace_spurs_dispatch',inspect.signature(self.module().probe).parameters)
+        self.check_offline_launch(trace_spurs_dispatch=True)
+
+    def test_missing_spurs_source_rejects_before_reservation_or_owned_launch(self):
+        harness=self.module()
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            for name in ('binary','elf','settings'):(root/name).write_text('synthetic')
+            for name in ('disc','hdd','sdk'):(root/name).mkdir()
+            identity=dict(movie_playback_available=True,
+                runtime_validation=dict(sdk_path=str(root/'sdk'),sdk_revision='synthetic'))
+            with patch.object(harness.sys,'platform','darwin'), \
+                 patch.object(harness,'validate_inputs',return_value=identity), \
+                 patch.object(harness,'validate_capability',return_value={}), \
+                 patch.object(harness,'ClosedLoopback') as ports, \
+                 patch.object(harness,'supervise') as run:
+                with self.assertRaises(ValueError):
+                    harness.probe(*(root/name for name in ('binary','elf','disc','hdd','settings','output')),
+                        trace_spurs_dispatch=True)
+                ports.assert_not_called();run.assert_not_called()
+            self.assertFalse((root/'output').exists())
+
+    def test_spurs_dispatch_capability_rejects_missing_or_tampered_sdk_source(self):
+        harness=self.module()
+        self.assertTrue(callable(getattr(harness,'validate_spurs_dispatch_capability',None)))
+        import hashlib
+        with tempfile.TemporaryDirectory() as directory:
+            sdk=Path(directory);source=sdk/'libs/spurs/cellSpurs.c'
+            payload=b'synthetic generic dispatch diagnostic'
+            digest=hashlib.sha256(payload).hexdigest()
+            runtime=dict(sdk_path=str(sdk),sdk_revision='synthetic')
+            with patch.dict(harness.SPURS_DISPATCH_SOURCES,{'libs/spurs/cellSpurs.c':digest},clear=True):
+                with self.assertRaises(ValueError):harness.validate_spurs_dispatch_capability(runtime)
+                source.parent.mkdir(parents=True);source.write_bytes(payload)
+                result=harness.validate_spurs_dispatch_capability(runtime)
+                self.assertEqual(result['window'],'10:1')
+                self.assertEqual(result['relative_to'],'first SDK kernel pass')
+                self.assertEqual(result['sdk_line_cap'],400000)
+                source.write_bytes(payload+b'tampered')
+                with self.assertRaises(ValueError):harness.validate_spurs_dispatch_capability(runtime)
 
     def test_wws_fence_trace_is_explicit_source_bound_and_does_not_enable_sockets(self):
         import inspect
@@ -258,7 +307,7 @@ class InteractiveHarnessTests(unittest.TestCase):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 harness.probe(*(root/name for name in ('binary','elf','disc','hdd','settings','output')), **kwargs)
 
-    def check_offline_launch(self, loopback_sockets=None, trace_network=None, full_intro=None, trace_wws_fence=None):
+    def check_offline_launch(self, loopback_sockets=None, trace_network=None, full_intro=None, trace_wws_fence=None, trace_spurs_dispatch=None):
         harness = self.module()
         from tests import test_v212_boot_probe as fixtures
         fixture = fixtures.InputValidationTests(); self.addCleanup(fixture.doCleanups); fixture.setUp()
@@ -274,6 +323,12 @@ class InteractiveHarnessTests(unittest.TestCase):
                 fence.guard_header(fence.load_profile()).encode()).hexdigest()}
         fixture.binary.with_suffix('.receipt.json').write_text(json.dumps(fixture.receipt))
         output = fixture.root/'interactive'
+        import hashlib
+        spurs_payload=b'synthetic generic dispatch diagnostic'
+        spurs_sources={'libs/spurs/cellSpurs.c':hashlib.sha256(spurs_payload).hexdigest()}
+        if trace_spurs_dispatch:
+            source=fixture.sdk/'libs/spurs/cellSpurs.c'
+            source.parent.mkdir(parents=True);source.write_bytes(spurs_payload)
 
         def capture(command, env, child_output, seconds, identity, **options):
             self.assertEqual(seconds, 120 if full_intro else 60)
@@ -305,10 +360,21 @@ class InteractiveHarnessTests(unittest.TestCase):
                 self.assertEqual(identity['wws_fence_observer']['snapshot_limit'],8)
             else:
                 self.assertNotIn('MAG_V212_WWS_FENCE_TRACE',env)
+            if trace_spurs_dispatch:
+                self.assertEqual(env['PS3RECOMP_SPURS_DISPATCH_DIAG'],'10:1')
+                self.assertEqual(identity['spurs_dispatch_observer']['sdk_line_cap'],400000)
+            else:
+                self.assertNotIn('PS3RECOMP_SPURS_DISPATCH_DIAG',env)
+            self.assertIs(identity['trace_spurs_dispatch'],bool(trace_spurs_dispatch))
+            for name in ('PS3RECOMP_SPURS_READY_TARGET','SPURS_PM_FRESH',
+                         'PS3RECOMP_SPURS_SELF_DISPATCH','PS3RECOMP_SPURS_MODULE_POLL_PREEMPT'):
+                self.assertNotIn(name,env)
             self.assertNotIn('PS3RECOMP_METAL_HEADLESS', env)
             session = json.loads((output/'session.json').read_text())
             self.assertIs(session['full_intro'], bool(full_intro))
             self.assertIs(session['trace_wws_fence'], bool(trace_wws_fence))
+            self.assertIs(session['trace_spurs_dispatch'],bool(trace_spurs_dispatch))
+            if trace_spurs_dispatch:self.assertEqual(session['spurs_dispatch_observer']['window'],'10:1')
             self.assertTrue(session['movies'])
             self.assertIs(identity['full_intro'], bool(full_intro))
             self.assertEqual(env['PAD_FILE_ANALOG_NONCE'], session['nonce'])
@@ -325,11 +391,16 @@ class InteractiveHarnessTests(unittest.TestCase):
                 patch('tools.v212_visible_probe.assert_not_running'), \
                 patch.object(harness, 'ensure_bundle', side_effect=lambda binary,digest:prepare(binary,digest,workspace=fixture.root)), \
                 patch.object(harness, 'run_owned', side_effect=capture), \
-                patch.dict(os.environ, {'MAG_V212_WWS_FENCE_TRACE':'1'}):
+                patch.dict(os.environ, {'MAG_V212_WWS_FENCE_TRACE':'1',
+                    'PS3RECOMP_SPURS_DISPATCH_DIAG':'0:999','PS3RECOMP_SPURS_READY_TARGET':'1',
+                    'SPURS_PM_FRESH':'1','PS3RECOMP_SPURS_SELF_DISPATCH':'1',
+                    'PS3RECOMP_SPURS_MODULE_POLL_PREEMPT':'1'}), \
+                patch.dict(harness.SPURS_DISPATCH_SOURCES,spurs_sources,clear=True):
             network = {} if loopback_sockets is None else dict(loopback_sockets=loopback_sockets)
             if trace_network is not None: network['trace_network'] = trace_network
             if full_intro is not None: network['full_intro'] = full_intro
             if trace_wws_fence is not None: network['trace_wws_fence'] = trace_wws_fence
+            if trace_spurs_dispatch is not None:network['trace_spurs_dispatch']=trace_spurs_dispatch
             result = harness.probe(fixture.binary, fixture.root/'mage_g.elf', fixture.disc,
                 fixture.hdd, fixture.settings, output, osk_initial_text='Harness212', **network)
         self.assertTrue(result['reservations_released'])

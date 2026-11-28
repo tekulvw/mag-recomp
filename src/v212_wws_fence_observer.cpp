@@ -70,6 +70,9 @@ void observe(const ppu_context* ctx) {
         waiting={ctx->thread_id,now,0,uint32_t(job),handle,shared,token,true,false};return;
     }
     if (now-waiting.first_us<250000 || (waiting.emitted && now-waiting.last_us<1000000)) return;
+    char header[28*9];
+    for (unsigned i=0;i<28;++i)
+        std::snprintf(header+i*9,sizeof header-i*9,i==27 ? "%08X" : "%08X,",be32(shared+i*4));
     uint16_t markers[8];
     // These are bounded, sequential observations of concurrently changing guest
     // fields, not an atomic whole-line snapshot or a completion publication.
@@ -84,8 +87,8 @@ void observe(const ppu_context* ctx) {
     do { if (count>=8) return; }
     while (!snapshots.compare_exchange_weak(count,count+1,std::memory_order_relaxed));
     waiting.last_us=now;waiting.emitted=true;
-    std::fprintf(stderr,"[mag-v212-wws-fence] snapshot=%u elapsed_us=%llu job=0x%08X token=%u handle=0x%08X shared=0x%08X channel=3 markers=%u,%u,%u,%u,%u,%u,%u,%u min7=%u complete=%u module=0x%08X countdown=%d thread=%llu lr=0x%08X thread_entry_cia=0x%08X non_atomic=1\n",
-        count+1,(unsigned long long)(now-waiting.first_us),unsigned(job),unsigned(token),handle,shared,
+    std::fprintf(stderr,"[mag-v212-wws-fence] snapshot=%u qpc_us=%llu elapsed_us=%llu job=0x%08X token=%u handle=0x%08X shared=0x%08X shared_be32_00_6c=%s channel=3 markers=%u,%u,%u,%u,%u,%u,%u,%u min7=%u complete=%u module=0x%08X countdown=%d thread=%llu lr=0x%08X thread_entry_cia=0x%08X non_atomic=1\n",
+        count+1,(unsigned long long)now,(unsigned long long)(now-waiting.first_us),unsigned(job),unsigned(token),handle,shared,header,
         unsigned(markers[0]),unsigned(markers[1]),unsigned(markers[2]),unsigned(markers[3]),
         unsigned(markers[4]),unsigned(markers[5]),unsigned(markers[6]),unsigned(markers[7]),
         unsigned(minimum),unsigned(minimum>=token),be32(uint32_t(job)+0x288),int32_t(ctx->gpr[31]),

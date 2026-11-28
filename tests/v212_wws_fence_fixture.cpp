@@ -45,6 +45,7 @@ int main(int argc,char** argv) {
     assert(argc==2);const char* mode=argv[1];
     std::vector<uint8_t> memory(0xb80000);vm_base=memory.data();ppu_vm_size=memory.size();
     w16(0x12a0,40);w32(0x12a4,0x2000);w32(0x2000,0x3000);w32(0x1288,0x6000);
+    for(unsigned i=0;i<28;++i)w32(0x3000+i*4,0xaabb0000+i);
     unsigned markers[]={42,41,65535,39,65535,65535,65535,65535};
     for(unsigned i=0;i<8;++i)w16(0x3070+i*2,markers[i]);
     g_lv2_syscalls.handlers[140]=other;g_lv2_syscalls.handlers[141]=sys_timer_usleep;

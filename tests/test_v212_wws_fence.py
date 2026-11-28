@@ -47,6 +47,8 @@ static constexpr FenceGuard fence_guards[] = {
                         self.assertEqual(result.stderr.count(' snapshot='),8,result.stderr)
                         self.assertIn('markers=42,41,65535,39,65535,65535,65535,65535 min7=39 complete=0',result.stderr)
                         self.assertIn('module=0x00006000 countdown=59999 thread=17',result.stderr)
+                        self.assertIn('qpc_us=2000000',result.stderr)
+                        self.assertIn('shared_be32_00_6c='+','.join(f'{0xaabb0000+i:08X}' for i in range(28)),result.stderr)
                         self.assertIn('suppressed after 8 snapshots',result.stderr)
                     elif mode in ('alternate-lr','complete'):
                         self.assertEqual(result.stderr.count(' snapshot='),8,result.stderr)
