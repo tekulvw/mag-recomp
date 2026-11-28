@@ -10,7 +10,8 @@ from .safety import contained, file_digest
 
 DEFAULT_TARGET = 'retail-v1.0'
 TARGET = 'retail-v2.12'
-ROLES = ('runtime', 'lifter-spu', 'lifter-ppu-v212', 'lifter-ppu')
+LINK_RUNTIME_ROLE = 'runtime-v212'
+ROLES = ('runtime', 'lifter-spu', 'lifter-ppu-v212', 'lifter-ppu', LINK_RUNTIME_ROLE)
 INSTALL = Path('local') / (TARGET + '-install')
 UPDATE_USRDIR = Path('dev_hdd0/game/BCUS98110/USRDIR')
 LOCAL_USRDIR = Path('local') / TARGET / UPDATE_USRDIR
@@ -237,7 +238,7 @@ def build_stages(config, workspace, sdk, script, command, cmake_options):
     script('pace', 'v212_pace_prepare.py', '--source', usrdir / PACE_DECRYPTED,
            '--variant', 'libpace_g', '--sdk', sdk['lifter-ppu-v212'], '--output', pace)
     script('firmware', 'firmware_lift.py', '--output', firmware)
-    common, cmake_path = cmake_options(config, sdk['runtime'], firmware)
+    common, cmake_path = cmake_options(config, sdk[LINK_RUNTIME_ROLE], firmware)
     common += ['-DMAG_RETAIL_TARGET=' + TARGET, '-DMAG_V212_EXPERIMENTAL_BUILD=ON',
                '-DSPU_DIR=' + cmake_path(spu), '-DMAG_V212_PACE_DIR=' + cmake_path(pace)]
     launcher = [arg for arg in common if not arg.startswith(('-DPS3RECOMP_FFMPEG_', '-DPS3RECOMP_SAIL_FFMPEG='))]
@@ -284,7 +285,7 @@ def validate_receipts(workspace, runtime_revision, binary_file, token=None):
         raise InstallerError('The 2.12 machine profile is missing its verified installation binding')
     validate_installation_receipt(workspace, installation)
     pins = framework_pins(workspace, TARGET)
-    if runtime_revision != pins['runtime']['commit']:
+    if runtime_revision != pins[LINK_RUNTIME_ROLE]['commit']:
         raise InstallerError('The 2.12 native receipts require the framework-pinned runtime revision')
     reviewed = reviewed_identities(workspace)
     generated = workspace / GENERATED
@@ -293,7 +294,7 @@ def validate_receipts(workspace, runtime_revision, binary_file, token=None):
     firmware = _json(generated / 'firmware/provenance.json')
     framework_hash = _sha256(workspace / 'profiles/framework.json')
     lifter = pins['lifter-ppu-v212']['commit']
-    if (spu.get('target') != TARGET or spu.get('sdk_revision') != runtime_revision
+    if (spu.get('target') != TARGET or spu.get('sdk_revision') != pins['runtime']['commit']
             or spu.get('profile_sha256') != _sha256(profile_path)
             or spu.get('framework_sha256') != framework_hash or spu.get('executed_todo_policy') != 'halt'
             or spu.get('status') != 'complete' or spu.get('not_runtime_verified') is not True
@@ -317,7 +318,8 @@ def validate_receipts(workspace, runtime_revision, binary_file, token=None):
         original_hash, elf_hash = reviewed['executables'][original]
         lift = _json(generated / image / 'provenance.json')
         expected_fields = {'target': TARGET, 'image_name': image, 'binary_sha256': _sha256(binary, token),
-                           'sdk_revision': runtime_revision, 'elf_sha256': elf_hash, 'lift_provenance': lift,
+                           'sdk_revision': runtime_revision, 'sdk_role': LINK_RUNTIME_ROLE,
+                           'elf_sha256': elf_hash, 'lift_provenance': lift,
                            'spu_provenance': spu, 'pace_provenance': pace, 'firmware_provenance': firmware}
         framework = record.get('framework')
         if (not isinstance(expected, dict) or expected.get('elf') != str(elf)
