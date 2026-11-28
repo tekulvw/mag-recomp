@@ -399,3 +399,21 @@ Page-guard variables remain absent, including `PPU_WW_GUARD` even with value0,
 scheme and scheduling behavior overrides remain absent. The option changes no
 intentional guest state, socket policy, input/focus behavior, cache or HDD mounts.
 It is not an all-writer proof or a completion override.
+
+Two mutually exclusive `--renderer-gate-control` choices isolate diagnostic path
+selection. They reuse the same six-file source capability and post-run hash check,
+keep the60-second/8MiB limits, and reject full-intro mode. They cannot be combined
+with `--trace-renderer-gate-writes`; there are no custom values or windows.
+
+| Control | Exact added environment | Meaning |
+| --- | --- | --- |
+| `ppu-slow` | `PPU_WWATCH=0` only | Presence selects the fallback PPU accessor path; numericEA0 arms no window and emits no target writer capture. No SPU watch is enabled. |
+| `spu-only` | `PS3RECOMP_SPU_LINE_WATCH=01768914:0:20`, `PS3RECOMP_SPU_PUT_WATCH=01768914` only | Leaves PPU_WWATCH absent and the compiled PPU fast-store path eligible. Enables only the existing bounded SPU watches. |
+
+Session/result metadata name the control variant, exact environment, active hooks,
+PPU path selection and applicable timing/coverage limits. The PPU-slow control
+still performs fallback diagnostic checks and can alter timing; it is not a
+cost-neutral selector. SPU-only retains the atomic/PUT reporting limits above,
+with no PPU/HLE writer coverage. Neither control proves masking, an all-writer
+history, or a root cause. The existing clean environment leaves page guards,
+coherence schemes, scheduler overrides and opt-in SPU fast switches absent.

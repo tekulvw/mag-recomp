@@ -248,6 +248,42 @@ class InteractiveHarnessTests(unittest.TestCase):
     def test_network_trace_is_explicit_and_does_not_enable_host_sockets(self):
         self.check_offline_launch(trace_network=True)
 
+    def test_renderer_gate_controls_select_exact_paths_without_full_capture_or_sockets(self):
+        import inspect
+        self.assertIn('renderer_gate_control',inspect.signature(self.module().probe).parameters)
+        for variant in ('ppu-slow','spu-only'):
+            with self.subTest(variant=variant):self.check_offline_launch(renderer_gate_control=variant)
+
+    def test_renderer_gate_cli_rejects_control_with_full_writer_mode(self):
+        import subprocess
+        args=[sys.executable,'-m','tools.v212_interactive_harness','run']
+        for name in ('binary','elf','disc-root','hdd-root','settings-receipt','output'):
+            args.extend(('--'+name,'/unused'))
+        for variant in ('ppu-slow','spu-only'):
+            result=subprocess.run(args+['--trace-renderer-gate-writes','--renderer-gate-control',variant],
+                capture_output=True,text=True)
+            self.assertEqual(result.returncode,2,result.stderr)
+            self.assertIn('not allowed with argument',result.stderr)
+
+    def test_renderer_gate_controls_reject_unknown_conflicting_or_long_intro_before_inputs(self):
+        harness=self.module()
+        self.assertIn('renderer_gate_control',__import__('inspect').signature(harness.probe).parameters)
+        paths=tuple(Path('/unused')/name for name in ('binary','elf','disc','hdd','settings','output'))
+        for bad in ('','full','0','ppu-fast',True,1,[],{}):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                harness.probe(*paths,renderer_gate_control=bad)
+        for variant in ('ppu-slow','spu-only'):
+            for extra in (dict(trace_renderer_gate_writes=True),dict(full_intro=True)):
+                with self.subTest(variant=variant,extra=extra),self.assertRaises(ValueError):
+                    harness.probe(*paths,renderer_gate_control=variant,**extra)
+
+    def test_renderer_gate_control_source_change_is_reported_after_capture(self):
+        import inspect
+        self.assertIn('renderer_gate_control',inspect.signature(self.module().probe).parameters)
+        for variant in ('ppu-slow','spu-only'):
+            with self.subTest(variant=variant):
+                self.check_offline_launch(renderer_gate_control=variant,gate_source_tamper=True)
+
     def test_renderer_gate_write_trace_is_fixed_and_does_not_enable_sockets(self):
         import inspect
         self.assertIn('trace_renderer_gate_writes',inspect.signature(self.module().probe).parameters)
@@ -314,9 +350,10 @@ class InteractiveHarnessTests(unittest.TestCase):
                  patch.object(harness,'validate_capability',return_value={}), \
                  patch.object(harness,'ClosedLoopback') as ports, \
                  patch.object(harness,'supervise') as run:
-                with self.assertRaises(ValueError):
-                    harness.probe(*(root/name for name in ('binary','elf','disc','hdd','settings','output')),
-                        trace_renderer_gate_writes=True)
+                for mode in (dict(trace_renderer_gate_writes=True),
+                        dict(renderer_gate_control='ppu-slow'),dict(renderer_gate_control='spu-only')):
+                    with self.subTest(mode=mode),self.assertRaises(ValueError):
+                        harness.probe(*(root/name for name in ('binary','elf','disc','hdd','settings','output')),**mode)
                 ports.assert_not_called();run.assert_not_called()
             self.assertFalse((root/'output').exists())
 
@@ -379,7 +416,7 @@ class InteractiveHarnessTests(unittest.TestCase):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 harness.probe(*(root/name for name in ('binary','elf','disc','hdd','settings','output')), **kwargs)
 
-    def check_offline_launch(self, loopback_sockets=None, trace_network=None, full_intro=None, trace_wws_fence=None, trace_spurs_dispatch=None, trace_renderer_gate_writes=None, gate_source_tamper=False):
+    def check_offline_launch(self, loopback_sockets=None, trace_network=None, full_intro=None, trace_wws_fence=None, trace_spurs_dispatch=None, trace_renderer_gate_writes=None, gate_source_tamper=False, renderer_gate_control=None):
         harness = self.module()
         from tests import test_v212_boot_probe as fixtures
         fixture = fixtures.InputValidationTests(); self.addCleanup(fixture.doCleanups); fixture.setUp()
@@ -405,7 +442,7 @@ class InteractiveHarnessTests(unittest.TestCase):
             ('runtime/ppu/ppu_loader.cpp','runtime/ppu/ppu_memory.h',
              'runtime/spu/spu_channels.c','runtime/spu/spu_dma.h','runtime/spu/spu_fast_path_env.h',
                  'runtime/spu/spu_channel_inline.h')}
-        if trace_renderer_gate_writes:
+        if trace_renderer_gate_writes or renderer_gate_control:
             for relative in gate_sources:
                 path=fixture.sdk/relative;path.parent.mkdir(parents=True,exist_ok=True)
                 path.write_bytes(relative.encode())
@@ -448,9 +485,29 @@ class InteractiveHarnessTests(unittest.TestCase):
             self.assertIs(identity['trace_spurs_dispatch'],bool(trace_spurs_dispatch))
             gate_env={'PPU_WWATCH':'01768914','PPU_WWATCH_LEN':'32','PPU_WWATCH_MAX':'2048',
                 'PS3RECOMP_SPU_LINE_WATCH':'01768914:0:20','PS3RECOMP_SPU_PUT_WATCH':'01768914'}
-            for name,value in gate_env.items():
-                if trace_renderer_gate_writes:self.assertEqual(env.get(name),value)
+            selected_gate_env=gate_env if trace_renderer_gate_writes else (
+                {'PPU_WWATCH':'0'} if renderer_gate_control=='ppu-slow' else
+                {'PS3RECOMP_SPU_LINE_WATCH':'01768914:0:20','PS3RECOMP_SPU_PUT_WATCH':'01768914'}
+                if renderer_gate_control=='spu-only' else {})
+            for name in gate_env:
+                if name in selected_gate_env:self.assertEqual(env.get(name),selected_gate_env[name])
                 else:self.assertNotIn(name,env)
+            self.assertEqual(identity['renderer_gate_control'],renderer_gate_control)
+            if renderer_gate_control:
+                proof=identity['renderer_gate_control_observer']
+                self.assertEqual(proof['variant'],renderer_gate_control)
+                self.assertEqual(proof['environment'],selected_gate_env)
+                self.assertIsNone(identity['renderer_gate_write_observer'])
+                if renderer_gate_control=='ppu-slow':
+                    self.assertEqual(proof['active_hooks'],[])
+                    self.assertEqual(proof['ppu_path_selection'],'fallback selected by PPU_WWATCH presence; no nonzero window')
+                    self.assertTrue(proof['inline_store_path_changes'])
+                    self.assertIsNone(proof['gate_ea'])
+                else:
+                    self.assertEqual(proof['active_hooks'],['spu_atomic','spu_put'])
+                    self.assertFalse(proof['inline_store_path_changes'])
+                    self.assertFalse(proof['ppu']['active'])
+            else:self.assertIsNone(identity['renderer_gate_control_observer'])
             self.assertIs(identity['trace_renderer_gate_writes'],bool(trace_renderer_gate_writes))
             if trace_renderer_gate_writes:
                 self.assertEqual(identity['renderer_gate_write_observer']['gate_ea'],0x01768914)
@@ -468,6 +525,8 @@ class InteractiveHarnessTests(unittest.TestCase):
             self.assertIs(session['trace_wws_fence'], bool(trace_wws_fence))
             self.assertIs(session['trace_spurs_dispatch'],bool(trace_spurs_dispatch))
             self.assertIs(session['trace_renderer_gate_writes'],bool(trace_renderer_gate_writes))
+            self.assertEqual(session['renderer_gate_control'],renderer_gate_control)
+            if renderer_gate_control:self.assertEqual(session['renderer_gate_control_observer']['variant'],renderer_gate_control)
             if trace_renderer_gate_writes:self.assertEqual(session['renderer_gate_write_observer']['gate_ea'],0x01768914)
             if trace_spurs_dispatch:self.assertEqual(session['spurs_dispatch_observer']['window'],'10:1')
             self.assertTrue(session['movies'])
@@ -504,6 +563,7 @@ class InteractiveHarnessTests(unittest.TestCase):
             if trace_wws_fence is not None: network['trace_wws_fence'] = trace_wws_fence
             if trace_spurs_dispatch is not None:network['trace_spurs_dispatch']=trace_spurs_dispatch
             if trace_renderer_gate_writes is not None:network['trace_renderer_gate_writes']=trace_renderer_gate_writes
+            if renderer_gate_control is not None:network['renderer_gate_control']=renderer_gate_control
             result = harness.probe(fixture.binary, fixture.root/'mage_g.elf', fixture.disc,
                 fixture.hdd, fixture.settings, output, osk_initial_text='Harness212', **network)
         self.assertTrue(result['reservations_released'])
