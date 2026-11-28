@@ -1,0 +1,94 @@
+#include "runtime/syscalls/lv2_syscall_table.h"
+#include "v212_wws_fence_observer.h"
+#include <cassert>
+#include <cerrno>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+extern "C" {
+uint8_t* vm_base;
+uint32_t ppu_vm_size;
+lv2_syscall_table g_lv2_syscalls{};
+}
+static unsigned calls;
+static uint64_t now_us;
+static ppu_context* expected;
+static ppu_context entry;
+extern "C" unsigned long long ps3_qpc_us(void) { return now_us; }
+extern "C" int64_t sys_timer_usleep(ppu_context* ctx) {
+    assert(ctx==expected);
+    assert(std::memcmp(ctx,&entry,sizeof entry)==0);
+    assert(errno==E2BIG);
+    ++calls;
+    errno=EIO;
+    ctx->gpr[3]=0xfedcba9876543210ULL;
+    ctx->gpr[7]^=0x112233;
+    return -1234567;
+}
+static int64_t other(ppu_context*) { assert(false); return 0; }
+static void w32(unsigned a,unsigned v) { for(unsigned i=0;i<4;++i)vm_base[a+i]=v>>(24-i*8); }
+static void w16(unsigned a,unsigned v) {vm_base[a]=v>>8;vm_base[a+1]=v;}
+static void prepare(ppu_context& c) {
+    c={}; c.gpr[3]=10;c.gpr[11]=141;c.gpr[28]=0x1000;c.gpr[30]=0x12a0;
+    c.gpr[31]=59999;c.thread_id=17;c.lr=0x1a5bfc;c.cia=0x1a5be4;
+}
+static void invoke(ppu_context& c) {
+    expected=&c;entry=c;unsigned before=calls;
+    errno=E2BIG;
+    auto result=g_lv2_syscalls.handlers[141](&c);
+    assert(errno==EIO);
+    assert(calls==before+1 && result==-1234567);
+    entry.gpr[3]=0xfedcba9876543210ULL;entry.gpr[7]^=0x112233;
+    assert(std::memcmp(&c,&entry,sizeof entry)==0);
+}
+int main(int argc,char** argv) {
+    assert(argc==2);const char* mode=argv[1];
+    std::vector<uint8_t> memory(0xb80000);vm_base=memory.data();ppu_vm_size=memory.size();
+    w16(0x12a0,40);w32(0x12a4,0x2000);w32(0x2000,0x3000);w32(0x1288,0x6000);
+    unsigned markers[]={42,41,65535,39,65535,65535,65535,65535};
+    for(unsigned i=0;i<8;++i)w16(0x3070+i*2,markers[i]);
+    g_lv2_syscalls.handlers[140]=other;g_lv2_syscalls.handlers[141]=sys_timer_usleep;
+    g_lv2_syscalls.handlers[142]=other;
+    unsetenv("MAG_V212_WWS_FENCE_TRACE");
+    if(std::strcmp(mode,"off"))setenv("MAG_V212_WWS_FENCE_TRACE","1",1);
+    if(!std::strcmp(mode,"zero"))setenv("MAG_V212_WWS_FENCE_TRACE","0",1);
+    if(!std::strcmp(mode,"invalid-flag"))setenv("MAG_V212_WWS_FENCE_TRACE","true",1);
+    if(!std::strcmp(mode,"guard"))vm_base[0x1a5ba8]=1;
+    if(!std::strcmp(mode,"predicate-guard"))vm_base[0x7ffd40]=1;
+    if(!std::strcmp(mode,"veneer-guard"))vm_base[0xb7f814]=1;
+    if(!std::strcmp(mode,"wrong-handler"))g_lv2_syscalls.handlers[141]=other;
+    if(!std::strcmp(mode,"null-handler"))g_lv2_syscalls.handlers[141]=nullptr;
+    auto before=g_lv2_syscalls.handlers[141];
+    errno=E2BIG;
+    int status=mag_v212_wws_fence_observer_init();
+    assert(errno==E2BIG);
+    bool rejected=!std::strcmp(mode,"guard")||!std::strcmp(mode,"predicate-guard")||!std::strcmp(mode,"veneer-guard")||!std::strcmp(mode,"wrong-handler")||!std::strcmp(mode,"null-handler");
+    if(rejected){assert(status==-1&&g_lv2_syscalls.handlers[141]==before);return 0;}
+    bool off=!std::strcmp(mode,"off")||!std::strcmp(mode,"zero")||!std::strcmp(mode,"invalid-flag");
+    assert(status==(off?0:1));
+    if(off)assert(g_lv2_syscalls.handlers[141]==before);
+    assert(g_lv2_syscalls.handlers[140]==other&&g_lv2_syscalls.handlers[142]==other);
+    if(!std::strcmp(mode,"idempotent"))assert(mag_v212_wws_fence_observer_init()==1);
+    for(unsigned i=0;i<20;++i){
+        ppu_context c;prepare(c);now_us=1000000+i*1000000ULL;
+        if(!std::strcmp(mode,"spacing"))now_us=1000000+i*100000ULL;
+        if(!std::strcmp(mode,"early"))now_us=1000000+i*1000ULL;
+        if(!std::strcmp(mode,"null-vm"))vm_base=nullptr;
+        if(!std::strcmp(mode,"alternate-lr"))c.lr=0x1a5c44;
+        if(!std::strcmp(mode,"complete")){w16(0x3070,0);for(unsigned j=1;j<8;++j)w16(0x3070+j*2,41);}
+        if(!std::strcmp(mode,"reset-token"))w16(0x12a0,40+i);
+        if(!std::strcmp(mode,"reset-handle")){w32(0x12a4,0x2000+i*4);w32(0x2000+i*4,0x3000);}
+        if(!std::strcmp(mode,"reset-job")){c.gpr[28]=0x1000+i*0x400;c.gpr[30]=c.gpr[28]+0x2a0;w16(c.gpr[30],40);w32(c.gpr[30]+4,0x2000);}
+        if(!std::strcmp(mode,"reset-thread"))c.thread_id+=i;
+        if(!std::strcmp(mode,"malformed-object"))c.gpr[28]=ppu_vm_size-4,c.gpr[30]=c.gpr[28]+0x2a0;
+        if(!std::strcmp(mode,"malformed-handle"))w32(0x12a4,ppu_vm_size-2);
+        if(!std::strcmp(mode,"malformed-shared"))w32(0x2000,0xfffffff0);
+        if(!std::strcmp(mode,"high-pointer"))c.gpr[28]+=1ULL<<32,c.gpr[30]+=1ULL<<32;
+        if(!std::strcmp(mode,"wrong-r30"))c.gpr[30]+=4;
+        if(!std::strcmp(mode,"wrong-lr"))c.lr=0x1a5bf8;
+        if(!std::strcmp(mode,"wrong-usec"))c.gpr[3]=11;
+        if(!std::strcmp(mode,"wrong-syscall"))c.gpr[11]=142;
+        if(!std::strcmp(mode,"idempotent"))now_us=1000000;
+        invoke(c);
+    }
+}
