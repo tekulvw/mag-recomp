@@ -219,8 +219,24 @@ class InteractiveHarnessTests(unittest.TestCase):
                 with self.subTest(text=text), self.assertRaises(ValueError):
                     harness.probe(root/'binary', root/'elf', root/'disc', root/'hdd',
                         root/'settings', root/'output', osk_initial_text=text)
+            for mode in (None, 1, '1', [], {}):
+                with self.subTest(mode=mode), self.assertRaises(ValueError):
+                    harness.probe(root/'binary', root/'elf', root/'disc', root/'hdd',
+                        root/'settings', root/'output', loopback_sockets=mode)
+                with self.subTest(trace=mode), self.assertRaises(ValueError):
+                    harness.probe(root/'binary', root/'elf', root/'disc', root/'hdd',
+                        root/'settings', root/'output', trace_network=mode)
 
     def test_offline_launch_prepares_bound_mailboxes_before_owned_lifecycle(self):
+        self.check_offline_launch()
+
+    def test_explicit_loopback_sockets_use_reserved_literal_settings_and_same_owned_actor(self):
+        self.check_offline_launch(loopback_sockets=True)
+
+    def test_network_trace_is_explicit_and_does_not_enable_host_sockets(self):
+        self.check_offline_launch(trace_network=True)
+
+    def check_offline_launch(self, loopback_sockets=None, trace_network=None):
         harness = self.module()
         from tests import test_v212_boot_probe as fixtures
         fixture = fixtures.InputValidationTests(); self.addCleanup(fixture.doCleanups); fixture.setUp()
@@ -238,7 +254,20 @@ class InteractiveHarnessTests(unittest.TestCase):
             self.assertEqual(env['PAD_NO_KEYBOARD'], '1')
             self.assertEqual(env['MAG_LOCAL_ACCOUNT_NAME'], 'Port212Test')
             self.assertEqual(env['PS3RECOMP_OSK_INITIAL_TEXT'], 'Harness212')
-            self.assertNotIn('PS3_NET_ONLINE', env)
+            if loopback_sockets:
+                self.assertEqual(env['PS3_NET_ONLINE'], '1')
+                self.assertEqual(env['PS3_NETCTL_IPV4_OVERRIDE'], '127.0.0.1')
+                self.assertIn('enabled', identity['network_scope'])
+            else:
+                self.assertNotIn('PS3_NET_ONLINE', env)
+                self.assertNotIn('PS3_NETCTL_IPV4_OVERRIDE', env)
+                self.assertIn('disabled', identity['network_scope'])
+            self.assertIs(identity['loopback_sockets'], bool(loopback_sockets))
+            if trace_network:
+                self.assertEqual(env['MAG_TRACE_NETWORK'], '1')
+            else:
+                self.assertNotIn('MAG_TRACE_NETWORK', env)
+            self.assertIs(identity['trace_network'], bool(trace_network))
             self.assertNotIn('PS3RECOMP_METAL_HEADLESS', env)
             session = json.loads((output/'session.json').read_text())
             self.assertEqual(env['PAD_FILE_ANALOG_NONCE'], session['nonce'])
@@ -255,9 +284,13 @@ class InteractiveHarnessTests(unittest.TestCase):
                 patch('tools.v212_visible_probe.assert_not_running'), \
                 patch.object(harness, 'ensure_bundle', side_effect=lambda binary,digest:prepare(binary,digest,workspace=fixture.root)), \
                 patch.object(harness, 'run_owned', side_effect=capture):
+            network = {} if loopback_sockets is None else dict(loopback_sockets=loopback_sockets)
+            if trace_network is not None: network['trace_network'] = trace_network
             result = harness.probe(fixture.binary, fixture.root/'mage_g.elf', fixture.disc,
-                fixture.hdd, fixture.settings, output, osk_initial_text='Harness212')
+                fixture.hdd, fixture.settings, output, osk_initial_text='Harness212', **network)
         self.assertTrue(result['reservations_released'])
+        self.assertEqual(result['errors'], [])
+        self.assertTrue(result['reaped'] and result['group_cleanup_verified'])
         self.assertEqual(result['input_changes_after_run'], [])
         self.assertEqual(result['interactive_harness']['protocol'], 'D1')
 
@@ -371,7 +404,7 @@ class InteractiveHarnessTests(unittest.TestCase):
         harness = self.module()
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            arguments = [sys.executable, harness.__file__, 'run', '--seconds', '61']
+            arguments = [sys.executable, harness.__file__, 'run', '--seconds', '61', '--loopback-sockets']
             for field in ('binary', 'elf', 'disc-root', 'hdd-root', 'settings-receipt', 'output'):
                 arguments += ['--'+field, str(root/field)]
             import subprocess

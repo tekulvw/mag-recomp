@@ -28,17 +28,44 @@ void ppu_register_function(uint64_t,void(*)(ppu_context*));
                 str(ROOT/'src/v212_engine_hooks.cpp'),
                 str(ROOT/'tests/v212_engine_hooks_fixture.cpp'), '-o', str(binary)], check=True)
             accepted = ('disabled', 'valid', 'repeat', 'configured-name', 'unhandled',
-                        'settings-conflict-only', 'settings-ticket-only', 'trace-only')
+                        'settings-conflict-only', 'settings-ticket-only', 'trace-only', 'trace-bound', 'trace-peer-heap', 'trace-peer-invalid')
             rejected = ('ticket-file', 'ticket-config', 'identity-conflict', 'locked',
                         'guard', 'opd-guard', 'connect-guard', 'connect-opd-guard',
                         'connect-vtable-guard', 'out-of-bounds', 'invalid-name', 'setter-failure',
                         'account-without-local', 'implicit-local', 'bad-stack', 'capacity',
-                        'repeat-locked', 'repeat-length', 'repeat-capacity', 'repeat-identity')
+                        'repeat-locked', 'repeat-length', 'repeat-capacity', 'repeat-identity',
+                        'trace-ticket-opd-guard', 'trace-ticket-vtable-guard',
+                        'trace-maps-opd-guard', 'trace-np-vtable-guard')
             for mode in accepted + rejected:
                 result = subprocess.run([str(binary), mode], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0 if mode in accepted else 89,
                                  mode+': '+result.stderr)
                 self.assertNotIn('FixtureUser', result.stderr)
+                if mode == 'trace-bound':
+                    self.assertEqual(result.stderr.count('ticket entry ordinal='), 64)
+                    self.assertEqual(result.stderr.count('ticket result ordinal='), 64)
+                    self.assertEqual(result.stderr.count('ticket trace suppressed'), 1)
+                    self.assertEqual(result.stderr.count('connect entry ordinal='), 64)
+                    self.assertEqual(result.stderr.count('connect result ordinal='), 64)
+                    self.assertEqual(result.stderr.count('settings trace ordinal='), 64)
+                    self.assertEqual(result.stderr.count('connect trace suppressed'), 1)
+                    self.assertEqual(result.stderr.count('settings trace suppressed'), 1)
+                    self.assertEqual(result.stderr.count('maps_tick entry ordinal='), 64)
+                    self.assertEqual(result.stderr.count('np_tick entry ordinal='), 64)
+                    self.assertEqual(result.stderr.count('maps_tick trace suppressed'), 1)
+                    self.assertEqual(result.stderr.count('np_tick trace suppressed'), 1)
+                if mode == 'trace-peer-heap':
+                    self.assertIn('maps_valid=1 maps_length=9 maps_capacity=31', result.stderr)
+                if mode == 'trace-peer-invalid':
+                    self.assertIn('maps_valid=0 maps_length=9 maps_capacity=31', result.stderr)
+                self.assertNotIn('127.0.0.1', result.stderr)
+                if mode == 'trace-only':
+                    self.assertIn('connect entry ordinal=1', result.stderr)
+                    self.assertIn('host_valid=1 host_length=9', result.stderr)
+                    self.assertIn('maps_tcp=51648 maps_udp=63326', result.stderr)
+                    self.assertIn('connect result ordinal=1 result=0x12345678', result.stderr)
+                    self.assertIn('settings trace ordinal=1', result.stderr)
+                    self.assertIn('ticket result ordinal=1 result=1', result.stderr)
                 if mode == 'unhandled':
                     self.assertNotIn('settings ticket=', result.stderr)
                 if mode in ('locked','capacity','identity-conflict','repeat-locked',

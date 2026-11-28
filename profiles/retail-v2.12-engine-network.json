@@ -50,7 +50,48 @@
       "direct_branch_references": 0,
       "code_start": 65536,
       "code_end": 18227020
-    }
+    },
+    "ticket": {
+      "code": 12741296,
+      "opd": 22682856,
+      "toc": 22989328,
+      "vtable_references": [
+        22276504,
+        22276664,
+        22277048
+      ],
+      "direct_branch_references": 0,
+      "code_start": 65536,
+      "code_end": 18227020
+    },
+    "state_ticks": [
+      {
+        "name": "maps_tick",
+        "code": 1431552,
+        "opd": 22684024,
+        "toc": 22989328,
+        "vtable_reference": 22277532,
+        "rtti_name": 18926856,
+        "typeinfo": 22277740,
+        "vtable_base": 22277520,
+        "code_start": 65536,
+        "code_end": 18227020,
+        "direct_branch_references": 0
+      },
+      {
+        "name": "np_tick",
+        "code": 1433852,
+        "opd": 22684048,
+        "toc": 22989328,
+        "vtable_reference": 22277660,
+        "rtti_name": 18926952,
+        "typeinfo": 22277764,
+        "vtable_base": 22277648,
+        "code_start": 65536,
+        "code_end": 18227020,
+        "direct_branch_references": 0
+      }
+    ]
   },
   "policy": {
     "rewrite_effective_ticket": false,
@@ -173,6 +214,144 @@
       "address": 23061804,
       "length": 4,
       "sha256": "8c8e38a7091637cc518c7bc988565d2c2dfc58462a114bdef66be238fc381363"
+    },
+    {
+      "name": "ticket_opd",
+      "address": 22682856,
+      "length": 8,
+      "sha256": "d7c9d862dbf844222b1a1ebac6422be5647f96e773b0e81d860ca9ecbdd07dba"
+    },
+    {
+      "name": "ticket_vtable_reference_1",
+      "address": 22276504,
+      "length": 4,
+      "sha256": "b860d399f264650c731cf19ab4cdf3a81dc0e77db1599460236c154c09030461"
+    },
+    {
+      "name": "ticket_vtable_reference_2",
+      "address": 22276664,
+      "length": 4,
+      "sha256": "b860d399f264650c731cf19ab4cdf3a81dc0e77db1599460236c154c09030461"
+    },
+    {
+      "name": "ticket_vtable_reference_3",
+      "address": 22277048,
+      "length": 4,
+      "sha256": "b860d399f264650c731cf19ab4cdf3a81dc0e77db1599460236c154c09030461"
+    },
+    {
+      "name": "maps_address_setter_thunk",
+      "address": 12070788,
+      "length": 16,
+      "sha256": "6853069c610ed16bc36d5df04d40baf179b2b7fadb3252f3e00c672ba6af576d"
+    },
+    {
+      "name": "maps_address_setter",
+      "address": 1088772,
+      "length": 32,
+      "sha256": "72c839b1ac25794b35eab67d5e3a2558d2b4f47feb6a5b10bd63de25096c9af9"
+    },
+    {
+      "name": "maps_tcp_setter",
+      "address": 1086520,
+      "length": 8,
+      "sha256": "ff8de0e5140b0c8f8d2791c36c9c91fb13b79064fe23d12f1ae280f6271a18c3"
+    },
+    {
+      "name": "maps_udp_setter",
+      "address": 1086528,
+      "length": 8,
+      "sha256": "89be22fd96e003b7821ad7be0284b4cbd4d9359bca9eff5605cfed600562d55b"
+    },
+    {
+      "name": "maps_key_tests",
+      "address": 4497664,
+      "length": 84,
+      "sha256": "76cad442e3dc9036007b520e8542f225848c7f85c4fad5271a81c74d7306dc99"
+    },
+    {
+      "name": "maps_address_assignment_call",
+      "address": 4498908,
+      "length": 24,
+      "sha256": "4c8a81467c5884581d0009146a67df0f6e7ac1def1100ca1f597229dbaae4f3c"
+    },
+    {
+      "name": "maps_port_setters",
+      "address": 1086520,
+      "length": 16,
+      "sha256": "1abeaac98f87e686c588ec108a5d567a8fc0cb05c7ad98c4d8b374943b52b804"
+    },
+    {
+      "name": "maps_address_assignment",
+      "address": 1088772,
+      "length": 676,
+      "sha256": "79cc54d9f08d0eefdcb02ae60d5db747c854822e8e62f73c909a0932c9f33c16"
+    },
+    {
+      "name": "maps_tick",
+      "address": 1431552,
+      "length": 32,
+      "sha256": "2d764e60af7e461c0e8a3a4ecf67b53e83a781c72ec549894238088d4ca49562"
+    },
+    {
+      "name": "np_tick",
+      "address": 1433852,
+      "length": 32,
+      "sha256": "723324d7f30b74eb75ea7e31ac9d767a9512a575aaf121566cacf6c342fdd036"
+    },
+    {
+      "name": "maps_tick_opd",
+      "address": 22684024,
+      "length": 8,
+      "sha256": "5236eacba9e14f2fca90d311e8ddc345c0afc5cfc57657f82723b0ec4ba5fd26"
+    },
+    {
+      "name": "np_tick_opd",
+      "address": 22684048,
+      "length": 8,
+      "sha256": "6732916634ca91a0b6dde53fb77176f3e2d18b73ab72bb1e736ab2049cfeca4d"
+    },
+    {
+      "name": "maps_tick_vtable",
+      "address": 22277532,
+      "length": 4,
+      "sha256": "cda0e02a81cba0382acf13c2e36b019b5912b881cda59b9405c0967bfe6374ff"
+    },
+    {
+      "name": "np_tick_vtable",
+      "address": 22277660,
+      "length": 4,
+      "sha256": "9a5982cb0e4441d7f6b20667fdc6ab13d386ef06d0f2484790830a903f6ee4b3"
+    },
+    {
+      "name": "np_interface_toc",
+      "address": 22991780,
+      "length": 4,
+      "sha256": "64449ef0f4c0d80b8fe6b42cee2862be8840b3422cb8ab224e9ee97abcc92ea6"
+    },
+    {
+      "name": "np_interface_getter",
+      "address": 1014672,
+      "length": 12,
+      "sha256": "f0b2e2821f11c05070cb1fe1f5aaeaf2bcf42128f163acd2a529521c9b03eda5"
+    },
+    {
+      "name": "np_interface_ready_getter",
+      "address": 1026956,
+      "length": 8,
+      "sha256": "55fb9023abf8093de83a9e3dbec689db1d16aeb6937b54c303f1d771fbf93114"
+    },
+    {
+      "name": "maps_tick_identity",
+      "address": 22277740,
+      "length": 12,
+      "sha256": "027546c247c6d2ebae617f6dbfbcc7bdd9ff01d54595f0568f07ea5c6de845cd"
+    },
+    {
+      "name": "np_tick_identity",
+      "address": 22277764,
+      "length": 12,
+      "sha256": "a3938311c84d6d66db19e75be88591475175566c2ad9f2fc1bc58138b7f760bc"
     }
   ],
   "authored_lua": {
@@ -192,5 +371,29 @@
         "member_sha256": "60a72a3646d4873d20183e8bf402be0f77346a254901a8dd56aa424729ebd0bf"
       }
     ]
+  },
+  "diagnostics": {
+    "enabled_by": "MAG_TRACE_NETWORK",
+    "per_entry_call_limit": 64,
+    "account_text": false,
+    "mutate_guest_state": false,
+    "fields": {
+      "raw_ac": 172,
+      "raw_dc": 220,
+      "use_test_client": 174,
+      "use_local_dme": 212,
+      "maps_address": 0,
+      "maps_tcp": 32,
+      "maps_udp": 36,
+      "maps_port_width": 32,
+      "np_interface_singleton_toc": 22991780,
+      "np_interface_offset": 4,
+      "np_interface_ready": 101,
+      "np_interface_pending": 100,
+      "state_field_0c": 12,
+      "state_field_18": 24
+    },
+    "peer_hash": "FNV-1a 64 over bounded validated configured address; identity text/hash is not logged",
+    "authority": "449F88 MAPSServerAddr key branch44A444 -> B82F84 ->109D04 writes config+0; MAPSServerTCPPort and UDP setters109438/109440 write config+20/+24. Raw AC/DC are unlabeled flags; EnableNetwork key has not been qualified."
   }
 }
