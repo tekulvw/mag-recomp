@@ -159,7 +159,7 @@ class NativePackageV212Tests(unittest.TestCase):
                 self.assertTrue(runtime['experimental'])
                 self.assertEqual(runtime['launcher_self_sha256'],
                                  digest((installation / HDD / 'EBOOT.BIN').read_bytes()))
-                self.assertEqual(runtime['game'], '../game')
+                self.assertEqual(Path(runtime['game']), Path('../game'))
                 self.assertEqual(runtime['environment'], {})
                 for role in ('launcher', 'engine'):
                     receipt = json.loads((resources / 'package-receipts' / (role + '.json')).read_text())
