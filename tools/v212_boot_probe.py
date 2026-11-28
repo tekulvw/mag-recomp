@@ -5,6 +5,8 @@ No input injection, ticket, live host override or UI mode is exposed. Native run
 are never tests of this tool: lifecycle tests use synthetic child processes.
 Configuration checks constrain the selected settings; they are not an OS network
 sandbox. Original logs and receipts belong only in fresh ignored output folders.
+Only explicit --full-intro with engine movies selects a fixed 120-second
+diagnostic; all ordinary probes retain their existing 60-second maximum.
 """
 import argparse
 from datetime import datetime, timezone
@@ -18,6 +20,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 
 if __package__ in (None, ''):
@@ -282,15 +285,18 @@ def validate_inputs(binary, elf, image, disc_root, hdd_root, settings_receipt):
 
 
 def run_owned(command, environment, output, seconds, identity=None, log_limit=MAX_LOG_BYTES, *,
-              headless=True, input_mode='none'):
+              headless=True, input_mode='none', max_seconds=60, cancel_event=None):
+    if cancel_event is not None and not isinstance(cancel_event, threading.Event):
+        raise ValueError('Owned cancellation requires an explicit threading.Event')
     if (type(headless) is not bool or type(input_mode) is not str or
-            input_mode not in ('none','focus_checked_keyboard') or
+            input_mode not in ('none','focus_checked_keyboard','focus_checked_mailbox') or
             (headless and input_mode != 'none')):
         raise ValueError('Owned lifecycle requires an explicit supported headless/input mode')
-    if (isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or
-            not math.isfinite(seconds) or not 1 <= seconds <= 60 or
+    if (type(max_seconds) is not int or not 1 <= max_seconds <= 120 or
+            isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or
+            not math.isfinite(seconds) or not 1 <= seconds <= max_seconds or
             type(log_limit) is not int or not 1 <= log_limit <= MAX_LOG_BYTES):
-        raise ValueError('Probe deadline must be 1-60 seconds and logs must stay within the bounded cap')
+        raise ValueError('Probe deadline must fit its explicit cap (default 60, maximum 120 seconds) and bounded logs')
     if os.name != 'posix' or not hasattr(os, 'waitid') or not hasattr(os, 'WNOWAIT'):
         raise ValueError('Owned bootstrap lifecycle currently requires POSIX waitid/WNOWAIT')
     output = fresh_output(output)
@@ -298,10 +304,10 @@ def run_owned(command, environment, output, seconds, identity=None, log_limit=MA
         (output / name).mkdir(mode=0o700)
     result = dict(identity or {}, command=[str(x) for x in command], owner_pid=os.getpid(),
                   deadline_seconds=seconds, headless=headless, visible=not headless,
-                  input=input_mode, automated_input=False,
+                  input=input_mode, automated_input=(input_mode == 'focus_checked_mailbox'),
                   started_utc=datetime.now(timezone.utc).isoformat(),
                   pid=None, owned_process_group=None, ownership_verified=False,
-                  timed_out=False, log_limit_reached=False, term_sent=False, kill_sent=False,
+                  timed_out=False, log_limit_reached=False, cancel_requested=False, term_sent=False, kill_sent=False,
                   exit_code=None, reaped=False, errors=[])
     child, selector, written = None, selectors.DefaultSelector(), 0
     start = time.monotonic()
@@ -309,10 +315,10 @@ def run_owned(command, environment, output, seconds, identity=None, log_limit=MA
     def status_without_reap():
         return os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
 
-    def live_group_members():
+    def live_group_members(timeout=2):
         # Read only PID/group/state metadata, retaining only this proven group.
         rows = subprocess.check_output(['/bin/ps', '-axo', 'pid=,pgid=,stat='],
-                                       text=True, timeout=2, env={'PATH': os.defpath, 'LC_ALL': 'C'})
+                                       text=True, timeout=timeout, env={'PATH': os.defpath, 'LC_ALL': 'C'})
         members = []
         for line in rows.splitlines():
             fields = line.split()
@@ -364,6 +370,9 @@ def run_owned(command, environment, output, seconds, identity=None, log_limit=MA
                 if status_without_reap() is not None:
                     result['leader_exited_before_cleanup'] = True
                     break
+                if cancel_event is not None and cancel_event.is_set():
+                    result['cancel_requested'] = True
+                    break
                 if result['log_limit_reached']:
                     break
                 remaining = deadline - time.monotonic()
@@ -386,9 +395,24 @@ def run_owned(command, environment, output, seconds, identity=None, log_limit=MA
                                 drain(min(0.02, max(0, grace - time.monotonic())))
                         if live_group_members():
                             group_signal(signal.SIGKILL)
-                            # Allow killed descendants to publish exit state.
-                            time.sleep(0.05)
-                        result['live_group_after_cleanup'] = live_group_members()
+                            # Preserve the unreaped leader's PID/PGID reservation
+                            # until bounded process-teardown observation finishes.
+                            # A just-killed native process may remain live in ps
+                            # while the kernel tears down its resources.
+                            teardown_deadline = time.monotonic() + 2
+                            members = live_group_members(timeout=2)
+                            while members:
+                                remaining = teardown_deadline - time.monotonic()
+                                if remaining <= 0:
+                                    break
+                                drain(min(0.05, remaining))
+                                remaining = teardown_deadline - time.monotonic()
+                                if remaining <= 0:
+                                    break
+                                members = live_group_members(timeout=min(2, remaining))
+                            result['live_group_after_cleanup'] = members
+                        else:
+                            result['live_group_after_cleanup'] = []
                         result['group_cleanup_verified'] = not result['live_group_after_cleanup']
                     else:
                         child.kill()
@@ -413,15 +437,25 @@ def run_owned(command, environment, output, seconds, identity=None, log_limit=MA
     return result
 
 
-def probe(binary, elf, image, disc_root, hdd_root, settings_receipt, output, seconds=15, loopback_sockets=False, latest_frame=False, movies=False):
+def probe(binary, elf, image, disc_root, hdd_root, settings_receipt, output, seconds=None, loopback_sockets=False, latest_frame=False, movies=False, *, full_intro=False):
+    if type(full_intro) is not bool or (full_intro and (image != 'mage_g' or movies is not True)):
+        raise ValueError('Full-intro mode requires explicit engine movies with no input')
     if type(movies) is not bool or (movies and image != 'mage_g'):
         raise ValueError('Movie probe mode requires an explicit engine selection')
+    if full_intro:
+        if seconds is not None and (type(seconds) not in (int, float) or seconds != 120):
+            raise ValueError('Full-intro mode has a fixed 120-second deadline')
+        seconds = 120
+    else:
+        seconds = 15 if seconds is None else seconds
+        if (type(seconds) not in (int, float) or not math.isfinite(seconds) or not 1 <= seconds <= 60):
+            raise ValueError('Ordinary offline probe deadline must be 1-60 seconds')
     binary, elf = binary.resolve(strict=True), elf.resolve(strict=True)
     disc_root, hdd_root = disc_root.resolve(strict=True), hdd_root.resolve(strict=True)
     identity = validate_inputs(binary, elf, image, disc_root, hdd_root, settings_receipt)
     if movies and identity.get('movie_playback_available') is not True:
         raise ValueError('Movie probe requires a verified movie_playback=true build receipt')
-    identity['movies'] = movies
+    identity.update(movies=movies, full_intro=full_intro)
     settings = identity['settings']['values']
     retained_inputs = {str(path): sha256_file(path) for path in
                        (binary, elf, binary.with_suffix('.receipt.json'), settings_receipt,
@@ -435,7 +469,8 @@ def probe(binary, elf, image, disc_root, hdd_root, settings_receipt, output, sec
         verify_hash(binary, identity['binary_sha256'])
         verify_hash(elf, identity['elf_sha256'])
         env = clean_environment(os.environ, disc_root, hdd_root, output.resolve(), loopback_sockets, image, latest_frame, movies)
-        result = run_owned([str(binary), str(elf)], env, output, seconds, identity)
+        duration_options = {'max_seconds': 120} if full_intro else {}
+        result = run_owned([str(binary), str(elf)], env, output, seconds, identity, **duration_options)
     result['reservations_released'] = True
     result['input_changes_after_run'] = [path for path, expected in retained_inputs.items()
                                          if not Path(path).is_file() or sha256_file(Path(path)) != expected]
@@ -454,13 +489,15 @@ def main():
     parser.add_argument('--hdd-root', type=Path, required=True)
     parser.add_argument('--settings-receipt', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True, help='fresh private ignored evidence directory')
-    parser.add_argument('--seconds', type=int, default=15)
+    parser.add_argument('--seconds', type=int, help='ordinary deadline, default 15 and maximum 60; full-intro is fixed at 120')
     parser.add_argument('--latest-frame', action='store_true', help='overwrite the owned frame.ppm every 120 SDK capture calls instead of first-nonblack capture')
     parser.add_argument('--loopback-sockets', action='store_true', help='enable native host sockets only with the proven reserved loopback settings')
     parser.add_argument('--movies', action='store_true', help='enable the three movie switches together; requires mage_g and a verified movie_playback=true build receipt')
+    parser.add_argument('--full-intro', action='store_true', help='fixed 120-second headless/no-input offline movie diagnostic; requires --image mage_g --movies')
     args = parser.parse_args()
     result = probe(args.binary, args.elf, args.image, args.disc_root, args.hdd_root,
-                   args.settings_receipt, args.output, args.seconds, args.loopback_sockets, args.latest_frame, args.movies)
+                   args.settings_receipt, args.output, args.seconds, args.loopback_sockets, args.latest_frame, args.movies,
+                   full_intro=args.full_intro)
     print(json.dumps({key: result[key] for key in ('pid', 'owned_process_group', 'exit_code', 'timed_out',
                                                   'log_limit_reached', 'reaped', 'elapsed_seconds', 'errors')}, indent=2))
     return 0 if result['exit_code'] == 0 and not result['errors'] and not result['timed_out'] and not result['log_limit_reached'] else 1

@@ -9,9 +9,9 @@ The supported default remains retail v1.0. The 2.12 branch now has an explicit
 experimental native build, with separate original-code modules and source-bound
 launcher adapters. Its launcher and engine compile and link. The original launcher has completed
 authentication, all four patch-level checks and its engine-spawn request against
-an isolated protocol-1793 server. The engine renders its initial Sony intro, completes the THX movie and advances
-into the MAG intro; menu progression, character creation and login acceptance
-remain unproven. Do not apply v1 sign-in, controls,
+an isolated protocol-1793 server. The engine completes THX and the MAG intro and renders the title screen with
+its original Continue prompt. Progression beyond that screen, character creation
+and login acceptance remain unproven. Do not apply v1 sign-in, controls,
 native SPU/Edge or renderer adapters to the new images.
 
 ## Inputs and isolated paths
@@ -164,11 +164,19 @@ reference publication. That is an executed failure, not a supported movie mode.
 The offline probe's explicit `--movies --image mage_g` mode requires that verified
 build capability and enables timed Sail, ATRAC presentation and checked GCM
 references together. It retains the same closed-loopback, headless, muted,
-no-input and bounded-cleanup behavior. A bounded offline run completed all 179 THX pictures, performed the original
-close/finalize and advanced into the MAG intro. A separate run of the same
-binary stopped after opening THX, so startup stability remains unproven. Movie
-decoding or a rendered intro alone does not establish menu, character or login
-acceptance.
+no-input and bounded-cleanup behavior. A bounded offline run completed all 179 THX pictures and all 1,806 MAG intro
+pictures, performed the original close/finalize and rendered the original title
+screen with its Continue prompt. Separate runs of the same binary stopped at
+earlier startup boundaries, so startup stability remains unproven. This title
+screen does not establish character or login acceptance.
+
+For a complete natural intro, `--image mage_g --movies --full-intro` selects a
+fixed 120-second offline diagnostic. The 1,806-picture MAG movie plus THX and
+original startup exceed the ordinary one-minute probe budget. This explicit mode
+keeps input disabled, checks the decoder and picture-capture receipts and retains
+owned cleanup and the log cap. Omit `--seconds`, or supply exactly `120`; other
+overrides reject. Ordinary offline, visible, connected and session probes retain
+their existing limits.
 
 ## Offline SPU audit
 

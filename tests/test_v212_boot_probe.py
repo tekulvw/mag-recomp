@@ -207,6 +207,61 @@ else:
             self.assertFalse(result['group_cleanup_verified'])
             self.assertTrue(any('signal denial' in error for error in result['errors']))
 
+    @unittest.skipUnless(os.name == 'posix' and hasattr(os, 'waitid'), 'POSIX waitid required')
+    def test_post_kill_teardown_observation_waits_before_reap_without_hiding_survivors(self):
+        original_popen=subprocess.Popen
+        original_killpg=os.killpg
+        for persistent in (False,True):
+            with self.subTest(persistent=persistent),tempfile.TemporaryDirectory() as td:
+                state={'pid':None,'killed':False,'post_kill_observations':0,'observations_at_wait':[]}
+                def launch(*args,**kwargs):
+                    if args[0][0] != sys.executable:
+                        return original_popen(*args,**kwargs)
+                    child=original_popen(*args,**kwargs);state['pid']=child.pid
+                    original_wait=child.wait
+                    def wait(*a,**kw):
+                        state['observations_at_wait'].append(state['post_kill_observations'])
+                        return original_wait(*a,**kw)
+                    child.wait=wait
+                    return child
+                def killpg(group,kind):
+                    original_killpg(group,kind)
+                    if kind==signal.SIGKILL:state['killed']=True
+                def metadata(*args,**kwargs):
+                    self.assertEqual(args[0],['/bin/ps','-axo','pid=,pgid=,stat='])
+                    if state['killed']:
+                        state['post_kill_observations']+=1
+                        if not persistent and state['post_kill_observations']>=4:return ''
+                    return f"{state['pid']} {state['pid']} S\n"
+                code='import signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);print("synthetic teardown",flush=True);time.sleep(30)'
+                with patch.object(probe.subprocess,'Popen',side_effect=launch), \
+                     patch.object(probe.subprocess,'check_output',side_effect=metadata), \
+                     patch.object(probe.os,'killpg',side_effect=killpg):
+                    result=probe.run_owned([sys.executable,'-c',code],{},Path(td)/'probe',seconds=1)
+                self.assertTrue(result['kill_sent'] and result['reaped'])
+                self.assertEqual(result['exit_code'],-signal.SIGKILL)
+                self.assertEqual(result['errors'],[])
+                self.assertEqual(result['group_cleanup_verified'],not persistent)
+                self.assertGreaterEqual(state['observations_at_wait'][0],4)
+                self.assertLess(result['elapsed_seconds'],5)
+                self.assertEqual(result['live_group_after_cleanup'],[state['pid']] if persistent else [])
+                self.assertIn('synthetic teardown',(Path(td)/'probe/console.log').read_text())
+
+    @unittest.skipUnless(os.name == 'posix' and hasattr(os, 'waitid'), 'POSIX waitid required')
+    def test_focus_checked_mailbox_metadata_requires_visible_mode(self):
+        with tempfile.TemporaryDirectory() as td:
+            output=Path(td)/'visible'
+            result=probe.run_owned([sys.executable,'-c','print("synthetic mailbox lifecycle only")'],
+                {},output,seconds=1,headless=False,input_mode='focus_checked_mailbox')
+            self.assertEqual(result['input'],'focus_checked_mailbox')
+            self.assertTrue(result['automated_input'])
+            self.assertFalse(result['headless']);self.assertTrue(result['visible'])
+            self.assertTrue(result['group_cleanup_verified'] and result['reaped'])
+            with self.assertRaises(ValueError):
+                probe.run_owned(['never-started'],{},Path(td)/'rejected',1,
+                    headless=True,input_mode='focus_checked_mailbox')
+            self.assertFalse((Path(td)/'rejected').exists())
+
     def test_invalid_budget_rejects_before_process_or_output(self):
         with tempfile.TemporaryDirectory() as td:
             for seconds in [0, 61, True, float('nan')]:
