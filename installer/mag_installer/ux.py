@@ -43,6 +43,12 @@ def space_summary(summary):
 
 def format_event(event: dict) -> str:
     name = event.get('event', 'progress')
+    if name == 'v212-prepared':
+        guide = event['decryption']
+        return '\n'.join(['2.12 data prepared.',
+                          f"Installation: {event['installation']}",
+                          f"Decryption workspace: {event['decrypted_directory']}",
+                          guide['message'], *guide['commands']])
     if name == 'stage-start':
         return {'validate': 'Checking input version', 'acquire': 'Preparing pinned tools',
                 'generate': 'Generating local files', 'build': 'Building locally',

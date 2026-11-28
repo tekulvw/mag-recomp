@@ -484,6 +484,10 @@ class UpdateRefusalTests(UpdateFixture, unittest.TestCase):
             root = Path(temp).resolve(); source = root / 'inputs'; self.inputs(source)
             output = self.legacy(root); cache = root / 'cache'
             self.setup_host(stack, 'macos-arm64', '0.16.0')
+            # This fixture builds only tiny synthetic files. Capacity refusal has
+            # its own tests; a developer's free disk must not decide migration.
+            usage = shutil.disk_usage(root)
+            stack.enter_context(patch.object(updating.shutil, 'disk_usage', return_value=usage._replace(free=100 * updating.GIB)))
             player_build.update(root, output, cache, source=source)
             self.assertEqual(updating.app_version(output / 'MAG.app', 'macos-arm64'), '0.16.0')
             self.assertEqual((output / 'home/gamedata/save.dat').read_text(), 'synthetic save')

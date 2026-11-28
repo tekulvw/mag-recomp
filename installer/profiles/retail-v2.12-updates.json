@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "target": "retail-v2.12",
+  "base_url": "https://action-update-pkgs-035326208058-us-west-2-an.s3.us-west-2.amazonaws.com/",
+  "update_pkg": {
+    "name": "UP9000-BCUS98110_00-MAGPATCH00000001-A0212-V0100-PE.pkg",
+    "size": 36198816,
+    "sha256": "428e422ef55955f8d6de4c9489250788d038c6e56bd9c5f9929358ce734670c3"
+  },
+  "patches": [
+    {
+      "name": "patch_r000000_445230.psarc",
+      "sha256": "9039e71359bb253cc64ebcb0350e7ab511b62c3fcb48164d08328cf3be65f61e",
+      "member_count": 17156,
+      "requires": 0,
+      "provides": 445230,
+      "size": 1397283797
+    },
+    {
+      "name": "patch_r445230_465304.psarc",
+      "sha256": "e257098c92b144c20fa8cb216ba48dbfd6d4ba749bb4ce6d28ed2312cbb8a7bc",
+      "member_count": 886,
+      "requires": 445230,
+      "provides": 465304,
+      "size": 163343555
+    },
+    {
+      "name": "patch_r465304_467225.psarc",
+      "sha256": "2ab2276a7c0376d908f1233b5a867dabcfc6a2b18621970fc1b9a659582216eb",
+      "member_count": 4,
+      "requires": 465304,
+      "provides": 467225,
+      "size": 684130
+    },
+    {
+      "name": "patch_r467225_489979.psarc",
+      "sha256": "b5aa3361c57ba1c021b4caf705ba549b223a9503d77b282c7562c85237964b4d",
+      "member_count": 69,
+      "requires": 467225,
+      "provides": 489979,
+      "size": 40166221
+    }
+  ]
+}
