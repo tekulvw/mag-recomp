@@ -4,7 +4,7 @@ The MAG folder holds MAG.app (MAG\\MAG.exe on Windows, MAG/MAG on Linux), the ga
 game reads (game/, hard-linked from the build workspace where the volume allows) and, once
 played, home/ and logs/. Nothing in it refers to the build workspace, so it keeps working when
 it is moved or the build folder is deleted. This packages no account data and runs no game.
-Developer ID signing is deferred.
+Developer ID signing is deferred. Retail 2.12 copies its verified disc and writable HDD layout.
 """
 from __future__ import annotations
 import hashlib
@@ -17,6 +17,7 @@ import shutil
 import subprocess
 
 from .model import InstallerError
+from .native_package_target import DISC_DATA, UPDATE_TARGET, load_package_inputs, stage_update
 from .safety import Cancellation, contained, file_digest
 
 
@@ -85,6 +86,15 @@ _LAUNCHER = r'''
 #import <AppKit/AppKit.h>
 #import <CommonCrypto/CommonDigest.h>
 #include "player_reports.h"
+#include "supervisor_config.h"
+#ifndef MAG_TARGET_V212
+#define MAG_TARGET_LAUNCHER_GUEST "/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN"
+#define MAG_TARGET_ENGINE_GUEST "/dev_bdvd/PS3_GAME/USRDIR/bin/mage_g.self"
+#define MAG_TARGET_KEY_ADDRESS 0x32A660
+#define MAG_TARGET_LAUNCHER_ELF "PS3_GAME/USRDIR/EBOOT.elf"
+#define MAG_TARGET_ENGINE_ELF "PS3_GAME/USRDIR/bin/mage_g.elf"
+#define MAG_TARGET_ENGINE_SELF "PS3_GAME/USRDIR/bin/mage_g.self"
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/file.h>
@@ -107,7 +117,7 @@ static NSString *keyHash(NSString *p) {
  uint64_t off=be(b+32,8),size=be(b+54,2),count=be(b+56,2);
  if(size!=56||off>d.length||count>(d.length-off)/size)fail(@"Invalid ELF program headers");
  for(uint64_t i=0;i<count;i++){const unsigned char *s=b+off+i*size;uint64_t file=be(s+8,8),va=be(s+16,8),len=be(s+32,8);
- if(be(s,4)==1&&va<=0x32A660&&len>=16&&0x32A670-va<=len){uint64_t at=file+0x32A660-va;if(at>d.length||d.length-at<16)fail(@"Invalid key segment");return hashData([d subdataWithRange:NSMakeRange(at,16)]);}}
+ if(be(s,4)==1&&va<=MAG_TARGET_KEY_ADDRESS&&len>=16&&MAG_TARGET_KEY_ADDRESS-va<=len-16){uint64_t delta=MAG_TARGET_KEY_ADDRESS-va;if(file>d.length||delta>d.length-file||d.length-file-delta<16)fail(@"Invalid key segment");return hashData([d subdataWithRange:NSMakeRange(file+delta,16)]);}}
  fail(@"Launcher key segment unavailable");return nil;
 }
 // After the game exits: the note the game's ticket refill left when a sign-in was refused or
@@ -159,16 +169,44 @@ int main(int argc,char **argv) { @autoreleasepool {
  NSString *(^inApp)(NSString *)=^NSString *(NSString *p){return [app stringByAppendingPathComponent:p].stringByStandardizingPath;};
  // The game files live in the MAG folder beside the app, named relative to it.
  id game=m[@"game"];if(![game isKindOfClass:NSString.class]||![game length]||[game isAbsolutePath])fail(@"Invalid local manifest");
- NSString *vfs=inApp(game);BOOL folder=NO;
+ NSString *data=inApp(game);
+#ifdef MAG_TARGET_V212
+ if(![m[@"retail_target"] isEqual:@MAG_TARGET_NAME]||![m[@"content_profile"] isEqual:@MAG_TARGET_NAME]||
+    ![m[@"content_profile_sha256"] isEqual:@MAG_TARGET_PROFILE_SHA256]||
+    ![m[@"launcher_self_sha256"] isEqual:@MAG_TARGET_LAUNCHER_SELF_SHA256]||
+    ![m[@"installation_receipt_sha256"] isEqual:@MAG_TARGET_INSTALLATION_RECEIPT_SHA256]||
+    ![m[@"pace_prx_sha256"] isEqual:@MAG_TARGET_PACE_PRX_SHA256]||![m[@"experimental"] isEqual:@YES])
+  fail(@"Incorrect retail 2.12 package manifest");
+ NSString *vfs=[data stringByAppendingPathComponent:@MAG_TARGET_DISC];
+ NSString *hdd=[data stringByAppendingPathComponent:@MAG_TARGET_HDD];
+#else
+ NSString *vfs=data;
+#endif
+ BOOL folder=NO;
  if(![NSFileManager.defaultManager fileExistsAtPath:[vfs stringByAppendingPathComponent:@"PS3_GAME"] isDirectory:&folder]||!folder)
   fail([@"The game files are missing. Keep the game folder beside MAG.app: " stringByAppendingString:vfs]);
  NSString *launcher=inApp(m[@"launcher"]),*engine=inApp(m[@"engine"]);
- NSString *launcherElf=[vfs stringByAppendingPathComponent:@"PS3_GAME/USRDIR/EBOOT.elf"];
- NSString *engineElf=[vfs stringByAppendingPathComponent:@"PS3_GAME/USRDIR/bin/mage_g.elf"];
- NSString *engineSelf=[vfs stringByAppendingPathComponent:@"PS3_GAME/USRDIR/bin/mage_g.self"];
+ NSString *launcherElf=[data stringByAppendingPathComponent:@MAG_TARGET_LAUNCHER_ELF];
+ NSString *engineElf=[data stringByAppendingPathComponent:@MAG_TARGET_ENGINE_ELF];
+ NSString *engineSelf=[data stringByAppendingPathComponent:@MAG_TARGET_ENGINE_SELF];
+#ifdef MAG_TARGET_V212
+ check(inApp(@"Contents/Resources/package-receipts/launcher.json"),@MAG_TARGET_LAUNCHER_RECEIPT_SHA256);
+ check(inApp(@"Contents/Resources/package-receipts/engine.json"),@MAG_TARGET_ENGINE_RECEIPT_SHA256);
+#endif
  NSDictionary *lr=json(inApp(@"Contents/Resources/package-receipts/launcher.json"),2097152),*er=json(inApp(@"Contents/Resources/package-receipts/engine.json"),2097152);
  if(![lr[@"image_name"] isEqual:@"EBOOT"]||![er[@"image_name"] isEqual:@"mage_g"])fail(@"Incorrect image receipts");
  check(launcher,lr[@"binary_sha256"]);check(engine,er[@"binary_sha256"]);check(launcherElf,lr[@"elf_sha256"]);check(engineElf,er[@"elf_sha256"]);check(engineSelf,m[@"engine_self_sha256"]);
+#ifdef MAG_TARGET_V212
+ for(NSDictionary *receipt in @[lr,er]){
+  if(![receipt[@"target"] isEqual:@MAG_TARGET_NAME]||![receipt[@"content_profile_sha256"] isEqual:@MAG_TARGET_PROFILE_SHA256])
+   fail(@"Incorrect retail 2.12 package receipts");
+ }
+ check([data stringByAppendingPathComponent:@MAG_TARGET_LAUNCHER_SELF],@MAG_TARGET_LAUNCHER_SELF_SHA256);
+ check([data stringByAppendingPathComponent:@MAG_TARGET_INSTALLATION_RECEIPT],@MAG_TARGET_INSTALLATION_RECEIPT_SHA256);
+ check([data stringByAppendingPathComponent:@MAG_TARGET_PACE_PRX],@MAG_TARGET_PACE_PRX_SHA256);
+ NSString *key=keyHash(launcherElf);
+ if(![key isEqual:@MAG_TARGET_KEY_SHA256])fail(@"Incorrect retail 2.12 launcher key identity");
+#endif
  if(verifying){printf("MAG install verified\n");return 0;}
  // Held (shared) for this launch's whole life. An in-place update takes it exclusively, so it never
  // replaces the app while MAG runs, and MAG does not start while it does (installer update.py).
@@ -180,7 +218,13 @@ int main(int argc,char **argv) { @autoreleasepool {
  NSString *logs=[root stringByAppendingPathComponent:[@"logs/launch-" stringByAppendingString:token]];
  if(![NSFileManager.defaultManager createDirectoryAtPath:logs withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:nil])fail(@"Cannot create launch log directory");
  NSString *request=[logs stringByAppendingPathComponent:@"handoff-request.json"];
- NSMutableDictionary *env=[NSMutableDictionary dictionaryWithDictionary:@{@"PATH":@"/usr/bin:/bin",@"HOME":[root stringByAppendingPathComponent:@"home"],@"LANG":@"en_US.UTF-8",@"PS3_VFS_ROOT":vfs,@"PS3_BOOT_PATH":@"/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN",@"PS3_HLE_UNRESOLVED":@"halt",@"PS3_SYSCALL_UNRESOLVED":@"halt",@"MAG_HANDOFF_REQUEST":request,@"MAG_HANDOFF_TOKEN":token,@"MAG_ENGINE_BINARY":engine,@"MAG_ENGINE_BINARY_SHA256":er[@"binary_sha256"],@"MAG_ENGINE_ELF":engineElf,@"MAG_ENGINE_ELF_SHA256":er[@"elf_sha256"],@"MAG_ENGINE_SELF":engineSelf,@"MAG_ENGINE_SELF_SHA256":m[@"engine_self_sha256"],@"MAG_ENGINE_KEY_SHA256":keyHash(launcherElf)}];
+#ifndef MAG_TARGET_V212
+ NSString *key=keyHash(launcherElf);
+#endif
+ NSMutableDictionary *env=[NSMutableDictionary dictionaryWithDictionary:@{@"PATH":@"/usr/bin:/bin",@"HOME":[root stringByAppendingPathComponent:@"home"],@"LANG":@"en_US.UTF-8",@"PS3_VFS_ROOT":vfs,@"PS3_BOOT_PATH":@MAG_TARGET_LAUNCHER_GUEST,@"PS3_HLE_UNRESOLVED":@"halt",@"PS3_SYSCALL_UNRESOLVED":@"halt",@"MAG_HANDOFF_REQUEST":request,@"MAG_HANDOFF_TOKEN":token,@"MAG_ENGINE_BINARY":engine,@"MAG_ENGINE_BINARY_SHA256":er[@"binary_sha256"],@"MAG_ENGINE_ELF":engineElf,@"MAG_ENGINE_ELF_SHA256":er[@"elf_sha256"],@"MAG_ENGINE_SELF":engineSelf,@"MAG_ENGINE_SELF_SHA256":m[@"engine_self_sha256"],@"MAG_ENGINE_KEY_SHA256":key}];
+#ifdef MAG_TARGET_V212
+ env[@"PS3_HDD0_ROOT"]=hdd;
+#endif
  // Required runtime defaults recorded at packaging (movie playback for decoder builds).
  NSDictionary *defaults=m[@"environment"]?:@{};if(![defaults isKindOfClass:NSDictionary.class])fail(@"Invalid runtime defaults");
  for(NSString *k in defaults){if(![k isKindOfClass:NSString.class]||![k hasPrefix:@"PS3RECOMP_"]||![defaults[k] isKindOfClass:NSString.class])fail(@"Invalid runtime defaults");env[k]=defaults[k];}
@@ -207,25 +251,30 @@ int main(int argc,char **argv) { @autoreleasepool {
   if(const char *h=getenv("HOME");h&&*h=='/')s.redaction.homes.push_back(h);
   report.self=NSBundle.mainBundle.executablePath.fileSystemRepresentation;report.active=true;
   mag::reports::start_session(s,report.self);}
- env[@"MAG_PLAYER_OVERLAY_ROOT"]=ownedOverlay;env[@"MAG_PLAYER_SETUP"]=@"1";
+ env[@"MAG_PLAYER_OVERLAY_ROOT"]=ownedOverlay;
+#ifndef MAG_TARGET_V212
+ env[@"MAG_PLAYER_SETUP"]=@"1";
+#endif
  env[@"MAG_PLAYER_LOGS_ROOT"]=[root stringByAppendingPathComponent:@"logs"];  // MAG Settings' Debug page: Open logs folder
  // Setup opens at every launch. --no-prompt, or MAG_SKIP_SETUP=1 from the caller, skips it (automation);
  // --settings (or Option, now redundant) still forces it.
  BOOL showSettings=(NSEvent.modifierFlags & NSEventModifierFlagOption)!=0,skipSetup=NO;
  for(int i=1;i<argc;i++){if(!strcmp(argv[i],"--settings"))showSettings=YES;else if(!strcmp(argv[i],"--no-prompt"))skipSetup=YES;}
  const char *callerSkip=getenv("MAG_SKIP_SETUP");if(callerSkip&&*callerSkip&&strcmp(callerSkip,"0"))skipSetup=YES;
+#ifndef MAG_TARGET_V212
  if(showSettings)env[@"MAG_PLAYER_SHOW_SETTINGS"]=@"1";else if(skipSetup)env[@"MAG_SKIP_SETUP"]=@"1";
+#endif
  // MAG_SOCIAL=0 from the caller: no friends or presence (docs/player-social.md).
  const char *callerSocial=getenv("MAG_SOCIAL");if(callerSocial&&!strcmp(callerSocial,"0"))env[@"MAG_SOCIAL"]=@"0";
  int result=run(launcher,launcherElf,logs,env,[logs stringByAppendingPathComponent:@"launcher.log"]);
  report.session.launcher_exit=result;
  if(result!=90){signInNotice(ownedOverlay,logs,skipSetup);return result;}
- NSDictionary *expected=@{@"version":@1,@"token":token,@"guest_path":@"/dev_bdvd/PS3_GAME/USRDIR/bin/mage_g.self",@"kind":@"mage_g"};
+ NSDictionary *expected=@{@"version":@1,@"token":token,@"guest_path":@MAG_TARGET_ENGINE_GUEST,@"kind":@"mage_g"};
  if(![json(request,4096) isEqual:expected])fail(@"Engine handoff request identity mismatch");
  check(engine,er[@"binary_sha256"]);check(engineElf,er[@"elf_sha256"]);check(engineSelf,m[@"engine_self_sha256"]);
  for(NSString *k in env.allKeys.copy)if([k hasPrefix:@"MAG_HANDOFF_"]||[k hasPrefix:@"MAG_ENGINE_"])[env removeObjectForKey:k];
  [env removeObjectForKey:@"MAG_PLAYER_SETUP"];[env removeObjectForKey:@"MAG_PLAYER_SHOW_SETTINGS"];[env removeObjectForKey:@"MAG_SKIP_SETUP"];
- env[@"PS3_BOOT_PATH"]=@"/dev_bdvd/PS3_GAME/USRDIR/bin/mage_g.self";
+ env[@"PS3_BOOT_PATH"]=@MAG_TARGET_ENGINE_GUEST;
  report.session.engine_exit=run(engine,engineElf,logs,env,[logs stringByAppendingPathComponent:@"engine.log"]);
  signInNotice(ownedOverlay,logs,skipSetup);
  return (int)report.session.engine_exit;
@@ -285,7 +334,7 @@ def product_version(workspace):
 
 # The game files' folder inside the MAG folder, and where the build workspace keeps them.
 GAME_FOLDER = 'game'
-WORKSPACE_GAME = 'local/retail-v1.0'
+WORKSPACE_GAME = DISC_DATA
 
 
 def check_workspace(workspace, folder):
@@ -304,24 +353,40 @@ def check_workspace(workspace, folder):
     return workspace, folder
 
 
-def stage_game(workspace, folder, token, events):
-    """Place the game files in <MAG folder>/game: hard links to the workspace's copies where the
-    volume allows, else copies. The firmware and everything else the build used stay behind."""
+def stage_game(workspace, folder, token, events, inputs=None):
+    """Stage the selected retail game's data and runtime ELFs in <MAG folder>/game."""
     from .native_build import link_tree
-    counts = link_tree(contained(workspace, WORKSPACE_GAME), folder / GAME_FOLDER, token)
+    game = folder / GAME_FOLDER
+    if inputs is not None and inputs.target == UPDATE_TARGET:
+        game.mkdir()
+        counts = stage_update(inputs, game, token)
+    else:
+        counts = link_tree(contained(workspace, WORKSPACE_GAME), game, token)
     events({'event': 'game-files-staged', **counts,
             'message': f'Game files in the MAG folder: {counts["linked"]} linked, {counts["copied"]} copied'})
-    return folder / GAME_FOLDER
+    return game
 
 
-def package_receipt(record, binary, source_receipt, token):
+def package_receipt(record, binary, source_receipt, token, inputs=None):
     """Bind the packaged bytes to the build's receipt by digest. The build's receipt itself stays
     in the build folder: it records build-machine paths, which the MAG folder must not carry."""
     result = {key: record[key] for key in ('image_name', 'elf_sha256', 'sdk_revision')}
     result.update(binary_sha256=_digest(binary, token), kind='local-packaged-native',
                   source_receipt_sha256=_digest(source_receipt, token),
                   original_binary_sha256=record['binary_sha256'])
+    if inputs is not None and inputs.target == UPDATE_TARGET:
+        result.update(target=inputs.target, content_profile_sha256=inputs.profile_sha256,
+                      experimental=True)
     return result
+
+
+def target_supervisor_config(inputs, resources, token, wide_literal=None):
+    config = inputs.supervisor_config(wide_literal)
+    if inputs.target == UPDATE_TARGET:
+        for role in ('launcher', 'engine'):
+            sha256 = _digest(resources / 'package-receipts' / (role + '.json'), token)
+            config += f'#define MAG_TARGET_{role.upper()}_RECEIPT_SHA256 "{sha256}"\n'
+    return config
 
 
 def package(config, workspace, destination, token=None, events=None):
@@ -342,25 +407,11 @@ def package(config, workspace, destination, token=None, events=None):
     if destination.exists() or destination.is_symlink(): raise InstallerError('App destination already exists')
     if destination.suffix != '.app' or not destination.parent.is_dir(): raise InstallerError('Choose a new .app in the new MAG folder')
     workspace, folder = check_workspace(workspace, destination.parent)
-    manifest = json.loads(contained(workspace, 'profiles/retail-v1.0.json').read_text(encoding='utf-8'))
-    framework = json.loads(contained(workspace, 'profiles/framework.json').read_text(encoding='utf-8'))
-    records, originals = {}, {}
-    for role, folder_name, image in [('launcher', 'build', 'EBOOT'), ('engine', 'build-engine', 'mage_g')]:
-        binary = _ordinary(contained(workspace, folder_name + '/MagRecomp'))
-        receipt = _ordinary(binary.with_suffix('.receipt.json'))
-        record = json.loads(receipt.read_text(encoding='utf-8')); expected = manifest['images'][image]
-        if (record.get('binary_sha256') != _digest(binary, token) or record.get('elf_sha256') != expected['elf_sha256'] or record.get('image_name') != image):
-            raise InstallerError(f'Native source receipt mismatch: {receipt}')
-        if record.get('sdk_revision') not in set(framework['strict_runtime_revisions']) & set(framework['strict_hle_runtime_revisions']):
-            raise InstallerError('Packaged runtime must support strict syscall/HLE policies')
-        relative = WORKSPACE_GAME + '/PS3_GAME/USRDIR/' + ('EBOOT.elf' if role == 'launcher' else 'bin/mage_g.elf')
-        elf = _ordinary(contained(workspace, relative))
-        if _digest(elf, token) != record['elf_sha256']:
-            raise InstallerError(f'Native runtime ELF identity mismatch: {elf}')
-        records[role], originals[role] = record, (binary, receipt)
+    inputs = load_package_inputs(config, workspace, 'MagRecomp', token)
+    manifest, records, originals = inputs.manifest, inputs.records, inputs.originals
     destination.mkdir(mode=0o700)
     try:
-        game = stage_game(workspace, folder, token, events)
+        game = stage_game(workspace, folder, token, events, inputs)
         macos = destination/'Contents/MacOS'; macos.mkdir(parents=True)
         resources = destination/'Contents/Resources'; resources.mkdir()
         libs = destination/'Contents/Frameworks'; libs.mkdir()
@@ -411,20 +462,21 @@ def package(config, workspace, destination, token=None, events=None):
                    'launcher':'Contents/MacOS/MagRecomp','engine':'Contents/MacOS/MagEngine',
                    'engine_self_sha256':manifest['images']['mage_g']['source_sha256'],
                    'signing':'local-ad-hoc','adjustments':adjustments,
-                   'environment':playback_environment(records)}
+                   'environment':playback_environment(records), **inputs.runtime_metadata}
         if isinstance(config.get('build_options'), dict):
             # What this app was built with (no paths), so updating it keeps the same options.
             runtime['build_options'] = config['build_options']
         for role, name in [('launcher','MagRecomp'),('engine','MagEngine')]:
             # A distinct package receipt binds transformed bytes and the build's
             # immutable source receipt; it does not rewrite the source build.
-            record = package_receipt(records[role], macos/name, originals[role][1], token)
+            record = package_receipt(records[role], macos/name, originals[role][1], token, inputs)
             (package_receipts/(role+'.json')).write_text(json.dumps(record,indent=2)+'\n',encoding='utf-8')
         (resources/'runtime.json').write_text(json.dumps(runtime,indent=2)+'\n',encoding='utf-8')
         # The supervisor and the report, portal and gzip sources it builds with, from the
         # workspace's own source (removed again: the app carries only the binary).
         scratch=resources/'supervisor-build'; scratch.mkdir()
         source=scratch/'launcher.mm'; source.write_text(_LAUNCHER,encoding='utf-8')
+        (scratch/'supervisor_config.h').write_text(target_supervisor_config(inputs, resources, token), encoding='utf-8')
         for name in SUPERVISOR_SOURCES:
             shutil.copyfile(_ordinary(contained(workspace,'src/'+name)),scratch/name)
         supervisor=macos/'MAG'

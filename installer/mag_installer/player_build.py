@@ -108,6 +108,28 @@ def locate_inputs(source, firmware=None):
     return {key: str(value) for key, value in selected.items()}
 
 
+def locate_v212_inputs(source, firmware=None, decrypted_dir=None):
+    from .v212_prepare import decrypted_directory
+    installation = Path(source).expanduser().absolute()
+    if installation.is_symlink() or not installation.is_dir():
+        raise InstallerError('Choose the verified 2.12 installation made by Prepare 2.12.')
+    installation = installation.resolve()
+    prepared = Path(decrypted_dir).expanduser().absolute() if decrypted_dir else decrypted_directory(installation)
+    if decrypted_dir is None and not prepared.exists():
+        prepared = installation / 'dev_hdd0/game/BCUS98110'
+    selected = {'retail_target': 'retail-v2.12', 'installation': str(installation),
+                'eboot_elf': str(prepared / 'USRDIR/EBOOT.elf'),
+                'engine_elf': str(prepared / 'USRDIR/bin/mage_g.elf'),
+                'pace_prx': str(prepared / 'USRDIR/bin/libpace_g.prx'),
+                'firmware': str(Path(firmware).expanduser().absolute() if firmware else installation.parent / 'firmware/libsre.prx')}
+    missing = [value for key, value in selected.items() if key not in ('retail_target', 'installation')
+               and (not Path(value).is_file() or Path(value).is_symlink())]
+    if missing:
+        raise InstallerError('Prepare and decrypt the updated 2.12 inputs with your own RPCS3 first: ' + ', '.join(missing)
+                             + '. Use prepare-v212 or the Prepare 2.12 window for the exact commands.')
+    return selected
+
+
 def _load_kit(root, record, destination, cache, token, events):
     from .tools import acquire
     from .managed_tools import extract_managed
@@ -124,6 +146,7 @@ def _load_kit(root, record, destination, cache, token, events):
     try:
         metadata = json.loads((destination / 'KIT.json').read_text(encoding='utf-8'))
         kit = {key: metadata[key] for key in ('schema_version', 'source_tree', 'sdks', 'jobs', 'native_graphics')}
+        if 'retail_target' in metadata: kit['retail_target'] = metadata['retail_target']
         for item in metadata['source_inventory']:
             path = contained(contained(destination, kit['source_tree']), item['path'])
             found_size, found_hash = file_digest(path, token, item['size'])
@@ -136,6 +159,13 @@ def _load_kit(root, record, destination, cache, token, events):
 
 def _binding(inputs, record, token):
     identities = {}
+    if inputs.get('retail_target') == 'retail-v2.12':
+        files = {key: Path(inputs[key]) for key in ('eboot_elf', 'engine_elf', 'pace_prx', 'firmware')}
+        files['installation-receipt'] = Path(inputs['installation']) / 'installation-receipt.json'
+        for key, path in files.items():
+            size, digest = file_digest(path, token)
+            identities[key] = {'path': str(path.resolve()), 'size': size, 'sha256': digest}
+        return {'host': record['host'], 'kit': record['kit'], 'inputs': identities, 'retail_target': 'retail-v2.12'}
     disc = Path(inputs['disc_root'])
     files = {**{key: Path(inputs[key]) for key in ('eboot_elf', 'engine_elf', 'firmware')},
              **{name: disc / name for name in ('PARAM.SFO', 'USRDIR/EBOOT.BIN', 'USRDIR/bin/mage_g.self')}}
@@ -143,6 +173,17 @@ def _binding(inputs, record, token):
         size, digest = file_digest(path, token)
         identities[key] = {'path': str(path.resolve()), 'size': size, 'sha256': digest}
     return {'host': record['host'], 'kit': record['kit'], 'input_identities': record.get('input_identities'), 'inputs': identities}
+
+
+def validate_target_kit(kit, root, target):
+    if kit.get('retail_target', 'retail-v1.0') != target:
+        raise InstallerError('The source kit target differs from the requested installation.')
+    if target == 'retail-v2.12':
+        runtime = kit['sdks']['runtime']
+        path = contained(contained(root, runtime['path']), 'runtime/prx/prx_loader.h')
+        if not path.is_file() or b'#define PRX_LOADED_EXPORT_LIMIT ' not in path.read_bytes():
+            raise InstallerError('The source kit runtime lacks the typed loaded-library API required by original '
+                                 'libpace_g. A reviewed 2.12 SDK pin is required before building; the current MAG was not changed.')
 
 
 BUILD_SUFFIX = '-build'
@@ -404,7 +445,7 @@ def _publish(output, build, status, name):
 
 
 def install(root, source, output, cache, token=None, events=None, retry=False, jobs=None, voice=None, firmware=None,
-            _update=None):
+            _update=None, retail_target='retail-v1.0', decrypted_dir=None):
     """firmware: the decrypted firmware module the player chose, else firmware/libsre.prx next to PS3_GAME.
     jobs: the compile job count the player chose (a number, or 'auto' for this computer's
     default); None uses the remembered choice or the default (build_jobs.py). Checked first.
@@ -421,9 +462,16 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
             stages.append((event['stage'], time.monotonic()))
         reported(event)
     root, source, output, cache = (Path(p).expanduser().absolute() for p in (root, source, output, cache))
+    if retail_target not in ('retail-v1.0', 'retail-v2.12'):
+        raise InstallerError('Choose retail-v1.0 or the explicit experimental retail-v2.12 target.')
+    v212 = retail_target == 'retail-v2.12'
     from . import build_jobs, voice_option
     jobs, jobs_source = build_jobs.resolve(cache, jobs)
     environ = _update['environ'] if _update else os.environ
+    if v212:
+        if voice is True or environ.get('MAG_VOICE') == '1':
+            raise InstallerError('Voice chat is not qualified for the experimental 2.12 build; choose --no-voice.')
+        voice = False
     if _update and voice is None and voice_option.from_environment(environ) is None and _update.get('voice') is not None:
         voice, voice_source = _update['voice'], 'kept'  # the option the app being updated was built with
     else:
@@ -440,6 +488,8 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
     if legacy is not None and legacy.get('state') == 'complete' and (build.exists() or build.is_symlink()):
         raise InstallerError(f'{output} was built by an earlier installer, and {build} already exists, so its build files '
                              'cannot move there. Move that folder aside, then Build MAG again. Existing files are preserved.')
+    if v212 and legacy is not None and legacy.get('state') == 'complete':
+        raise InstallerError('This older MAG layout must first be migrated with the v1.0 installer. Then prepare and select the separate 2.12 installation; no files were changed.')
     if legacy is not None and legacy.get('state') == 'complete':
         if voice:
             # Moving it packages its finished binaries again, so it could not gain voice chat.
@@ -482,8 +532,10 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
             raise InstallerError('Output and cache must be separate directories')
     token.check()
     events({'event': 'stage-start', 'stage': 'validate', 'message': 'Checking your game files'})
-    inputs = locate_inputs(source, firmware)
+    inputs = locate_v212_inputs(source, firmware, decrypted_dir) if v212 else locate_inputs(source, firmware)
     record = _manifest(root)
+    if v212 and record.get('retail_target') != retail_target:
+        raise InstallerError('This installer carries the v1.0 source kit. Obtain the experimental 2.12 integration installer.')
     host = record.get('host', host_key())
     windows = host == 'windows-x86_64'
     linux = host == 'linux-x86_64'
@@ -492,7 +544,9 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
     x86_level = x86_level_override(environ, host)
     # Keyboard and mouse controls (mouse aim) unless MAG_GAME_CONTROLS=0; also checked before downloads.
     from .native_recipe import game_controls_enabled
-    controls = game_controls_enabled(environ)
+    controls = game_controls_enabled(environ) if not v212 else False
+    if v212 and environ.get('MAG_GAME_CONTROLS') == '1':
+        raise InstallerError('Keyboard/mouse controls are not qualified for the experimental 2.12 build.')
     # The per-user build cache (build_cache.py) unless MAG_BUILD_CACHE=0; also checked before downloads.
     from . import build_cache as build_caches
     reuse = build_caches.enabled(os.environ)
@@ -556,9 +610,14 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
                 for key, identity in binding['inputs'].items():
                     _verify_hash(identity['path'], identities[key], token)
             kit = _load_kit(root, record['kit'], kit_root, cache, token, events)
+            validate_target_kit(kit, kit_root, retail_target)
             source_tree = contained(kit_root, kit['source_tree'])
             # Hash-check prepared inputs before fetching or compiling tools.
-            _verify_identities(source_tree, Path(inputs['disc_root']), inputs, token)
+            if v212:
+                from .native_v212 import verify_inputs
+                verify_inputs(source_tree, Path(inputs['installation']), inputs, token)
+            else:
+                _verify_identities(source_tree, Path(inputs['disc_root']), inputs, token)
             checking_inputs = False
             status['preflight_rejected'] = False
             status['tools_started'] = True
@@ -698,7 +757,9 @@ def _remember(cache, source, output, host, inputs, binding, app, stages, started
         kept = installs.keep_firmware(cache, inputs['firmware'], binding['inputs']['firmware']['sha256'], token)
         installs.record(cache, output, host=host, game_folder=str(source), firmware=str(inputs['firmware']),
                         firmware_copy=kept, version=app_version(app, host), build_seconds=round(now - started, 1),
-                        stage_seconds=durations, peak_build_bytes=peak)
+                        stage_seconds=durations, peak_build_bytes=peak,
+                        **({'retail_target': inputs['retail_target'], 'decrypted_dir': str(Path(inputs['eboot_elf']).parents[1])}
+                           if inputs.get('retail_target') == 'retail-v2.12' else {}))
     except (OSError, InstallerError, KeyError, TypeError) as exc:
         events({'event': 'install-record-failed',
                 'message': f'Could not remember this build\'s inputs for later updates ({exc}). The next update asks for them.'})
@@ -900,7 +961,7 @@ def _prepare_update_folder(build, output, binding, token, events):
 
 
 def update(root, output, cache, source=None, firmware=None, token=None, events=None, jobs=None, voice=None,
-           restore_previous=False):
+           restore_previous=False, retail_target='retail-v1.0', decrypted_dir=None):
     """Update the MAG folder output in place, or (restore_previous) put back the previous app kept
     by the last update. Only the app folder is replaced; game/, home/ and logs/ stay as they are.
 
@@ -959,8 +1020,24 @@ def update(root, output, cache, source=None, firmware=None, token=None, events=N
         if kept_voice is None and status is not None and isinstance(status.get('binding'), dict):
             kept_voice = status.get('voice') is True  # an app made before build_options: its build's journal
         with _session_guard(output, host, events):
-            source, firmware = _resolve_update_inputs(root, output, cache, None if source is None else Path(source),
-                                                      None if firmware is None else Path(firmware), host, token, events)
+            if retail_target == 'retail-v2.12':
+                remembered = plan.get('remembered') or {}
+                if source is None:
+                    if remembered.get('retail_target') == retail_target:
+                        source = Path(remembered['game_folder'])
+                    elif (output / 'game/installation-receipt.json').is_file():
+                        source = output / 'game'
+                    else:
+                        raise InstallerError('Prepare the 2.12 update first, then choose its installation folder with --source. The current MAG was not changed.')
+                if firmware is None:
+                    candidate = remembered.get('firmware_copy') or remembered.get('firmware')
+                    if candidate: firmware = Path(candidate)
+                if decrypted_dir is None and remembered.get('retail_target') == retail_target:
+                    decrypted_dir = remembered.get('decrypted_dir')
+                locate_v212_inputs(source, firmware, decrypted_dir)
+            else:
+                source, firmware = _resolve_update_inputs(root, output, cache, None if source is None else Path(source),
+                                                          None if firmware is None else Path(firmware), host, token, events)
             app = output / app_name(host)
             app_bytes = updating.tree_bytes(app)
             peak = (plan['remembered'] or {}).get('peak_build_bytes')
@@ -987,7 +1064,8 @@ def update(root, output, cache, source=None, firmware=None, token=None, events=N
             return install(root, source, output, cache, token=token, events=events, jobs=jobs, voice=voice, firmware=firmware,
                            _update={'environ': environ, 'voice': kept_voice, 'prepare': prepare, 'swap': swap,
                                     'after_tools': lambda: updating.check_space(output, peak, app_bytes,
-                                                                                updating.workspace_bytes(build))})
+                                                                                updating.workspace_bytes(build))},
+                           **({'retail_target': retail_target, 'decrypted_dir': decrypted_dir} if retail_target != 'retail-v1.0' else {}))
 
 
 def _restore_previous(output, build, host, cache, write, token, events):
@@ -999,7 +1077,7 @@ def _restore_previous(output, build, host, cache, write, token, events):
     if kept is None or status is None:
         raise InstallerError(f'No previous version of MAG is kept in {build / updating.PREVIOUS}. Nothing was changed.')
     with _session_guard(output, host, events):
-        updating.verify_app(kept, host, output, token)
+        updating.verify_app(kept, host, kept.parent if (kept.parent / updating.GAME).is_dir() else output, token)
         events({'event': 'stage-start', 'stage': 'update-swap'})
         record = updating.start_swap(output, build, status, host, 'restore')
         app = updating.run_swap(output, build, status, host, write, token, events)

@@ -37,6 +37,15 @@ _SUPERVISOR = r'''
 #include <string.h>
 #include <wchar.h>
 #include "supervisor_config.h"
+#ifndef MAG_TARGET_V212
+#define MAG_TARGET_LAUNCHER_GUEST_WIDE L"/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN"
+#define MAG_TARGET_ENGINE_GUEST_WIDE L"/dev_bdvd/PS3_GAME/USRDIR/bin/mage_g.self"
+#define MAG_TARGET_ENGINE_GUEST "/dev_bdvd/PS3_GAME/USRDIR/bin/mage_g.self"
+#define MAG_TARGET_KEY_ADDRESS 0x32A660
+#define MAG_TARGET_LAUNCHER_ELF L"PS3_GAME\\USRDIR\\EBOOT.elf"
+#define MAG_TARGET_ENGINE_ELF L"PS3_GAME\\USRDIR\\bin\\mage_g.elf"
+#define MAG_TARGET_ENGINE_SELF L"PS3_GAME\\USRDIR\\bin\\mage_g.self"
+#endif
 #include "player_portal_win32.h"
 #include "player_reports_win32.h"
 #ifndef MAG_RUNTIME_DEFAULTS  /* a config written before packaged defaults existed: none */
@@ -128,10 +137,10 @@ static void key_hash(const wchar_t *path, char *out) {
     for (unsigned long long i = 0; i < count; i++) {
         const unsigned char *s = b + offset + i * size;
         unsigned long long file = be(s + 8, 8), va = be(s + 16, 8), len = be(s + 32, 8);
-        if (be(s, 4) == 1 && va <= 0x32A660 && len >= 16 && 0x32A670 - va <= len) {
-            unsigned long long at = file + 0x32A660 - va;
-            if (at > length || length - at < 16) fail(L"Invalid key segment", path);
-            sha256(b + at, 16, out); free(b); return;
+        if (be(s, 4) == 1 && va <= MAG_TARGET_KEY_ADDRESS && len >= 16 && MAG_TARGET_KEY_ADDRESS - va <= len - 16) {
+            unsigned long long delta = MAG_TARGET_KEY_ADDRESS - va;
+            if (file > length || delta > length - file || length - file - delta < 16) fail(L"Invalid key segment", path);
+            sha256(b + file + delta, 16, out); free(b); return;
         }
     }
     fail(L"Launcher key segment unavailable", path);
@@ -321,19 +330,40 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
     wchar_t vfs[MAX_PATH], launcher[MAX_PATH], engine[MAX_PATH];
     wchar_t launcher_elf[MAX_PATH], engine_elf[MAX_PATH], engine_self[MAX_PATH];
     /* The game files are in the MAG folder, beside the folder that holds MAG.exe. */
-    join(vfs, app, MAG_GAME_ROOT);
+    wchar_t data[MAX_PATH]; join(data, app, MAG_GAME_ROOT);
+#ifdef MAG_TARGET_V212
+    wchar_t hdd[MAX_PATH]; join(hdd, data, MAG_TARGET_HDD);
+    join(vfs, data, MAG_TARGET_DISC);
+#else
+    lstrcpyW(vfs, data);
+#endif
     { wchar_t probe[MAX_PATH]; join(probe, vfs, L"PS3_GAME"); DWORD kind = GetFileAttributesW(probe);
       if (kind == INVALID_FILE_ATTRIBUTES || !(kind & FILE_ATTRIBUTE_DIRECTORY))
           fail(L"The game files are missing. Keep the game folder beside the folder that holds MAG.exe", probe); }
     join(launcher, app, L"bin\\MagRecomp.exe");
     join(engine, app, L"bin\\MagEngine.exe");
-    join(launcher_elf, vfs, L"PS3_GAME\\USRDIR\\EBOOT.elf");
-    join(engine_elf, vfs, L"PS3_GAME\\USRDIR\\bin\\mage_g.elf");
-    join(engine_self, vfs, L"PS3_GAME\\USRDIR\\bin\\mage_g.self");
+    join(launcher_elf, data, MAG_TARGET_LAUNCHER_ELF);
+    join(engine_elf, data, MAG_TARGET_ENGINE_ELF);
+    join(engine_self, data, MAG_TARGET_ENGINE_SELF);
     check(launcher, MAG_LAUNCHER_SHA256); check(engine, MAG_ENGINE_SHA256);
     check(launcher_elf, MAG_LAUNCHER_ELF_SHA256); check(engine_elf, MAG_ENGINE_ELF_SHA256);
     check(engine_self, MAG_ENGINE_SELF_SHA256);
     char key[65]; key_hash(launcher_elf, key);
+#ifdef MAG_TARGET_V212
+    wchar_t launcher_self[MAX_PATH]; join(launcher_self, data, MAG_TARGET_LAUNCHER_SELF);
+    check(launcher_self, MAG_TARGET_LAUNCHER_SELF_SHA256);
+    wchar_t rebuild_input[MAX_PATH];
+    join(rebuild_input, data, MAG_TARGET_INSTALLATION_RECEIPT);
+    check(rebuild_input, MAG_TARGET_INSTALLATION_RECEIPT_SHA256);
+    join(rebuild_input, data, MAG_TARGET_PACE_PRX);
+    check(rebuild_input, MAG_TARGET_PACE_PRX_SHA256);
+    wchar_t receipt[MAX_PATH];
+    join(receipt, app, L"resources\\package-receipts\\launcher.json");
+    check(receipt, MAG_TARGET_LAUNCHER_RECEIPT_SHA256);
+    join(receipt, app, L"resources\\package-receipts\\engine.json");
+    check(receipt, MAG_TARGET_ENGINE_RECEIPT_SHA256);
+    if (strcmp(key, MAG_TARGET_KEY_SHA256)) fail(L"Incorrect retail 2.12 launcher key identity", launcher_elf);
+#endif
     /* The installer's check of an updated app: the identity checks above, then nothing else. */
     if (g_verify) { write_standard(STD_OUTPUT_HANDLE, L"MAG install verified\n"); return 0; }
     /* Held (shared) for this launch's whole life. An in-place update takes it exclusively, so it never
@@ -380,7 +410,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
     set_env(L"HOME", home);
     set_env(L"PS3_GAMEDATA_ROOT", gamedata);
     set_env(L"PS3_VFS_ROOT", vfs);
-    set_env(L"PS3_BOOT_PATH", L"/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN");
+    set_env(L"PS3_BOOT_PATH", MAG_TARGET_LAUNCHER_GUEST_WIDE);
+#ifdef MAG_TARGET_V212
+    set_env(L"PS3_HDD0_ROOT", hdd);
+#endif
     set_env(L"PS3_HLE_UNRESOLVED", L"halt");
     set_env(L"PS3_SYSCALL_UNRESOLVED", L"halt");
     /* Required runtime defaults recorded at packaging (movie playback for decoder builds). */
@@ -398,7 +431,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
     set_env(L"MAG_PLAYER_SETTINGS_PATH", settings);
     set_env(L"MAG_PLAYER_OVERLAY_ROOT", player_root);
     set_env(L"MAG_PLAYER_LOGS_ROOT", logs_root);  /* MAG Settings' Debug page: Open logs folder */
+#ifndef MAG_TARGET_V212
     set_env(L"MAG_PLAYER_SETUP", L"1");
+#endif
     /* The session summary (src/mag_session_monitor.h) and the settings window's Send report
      * request go to this launch's log folder; the report is decided when the session ends. */
     set_env(L"MAG_SESSION_DIR", logs);
@@ -419,6 +454,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
 
     /* Setup at every launch: the settings window, filled with the saved settings, so Play MAG is
      * one click. Command-line choices, --no-prompt and MAG_SKIP_SETUP go straight in. */
+#ifndef MAG_TARGET_V212
     if (prompt && !server && !player && !(skip[0] && wcscmp(skip, L"0"))) {
         DWORD chosen = run_settings(job, engine, logs, NULL);
         if (chosen == 3) { mag_reports_end(NULL); return 0; }  /* Cancel: the player chose not to play */
@@ -428,11 +464,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
     wchar_t sign_in[1024];
     mag_portal_take_notice(ticket, sign_in, 1024);  /* an earlier launch's note is done */
     portal_phase(settings, server, ticket, 1, logs, prompt);
+#endif
     join(log, logs, L"launcher.log");
     DWORD result = run(job, launcher, launcher_elf, logs, log);
     mag_reports_launcher_exit(result);
     /* A server needs a player name. When the game reports none, the settings window asks for it
      * (or for the account link, which supplies it), then the launcher starts again. */
+#ifndef MAG_TARGET_V212
     wchar_t marker[MAX_PATH]; join(marker, player_root, L"needs-player-name");
     for (int attempt = 2; result != 90 && prompt && attempt <= 4 && GetFileAttributesW(marker) != INVALID_FILE_ATTRIBUTES; attempt++) {
         wchar_t again[64];
@@ -448,7 +486,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
         mag_reports_launcher_exit(result);
     }
     DeleteFileW(marker);
+#endif
     if (result != 90) {
+#ifndef MAG_TARGET_V212
         /* A sign-in refused or expired during the session: say so once the game is gone. */
         if (mag_portal_take_notice(ticket, sign_in, 1024)) notice(logs, sign_in, prompt, MB_ICONWARNING);
         /* A launch the player must correct (such as choosing a name) explains itself. */
@@ -458,13 +498,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
             int n = MultiByteToWideChar(CP_UTF8, 0, (const char *)text, (int)(size < 4000 ? size : 4000), message, 2047);
             message[n > 0 ? n : 0] = 0; free(text); DeleteFileW(note); mag_reports_player_stop(); fail(message, NULL);
         }
+#endif
         if (result) fail(L"The game stopped before it started. Details are in", log);
         mag_reports_end(NULL);
         return 0;
     }
 
     char expected[256];
-    snprintf(expected, sizeof expected, "{\"version\":1,\"token\":\"%s\",\"guest_path\":\"/dev_bdvd/PS3_GAME/USRDIR/bin/mage_g.self\",\"kind\":\"mage_g\"}\n", token);
+    snprintf(expected, sizeof expected, "{\"version\":1,\"token\":\"%s\",\"guest_path\":\"" MAG_TARGET_ENGINE_GUEST "\",\"kind\":\"mage_g\"}\n", token);
     DWORD size; unsigned char *body = read_file(request, &size);
     if (size != strlen(expected) || memcmp(body, expected, size)) fail(L"Engine handoff request identity mismatch", request);
     free(body);
@@ -473,21 +514,27 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
         L"MAG_ENGINE_SELF", L"MAG_ENGINE_BINARY_SHA256", L"MAG_ENGINE_ELF_SHA256", L"MAG_ENGINE_SELF_SHA256", L"MAG_ENGINE_KEY_SHA256",
         L"MAG_PLAYER_SETUP", L"MAG_PLAYER_SET_SERVER", L"MAG_PLAYER_SET_NAME", L"MAG_SKIP_SETUP"};
     for (size_t i = 0; i < sizeof cleared / sizeof cleared[0]; i++) SetEnvironmentVariableW(cleared[i], NULL);
-    set_env(L"PS3_BOOT_PATH", L"/dev_bdvd/PS3_GAME/USRDIR/bin/mage_g.self");
+    set_env(L"PS3_BOOT_PATH", MAG_TARGET_ENGINE_GUEST_WIDE);
     /* The engine signs in again (MAS, statistics) with its own fresh ticket. */
     /* Friends and presence while the engine runs: this supervisor holds the device token and runs
      * the portal worker; the game exchanges lines with it through a folder next to the ticket. */
+#ifndef MAG_TARGET_V212
     if (portal_phase(settings, NULL, ticket, 0, logs, prompt) == MAG_PORTAL_READY) {
         wchar_t spool[MAX_PATH], friends_log[MAX_PATH];
         join(spool, player_root, L"social"); join(friends_log, logs, L"friends.log");
         mag_social_start(settings, NULL, spool, friends_log, social[0] && !wcscmp(social, L"0"));
     }
+#endif
     join(log, logs, L"engine.log");
     DWORD code = run(job, engine, engine_elf, logs, log);
+#ifndef MAG_TARGET_V212
     mag_social_stop();
+#endif
     mag_reports_engine_exit(code);
     mag_reports_end(NULL);
+#ifndef MAG_TARGET_V212
     if (mag_portal_take_notice(ticket, sign_in, 1024)) notice(logs, sign_in, prompt, MB_ICONWARNING);
+#endif
     return (int)code;
 }
 '''
@@ -551,42 +598,30 @@ def _compile(clang_cl, environment, source_dir, output, token):
 def package(config, workspace, destination, token=None, events=None, environment=None):
     """Build the MAG folder's MAG and game subfolders from a finished workspace; launches nothing."""
     from .native_package import (_ordinary, _digest, check_workspace, stage_game, package_receipt, product_version, GAME_FOLDER,
-                                 WORKSPACE_GAME, SUPERVISOR_FEATURES)
+                                 SUPERVISOR_FEATURES, target_supervisor_config)
+    from .native_package_target import DEFAULT_TARGET, load_package_inputs
     token = token or Cancellation(); events = events or (lambda event: None)
     workspace, destination = Path(workspace).absolute(), Path(destination).absolute()
     if destination.exists() or destination.is_symlink(): raise InstallerError('MAG folder destination already exists')
     if destination.name != 'MAG' or not destination.parent.is_dir(): raise InstallerError('Choose a new MAG folder under the installation directory')
     workspace, folder = check_workspace(workspace, destination.parent)
-    manifest = json.loads(contained(workspace, 'profiles/retail-v1.0.json').read_text(encoding='utf-8'))
-    framework = json.loads(contained(workspace, 'profiles/framework.json').read_text(encoding='utf-8'))
-    records, originals = {}, {}
-    for role, folder_name, image in [('launcher', 'build', 'EBOOT'), ('engine', 'build-engine', 'mage_g')]:
-        binary = _ordinary(contained(workspace, folder_name + '/MagRecomp.exe'))
-        receipt = _ordinary(binary.with_suffix('.receipt.json'))
-        record = json.loads(receipt.read_text(encoding='utf-8')); expected = manifest['images'][image]
-        if (record.get('binary_sha256') != _digest(binary, token) or record.get('elf_sha256') != expected['elf_sha256'] or record.get('image_name') != image):
-            raise InstallerError(f'Native source receipt mismatch: {receipt}')
-        if record.get('sdk_revision') not in set(framework['strict_runtime_revisions']) & set(framework['strict_hle_runtime_revisions']):
-            raise InstallerError('Packaged runtime must support strict syscall/HLE policies')
-        relative = WORKSPACE_GAME + '/PS3_GAME/USRDIR/' + ('EBOOT.elf' if role == 'launcher' else 'bin/mage_g.elf')
-        if _digest(_ordinary(contained(workspace, relative)), token) != record['elf_sha256']:
-            raise InstallerError(f'Native runtime ELF identity mismatch: {relative}')
-        records[role], originals[role] = record, (binary, receipt)
+    inputs = load_package_inputs(config, workspace, 'MagRecomp.exe', token)
+    manifest, records, originals = inputs.manifest, inputs.records, inputs.originals
     if environment is None:
         from .managed_tools import msvc_environment
         environment = msvc_environment(config['msvc']['vcvars'])
     private_directory(destination)
     try:
-        game = stage_game(workspace, folder, token, events)
+        game = stage_game(workspace, folder, token, events, inputs)
         bin_dir = destination / 'bin'; bin_dir.mkdir()
         resources = destination / 'resources'; resources.mkdir()
         package_receipts = resources / 'package-receipts'; package_receipts.mkdir()
         for role, name in [('launcher', 'MagRecomp.exe'), ('engine', 'MagEngine.exe')]:
             source, receipt = originals[role]
             shutil.copyfile(source, bin_dir / name)
-            record = package_receipt(records[role], bin_dir / name, receipt, token)
+            record = package_receipt(records[role], bin_dir / name, receipt, token, inputs)
             (package_receipts / (role + '.json')).write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
-        if config.get('ffmpeg'):
+        if config.get('ffmpeg') and (inputs.target == DEFAULT_TARGET or playback_environment(records)):
             # The movie decoder the executables link: its DLLs beside them, and its LGPL notice.
             from .managed_tools import WINDOWS_FFMPEG_DLLS
             ffmpeg_root = Path(config['ffmpeg']['include']).parent
@@ -605,14 +640,14 @@ def package(config, workspace, destination, token=None, events=None, environment
                    'launcher': 'bin/MagRecomp.exe', 'engine': 'bin/MagEngine.exe',
                    'engine_self_sha256': engine_self, 'signing': 'unsigned-local',
                    'environment': playback_environment(records), 'version': product_version(workspace),
-                   'supervisor': SUPERVISOR_FEATURES}
+                   'supervisor': SUPERVISOR_FEATURES, **inputs.runtime_metadata}
         if isinstance(config.get('build_options'), dict):
             # What this app was built with (no paths), so updating it keeps the same options.
             runtime['build_options'] = config['build_options']
         (resources / 'runtime.json').write_text(json.dumps(runtime, indent=2) + '\n', encoding='utf-8')
         scratch = destination / '.supervisor-build'; scratch.mkdir()
         (scratch / 'supervisor_config.h').write_text(
-            '#define MAG_GAME_ROOT ' + _c_wide(game_relative.replace('/', '\\')) + '\n'
+            target_supervisor_config(inputs, resources, token, _c_wide) + '#define MAG_GAME_ROOT ' + _c_wide(game_relative.replace('/', '\\')) + '\n'
             '#define MAG_LAUNCHER_SHA256 ' + _c_hex(_digest(bin_dir / 'MagRecomp.exe', token)) + '\n'
             '#define MAG_ENGINE_SHA256 ' + _c_hex(_digest(bin_dir / 'MagEngine.exe', token)) + '\n'
             '#define MAG_LAUNCHER_ELF_SHA256 ' + _c_hex(records['launcher']['elf_sha256']) + '\n'

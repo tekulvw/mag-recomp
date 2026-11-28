@@ -32,7 +32,12 @@ on:
       tag:
         description: Existing release tag to rebuild and attach installers to
         type: string
-        required: true
+        required: false
+      retail_target:
+        description: Game data target (2.12 is an experimental preview only)
+        type: choice
+        options: [retail-v1.0, retail-v2.12]
+        default: retail-v1.0
 
 permissions:
   contents: read
@@ -48,6 +53,7 @@ env:
   RELEASE_TAG: ${{ inputs.tag }}
   # Installer tooling and CI scripts come from the commit that runs this workflow.
   TOOLING_REF: ${{ github.sha }}
+  RETAIL_TARGET: ${{ inputs.retail_target || 'retail-v1.0' }}
 
 jobs:
   changes:
@@ -93,18 +99,28 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Check out the pinned ps3recomp revisions
-        run: python tools/fetch_ps3recomp.py
+        run: |
+          if [ "$RETAIL_TARGET" = retail-v2.12 ]; then
+            if [ -n "$RELEASE_TAG" ]; then
+              echo 'Experimental 2.12 installers are preview artifacts only; release publication is manual.' >&2
+              exit 1
+            fi
+            python tools/fetch_ps3recomp.py --role runtime --role lifter-spu --role lifter-ppu --role lifter-ppu-v212
+          else
+            python tools/fetch_ps3recomp.py
+          fi
       - name: Prepare one kit per installer host
         run: |
           for host in windows-x86_64 macos-arm64 linux-x86_64; do
             cp -R installer "$RUNNER_TEMP/installer-$host"
             rm "$RUNNER_TEMP/installer-$host/release/player-build.json"
             python "$RUNNER_TEMP/installer-$host/scripts/prepare_player_kit.py" \
-              --root "$RUNNER_TEMP/installer-$host" --source . --host "$host"
+              --root "$RUNNER_TEMP/installer-$host" --source . --host "$host" --target "$RETAIL_TARGET"
             mkdir -p "kit-$host"
             cp "$RUNNER_TEMP/installer-$host/release/native-kit.tar.gz" "$RUNNER_TEMP/installer-$host/release/player-build.json" "kit-$host/"
           done
       - name: Every kit holds the PPU splices' pinned lifters
+        if: env.RETAIL_TARGET == 'retail-v1.0'
         # Build MAG reads each splice's two lifters from the kit's PPU lifter checkout
         # by revision; a kit without a tagged after commit fails only on a player's
         # machine. Check each kit as the installer lays it out (a clone of the
