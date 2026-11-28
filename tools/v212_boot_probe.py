@@ -292,11 +292,11 @@ def run_owned(command, environment, output, seconds, identity=None, log_limit=MA
             input_mode not in ('none','focus_checked_keyboard','focus_checked_mailbox') or
             (headless and input_mode != 'none')):
         raise ValueError('Owned lifecycle requires an explicit supported headless/input mode')
-    if (type(max_seconds) is not int or not 1 <= max_seconds <= 120 or
+    if (type(max_seconds) is not int or not 1 <= max_seconds <= 180 or
             isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or
             not math.isfinite(seconds) or not 1 <= seconds <= max_seconds or
             type(log_limit) is not int or not 1 <= log_limit <= MAX_LOG_BYTES):
-        raise ValueError('Probe deadline must fit its explicit cap (default 60, maximum 120 seconds) and bounded logs')
+        raise ValueError('Probe deadline must fit its explicit cap (default 60, maximum 180 seconds) and bounded logs')
     if os.name != 'posix' or not hasattr(os, 'waitid') or not hasattr(os, 'WNOWAIT'):
         raise ValueError('Owned bootstrap lifecycle currently requires POSIX waitid/WNOWAIT')
     output = fresh_output(output)

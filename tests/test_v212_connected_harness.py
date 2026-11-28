@@ -1,0 +1,240 @@
+"""Synthetic launcher/visible-engine handoffs; never run a game or service."""
+import importlib.util
+import hashlib
+import json
+import os
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+from tests import test_v212_session_probe as fixtures
+from tools import v212_boot_probe as boot
+from tools import v212_interactive_harness as interactive
+
+
+class ConnectedHarnessTests(unittest.TestCase):
+    def module(self):
+        self.assertIsNotNone(importlib.util.find_spec('tools.v212_connected_harness'),
+            'separate owner-GO connected harness is missing')
+        from tools import v212_connected_harness
+        return v212_connected_harness
+
+    def fixture(self, **kwargs):
+        owner = fixtures.SessionProbeTests(); self.addCleanup(owner.doCleanups)
+        fixture = owner.fixture(**kwargs)
+        module = self.module()
+        prepare = interactive.ensure_bundle
+        self.enterContext(patch.object(module, 'ensure_bundle',
+            side_effect=lambda binary,digest:prepare(binary,digest,workspace=fixture.root)))
+        self.enterContext(patch.object(module, 'validate_capability', return_value={'protocol':'D1'}))
+        return fixture
+
+    def run_fixture(self, fixture, **kwargs):
+        module = self.module()
+        # These are Python executable/ELF metadata fixtures, not native Mac UI.
+        # Keep the production platform gate and isolate only this synthetic call.
+        with patch.object(module.sys, 'platform', 'darwin'):
+            return module.probe(fixture.binary, fixture.elf, fixture.engine_binary,
+                fixture.engine_elf, fixture.disc, fixture.hdd, fixture.settings,
+                fixture.ready, fixture.root/'connected', **kwargs)
+
+    def test_auth_only_readiness_and_invalid_budget_reject_before_input_or_output(self):
+        module = self.module()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td); ready = root/'ready.json'
+            ready.write_text(json.dumps(fixtures.fixtures.readiness()))
+            for seconds in (0, 181, True, float('nan'), 180):
+                with self.subTest(seconds=seconds), self.assertRaises(ValueError):
+                    module.probe(*(root/name for name in ('launcher','launcher.elf','engine','engine.elf',
+                        'disc','hdd','settings')), ready, root/'out', seconds=seconds)
+            self.assertFalse((root/'out').exists())
+
+    def test_linux_rejects_native_request_but_runs_platform_isolated_synthetic_handoff(self):
+        module = self.module()
+        with patch.object(module.sys, 'platform', 'linux'):
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td); ready = root/'ready.json'
+                ready.write_text(json.dumps(fixtures.ready_session()))
+                with self.assertRaisesRegex(ValueError, 'requires macOS'):
+                    module.probe(*(root/name for name in ('launcher','launcher.elf','engine','engine.elf',
+                        'disc','hdd','settings')), ready, root/'out', seconds=4)
+                self.assertFalse((root/'out').exists())
+            fixture = self.fixture()
+            result = self.run_fixture(fixture, seconds=4)
+            self.assertTrue(result['engine_process_started'])
+            self.assertEqual(result['errors'], [])
+            self.assertEqual(module.sys.platform, 'linux')
+
+    def test_full_go_exact_request_launches_hash_identical_bundle_with_fresh_actor(self):
+        code = '''import os,pathlib,sys
+assert os.environ['MAG_LOCAL_ACCOUNT_NAME']=='v212probe'
+assert os.environ['MAG_LOCAL_NO_TICKET']=='1'
+assert os.environ['PS3_NET_ONLINE']=='1' and os.environ['PS3_NET_TRACE']=='1'
+assert os.environ['PS3_BOOT_PATH']=='/dev_hdd0/game/BCUS98110/USRDIR/bin/mage_g.self'
+assert os.environ['PAD_FILE_PROTOCOL']=='D1' and os.environ['PAD_NO_KEYBOARD']=='1'
+assert os.environ['PS3RECOMP_OSK_INITIAL_TEXT']=='v212probe'
+assert 'PS3RECOMP_METAL_HEADLESS' not in os.environ and 'SDL_VIDEODRIVER' not in os.environ
+assert os.environ['PS3RECOMP_METAL_FRAME_DUMP_FIRST_NONBLACK']=='0'
+assert 'PS3_NETCTL_IPV4_OVERRIDE' not in os.environ and 'PS3_ARGV' not in os.environ
+assert not any(k.startswith(('MAG_HANDOFF_','MAG_ENGINE_')) for k in os.environ)
+assert not pathlib.Path(sys.argv[0]).with_suffix('.receipt.json').exists()
+print('synthetic connected engine')
+'''
+        fixture = self.fixture(engine_code=code)
+        module = self.module(); calls = []
+        original = module.supervise
+        def capture(command, env, output, seconds, identity, session, **kwargs):
+            calls.append((command, seconds, kwargs, session))
+            return original(command, env, output, seconds, identity, session, **kwargs)
+        with patch.object(module, 'supervise', side_effect=capture), \
+                patch('socket.socket', side_effect=AssertionError('no preflight')):
+            result = self.run_fixture(fixture, seconds=180, movies=True, osk_initial_text='v212probe')
+        self.assertTrue(result['engine_process_started']); self.assertEqual(result['exit_code'], 0)
+        self.assertEqual(result['errors'], []); self.assertEqual(result['input_changes_after_run'], [])
+        first, child = result['launcher_capture'], result['engine_capture']
+        self.assertEqual(first['deadline_seconds'], 60)
+        self.assertLess(child['deadline_seconds'], 180)
+        self.assertGreater(child['deadline_seconds'], 170)
+        self.assertTrue(first['headless']); self.assertEqual(first['input'], 'none')
+        self.assertFalse(child['headless']); self.assertEqual(child['input'], 'focus_checked_mailbox')
+        for capture in (first, child):
+            self.assertTrue(capture['reaped'] and capture['group_cleanup_verified'])
+        self.assertNotEqual(first['owned_process_group'], child['owned_process_group'])
+        command, seconds, options, session = calls[0]
+        self.assertEqual(options['max_seconds'], 180)
+        self.assertEqual(options['log_limit'], boot.MAX_LOG_BYTES-first['log_bytes'])
+        self.assertEqual(boot.sha256_file(Path(command[0])), boot.sha256_file(fixture.engine_binary))
+        self.assertFalse(session['offline']); self.assertEqual(session['actor'], 'v212probe')
+        mapping = json.loads((fixture.root/'connected/handoff-mapping.json').read_text())
+        self.assertEqual(mapping['binary'], str(fixture.engine_binary))
+        self.assertEqual(mapping['command'][0], str(fixture.engine_binary))
+
+    def test_wrong_nonce_and_changed_source_refuse_engine(self):
+        cases = [dict(request_token='b'*32), dict(launcher_tail=
+            'pathlib.Path(os.environ["MAG_ENGINE_SELF"]).write_bytes(b"changed")')]
+        for case in cases:
+            with self.subTest(case=case):
+                fixture = self.fixture(**case)
+                result = self.run_fixture(fixture, seconds=4)
+                self.assertFalse(result['engine_process_started'])
+                self.assertTrue(result['errors'])
+                self.assertTrue(result['launcher_capture']['reaped'])
+                self.doCleanups()
+
+    def test_shared_console_budget_stops_and_reaps_visible_engine(self):
+        fixture = self.fixture(launcher_tail='print("a"*399,flush=True)',
+            engine_code='import os\nwhile True: os.write(1,b"x"*4096)')
+        result = self.run_fixture(fixture, seconds=4, log_limit=1024)
+        self.assertTrue(result['engine_process_started'])
+        self.assertEqual(result['log_bytes_total'], 1024)
+        self.assertTrue(result['engine_capture']['log_limit_reached'])
+        self.assertTrue(result['engine_capture']['reaped'] and result['engine_capture']['group_cleanup_verified'])
+
+    def test_remaining_deadline_refuses_second_phase(self):
+        fixture = self.fixture(launcher_tail='time.sleep(.2)')
+        result = self.run_fixture(fixture, seconds=1)
+        self.assertFalse(result['engine_process_started'])
+        self.assertEqual(result['stop_reason'], 'deadline_budget')
+
+    def test_changed_owner_go_after_launcher_prevents_engine(self):
+        fixture = self.fixture()
+        module = self.module(); original = module.run_owned
+        def capture(*args, **kwargs):
+            result = original(*args, **kwargs)
+            fixture.ready.write_bytes(fixture.ready.read_bytes()+b' ')
+            return result
+        with patch.object(module, 'run_owned', side_effect=capture):
+            result = self.run_fixture(fixture, seconds=4)
+        self.assertFalse(result['engine_process_started'])
+        self.assertIn(str(fixture.ready), result['input_changes_after_run'])
+        self.assertTrue(result['errors'])
+
+    def test_launched_bundle_copy_is_retained_without_changing_canonical_mapping(self):
+        fixture = self.fixture(engine_code='import pathlib,sys\npathlib.Path(sys.argv[0]).write_bytes(b"changed")')
+        before = boot.sha256_file(fixture.engine_binary)
+        result = self.run_fixture(fixture, seconds=4)
+        self.assertTrue(result['engine_process_started'])
+        self.assertEqual(boot.sha256_file(fixture.engine_binary), before)
+        self.assertTrue(any(path.endswith('MAG.app/Contents/MacOS/MAG') for path in result['input_changes_after_run']))
+        self.assertTrue(result['errors'])
+
+    def test_companion_policy_rechecks_full_go_actor_and_bound_phase_receipts_without_ps(self):
+        module = self.module()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve(); ready = root/'ready.json'
+            ready.write_text(json.dumps(fixtures.ready_session()))
+            mapping, handoff = root/'handoff-mapping.json', root/'handoff-request.json'
+            mapping.write_text('synthetic mapping'); handoff.write_text('synthetic handoff')
+            session = dict(schema_version=1, target='retail-v2.12', image='mage_g', offline=False,
+                scope=module.SCOPE, actor='v212probe', auth_only=False, nonce='a'*32,
+                deadline_ms=interactive.sdk_clock_ms()+120000, owner_readiness_path=str(ready),
+                owner_readiness_sha256=boot.sha256_file(ready), mapping_path=str(mapping),
+                mapping_sha256=boot.sha256_file(mapping), handoff_request_path=str(handoff),
+                handoff_request_sha256=boot.sha256_file(handoff))
+            path = root/'session.json'; path.write_text(json.dumps(session))
+            with patch.object(module, 'rpc_request', return_value={'ok':True}), \
+                    patch.object(interactive.subprocess, 'check_output', side_effect=AssertionError('no client ps')):
+                self.assertTrue(module.request(root, 'status')['ok'])
+                with self.assertRaises(ValueError): interactive.request(root, 'status')
+                for field, value in [('actor','Port212Test'), ('auth_only',True), ('offline',True)]:
+                    path.write_text(json.dumps(dict(session, **{field:value})))
+                    with self.subTest(field=field), self.assertRaises(ValueError): module.request(root,'status')
+                path.write_text(json.dumps(session))
+                for proof in (ready, mapping, handoff):
+                    original = proof.read_bytes(); proof.write_bytes(original+b' ')
+                    with self.subTest(proof=proof.name), self.assertRaises(ValueError): module.request(root,'status')
+                    proof.write_bytes(original)
+                ready.write_bytes(ready.read_bytes()+b' ')
+                self.assertTrue(module.request(root,'stop')['ok'])
+
+    def test_extended_lifecycle_is_explicit_and_hard_capped(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for seconds, cap in ((61,60), (180,True), (180,180.0), (181,180), (180,181)):
+                with self.subTest(seconds=seconds, cap=cap), self.assertRaises(ValueError):
+                    boot.run_owned(['never'], {}, root/'invalid', seconds, max_seconds=cap)
+            def fresh(output): output.mkdir(); return output
+            with patch.object(boot, 'fresh_output', side_effect=fresh), \
+                    patch.object(boot.subprocess, 'Popen', side_effect=OSError('synthetic no-spawn')):
+                capture = boot.run_owned(['never'], {}, root/'extended', 180, max_seconds=180)
+            self.assertEqual(capture['deadline_seconds'], 180)
+
+    def test_extended_controller_binds_actor_go_and_retains_owned_stop_after_revocation(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve(); executable = root/'native'; executable.write_bytes(b'synthetic native')
+            ready = root/'ready.json'; ready.write_text(json.dumps(fixtures.ready_session()))
+            mapping, handoff, log, pad = (root/name for name in ('mapping','handoff','console','pad'))
+            for path in (mapping, handoff, log, pad): path.write_bytes(b'')
+            digest = boot.sha256_file(ready)
+            session = dict(nonce='a'*32, supervisor_pid=os.getpid(), executable=str(executable), elf='fixture.elf',
+                binary_sha256=hashlib.sha256(executable.read_bytes()).hexdigest(), ownership=str(root/'ownership.json'),
+                console=str(log), pad_file=str(pad), deadline_ms=121000, offline=False, actor='v212probe',
+                owner_readiness_path=str(ready), owner_readiness_sha256=digest,
+                mapping_path=str(mapping), mapping_sha256=boot.sha256_file(mapping),
+                handoff_request_path=str(handoff), handoff_request_sha256=boot.sha256_file(handoff))
+            owner = dict(pid=42, owner_pid=os.getpid(), ownership_verified=True, owned_process_group=42, session_id=42,
+                target='retail-v2.12', image='mage_g', interactive_nonce='a'*32, actor='v212probe',
+                owner_readiness_sha256=digest, command=[str(executable),'fixture.elf'])
+            Path(session['ownership']).write_text(json.dumps(owner))
+            Path(str(pad)+'.state').write_text(json.dumps(dict(version=1, protocol='D1', nonce='a'*32, pid=42,
+                window_id=7, focus_generation=3, focused=True, osk_active=False, osk_focused=False,
+                osk_token=0, clock_ms=1000)))
+            status = dict(version=1, nonce='a'*32, request_id='b'*32, kind='status', issued_ms=1000)
+            cancel = threading.Event()
+            with patch.object(interactive, 'sdk_clock_ms', return_value=1000), \
+                    patch.object(interactive, 'process_identity', return_value=(executable,'start1',42,42)):
+                ordinary = interactive.Controller(session, cancel)
+                self.assertFalse(ordinary.handle(status)['ok'])
+                extended = interactive.Controller(session, cancel, max_seconds=180)
+                self.assertTrue(extended.handle(status)['ok'])
+                ready.write_bytes(ready.read_bytes()+b' ')
+                self.assertFalse(extended.handle(dict(status,request_id='c'*32))['ok'])
+                self.assertFalse(cancel.is_set())
+                self.assertTrue(extended.handle(dict(status,request_id='d'*32,kind='stop'))['ok'])
+                self.assertTrue(cancel.is_set())
+
+
+if __name__ == '__main__':
+    unittest.main()

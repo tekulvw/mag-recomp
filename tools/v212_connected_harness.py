@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""Owner-GO-gated 2.12 launcher handoff to a visible native D1 engine.
+
+The owner supplies full engine/character GO; auth-only launcher readiness is
+insufficient. One 180-second/8MiB budget covers both owned process groups.
+No network preflight, service activation, desktop events or identity inheritance.
+"""
+import argparse
+from contextlib import contextmanager
+import json
+import math
+import os
+from pathlib import Path
+import re
+import signal
+import sys
+import threading
+import time
+import uuid
+
+if __package__ in (None, ''):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools.handoff import GUEST_ENGINE_V212, checked_hash, provision_handoff, validate_mapping
+from tools.prepare_inputs import data_path, sha256_file
+from tools.targets import get_target
+from tools.v212_boot_probe import ARCHIVE, MAX_LOG_BYTES, TARGET, run_owned
+from tools.v212_connected_probe import ACCOUNT, clean_environment
+from tools.v212_interactive_harness import (BUTTONS, ensure_bundle, publish, read_json,
+    rpc_request, sdk_clock_ms, supervise, validate_capability)
+from tools.v212_session_probe import (_healthy, _pair_inputs, _read_readiness,
+    _verify_inputs, read_request)
+from tools.verified_spu_jobs import fresh_output
+
+SCOPE = 'retail-v2.12-connected-character'
+
+
+@contextmanager
+def launcher_signals(cancel):
+    previous = {}
+    if threading.current_thread() is threading.main_thread():
+        for number in (signal.SIGTERM, signal.SIGINT):
+            previous[number] = signal.signal(number, lambda number, frame: cancel.set())
+    try:
+        yield
+    finally:
+        for number, handler in previous.items(): signal.signal(number, handler)
+
+
+def request(output, kind, *, button=None, reports=2, timeout_ms=1000):
+    """Connected file-only companion; every action rechecks the current GO."""
+    output = Path(output).resolve(strict=True)
+    session = read_json(output/'session.json')
+    if (session.get('offline') is not False or session.get('scope') != SCOPE or
+            session.get('actor') != ACCOUNT or session.get('auth_only') is not False or session.get('image') != 'mage_g' or
+            (output/'result.json').exists()):
+        raise ValueError('No current owned full-GO connected engine session')
+    for field in ('owner_readiness', 'mapping', 'handoff_request'):
+        if (not isinstance(session.get(field+'_path'), str) or
+                not isinstance(session.get(field+'_sha256'), str) or
+                not re.fullmatch('[0-9a-f]{64}', session[field+'_sha256'])):
+            raise ValueError('Connected session requires exact bound phase proof identities')
+    for field, name in (('mapping','handoff-mapping.json'), ('handoff_request','handoff-request.json')):
+        if Path(session[field+'_path']) != output/name:
+            raise ValueError('Connected phase proofs belong to another run')
+        checked_hash(Path(session[field+'_path']), session[field+'_sha256'])
+    # Cleanup stays available after GO revocation; the supervisor still proves
+    # exact nonce/PID/start/hash ownership before stopping its own process.
+    if kind != 'stop':
+        checked_hash(Path(session['owner_readiness_path']), session['owner_readiness_sha256'])
+        _read_readiness(session['owner_readiness_path'])
+    return rpc_request(output, kind, button=button, reports=reports, timeout_ms=timeout_ms, max_seconds=180)
+
+
+def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, hdd_root,
+          settings_receipt, readiness_path, output, seconds=180, movies=True,
+          log_limit=MAX_LOG_BYTES, *, osk_initial_text=None):
+    if (type(seconds) not in (int, float) or not math.isfinite(seconds) or not 1 <= seconds <= 180 or
+            type(log_limit) is not int or not 1 <= log_limit <= MAX_LOG_BYTES or type(movies) is not bool):
+        raise ValueError('Connected harness requires 1-180 seconds, bounded shared logs and explicit movies')
+    if osk_initial_text is not None and (not isinstance(osk_initial_text, str) or
+            not re.fullmatch('[A-Za-z][A-Za-z0-9_-]{2,14}', osk_initial_text)):
+        raise ValueError('Initial OSK test name must be 3-15 ASCII characters starting with a letter')
+    readiness_path = Path(readiness_path).absolute()
+    ready, ready_hash = _read_readiness(readiness_path)
+    checked_hash(readiness_path, ready_hash)
+    if sys.platform != 'darwin':
+        raise ValueError('Connected native focus harness currently requires macOS')
+    launcher, launcher_elf, engine, engine_elf, disc, hdd, settings = (
+        Path(path).resolve(strict=True) for path in (launcher_binary, launcher_elf, engine_binary,
+            engine_elf, disc_root, hdd_root, settings_receipt))
+    output = Path(output).resolve()
+    first_identity, second_identity, proof = _pair_inputs(
+        launcher, launcher_elf, engine, engine_elf, disc, hdd, settings, ready, movies)
+    capability = validate_capability(second_identity['runtime_validation'])
+    mapping, handoff_env = provision_handoff(disc, output, engine, target=TARGET, hdd0_root=hdd)
+    if (Path(mapping['elf']).resolve() != engine_elf or Path(mapping['launcher_elf']).resolve() != launcher_elf or
+            mapping.get('target') != TARGET or mapping['guest_path'] != GUEST_ENGINE_V212 or
+            not re.fullmatch('[0-9a-f]{32}', mapping['token']) or
+            Path(mapping['request']) != output/'handoff-request.json'):
+        raise ValueError('Handoff mapping differs from the selected canonical images')
+    retained = {str(readiness_path): ready_hash, str(settings): proof['receipt_sha256'],
+        str(hdd/ARCHIVE): proof['archive_sha256'],
+        str(hdd/'game/BCUS98110/PARAM.SFO'): sha256_file(hdd/'game/BCUS98110/PARAM.SFO'),
+        str(data_path(get_target(TARGET).profile)): first_identity['profile_sha256']}
+    for identity, binary, elf in ((first_identity, launcher, launcher_elf), (second_identity, engine, engine_elf)):
+        retained.update({str(binary): identity['binary_sha256'], str(elf): identity['elf_sha256'],
+            str(binary.with_suffix('.receipt.json')): identity['build_receipt_sha256']})
+    for relative, (digest, _) in get_target(TARGET).executables.items():
+        retained[str(hdd/'game/BCUS98110/USRDIR'/relative)] = digest
+    _verify_inputs(retained)
+    fresh_output(output)
+    mapping_path = output/'handoff-mapping.json'
+    publish(mapping_path, (json.dumps(mapping, indent=2)+'\n').encode())
+    retained[str(mapping_path)] = sha256_file(mapping_path)
+    result = dict(target=TARGET, actor=ACCOUNT, auth_only=False, scope=SCOPE, movies=movies,
+        deadline_seconds=seconds, shared_log_limit=log_limit, owner_readiness=ready,
+        owner_readiness_sha256=ready_hash, settings=proof, launcher_identity=first_identity,
+        engine_identity=second_identity, launcher_spawn_requested=False, engine_process_started=False,
+        errors=[], stop_reason=None, exit_code=None, log_bytes_total=0)
+    started = time.monotonic()
+    cancel = threading.Event()
+    try:
+        with launcher_signals(cancel):
+            launcher_out = output/'launcher'
+            launcher_env = clean_environment(os.environ, disc, hdd, launcher_out)
+            launcher_env.update(handoff_env)
+            first = run_owned([str(launcher), str(launcher_elf)], launcher_env, launcher_out,
+                min(60, seconds), dict(first_identity, phase='launcher'), log_limit, cancel_event=cancel)
+            result.update(launcher_capture=first, exit_code=first['exit_code'], log_bytes_total=first['log_bytes'])
+            if cancel.is_set() or not _healthy(first):
+                result['stop_reason'] = 'launcher_capture_stopped'
+            elif first['exit_code'] != 90:
+                result['stop_reason'] = 'launcher_exit_without_handoff'
+            else:
+                record, request_hash = read_request(mapping)
+                retained[mapping['request']] = request_hash
+                result.update(launcher_spawn_requested=True, handoff_request=record, handoff_request_sha256=request_hash)
+                _verify_inputs(retained)
+                _pair_inputs(launcher, launcher_elf, engine, engine_elf, disc, hdd, settings, ready, movies)
+                validate_mapping(mapping)
+                validate_capability(second_identity['runtime_validation'])
+                executable, bundle = ensure_bundle(engine, mapping['binary_sha256'])
+                # The mapping and receipt keep the canonical artifact. Only the
+                # exact verified bundle copy is substituted at the OS launch.
+                checked_hash(executable, mapping['binary_sha256'])
+                for path in (executable, executable.parents[1]/'Info.plist',
+                             executable.parents[1]/'Resources/v212-probe-bundle.json'):
+                    retained[str(path)] = sha256_file(path)
+                remaining = seconds-(time.monotonic()-started)
+                budget = log_limit-first['log_bytes']
+                if cancel.is_set() or remaining < 1:
+                    result['stop_reason'] = 'deadline_budget'
+                elif budget < 1:
+                    result['stop_reason'] = 'log_budget'
+                else:
+                    controls = output/'controls'; controls.mkdir(mode=0o700)
+                    (controls/'replies').mkdir(mode=0o700)
+                    pad = controls/'pad'; publish(pad, b'')
+                    child_out = output/'engine'
+                    session = dict(schema_version=1, target=TARGET, image='mage_g', offline=False,
+                        scope=SCOPE, actor=ACCOUNT, auth_only=False, supervisor_pid=os.getpid(), nonce=uuid.uuid4().hex,
+                        ownership=str(child_out/'ownership.json'), executable=str(executable), elf=str(engine_elf),
+                        binary_sha256=second_identity['binary_sha256'], console=str(child_out/'console.log'),
+                        pad_file=str(pad), osk_control_file=str(controls/'osk'),
+                        deadline_ms=sdk_clock_ms()+int(remaining*1000), capability=capability,
+                        owner_readiness_path=str(readiness_path), owner_readiness_sha256=ready_hash,
+                        mapping_path=str(mapping_path), mapping_sha256=retained[str(mapping_path)],
+                        handoff_request_path=mapping['request'], handoff_request_sha256=request_hash)
+                    publish(output/'session.json', (json.dumps(session, indent=2)+'\n').encode())
+                    retained[str(output/'session.json')] = sha256_file(output/'session.json')
+                    engine_identity = dict(second_identity, phase='engine', actor=ACCOUNT, account_name=ACCOUNT,
+                        auth_only=False, movies=movies, bundle=bundle, interactive_harness=capability,
+                        interactive_nonce=session['nonce'], owner_readiness=ready,
+                        owner_readiness_sha256=ready_hash, settings=proof)
+                    # Build from the clean connected context; never reuse the
+                    # launcher's handoff/argv or the offline harness's actor.
+                    engine_env = clean_environment(os.environ, disc, hdd, child_out, image='mage_g', movies=movies)
+                    engine_env.pop('PS3RECOMP_METAL_HEADLESS', None)
+                    engine_env.pop('SDL_VIDEODRIVER', None)
+                    engine_env['PS3RECOMP_METAL_FRAME_DUMP_FIRST_NONBLACK'] = '0'
+                    engine_env.update(PAD_FILE_PROTOCOL='D1', PAD_FILE_REQUIRE_FOCUS='1',
+                        PAD_FILE_ANALOG_NONCE=session['nonce'], PAD_FILE=str(pad),
+                        OSK_NATIVE_CONTROL_FILE=session['osk_control_file'])
+                    if osk_initial_text is not None:
+                        engine_env['PS3RECOMP_OSK_INITIAL_TEXT'] = osk_initial_text
+                        engine_identity['osk_initial_text'] = osk_initial_text
+                    _verify_inputs(retained)
+                    remaining = seconds-(time.monotonic()-started)
+                    if cancel.is_set() or remaining < 1:
+                        result['stop_reason'] = 'deadline_budget'
+                    else:
+                        child = supervise([str(executable), mapping['elf']], engine_env, child_out,
+                            remaining, engine_identity, session, max_seconds=180, log_limit=budget)
+                        result.update(engine_process_started=child.get('ownership_verified') is True,
+                            engine_capture=child, exit_code=child.get('exit_code'),
+                            log_bytes_total=first['log_bytes']+child.get('log_bytes', 0))
+                        if not _healthy(child): result['stop_reason'] = 'engine_capture_stopped'
+    except (OSError, ValueError, KeyError) as error:
+        result['errors'].append(type(error).__name__+': '+str(error))
+        result['stop_reason'] = 'handoff_rejected'
+    finally:
+        result['elapsed_seconds'] = round(time.monotonic()-started, 3)
+        changed = []
+        for path, digest in retained.items():
+            try: checked_hash(Path(path), digest)
+            except (OSError, ValueError): changed.append(path)
+        result['input_changes_after_run'] = changed
+        if changed: result['errors'].append('Validated connected session inputs or owner GO changed during the run')
+        (output/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='kind', required=True)
+    launch = commands.add_parser('run')
+    for name in ('launcher-binary','launcher-elf','engine-binary','engine-elf','disc-root',
+                 'hdd-root','settings-receipt','owner-readiness','output'):
+        launch.add_argument('--'+name, type=Path, required=True)
+    launch.add_argument('--seconds', type=float, default=180)
+    launch.add_argument('--no-movies', action='store_true')
+    launch.add_argument('--osk-initial-text')
+    for kind in ('status','press','osk-confirm','stop'):
+        command = commands.add_parser(kind)
+        command.add_argument('--output', type=Path, required=True)
+        if kind == 'press':
+            command.add_argument('--button', choices=tuple(BUTTONS), required=True)
+            command.add_argument('--reports', type=int, default=2)
+            command.add_argument('--timeout-ms', type=int, default=1000)
+    args = parser.parse_args()
+    try:
+        if args.kind == 'run':
+            result = probe(args.launcher_binary,args.launcher_elf,args.engine_binary,args.engine_elf,
+                args.disc_root,args.hdd_root,args.settings_receipt,args.owner_readiness,args.output,
+                args.seconds,movies=not args.no_movies,osk_initial_text=args.osk_initial_text)
+            child = result.get('engine_capture', {})
+            success = child.get('reaped') and child.get('group_cleanup_verified') and not result['errors']
+        else:
+            result = request(args.output,args.kind,button=getattr(args,'button',None),
+                reports=getattr(args,'reports',2),timeout_ms=getattr(args,'timeout_ms',1000))
+            success = result.get('ok') is True
+        print(json.dumps(result, indent=2))
+        return 0 if success else 1
+    except (OSError,ValueError,KeyError) as error:
+        print(json.dumps(dict(ok=False,error=str(error))))
+        return 2
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
