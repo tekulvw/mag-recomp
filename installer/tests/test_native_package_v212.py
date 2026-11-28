@@ -1,5 +1,6 @@
 """Synthetic 2.12 workspace and package contracts shared by the desktop platforms."""
 import hashlib
+import importlib.util
 import json
 import os
 import platform
@@ -19,6 +20,11 @@ TARGET = 'retail-v2.12'
 HDD = Path('dev_hdd0/game/BCUS98110/USRDIR')
 RUNTIME = 'a' * 40
 LIFTER = 'b' * 40
+REPOSITORY = Path(__file__).resolve().parents[2]
+ASSEMBLER_SPEC = importlib.util.spec_from_file_location(
+    'prepare_v212_install_fixture', REPOSITORY / 'tools/prepare_v212_install.py')
+ASSEMBLER = importlib.util.module_from_spec(ASSEMBLER_SPEC)
+ASSEMBLER_SPEC.loader.exec_module(ASSEMBLER)
 
 
 def digest(content):
@@ -91,8 +97,7 @@ def fixture(root, windows=False):
                      'size': patch_file.stat().st_size, 'sha256': digest(patch_file.read_bytes())}],
     }
     write(workspace / 'profiles/retail-v2.12-inputs.json', trusted_installation)
-    from tools.prepare_v212_install import receipt_for
-    marker = write(installation / 'installation-receipt.json', receipt_for(trusted_installation))
+    marker = write(installation / 'installation-receipt.json', ASSEMBLER.receipt_for(trusted_installation))
     profile = write(workspace / f'profiles/{TARGET}.json', {
         'target': TARGET, 'title_id': 'BCUS98110', 'app_version': '02.12', 'images': images,
         'installation': {'root': str(installation), 'receipt_sha256': digest(marker.read_bytes())},
@@ -103,9 +108,8 @@ def fixture(root, windows=False):
             'sdk_revision': RUNTIME, 'profile_sha256': digest(profile.read_bytes()),
         }})
     write(workspace / '.release-please-manifest.json', {'.': '9.8.7'})
-    repository = Path(__file__).resolve().parents[2]
     for name in set(native_package.SUPERVISOR_SOURCES + native_package_linux.SUPERVISOR_SOURCES):
-        write(workspace / 'src' / name, (repository / 'src' / name).read_bytes())
+        write(workspace / 'src' / name, (REPOSITORY / 'src' / name).read_bytes())
     return workspace, installation, profile, list(receipts)
 
 
@@ -338,8 +342,7 @@ int main(int argc, char **argv) {
             workspace, _, _, _ = fixture(root, windows=True)
             inputs = native_package_target.load_package_inputs(
                 {'retail_target': TARGET}, workspace, 'MagRecomp.exe', Cancellation())
-            repository = Path(__file__).resolve().parents[2]
-            native_package_windows.copy_supervisor_sources(repository, root)
+            native_package_windows.copy_supervisor_sources(REPOSITORY, root)
             definitions = {'MAG_GAME_ROOT': r'L"..\\game"',
                            'MAG_RUNTIME_DEFAULTS': '{{NULL, NULL}}', 'MAG_VERSION': '"0"'}
             definitions.update({name: '"' + '0' * 64 + '"' for name in (
