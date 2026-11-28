@@ -69,6 +69,10 @@ class PreparationTests(unittest.TestCase):
         # trusted synthetic metadata here; acquisition and assembly stay real.
         loader = patch('mag_installer.game_updates._load_catalog', return_value=catalog)
         loader.start(); self.addCleanup(loader.stop)
+        # The toy extractor only uses the standard library. Real extraction's
+        # dependency provisioning is exercised separately below.
+        crypto = patch('mag_installer.v212_prepare.importlib.util.find_spec', return_value=object())
+        crypto.start(); self.addCleanup(crypto.stop)
         self.extractor = extractor
 
     def prepare(self, **kwargs):
@@ -160,6 +164,19 @@ class PreparationTests(unittest.TestCase):
                 v212_prepare.extraction_python(self.base / 'cache', Cancellation(), lambda event: None, workspace)
         self.assertEqual(sorted(p.name for p in python_root.iterdir()), ['MANAGED-INVENTORY.json'])
         self.assertEqual((python_root / 'MANAGED-INVENTORY.json').read_text(), 'original inventory')
+
+    def test_source_python_without_crypto_uses_the_pinned_private_environment(self):
+        python_root = self.base / 'managed-python'; python_root.mkdir()
+        wheel = self.base / 'crypto-wheel'; (wheel / 'Crypto').mkdir(parents=True)
+        (wheel / 'Crypto/__init__.py').write_text('# pinned wheel fixture')
+        workspace = self.base / 'private-python'; workspace.mkdir()
+        with patch('mag_installer.v212_prepare.sys.frozen', False, create=True), \
+             patch('mag_installer.v212_prepare.importlib.util.find_spec', return_value=None), \
+             patch('mag_installer.model.host_key', return_value='macos-arm64'), \
+             patch('mag_installer.managed_tools.materialize', side_effect=[python_root, wheel]):
+            executable = v212_prepare.extraction_python(self.base / 'cache', Cancellation(), lambda event: None, workspace)
+        self.assertTrue(executable.is_relative_to(workspace))
+        self.assertFalse((python_root / 'python/lib/python3.12/site-packages/Crypto').exists())
 
     def test_first_tool_download_does_not_consume_extraction_deadline(self):
         clock = [0]

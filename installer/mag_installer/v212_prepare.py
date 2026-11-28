@@ -35,7 +35,7 @@ def source_context(root, cache, token, events):
 
 
 def extraction_python(cache, token, events, workspace=None):
-    if not getattr(sys, 'frozen', False):
+    if not getattr(sys, 'frozen', False) and importlib.util.find_spec('Crypto') is not None:
         return Path(sys.executable)
     from . import managed_tools
     from .model import host_key
