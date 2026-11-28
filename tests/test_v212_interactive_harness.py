@@ -227,6 +227,12 @@ class InteractiveHarnessTests(unittest.TestCase):
                     harness.probe(root/'binary', root/'elf', root/'disc', root/'hdd',
                         root/'settings', root/'output', trace_network=mode)
 
+    def test_wws_trace_rejects_nonboolean_before_inputs_or_launch(self):
+        harness=self.module()
+        for mode in (None,1,'1',[],{}):
+            with self.subTest(mode=mode), self.assertRaises(ValueError):
+                harness.probe(*(Path('/unused')/name for name in ('binary','elf','disc','hdd','settings','output')), trace_wws_fence=mode)
+
     def test_offline_launch_prepares_bound_mailboxes_before_owned_lifecycle(self):
         self.check_offline_launch()
 
@@ -235,6 +241,11 @@ class InteractiveHarnessTests(unittest.TestCase):
 
     def test_network_trace_is_explicit_and_does_not_enable_host_sockets(self):
         self.check_offline_launch(trace_network=True)
+
+    def test_wws_fence_trace_is_explicit_source_bound_and_does_not_enable_sockets(self):
+        import inspect
+        self.assertIn('trace_wws_fence', inspect.signature(self.module().probe).parameters)
+        self.check_offline_launch(trace_wws_fence=True)
 
     def test_full_intro_uses_fixed120_with_explicit_movie_mode_and_bound_companion_proof(self):
         self.check_offline_launch(full_intro=True)
@@ -247,12 +258,20 @@ class InteractiveHarnessTests(unittest.TestCase):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 harness.probe(*(root/name for name in ('binary','elf','disc','hdd','settings','output')), **kwargs)
 
-    def check_offline_launch(self, loopback_sockets=None, trace_network=None, full_intro=None):
+    def check_offline_launch(self, loopback_sockets=None, trace_network=None, full_intro=None, trace_wws_fence=None):
         harness = self.module()
         from tests import test_v212_boot_probe as fixtures
         fixture = fixtures.InputValidationTests(); self.addCleanup(fixture.doCleanups); fixture.setUp()
         fixture.receipt.update(image_name='mage_g', movie_playback=True,
             elf_sha256=fixture.manifest['images']['mage_g']['elf_sha256'])
+        if trace_wws_fence:
+            from tools import v212_wws_fence_profile as fence
+            from tools.prepare_inputs import sha256_file
+            fixture.receipt['extensions']={name: {'sha256':sha256_file(fence.ROOT/relative)}
+                for name,relative in fence.CAPABILITY_SOURCES.items()}
+            import hashlib
+            fixture.receipt['extensions']['v212-wws-fence-guard']={'sha256':hashlib.sha256(
+                fence.guard_header(fence.load_profile()).encode()).hexdigest()}
         fixture.binary.with_suffix('.receipt.json').write_text(json.dumps(fixture.receipt))
         output = fixture.root/'interactive'
 
@@ -280,9 +299,16 @@ class InteractiveHarnessTests(unittest.TestCase):
             else:
                 self.assertNotIn('MAG_TRACE_NETWORK', env)
             self.assertIs(identity['trace_network'], bool(trace_network))
+            self.assertIs(identity['trace_wws_fence'], bool(trace_wws_fence))
+            if trace_wws_fence:
+                self.assertEqual(env['MAG_V212_WWS_FENCE_TRACE'],'1')
+                self.assertEqual(identity['wws_fence_observer']['snapshot_limit'],8)
+            else:
+                self.assertNotIn('MAG_V212_WWS_FENCE_TRACE',env)
             self.assertNotIn('PS3RECOMP_METAL_HEADLESS', env)
             session = json.loads((output/'session.json').read_text())
             self.assertIs(session['full_intro'], bool(full_intro))
+            self.assertIs(session['trace_wws_fence'], bool(trace_wws_fence))
             self.assertTrue(session['movies'])
             self.assertIs(identity['full_intro'], bool(full_intro))
             self.assertEqual(env['PAD_FILE_ANALOG_NONCE'], session['nonce'])
@@ -298,10 +324,12 @@ class InteractiveHarnessTests(unittest.TestCase):
                 patch.object(harness, 'validate_capability', return_value={'protocol':'D1'}), \
                 patch('tools.v212_visible_probe.assert_not_running'), \
                 patch.object(harness, 'ensure_bundle', side_effect=lambda binary,digest:prepare(binary,digest,workspace=fixture.root)), \
-                patch.object(harness, 'run_owned', side_effect=capture):
+                patch.object(harness, 'run_owned', side_effect=capture), \
+                patch.dict(os.environ, {'MAG_V212_WWS_FENCE_TRACE':'1'}):
             network = {} if loopback_sockets is None else dict(loopback_sockets=loopback_sockets)
             if trace_network is not None: network['trace_network'] = trace_network
             if full_intro is not None: network['full_intro'] = full_intro
+            if trace_wws_fence is not None: network['trace_wws_fence'] = trace_wws_fence
             result = harness.probe(fixture.binary, fixture.root/'mage_g.elf', fixture.disc,
                 fixture.hdd, fixture.settings, output, osk_initial_text='Harness212', **network)
         self.assertTrue(result['reservations_released'])
