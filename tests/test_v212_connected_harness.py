@@ -31,6 +31,8 @@ class ConnectedHarnessTests(unittest.TestCase):
         self.enterContext(patch.object(module, 'ensure_bundle',
             side_effect=lambda binary,digest:prepare(binary,digest,workspace=fixture.root)))
         self.enterContext(patch.object(module, 'validate_capability', return_value={'protocol':'D1'}))
+        self.enterContext(patch.object(module, 'validate_http_capture_capability', return_value={
+            'mode':'capture_only','source_sha256':{},'source_revision':'fixture'}))
         return fixture
 
     def run_fixture(self, fixture, **kwargs):
@@ -48,7 +50,8 @@ class ConnectedHarnessTests(unittest.TestCase):
             ('[ppu] UNRESOLVED syscall 999 lr=0x00001000 tid=1 r3=0 r4=0 r5=0 r6=0\n',87,'unresolved_syscall'),
             ('[mag] unsupported retail SPU fixture in fixture_function\n',86,'unsupported_lift'),
             ('[mag] unsupported lifted code in fixture_function\n',86,'unsupported_lift'),
-            ('[hle] UNRESOLVED NID 0x1234ABCD lr=0x00001000; halting\r\n',88,'unresolved_import')]
+            ('[hle] UNRESOLVED NID 0x1234ABCD lr=0x00001000; halting\r\n',88,'unresolved_import'),
+            ('[cellHttp] DIAGNOSTIC STOP before network method=GET hostname=fixture.invalid port=80 path=/fixture\n',85,'http_endpoint_unqualified')]
         for text,code,outcome in cases:
             with self.subTest(outcome=outcome):
                 record=module.classify_runtime_capture(text,dict(exit_code=code,reaped=True,group_cleanup_verified=True))
@@ -65,7 +68,8 @@ class ConnectedHarnessTests(unittest.TestCase):
         for text,capture,outcome in [
             ('ordinary output\n',dict(exit_code=-15,timed_out=True),'timeout'),
             ('unresolved diagnostic spelling in ordinary text\n',dict(exit_code=0),'process_exited'),
-            ('[hle] UNRESOLVED NID 0x1234ABCD -> known_name (unregistered import)\n',dict(exit_code=0),'process_exited')]:
+            ('[hle] UNRESOLVED NID 0x1234ABCD -> known_name (unregistered import)\n',dict(exit_code=0),'process_exited'),
+            ('[cellHttp] DIAGNOSTIC STOP before network method=GET hostname=fixture.invalid port=80 path=/fixture\n',dict(exit_code=0),'process_exited')]:
             with self.subTest(outcome=outcome):
                 record=module.classify_runtime_capture(text,capture)
                 self.assertEqual(record['outcome'],outcome)
@@ -135,6 +139,43 @@ class ConnectedHarnessTests(unittest.TestCase):
                     patch.object(module,'probe',return_value=record), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(module.main(),1 if failure else 0)
 
+    def test_http_capture_capability_requires_exact_present_source(self):
+        module=self.module()
+        with tempfile.TemporaryDirectory() as td:
+            sdk=Path(td);source=sdk/'libs/network/cellHttp.c';source.parent.mkdir(parents=True)
+            runtime=dict(sdk_path=str(sdk),sdk_revision='fixture-revision')
+            expected=hashlib.sha256(b'synthetic capture guard').hexdigest()
+            with patch.object(module,'HTTP_CAPTURE_SOURCES',{'libs/network/cellHttp.c':expected}):
+                with self.assertRaisesRegex(ValueError,'HTTP capture'):
+                    module.validate_http_capture_capability(runtime)
+                source.write_bytes(b'synthetic capture guard')
+                proof=module.validate_http_capture_capability(runtime)
+                self.assertEqual(proof['mode'],'capture_only')
+                self.assertEqual(proof['source_sha256']['libs/network/cellHttp.c'],expected)
+                source.write_bytes(b'changed')
+                with self.assertRaises(ValueError):module.validate_http_capture_capability(runtime)
+
+    def test_missing_http_capture_capability_refuses_before_either_phase(self):
+        fixture=self.fixture();module=self.module()
+        for effects in ([ValueError('HTTP capture source missing')],
+                        [dict(mode='capture_only',source_sha256={}),ValueError('HTTP capture source missing')]):
+            with self.subTest(failing_phase=len(effects)), \
+                    patch.object(module,'validate_http_capture_capability',side_effect=effects), \
+                    patch.object(module,'run_owned') as run,patch.object(module,'supervise') as engine:
+                with self.assertRaisesRegex(ValueError,'HTTP capture'):
+                    self.run_fixture(fixture,seconds=4)
+                run.assert_not_called();engine.assert_not_called()
+            self.assertFalse((fixture.root/'connected').exists())
+
+    def test_http_endpoint_diagnostic_stops_without_fake_success_and_reaps(self):
+        fixture=self.fixture(engine_code="print('[cellHttp] DIAGNOSTIC STOP before network method=GET hostname=fixture.invalid port=80 path=/fixture',flush=True)\nraise SystemExit(85)")
+        result=self.run_fixture(fixture,seconds=4)
+        self.assertEqual(result['exit_code'],85)
+        self.assertEqual(result['stop_reason'],'http_endpoint_unqualified')
+        self.assertTrue(result['acceptance_failure'])
+        self.assertTrue(result['engine_capture']['reaped'] and result['engine_capture']['group_cleanup_verified'])
+        self.assertEqual(result['functional_outcome']['outcome'],'http_endpoint_unqualified')
+
     def test_auth_only_readiness_and_invalid_budget_reject_before_input_or_output(self):
         module = self.module()
         with tempfile.TemporaryDirectory() as td:
@@ -164,6 +205,7 @@ class ConnectedHarnessTests(unittest.TestCase):
 
     def test_full_go_exact_request_launches_hash_identical_bundle_with_fresh_actor(self):
         code = '''import os,pathlib,sys
+assert os.environ['PS3RECOMP_HTTP_CAPTURE_ONLY']=='1'
 assert os.environ['MAG_LOCAL_ACCOUNT_NAME']=='v212probe'
 assert os.environ['MAG_LOCAL_NO_TICKET']=='1'
 assert os.environ['PS3_NET_ONLINE']=='1' and os.environ['PS3_NET_TRACE']=='1'
@@ -177,7 +219,7 @@ assert not any(k.startswith(('MAG_HANDOFF_','MAG_ENGINE_')) for k in os.environ)
 assert not pathlib.Path(sys.argv[0]).with_suffix('.receipt.json').exists()
 print('synthetic connected engine')
 '''
-        fixture = self.fixture(engine_code=code)
+        fixture = self.fixture(engine_code=code,launcher_tail="assert os.environ['PS3RECOMP_HTTP_CAPTURE_ONLY']=='1'")
         module = self.module(); calls = []
         original = module.supervise
         def capture(command, env, output, seconds, identity, session, **kwargs):
@@ -202,6 +244,9 @@ print('synthetic connected engine')
         self.assertEqual(options['log_limit'], boot.MAX_LOG_BYTES-first['log_bytes'])
         self.assertEqual(boot.sha256_file(Path(command[0])), boot.sha256_file(fixture.engine_binary))
         self.assertFalse(session['offline']); self.assertEqual(session['actor'], 'v212probe')
+        self.assertTrue(result['http_capture_only'] and session['http_capture_only'])
+        self.assertEqual(session['http_capture_capability']['mode'],'capture_only')
+        self.assertTrue(first['http_capture_only'] and child['http_capture_only'])
         mapping = json.loads((fixture.root/'connected/handoff-mapping.json').read_text())
         self.assertEqual(mapping['binary'], str(fixture.engine_binary))
         self.assertEqual(mapping['command'][0], str(fixture.engine_binary))
