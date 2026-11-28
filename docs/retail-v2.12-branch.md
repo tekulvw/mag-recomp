@@ -170,6 +170,14 @@ binary stopped after opening THX, so startup stability remains unproven. Movie
 decoding or a rendered intro alone does not establish menu, character or login
 acceptance.
 
+For a complete natural intro, `--image mage_g --movies --full-intro` selects a
+fixed 120-second offline diagnostic. The 1,806-picture MAG movie plus THX and
+original startup exceed the ordinary one-minute probe budget. This explicit mode
+keeps input disabled, checks the decoder and picture-capture receipts and retains
+owned cleanup and the log cap. Omit `--seconds`, or supply exactly `120`; other
+overrides reject. Ordinary offline, visible, connected and session probes retain
+their existing limits.
+
 ## Offline SPU audit
 
 ```sh
