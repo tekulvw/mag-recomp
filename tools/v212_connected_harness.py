@@ -35,7 +35,7 @@ from tools.verified_spu_jobs import fresh_output
 SCOPE = 'retail-v2.12-connected-character'
 # Qualified separately from controller support: this guard must stop before HTTP DNS/connect.
 HTTP_CAPTURE_SOURCES = {
-    'libs/network/cellHttp.c': '775d99a34aa94b3b86503f53bb7cc3952beb12b5b1bd35c457be66c6b521acd2'}
+    'libs/network/cellHttp.c': '25dafb747f67b53a6affd66aa0709ced5e3e5a3ea181bce7f29c3f32cf3636ca'}
 
 
 def validate_http_capture_capability(runtime):
