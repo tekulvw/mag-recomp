@@ -121,6 +121,12 @@ class PreparationTests(unittest.TestCase):
         self.assertTrue(all('--decrypt' in command for command in guide['commands']))
         self.assertEqual(result['state'], 'decryption-required')
 
+    def test_windows_decryption_commands_use_command_prompt_quoting(self):
+        from mag_installer.input_guide import decrypt_commands
+        rpcs3 = [r'C:\Program Files\RPCS3\rpcs3.exe']
+        guide = v212_prepare.decryption_guide(self.base / 'installation with spaces', rpcs3, 'windows-x86_64')
+        self.assertEqual(guide['commands'], decrypt_commands(rpcs3, guide['files'], 'windows'))
+
     def test_frozen_preparation_uses_managed_python_and_installs_crypto_only(self):
         for host, site in [('macos-arm64', 'python/lib/python3.12/site-packages'),
                            ('linux-x86_64', 'python/lib/python3.12/site-packages'),

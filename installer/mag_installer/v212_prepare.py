@@ -115,7 +115,8 @@ def decryption_guide(installation, rpcs3=None, host=None):
     from .model import host_key
     root = decrypted_directory(installation) / 'USRDIR'
     files = [str(root / name) for name in DECRYPT]
-    return {'files': files, 'commands': decrypt_commands(rpcs3 or ['rpcs3'], files, host or host_key()),
+    shell_host = (host or host_key()).split('-', 1)[0]
+    return {'files': files, 'commands': decrypt_commands(rpcs3 or ['rpcs3'], files, shell_host),
             'message': 'Decrypt these three updated files with your own RPCS3. Keep EBOOT.elf, bin/mage_g.elf and '
                        'bin/libpace_g.prx beside them. The installer does not run RPCS3 or decrypt files.'}
 
