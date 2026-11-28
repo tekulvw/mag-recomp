@@ -57,10 +57,32 @@ def verify_engine(path):
     references = direct_branch_references(data, connect['code_start'], connect['code_end'], connect['code'])
     if connect['direct_branch_references'] != 0 or references:
         raise ValueError('Final connect has direct branch references that bypass registry dispatch')
+    ticket = profile['dispatch']['ticket']
+    ticket_references = direct_branch_references(data, ticket['code_start'], ticket['code_end'], ticket['code'])
+    if ticket['direct_branch_references'] != 0 or ticket_references:
+        raise ValueError('Ticket getter has direct branch references that bypass registry dispatch')
+    expected = (ticket['code'], ticket['toc'])
+    if struct.unpack('>II', virtual_bytes(data, ticket['opd'], 8)) != expected:
+        raise ValueError('Ticket getter descriptor identity mismatch')
+    for address in ticket['vtable_references']:
+        if struct.unpack('>I', virtual_bytes(data, address, 4))[0] != ticket['opd']:
+            raise ValueError('Ticket getter vtable identity mismatch')
+    tick_census={}
+    for tick in profile['dispatch']['state_ticks']:
+        found=direct_branch_references(data,tick['code_start'],tick['code_end'],tick['code'])
+        if tick['direct_branch_references'] != 0 or found:
+            raise ValueError('State tick has direct branch references that bypass registry dispatch')
+        if struct.unpack('>II',virtual_bytes(data,tick['opd'],8)) != (tick['code'],tick['toc']):
+            raise ValueError('State tick descriptor identity mismatch')
+        if struct.unpack('>I',virtual_bytes(data,tick['vtable_reference'],4))[0] != tick['opd']:
+            raise ValueError('State tick vtable identity mismatch')
+        tick_census[tick['name']]=len(found)
     return dict(target=profile['target'], image_name=profile['image_name'],
                 elf_sha256=profile['elf_sha256'],
                 guard_spans_verified=len(profile['guard_spans']),
-                connect_direct_branch_references=len(references), runtime_accepted=False)
+                connect_direct_branch_references=len(references),
+                ticket_direct_branch_references=len(ticket_references),
+                state_tick_direct_branch_references=tick_census, runtime_accepted=False)
 
 
 def main():

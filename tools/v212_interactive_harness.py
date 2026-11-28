@@ -412,7 +412,11 @@ def request(output, kind, *, button=None, reports=2, timeout_ms=1000):
     session = read_json(Path(output)/'session.json')
     if session.get('offline') is not True:
         raise ValueError('No current exact offline owned harness session')
-    return rpc_request(output, kind, button=button, reports=reports, timeout_ms=timeout_ms)
+    full_intro = session.get('full_intro', False)
+    if type(full_intro) is not bool or (full_intro and session.get('movies') is not True):
+        raise ValueError('Extended offline commands require explicit full-intro movie proof')
+    return rpc_request(output, kind, button=button, reports=reports, timeout_ms=timeout_ms,
+        max_seconds=120 if full_intro else 60)
 
 
 def rpc_request(output, kind, *, button=None, reports=2, timeout_ms=1000, max_seconds=60):
@@ -521,11 +525,23 @@ def supervise(command, environment, output, seconds, identity, session, *, max_s
     return result
 
 
-def probe(binary, elf, disc_root, hdd_root, settings_receipt, output, seconds=60, movies=True, *, osk_initial_text=None):
+def probe(binary, elf, disc_root, hdd_root, settings_receipt, output, seconds=None, movies=True, *, osk_initial_text=None, loopback_sockets=False, trace_network=False, full_intro=False):
     """Launch one offline engine; explicit companion commands drive its SDK."""
-    if (type(seconds) not in (int, float) or not math.isfinite(seconds) or not 1 <= seconds <= 60 or
+    if type(full_intro) is not bool or (full_intro and movies is not True):
+        raise ValueError('Full-intro mode requires an explicit movie-enabled engine')
+    if full_intro:
+        if seconds is not None and (type(seconds) not in (int, float) or seconds != 120):
+            raise ValueError('Full-intro mode has a fixed 120-second deadline')
+        seconds = 120
+    else:
+        seconds = 60 if seconds is None else seconds
+    if (type(seconds) not in (int, float) or not math.isfinite(seconds) or not 1 <= seconds <= (120 if full_intro else 60) or
             type(movies) is not bool):
         raise ValueError('Interactive harness requires a 1-60 second deadline and explicit movie mode')
+    if type(loopback_sockets) is not bool:
+        raise ValueError('Offline loopback sockets require an explicit boolean selection')
+    if type(trace_network) is not bool:
+        raise ValueError('Offline network tracing requires an explicit boolean selection')
     if osk_initial_text is not None and (not isinstance(osk_initial_text, str) or
             not re.fullmatch('[A-Za-z][A-Za-z0-9_-]{2,14}', osk_initial_text)):
         raise ValueError('Initial OSK test name must be 3-15 ASCII letters/digits/_/- starting with a letter')
@@ -554,24 +570,31 @@ def probe(binary, elf, disc_root, hdd_root, settings_receipt, output, seconds=60
         nonce = uuid.uuid4().hex
         child_output = output/'engine'
         session = dict(schema_version=1, target=TARGET, image='mage_g', offline=True,
-            actor='Port212Test', supervisor_pid=os.getpid(), nonce=nonce,
+            actor='Port212Test', loopback_sockets=loopback_sockets, trace_network=trace_network,
+            full_intro=full_intro, movies=movies,
+            supervisor_pid=os.getpid(), nonce=nonce,
             ownership=str(child_output/'ownership.json'), executable=str(executable), elf=str(elf),
             binary_sha256=identity['binary_sha256'], console=str(child_output/'console.log'),
             pad_file=str(pad), osk_control_file=str(controls/'osk'),
             deadline_ms=sdk_clock_ms()+int(seconds*1000), capability=capability)
         publish(output/'session.json', (json.dumps(session, indent=2)+'\n').encode())
         retained[str(output/'session.json')] = sha256_file(output/'session.json')
-        identity.update(movies=movies, bundle=bundle, interactive_harness=capability,
-            interactive_nonce=nonce, loopback_reservations=held.proof(),
+        identity.update(movies=movies, full_intro=full_intro, bundle=bundle, interactive_harness=capability,
+            interactive_nonce=nonce, loopback_reservations=held.proof(), loopback_sockets=loopback_sockets,
+            trace_network=trace_network,
             input_policy='explicit SDK D1 commands; focus loss cancels and pauses; no automatic resume',
-            network_scope='verified reserved loopback; host sockets disabled; no OS egress sandbox')
+            network_scope=('verified reserved loopback; native host sockets enabled with 127.0.0.1 address override; no OS egress sandbox'
+                if loopback_sockets else 'verified reserved loopback; host sockets disabled; no OS egress sandbox'))
         if osk_initial_text is not None: identity['osk_initial_text'] = osk_initial_text
-        env = visible_environment(os.environ, disc, hdd, child_output, image='mage_g', movies=movies)
+        env = visible_environment(os.environ, disc, hdd, child_output,
+            loopback_sockets=loopback_sockets, image='mage_g', movies=movies)
         env.update(PAD_NO_KEYBOARD='1', PAD_FILE_PROTOCOL='D1', PAD_FILE_REQUIRE_FOCUS='1',
             PAD_FILE_ANALOG_NONCE=nonce, PAD_FILE=str(pad), OSK_NATIVE_CONTROL_FILE=session['osk_control_file'])
+        if trace_network: env['MAG_TRACE_NETWORK'] = '1'
         if osk_initial_text is not None: env['PS3RECOMP_OSK_INITIAL_TEXT'] = osk_initial_text
         for path, digest in retained.items(): checked_hash(Path(path), digest)
-        result = supervise([str(executable), str(elf)], env, child_output, seconds, identity, session)
+        limits = {'max_seconds': 120} if full_intro else {}
+        result = supervise([str(executable), str(elf)], env, child_output, seconds, identity, session, **limits)
     result['reservations_released'] = True
     changed = []
     for path, digest in retained.items():
@@ -586,10 +609,13 @@ def probe(binary, elf, disc_root, hdd_root, settings_receipt, output, seconds=60
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='kind', required=True)
-    launch = commands.add_parser('run', help='launch one source-qualified offline engine for at most 60 seconds')
+    launch = commands.add_parser('run', help='launch one source-qualified offline engine; ordinary cap60, explicit full-intro120')
     for name in ('binary', 'elf', 'disc-root', 'hdd-root', 'settings-receipt', 'output'):
         launch.add_argument('--'+name, type=Path, required=True)
-    launch.add_argument('--seconds', type=float, default=60)
+    launch.add_argument('--seconds', type=float, help='ordinary deadline defaults to60 and cannot exceed60; full-intro is fixed120')
+    launch.add_argument('--full-intro', action='store_true', help='fixed120-second offline movie mode; incompatible with --no-movies')
+    launch.add_argument('--loopback-sockets', action='store_true', help='enable native sockets only with the verified reserved literal loopback settings')
+    launch.add_argument('--trace-network', action='store_true', help='enable source-qualified network/settings diagnostics; does not enable sockets')
     launch.add_argument('--no-movies', action='store_true', help='leave the three optional movie switches disabled')
     launch.add_argument('--osk-initial-text', help='optional 3-15 character isolated test name; first eligible non-password native OSK only')
     for kind in ('status', 'press', 'osk-confirm', 'stop'):
@@ -604,7 +630,8 @@ def main():
         if args.kind == 'run':
             result = probe(args.binary, args.elf, args.disc_root, args.hdd_root,
                 args.settings_receipt, args.output, args.seconds, movies=not args.no_movies,
-                osk_initial_text=args.osk_initial_text)
+                osk_initial_text=args.osk_initial_text, loopback_sockets=args.loopback_sockets,
+                trace_network=args.trace_network, full_intro=args.full_intro)
             success = result.get('reaped') and result.get('group_cleanup_verified') and not result['errors']
         else:
             result = request(args.output, args.kind, button=getattr(args, 'button', None),
