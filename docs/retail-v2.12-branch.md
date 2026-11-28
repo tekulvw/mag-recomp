@@ -349,3 +349,53 @@ raw metadata. Null, overflowing, changing or out-of-bounds entry addresses decli
 only that metadata; an invalid counter declines only the counter fields. The
 primary fence record and original timer handler still proceed. Every record
 remains a sequential, non-atomic observation, not a claim or completion change.
+
+## Fixed Renderer gate writer trace
+
+The offline interactive harness's explicit `--trace-renderer-gate-writes` option
+sets exactly these five existing SDK values after environment sanitization:
+
+```text
+PPU_WWATCH=01768914
+PPU_WWATCH_LEN=32
+PPU_WWATCH_MAX=2048
+PS3RECOMP_SPU_LINE_WATCH=01768914:0:20
+PS3RECOMP_SPU_PUT_WATCH=01768914
+```
+
+It requires exact source capabilities for the reviewed SDK's PPU loader/memory
+accessors and SPU atomic/DMA/inline-channel paths. Session/result metadata retain
+those source hashes, fixed address, windows, caps and coverage limits; the sources
+are rehashed after the run. It admits no arbitrary address/window override and
+keeps the ordinary60-second deadline and8MiB console limit. It rejects combining
+this mode with the separate120-second full-intro diagnostic. The existing fence
+observer may be enabled separately; generic dispatch diagnostics are not enabled
+implicitly. No native rebuild is required for this harness option.
+
+The fixed gate address came from an observed Renderer type2 dependency entry.
+If a later fence record names a different counter, records at `0x01768914` are
+unqualified for that new gate; the harness never silently follows another address.
+A count of65535 can represent a closed gate and is not proof of underflow.
+
+The PPU watch covers store starting addresses in `0x01768910..0x01768930` with
+cap2048. Normal guest stores report before validation/commit;64-bit stores can
+report as two32-bit halves. Successful normal conditional stores report after
+success. HLE inline reports have a separate cap64, are armed when the guest watch
+window initializes, and omit guest function/PC/LR. Raw host memcpy/memset/direct
+VM writes can be missed. Presence of PPU_WWATCH routes stores through logging
+instead of the inline bypass and can perturb timing.
+
+The SPU atomic watch covers committed PUTLLC/PUTLLUC/PUTQLLUC lines for20 seconds
+from its first helper invocation, capped at400,000 reports. It runs after lock
+release, so the printed word can race later writers and a line commit need not
+change this word. Ordinary PUT/list-element PUT/SDCRZ reports are attempts before
+validation/commit, capped at20,000. Their proposed four-byte view can include bytes
+outside a short transfer, and writes starting inside later bytes of the watched
+word can escape the predicate. ContextPC need not be the exact MFC instruction.
+Missing/capped output cannot establish the absence of a writer.
+
+Page-guard variables remain absent, including `PPU_WW_GUARD` even with value0,
+`PS3RECOMP_VM_WRITE_WATCH` and its strict variant. Reservation bypass, coherence
+scheme and scheduling behavior overrides remain absent. The option changes no
+intentional guest state, socket policy, input/focus behavior, cache or HDD mounts.
+It is not an all-writer proof or a completion override.

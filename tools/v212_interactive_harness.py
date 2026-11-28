@@ -52,6 +52,21 @@ SPURS_DISPATCH_SOURCES = {
     'libs/spurs/cellSpurs.c': 'b509f6e17196768f3f6a4ed082493a81f3e948414655077e098254595209dd80'}
 
 
+# Fixed, previously observed Renderer dependency word. No address adaptation.
+RENDERER_GATE_WRITE_SOURCES = {
+    'runtime/ppu/ppu_loader.cpp': '7c4129863d58a0bb5f717517796fe63a072129377095418a4701bdb5c5a91873',
+    'runtime/ppu/ppu_memory.h': 'bf017906e7e87af21685a8392299f08a54ed8e138e817f96dbbf3b88b94b92fb',
+    'runtime/spu/spu_channels.c': '084836b25ef3804d6f4480e27be667f643d9d191f9a9f0149bfd41d11423c2ac',
+    'runtime/spu/spu_dma.h': '0fa3a28c2cd28d66a6fec329ab3a3dfc3cde6017513ebbe0e6e8f96842ae4eac',
+    'runtime/spu/spu_fast_path_env.h': '18a79b4281893b2b05a07e29eb50fb1bdac80f7a6540b24d3d661d2adb45b69e',
+    'runtime/spu/spu_channel_inline.h': '870b35d45a6fba111636b7acde79cf5b38e9416a86f3eeee8b365369ed5cd135',
+}
+RENDERER_GATE_WRITE_ENV = {
+    'PPU_WWATCH': '01768914', 'PPU_WWATCH_LEN': '32', 'PPU_WWATCH_MAX': '2048',
+    'PS3RECOMP_SPU_LINE_WATCH': '01768914:0:20', 'PS3RECOMP_SPU_PUT_WATCH': '01768914',
+}
+
+
 BUTTONS = {'cross': 0x4000, 'start': 0x0008, 'up': 0x0010, 'right': 0x0020,
     'down': 0x0040, 'left': 0x0080, 'circle': 0x2000, 'triangle': 0x1000, 'square': 0x8000}
 
@@ -81,6 +96,47 @@ def validate_spurs_dispatch_capability(runtime):
         sdk_line_cap=400000,owned_log_limit_bytes=MAX_LOG_BYTES,
         source_revision=runtime['sdk_revision'],source_sha256=dict(SPURS_DISPATCH_SOURCES),
         scheduler_behavior_changes=False,not_runtime_verified=True)
+
+
+def validate_renderer_gate_write_capability(runtime):
+    sdk=Path(runtime['sdk_path'])
+    for relative,digest in RENDERER_GATE_WRITE_SOURCES.items():
+        if not isinstance(digest,str) or not re.fullmatch('[0-9a-f]{64}',digest):
+            raise ValueError('Renderer gate writer source capability is not qualified')
+        try: checked_hash(sdk/relative,digest)
+        except OSError as error:
+            raise ValueError('Required Renderer gate writer source capability is missing: '+relative) from error
+    return dict(mode='fixed_renderer_gate_writes',gate_ea=0x01768914,
+        environment=dict(RENDERER_GATE_WRITE_ENV),source_revision=runtime['sdk_revision'],
+        source_sha256=dict(RENDERER_GATE_WRITE_SOURCES),owned_log_limit_bytes=MAX_LOG_BYTES,
+        maximum_seconds=60,inline_store_path_changes=True,intentional_guest_state_changes=False,
+        address_qualification='fixed observed gate only; if actual gate address changes, old-address records are unqualified; no silent pointer adaptation',
+        ppu=dict(span_start=0x01768910,span_end_exclusive=0x01768930,span_bytes=32,
+            log_cap=2048,plain_timing='before validation/commit;64bit stores report two32bit halves',
+            conditional_timing='successful normal stwcx/stdcx after success',
+            attributes=['address','value','width','mapped guest function','LR','thread','first-hit stack'],
+            exact_store_pc=False,hle_log_cap=64,hle_cap_affected_by_max=False,
+            hle_attributes=['address','value','width'],hle_pc_lr=False,
+            inline_path='PPU_WWATCH presence disables inline guest-store bypass; timing may change'),
+        spu_atomic=dict(word_ea=0x01768914,line_ea=0x01768900,window='0:20',
+            start_seconds=0,duration_seconds=20,relative_to='first atomic watch helper invocation',
+            log_cap=400000,timing='after commit and lock release; printed word may race later writers',
+            covered=['successful PUTLLC','PUTLLUC','PUTQLLUC'],exact_store_pc=False,
+            field_change_required=False),
+        spu_put=dict(log_cap=20000,timing='before validation/commit; attempt is not commit proof',
+            proposed_view_bytes=4,exact_store_pc=False,
+            covered=['ordinary PUT','list-element PUT','SDCRZ']),
+        all_writers_covered=False,limitations=[
+            'PPU watch matches store starting address, not every overlapping write range',
+            'HLE inline cap64 is separate and carries no guest function/LR',
+            'raw host memcpy/memset/direct VM writes can be missed',
+            'SPU atomic line commits can leave the watched word unchanged',
+            'SPU contextPC is not guaranteed to identify the exact issuing MFC instruction',
+            'PUT four-byte proposed view may include bytes outside a short transfer',
+            'PUT predicate can miss writes starting inside later bytes of the watched word',
+            'missing or capped logs do not prove no writer;65535 does not establish underflow'],
+        page_protection=False,scheduler_behavior_changes=False,coherence_scheme_changes=False,
+        not_runtime_verified=True)
 
 
 def sdk_clock_ms():
@@ -546,7 +602,7 @@ def supervise(command, environment, output, seconds, identity, session, *, max_s
     return result
 
 
-def probe(binary, elf, disc_root, hdd_root, settings_receipt, output, seconds=None, movies=True, *, osk_initial_text=None, loopback_sockets=False, trace_network=False, full_intro=False, trace_wws_fence=False, trace_spurs_dispatch=False):
+def probe(binary, elf, disc_root, hdd_root, settings_receipt, output, seconds=None, movies=True, *, osk_initial_text=None, loopback_sockets=False, trace_network=False, full_intro=False, trace_wws_fence=False, trace_spurs_dispatch=False, trace_renderer_gate_writes=False):
     """Launch one offline engine; explicit companion commands drive its SDK."""
     if type(full_intro) is not bool or (full_intro and movies is not True):
         raise ValueError('Full-intro mode requires an explicit movie-enabled engine')
@@ -567,6 +623,8 @@ def probe(binary, elf, disc_root, hdd_root, settings_receipt, output, seconds=No
         raise ValueError('WWS fence tracing requires an explicit boolean selection')
     if type(trace_spurs_dispatch) is not bool:
         raise ValueError('SPURS dispatch tracing requires an explicit boolean selection')
+    if type(trace_renderer_gate_writes) is not bool or (trace_renderer_gate_writes and full_intro):
+        raise ValueError('Renderer gate writer tracing requires an explicit boolean and a maximum60-second run')
     if osk_initial_text is not None and (not isinstance(osk_initial_text, str) or
             not re.fullmatch('[A-Za-z][A-Za-z0-9_-]{2,14}', osk_initial_text)):
         raise ValueError('Initial OSK test name must be 3-15 ASCII letters/digits/_/- starting with a letter')
@@ -581,13 +639,15 @@ def probe(binary, elf, disc_root, hdd_root, settings_receipt, output, seconds=No
     from tools.v212_wws_fence_profile import validate_capability as validate_fence_capability
     fence_capability = validate_fence_capability(binary) if trace_wws_fence else None
     dispatch_capability = validate_spurs_dispatch_capability(identity['runtime_validation']) if trace_spurs_dispatch else None
+    gate_write_capability = validate_renderer_gate_write_capability(identity['runtime_validation']) if trace_renderer_gate_writes else None
     retained = {str(path): sha256_file(path) for path in (binary, elf, binary.with_suffix('.receipt.json'),
         settings, hdd/ARCHIVE, hdd/'game/BCUS98110/PARAM.SFO', data_path(get_target(TARGET).profile))}
     for relative, (digest, _) in get_target(TARGET).executables.items():
         retained[str(hdd/'game/BCUS98110/USRDIR'/relative)] = digest
-    if dispatch_capability:
-        for relative,digest in dispatch_capability['source_sha256'].items():
-            retained[str(Path(identity['runtime_validation']['sdk_path'])/relative)] = digest
+    for diagnostic in (dispatch_capability,gate_write_capability):
+        if diagnostic:
+            for relative,digest in diagnostic['source_sha256'].items():
+                retained[str(Path(identity['runtime_validation']['sdk_path'])/relative)] = digest
     values = identity['settings']['values']
     with ClosedLoopback(values['MAPSServerTCPPort'], values['MAPSServerUDPPort']) as held:
         executable, bundle = ensure_bundle(binary, identity['binary_sha256'])
@@ -604,6 +664,7 @@ def probe(binary, elf, disc_root, hdd_root, settings_receipt, output, seconds=No
             actor='Port212Test', loopback_sockets=loopback_sockets, trace_network=trace_network,
             full_intro=full_intro, movies=movies, trace_wws_fence=trace_wws_fence,
             trace_spurs_dispatch=trace_spurs_dispatch, spurs_dispatch_observer=dispatch_capability,
+            trace_renderer_gate_writes=trace_renderer_gate_writes, renderer_gate_write_observer=gate_write_capability,
             supervisor_pid=os.getpid(), nonce=nonce,
             ownership=str(child_output/'ownership.json'), executable=str(executable), elf=str(elf),
             binary_sha256=identity['binary_sha256'], console=str(child_output/'console.log'),
@@ -614,6 +675,7 @@ def probe(binary, elf, disc_root, hdd_root, settings_receipt, output, seconds=No
         identity.update(movies=movies, full_intro=full_intro, bundle=bundle, interactive_harness=capability,
             trace_wws_fence=trace_wws_fence, wws_fence_observer=fence_capability,
             trace_spurs_dispatch=trace_spurs_dispatch, spurs_dispatch_observer=dispatch_capability,
+            trace_renderer_gate_writes=trace_renderer_gate_writes, renderer_gate_write_observer=gate_write_capability,
             interactive_nonce=nonce, loopback_reservations=held.proof(), loopback_sockets=loopback_sockets,
             trace_network=trace_network,
             input_policy='explicit SDK D1 commands; focus loss cancels and pauses; no automatic resume',
@@ -627,6 +689,7 @@ def probe(binary, elf, disc_root, hdd_root, settings_receipt, output, seconds=No
         if trace_network: env['MAG_TRACE_NETWORK'] = '1'
         if trace_wws_fence: env['MAG_V212_WWS_FENCE_TRACE'] = '1'
         if trace_spurs_dispatch: env['PS3RECOMP_SPURS_DISPATCH_DIAG'] = '10:1'
+        if trace_renderer_gate_writes: env.update(RENDERER_GATE_WRITE_ENV)
         if osk_initial_text is not None: env['PS3RECOMP_OSK_INITIAL_TEXT'] = osk_initial_text
         for path, digest in retained.items(): checked_hash(Path(path), digest)
         limits = {'max_seconds': 120} if full_intro else {}
@@ -651,6 +714,7 @@ def main():
     launch.add_argument('--seconds', type=float, help='ordinary deadline defaults to60 and cannot exceed60; full-intro is fixed120')
     launch.add_argument('--full-intro', action='store_true', help='fixed120-second offline movie mode; incompatible with --no-movies')
     launch.add_argument('--loopback-sockets', action='store_true', help='enable native sockets only with the verified reserved literal loopback settings')
+    launch.add_argument('--trace-renderer-gate-writes', action='store_true', help='fixed01768914 writer diagnostics with source-qualified coverage limits; cap60, no page guards')
     launch.add_argument('--trace-spurs-dispatch', action='store_true', help='fixed source-qualified SDK scheduler diagnostic10:1; no scheduling or socket changes')
     launch.add_argument('--trace-wws-fence', action='store_true', help='capture at most eight qualified read-only WWS fence observations; does not enable sockets')
     launch.add_argument('--trace-network', action='store_true', help='enable source-qualified network/settings diagnostics; does not enable sockets')
@@ -669,7 +733,7 @@ def main():
             result = probe(args.binary, args.elf, args.disc_root, args.hdd_root,
                 args.settings_receipt, args.output, args.seconds, movies=not args.no_movies,
                 osk_initial_text=args.osk_initial_text, loopback_sockets=args.loopback_sockets,
-                trace_network=args.trace_network, full_intro=args.full_intro, trace_wws_fence=args.trace_wws_fence, trace_spurs_dispatch=args.trace_spurs_dispatch)
+                trace_network=args.trace_network, full_intro=args.full_intro, trace_wws_fence=args.trace_wws_fence, trace_spurs_dispatch=args.trace_spurs_dispatch, trace_renderer_gate_writes=args.trace_renderer_gate_writes)
             success = result.get('reaped') and result.get('group_cleanup_verified') and not result['errors']
         else:
             result = request(args.output, args.kind, button=getattr(args, 'button', None),
