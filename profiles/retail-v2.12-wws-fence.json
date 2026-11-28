@@ -49,7 +49,57 @@
       0,
       108
     ],
-    "observed_clock": "existing ps3_qpc_us admission sample"
+    "observed_clock": "existing ps3_qpc_us admission sample",
+    "entry_observation": {
+      "selector_raw_be32_offset": 8,
+      "selector_snapshot_be16_offset": 10,
+      "selector_max": 3,
+      "array_vector_be32_offset": 48,
+      "marker_offset": 64,
+      "marker_stride": 16,
+      "next_be16_offset": 2,
+      "entry_stride": 8,
+      "entry_bytes": 8,
+      "entry_type_be16_offset": 2,
+      "address_arithmetic": "u64 arrayEA+8*N; reject null,guest32 overflow,out-of-bounds; no modulo or capacity mask",
+      "counter_types": [
+        2,
+        5
+      ],
+      "counter_pointer_entry_be32_offset": 4,
+      "counter_bytes": 4,
+      "counter_count_be16_offset": 0,
+      "counter_wid_u8_offset": 2,
+      "counter_ready_u8_offset": 3,
+      "invalid_metadata": "decline only affected entry/counter; preserve primary snapshot and original timer"
+    }
   },
-  "runtime_accepted": false
+  "runtime_accepted": false,
+  "policy": {
+    "address": 21829248,
+    "length": 12032,
+    "ls_base": 2560,
+    "sha256": "6a3af90518af72ed790b36b2081ab2040237d378bf3644d4461356b44bcfc58a",
+    "spans": [
+      {
+        "name": "claim",
+        "ls_start": 9112,
+        "ls_end_exclusive": 9548,
+        "sha256": "06a3b69acdb0bf4a9088ab00167fcbdf072b890a0aaf2771ec47250f47751840"
+      },
+      {
+        "name": "selector_addressing",
+        "ls_start": 9160,
+        "ls_end_exclusive": 9200,
+        "sha256": "444d9d1a1b1645a86f562a569fced6c9c87707291ed50c8955806f21c76fdf1c"
+      },
+      {
+        "name": "dependency_counter",
+        "ls_start": 9552,
+        "ls_end_exclusive": 9692,
+        "sha256": "a2ccd8cb7172e6db6ab9ba526aff1ac8ff62f910d2f12381584d9e834e0a64af"
+      }
+    ],
+    "selector_qualification": "PM rotates full shared+8 word; LQD LS addressing and rotqby discard upper-half address contribution for snapshot lowBE16 values0..3; no explicit PM u16 extraction claimed"
+  }
 }
