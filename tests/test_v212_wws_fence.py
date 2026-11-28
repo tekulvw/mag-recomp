@@ -38,7 +38,10 @@ static constexpr FenceGuard fence_guards[] = {
                      'reset-job','reset-thread','malformed-object','malformed-handle','malformed-shared',
                      'high-pointer','wrong-r30','wrong-lr','wrong-usec','wrong-syscall','guard',
                      'wrong-handler','null-handler','idempotent','predicate-guard','veneer-guard',
-                     'early','null-vm','alternate-lr','complete')
+                     'early','null-vm','alternate-lr','complete',
+                     'entries-gate','entries-zero','entries-bad-counter','entries-null-counter',
+                     'entries-other-type','entries-bad-array','entries-null-array','entries-overflow',
+                     'entries-selector-bad','entries-selector-upper','entries-last-index')
             for mode in cases:
                 with self.subTest(mode=mode):
                     result = subprocess.run([str(out/'fixture'),mode],capture_output=True,text=True)
@@ -50,6 +53,24 @@ static constexpr FenceGuard fence_guards[] = {
                         self.assertIn('qpc_us=2000000',result.stderr)
                         self.assertIn('shared_be32_00_6c='+','.join(f'{0xaabb0000+i:08X}' for i in range(28)),result.stderr)
                         self.assertIn('suppressed after 8 snapshots',result.stderr)
+                    elif mode.startswith('entries-'):
+                        self.assertEqual(result.stderr.count(' snapshot='),8,result.stderr)
+                        self.assertIn('selected_valid='+('0' if mode=='entries-selector-bad' else '1'),result.stderr)
+                        if mode=='entries-selector-upper':
+                            self.assertIn('selector_word=0xA55A0002 selector_low16=2 selector_valid=1',result.stderr)
+                        if mode in ('entries-bad-array','entries-null-array','entries-overflow'):
+                            self.assertIn('wait3_valid=0',result.stderr)
+                        else:
+                            self.assertIn('wait3_valid=1',result.stderr)
+                        if mode in ('entries-bad-counter','entries-null-counter','entries-other-type'):
+                            self.assertIn('wait3_counter_valid=0',result.stderr)
+                        if mode in ('entries-gate','entries-zero','entries-last-index'):
+                            self.assertIn('wait3_counter_valid=1 wait3_counter=0x00009000 wait3_count='+('0' if mode=='entries-zero' else '7')+' wait3_wid=6 wait3_ready=1',result.stderr)
+                            self.assertIn('selected_words=DEF00005,00009100 selected_type=5 selected_counter_valid=1 selected_counter=0x00009100 selected_count=0 selected_wid=11 selected_ready=2',result.stderr)
+                        if mode=='entries-gate':
+                            self.assertIn('wait3_array=0x00007000 wait3_next=3 wait3_entry=0x00007018 wait3_words=ABC00002,00009000 wait3_type=2',result.stderr)
+                        if mode=='entries-last-index':
+                            self.assertIn('wait3_next=65535 wait3_entry=0x00086FF8',result.stderr)
                     elif mode in ('alternate-lr','complete'):
                         self.assertEqual(result.stderr.count(' snapshot='),8,result.stderr)
                         if mode=='complete':self.assertIn('min7=41 complete=1',result.stderr)
@@ -68,10 +89,13 @@ static constexpr FenceGuard fence_guards[] = {
         self.assertEqual([(s['address'],s['length']) for s in profile['guard_spans']],
                          [(0x1a5ba8,204),(0x7ffd40,156),(0xb7f814,16)])
         self.assertEqual(profile['sleep_lrs'],[0x1a5bfc,0x1a5c44])
+        self.assertIn('policy',profile)
+        self.assertEqual(profile['policy']['sha256'],'6a3af90518af72ed790b36b2081ab2040237d378bf3644d4461356b44bcfc58a')
         self.assertIn('fence_guards',fence.guard_header(profile))
         for value in ({},dict(profile,target='retail-v1.0'),dict(profile,sleep_lrs=[0x1a5bfc]),
                       dict(profile,guard_spans=[]), dict(profile,guard_spans=[{}]),
-                      dict(profile,semantics={'read_only':False}),dict(profile,unknown=True)):
+                      dict(profile,semantics={'read_only':False}),dict(profile,unknown=True),
+                      dict(profile,policy=dict(profile['policy'],sha256='0'*64))):
             with self.assertRaises(ValueError): fence.validate_profile(value)
         with tempfile.TemporaryDirectory() as directory:
             image=Path(directory)/'engine.elf'; image.write_bytes(b'synthetic wrong image')

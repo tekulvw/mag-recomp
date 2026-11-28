@@ -48,6 +48,28 @@ int main(int argc,char** argv) {
     for(unsigned i=0;i<28;++i)w32(0x3000+i*4,0xaabb0000+i);
     unsigned markers[]={42,41,65535,39,65535,65535,65535,65535};
     for(unsigned i=0;i<8;++i)w16(0x3070+i*2,markers[i]);
+    const bool entries=!std::strncmp(mode,"entries-",8);
+    if(entries) {
+        w32(0x3008,2);w32(0x303c,0x7000);w32(0x3038,0x8000);
+        w16(0x3072,3);w16(0x3062,5);
+        w32(0x7018,0xabc00002);w32(0x701c,0x9000);
+        w32(0x8028,0xdef00005);w32(0x802c,0x9100);
+        w16(0x9000,7);vm_base[0x9002]=6;vm_base[0x9003]=1;
+        w16(0x9100,0);vm_base[0x9102]=11;vm_base[0x9103]=2;
+        if(!std::strcmp(mode,"entries-zero"))w16(0x9000,0);
+        if(!std::strcmp(mode,"entries-bad-counter"))w32(0x701c,ppu_vm_size-2);
+        if(!std::strcmp(mode,"entries-null-counter"))w32(0x701c,0);
+        if(!std::strcmp(mode,"entries-other-type"))w32(0x7018,0xabc00006),w32(0x701c,0xfffffff0);
+        if(!std::strcmp(mode,"entries-bad-array"))w32(0x303c,ppu_vm_size-4),w16(0x3072,0);
+        if(!std::strcmp(mode,"entries-null-array"))w32(0x303c,0);
+        if(!std::strcmp(mode,"entries-overflow"))w32(0x303c,0xfffffff8);
+        if(!std::strcmp(mode,"entries-selector-bad"))w32(0x3008,4);
+        if(!std::strcmp(mode,"entries-selector-upper"))w32(0x3008,0xa55a0002);
+        if(!std::strcmp(mode,"entries-last-index")) {
+            w16(0x3072,65535);w32(0x86ff8,0xabc00002);w32(0x86ffc,0x9000);
+        }
+    }
+    const std::vector<uint8_t> expected_memory=memory;
     g_lv2_syscalls.handlers[140]=other;g_lv2_syscalls.handlers[141]=sys_timer_usleep;
     g_lv2_syscalls.handlers[142]=other;
     unsetenv("MAG_V212_WWS_FENCE_TRACE");
@@ -91,5 +113,6 @@ int main(int argc,char** argv) {
         if(!std::strcmp(mode,"wrong-syscall"))c.gpr[11]=142;
         if(!std::strcmp(mode,"idempotent"))now_us=1000000;
         invoke(c);
+        if(entries)assert(std::memcmp(memory.data(),expected_memory.data(),memory.size())==0);
     }
 }
