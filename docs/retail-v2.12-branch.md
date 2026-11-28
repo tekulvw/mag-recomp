@@ -178,6 +178,27 @@ owned cleanup and the log cap. Omit `--seconds`, or supply exactly `120`; other
 overrides reject. Ordinary offline, visible, connected and session probes retain
 their existing limits.
 
+## Connected character harness
+
+`tools/v212_connected_harness.py` extends the owned controller interface through
+the original launcher-to-engine handoff. Its separate owner record must grant
+engine and character actions for the isolated actor; auth-only launcher readiness
+is rejected. The source-bound canonical images, original installed SELF pair,
+settings archive, runtime candidate and handoff request are checked again before
+starting the hash-identical engine copy in the stable private MAG bundle.
+
+One explicit maximum of 180 seconds and 8 MiB of console output covers both
+processes. The launcher remains headless and requires its genuine exit-90 spawn
+request. The engine receives a fresh connected identity and environment, its own
+D1 controller/OSK mailboxes and periodic latest-frame capture. The offline
+controller CLI retains its loopback-only policy and one-minute limit.
+
+Use this tool's own `status`, `press`, `osk-confirm` and `stop` companions with the
+same private run directory. Status and input recheck the current owner GO; exact
+owned cleanup remains available after GO revocation. Every process and controller
+receipt remains private. These permissions do not enable gameplay services or
+establish native character/login acceptance without an actual connected run.
+
 ## Offline SPU audit
 
 ```sh

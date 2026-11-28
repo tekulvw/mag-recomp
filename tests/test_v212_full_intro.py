@@ -28,7 +28,7 @@ class FullIntroTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             for index, kwargs in enumerate([dict(seconds=61), dict(seconds=True),
                     dict(seconds=120, max_seconds=True), dict(seconds=120, max_seconds=120.0),
-                    dict(seconds=120, max_seconds=121), dict(seconds=1, max_seconds=0),
+                    dict(seconds=120, max_seconds=181), dict(seconds=1, max_seconds=0),
                     dict(seconds=121, max_seconds=120), dict(seconds=float('nan'), max_seconds=120)]):
                 output = Path(td)/str(index)
                 with self.subTest(kwargs=kwargs), patch.object(boot.subprocess, 'Popen') as spawn:

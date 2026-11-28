@@ -40,7 +40,7 @@ D1_SOURCES = {
     'libs/input/pad_file_analog_io.h': '54dd6527ea780e977f39c46b4b3ffc2a1fc3ae2a65c01483da4980e474b1d070',
     'libs/input/pad_file_owned.h': '39ef2cf83d899e4b47b609119d5cb51dc62a0ff5e1aaeecd676922aba95319a6',
     'libs/input/pad_macos.h': '7777362986d7d6a04a2a755e099d10744856463ffffe2d04ad436d5dccf0b193',
-    'libs/input/pad_macos.m': '9b15cebe6717af35b9cf6eea91c88416ffc7b4c1738e43ea8b30653c7ec8f125',
+    'libs/input/pad_macos.m': '7548a278ce91a0f4e44d7a1e493c2afd34bc2486508783e823f7f1bcc7abac1a',
     'libs/misc/osk_native.h': '6da8ae27925eeb653ea771a7f07c5e8bf78f751e85b11e30a5026fa48823bd71',
     'libs/misc/osk_native.c': '4c1a3fd2ed3365c99b05739c1ee5a35352da59b0437b430aedda941a642b7bbc',
     'libs/misc/osk_macos.m': '5a693330d4f4a8358b009fbfb8d8fd38658490b19905f18f3789b364531841ca',
@@ -302,18 +302,26 @@ def confirm_osk(channel, log, control_file, lifecycle=None):
 
 class Controller:
     """Privileged supervisor side. External command clients do file I/O only."""
-    def __init__(self, session, cancel_event):
+    def __init__(self, session, cancel_event, *, max_seconds=60):
         self.session, self.cancel_event = session, cancel_event
+        self.max_seconds = max_seconds
         self.guard = self.channel = self.log = None
         self.ownership_hash = None
         self.lifecycle = OskLifecycle()
         self.pending_request = None
         self.seen = set()
 
-    def _owned(self, *, hash_executable=True):
+    def _owned(self, *, hash_executable=True, require_ready=True):
         session = self.session
-        if not 0 < session['deadline_ms']-sdk_clock_ms() <= 60000:
+        if not 0 < session['deadline_ms']-sdk_clock_ms() <= self.max_seconds*1000:
             raise InputPaused('Owned session deadline expired')
+        if session.get('offline') is False and require_ready:
+            # Revoking/replacing the owner GO also revokes companion commands.
+            from tools.v212_session_probe import load_readiness
+            checked_hash(Path(session['owner_readiness_path']), session['owner_readiness_sha256'])
+            load_readiness(session['owner_readiness_path'])
+            for field in ('mapping', 'handoff_request'):
+                checked_hash(Path(session[field+'_path']), session[field+'_sha256'])
         path = Path(session['ownership'])
         owner = read_json(path)
         pid = owner.get('pid')
@@ -324,6 +332,10 @@ class Controller:
                 owner.get('interactive_nonce') != session['nonce'] or
                 owner.get('command') != [session['executable'], session['elf']]):
             raise ValueError('Process manifest differs from the exact launched harness session')
+        if session.get('offline') is False and (session.get('actor') != 'v212probe' or
+                owner.get('actor') != 'v212probe' or
+                owner.get('owner_readiness_sha256') != session.get('owner_readiness_sha256')):
+            raise ValueError('Connected process manifest does not bind its selected actor and GO')
         if self.guard is None:
             self.guard = ProcessGuard(pid, session['executable'], session['binary_sha256'])
             self.ownership_hash = sha256_file(path)
@@ -353,7 +365,7 @@ class Controller:
                     kind not in ('status', 'press', 'osk-confirm', 'stop')):
                 raise ValueError('Invalid, stale, duplicate or over-budget harness request')
             self.seen.add(ident)
-            self._owned()
+            self._owned(require_ready=(kind != 'stop'))
             if kind == 'stop':
                 self.cancel_event.set()
                 return dict(ok=True, stop_requested=True, cleanup_verified=False)
@@ -396,13 +408,23 @@ class Controller:
 
 
 def request(output, kind, *, button=None, reports=2, timeout_ms=1000):
+    """Offline policy stays fixed; connected callers have their own GO gate."""
+    session = read_json(Path(output)/'session.json')
+    if session.get('offline') is not True:
+        raise ValueError('No current exact offline owned harness session')
+    return rpc_request(output, kind, button=button, reports=reports, timeout_ms=timeout_ms)
+
+
+def rpc_request(output, kind, *, button=None, reports=2, timeout_ms=1000, max_seconds=60):
     """Unprivileged per-action client: bounded local files, no process/UI APIs."""
+    if type(max_seconds) is not int or not 1 <= max_seconds <= 180:
+        raise ValueError('RPC deadline cap must be an explicit bounded integer')
     output = Path(output).resolve(strict=True)
     session = read_json(output/'session.json')
     nonce = session.get('nonce')
-    if (session.get('schema_version') != 1 or session.get('target') != TARGET or session.get('offline') is not True or
+    if (session.get('schema_version') != 1 or session.get('target') != TARGET or
             not isinstance(nonce, str) or not re.fullmatch('[0-9a-f]{32}', nonce) or
-            type(session.get('deadline_ms')) is not int or not 0 < session['deadline_ms']-sdk_clock_ms() <= 60000 or
+            type(session.get('deadline_ms')) is not int or not 0 < session['deadline_ms']-sdk_clock_ms() <= max_seconds*1000 or
             kind not in ('status', 'press', 'osk-confirm', 'stop')):
         raise ValueError('No current exact offline owned harness session')
     if (type(timeout_ms) is not int or not 1 <= timeout_ms <= 10000 or
@@ -428,8 +450,12 @@ def request(output, kind, *, button=None, reports=2, timeout_ms=1000):
     raise ValueError('Owned supervisor reply deadline passed; no input success is claimed')
 
 
-def supervise(command, environment, output, seconds, identity, session):
+def supervise(command, environment, output, seconds, identity, session, *, max_seconds=60, log_limit=MAX_LOG_BYTES):
     """Only the existing owned loop signals/reaps; parent signals set its event."""
+    if (type(max_seconds) is not int or not 1 <= max_seconds <= 180 or
+            type(seconds) not in (int, float) or not math.isfinite(seconds) or not 1 <= seconds <= max_seconds or
+            type(log_limit) is not int or not 1 <= log_limit <= MAX_LOG_BYTES):
+        raise ValueError('Supervisor needs explicit bounded duration and log limits')
     cancel = threading.Event()
     box = {}
     signals = []
@@ -442,13 +468,16 @@ def supervise(command, environment, output, seconds, identity, session):
 
     def owned_worker():
         try:
+            limits = {}
+            if max_seconds != 60: limits['max_seconds'] = max_seconds
+            if log_limit != MAX_LOG_BYTES: limits['log_limit'] = log_limit
             box['result'] = run_owned(command, environment, output, seconds, identity,
-                headless=False, input_mode='focus_checked_mailbox', cancel_event=cancel)
+                headless=False, input_mode='focus_checked_mailbox', cancel_event=cancel, **limits)
         except BaseException as error:
             box['result'] = dict(identity, errors=[type(error).__name__+': '+str(error)],
                 reaped=False, group_cleanup_verified=False)
 
-    controller = Controller(session, cancel)
+    controller = Controller(session, cancel, max_seconds=max_seconds)
     controls = Path(session['pad_file']).parent
     request_path = controls/'request.json'
 
