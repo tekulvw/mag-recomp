@@ -32,9 +32,13 @@ class ConnectedHarnessTests(unittest.TestCase):
         return fixture
 
     def run_fixture(self, fixture, **kwargs):
-        return self.module().probe(fixture.binary, fixture.elf, fixture.engine_binary,
-            fixture.engine_elf, fixture.disc, fixture.hdd, fixture.settings,
-            fixture.ready, fixture.root/'connected', **kwargs)
+        module = self.module()
+        # These are Python executable/ELF metadata fixtures, not native Mac UI.
+        # Keep the production platform gate and isolate only this synthetic call.
+        with patch.object(module.sys, 'platform', 'darwin'):
+            return module.probe(fixture.binary, fixture.elf, fixture.engine_binary,
+                fixture.engine_elf, fixture.disc, fixture.hdd, fixture.settings,
+                fixture.ready, fixture.root/'connected', **kwargs)
 
     def test_auth_only_readiness_and_invalid_budget_reject_before_input_or_output(self):
         module = self.module()
@@ -46,6 +50,22 @@ class ConnectedHarnessTests(unittest.TestCase):
                     module.probe(*(root/name for name in ('launcher','launcher.elf','engine','engine.elf',
                         'disc','hdd','settings')), ready, root/'out', seconds=seconds)
             self.assertFalse((root/'out').exists())
+
+    def test_linux_rejects_native_request_but_runs_platform_isolated_synthetic_handoff(self):
+        module = self.module()
+        with patch.object(module.sys, 'platform', 'linux'):
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td); ready = root/'ready.json'
+                ready.write_text(json.dumps(fixtures.ready_session()))
+                with self.assertRaisesRegex(ValueError, 'requires macOS'):
+                    module.probe(*(root/name for name in ('launcher','launcher.elf','engine','engine.elf',
+                        'disc','hdd','settings')), ready, root/'out', seconds=4)
+                self.assertFalse((root/'out').exists())
+            fixture = self.fixture()
+            result = self.run_fixture(fixture, seconds=4)
+            self.assertTrue(result['engine_process_started'])
+            self.assertEqual(result['errors'], [])
+            self.assertEqual(module.sys.platform, 'linux')
 
     def test_full_go_exact_request_launches_hash_identical_bundle_with_fresh_actor(self):
         code = '''import os,pathlib,sys
