@@ -41,7 +41,9 @@ exact current framework hash. Adding this role does not update or reauthorize
 old candidate manifests. Existing private receipts and candidates must not be
 silently rewritten to match a new framework.
 
-Source integration and runtime acceptance are separate. The installer must
-recognize and skip this named optional role for its legacy route before the
-profile is adopted there. Native build or client acceptance is not claimed by
-the pin or by source-only tests.
+The installer skips this named optional role on its legacy route. Its explicit
+experimental 2.12 route bundles all five required SDK roles, uses `runtime-v212`
+for both native links and validates the matching role/revision in packaged
+receipts. SPU, PPU, PACE and firmware generation retain their independent pins.
+Source integration and runtime acceptance remain separate: the pin and synthetic
+tests do not claim native build or client acceptance.

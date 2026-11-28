@@ -35,5 +35,9 @@
 ## Task 3: Focused verification and publication
 
 - [x] Run affected pin, provenance, probe, handoff and generation checks with synthetic data.
-- [ ] Run public-tree and diff checks, reconcile current main/integration and publish a focused PR into `codex/retail-v2.12`.
-- [ ] Report source head and results; do not merge or adopt before coordinator review and installer compatibility.
+- [x] Run public-tree and diff checks, reconcile current main/integration and publish a focused PR into `codex/retail-v2.12`.
+- [x] Report source head and results; do not merge or adopt before coordinator review and installer compatibility.
+
+The authorized installer compatibility patch is included with unchanged patch
+identity from `f76b633b119595e72869b16161ba9f6d15a0937a`. Final integration still
+requires full CI, the coordinator's actual five-role kit smoke and root review.
