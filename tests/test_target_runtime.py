@@ -58,17 +58,24 @@ class TargetRuntimeSelectionTests(unittest.TestCase):
             bad['ps3recomp']['runtime-v212'].update(change)
             with self.subTest(change=change), self.assertRaises(ValueError): select(bad, 'retail-v2.12')
 
+    def test_runtime_role_refuses_workspace_root_and_legacy_checkout_aliases(self):
+        for path in ('.', 'local/ps3recomp-runtime', 'local/ps3recomp-runtime-v212/child'):
+            bad = copy.deepcopy(self.framework)
+            bad['ps3recomp']['runtime-v212']['path'] = path
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                inputs.runtime_pin(bad, 'retail-v2.12')
+
 
 class TargetRuntimeGitTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name); self.sdk = self.root / 'sdk'; self.sdk.mkdir()
+        self.root = Path(self.tmp.name).resolve(); self.sdk = self.root / 'sdk'; self.sdk.mkdir()
         self.git('init', '-q')
         self.base = self.commit('baseline')
         self.reviewed = self.commit('reviewed')
         self.framework = dict(fork='https://example.invalid/sdk', ps3recomp={
             'runtime': dict(commit=self.base, tag='legacy', path='local/runtime'),
-            'runtime-v212': dict(commit=self.reviewed, path='local/runtime-v212', optional=True)},
+            'runtime-v212': dict(commit=self.reviewed, path='local/ps3recomp-runtime-v212', optional=True)},
             allowed_runtime_revisions=[self.base], strict_runtime_revisions=[self.base],
             strict_hle_runtime_revisions=[self.base])
         self.framework_path = self.root / 'framework.json'; self.save_framework()
@@ -184,6 +191,87 @@ class TargetRuntimeGitTests(unittest.TestCase):
         with patch('sys.argv', ['fetch_ps3recomp.py', '--role', 'unknown']), \
              patch('tools.fetch_ps3recomp.load_framework', return_value=(self.framework, self.framework_path)), \
              self.assertRaises(ValueError): fetcher.main()
+
+    def test_fetch_rejects_source_or_parent_symlink_before_touching_legacy_checkout(self):
+        for kind in ('source', 'parent', 'metadata'):
+            with self.subTest(kind=kind):
+                workspace = self.root / ('fetch-' + kind)
+                workspace.mkdir()
+                if kind == 'source':
+                    legacy = workspace / 'local/ps3recomp-runtime'
+                    source = workspace / 'local/ps3recomp-runtime-v212'
+                elif kind == 'parent':
+                    legacy = self.root / 'separate-parent/ps3recomp-runtime-v212'
+                    source = workspace / 'local'
+                else:
+                    legacy = self.root / 'separate-metadata/legacy'
+                    source = workspace / 'local/ps3recomp-runtime-v212'
+                legacy.parent.mkdir(parents=True)
+                subprocess.run(['git', 'clone', '--quiet', str(self.sdk), str(legacy)], check=True)
+                subprocess.run(['git', '-C', str(legacy), 'checkout', '--quiet', '--detach', self.base], check=True)
+                if kind == 'metadata':
+                    source.mkdir(parents=True)
+                    (source / 'runtime.c').write_bytes((legacy / 'runtime.c').read_bytes())
+                    (source / '.git').symlink_to(legacy / '.git', target_is_directory=True)
+                else:
+                    source.symlink_to(legacy if kind == 'source' else legacy.parent, target_is_directory=True)
+                pin = dict(self.framework['ps3recomp']['runtime-v212'], path='local/ps3recomp-runtime-v212')
+                before_head = (legacy / '.git/HEAD').read_bytes()
+                before_source = (legacy / 'runtime.c').read_bytes()
+                try:
+                    with self.assertRaisesRegex(ValueError, 'symlink'):
+                        fetcher.fetch(workspace, str(self.sdk), 'runtime-v212', pin)
+                finally:
+                    self.assertEqual((legacy / '.git/HEAD').read_bytes(), before_head, 'Legacy HEAD was changed')
+                    self.assertEqual((legacy / 'runtime.c').read_bytes(), before_source, 'Legacy source was changed')
+
+    def test_fetch_refuses_direct_legacy_and_workspace_root_paths_without_mutation(self):
+        for alias in ('.', 'local/ps3recomp-runtime'):
+            with self.subTest(alias=alias):
+                workspace = self.root / ('direct-root' if alias == '.' else 'direct-legacy')
+                legacy = workspace / alias
+                legacy.parent.mkdir(parents=True, exist_ok=True)
+                subprocess.run(['git', 'clone', '--quiet', str(self.sdk), str(legacy)], check=True)
+                subprocess.run(['git', '-C', str(legacy), 'checkout', '--quiet', '--detach', self.base], check=True)
+                before_head = (legacy / '.git/HEAD').read_bytes()
+                before_source = (legacy / 'runtime.c').read_bytes()
+                with self.assertRaisesRegex(ValueError, 'canonical'):
+                    fetcher.fetch(workspace, str(self.sdk), 'runtime-v212',
+                                  {**self.framework['ps3recomp']['runtime-v212'], 'path': alias})
+                self.assertEqual((legacy / '.git/HEAD').read_bytes(), before_head)
+                self.assertEqual((legacy / 'runtime.c').read_bytes(), before_source)
+
+    def test_hidden_untracked_source_is_rejected_for_v212_normal_and_candidates(self):
+        self.git('config', 'status.showUntrackedFiles', 'no')
+        (self.sdk / 'untracked.c').write_text('hidden source')
+        self.assertEqual(self.git('status', '--porcelain'), '')
+        with self.subTest(mode='normal'), self.assertRaisesRegex(ValueError, 'clean'): self.validate()
+        revision = self.commit('candidate with hidden untracked source')
+        manifest = self.root / 'candidate-hidden.json'
+        manifest.write_text(json.dumps(dict(schema_version=1, purpose='synthetic candidate',
+            sdk_revision=revision, sdk_tree=self.git('rev-parse', 'HEAD^{tree}'),
+            framework_sha256=inputs.sha256_file(self.framework_path), target='retail-v2.12',
+            base_runtime_revision=self.base, integration_branch='codex/retail-v2.12',
+            source_pr='https://github.com/tekulvw/ps3recomp/pull/123')))
+        self.assertEqual(self.git('status', '--porcelain'), '')
+        for target in ('retail-v2.12', 'retail-v1.0'):
+            with self.subTest(mode='candidate', target=target), self.assertRaisesRegex(ValueError, 'clean'):
+                self.validate(target, candidate=manifest)
+        self.git('checkout', '--quiet', '--detach', self.base)
+        self.git('config', 'status.showUntrackedFiles', 'all')
+        self.assertIn('untracked.c', self.git('status', '--porcelain'))
+        self.assertEqual(self.validate('retail-v1.0')['sdk_revision'], self.base)
+
+    def test_fetch_rejects_hidden_untracked_source_without_changing_checkout(self):
+        pin = dict(self.framework['ps3recomp']['runtime-v212'], path='local/ps3recomp-runtime-v212')
+        path = fetcher.fetch(self.root / 'fetch-hidden', str(self.sdk), 'runtime-v212', pin)
+        subprocess.run(['git', '-C', str(path), 'config', 'status.showUntrackedFiles', 'no'], check=True)
+        (path / 'untracked.c').write_text('owned hidden source')
+        before_head = (path / '.git/HEAD').read_bytes()
+        with self.assertRaisesRegex(ValueError, 'clean'):
+            fetcher.fetch(self.root / 'fetch-hidden', str(self.sdk), 'runtime-v212', pin)
+        self.assertEqual((path / '.git/HEAD').read_bytes(), before_head)
+        self.assertEqual((path / 'untracked.c').read_text(), 'owned hidden source')
 
 
 if __name__ == '__main__': unittest.main()

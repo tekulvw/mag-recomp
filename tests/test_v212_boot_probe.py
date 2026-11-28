@@ -320,7 +320,7 @@ class InputValidationTests(unittest.TestCase):
         framework = dict(allowed_runtime_revisions=[self.base], strict_runtime_revisions=[self.base],
                          strict_hle_runtime_revisions=[self.base], ps3recomp={
                              'runtime': {'commit': self.base, 'path': 'local/runtime'},
-                             'runtime-v212': {'commit': self.base, 'path': 'local/runtime-v212', 'optional': True},
+                             'runtime-v212': {'commit': self.base, 'path': 'local/ps3recomp-runtime-v212', 'optional': True},
                              'lifter-ppu-v212': {'commit': 'lifter'}})
         self.framework_path = self.root / 'profiles/framework.json'
         self.framework_path.write_text(json.dumps(framework))

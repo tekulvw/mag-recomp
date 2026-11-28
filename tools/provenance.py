@@ -252,8 +252,8 @@ def runtime_identity(sdk: Path, framework: dict, framework_path: Path,
     get_target(target)
     revision=subprocess.check_output(['git','-C',str(sdk),'rev-parse','HEAD'],text=True).strip()
     status=['git','-C',str(sdk),'status','--porcelain']
-    if candidate is None and target == DEFAULT_TARGET:
-        status.append('--untracked-files=no')
+    status.append('--untracked-files=no' if candidate is None and target == DEFAULT_TARGET
+                  else '--untracked-files=all')
     dirty=subprocess.check_output(status,text=True)
     if dirty:
         raise ValueError('Runtime SDK must be clean')

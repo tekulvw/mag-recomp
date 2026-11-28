@@ -33,7 +33,7 @@ class V212ProvenanceTests(unittest.TestCase):
         self.runtime = 'b' * 40
         framework = dict(allowed_runtime_revisions=['runtime'], ps3recomp={
             'lifter-ppu-v212': {'commit': 'lifter212'}, 'runtime': {'commit': 'runtime', 'path': 'local/runtime'},
-            'runtime-v212': {'commit': self.runtime, 'path': 'local/runtime-v212', 'optional': True}})
+            'runtime-v212': {'commit': self.runtime, 'path': 'local/ps3recomp-runtime-v212', 'optional': True}})
         (self.root / 'profiles/framework.json').write_text(json.dumps(framework))
         self.lift = self.root / 'lift'
         self.lift.mkdir()

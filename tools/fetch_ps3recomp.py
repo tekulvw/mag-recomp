@@ -34,8 +34,14 @@ def fetch(root, url, role, pin):
     if commit_only:
         runtime_pin({'ps3recomp': {role: pin}}, 'retail-v2.12')
     path = root / pin['path']
+    if commit_only:
+        # Inspect lexical components before any Git command, mkdir or clone;
+        # resolving them first would hide a redirect into a legacy checkout.
+        metadata = (path / '.git').absolute()
+        if any(component.is_symlink() for component in (metadata, *metadata.parents)):
+            raise ValueError(f'{role}: checkout path must not contain a symlink')
     existing = (path / '.git').exists()
-    if commit_only and existing and git(path, 'status', '--porcelain'):
+    if commit_only and existing and git(path, 'status', '--porcelain', '--untracked-files=all'):
         raise ValueError(f'{role}: checkout at {path} must be clean before fetching')
     if not existing:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -48,7 +54,7 @@ def fetch(root, url, role, pin):
         except subprocess.CalledProcessError:
             git(path, 'fetch', '--quiet', url, pin['commit'])
         git(path, 'checkout', '--quiet', '--detach', pin['commit'])
-        if git(path, 'rev-parse', 'HEAD') != pin['commit'] or git(path, 'status', '--porcelain'):
+        if git(path, 'rev-parse', 'HEAD') != pin['commit'] or git(path, 'status', '--porcelain', '--untracked-files=all'):
             raise ValueError(f'{role}: checkout at {path} is not clean at the pinned commit')
         return path
     tagged = git(path, 'rev-parse', '--verify', '--quiet', f"refs/tags/{pin['tag']}^{{commit}}")
