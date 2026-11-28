@@ -44,7 +44,12 @@
     "sleep_us": 10,
     "countdown_register": 31,
     "read_only": true,
-    "whole_line_atomic": false
+    "whole_line_atomic": false,
+    "opaque_shared_be32_range": [
+      0,
+      108
+    ],
+    "observed_clock": "existing ps3_qpc_us admission sample"
   },
   "runtime_accepted": false
 }

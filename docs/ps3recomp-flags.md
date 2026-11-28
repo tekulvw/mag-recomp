@@ -171,6 +171,7 @@ Diagnostic switches that `tools/` sets for its own runs. Packaged players never 
 
 | Switch | Kind | Value | Platforms | Set in | Why | Opt out |
 |---|---|---|---|---|---|---|
+| `PS3RECOMP_SPURS_DISPATCH_DIAG` | env | `10:1` | bounded offline2.12 harness | `tools/v212_interactive_harness.py` | Explicit `--trace-spurs-dispatch` selects one second of existing SDK admission/dispatch/return diagnostics, starting ten seconds after the first SDK kernel pass. The exact source capability is required; the SDK400,000-line cap and owned8MiB log cap both remain. It does not select scheduler behavior flags. | omit `--trace-spurs-dispatch` |
 | `PS3_HLE_TRACE` | env | `1` | all | `tools/boot.py` | Firmware import trace in diagnostic boots. | none |
 | `PS3_SCTRACE` | env | `1` or `fail` | all | `tools/boot.py` | System call trace: every call, or only failures. | `--syscall-trace` |
 | `PS3_NET_TRACE` | env | `1` | all | `tools/boot.py`, `tools/v212_connected_probe.py` | Socket trace when a network profile uses host sockets. The bounded connected 2.12 launcher probe retains its trace in the fresh private output directory after validating the owner readiness receipt. | none |

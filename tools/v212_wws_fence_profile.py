@@ -25,7 +25,8 @@ def validate_profile(profile):
             for name,(a,n,sha,fnv) in zip(('wait','marker_predicate','marker_veneer'),SPANS)],
         semantics=dict(job_register=28,token_register=30,token_offset=0x2a0,handle_offset=0x2a4,
             module_pointer_offset=0x288,handle_shared_word_offset=0,channel=3,channel_offset=0x70,
-            marker_fields_be16=8,
+            marker_fields_be16=8,opaque_shared_be32_range=[0,0x6c],
+            observed_clock='existing ps3_qpc_us admission sample',
             predicate='unsigned min(fields[1:8]) >= token; field0 excluded; no wrap arithmetic',
             sleep_us=10,countdown_register=31,read_only=True,whole_line_atomic=False),
         runtime_accepted=False)

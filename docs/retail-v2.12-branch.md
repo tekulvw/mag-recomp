@@ -290,7 +290,9 @@ owns the sleep and return value. No generated PPU body needs to change.
 Only the exact engine's ten-microsecond wait with LR `0x001A5BFC` or `0x001A5C44`
 and `r30 == r28 + 0x2A0` qualifies. After observing the same job, token, handle,
 shared address and guest thread for at least250ms, it copies the bounded channel3
-marker fields. At most eight snapshots are emitted per process, at least one second
+marker fields and28 opaque BE32 words at shared offsets `+0x00..+0x6C`.
+These header words are not interpreted and their pointees are not followed.
+At most eight snapshots are emitted per process, at least one second
 apart for a given wait. Each record includes the job/token, handle/shared address,
 eight BE16 fields, minimum of fields1–7, the unsigned token comparison, module
 pointer, countdown and guest thread identity. LR identifies the reviewed wait;
@@ -302,3 +304,26 @@ completion publication. Out-of-range or changing identities decline capture.
 The observer never writes guest memory, advances a fence, changes sleep arguments,
 or supplies completion. It leaves existing cache files, HDD mounts and cold/warm
 state untouched. There is no generic SPURS log switch enabled by this option.
+
+The separate offline `--trace-spurs-dispatch` option enables the existing generic
+SDK scheduler diagnostic with the fixed value `PS3RECOMP_SPURS_DISPATCH_DIAG=10:1`:
+one second beginning ten seconds after the first SDK kernel pass. The harness
+requires the separately qualified `libs/spurs/cellSpurs.c` source hash, records
+that identity, window and cap in the session/result, and verifies that source
+remains unchanged after the run. No arbitrary diagnostic window is exposed.
+Inherited scheduler variables are discarded by the same clean environment as all
+other probe modes. READY_TARGET, freshness, SELF_DISPATCH and module-preemption
+behavior flags remain unset. Socket and focus/input policies remain unchanged.
+
+The SDK diagnostic describes workload-admission reasons and paired policy-module
+dispatch/return records. It has its own400,000-line maximum; the owned harness's
+8MiB console limit and ordinary60-second deadline remain independently enforced.
+A missing return inside a one-second capture window does not establish that a
+policy invocation never returns. This option requires no native rebuild and can
+be combined with the eight-record WWS fence observer to relate scheduler activity
+to an actually pending job token. It does not force dispatch or completion.
+
+Fence records also retain `qpc_us`, the existing admission clock sample, beside
+`elapsed_us`. It adds no clock call. Correlate it with SDK diagnostic nanoseconds
+only after checking their clock origins; aggregate host samples alone cannot
+establish ordered dispatch/return events.
