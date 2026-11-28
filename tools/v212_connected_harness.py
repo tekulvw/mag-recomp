@@ -33,6 +33,22 @@ from tools.v212_session_probe import (_healthy, _pair_inputs, _read_readiness,
 from tools.verified_spu_jobs import fresh_output
 
 SCOPE = 'retail-v2.12-connected-character'
+# Qualified separately from controller support: this guard must stop before HTTP DNS/connect.
+HTTP_CAPTURE_SOURCES = {
+    'libs/network/cellHttp.c': '25dafb747f67b53a6affd66aa0709ced5e3e5a3ea181bce7f29c3f32cf3636ca'}
+
+
+def validate_http_capture_capability(runtime):
+    sdk=Path(runtime['sdk_path'])
+    for relative,digest in HTTP_CAPTURE_SOURCES.items():
+        if not isinstance(digest,str) or not re.fullmatch('[0-9a-f]{64}',digest):
+            raise ValueError('HTTP capture source capability is not qualified')
+        try: checked_hash(sdk/relative,digest)
+        except OSError as error:
+            raise ValueError('Required HTTP capture source capability is missing: '+relative) from error
+    return dict(mode='capture_only',source_sha256=dict(HTTP_CAPTURE_SOURCES),
+        source_revision=runtime['sdk_revision'],stop_exit_code=85,
+        environment='PS3RECOMP_HTTP_CAPTURE_ONLY=1',network_qualified=False)
 
 
 def classify_runtime_capture(text, capture, *, expected_exit_codes=(0,)):
@@ -45,6 +61,11 @@ def classify_runtime_capture(text, capture, *, expected_exit_codes=(0,)):
     if not isinstance(text,str) or len(text.encode('utf-8')) > MAX_LOG_BYTES:
         raise ValueError('Runtime classification requires a bounded console')
     text=text.replace('\r\n','\n')
+    if capture.get('exit_code')==85:
+        marker=re.search(r'^\[cellHttp\] DIAGNOSTIC STOP before network(?: [^\r\n]*)?$',text,re.MULTILINE)
+        if marker:
+            return dict(outcome='http_endpoint_unqualified',acceptance_failure=True,acceptance_verified=False,
+                exit_code=85,failure_detail=marker[0][:2048])
     markers=(
         ('unresolved_import',r'^\[hle\] UNRESOLVED NID 0x[0-9A-Fa-f]{8}\b[^\r\n]*; halting$'),
         ('unresolved_syscall',r'^\[ppu\] UNRESOLVED syscall [0-9]+ lr=0x[0-9A-Fa-f]+\b[^\r\n]*$'),
@@ -154,6 +175,10 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
     output = Path(output).resolve()
     first_identity, second_identity, proof = _pair_inputs(
         launcher, launcher_elf, engine, engine_elf, disc, hdd, settings, ready, movies)
+    first_http=validate_http_capture_capability(first_identity['runtime_validation'])
+    second_http=validate_http_capture_capability(second_identity['runtime_validation'])
+    first_identity=dict(first_identity,http_capture_only=True,http_capture_capability=first_http)
+    second_identity=dict(second_identity,http_capture_only=True,http_capture_capability=second_http)
     capability = validate_capability(second_identity['runtime_validation'])
     mapping, handoff_env = provision_handoff(disc, output, engine, target=TARGET, hdd0_root=hdd)
     if (Path(mapping['elf']).resolve() != engine_elf or Path(mapping['launcher_elf']).resolve() != launcher_elf or
@@ -168,6 +193,8 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
     for identity, binary, elf in ((first_identity, launcher, launcher_elf), (second_identity, engine, engine_elf)):
         retained.update({str(binary): identity['binary_sha256'], str(elf): identity['elf_sha256'],
             str(binary.with_suffix('.receipt.json')): identity['build_receipt_sha256']})
+        for relative,digest in identity['http_capture_capability']['source_sha256'].items():
+            retained[str(Path(identity['runtime_validation']['sdk_path'])/relative)]=digest
     for relative, (digest, _) in get_target(TARGET).executables.items():
         retained[str(hdd/'game/BCUS98110/USRDIR'/relative)] = digest
     _verify_inputs(retained)
@@ -176,6 +203,7 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
     publish(mapping_path, (json.dumps(mapping, indent=2)+'\n').encode())
     retained[str(mapping_path)] = sha256_file(mapping_path)
     result = dict(target=TARGET, actor=ACCOUNT, auth_only=False, scope=SCOPE, movies=movies,
+        http_capture_only=True,http_mode='capture_only',
         deadline_seconds=seconds, shared_log_limit=log_limit, owner_readiness=ready,
         owner_readiness_sha256=ready_hash, settings=proof, launcher_identity=first_identity,
         engine_identity=second_identity, launcher_spawn_requested=False, engine_process_started=False,
@@ -189,6 +217,7 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
             launcher_out = output/'launcher'
             launcher_env = clean_environment(os.environ, disc, hdd, launcher_out)
             launcher_env.update(handoff_env)
+            launcher_env['PS3RECOMP_HTTP_CAPTURE_ONLY']='1'
             first = run_owned([str(launcher), str(launcher_elf)], launcher_env, launcher_out,
                 min(60, seconds), dict(first_identity, phase='launcher'), log_limit, cancel_event=cancel)
             result.update(launcher_capture=first, exit_code=first['exit_code'], log_bytes_total=first['log_bytes'])
@@ -204,6 +233,7 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
                 _pair_inputs(launcher, launcher_elf, engine, engine_elf, disc, hdd, settings, ready, movies)
                 validate_mapping(mapping)
                 validate_capability(second_identity['runtime_validation'])
+                validate_http_capture_capability(second_identity['runtime_validation'])
                 executable, bundle = ensure_bundle(engine, mapping['binary_sha256'])
                 # The mapping and receipt keep the canonical artifact. Only the
                 # exact verified bundle copy is substituted at the OS launch.
@@ -223,7 +253,8 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
                     pad = controls/'pad'; publish(pad, b'')
                     child_out = output/'engine'
                     session = dict(schema_version=1, target=TARGET, image='mage_g', offline=False,
-                        scope=SCOPE, actor=ACCOUNT, auth_only=False, supervisor_pid=os.getpid(), nonce=uuid.uuid4().hex,
+                        scope=SCOPE, actor=ACCOUNT, auth_only=False, http_capture_only=True,
+                        http_capture_capability=second_http,supervisor_pid=os.getpid(), nonce=uuid.uuid4().hex,
                         ownership=str(child_out/'ownership.json'), executable=str(executable), elf=str(engine_elf),
                         binary_sha256=second_identity['binary_sha256'], console=str(child_out/'console.log'),
                         pad_file=str(pad), osk_control_file=str(controls/'osk'),
@@ -240,6 +271,7 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
                     # Build from the clean connected context; never reuse the
                     # launcher's handoff/argv or the offline harness's actor.
                     engine_env = clean_environment(os.environ, disc, hdd, child_out, image='mage_g', movies=movies)
+                    engine_env['PS3RECOMP_HTTP_CAPTURE_ONLY']='1'
                     engine_env.pop('PS3RECOMP_METAL_HEADLESS', None)
                     engine_env.pop('SDL_VIDEODRIVER', None)
                     engine_env['PS3RECOMP_METAL_FRAME_DUMP_FIRST_NONBLACK'] = '0'
