@@ -116,7 +116,8 @@ class PreparationTests(unittest.TestCase):
         result = self.prepare()
         guide = v212_prepare.decryption_guide(self.base / 'installation', rpcs3=['rpcs3'], host='linux-x86_64')
         self.assertEqual(len(guide['files']), 3)
-        self.assertTrue(all('/installation-decrypted/USRDIR/' in p for p in guide['files']))
+        self.assertTrue(all(Path(p).is_relative_to(self.base / 'installation-decrypted/USRDIR')
+                            for p in guide['files']))
         self.assertTrue(all('--decrypt' in command for command in guide['commands']))
         self.assertEqual(result['state'], 'decryption-required')
 
