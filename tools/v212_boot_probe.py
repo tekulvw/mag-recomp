@@ -286,7 +286,7 @@ def validate_inputs(binary, elf, image, disc_root, hdd_root, settings_receipt):
 def run_owned(command, environment, output, seconds, identity=None, log_limit=MAX_LOG_BYTES, *,
               headless=True, input_mode='none', max_seconds=60):
     if (type(headless) is not bool or type(input_mode) is not str or
-            input_mode not in ('none','focus_checked_keyboard') or
+            input_mode not in ('none','focus_checked_keyboard','focus_checked_mailbox') or
             (headless and input_mode != 'none')):
         raise ValueError('Owned lifecycle requires an explicit supported headless/input mode')
     if (type(max_seconds) is not int or not 1 <= max_seconds <= 120 or
@@ -301,7 +301,7 @@ def run_owned(command, environment, output, seconds, identity=None, log_limit=MA
         (output / name).mkdir(mode=0o700)
     result = dict(identity or {}, command=[str(x) for x in command], owner_pid=os.getpid(),
                   deadline_seconds=seconds, headless=headless, visible=not headless,
-                  input=input_mode, automated_input=False,
+                  input=input_mode, automated_input=(input_mode == 'focus_checked_mailbox'),
                   started_utc=datetime.now(timezone.utc).isoformat(),
                   pid=None, owned_process_group=None, ownership_verified=False,
                   timed_out=False, log_limit_reached=False, term_sent=False, kill_sent=False,
@@ -312,10 +312,10 @@ def run_owned(command, environment, output, seconds, identity=None, log_limit=MA
     def status_without_reap():
         return os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
 
-    def live_group_members():
+    def live_group_members(timeout=2):
         # Read only PID/group/state metadata, retaining only this proven group.
         rows = subprocess.check_output(['/bin/ps', '-axo', 'pid=,pgid=,stat='],
-                                       text=True, timeout=2, env={'PATH': os.defpath, 'LC_ALL': 'C'})
+                                       text=True, timeout=timeout, env={'PATH': os.defpath, 'LC_ALL': 'C'})
         members = []
         for line in rows.splitlines():
             fields = line.split()
@@ -389,9 +389,24 @@ def run_owned(command, environment, output, seconds, identity=None, log_limit=MA
                                 drain(min(0.02, max(0, grace - time.monotonic())))
                         if live_group_members():
                             group_signal(signal.SIGKILL)
-                            # Allow killed descendants to publish exit state.
-                            time.sleep(0.05)
-                        result['live_group_after_cleanup'] = live_group_members()
+                            # Preserve the unreaped leader's PID/PGID reservation
+                            # until bounded process-teardown observation finishes.
+                            # A just-killed native process may remain live in ps
+                            # while the kernel tears down its resources.
+                            teardown_deadline = time.monotonic() + 2
+                            members = live_group_members(timeout=2)
+                            while members:
+                                remaining = teardown_deadline - time.monotonic()
+                                if remaining <= 0:
+                                    break
+                                drain(min(0.05, remaining))
+                                remaining = teardown_deadline - time.monotonic()
+                                if remaining <= 0:
+                                    break
+                                members = live_group_members(timeout=min(2, remaining))
+                            result['live_group_after_cleanup'] = members
+                        else:
+                            result['live_group_after_cleanup'] = []
                         result['group_cleanup_verified'] = not result['live_group_after_cleanup']
                     else:
                         child.kill()
