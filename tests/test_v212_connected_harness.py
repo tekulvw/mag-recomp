@@ -1,5 +1,7 @@
 """Synthetic launcher/visible-engine handoffs; never run a game or service."""
 import importlib.util
+import contextlib
+import io
 import hashlib
 import json
 import os
@@ -39,6 +41,99 @@ class ConnectedHarnessTests(unittest.TestCase):
             return module.probe(fixture.binary, fixture.elf, fixture.engine_binary,
                 fixture.engine_elf, fixture.disc, fixture.hdd, fixture.settings,
                 fixture.ready, fixture.root/'connected', **kwargs)
+
+    def test_exact_strict_runtime_failures_are_not_cleanup_success(self):
+        module=self.module()
+        cases=[('[hle] UNRESOLVED NID 0x1234ABCD lr=0x00001000 r3..r6=0 0 0 0; halting\n',88,'unresolved_import'),
+            ('[ppu] UNRESOLVED syscall 999 lr=0x00001000 tid=1 r3=0 r4=0 r5=0 r6=0\n',87,'unresolved_syscall'),
+            ('[mag] unsupported retail SPU fixture in fixture_function\n',86,'unsupported_lift'),
+            ('[mag] unsupported lifted code in fixture_function\n',86,'unsupported_lift'),
+            ('[hle] UNRESOLVED NID 0x1234ABCD lr=0x00001000; halting\r\n',88,'unresolved_import')]
+        for text,code,outcome in cases:
+            with self.subTest(outcome=outcome):
+                record=module.classify_runtime_capture(text,dict(exit_code=code,reaped=True,group_cleanup_verified=True))
+                self.assertEqual(record['outcome'],outcome)
+                self.assertTrue(record['acceptance_failure'])
+                self.assertFalse(record['acceptance_verified'])
+                self.assertLessEqual(len(record['failure_detail']),2048)
+        unclassified=module.classify_runtime_capture('ordinary output\n',dict(exit_code=88))
+        self.assertEqual(unclassified['outcome'],'strict_runtime_exit')
+        self.assertTrue(unclassified['acceptance_failure'])
+
+    def test_planned_timeout_and_unknown_nonhalting_logs_claim_no_acceptance(self):
+        module=self.module()
+        for text,capture,outcome in [
+            ('ordinary output\n',dict(exit_code=-15,timed_out=True),'timeout'),
+            ('unresolved diagnostic spelling in ordinary text\n',dict(exit_code=0),'process_exited'),
+            ('[hle] UNRESOLVED NID 0x1234ABCD -> known_name (unregistered import)\n',dict(exit_code=0),'process_exited')]:
+            with self.subTest(outcome=outcome):
+                record=module.classify_runtime_capture(text,capture)
+                self.assertEqual(record['outcome'],outcome)
+                self.assertFalse(record['acceptance_failure'])
+                self.assertFalse(record['acceptance_verified'])
+        with self.assertRaises(ValueError):
+            module.classify_runtime_capture('x'*(boot.MAX_LOG_BYTES+1),dict(exit_code=0))
+
+    def test_strict_engine_exit_is_reported_even_when_group_cleanup_succeeds(self):
+        fixture=self.fixture(engine_code="print('[hle] UNRESOLVED NID 0x1234ABCD lr=0x00001000; halting',flush=True)\nraise SystemExit(88)")
+        result=self.run_fixture(fixture,seconds=4)
+        self.assertTrue(result['engine_capture']['reaped'] and result['engine_capture']['group_cleanup_verified'])
+        self.assertEqual(result['stop_reason'],'unresolved_import')
+        self.assertTrue(result['acceptance_failure'])
+        self.assertFalse(result['acceptance_verified'])
+        self.assertTrue(result['errors'])
+        self.assertEqual(result['functional_outcome']['outcome'],'unresolved_import')
+
+    def test_final_native_input_record_binds_identity_and_marks_stale_observations(self):
+        module=self.module()
+        with tempfile.TemporaryDirectory() as td:
+            pad=Path(td)/'pad';session=dict(pad_file=str(pad),nonce='a'*32)
+            state=dict(version=1,protocol='D1',nonce='a'*32,pid=42,window_id=7,
+                focus_generation=3,focused=False,osk_active=True,osk_focused=True,osk_token=1,clock_ms=1000)
+            Path(str(pad)+'.state').write_text(json.dumps(state))
+            lines=['[cellOskDialog] LoadAsync native token=1 limit=16 panels=0x01000000',
+                '[cellOskDialog] native control ready token=1']
+            with patch.object(module,'sdk_clock_ms',return_value=1100):
+                record=module.native_input_observation(session,dict(pid=42,ownership_verified=True),lines)
+            self.assertTrue(record['identity_verified'] and record['historical'])
+            self.assertFalse(record['live_proof'] or record['stale'])
+            self.assertTrue(record['last_observed_osk_active'] and record['awaiting_native_osk_at_last_observation'])
+            with patch.object(module,'sdk_clock_ms',return_value=1100):
+                loading=module.native_input_observation(session,dict(pid=42,ownership_verified=True),lines[:1])
+            self.assertTrue(loading['last_observed_osk_active'])
+            self.assertFalse(loading['awaiting_native_osk_at_last_observation'])
+            with patch.object(module,'sdk_clock_ms',return_value=1300):
+                record=module.native_input_observation(session,dict(pid=42,ownership_verified=True),lines)
+            self.assertTrue(record['stale'] and record['historical'])
+            self.assertTrue(record['awaiting_native_osk_at_last_observation'])
+            self.assertTrue(record['last_observed_osk_active'])
+            state['focus_generation']=0;Path(str(pad)+'.state').write_text(json.dumps(state))
+            with patch.object(module,'sdk_clock_ms',return_value=1100):
+                record=module.native_input_observation(session,dict(pid=42,ownership_verified=True),lines)
+            self.assertFalse(record['identity_verified'])
+            self.assertNotIn('state',record)
+            self.assertIsNone(record['awaiting_native_osk_at_last_observation'])
+            state['focus_generation']=3
+            state['nonce']='b'*32;Path(str(pad)+'.state').write_text(json.dumps(state))
+            with patch.object(module,'sdk_clock_ms',return_value=1100):
+                record=module.native_input_observation(session,dict(pid=42,ownership_verified=True),lines)
+            self.assertFalse(record['identity_verified'])
+            self.assertNotIn('state',record)
+
+    def test_cli_fails_strict_runtime_exit_but_timeout_remains_capture_only(self):
+        module=self.module()
+        arguments=['connected','run']
+        for name in ('launcher-binary','launcher-elf','engine-binary','engine-elf',
+                     'disc-root','hdd-root','settings-receipt','owner-readiness','output'):
+            arguments+=['--'+name,'fixture']
+        for failure in (True,False):
+            record=dict(engine_capture=dict(reaped=True,group_cleanup_verified=True),
+                acceptance_failure=failure,acceptance_verified=False,
+                errors=['engine runtime failure: unresolved_import (exit 88)'] if failure else [],
+                stop_reason='unresolved_import' if failure else 'engine_capture_stopped')
+            with self.subTest(failure=failure), patch.object(module.sys,'argv',arguments), \
+                    patch.object(module,'probe',return_value=record), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(module.main(),1 if failure else 0)
 
     def test_auth_only_readiness_and_invalid_budget_reject_before_input_or_output(self):
         module = self.module()

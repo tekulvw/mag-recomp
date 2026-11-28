@@ -20,18 +20,81 @@ import uuid
 
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tools.handoff import GUEST_ENGINE_V212, checked_hash, provision_handoff, validate_mapping
+from tools.handoff import GUEST_ENGINE_V212, checked_hash, provision_handoff, validate_mapping, regular_file
+from tools.boot import classify_boot
 from tools.prepare_inputs import data_path, sha256_file
 from tools.targets import get_target
 from tools.v212_boot_probe import ARCHIVE, MAX_LOG_BYTES, TARGET, run_owned
 from tools.v212_connected_probe import ACCOUNT, clean_environment
-from tools.v212_interactive_harness import (BUTTONS, ensure_bundle, publish, read_json,
+from tools.v212_interactive_harness import (BUTTONS, D1Channel, OskLifecycle, ensure_bundle, publish, read_json,
     rpc_request, sdk_clock_ms, supervise, validate_capability)
 from tools.v212_session_probe import (_healthy, _pair_inputs, _read_readiness,
     _verify_inputs, read_request)
 from tools.verified_spu_jobs import fresh_output
 
 SCOPE = 'retail-v2.12-connected-character'
+
+
+def classify_runtime_capture(text, capture, *, expected_exit_codes=(0,)):
+    """Separate known strict runtime halts from successful bounded cleanup.
+
+    Outcome names follow boot.classify_boot. Only actual strict diagnostic
+    prefixes classify an import/syscall/lift failure; ordinary unknown messages
+    and nonhalting compatibility diagnostics do not establish a strict halt.
+    """
+    if not isinstance(text,str) or len(text.encode('utf-8')) > MAX_LOG_BYTES:
+        raise ValueError('Runtime classification requires a bounded console')
+    text=text.replace('\r\n','\n')
+    markers=(
+        ('unresolved_import',r'^\[hle\] UNRESOLVED NID 0x[0-9A-Fa-f]{8}\b[^\r\n]*; halting$'),
+        ('unresolved_syscall',r'^\[ppu\] UNRESOLVED syscall [0-9]+ lr=0x[0-9A-Fa-f]+\b[^\r\n]*$'),
+        ('unsupported_lift',r'^\[mag\] unsupported (?:lifted code|retail SPU )[^\r\n]*$'))
+    for outcome,pattern in markers:
+        match=re.search(pattern,text,re.MULTILINE)
+        if match:
+            return dict(outcome=outcome,acceptance_failure=True,acceptance_verified=False,
+                exit_code=capture.get('exit_code'),failure_detail=match[0][:2048])
+    code=capture.get('exit_code')
+    planned=bool(capture.get('timed_out') or capture.get('cancel_requested'))
+    base=classify_boot('',code,bool(capture.get('timed_out')))
+    outcome='cancelled' if capture.get('cancel_requested') and not capture.get('timed_out') else base['outcome']
+    failure=not planned and code is not None and code not in expected_exit_codes
+    if failure and code in (86,87,88): outcome='strict_runtime_exit'
+    return dict(outcome=outcome,acceptance_failure=failure,acceptance_verified=False,exit_code=code)
+
+
+def native_input_observation(session,capture,lines):
+    """Retain metadata from the exact owned D1 record; never authorize input."""
+    record=dict(identity_verified=False,historical=True,live_proof=False,
+        awaiting_native_osk_at_last_observation=None)
+    lifecycle=OskLifecycle()
+    for line in lines: lifecycle.observe(line)
+    record['last_console_osk_ready_token']=lifecycle.ready_token
+    try:
+        if capture.get('ownership_verified') is not True:
+            raise ValueError('Native process ownership was not verified')
+        state=read_json(session['pad_file']+'.state',4096)
+        channel=D1Channel(session['pad_file'],session['nonce'],capture['pid'],state.get('window_id'))
+        channel._identity(state)
+        for field in ('focused','osk_active','osk_focused'):
+            if type(state.get(field)) is not bool: raise ValueError('Invalid native focus metadata')
+        if type(state.get('focus_generation')) is not int or state['focus_generation']<=0:
+            raise ValueError('Invalid native focus generation')
+        for field in ('clock_ms','osk_token'):
+            if type(state.get(field)) is not int or state[field]<0: raise ValueError('Invalid native state counter')
+        age=sdk_clock_ms()-state['clock_ms']
+        if age<0: raise ValueError('Native state has a foreign clock')
+        retained={key:state[key] for key in ('pid','window_id','focus_generation','focused',
+            'osk_active','osk_focused','osk_token','clock_ms')}
+        # The worker has ended. Even a recent record is historical evidence,
+        # never live focus/admission proof and never permission for another input.
+        record.update(identity_verified=True,state=retained,age_ms=age,stale=age>250,
+            last_observed_osk_active=state['osk_active'],
+            awaiting_native_osk_at_last_observation=bool(state['osk_active'] and
+                lifecycle.ready_token is not None and lifecycle.ready_token==state['osk_token']))
+    except (OSError,ValueError,KeyError,TypeError) as error:
+        record['observation_error']=type(error).__name__+': '+str(error)
+    return record
 
 
 @contextmanager
@@ -116,9 +179,11 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
         deadline_seconds=seconds, shared_log_limit=log_limit, owner_readiness=ready,
         owner_readiness_sha256=ready_hash, settings=proof, launcher_identity=first_identity,
         engine_identity=second_identity, launcher_spawn_requested=False, engine_process_started=False,
-        errors=[], stop_reason=None, exit_code=None, log_bytes_total=0)
+        errors=[], stop_reason=None, exit_code=None, log_bytes_total=0,
+        acceptance_failure=False, acceptance_verified=False)
     started = time.monotonic()
     cancel = threading.Event()
+    session = None
     try:
         with launcher_signals(cancel):
             launcher_out = output/'launcher'
@@ -200,6 +265,27 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
         result['stop_reason'] = 'handoff_rejected'
     finally:
         result['elapsed_seconds'] = round(time.monotonic()-started, 3)
+        phase='engine' if 'engine_capture' in result else 'launcher'
+        capture=result.get(phase+'_capture')
+        if capture is not None:
+            try:
+                with regular_file(output/phase/'console.log') as stream:
+                    raw=stream.read(MAX_LOG_BYTES+1)
+                if len(raw)>MAX_LOG_BYTES: raise ValueError('Console exceeds runtime classification budget')
+                text=raw.decode('utf-8',errors='replace')
+                outcome=classify_runtime_capture(text,capture,
+                    expected_exit_codes=(0,) if phase=='engine' else (0,90))
+                result['functional_outcome']=dict(outcome,phase=phase)
+                result['acceptance_failure']=outcome['acceptance_failure']
+                if outcome['acceptance_failure']:
+                    result['errors'].append(phase+' runtime failure: '+outcome['outcome']+
+                        ' (exit '+str(capture.get('exit_code'))+')')
+                    if result['stop_reason'] in (None,'launcher_exit_without_handoff','engine_capture_stopped'):
+                        result['stop_reason']=outcome['outcome']
+                if phase=='engine' and session is not None:
+                    result['native_input_observation']=native_input_observation(session,capture,text.splitlines())
+            except (OSError,ValueError) as error:
+                result['errors'].append('Runtime report: '+type(error).__name__+': '+str(error))
         changed = []
         for path, digest in retained.items():
             try: checked_hash(Path(path), digest)
@@ -234,7 +320,7 @@ def main():
                 args.disc_root,args.hdd_root,args.settings_receipt,args.owner_readiness,args.output,
                 args.seconds,movies=not args.no_movies,osk_initial_text=args.osk_initial_text)
             child = result.get('engine_capture', {})
-            success = child.get('reaped') and child.get('group_cleanup_verified') and not result['errors']
+            success = child.get('reaped') and child.get('group_cleanup_verified') and not result['errors'] and not result.get('acceptance_failure')
         else:
             result = request(args.output,args.kind,button=getattr(args,'button',None),
                 reports=getattr(args,'reports',2),timeout_ms=getattr(args,'timeout_ms',1000))
