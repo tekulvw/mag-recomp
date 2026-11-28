@@ -137,7 +137,7 @@ see [player-settings.md](player-settings.md).
 | Switch | Kind | Value | Platforms | Set in | Why | Opt out |
 |---|---|---|---|---|---|---|
 | `PS3_NP_ONLINE_ID` | env | the player name | all | `src/player_settings_portable.cpp`, `src/player_settings_runtime.mm`, `tools/boot.py` | The runtime's online ID: the server signs players in by this name (#125). | leave the player name empty |
-| `PS3RECOMP_OSK_INITIAL_TEXT` | env | the player name | all | `src/player_settings_portable.cpp`, `src/player_settings_runtime.mm`, `tools/boot.py` | The sign-in keyboard opens with the name typed in, so the player only confirms it (#125). | leave the player name empty |
+| `PS3RECOMP_OSK_INITIAL_TEXT` | env | the player name | all | `src/player_settings_portable.cpp`, `src/player_settings_runtime.mm`, `tools/boot.py`, `tools/v212_interactive_harness.py` | The sign-in keyboard opens with the name typed in, so the player only confirms it (#125). | leave the player name empty |
 | `PS3_NET_ONLINE` | env | `1` | all | `src/player_sign_in.h`, `src/player_settings_runtime.mm`, `tools/boot.py`, `tools/v212_boot_probe.py`, `tools/v212_connected_probe.py` | The network reports a live connection, so the title takes its online path; set only when the server overlay is ready, otherwise the game plays offline (#11, #125). The offline 2.12 probe requires `--loopback-sockets`, verified loopback settings and owned non-serving port reservations. The separate connected launcher probe requires an owner readiness receipt for the isolated auth-only 2.12 server, matching literal settings and a disposable account. | choose no server; omit `--loopback-sockets` for the offline probe |
 | `PS3RECOMP_NP_LOCAL_TICKET` | env | `1` | all | `src/player_sign_in.h`, `src/player_settings_runtime.mm`, `tools/boot.py` | Only on a server with a ticket: the opt-in `ticket_file` setting, or a ticket fetched for the phase from a linked portal account ([player-settings.md](player-settings.md#account-link)), and for a `tools/boot.py` network profile that asks for it (`local_np_ticket`, or a `portal` block). The runtime's local NP ticket provider answers the game's own ticket request, so the game signs in with a ticket instead of the no-ticket profile's name. Without a ticket the players never set it. | leave `ticket_file` empty and do not link (`MAG --unlink`) |
 | `PS3RECOMP_NP_TICKET_FILE` | env | the `ticket_file` setting, or the fetched ticket | all | `src/player_sign_in.h`, `src/player_settings_runtime.mm`, `tools/boot.py` | Only on a server with a ticket: the `ticket_file` setting, or the linked account's `portal-ticket.bin`, which the supervisor (macOS: the game) fetches for the server before each phase, or the run's `portal-ticket.bin` that `tools/boot.py` fetches for a network profile with a `portal` block. The local NP ticket provider returns that file's exact bytes (1 to 4096), read at each ticket request. A missing, empty or oversized file fails the sign-in visibly instead of falling back to the name (fork #153). | leave `ticket_file` empty and do not link (`MAG --unlink`) |
@@ -185,6 +185,30 @@ Diagnostic switches that `tools/` sets for its own runs. Packaged players never 
 | Switch | Kind | Value | Platforms | Set in | Why | Opt out |
 |---|---|---|---|---|---|---|
 | `PS3RECOMP_STRICT_HLE` | env | `1` | all | `tools/probe_edge_queue.py` | The edge-queue probe asks for strict HLE. The pinned runtime no longer reads this name; strict handling comes from `PS3_HLE_UNRESOLVED` and `PS3_SYSCALL_UNRESOLVED`. | no effect |
+
+## Owned 2.12 controller harness
+
+The explicit interactive harness uses the SDK's optional D1 channel from
+[SDK PR195](https://github.com/tekulvw/ps3recomp/pull/195), together with the normal
+AppKit launch lifecycle from [SDK PR194](https://github.com/tekulvw/ps3recomp/pull/194).
+It does not change the ordinary player input defaults or the pinned v1 runtime.
+These `PAD_` and `OSK_` names are outside the switch checker's prefix inventory:
+
+- `PAD_FILE_PROTOCOL=D1` selects the owned digital protocol.
+- `PAD_FILE_REQUIRE_FOCUS=1` and the fresh `PAD_FILE_ANALOG_NONCE` bind input to the
+  same process, native game window and focus generation. A locked or inactive
+  session pauses this mode; it has no lock override.
+- `PAD_FILE` names the fresh private command mailbox. Its `.state` and `.ack`
+  companions describe focus/OSK state, actual guest delivery and neutral release.
+- `PAD_NO_KEYBOARD=1` keeps desktop keys out of this owned virtual controller.
+- `OSK_NATIVE_CONTROL_FILE` names the current native dialog's confirmation mailbox.
+  Confirmation requires the current token and focused owned sheet; controller
+  input remains paused while the dialog is active.
+
+The already-authorized run supervisor owns process checks and cleanup. Routine
+status, button and dialog requests use bounded local request/reply files rather
+than desktop event injection. Raw commands, focus observations and game captures
+remain in the ignored run directory.
 
 ## Runtime defaults mag-recomp relies on
 

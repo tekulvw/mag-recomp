@@ -20,6 +20,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 
 if __package__ in (None, ''):
@@ -284,7 +285,9 @@ def validate_inputs(binary, elf, image, disc_root, hdd_root, settings_receipt):
 
 
 def run_owned(command, environment, output, seconds, identity=None, log_limit=MAX_LOG_BYTES, *,
-              headless=True, input_mode='none', max_seconds=60):
+              headless=True, input_mode='none', max_seconds=60, cancel_event=None):
+    if cancel_event is not None and not isinstance(cancel_event, threading.Event):
+        raise ValueError('Owned cancellation requires an explicit threading.Event')
     if (type(headless) is not bool or type(input_mode) is not str or
             input_mode not in ('none','focus_checked_keyboard','focus_checked_mailbox') or
             (headless and input_mode != 'none')):
@@ -304,7 +307,7 @@ def run_owned(command, environment, output, seconds, identity=None, log_limit=MA
                   input=input_mode, automated_input=(input_mode == 'focus_checked_mailbox'),
                   started_utc=datetime.now(timezone.utc).isoformat(),
                   pid=None, owned_process_group=None, ownership_verified=False,
-                  timed_out=False, log_limit_reached=False, term_sent=False, kill_sent=False,
+                  timed_out=False, log_limit_reached=False, cancel_requested=False, term_sent=False, kill_sent=False,
                   exit_code=None, reaped=False, errors=[])
     child, selector, written = None, selectors.DefaultSelector(), 0
     start = time.monotonic()
@@ -366,6 +369,9 @@ def run_owned(command, environment, output, seconds, identity=None, log_limit=MA
                 drain()
                 if status_without_reap() is not None:
                     result['leader_exited_before_cleanup'] = True
+                    break
+                if cancel_event is not None and cancel_event.is_set():
+                    result['cancel_requested'] = True
                     break
                 if result['log_limit_reached']:
                     break
