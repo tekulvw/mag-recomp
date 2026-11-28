@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "target": "retail-v2.12",
+  "image": "mage_g",
+  "elf_sha256": "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3",
+  "sleep_lrs": [
+    1727484,
+    1727556
+  ],
+  "guard_spans": [
+    {
+      "name": "wait",
+      "address": 1727400,
+      "length": 204,
+      "sha256": "d9691db14a9724d46dd5a49e0c438219172d0c47c75e9c294d8b5f1d211ffffe",
+      "fnv64": "7f26d435e7839e13"
+    },
+    {
+      "name": "marker_predicate",
+      "address": 8387904,
+      "length": 156,
+      "sha256": "27498f4ec47dc327177c7333e21f2a48cadd955e640e29a9e5a060702af36ac5",
+      "fnv64": "2bfd20da78aab846"
+    },
+    {
+      "name": "marker_veneer",
+      "address": 12056596,
+      "length": 16,
+      "sha256": "ec1f53141ed0e5c5ec1e40e6850f444d4f3d365fbe3c39da594ec72e0c6a0d68",
+      "fnv64": "52849b46236f3a79"
+    }
+  ],
+  "semantics": {
+    "job_register": 28,
+    "token_register": 30,
+    "token_offset": 672,
+    "handle_offset": 676,
+    "module_pointer_offset": 648,
+    "handle_shared_word_offset": 0,
+    "channel": 3,
+    "channel_offset": 112,
+    "marker_fields_be16": 8,
+    "predicate": "unsigned min(fields[1:8]) >= token; field0 excluded; no wrap arithmetic",
+    "sleep_us": 10,
+    "countdown_register": 31,
+    "read_only": true,
+    "whole_line_atomic": false
+  },
+  "runtime_accepted": false
+}

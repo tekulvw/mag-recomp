@@ -270,3 +270,35 @@ settings reader. The bounded engine probe now renders its initial Sony intro.
 These findings do not establish menu progression, character creation, login or
 real-match acceptance. Further connected engine and character probes require
 the isolated server owner's availability and source-bound capture handoff.
+
+## Bounded WWS fence observation
+
+The offline interactive harness has an explicit `--trace-wws-fence` option. It
+requires a native engine receipt bound to the observer source, header, exact-image
+profile, verification helper and generated guard header. It sets only
+`MAG_V212_WWS_FENCE_TRACE=1` after the normal environment sanitization; an inherited
+value cannot enable the option. The option enables neither sockets nor controller
+input. Existing explicit controller commands and focus cancellation remain unchanged.
+
+The engine installs this observer immediately after the real LV2 syscall table is
+initialized. With the flag absent, `0`, or any value other than exactly `1`, it
+leaves the table untouched. When enabled, it requires the original syscall141
+handler to be `sys_timer_usleep`, validates the loaded wait/predicate/veneer spans,
+and forwards every timer call to the saved handler exactly once. The handler still
+owns the sleep and return value. No generated PPU body needs to change.
+
+Only the exact engine's ten-microsecond wait with LR `0x001A5BFC` or `0x001A5C44`
+and `r30 == r28 + 0x2A0` qualifies. After observing the same job, token, handle,
+shared address and guest thread for at least250ms, it copies the bounded channel3
+marker fields. At most eight snapshots are emitted per process, at least one second
+apart for a given wait. Each record includes the job/token, handle/shared address,
+eight BE16 fields, minimum of fields1–7, the unsigned token comparison, module
+pointer, countdown and guest thread identity. LR identifies the reviewed wait;
+`thread_entry_cia` is stale entry metadata and is not a sampled program counter.
+
+These are sequential observations of concurrently changing fields, explicitly
+marked `non_atomic=1`. A matching minimum is diagnostic evidence, not an atomic
+completion publication. Out-of-range or changing identities decline capture.
+The observer never writes guest memory, advances a fence, changes sleep arguments,
+or supplies completion. It leaves existing cache files, HDD mounts and cold/warm
+state untouched. There is no generic SPURS log switch enabled by this option.

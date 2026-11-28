@@ -238,3 +238,10 @@ starts being set here; move its row up when that happens.
 No runtime switch is documented in mag-recomp's code as one that must stay off. Diagnostics stay
 off by default (#136). Other opt-in runtime switches become defaults here only after an A/B run
 shows they help.
+
+The title-owned `MAG_V212_WWS_FENCE_TRACE=1` diagnostic is separate from the SDK
+switch tables above. It is default-off and read only by the retail2.12 engine's
+bounded syscall141 observer. The offline interactive harness sets it only through
+`--trace-wws-fence`, after validating its native source capability. It emits at
+most eight qualified fence snapshots and does not enable SPURS diagnostics,
+sockets or automated input. See [the branch recipe](retail-v2.12-branch.md#bounded-wws-fence-observation).

@@ -400,6 +400,33 @@ if(MAG_RETAIL_V212)
             message(FATAL_ERROR "2.12 engine network profile rejected: ${MAG_V212_ENGINE_ERROR}")
         endif()
         target_sources(${PROJECT_NAME} PRIVATE src/v212_engine_hooks.cpp src/v212_movie_picture_hooks.cpp)
+        # A timer-table observer needs only this small TU and main's startup seam;
+        # generated PPU compile definitions and source bodies remain unchanged.
+        set(MAG_V212_WWS_FENCE_GUARD "${CMAKE_CURRENT_BINARY_DIR}/mag_v212_wws_fence_guards.h")
+        execute_process(
+            COMMAND "${Python3_EXECUTABLE}" -m tools.v212_wws_fence_profile
+                "${MAG_V212_ENGINE_ELF}" --header "${MAG_V212_WWS_FENCE_GUARD}"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+            RESULT_VARIABLE MAG_V212_WWS_FENCE_RESULT OUTPUT_QUIET ERROR_VARIABLE MAG_V212_WWS_FENCE_ERROR)
+        if(NOT MAG_V212_WWS_FENCE_RESULT EQUAL 0)
+            message(FATAL_ERROR "2.12 WWS fence observer source rejected: ${MAG_V212_WWS_FENCE_ERROR}")
+        endif()
+        target_sources(${PROJECT_NAME} PRIVATE src/v212_wws_fence_observer.cpp)
+        set_property(SOURCE src/main.cpp APPEND PROPERTY COMPILE_DEFINITIONS MAG_V212_WWS_FENCE_OBSERVER=1)
+        set_source_files_properties(src/v212_wws_fence_observer.cpp PROPERTIES
+            INCLUDE_DIRECTORIES "${PS3RECOMP_DIR};${CMAKE_CURRENT_BINARY_DIR}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/profiles/retail-v2.12-wws-fence.json"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/v212_wws_fence_profile.py")
+        set_property(TARGET ${PROJECT_NAME} APPEND PROPERTY LINK_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/profiles/retail-v2.12-wws-fence.json"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/v212_wws_fence_profile.py")
+        list(APPEND MAG_RECEIPT_EXTRA
+            "v212-wws-fence-adapter=${CMAKE_CURRENT_SOURCE_DIR}/src/v212_wws_fence_observer.cpp"
+            "v212-wws-fence-header=${CMAKE_CURRENT_SOURCE_DIR}/src/v212_wws_fence_observer.h"
+            "v212-wws-fence-profile=${CMAKE_CURRENT_SOURCE_DIR}/profiles/retail-v2.12-wws-fence.json"
+            "v212-wws-fence-tool=${CMAKE_CURRENT_SOURCE_DIR}/tools/v212_wws_fence_profile.py"
+            "v212-wws-fence-guard=${MAG_V212_WWS_FENCE_GUARD}")
         set_property(SOURCE src/v212_stubs.cpp APPEND PROPERTY COMPILE_DEFINITIONS MAG_V212_ENGINE=1)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
             "${CMAKE_CURRENT_SOURCE_DIR}/profiles/retail-v2.12-engine-network.json"
