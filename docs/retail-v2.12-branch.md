@@ -9,8 +9,9 @@ The supported default remains retail v1.0. The 2.12 branch now has an explicit
 experimental native build, with separate original-code modules and source-bound
 launcher adapters. Its launcher and engine compile and link. The original launcher has completed
 authentication, all four patch-level checks and its engine-spawn request against
-an isolated protocol-1793 server. The engine renders its initial Sony intro;
-menu progression, character creation and login acceptance remain unproven. Do not apply v1 sign-in, controls,
+an isolated protocol-1793 server. The engine renders its initial Sony intro, completes the THX movie and advances
+into the MAG intro; menu progression, character creation and login acceptance
+remain unproven. Do not apply v1 sign-in, controls,
 native SPU/Edge or renderer adapters to the new images.
 
 ## Inputs and isolated paths
@@ -139,8 +140,35 @@ process group; logs and receipts stay ignored. This tool exposes no live-host or
 input-injection option. Its loopback settings checks are not an OS egress sandbox.
 The engine has a separately qualified settings callback and original account
 setter with its own TOC. Local mode requires configured `UseNPTicket=false` and
-an empty, unlocked name. A process handoff must select that fresh engine profile;
+a matching selected name, or an empty unlocked name passed to the original setter.
+A process handoff must select that fresh engine profile;
 the launcher's in-memory identity is not transferred implicitly.
+
+## Original movie playback
+
+Engine generation automatically applies its own exact-image movie-picture review.
+It brackets the original graphics-frame selection and binds the selected immutable
+picture to the original texture descriptor. The original texture-copy routine
+captures that identity at the actual FIFO offset word before publishing the
+command. Removing the annotations restores the original generated instructions;
+the port does not skip movies or invent completion events. The engine's format
+block and functions have independent 2.12 guards, rather than v1 addresses.
+
+Build with the managed FFmpeg 9 dependencies and `PS3RECOMP_SAIL_FFMPEG=ON`, using
+explicit include/library paths from the installer dependency prefix when needed.
+A decoder-enabled 2.12 engine receipt requires the reviewed picture-capture
+metadata and instrumentation. A plain decoder build without that capture can
+publish a picture whose FIFO identity the checked renderer must reject, freezing
+reference publication. That is an executed failure, not a supported movie mode.
+
+The offline probe's explicit `--movies --image mage_g` mode requires that verified
+build capability and enables timed Sail, ATRAC presentation and checked GCM
+references together. It retains the same closed-loopback, headless, muted,
+no-input and bounded-cleanup behavior. A bounded offline run completed all 179 THX pictures, performed the original
+close/finalize and advanced into the MAG intro. A separate run of the same
+binary stopped after opening THX, so startup stability remains unproven. Movie
+decoding or a rendered intro alone does not establish menu, character or login
+acceptance.
 
 ## Offline SPU audit
 

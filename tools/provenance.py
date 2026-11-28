@@ -12,10 +12,17 @@ from tools.prepare_inputs import ROOT, sha256_file, verify_hash, data_path, load
 from tools.targets import DEFAULT_TARGET, TARGET_NAMES, get_target, validate_target_profile
 
 
-def validate_v212_lift_extensions(record: dict, elf_hash: str, *, require_nonlocal: bool = False) -> None:
-    """Accept only the independently reviewed engine nonlocal-flow exception."""
-    if any(value for key,value in record.items() if 'hooks' in key):
+def validate_v212_lift_extensions(record: dict, elf_hash: str, *, require_nonlocal: bool = False,
+                                  require_movie_capture: bool = False) -> None:
+    """Accept only the independently reviewed exact-engine extensions."""
+    movie_key='v212_movie_picture_hooks'
+    if any(value for key,value in record.items() if 'hooks' in key and key != movie_key):
         raise ValueError('2.12 cannot use stale v1 lift hooks')
+    if movie_key in record:
+        from tools.v212_movie_picture_hooks import validate_record as validate_movie_record
+        validate_movie_record(record[movie_key],elf_hash)
+    elif require_movie_capture:
+        raise ValueError('2.12 movie playback requires exact reviewed movie picture capture')
     keys={key for key in record if key.startswith('nonlocal')}
     if not keys:
         if require_nonlocal:
@@ -53,6 +60,18 @@ def validate_lift(directory: Path, elf_hash: str, target: str = DEFAULT_TARGET) 
         if Path(name).name != name:
             raise ValueError('Generated output name must be a basename')
         verify_hash(directory/name, digest)
+    if target != DEFAULT_TARGET and 'v212_movie_picture_hooks' in record:
+        from tools.v212_movie_picture_hooks import instrument_source as instrument_movie
+        review=record['v212_movie_picture_hooks']
+        census={name:0 for name in review['generated_body_sha256']}
+        for path in directory.glob('ppu_recomp_*.cpp'):
+            source=path.read_text()
+            if instrument_movie(source) != source:
+                raise ValueError('2.12 movie capture metadata is missing original source instrumentation')
+            for name in census:
+                census[name] += source.count('void func_'+name+'(ppu_context* ctx) {')
+        if any(count != 1 for count in census.values()):
+            raise ValueError('2.12 movie capture needs both exact original bodies once')
     return record
 
 
@@ -65,6 +84,9 @@ def validate_receipt(binary: Path, elf_hash: str, target: str = DEFAULT_TARGET) 
         raise ValueError('2.12 receipt must retain experimental/unverified scope')
     if record['elf_sha256'] != elf_hash:
         raise ValueError('Native binary was built for a different ELF')
+    if target != DEFAULT_TARGET and record.get('movie_playback') and record.get('image_name') == 'mage_g':
+        validate_v212_lift_extensions(record.get('lift_provenance',{}),elf_hash,
+                                     require_nonlocal=True,require_movie_capture=True)
     verify_hash(binary, record['binary_sha256'])
     return record
 
@@ -273,6 +295,8 @@ def record_build(binary: Path, sdk: Path, recomp: Path, spu: Path | None = None,
                  runtime_candidate: Path | None = None, movie_playback: bool = False,
                  x86_level: str | None = None, target: str = DEFAULT_TARGET) -> dict:
     image,lift=validate_build_image(recomp,image_name,target=target)
+    if target != DEFAULT_TARGET and image_name == 'mage_g' and movie_playback:
+        validate_v212_lift_extensions(lift,image['elf_sha256'],require_movie_capture=True)
     framework,framework_path=load_framework()
     runtime=runtime_identity(sdk,framework,framework_path,runtime_candidate,target)
     extensions=extension_record(extras)

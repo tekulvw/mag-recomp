@@ -354,9 +354,10 @@ class InputValidationTests(unittest.TestCase):
             binary_sha256=probe.sha256_file(self.binary),
             elf_sha256=self.manifest['images']['mage_g']['elf_sha256'])
         self.binary.with_suffix('.receipt.json').write_text(json.dumps(self.receipt))
-        # Nonlocal extension identity is covered by its own source-bound tests;
-        # this synthetic executable contains no guest unwind implementation.
-        with patch.object(probe, 'validate_v212_lift_extensions') as extensions:
+        # Nonlocal/movie extension identities have source-bound tests; this
+        # synthetic executable contains neither original guest implementation.
+        with patch.object(probe, 'validate_v212_lift_extensions') as extensions, \
+                patch('tools.provenance.validate_v212_lift_extensions'):
             result = probe.probe(self.binary, self.root/'mage_g.elf', 'mage_g', self.disc,
                 self.hdd, self.settings, self.root/'movie-probe', seconds=1, movies=True)
         self.assertTrue(extensions.call_args.kwargs['require_nonlocal'])
