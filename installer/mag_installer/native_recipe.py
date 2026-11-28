@@ -238,15 +238,14 @@ def sdk_roles(retail_target):
 
 
 def framework_pins(workspace, retail_target=native_v212.DEFAULT_TARGET):
-    """The pinned ps3recomp table: {role: {tag, commit, path}} (read-only)."""
+    """Return the selected framework-pinned SDK roles and checkout metadata."""
     roles = sdk_roles(retail_target)
     try:
         table = json.loads(contained(Path(workspace), 'profiles/framework.json').read_text(encoding='utf-8'))['ps3recomp']
-        # The experimental 2.12 branch's SDK is not part of the v1 player kit
-        # or its build plan. Only this explicitly optional role may be ignored;
-        # an unknown or mandatory role still signals an incompatible recipe.
+        # Only these named optional profiles may extend the legacy pin table.
+        # The v1 recipe filters them out. The 2.12 recipe requires both.
         additional = set(table) - set(ROLES)
-        if (additional - {'lifter-ppu-v212'} or any(
+        if (additional - {'lifter-ppu-v212', native_v212.LINK_RUNTIME_ROLE} or any(
                 not isinstance(table[role], dict) or table[role].get('optional') is not True
                 for role in additional)):
             raise ValueError('roles')
@@ -255,15 +254,24 @@ def framework_pins(workspace, retail_target=native_v212.DEFAULT_TARGET):
         for role, pin in table.items():
             if not isinstance(pin, dict):
                 raise ValueError(role)
-            if (re.fullmatch('[0-9a-f]{40}', str(pin.get('commit', ''))) is None
-                    or not isinstance(pin.get('tag'), str) or not isinstance(pin.get('path'), str)):
+            if (not isinstance(pin.get('commit'), str)
+                    or re.fullmatch('[0-9a-f]{40}', pin['commit']) is None
+                    or not isinstance(pin.get('path'), str)):
+                raise ValueError(role)
+            contained(Path(workspace), pin['path'])
+            if role == native_v212.LINK_RUNTIME_ROLE:
+                if set(pin) != {'commit', 'path', 'optional'} or pin['optional'] is not True:
+                    raise ValueError(role + ' requires an optional full source commit pin without a tag')
+                if pin['path'] != 'local/ps3recomp-runtime-v212':
+                    raise ValueError(role + ' requires its canonical checkout path')
+                continue
+            if not isinstance(pin.get('tag'), str):
                 raise ValueError(role)
             for extra in splice_pins(pin):
                 if (not isinstance(extra, dict) or set(extra) != {'tag', 'commit'}
                         or re.fullmatch('[0-9a-f]{40}', str(extra.get('commit', ''))) is None
                         or not str(extra.get('tag', '')).startswith('mag-recomp/')):
                     raise ValueError(role)
-            contained(Path(workspace), pin['path'])
             if retail_target == native_v212.TARGET and 'splice_after' in pin:
                 if role != 'lifter-ppu':
                     raise ValueError(role)

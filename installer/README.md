@@ -32,11 +32,13 @@ mag-installer build --target retail-v2.12 --source /path/to/MAG-2.12-data \
 mag-installer update --output /path/to/MAG --restore-previous
 ```
 
-This build needs a 2.12 source kit and the reviewed framework runtime pin. The
-current globally pinned SDK lacks the original PACE loaded-library API; the
-installer reports that prerequisite before native tool compilation. No local
-experimental SDK is silently accepted. Data preparation is usable separately;
-full native 2.12 acceptance is still pending in the recomp work. The 2.12
+This build needs an updated 2.12 source kit with the reviewed, commit-only
+`runtime-v212` framework role. It links that runtime while preserving the
+existing SPU, PPU/PACE and firmware generation pins. The installer checks the
+typed PACE API before native tool compilation and rejects older kits without
+the separate role. No local experimental SDK is silently accepted. Data
+preparation is usable separately; full native 2.12 acceptance is still pending
+in the recomp work. The 2.12
 package does not reuse v1 controls, voice, portal hooks or server settings UI.
 
 A 2.12 package keeps both updated executable ELFs, the primary PACE PRX and the

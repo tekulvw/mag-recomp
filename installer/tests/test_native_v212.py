@@ -1,6 +1,8 @@
 import hashlib
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -12,6 +14,9 @@ import test_native_recipe as fixtures
 
 
 TARGET = 'retail-v2.12'
+LINK_ROLE = 'runtime-v212'
+LINK_PIN = {'commit': '87525643fd37721d9ce0825b8c5a972547ddb4fb',
+            'path': 'local/ps3recomp-runtime-v212', 'optional': True}
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -45,27 +50,59 @@ class NativeV212Tests(unittest.TestCase):
             raw.update(retail_target=TARGET, installation='installation', pace_prx='pace')
             v212 = {'tag': 'mag-recomp/v212-test', 'commit': 'e'*40,
                     'path': 'local/lifter-v212', 'optional': True}
-            pins = {**fixtures.PINS, 'lifter-ppu-v212': v212}
+            pins = {**fixtures.PINS, 'lifter-ppu-v212': v212, LINK_ROLE: LINK_PIN}
             workspace = fixture.workspace(root)
             (workspace / 'profiles/framework.json').write_text(json.dumps({'ps3recomp': pins}))
-            selected = {role: pins[role] for role in ('runtime', 'lifter-spu', 'lifter-ppu-v212', 'lifter-ppu')}
+            selected = {role: pins[role] for role in ('runtime', 'lifter-spu', 'lifter-ppu-v212', 'lifter-ppu', LINK_ROLE)}
             self.assertEqual(native_recipe.framework_pins(workspace, TARGET), selected)
             raw['sdks'] = {role: raw['sdks'][role] for role in ('runtime', 'lifter-spu', 'lifter-ppu')}
             raw['sdks']['lifter-ppu-v212'] = {'path': 'v212-sdk', 'revision': v212['commit']}
+            raw['sdks'][LINK_ROLE] = {'path': 'v212-sdk', 'revision': LINK_PIN['commit']}
             config = fixture.load(root, raw)
+            self.assertEqual(config['sdks'][LINK_ROLE]['revision'], LINK_PIN['commit'])
             self.assertEqual(config['installation'], str(root / 'installation'))
             self.assertEqual(config['pace_prx'], str(root / 'pace'))
             for fields in ({'retail_target': 'other'}, {'retail_target': None}, {'disc_root': 'disc'},
                            {'sdks': {**raw['sdks'], 'spu-programs': {'path': 'spu-programs', 'revision': 'd'*40}}},
+                           {'sdks': {role: sdk for role, sdk in raw['sdks'].items() if role != LINK_ROLE}},
                            {'runtime_candidate': 'candidate'}, {'cmake_args': ['-DMAG_VOICE=ON']},
                            {'build_options': {'game_controls': True}}):
                 with self.subTest(fields=fields), self.assertRaises(InstallerError):
                     fixture.load(root, {**raw, **fields})
 
+    def test_link_role_is_commit_only_and_required_only_for_2_12(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = fixtures.NativeRecipeTests().workspace(Path(tmp).resolve())
+            framework = workspace / 'profiles/framework.json'
+            ppu = {'tag': 'mag-recomp/lifter', 'commit': 'e'*40, 'path': 'local/ppu', 'optional': True}
+            base = {**fixtures.PINS, 'lifter-ppu-v212': ppu}
+            framework.write_text(json.dumps({'ps3recomp': {**base, LINK_ROLE: LINK_PIN}}))
+            self.assertEqual(native_recipe.framework_pins(workspace), fixtures.PINS)
+            for broken in (None, {**LINK_PIN, 'commit': 'short'}, {**LINK_PIN, 'path': '../outside'},
+                           {**LINK_PIN, 'path': 'local/ps3recomp-runtime'},
+                           {**LINK_PIN, 'path': './local/ps3recomp-runtime-v212'},
+                           {**LINK_PIN, 'path': 'local/./ps3recomp-runtime-v212'},
+                           {**LINK_PIN, 'optional': False}, {**LINK_PIN, 'tag': 'mag-recomp/runtime-extra'},
+                           {**LINK_PIN, 'splice_after': []}):
+                table = base if broken is None else {**base, LINK_ROLE: broken}
+                framework.write_text(json.dumps({'ps3recomp': table}))
+                with self.subTest(pin=broken):
+                    with self.assertRaises(InstallerError):
+                        native_recipe.framework_pins(workspace, TARGET)
+                    if broken is None or broken['optional'] is True:
+                        self.assertEqual(native_recipe.framework_pins(workspace), fixtures.PINS)
+            for wrong in ({LINK_ROLE: {**LINK_PIN, 'optional': False}}, {'runtime-new': LINK_PIN}):
+                framework.write_text(json.dumps({'ps3recomp': {**base, **wrong}}))
+                for target in ('retail-v1.0', TARGET):
+                    with self.subTest(pin=wrong, target=target), self.assertRaises(InstallerError):
+                        native_recipe.framework_pins(workspace, target)
+
     def test_plan_uses_the_original_2_12_sources_on_each_host(self):
         config = {'retail_target': TARGET, 'python': 'python', 'cmake': 'cmake', 'ninja': 'ninja',
                   'ffmpeg': {'include': '/headers', **{k: f'/{k}' for k in ('avcodec', 'avformat', 'avutil', 'swscale')}}}
-        self.assertEqual(set(native_recipe.validate_source_tree(ROOT, TARGET)), {'runtime', 'lifter-spu', 'lifter-ppu-v212', 'lifter-ppu'})
+        pins = native_recipe.validate_source_tree(ROOT, TARGET)
+        self.assertEqual(set(pins), {'runtime', 'lifter-spu', 'lifter-ppu-v212', 'lifter-ppu', LINK_ROLE})
+        self.assertEqual(pins[LINK_ROLE], LINK_PIN)
         for host in ({}, {'host': 'linux-x86_64', 'linux_toolchain': {'cc': '/cc', 'cxx': '/cxx'}},
                      {'msvc': {'clang_cl': 'clang-cl'}, 'managed_prefix': '/deps'}):
             with self.subTest(host=host):
@@ -82,9 +119,15 @@ class NativeV212Tests(unittest.TestCase):
                 self.assertNotIn('--nonlocal-profile', plan['lift-launcher'])
                 self.assertIn(str(ROOT / 'local/ps3recomp-lifter-v212'), plan['lift-engine'])
                 self.assertIn('libpace_g', plan['pace'])
+                self.assertIn(str(ROOT / 'local/ps3recomp-lifter-v212'), plan['pace'])
+                self.assertIn(str(ROOT / 'local/ps3recomp-runtime'), plan['original-spu'])
+                self.assertNotIn(str(ROOT / LINK_PIN['path']), plan['original-spu'])
                 for name, build in (('launcher', 'build'), ('engine', 'build-engine')):
                     argv = plan['configure-' + name]
                     self.assertIn('-DMAG_RETAIL_TARGET=' + TARGET, argv)
+                    cmake_path = Path.as_posix if 'msvc' in host else str
+                    self.assertIn('-DPS3RECOMP_DIR=' + cmake_path(ROOT / LINK_PIN['path']), argv)
+                    self.assertNotIn('-DPS3RECOMP_DIR=' + cmake_path(ROOT / 'local/ps3recomp-runtime'), argv)
                     self.assertIn('-DMAG_V212_EXPERIMENTAL_BUILD=ON', argv)
                     self.assertEqual(argv[argv.index('-B')+1], str(ROOT / build))
                     for forbidden in ('MAG_RUNTIME_CANDIDATE', 'MAG_NATIVE_EDGEGEOM', 'MAG_GAME_CONTROLS'):
@@ -180,12 +223,98 @@ class NativeV212Tests(unittest.TestCase):
             probe.return_value = '#define PRX_LOADED_EXPORT_LIMIT 32'
             native_v212.validate_runtime_pin('git', sdk, {}, probe)
 
+    def _preflight_fixture(self, root):
+        pins = native_recipe.framework_pins(ROOT, TARGET)
+        config = dict(retail_target=TARGET, source_tree=str(ROOT), sdks={})
+        for role, pin in pins.items():
+            checkout = root / role
+            checkout.mkdir()
+            config['sdks'][role] = {'path': str(checkout), 'revision': pin['commit']}
+        for key in ('eboot_elf', 'engine_elf', 'firmware', 'pace_prx', 'python', 'cmake', 'ninja', 'git'):
+            path = root / key
+            path.write_bytes(b'fixture')
+            config[key] = str(path)
+        installation = root / 'installation'
+        installation.mkdir()
+        (installation / native_v212.INSTALL_RECEIPT).write_text('{}')
+        config['installation'] = str(installation)
+        config_path = root / 'config.json'
+        config_path.write_text('{}')
+        return pins, config, config_path
+
+    def test_preflight_checks_the_link_pin_before_input_hashing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            pins, config, config_path = self._preflight_fixture(root)
+            checkout = config['sdks'][LINK_ROLE]
+            with (patch.object(native_recipe, 'load_config', return_value=config),
+                  patch.object(native_build, 'host_key', return_value='macos-arm64'),
+                  patch.object(native_build, '_environment', return_value={}),
+                  patch.object(native_build, '_probe') as probe,
+                  patch.object(native_v212, 'verify_inputs', side_effect=InstallerError('input verification reached')) as verify):
+                with self.assertRaisesRegex(InstallerError, 'framework-pinned.*loaded-library'):
+                    probe.return_value = 'legacy header'
+                    native_build.preflight(config_path, root / 'output')
+                probe.assert_called_once_with([config['git'], '-C', checkout['path'], 'show',
+                                               LINK_PIN['commit'] + ':runtime/prx/prx_loader.h'], {})
+                verify.assert_not_called()
+                probe.reset_mock()
+                with self.assertRaisesRegex(InstallerError, 'input verification reached'):
+                    probe.return_value = '#define PRX_LOADED_EXPORT_LIMIT 32'
+                    native_build.preflight(config_path, root / 'output')
+                verify.assert_called_once()
+                probe.reset_mock()
+                checkout['revision'] = pins['runtime']['commit']
+                with self.assertRaisesRegex(InstallerError, 'SDK runtime-v212 must be'):
+                    native_build.preflight(config_path, root / 'output')
+                probe.assert_not_called()
+
+    def test_preflight_overrides_local_git_untracked_setting_only_for_link_runtime(self):
+        git = shutil.which('git')
+        if git is None:
+            self.skipTest('Git is required to check local status settings')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            _, config, config_path = self._preflight_fixture(root)
+            link_checkout = root / LINK_ROLE
+            subprocess.check_output([git, '-C', link_checkout, 'init', '-q'])
+            subprocess.check_output([git, '-C', link_checkout, 'config', 'status.showUntrackedFiles', 'no'])
+            (link_checkout / 'untracked.txt').write_text('fixture')
+            self.assertEqual(subprocess.check_output([git, '-C', link_checkout, 'status', '--porcelain']), b'')
+
+            generation_status = []
+
+            def probe(argv, env):
+                if 'show' in argv:
+                    return '#define PRX_LOADED_EXPORT_LIMIT 32'
+                if 'rev-parse' in argv:
+                    return argv[-1].removesuffix('^{commit}')
+                if 'status' in argv:
+                    if argv[2] == link_checkout:
+                        return subprocess.check_output([git, *argv[1:]], text=True)
+                    generation_status.append(argv[-1])
+                return ''
+
+            with (patch.object(native_recipe, 'load_config', return_value=config),
+                  patch.object(native_build, 'host_key', return_value='macos-arm64'),
+                  patch.object(native_build, '_environment', return_value={}),
+                  patch.object(native_build, '_probe', side_effect=probe),
+                  patch.object(native_build, '_source_files', return_value=[]),
+                  patch.object(native_v212, 'verify_inputs', return_value={'files': {}})):
+                with self.assertRaisesRegex(InstallerError, 'SDK runtime-v212 has changes'):
+                    native_build.preflight(config_path, root / 'output')
+                (link_checkout / 'untracked.txt').unlink()
+                generation_status.clear()
+                native_build.preflight(config_path, root / 'output')
+                self.assertEqual(generation_status, ['--untracked-files=no'] * 4)
+
     def test_receipts_reject_foreign_target_module_profile_and_candidate(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             identities = {'executables': {}, 'firmware': [{'sha256': 'firmware'}], 'pace': {'elf_sha256': 'pace'}}
             pins = native_recipe.framework_pins(ROOT, TARGET)
-            runtime, ppu, analysis = (pins[role]['commit'] for role in ('runtime', 'lifter-ppu-v212', 'lifter-spu'))
+            runtime, spu_runtime, ppu, analysis = (pins[role]['commit'] for role in
+                                                    (LINK_ROLE, 'runtime', 'lifter-ppu-v212', 'lifter-spu'))
             generated = root / native_v212.GENERATED
             install = root / native_v212.INSTALL
             def json_file(path, content):
@@ -225,7 +354,7 @@ class NativeV212Tests(unittest.TestCase):
                 json_file(generated / image / 'provenance.json', lifts[image])
             profile_hash = json_file(root / 'profiles/retail-v2.12.json', profile)
             spu = {'target': TARGET, 'status': 'complete', 'not_runtime_verified': True,
-                   'sdk_revision': runtime, 'profile_sha256': profile_hash,
+                   'sdk_revision': spu_runtime, 'profile_sha256': profile_hash,
                    'framework_sha256': framework_hash, 'executed_todo_policy': 'halt'}
             pace = {'target': TARGET, 'status': 'complete', 'variant': 'libpace_g', 'elf_sha256': 'pace',
                     'profile_sha256': pace_hash, 'framework_sha256': framework_hash,
@@ -241,7 +370,7 @@ class NativeV212Tests(unittest.TestCase):
                 binaries.append(str(binary))
                 good = {'target': TARGET, 'experimental': True, 'not_runtime_verified': True,
                         'image_name': image, 'binary_sha256': hashlib.sha256(binary.read_bytes()).hexdigest(),
-                        'sdk_revision': runtime, 'elf_sha256': profile['images'][image]['elf_sha256'],
+                        'sdk_revision': runtime, 'sdk_role': LINK_ROLE, 'elf_sha256': profile['images'][image]['elf_sha256'],
                         'lift_provenance': lifts[image], 'spu_provenance': spu, 'pace_provenance': pace,
                         'firmware_provenance': firmware, 'framework': {'sha256': framework_hash}}
                 if image == 'mage_g':
@@ -253,7 +382,8 @@ class NativeV212Tests(unittest.TestCase):
                 for bad in ({'target': 'retail-v1.0'}, {'runtime_candidate': {'experimental': True}},
                             {'spu_provenance': {**spu, 'profile_sha256': 'foreign'}},
                             {'pace_provenance': {**pace, 'variant': 'libpacePrx_g'}},
-                            {'framework': {'sha256': 'foreign'}}, {'movie_playback': False}):
+                            {'framework': {'sha256': 'foreign'}}, {'movie_playback': False},
+                            {'sdk_revision': spu_runtime}, {'sdk_role': 'runtime'}):
                     with self.subTest(bad=bad), self.assertRaisesRegex(InstallerError, 'output receipt'):
                         json_file(binary.with_suffix('.receipt.json'), {**good, **bad})
                         native_v212.validate_receipts(root, runtime, 'MagRecomp')
@@ -261,4 +391,10 @@ class NativeV212Tests(unittest.TestCase):
                 json_file(generated / 'mage_g/provenance.json', no_capture)
                 json_file(binary.with_suffix('.receipt.json'), {**good, 'lift_provenance': no_capture})
                 with self.assertRaisesRegex(InstallerError, 'movie picture'):
+                    native_v212.validate_receipts(root, runtime, 'MagRecomp')
+
+                json_file(generated / 'mage_g/provenance.json', lifts['mage_g'])
+                json_file(binary.with_suffix('.receipt.json'), good)
+                json_file(generated / 'spu-original/provenance.json', {**spu, 'sdk_revision': runtime})
+                with self.assertRaisesRegex(InstallerError, 'module receipts'):
                     native_v212.validate_receipts(root, runtime, 'MagRecomp')

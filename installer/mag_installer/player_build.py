@@ -179,7 +179,9 @@ def validate_target_kit(kit, root, target):
     if kit.get('retail_target', 'retail-v1.0') != target:
         raise InstallerError('The source kit target differs from the requested installation.')
     if target == 'retail-v2.12':
-        runtime = kit['sdks']['runtime']
+        runtime = kit.get('sdks', {}).get('runtime-v212')
+        if not isinstance(runtime, dict):
+            raise InstallerError('The source kit lacks the reviewed runtime-v212 role. Obtain an updated experimental 2.12 installer.')
         path = contained(contained(root, runtime['path']), 'runtime/prx/prx_loader.h')
         if not path.is_file() or b'#define PRX_LOADED_EXPORT_LIMIT ' not in path.read_bytes():
             raise InstallerError('The source kit runtime lacks the typed loaded-library API required by original '

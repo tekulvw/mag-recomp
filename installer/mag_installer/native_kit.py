@@ -95,7 +95,7 @@ def prepare(source_tree, sdks, output_archive, token=None, events=None, retail_t
         selected[role]={'path':path,'revision':record['revision']}
     for role in roles:
         if selected[role]['revision'] != pins[role]['commit']:
-            raise InstallerError(f'SDK {role} must be the commit pinned in profiles/framework.json ({pins[role]["tag"]})')
+            raise InstallerError(f'SDK {role} must be the commit pinned in profiles/framework.json ({pins[role].get("tag", pins[role]["commit"])})')
     files=list(_source_files(source,token))
     git=shutil.which('git')
     if not git:raise InstallerError('Maintainer kit preparation requires local Git')
@@ -147,7 +147,10 @@ def prepare(source_tree, sdks, output_archive, token=None, events=None, retail_t
             # Scrub local fetch provenance only in the newly owned checkout.
             (clone/'.git/FETCH_HEAD').unlink(missing_ok=True)
             shutil.rmtree(clone/'.git/logs',ignore_errors=True)
-        config={'schema_version':1,'source_tree':'source','sdks':{role:{'path':f'sdks/{role}','revision':selected[role]['revision'],'tag':pins[role]['tag']} for role in roles},'jobs':2,'native_graphics':False}
+        config={'schema_version':1,'source_tree':'source','sdks':{
+            role: {'path':f'sdks/{role}', 'revision':selected[role]['revision'],
+                   **({'tag': pins[role]['tag']} if 'tag' in pins[role] else {})}
+            for role in roles}, 'jobs':2, 'native_graphics':False}
         if retail_target != 'retail-v1.0': config['retail_target'] = retail_target
         manifest={**config,'source_bytes':sum(item['size'] for item in inventory),'source_inventory':inventory}
         (kit/'KIT.json').write_text(json.dumps(manifest,indent=2,sort_keys=True)+'\n',encoding='utf-8')
