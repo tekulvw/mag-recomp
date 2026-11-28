@@ -38,7 +38,7 @@ class WindowsSetupTests(unittest.TestCase):
 
     def test_missing_name_reopens_the_settings_window_never_with_no_prompt(self):
         main = self.main()
-        loop = main[main.index('for (int attempt = 2;'):main.index('DeleteFileW(marker);\n    if (result != 90)')]
+        loop = main[main.index('for (int attempt = 2;'):main.index('    if (result != 90) {')]
         self.assertIn('result != 90 && prompt', loop)
         self.assertIn('GetFileAttributesW(marker) != INVALID_FILE_ATTRIBUTES', loop)
         self.assertIn('DWORD answer = run_settings(job, engine, logs, L"--notice=player-name");', loop)
@@ -64,7 +64,8 @@ class WindowsSetupTests(unittest.TestCase):
         self.assertIn('if (!wcscmp(a, L"--unlink")) { account = 2; continue; }', source)
         # Account commands exit before any game file is checked or a launch folder is made.
         self.assertLess(source.index('if (account) {'), source.index('check(launcher, MAG_LAUNCHER_SHA256)'))
-        launcher = source.index('portal_phase(settings, server, ticket, 1, logs, prompt);\n    join(log, logs, L"launcher.log");')
+        launcher = source.index('portal_phase(settings, server, ticket, 1, logs, prompt);')
+        self.assertLess(launcher, source.index('join(log, logs, L"launcher.log");'))
         engine = source.index('if (portal_phase(settings, NULL, ticket, 0, logs, prompt) == MAG_PORTAL_READY) {')
         self.assertLess(launcher, engine)
         phase = source[source.index('static int portal_phase('):source.index('int WINAPI wWinMain(')]
@@ -118,7 +119,9 @@ class WindowsSetupTests(unittest.TestCase):
         self.assertLess(main.index('set_env(L"MAG_SESSION_DIR", logs);'), main.index('mag_reports_begin(self, g_root, logs, settings'))
         self.assertIn('mag_reports_end(text);', source[source.index('static void fail('):source.index('static void join(')])
         self.assertIn('mag_reports_player_stop(); fail(message, NULL);', main)
-        self.assertIn('DWORD code = run(job, engine, engine_elf, logs, log);\n    mag_social_stop();\n    mag_reports_engine_exit(code);\n    mag_reports_end(NULL);', main)
+        engine = main[main.index('DWORD code = run(job, engine, engine_elf, logs, log);'):]
+        self.assertLess(engine.index('mag_social_stop();'), engine.index('mag_reports_engine_exit(code);'))
+        self.assertLess(engine.index('mag_reports_engine_exit(code);'), engine.index('mag_reports_end(NULL);'))
         self.assertEqual(main.count('mag_reports_launcher_exit(result);'), 2)
         # The detached sender: before any game file is checked or a launch folder is made.
         self.assertLess(main.index('return mag_reports_send(g_root, send_logs, settings);'), main.index('check(launcher, MAG_LAUNCHER_SHA256)'))

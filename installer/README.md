@@ -1,5 +1,55 @@
 # MAG installer
 
+The 2.12 integration branch also offers **Prepare 2.12…** and an explicit
+**Retail 2.12 (experimental)** selection. It downloads the original official
+update PKG and four installed PSARCs directly from the maintained AWS S3 URLs,
+or accepts identical local files. Each file is checked against shipped sizes
+and SHA-256 values. Interrupted transfers resume with a complete final digest
+check. No AWS login or credentials are needed once anonymous reads are enabled.
+The bucket currently requires its owner to enable those reads.
+
+Preparation retains the original disc and HDD update separately. Choose the
+original disc root containing both `PS3_GAME` and `PS3_DISC.SFB`; an older MAG
+folder holding only `PS3_GAME` needs the missing original disc metadata supplied
+from the user's copy. The installer does not invent it or modify the original.
+
+```sh
+mag-installer prepare-v212 --disc /path/to/original-disc --output /path/to/MAG-2.12-data
+# Offline alternative: add --updates /path/to/five-update-files
+```
+
+The wizard prints copyable RPCS3 commands for three independent copies in
+`MAG-2.12-data-decrypted/USRDIR`: `EBOOT.BIN`, `bin/mage_g.self`, and
+`bin/libpace_g.sprx`. Run those commands yourself to create `EBOOT.elf`,
+`bin/mage_g.elf`, and `bin/libpace_g.prx`. This leaves the verified installation
+unchanged. The alternative `libpacePrx_g` module is not interchangeable.
+
+```sh
+mag-installer build --target retail-v2.12 --source /path/to/MAG-2.12-data \
+  --output /path/to/MAG --firmware /path/to/libsre.prx
+# For an already installed MAG, the same command updates its matched app/data.
+# --decrypted-dir selects a different prepared decryption workspace.
+mag-installer update --output /path/to/MAG --restore-previous
+```
+
+This build needs a 2.12 source kit and the reviewed framework runtime pin. The
+current globally pinned SDK lacks the original PACE loaded-library API; the
+installer reports that prerequisite before native tool compilation. No local
+experimental SDK is silently accepted. Data preparation is usable separately;
+full native 2.12 acceptance is still pending in the recomp work. The 2.12
+package does not reuse v1 controls, voice, portal hooks or server settings UI.
+
+A 2.12 package keeps both updated executable ELFs, the primary PACE PRX and the
+original-subset installation receipt locally for later rebuilds. Updates stage
+and verify the new app and data together, retaining the matched previous pair
+for rollback while preserving `home/` and `logs/`. Game-derived inputs stay on
+the player's computer and are never included in installer artifacts.
+
+Maintainers can create target-specific source kits with
+`prepare_player_kit.py --target retail-v2.12`. The manual Installers workflow
+accepts `retail_target=retail-v2.12` with no release tag for preview artifacts;
+its normal release path and default remain v1.0. Releases remain manual.
+
 A one-button wizard that builds mag-recomp on the player's own computer from the player's own
 BCUS98110 v1.0 copy: **choose your game folder and an installation folder → Build MAG**. It runs the
 same steps as [BUILDING.md](../BUILDING.md) (prepare inputs, inventory, lift, compile) and packages the
