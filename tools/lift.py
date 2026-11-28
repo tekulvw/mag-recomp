@@ -111,6 +111,10 @@ def generate_lift(elf_path: Path, functions_path: Path, imports_path: Path, sdk_
     validate_target_profile(manifest, target)
     image = manifest['images'][elf_path.stem]
     verify_hash(elf_path, image['elf_sha256'])
+    movie_review=None
+    if target != DEFAULT_TARGET and elf_path.stem == 'mage_g':
+        from tools.v212_movie_picture_hooks import verify_source as verify_movie_source
+        movie_review=verify_movie_source(elf_path.read_bytes())
     summary = json.loads((functions_path.parent/'summary.json').read_text())
     if target != DEFAULT_TARGET and (summary.get('target') != target or summary.get('image') != elf_path.stem):
         raise ValueError('Inventory target/image does not match the selected target')
@@ -134,9 +138,19 @@ def generate_lift(elf_path: Path, functions_path: Path, imports_path: Path, sdk_
     if control_profile is not None:
         result['nonlocal_control_flow']=control_profile
         result['nonlocal_profile_sha256']=sha256_file(nonlocal_profile)
+    movie_census={name:0 for name in movie_review['generated_body_sha256']} if movie_review else {}
     for path in output_dir.glob('ppu_recomp_*.cpp'):
         source=guard_generated_source(path.read_text(), retail_entry=target == DEFAULT_TARGET)
+        if movie_review is not None:
+            from tools.v212_movie_picture_hooks import instrument_source as instrument_v212_movie
+            for name in movie_census:
+                movie_census[name] += source.count('void func_'+name+'(ppu_context* ctx) {')
+            source=instrument_v212_movie(source)
         path.write_text(apply_hooks(instrument_graphics(instrument_source(source)), extension_hooks) if target == DEFAULT_TARGET and image['elf_sha256']==RETAIL_ELF else source)
+    if movie_review is not None:
+        if any(count != 1 for count in movie_census.values()):
+            raise ValueError('2.12 movie capture needs both exact original bodies once')
+        result['v212_movie_picture_hooks']=movie_review
     result['postprocessing'] = ('Fail at executed TODO/unresolved code; tools/lift.py' if target != DEFAULT_TARGET else
                                 'Fail at executed TODO/unresolved code; log verified retail entry function; tools/lift.py')
     if target == DEFAULT_TARGET and image['elf_sha256']==RETAIL_ELF:

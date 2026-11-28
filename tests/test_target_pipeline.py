@@ -124,14 +124,28 @@ class TargetPipelineTests(unittest.TestCase):
         def validate(*args):
             calls.append(args);return config,review
         module=SimpleNamespace(validate_profile=validate)
+        movie_calls=[];movie_review={'synthetic':'movie capture review',
+            'generated_body_sha256':{'00B459A8':'synthetic','0077E6B4':'synthetic'}}
+        movie=SimpleNamespace(verify_source=lambda data:movie_calls.append(data) or movie_review,
+            instrument_source=lambda source:source+'// synthetic movie instrumentation\n')
+        def generate_movie(command,output_dir):
+            result=self.fake_generate(command,output_dir)
+            path=output_dir/'ppu_recomp_000.cpp'
+            path.write_text(path.read_text()+'void func_00B459A8(ppu_context* ctx) {}\n'
+                            +'void func_0077E6B4(ppu_context* ctx) {}\n')
+            return result
         with self.environment(), patch('tools.lift.check_sdk'), \
-             patch.dict(sys.modules, {'tools.v212_nonlocal_profile':module}), \
-             patch('tools.lift.run_generator',side_effect=self.fake_generate), \
+             patch.dict(sys.modules, {'tools.v212_nonlocal_profile':module,
+                                     'tools.v212_movie_picture_hooks':movie}), \
+             patch('tools.lift.run_generator',side_effect=generate_movie), \
              patch('tools.lift.subprocess.run',return_value=subprocess.CompletedProcess([],0)):
             result=self.generate(nonlocal_profile=selected)
         self.assertEqual(calls,[(selected,self.root/'sdk',self.elf,'mage_g')])
         self.assertEqual(result['nonlocal_control_flow'],review)
         self.assertEqual(result['nonlocal_profile_sha256'],sha256_file(selected))
+        self.assertEqual(result['v212_movie_picture_hooks'],movie_review)
+        self.assertEqual(movie_calls,[self.elf.read_bytes()])
+        self.assertIn('synthetic movie instrumentation', (self.output/'ppu_recomp_000.cpp').read_text())
         at=result['command'].index('--nonlocal-control-flow')
         self.assertEqual(result['command'][at+1],str(config))
 

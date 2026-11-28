@@ -281,7 +281,12 @@ def validate_inputs(binary, elf, image, disc_root, hdd_root, settings_receipt):
     return identity
 
 
-def run_owned(command, environment, output, seconds, identity=None, log_limit=MAX_LOG_BYTES):
+def run_owned(command, environment, output, seconds, identity=None, log_limit=MAX_LOG_BYTES, *,
+              headless=True, input_mode='none'):
+    if (type(headless) is not bool or type(input_mode) is not str or
+            input_mode not in ('none','focus_checked_keyboard') or
+            (headless and input_mode != 'none')):
+        raise ValueError('Owned lifecycle requires an explicit supported headless/input mode')
     if (isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or
             not math.isfinite(seconds) or not 1 <= seconds <= 60 or
             type(log_limit) is not int or not 1 <= log_limit <= MAX_LOG_BYTES):
@@ -292,7 +297,8 @@ def run_owned(command, environment, output, seconds, identity=None, log_limit=MA
     for name in ('tmp', 'cache'):
         (output / name).mkdir(mode=0o700)
     result = dict(identity or {}, command=[str(x) for x in command], owner_pid=os.getpid(),
-                  deadline_seconds=seconds, headless=True, input='none',
+                  deadline_seconds=seconds, headless=headless, visible=not headless,
+                  input=input_mode, automated_input=False,
                   started_utc=datetime.now(timezone.utc).isoformat(),
                   pid=None, owned_process_group=None, ownership_verified=False,
                   timed_out=False, log_limit_reached=False, term_sent=False, kill_sent=False,

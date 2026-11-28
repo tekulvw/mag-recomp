@@ -65,13 +65,22 @@ def _read_readiness(path):
     if len(payload) > 65536:
         raise ValueError('Owner readiness record exceeded its bounded size')
     record = json.loads(payload, object_pairs_hook=_unique_object)
+    return validate_readiness_record(record), hashlib.sha256(payload).hexdigest()
+
+
+def validate_readiness_record(record, *, auth_only=True):
+    """Pure shared source/endpoint contract; each supervisor fixes its scope."""
+    if type(auth_only) is not bool:
+        raise ValueError('Readiness scope must be an explicit boolean')
     if not isinstance(record, dict):
         raise ValueError('Owner readiness must be a JSON object')
     expected = dict(schema_version=1, ready=True, target=TARGET, protocol=1793,
-        application_id=20231, integration_branch='codex/retail-v2.12', source_pr=440, auth_only=True)
+        application_id=20231, integration_branch='codex/retail-v2.12', source_pr=440, auth_only=auth_only)
     for key, value in expected.items():
         if type(record.get(key)) is not type(value) or record[key] != value:
             raise ValueError('Owner readiness identity mismatch: '+key)
+    if auth_only and (record.get('engine') is True or record.get('character_actions') is True):
+        raise ValueError('Auth-only readiness cannot enable engine or character scope')
     for key, length in [('server_source', 40), ('image_sha256', 64), ('data_sha256', 64)]:
         if not isinstance(record.get(key), str) or not re.fullmatch('[0-9a-f]{'+str(length)+'}', record[key]):
             raise ValueError('Owner readiness requires immutable source/image/data identities: '+key)
@@ -89,7 +98,7 @@ def _read_readiness(path):
             type(endpoint.get('tcp_port')) is not int or endpoint['tcp_port'] != TCP_PORT):
         raise ValueError('Owner readiness must select the isolated MAPS TCP endpoint')
     _private_host(endpoint.get('host'))
-    return record, hashlib.sha256(payload).hexdigest()
+    return record
 
 
 def load_readiness(path):
@@ -126,8 +135,8 @@ def validate_settings(hdd_root, receipt_path, host):
     return proof
 
 
-def clean_environment(source, disc_root, hdd_root, output):
-    env = offline_environment(source, disc_root, hdd_root, output, image='EBOOT')
+def clean_environment(source, disc_root, hdd_root, output, *, image='EBOOT', movies=False):
+    env = offline_environment(source, disc_root, hdd_root, output, image=image, movies=movies)
     env.update(MAG_LOCAL_ACCOUNT_NAME=ACCOUNT, MAG_LOCAL_NO_TICKET='1', MAG_TRACE_NETWORK='1',
                PS3_NET_ONLINE='1', PS3_NET_TRACE='1')
     # Use the SDK's actual host address discovery. A loopback override here

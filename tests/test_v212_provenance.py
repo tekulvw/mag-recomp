@@ -106,6 +106,31 @@ class V212ProvenanceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'nonlocal'):
             provenance.validate_build_image(self.lift,image_name='mage_g',target='retail-v2.12')
 
+    def test_movie_review_is_independent_and_only_canonical_key_is_allowed(self):
+        seen=[];review={'synthetic':'review'}
+        module=SimpleNamespace(validate_record=lambda record,elf_hash:seen.append((record,elf_hash)))
+        with patch.dict(sys.modules,{'tools.v212_movie_picture_hooks':module}):
+            provenance.validate_v212_lift_extensions({'v212_movie_picture_hooks':review},'f'*64)
+            self.assertEqual(seen,[(review,'f'*64)])
+            with self.assertRaises(ValueError):
+                provenance.validate_v212_lift_extensions({'other_movie_hooks':review},'f'*64)
+            with self.assertRaisesRegex(ValueError,'nonlocal'):
+                provenance.validate_v212_lift_extensions({'v212_movie_picture_hooks':review},'f'*64,
+                                                         require_nonlocal=True)
+
+    def test_decoder_engine_receipt_rejects_missing_capture_at_write_and_read(self):
+        with patch('tools.provenance.validate_build_image',return_value=(self.images['mage_g'],{})):
+            with self.assertRaisesRegex(ValueError,'movie.*capture'):
+                provenance.record_build(self.binary,self.root,self.lift,image_name='mage_g',
+                                        movie_playback=True,target='retail-v2.12')
+        self.assertFalse(self.binary.with_suffix('.receipt.json').exists())
+        receipt=dict(target='retail-v2.12',experimental=True,not_runtime_verified=True,
+            image_name='mage_g',movie_playback=True,elf_sha256=self.images['mage_g']['elf_sha256'],
+            binary_sha256=provenance.sha256_file(self.binary),lift_provenance={})
+        self.binary.with_suffix('.receipt.json').write_text(json.dumps(receipt))
+        with self.assertRaisesRegex(ValueError,'movie.*capture'):
+            provenance.validate_receipt(self.binary,self.images['mage_g']['elf_sha256'],target='retail-v2.12')
+
     def test_v212_firmware_validation_uses_explicit_shared_profile_without_title_review(self):
         profile = dict(image_sha256='synthetic-firmware-identity')
         (self.root / 'profiles/retail-v1.0-firmware.json').write_text(json.dumps(profile))
