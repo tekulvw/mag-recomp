@@ -8,7 +8,8 @@ import sys
 from pathlib import Path
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tools.prepare_inputs import ROOT, sha256_file, verify_hash, data_path, load_framework
+from tools.prepare_inputs import (ROOT, sha256_file, verify_hash, data_path, load_framework,
+                                  runtime_pin, strict_runtime_revisions)
 from tools.targets import DEFAULT_TARGET, TARGET_NAMES, get_target, validate_target_profile
 
 
@@ -248,20 +249,22 @@ def runtime_identity(sdk: Path, framework: dict, framework_path: Path,
     The candidate manifest is a local build input, not a change to the normal
     framework allowlist and not evidence of runtime acceptance.
     """
+    get_target(target)
     revision=subprocess.check_output(['git','-C',str(sdk),'rev-parse','HEAD'],text=True).strip()
     status=['git','-C',str(sdk),'status','--porcelain']
-    if candidate is None:
+    if candidate is None and target == DEFAULT_TARGET:
         status.append('--untracked-files=no')
     dirty=subprocess.check_output(status,text=True)
     if dirty:
         raise ValueError('Runtime SDK must be clean')
     result=dict(sdk_revision=revision, sdk_path=str(sdk))
-    if target != DEFAULT_TARGET:
-        get_target(target)
-        if candidate is None and revision != framework['ps3recomp']['runtime']['commit']:
-            raise ValueError('2.12 requires the exact reviewed runtime role revision')
     if candidate is None:
-        if revision not in framework['allowed_runtime_revisions']:
+        role, pin = runtime_pin(framework, target)
+        if target != DEFAULT_TARGET:
+            if revision != pin['commit']:
+                raise ValueError('2.12 requires the exact reviewed runtime role revision')
+            result['sdk_role'] = role
+        elif revision not in framework['allowed_runtime_revisions']:
             raise ValueError('Runtime SDK must be recorded in profiles/framework.json')
         return result
     data=json.loads(candidate.read_text())
@@ -274,6 +277,7 @@ def runtime_identity(sdk: Path, framework: dict, framework_path: Path,
     if target != DEFAULT_TARGET:
         base = framework['ps3recomp']['runtime']['commit']
         if (data.get('target') != target or data.get('base_runtime_revision') != base
+                or base not in strict_runtime_revisions(framework)
                 or data.get('integration_branch') != 'codex/retail-v2.12'
                 or not re.fullmatch(r'https://github\.com/tekulvw/ps3recomp/pull/[1-9][0-9]*',
                                     str(data.get('source_pr', '')))):
@@ -288,6 +292,31 @@ def runtime_identity(sdk: Path, framework: dict, framework_path: Path,
         result['runtime_candidate'].update(target=target, base_runtime_revision=base,
             integration_branch=data['integration_branch'], source_pr=data['source_pr'])
     return result
+
+
+def validate_runtime_record(receipt: dict, framework: dict, framework_path: Path,
+                            target: str = DEFAULT_TARGET) -> dict:
+    """Recheck normal target authority or an independently bound source candidate."""
+    candidate = receipt.get('runtime_candidate')
+    if candidate is not None:
+        if (not isinstance(candidate, dict) or
+                candidate.get('base_runtime_revision') not in strict_runtime_revisions(framework)):
+            raise ValueError('Runtime candidate base must support both strict failure policies')
+        manifest = Path(candidate['manifest_path'])
+        verify_hash(manifest, candidate['manifest_sha256'])
+        actual = runtime_identity(Path(receipt['sdk_path']), framework, framework_path, manifest, target)
+        if actual.get('runtime_candidate') != candidate:
+            raise ValueError('Runtime candidate identity changed since build')
+    else:
+        if receipt['sdk_revision'] not in strict_runtime_revisions(framework, target):
+            raise ValueError('Runtime must support the selected target strict failure policies')
+        actual = runtime_identity(Path(receipt['sdk_path']), framework, framework_path, target=target)
+        if target != DEFAULT_TARGET and (receipt.get('sdk_role') != actual.get('sdk_role') or
+                receipt.get('framework', {}).get('sha256') != sha256_file(framework_path)):
+            raise ValueError('Runtime role or framework identity changed since build')
+    if actual['sdk_revision'] != receipt['sdk_revision'] or actual['sdk_path'] != receipt['sdk_path']:
+        raise ValueError('Runtime SDK identity changed since build')
+    return actual
 
 
 def record_build(binary: Path, sdk: Path, recomp: Path, spu: Path | None = None,
