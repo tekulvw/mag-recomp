@@ -146,6 +146,58 @@ assert {k:v for k,v in os.environ.items() if k.startswith('PS3RECOMP_HTTP_LOCAL_
             self.assertTrue(result['errors']);self.assertIn(str(target),result['input_changes_after_run'])
             if changed=='handoff':self.assertFalse(result['engine_process_started'])
 
+    def test_ppu_store_fallback_source_capability_is_exact(self):
+        module=self.module()
+        with tempfile.TemporaryDirectory() as td:
+            sdk=Path(td);sources={}
+            for name in ('runtime/ppu/ppu_loader.cpp','runtime/ppu/ppu_memory.h'):
+                file=sdk/name;file.parent.mkdir(parents=True,exist_ok=True);file.write_bytes(name.encode());sources[name]=boot.sha256_file(file)
+            with patch.dict(module.PPU_STORE_FALLBACK_SOURCES,sources,clear=True):
+                proof=module.validate_ppu_store_fallback_capability(dict(sdk_path=str(sdk),sdk_revision='whole-candidate'))
+                self.assertEqual(proof['environment'],{'PPU_WWATCH':'0'})
+                self.assertIsNone(proof['watched_address']);self.assertFalse(proof['target_logging'])
+                self.assertEqual(proof['source_revision'],'whole-candidate')
+                file.write_bytes(b'changed')
+                with self.assertRaises(ValueError):module.validate_ppu_store_fallback_capability(dict(sdk_path=str(sdk),sdk_revision='whole-candidate'))
+                file.unlink()
+                with self.assertRaises(ValueError):module.validate_ppu_store_fallback_capability(dict(sdk_path=str(sdk),sdk_revision='whole-candidate'))
+
+    def store_fallback_cap(self,fixture):
+        return dict(mode='ppu_store_fallback',environment={'PPU_WWATCH':'0'},
+            source_sha256={'runtime.c':boot.sha256_file(fixture.sdk/'runtime.c')},watched_address=None,target_logging=False)
+
+    def test_ppu_store_fallback_engine_only_and_default_off(self):
+        module=self.module()
+        fixture=self.fixture(engine_code="import os\nassert os.environ['PPU_WWATCH']=='0'\nassert 'PPU_WW_GUARD' not in os.environ\nassert 'VM_WRITE_WATCH' not in os.environ\nassert 'PS3RECOMP_COH_VERSIONS' not in os.environ",
+            launcher_tail="assert 'PPU_WWATCH' not in os.environ")
+        cap=self.store_fallback_cap(fixture)
+        with patch.object(module,'validate_ppu_store_fallback_capability',return_value=cap) as checked, \
+             patch.dict(os.environ,{'PPU_WWATCH':'BAD','PPU_WW_GUARD':'1','VM_WRITE_WATCH':'1','PS3RECOMP_COH_VERSIONS':'1'}), \
+             patch('socket.socket',side_effect=AssertionError('no network preflight')):
+            result=self.run_fixture(fixture,seconds=180,ppu_store_fallback=True)
+        self.assertEqual(result['errors'],[]);self.assertEqual(result['engine_capture']['exit_code'],0)
+        self.assertEqual(checked.call_count,2);self.assertTrue(result['ppu_store_fallback'])
+        self.assertEqual(result['ppu_store_fallback_capability'],cap)
+        session=json.loads((fixture.root/'connected/session.json').read_text());self.assertEqual(session['ppu_store_fallback_capability'],cap)
+        fixture=self.fixture(engine_code="import os\nassert 'PPU_WWATCH' not in os.environ")
+        with patch.object(module,'validate_ppu_store_fallback_capability') as checked,patch.dict(os.environ,{'PPU_WWATCH':'0'}):
+            result=self.run_fixture(fixture,seconds=4);checked.assert_not_called()
+        self.assertFalse(result['ppu_store_fallback']);self.assertIsNone(result['ppu_store_fallback_capability'])
+
+    def test_ppu_store_fallback_rejects_before_launch_and_rehashes(self):
+        module=self.module();fixture=self.fixture()
+        with patch.object(module,'validate_ppu_store_fallback_capability',side_effect=ValueError('fallback source changed')),patch.object(module,'run_owned') as launched:
+            with self.assertRaisesRegex(ValueError,'fallback source'):self.run_fixture(fixture,ppu_store_fallback=True)
+            launched.assert_not_called()
+        fixture=self.fixture();cap=self.store_fallback_cap(fixture);original=module.supervise
+        def changed(*args,**kwargs):
+            result=original(*args,**kwargs);(fixture.sdk/'runtime.c').write_bytes(b'changed');return result
+        with patch.object(module,'validate_ppu_store_fallback_capability',return_value=cap),patch.object(module,'supervise',side_effect=changed):
+            result=self.run_fixture(fixture,seconds=4,ppu_store_fallback=True)
+        self.assertTrue(result['errors']);self.assertIn(str(fixture.sdk/'runtime.c'),result['input_changes_after_run'])
+        for value in (None,1,'0'):
+            with self.assertRaises(ValueError):module.probe(*([Path('/unused')]*9),ppu_store_fallback=value)
+
     def ref_cap(self,fixture):
         from tools import v212_gcm_ref_profile as ref
         return dict(native_source_sha256={name:boot.sha256_file(ref.ROOT/name) for name in ref.SOURCES.values()},
@@ -350,7 +402,7 @@ assert {k:v for k,v in os.environ.items() if k.startswith('PS3RECOMP_HTTP_LOCAL_
 
     def test_cli_fails_strict_runtime_exit_but_timeout_remains_capture_only(self):
         module=self.module()
-        arguments=['connected','run','--trace-renderer-producer-atomics','--local-news-http','--news-receipt','prepared-news.json']
+        arguments=['connected','run','--ppu-store-fallback','--trace-renderer-producer-atomics','--local-news-http','--news-receipt','prepared-news.json']
         for name in ('launcher-binary','launcher-elf','engine-binary','engine-elf',
                      'disc-root','hdd-root','settings-receipt','owner-readiness','output'):
             arguments+=['--'+name,'fixture']
@@ -364,6 +416,7 @@ assert {k:v for k,v in os.environ.items() if k.startswith('PS3RECOMP_HTTP_LOCAL_
                 self.assertEqual(module.main(),1 if failure else 0)
                 self.assertIs(run.call_args.kwargs['trace_renderer_producer_atomics'],True)
                 self.assertIs(run.call_args.kwargs['local_news_http'],True)
+                self.assertIs(run.call_args.kwargs['ppu_store_fallback'],True)
                 self.assertEqual(run.call_args.kwargs['news_receipt'],Path('prepared-news.json'))
 
     def test_http_capture_capability_requires_exact_present_source(self):
