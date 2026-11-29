@@ -16,6 +16,8 @@ from tools.targets import DEFAULT_TARGET, TARGET_NAMES, get_target, validate_tar
 def validate_v212_lift_extensions(record: dict, elf_hash: str, *, require_nonlocal: bool = False,
                                   require_movie_capture: bool = False) -> None:
     """Accept only the independently reviewed exact-engine extensions."""
+    from tools.v212_ppu_coherent_reads import KEY as coherent_key, validate_record as validate_coherent_record
+    if coherent_key in record:validate_coherent_record(record[coherent_key],elf_hash)
     movie_key='v212_movie_picture_hooks'
     if any(value for key,value in record.items() if 'hooks' in key and key != movie_key):
         raise ValueError('2.12 cannot use stale v1 lift hooks')
@@ -50,6 +52,8 @@ def validate_lift(directory: Path, elf_hash: str, target: str = DEFAULT_TARGET) 
         validate_v212_lift_extensions(record,elf_hash)
     elif record.get('target', target) != target:
         raise ValueError('Lift belongs to a different retail target')
+    if target == DEFAULT_TARGET and 'v212_ppu_coherent_reads' in record:
+        raise ValueError('2.12 coherent-read review cannot apply to v1')
     if record.get('status') != 'complete' or record.get('exit_code') != 0 or record.get('audit_exit') != 0:
         raise ValueError('Lift generation and audit must both have completed successfully')
     if record['elf_sha256'] != elf_hash or not record.get('outputs'):
@@ -61,6 +65,9 @@ def validate_lift(directory: Path, elf_hash: str, target: str = DEFAULT_TARGET) 
         if Path(name).name != name:
             raise ValueError('Generated output name must be a basename')
         verify_hash(directory/name, digest)
+    if target != DEFAULT_TARGET and 'v212_ppu_coherent_reads' in record:
+        from tools.v212_ppu_coherent_reads import validate_header
+        validate_header((directory/'ppu_recomp.h').read_bytes().decode('utf-8'),record['v212_ppu_coherent_reads'])
     if target != DEFAULT_TARGET and 'v212_movie_picture_hooks' in record:
         from tools.v212_movie_picture_hooks import instrument_source as instrument_movie
         review=record['v212_movie_picture_hooks']
@@ -316,6 +323,11 @@ def validate_runtime_record(receipt: dict, framework: dict, framework_path: Path
             raise ValueError('Runtime role or framework identity changed since build')
     if actual['sdk_revision'] != receipt['sdk_revision'] or actual['sdk_path'] != receipt['sdk_path']:
         raise ValueError('Runtime SDK identity changed since build')
+    from tools.v212_ppu_coherent_reads import validate_runtime_capability
+    coherent=validate_runtime_capability(Path(receipt['sdk_path']),receipt.get('lift_provenance',{}),
+        target=target,image=receipt.get('image_name'))
+    if coherent != receipt.get('ppu_coherent_reads_runtime'):
+        raise ValueError('Coherent-read runtime review changed since build')
     return actual
 
 
@@ -328,6 +340,8 @@ def record_build(binary: Path, sdk: Path, recomp: Path, spu: Path | None = None,
         validate_v212_lift_extensions(lift,image['elf_sha256'],require_movie_capture=True)
     framework,framework_path=load_framework()
     runtime=runtime_identity(sdk,framework,framework_path,runtime_candidate,target)
+    from tools.v212_ppu_coherent_reads import validate_runtime_capability
+    coherent=validate_runtime_capability(sdk,lift,target=target,image=image_name)
     extensions=extension_record(extras)
     record=dict(binary_sha256=sha256_file(binary), image_name=image_name, elf_sha256=image['elf_sha256'],
                 **runtime, lift_provenance=lift,
@@ -344,6 +358,7 @@ def record_build(binary: Path, sdk: Path, recomp: Path, spu: Path | None = None,
         if x86_level not in ('v4','v3','baseline'):
             raise ValueError(f'Unknown x86-64 level: {x86_level!r}')
         record['x86_level']=x86_level
+    if coherent is not None:record['ppu_coherent_reads_runtime']=coherent
     if target != DEFAULT_TARGET:
         record.update(target=target, experimental=True, not_runtime_verified=True)
         if extras and 'v212-pace-prepared' in extras:
@@ -383,6 +398,10 @@ if __name__=='__main__':
             parser.error('--sdk is required to validate runtime identity')
         framework,framework_path=load_framework()
         runtime_identity(args.sdk,framework,framework_path,args.runtime_candidate,args.target)
+        if args.target != DEFAULT_TARGET:
+            _,lift=validate_build_image(args.recomp,args.image,target=args.target)
+            from tools.v212_ppu_coherent_reads import validate_runtime_capability
+            validate_runtime_capability(args.sdk,lift,target=args.target,image=args.image)
     elif args.validate_image:
         validate_build_image(args.recomp,args.image,args.firmware,args.spu,args.target)
     else:

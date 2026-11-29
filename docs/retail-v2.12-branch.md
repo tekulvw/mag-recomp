@@ -498,3 +498,70 @@ budgets: at most180 seconds total across launcher and engine, and8MiB total logs
 Both phases retain HTTP capture-only protection. Default connected runs leave
 the diagnostic flags absent; offline recorder runs retain their60-second cap.
 This changes no native code or input admission and adds no new log producer.
+
+## Reviewed inline coherent reads
+
+The optional engine-only profile
+`profiles/retail-v2.12-ppu-coherent-reads.json` integrates the standalone SDK201
+marked-line read API while keeping `lifter-ppu-v212` pinned to e019. It does not
+apply to v1, EBOOT, PACE, SRE or other generated headers. Unselected875 builds
+retain their existing path. An engine built with the201 API must carry the
+reviewed header transform; a transformed engine must use the matching semantic
+SDK sources. Build preflight and runtime receipts reject either mismatch.
+
+Fresh generation selects the profile explicitly:
+
+```sh
+python3 -m tools.lift --target retail-v2.12 --image mage_g \
+  --sdk <pinned-e019-lifter> --nonlocal-profile profiles/retail-v2.12-nonlocal.json \
+  --coherent-reads-profile profiles/retail-v2.12-ppu-coherent-reads.json \
+  --output <fresh-generated-directory>
+```
+
+For an existing complete reviewed lift, preserve a checkpoint, then use a fresh
+output directory. This validates the exact engine and header preimage, every
+recorded output, existing nonlocal/movie reviews, and the e019 generator role:
+
+```sh
+python3 -m tools.v212_ppu_coherent_reads \
+  --base <complete-reviewed-engine-lift> --output <fresh-generated-directory> \
+  --elf <exact-engine-ELF> \
+  --profile profiles/retail-v2.12-ppu-coherent-reads.json
+```
+
+The tool copies and verifies the existing files, changes only `ppu_recomp.h` and
+`provenance.json`, and retains every CPP byte and existing review. No root build
+or generated directory is edited in place. The changed common header requires
+rebuilding its19 engine translation units; it does not regenerate their bodies.
+
+Normal marked inline loads fall back through the original bounds/diagnostic
+selection to the SDK reader. Marked raw scalar reads use the raw-copy helper,
+and a marked raw quadword uses one16-byte helper call. Unmarked atomic/unaligned
+paths, byte order and raw stores remain unchanged. Helper errors fail closed.
+The SDK uses existing default/version writer ownership, including nested host
+sections, without changing marks, epochs, reservations, notifications or guest
+bytes. Unaligned cross-line reads are piecewise. A reader that chose the fast
+path before a line's first mark can still overlap that first publication. This
+is not an all-memory or all-writer atomicity guarantee.
+
+The review records both header hashes, canonical generic fragment identities,
+profile/tool hashes and the201 semantic component's API/ownership/version/loader
+source hashes. The actual whole-SDK revision/tree/framework remains independently
+bound by the normal target pin or explicit candidate manifest. A combined source
+candidate may have another HEAD while retaining those exact semantic files;
+no runtime or generator allowlist is expanded by this profile.
+
+The reproducible source-only regression uses synthetic bytes and the published
+SDK's real MFC partial-publication fixture:
+
+```sh
+python3 -m tools.test_v212_ppu_coherent_reads --sdk <reviewed-runtime>
+python3 -m tools.test_v212_ppu_coherent_reads --sdk <reviewed-runtime> --ubsan
+python3 -m tools.test_v212_ppu_coherent_reads --sdk <reviewed-runtime> --original-control
+```
+
+It checks inline/raw widths1/2/4/8/16 with default/version ownership. The unchanged
+header control must fail specifically at the manufactured mixed observation;
+the transformed header must pass without reservation-state changes. These tests
+establish the generic integration behavior, not the cause of a particular game
+freeze or runtime acceptance. Bounded owned verification remains separate.
