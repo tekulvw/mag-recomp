@@ -65,6 +65,9 @@ class GameControlsAdapterTests(unittest.TestCase):
     def test_mouse_look_clears_stick_rates_and_turns_the_yaw_request_once(self):
         self.run_scenario('mouse')
 
+    def test_mouse_look_never_writes_a_value_it_cannot_bound(self):
+        self.run_scenario('mouse-bounds')
+
     def test_aim_assist_is_denied_after_kbm_until_a_clean_cleanup(self):
         self.run_scenario('assist')
 

@@ -964,8 +964,14 @@ recognition was most of the adapter's per-frame cost, section 10.)
   no longer current cancels. The actor register (r3, or r31 for basic pitch) must be the actor,
   else nothing happens. Consume the latch for the site with f1 as the basic pitch modifier. A
   nonzero result is added to: the actor's yaw request (basic yaw; read then write, failure is an
-  error), f31 (basic pitch) or f1 (sprint yaw and pitch). A result that would leave the finite
-  single-precision range is an error.
+  error), f31 (basic pitch) or f1 (sprint yaw and pitch).
+  **Bounds.** The adapter never writes a value it cannot bound. A damage modifier outside [0, 16]
+  is no modifier (the register did not hold one): that sample is not delivered at the site. One
+  sample's displacement at one site is clamped to plus or minus half a turn (pi radians). When the
+  game's value at the site is not finite or exceeds 10^6 in magnitude, it is no angle or rate the
+  mouse can turn: the adapter leaves it exactly as it is, drops the displacement, does not cancel,
+  and prints once per site and session `[game-controls] mouse look left the <site> value alone:
+  ...` with that value (and counts it as `unusable` in `trace look`).
 - `ActorExit` back to depth zero: when the actor-scope owner exists, the frame is valid and the
   owner still matches, observe every gameplay receipt (`mag_controls_observe`). Then clear gameplay
   receipts, cancel the latch and drop the actor-scope owner.
