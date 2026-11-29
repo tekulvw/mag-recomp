@@ -26,7 +26,7 @@ import time
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.prepare_inputs import data_path, load_framework, sha256_file, verify_hash
-from tools.provenance import validate_receipt, runtime_identity, validate_v212_lift_extensions
+from tools.provenance import validate_receipt, validate_runtime_record, validate_v212_lift_extensions
 from tools.targets import get_target, validate_target_profile
 from tools.verified_spu_jobs import fresh_output
 from tools.psarc import parse as parse_psarc
@@ -227,23 +227,7 @@ def clean_environment(source, disc_root, hdd_root, output, loopback_sockets=Fals
 
 def validate_runtime_receipt(receipt):
     framework, framework_path = load_framework()
-    strict = set(framework.get('strict_runtime_revisions', [])) & set(framework.get('strict_hle_runtime_revisions', []))
-    candidate = receipt.get('runtime_candidate')
-    if candidate:
-        if not isinstance(candidate, dict) or candidate.get('base_runtime_revision') not in strict:
-            raise ValueError('Runtime candidate base must support both strict failure policies')
-        manifest = Path(candidate['manifest_path'])
-        verify_hash(manifest, candidate['manifest_sha256'])
-        actual = runtime_identity(Path(receipt['sdk_path']), framework, framework_path, manifest, TARGET)
-        if actual.get('runtime_candidate') != candidate:
-            raise ValueError('Runtime candidate identity changed since build')
-    else:
-        if receipt['sdk_revision'] not in strict:
-            raise ValueError('Runtime must support both strict failure policies')
-        actual = runtime_identity(Path(receipt['sdk_path']), framework, framework_path, target=TARGET)
-    if actual['sdk_revision'] != receipt['sdk_revision'] or actual['sdk_path'] != receipt['sdk_path']:
-        raise ValueError('Runtime SDK identity changed since build')
-    return actual
+    return validate_runtime_record(receipt, framework, framework_path, TARGET)
 
 
 def validate_build_inputs(binary, elf, image, disc_root, hdd_root):
