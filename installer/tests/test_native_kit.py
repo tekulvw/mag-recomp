@@ -51,7 +51,8 @@ class NativeKitTests(unittest.TestCase):
             pins = native_recipe.validate_source_tree(snapshot, 'retail-v2.12')
             self.assertIn('runtime-v212', pins)
             # The optional201 engine postpass must travel with its exact review.
-            for relative in ('tools/v212_ppu_coherent_reads.py','profiles/retail-v2.12-ppu-coherent-reads.json'):
+            for relative in ('tools/v212_ppu_coherent_reads.py','profiles/retail-v2.12-ppu-coherent-reads.json',
+                             'tools/v212_gcm_ref_profile.py','profiles/retail-v2.12-gcm-ref.json'):
                 self.assertEqual((snapshot/relative).read_bytes(),(source/relative).read_bytes())
 
     def test_target_kit_keeps_commit_only_link_runtime_separate_from_generators(self):

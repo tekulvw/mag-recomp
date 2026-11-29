@@ -99,6 +99,24 @@ OBSERVATION={'current_racy': True,
 SDK_SOURCES={
     'runtime/spu/spu_atomic_record.h':'02a475d862d3a1a89895db41b4a24ce7507a0c54e264d32c9d188c4b19600ae8',
     'runtime/spu/spu_channels.c':'8ea0738734f493c2fc425af913afc4a06aa4672da5ddccfbe771eef714b782a6'}
+# Reviewed203 changes only the default-lock GETLLAR publication boundary;
+# recorder ABI/semantics stay unchanged. Bind complete semantic file pairs,
+# independently of the whole runtime candidate revision/tree authority.
+SDK_SOURCES_203=dict(SDK_SOURCES,**{
+    'runtime/spu/spu_channels.c':'b504e9b161ffa35ba8ff4ff1bcaba17e19c28128b8c921772176a0b0216da521'})
+
+
+def qualify_sdk_sources(sdk):
+    for sources,number,revision in (
+            (SDK_SOURCES,200,'b17c25aced5332229a05f33dfd0202bd17e3a567'),
+            (SDK_SOURCES_203,203,'8e3196273cf5b66158577d8da518363f526a9e16')):
+        if sources and all((Path(sdk)/name).is_file() and sha256_file(Path(sdk)/name)==digest
+                for name,digest in sources.items()):
+            return dict(sources),dict(source_pr=f'https://github.com/tekulvw/ps3recomp/pull/{number}',
+                source_revision=revision,api_version=1,configure_ex_version=1)
+    raise ValueError('Renderer recorder SDK source capability missing or changed')
+
+
 SOURCES={
     'v212-renderer-atomics-adapter':'src/v212_renderer_atomics.cpp',
     'v212-renderer-atomics-header':'src/v212_renderer_atomics.h',
@@ -156,10 +174,8 @@ def validate_capability(binary,runtime):
     header_hash=hashlib.sha256(guard_header(load_profile()).encode()).hexdigest()
     if extensions.get('v212-renderer-atomics-guard',{}).get('sha256')!=header_hash:
         raise ValueError('Renderer recorder module guard capability missing or changed')
-    for relative,digest in SDK_SOURCES.items():
-        if not (sdk/relative).is_file() or sha256_file(sdk/relative)!=digest:
-            raise ValueError('Renderer recorder SDK source capability missing or changed: '+relative)
-    api_digest=SDK_SOURCES.get('runtime/spu/spu_atomic_record.h')
+    sdk_sources,component=qualify_sdk_sources(sdk)
+    api_digest=sdk_sources.get('runtime/spu/spu_atomic_record.h')
     if not api_digest or extensions.get('v212-renderer-atomics-sdk-api',{}).get('sha256')!=api_digest:
         raise ValueError('Renderer recorder was built without the qualified SDK API')
     return dict(mode='deferred_renderer_producer_atomics',api_version=1,configure_ex_version=1,include_other_put_word_changes=True,word_ea=0x1768914,
@@ -169,7 +185,7 @@ def validate_capability(binary,runtime):
             windows='QueryPerformanceCounter normalized ns',other='CLOCK_MONOTONIC ns'),
         trigger=load_profile()['trigger'],
         time_window=None,hot_printing=False,ppu_watch=False,implies_fence_trace=True,
-        native_source_sha256=native,guard_sha256=header_hash,sdk_source_sha256=dict(SDK_SOURCES),
+        native_source_sha256=native,guard_sha256=header_hash,sdk_source_sha256=sdk_sources,component=component,
         source_revision=runtime['sdk_revision'],observation=OBSERVATION,runtime_accepted=False,
         limits='bounded ring is live best-effort; gaps/loss and timing cost remain; current guest metadata is sequential/racy; no all-writer or committed-delta proof',
         retention='last256 publication tickets; first/last retained only; overwritten/dropped/skipped explicit',
