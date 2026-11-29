@@ -152,9 +152,9 @@ void observe(const ppu_context* ctx) {
         unsigned(minimum),unsigned(minimum>=token),be32(uint32_t(job)+0x288),int32_t(ctx->gpr[31]),
         (unsigned long long)ctx->thread_id,unsigned(ctx->lr),unsigned(ctx->cia),selector_word,
         unsigned(selector_low16),unsigned(selector_low16<=3),wait_metadata,selected_metadata);
-    mag_v212_renderer_atomics_dump(now,uint32_t(job),token,shared,
+    mag_v212_renderer_atomics_dump(now,uint32_t(job),token,handle,shared,
         (wait3.counter_valid&&wait3.counter==0x1768914)||(selected.counter_valid&&selected.counter==0x1768914),
-        selected.valid ? selected.array : 0);
+        selected.valid ? selected.array : 0,selector_word);
     if (count+1==8) std::fputs("[mag-v212-wws-fence] suppressed after 8 snapshots\n",stderr);
     std::fflush(stderr);
 }

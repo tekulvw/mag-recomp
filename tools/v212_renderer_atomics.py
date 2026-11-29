@@ -11,7 +11,9 @@ MODULES=[
     dict(address=0x141af80,length=2992,code_image_id=308268075,
          sha256='25fcc2bfde6a6825a737c942bd36db0b62a66346d539d048150ee59774c314aa',fnv64='45d72db64030883c'),
     dict(address=0x13e0900,length=15296,code_image_id=407581476,
-         sha256='84b3324dc89e348d24d53fb172c79e3f08cdb4118dc453bcdc2b5c12042ef29d',fnv64='ee5716a2f30c18db')]
+         sha256='84b3324dc89e348d24d53fb172c79e3f08cdb4118dc453bcdc2b5c12042ef29d',fnv64='ee5716a2f30c18db'),
+    dict(address=0x14d1680,length=12032,context_image_id=379826064,
+         sha256='6a3af90518af72ed790b36b2081ab2040237d378bf3644d4461356b44bcfc58a',fnv64='89be35d279e17656')]
 PRODUCER_SPANS=[{'name': 'constructor',
   'address': 11644764,
   'length': 76,
@@ -43,13 +45,28 @@ PRODUCER_SPANS=[{'name': 'constructor',
  {'name': 'frame_rearm',
   'address': 1779328,
   'length': 84,
-  'sha256': 'f87bd71d0a8ecc3d4ee4f86a6e11eaf50ee13600683fb027311208b9876c5561'}]
+  'sha256': 'f87bd71d0a8ecc3d4ee4f86a6e11eaf50ee13600683fb027311208b9876c5561'},
+ {'name': 'type1_publish_coordinates',
+  'address': 8400952,
+  'length': 68,
+  'sha256': '7c37fca66227f7e19000dfaab3e175dca1cfe83fba508b29af902f74af8e5605'},
+ {'name': 'type2_publish_coordinates',
+  'address': 8398472,
+  'length': 52,
+  'sha256': 'cd76f603d7bec8ba7148a070ad390f7fd6fc2401e8f4d11f8acb045bac372aac'},
+ {'name': 'type1_header_CAS',
+  'address': 8395512,
+  'length': 168,
+  'sha256': 'b9782aeaf933ef5e2119eabc16c43d3df2d8ebf66c92238a3543d4cfd8b7fe13'},
+ {'name': 'type2_header_CAS',
+  'address': 8396104,
+  'length': 208,
+  'sha256': '2119f60eec10e0c10282cef237735b283c735300550d77b5717084cc215b72cc'}]
 OBSERVATION={'current_racy': True,
  'slot_reuse_possible': True,
  'descriptor_ea': 24545552,
  'descriptor_bytes': 16,
  'descriptor_admission': 'actual next gate counter is exactly01768914',
- 'prior_header_indices': [0, 1, 2],
  'header_stride': 8,
  'type_be16_offset': 2,
  'type1_record_word': 1,
@@ -66,11 +83,22 @@ OBSERVATION={'current_racy': True,
  'userdata_admission': 'inside recordEA..recordEA+encoded_bytes',
  'mapping': 'read-only VirtualQuery committed readable regions; no commits,guards,bitmap writes',
  'qualifications': 'current numeric memory only; no admission/completion/generation/historical K proof; '
-                   'unknown metadata declines affected entry'}
+                   'unknown metadata declines affected entry',
+ 'raw_header_cap': 32,
+ 'type1_metadata_indices': [0, 1, 2],
+ 'raw_header_count': 'min(observed BE16shared+70,32); explicit truncation; require same admitted '
+                     'selection',
+ 'queue_writer_array_be32_offset': 32,
+ 'queue_before_after': ['submitted_BE16shared+70',
+                        'next_BE16shared+72',
+                        'selector_word',
+                        'selected_array'],
+ 'queue_admission': 'validated handle; individually mapped read-only ranges; changes raw,unchanged not '
+                    'atomic proof'}
 # Frozen generic API and its complete implementation/MFC integration.
 SDK_SOURCES={
-    'runtime/spu/spu_atomic_record.h':'49ecfd733dd6a6c492b0ae302693dc1d4cb793ad810a734672f1c463a34f061f',
-    'runtime/spu/spu_channels.c':'5e5cea15370fe3fe1918d3ed170f1a6976f8fdfb9c72c13325ec06743cef5364'}
+    'runtime/spu/spu_atomic_record.h':'02a475d862d3a1a89895db41b4a24ce7507a0c54e264d32c9d188c4b19600ae8',
+    'runtime/spu/spu_channels.c':'8ea0738734f493c2fc425af913afc4a06aa4672da5ddccfbe771eef714b782a6'}
 SOURCES={
     'v212-renderer-atomics-adapter':'src/v212_renderer_atomics.cpp',
     'v212-renderer-atomics-header':'src/v212_renderer_atomics.h',
@@ -80,7 +108,7 @@ SOURCES={
 
 def validate_profile(profile):
     expected=dict(schema_version=1,target='retail-v2.12',image='mage_g',elf_sha256=ELF_SHA256,
-        word_ea=0x1768914,capacity=256,global_print_cap=256,dump_count=1,api_version=1,modules=MODULES,
+        word_ea=0x1768914,capacity=256,global_print_cap=256,dump_count=1,api_version=1,configure_ex_version=1,modules=MODULES,
         trigger='first original guarded WWS fence observed for250ms',
         qualification='raw code identities/operands/status only; candidate GET/PUT arithmetic is proposed, not committed delta; no decoded K',
         retention='last256 publication tickets; first retained and last retained, not first-ever; gaps/loss explicit',
@@ -113,7 +141,7 @@ def verify_engine(path):
             raise ValueError('Renderer atomic module identity mismatch')
     from tools.v212_launcher_profile import verify_guard_spans
     verify_guard_spans(data,PRODUCER_SPANS)
-    return dict(target='retail-v2.12',image='mage_g',elf_sha256=ELF_SHA256,modules_verified=2,runtime_accepted=False)
+    return dict(target='retail-v2.12',image='mage_g',elf_sha256=ELF_SHA256,modules_verified=3,runtime_accepted=False)
 
 
 def validate_capability(binary,runtime):
@@ -134,8 +162,9 @@ def validate_capability(binary,runtime):
     api_digest=SDK_SOURCES.get('runtime/spu/spu_atomic_record.h')
     if not api_digest or extensions.get('v212-renderer-atomics-sdk-api',{}).get('sha256')!=api_digest:
         raise ValueError('Renderer recorder was built without the qualified SDK API')
-    return dict(mode='deferred_renderer_producer_atomics',api_version=1,word_ea=0x1768914,
-        code_image_ids=[308268075,407581476],capacity=256,global_record_print_cap=256,dump_count=1,
+    return dict(mode='deferred_renderer_producer_atomics',api_version=1,configure_ex_version=1,include_other_put_word_changes=True,word_ea=0x1768914,
+        code_image_ids=[308268075,407581476],policy_context_image_id=379826064,
+        unselected_capture='changed watched-word PUTLLC proposals, raw unqualified except source-qualified policy context0/379826064; no unselected GET/UC',capacity=256,global_record_print_cap=256,dump_count=1,
         clocks=dict(darwin='CLOCK_MONOTONIC_RAW with ps3_qpc_us bracket at dump; no direct subtraction',
             windows='QueryPerformanceCounter normalized ns',other='CLOCK_MONOTONIC ns'),
         time_window=None,hot_printing=False,ppu_watch=False,implies_fence_trace=True,

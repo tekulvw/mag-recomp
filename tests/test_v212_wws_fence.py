@@ -98,7 +98,7 @@ extern lv2_syscall_table g_lv2_syscalls;int64_t sys_timer_usleep(ppu_context*);}
 {0x1a5ba8,204,0xb14747087aa06395ULL},{0x7ffd40,156,0xeb4f61260020abd5ULL},{0xb7f814,16,0x88201fb960ff6465ULL}};
 ''')
             (out/'mag_v212_renderer_atomic_guards.h').write_text('''static constexpr RendererAtomicGuard renderer_atomic_guards[]={
-{0x100,16,0x88201fb960ff6465ULL},{0x200,16,0x88201fb960ff6465ULL}};
+{0x100,16,0x88201fb960ff6465ULL},{0x200,16,0x88201fb960ff6465ULL},{0x300,16,0x88201fb960ff6465ULL}};
 ''')
             subprocess.run(['c++','-std=c++17','-pthread','-DFIXTURE_ATOMIC_API','-I',str(out),'-I',str(ROOT/'src'),
                 str(ROOT/'src/v212_wws_fence_observer.cpp'),str(ROOT/'src/v212_renderer_atomics.cpp'),
