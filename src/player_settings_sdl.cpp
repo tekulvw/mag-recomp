@@ -146,7 +146,20 @@ SettingsPanel::SettingsPanel(SettingsForm& form, std::filesystem::path settings,
     error_ = options_.notice;
     fill_controls_hint();
     focus_ = "text:server";
+    // Setup checks in the background (MAG_UPDATE_CONFIG from the supervisor); in game the row only
+    // reports what setup found.
+    set_updates(update::checker_from_environment(settings_, options_.setup, form_.check_updates));
     changed();
+}
+void SettingsPanel::set_updates(std::unique_ptr<update::Checker> updates) {
+    updates_ = std::move(updates);
+    if (updates_) updates_->start();
+    refresh_updates();
+}
+void SettingsPanel::refresh_updates() {
+    if (!updates_) return;
+    updates_->set_enabled(form_.check_updates);
+    update_view_ = updates_->current();
 }
 SettingsPanel::~SettingsPanel() { account_->cancel_link(); }
 
@@ -275,6 +288,13 @@ SettingsPanel::Layout SettingsPanel::layout() const {
         y += 8;
         out.groups.push_back({Margin, top, Content, y - top});
     };
+    if (general && update_view_.banner) {
+        // The update banner: what is offered, Update now (the release page for now) and Later.
+        group({{update_view_.title.c_str(), update_view_.detail, "button:update_now", Kind::Button, update_view_.update_label, true},
+               {MAG_UPDATE_LATER_TITLE, MAG_UPDATE_LATER_HINT, "button:update_later", Kind::Button, MAG_UPDATE_LATER, true}},
+              false);
+        y += 14;
+    }
     if (general) {
         y += words(Margin, y, MAG_SETTINGS_HEADING_CONNECTION, 0, Content, true) + 8;
         group({{MAG_SETTINGS_SERVER, MAG_SETTINGS_SERVER_HINT, "text:server", Kind::Text, form_.server, true},
@@ -324,6 +344,12 @@ SettingsPanel::Layout SettingsPanel::layout() const {
                   item("note:report", Kind::Note, {inner, y, inner_width, NoteLines * Line + 8}, report_comment_, !blocker);
                   y += NoteLines * Line + 8;
               });
+        y += 14;
+        y += words(Margin, y, MAG_SETTINGS_HEADING_UPDATES, 0, Content, true) + 8;
+        group({{MAG_SETTINGS_CHECK_UPDATES, MAG_SETTINGS_CHECK_UPDATES_HINT, "check:updates", Kind::Check, MAG_SETTINGS_CHECK_UPDATES_ON, true},
+               {MAG_SETTINGS_CHECK_NOW, update_view_.status, "button:check_now", Kind::Button, MAG_SETTINGS_CHECK_NOW,
+                update_view_.can_check_now}},
+              false);
         y += 10;
     } else if (debug_page_) {
         // One row per mag_settings_debug_items entry: switches act at once, actions run.
@@ -550,6 +576,7 @@ void SettingsPanel::changed() {
         account_status_ = row.status;
         account_button_ = row.button;
     }
+    refresh_updates();
 }
 
 void SettingsPanel::refresh_rows() {
@@ -826,6 +853,7 @@ void SettingsPanel::activate(const Item& item, uint64_t now_ms, int x) {
             break;
         }
         if (n == "check:reports") form_.send_reports = !form_.send_reports;
+        else if (n == "check:updates") form_.check_updates = !form_.check_updates;
         else settings_form_set_invert_y(form_, !form_.profile.mouse.invert_y);
         changed();
         break;
@@ -842,6 +870,9 @@ void SettingsPanel::activate(const Item& item, uint64_t now_ms, int x) {
         else if (n == "button:account") account_clicked();
         else if (n == "button:reset") reset_device();
         else if (n == "button:report") request_report_now();
+        else if (n == "button:check_now") { if (updates_) updates_->check_now(); refresh_updates(); }
+        else if (n == "button:update_now") { if (open_page && !update_view_.page.empty()) open_page(update_view_.page); }
+        else if (n == "button:update_later") { if (updates_) updates_->later(); refresh_updates(); }
         else if (n == "button:debug:open_logs") {
             const std::filesystem::path folder = logs_folder();
             std::error_code ignored;
@@ -869,6 +900,11 @@ SettingsPanel::State SettingsPanel::tick(uint64_t now_ms) {
     now_ = std::max(now_, now_ms);
     if (capture_.on && now_ms > capture_.deadline) end_capture(MAG_CONTROLS_CAPTURE_TIMEOUT);
     if (pending_ && now_ms >= deadline_) revert();
+    if (updates_) {  // the background check's result
+        bool fresh = false;
+        updates_->current(&fresh);
+        if (fresh) refresh_updates();
+    }
     // The account link's worker reports here.
     if (account_->linking()) {
         std::string progress, message;

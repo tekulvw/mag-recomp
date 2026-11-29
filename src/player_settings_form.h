@@ -31,6 +31,7 @@ struct SettingsForm {
     int render_scale = 0;    // index into mag_settings_render_scales
     int anti_aliasing = 0;   // index into mag_settings_anti_aliasing_values
     bool send_reports = true;  // the Reports checkbox (send_reports)
+    bool check_updates = true; // the Updates checkbox (check_updates)
     int voice_chat = 0;        // index into mag_settings_voice_values
     // The voice volume in percent. The menus offer mag_settings_voice_volumes; a saved value between
     // them stays as it is until the player picks a step (settings_form_set_voice_volume_step).

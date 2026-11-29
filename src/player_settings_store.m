@@ -101,6 +101,12 @@ NSDictionary *MAGSettingsValidate(id value, NSError **error) {
         return invalid(error, @"Setting \"send_reports\" must be true or false.");
     if (reports && [reports boolValue]) [normalized removeObjectForKey:@"send_reports"];
     else if (reports) normalized[@"send_reports"] = @NO;
+    // Optional, and written only when off: check for updates when MAG starts (no field: on).
+    id updates = normalized[@"check_updates"];
+    if (updates && (![updates isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)updates) != CFBooleanGetTypeID()))
+        return invalid(error, @"Setting \"check_updates\" must be true or false.");
+    if (updates && [updates boolValue]) [normalized removeObjectForKey:@"check_updates"];
+    else if (updates) normalized[@"check_updates"] = @NO;
     // Optional, and each written only when not the default: voice chat ("off" or "ptt"), its volume
     // (a whole percentage, 0 to 200) and the microphone's name (no field: the system default).
     id voice = normalized[@"voice_chat"];
@@ -115,7 +121,7 @@ NSDictionary *MAGSettingsValidate(id value, NSError **error) {
     if (input && !MAGSettingsVoiceInputValid(input)) return invalid(error, @MAG_SETTINGS_VOICE_INPUT_RULE);
     if (input && ![input length]) [normalized removeObjectForKey:@"voice_input"];
     d = normalized;
-    if (d.count != MAGSettingsDefaults().count + (d[@"ticket_file"] ? 1 : 0) + (d[@"portal_url"] ? 1 : 0) + (d[@"send_reports"] ? 1 : 0) +
+    if (d.count != MAGSettingsDefaults().count + (d[@"ticket_file"] ? 1 : 0) + (d[@"portal_url"] ? 1 : 0) + (d[@"send_reports"] ? 1 : 0) + (d[@"check_updates"] ? 1 : 0) +
                    (d[@"voice_chat"] ? 1 : 0) + (d[@"voice_volume"] ? 1 : 0) + (d[@"voice_input"] ? 1 : 0))
         return invalid(error, @"Settings contain missing or unsupported fields.");
     if (![d[@"server_address"] isKindOfClass:NSString.class]) return invalid(error, @"Enter a server hostname or IPv4 address.");

@@ -183,6 +183,32 @@ class UpdateCheckTests(unittest.TestCase):
         self.assertEqual(result.stdout.splitlines()[0], 'failed')
         self.assertEqual(json.loads(state.read_text())['status'], 'failed')
 
+    def test_the_installer_verifier_and_this_one_agree(self):
+        """Two independent implementations: the installer's Python signer and verifier
+        (installer/tests/minisign_signer.py, installer/mag_installer/minisign.py) against the
+        launcher's Monocypher-based one, both ways, with throwaway keys."""
+        sys.path.insert(0, str(ROOT / 'installer/tests'))
+        sys.path.insert(0, str(ROOT / 'installer'))
+        import minisign_signer
+        from mag_installer import minisign
+        data = f'{"a" * 64}  mag-installer-v0.16.0-windows-x86_64.zip\n'.encode()
+        comment = f'mag-recomp release v0.16.0 source {REVISION}'
+        path, signature = self.root / 'cross-sums.txt', self.root / 'cross.minisig'
+        path.write_bytes(data)
+        secret, line, _ = minisign_signer.keypair(b'cross-check', bytes(range(8)))
+        # Python signs, the launcher verifies.
+        signature.write_text(minisign_signer.sign(secret, data, comment))
+        self.assertEqual(self.run_binary('verify', path, signature, line).stdout.strip(), comment)
+        signature.write_text(minisign_signer.sign(secret, data, comment, prehashed=False))
+        self.assertIn('legacy', self.run_binary('verify', path, signature, line, check=False).stderr)
+        signature.write_text(minisign_signer.sign(secret, data + b' ', comment))
+        self.assertNotEqual(self.run_binary('verify', path, signature, line, check=False).returncode, 0)
+        # The launcher's test signer signs, Python verifies.
+        made = self.signed(data, 'v0.16.0').decode()
+        self.assertEqual(minisign.verify(data, made, [self.key_line()]), comment)
+        with self.assertRaises(minisign.MinisignError):
+            minisign.verify(data + b'x', made, [self.key_line()])
+
     def test_a_test_channel_must_stay_on_this_computer(self):
         config = json.dumps({'repository': 'tekulvw/mag-recomp', 'platform': 'windows-x86_64', 'version': '0.15.1',
                              'api': 'http://example.invalid', 'channel': 'test', 'keys': [self.key_line()]})

@@ -53,6 +53,7 @@ int mag_player_settings_prepare(void) { @autoreleasepool {
     }
 #endif
     [controller setAccountLinker:[[MAGPortalAccount alloc] initWithSettingsPath:path]];
+    [controller setUpdateChecker:[[MAGUpdateChecker alloc] initWithSettingsPath:path]];
     controller.editingChanged=^(BOOL editing){mag_player_set_input_blocked(editing);mag_input_desktop_refresh();};
     BOOL launcherPhase=environment("MAG_PLAYER_SETUP")!=nil;
     // Setup at every launch, filled with the saved settings (MAG_SKIP_SETUP for automation).

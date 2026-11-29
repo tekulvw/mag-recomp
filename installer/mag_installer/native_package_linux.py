@@ -48,6 +48,7 @@ _SUPERVISOR = r'''
 #ifndef MAG_VERSION
 #define MAG_VERSION "unknown"
 #endif
+// MAG_UPDATE_CONFIG: a release build's update check (src/player_update.h), defined only then.
 namespace fs=std::filesystem;
 static fs::path root;
 // --mag-verify-install: the installer's check after an update; a failure writes no launch-error.log.
@@ -333,6 +334,11 @@ int main(int argc,char** argv) {
  const bool interactive=prompt&&desktop&&!(skip&&*skip&&std::string(skip)!="0");
  signal(SIGINT,interrupted);signal(SIGTERM,interrupted);signal(SIGHUP,interrupted);
  if(interactive&&choices.empty()){
+#ifdef MAG_UPDATE_CONFIG
+  // The update check, for setup only; MAG_UPDATE_CHECK=0 from the caller turns it off this launch.
+  env["MAG_UPDATE_CONFIG"]=MAG_UPDATE_CONFIG;
+  if(const char* check=getenv("MAG_UPDATE_CHECK");check&&std::string(check)=="0")env["MAG_UPDATE_CHECK"]="0";
+#endif
   int chosen=run_settings(engine,logs,env,nullptr);
   if(chosen==3){end_report();return 0;}  // Cancel: the player chose not to play
   if(chosen)std::cerr<<"The settings window could not open; starting with the saved settings.\n";
@@ -475,6 +481,11 @@ def package(config, workspace, destination, token=None, events=None):
             'MAG_ENGINE_SELF_SHA256': engine_self,
             'MAG_VERSION': product_version(workspace),
         }
+        from .native_package import update_settings, update_environment
+        updates = update_settings(config, workspace, 'linux-x86_64')
+        if updates is not None:
+            runtime['updates'] = updates
+            definitions['MAG_UPDATE_CONFIG'] = update_environment(updates)
         from .native_package import playback_environment
         defaults = playback_environment(records)
         runtime['environment'] = defaults
