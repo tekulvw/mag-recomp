@@ -119,6 +119,15 @@ class NewsBootstrapTests(unittest.TestCase):
         chain.write_text(json.dumps(metadata))
         with self.assertRaises(ValueError):news.validate_prepared_news(hdd,settings,chain,_profile=self.profile)
 
+    def test_each_news_step_member_claim_must_match_decoded_before_and_after(self):
+        result=self.prepare();hdd=Path(result['hdd_root']);settings=Path(result['settings_receipt']);chain=Path(result['news_receipt'])
+        original=chain.read_bytes()
+        for field, wrong in [('before_member_sha256','a'*64),('after_member_sha256','a'*64),
+                             ('members_verified',999),('unrelated_members_unchanged',999)]:
+            metadata=json.loads(original);metadata['steps'][0][field]=wrong;chain.write_text(json.dumps(metadata))
+            with self.subTest(field=field),self.assertRaises(ValueError):
+                news.validate_prepared_news(hdd,settings,chain,_profile=self.profile)
+
     def test_mutated_unrelated_member_cannot_be_reauthorized_by_receipt_hashes(self):
         result=self.prepare();hdd=Path(result['hdd_root']);settings=Path(result['settings_receipt']);chain=Path(result['news_receipt'])
         archive=hdd/ARCHIVE;data=bytearray(archive.read_bytes());entries,names,*_=psarc.parse(data)
