@@ -565,3 +565,32 @@ header control must fail specifically at the manufactured mixed observation;
 the transformed header must pass without reservation-state changes. These tests
 establish the generic integration behavior, not the cause of a particular game
 freeze or runtime acceptance. Bounded owned verification remains separate.
+
+## Owner-scoped local news HTTP
+
+Connected runs remain HTTP capture-only in both phases by default. An explicit
+`--local-news-http --news-receipt <prepared-news-receipt>` selects a narrowly
+qualified engine request. It requires a new owner readiness `http_local_route`
+object with exactly `method`, `scheme`, `host`, `port` and `path`: GET, http, a
+canonical RFC1918/loopback IPv4 literal, integer port and exact news prefix plus
+`/index.xml`, without query or fragment. Existing readiness without that route
+cannot authorize HTTP. Actual service allocation and readiness belong to its
+owner; the harness performs no endpoint preflight or deployment.
+
+The prepared news validator must prove both guarded NewsURL carriers, the exact
+34-byte base, final archive and unchanged settings payload through the chain
+receipt. It preserves the existing strict archive/settings validator. The
+harness matches that prepared route to owner GO, retains the chain receipt and
+SDK source hashes, verifies them at handoff, and rehashes all inputs after cleanup.
+Only the exact published SDK202 HTTP source/header capability permits this mode;
+whole-runtime source authority remains independently validated.
+
+The launcher always sets capture1. The selected engine sets capture0 and only
+the exact local-method/host/port/path policy. All inherited HTTP policy variables
+are dropped. Capture1 takes precedence in the SDK. The policy admits no body,
+DNS, credentials, query, fragment or automatic redirect; denied requests retain
+the explicit pre-network exit85 outcome. Session/result metadata records the
+policy for each phase rather than claiming both phases are capture-only.
+The existing180-second total, shared8MiB, D1/focus/ownership, selected account,
+optional bounded recorder and cleanup contracts remain in force. No API success,
+news consumption, character creation or login acceptance is inferred from cleanup.

@@ -8,6 +8,7 @@ No network preflight, service activation, desktop events or identity inheritance
 import argparse
 from contextlib import contextmanager
 import json
+import ipaddress
 import math
 import os
 from pathlib import Path
@@ -40,17 +41,79 @@ HTTP_CAPTURE_SOURCES = {
     'libs/network/cellHttp.c': '25dafb747f67b53a6affd66aa0709ced5e3e5a3ea181bce7f29c3f32cf3636ca'}
 
 
-def validate_http_capture_capability(runtime):
+# Exact published SDK semantic component; the whole runtime remains independently validated.
+HTTP_LOCAL_SOURCES = {
+    'libs/network/cellHttp.c':'68cda5e36fec8762fb9a18f98092a5d0246302cd6c70684fdb3664222d93abd7',
+    'libs/network/cellHttp_local_policy.h':'53bd764b5e387c12126ccf1b0799fc929d141c881cf1bc17e4c4c5b824e16f69'}
+HTTP_LOCAL_COMPONENT = dict(source_pr='https://github.com/tekulvw/ps3recomp/pull/202',
+    source_revision='3b6762fe637fa84fd3e0b34d7ee9e0bedadd7ebc',policy_version=1)
+
+
+def _http_sources(runtime, sources):
+    if not sources: raise ValueError('HTTP source capability is not qualified')
     sdk=Path(runtime['sdk_path'])
-    for relative,digest in HTTP_CAPTURE_SOURCES.items():
+    for relative,digest in sources.items():
         if not isinstance(digest,str) or not re.fullmatch('[0-9a-f]{64}',digest):
-            raise ValueError('HTTP capture source capability is not qualified')
+            raise ValueError('HTTP source capability is not qualified')
         try: checked_hash(sdk/relative,digest)
-        except OSError as error:
-            raise ValueError('Required HTTP capture source capability is missing: '+relative) from error
-    return dict(mode='capture_only',source_sha256=dict(HTTP_CAPTURE_SOURCES),
-        source_revision=runtime['sdk_revision'],stop_exit_code=85,
-        environment='PS3RECOMP_HTTP_CAPTURE_ONLY=1',network_qualified=False)
+        except OSError as error: raise ValueError('Required HTTP source capability is missing: '+relative) from error
+    return dict(sources)
+
+
+def validate_http_capture_capability(runtime):
+    # The new local-policy component preserves exact capture1 precedence. Both
+    # its production files must match even when only capture mode is selected.
+    for sources in (HTTP_CAPTURE_SOURCES, HTTP_LOCAL_SOURCES):
+        try: qualified=_http_sources(runtime,sources)
+        except ValueError: continue
+        return dict(mode='capture_only',source_sha256=qualified,
+            source_revision=runtime['sdk_revision'],stop_exit_code=85,
+            environment='PS3RECOMP_HTTP_CAPTURE_ONLY=1',network_qualified=False,
+            local_policy_component=dict(HTTP_LOCAL_COMPONENT) if sources is HTTP_LOCAL_SOURCES else None)
+    raise ValueError('Required HTTP capture source capability is missing or changed')
+
+
+def validate_http_local_route(route):
+    if not isinstance(route,dict) or set(route)!={'method','scheme','host','port','path'}:
+        raise ValueError('Local news HTTP requires an explicit complete owner route')
+    if route['method']!='GET' or route['scheme']!='http':
+        raise ValueError('Local news HTTP requires GET over http')
+    try: address=ipaddress.IPv4Address(route['host'])
+    except (ipaddress.AddressValueError,TypeError) as error:
+        raise ValueError('Local news HTTP requires a canonical private IPv4 literal') from error
+    if (str(address)!=route['host'] or not any(address in ipaddress.IPv4Network(network)
+            for network in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16','127.0.0.0/8'))):
+        raise ValueError('Local news HTTP requires RFC1918 or loopback IPv4')
+    if type(route['port']) is not int or not 1<=route['port']<=65535:
+        raise ValueError('Local news HTTP requires a canonical integer port')
+    path=route['path']
+    if (not isinstance(path,str) or not path.startswith('/') or not path.endswith('/index.xml') or
+            any(ord(c)<33 or ord(c)>126 or c in '?#\\' for c in path)):
+        raise ValueError('Local news HTTP requires an exact news path without query or fragment')
+    return dict(route)
+
+
+def validate_http_local_capability(runtime,route):
+    qualified=_http_sources(runtime,HTTP_LOCAL_SOURCES)
+    return dict(mode='local_route_only',source_sha256=qualified,
+        source_revision=runtime['sdk_revision'],component=dict(HTTP_LOCAL_COMPONENT),route=validate_http_local_route(route),
+        stop_exit_code=85,dns=False,request_body_bytes=0,redirects=False)
+
+
+def validate_prepared_news(hdd,settings,receipt):
+    try:
+        from tools.v212_news_bootstrap import validate_prepared_news as validate
+    except ImportError as error:
+        raise ValueError('Prepared news validator is unavailable') from error
+    return validate(hdd,settings,receipt)
+
+
+def _local_news_inputs(hdd,settings,receipt,ready):
+    route=validate_http_local_route(ready.get('http_local_route'))
+    proof=validate_prepared_news(hdd,settings,receipt)
+    if proof.get('http_route')!=route:
+        raise ValueError('Prepared NewsURL differs from the explicit owner HTTP route')
+    return route,proof
 
 
 def classify_runtime_capture(text, capture, *, expected_exit_codes=(0,)):
@@ -159,10 +222,13 @@ def request(output, kind, *, button=None, reports=2, timeout_ms=1000):
 
 def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, hdd_root,
           settings_receipt, readiness_path, output, seconds=180, movies=True,
-          log_limit=MAX_LOG_BYTES, *, osk_initial_text=None, trace_renderer_producer_atomics=False):
+          log_limit=MAX_LOG_BYTES, *, osk_initial_text=None, trace_renderer_producer_atomics=False,
+          local_news_http=False, news_receipt=None):
     if (type(seconds) not in (int, float) or not math.isfinite(seconds) or not 1 <= seconds <= 180 or
             type(log_limit) is not int or not 1 <= log_limit <= MAX_LOG_BYTES or type(movies) is not bool):
         raise ValueError('Connected harness requires 1-180 seconds, bounded shared logs and explicit movies')
+    if type(local_news_http) is not bool or (local_news_http != (news_receipt is not None)):
+        raise ValueError('Local news HTTP requires explicit selection and its prepared news receipt')
     if type(trace_renderer_producer_atomics) is not bool:
         raise ValueError('Connected renderer recording requires an explicit boolean selection')
     if osk_initial_text is not None and (not isinstance(osk_initial_text, str) or
@@ -180,9 +246,15 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
     first_identity, second_identity, proof = _pair_inputs(
         launcher, launcher_elf, engine, engine_elf, disc, hdd, settings, ready, movies)
     first_http=validate_http_capture_capability(first_identity['runtime_validation'])
-    second_http=validate_http_capture_capability(second_identity['runtime_validation'])
+    route=news_proof=None
+    if local_news_http:
+        news_receipt=Path(news_receipt).resolve(strict=True)
+        route,news_proof=_local_news_inputs(hdd,settings,news_receipt,ready)
+        second_http=validate_http_local_capability(second_identity['runtime_validation'],route)
+    else:
+        second_http=validate_http_capture_capability(second_identity['runtime_validation'])
     first_identity=dict(first_identity,http_capture_only=True,http_capture_capability=first_http)
-    second_identity=dict(second_identity,http_capture_only=True,http_capture_capability=second_http)
+    second_identity=dict(second_identity,http_capture_only=not local_news_http,http_capture_capability=second_http)
     capability = validate_capability(second_identity['runtime_validation'])
     fence_capability=validate_fence_capability(engine) if trace_renderer_producer_atomics else None
     atomic_capability=(validate_renderer_atomic_capability(engine,second_identity['runtime_validation'])
@@ -193,6 +265,9 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
         wws_fence_observer=fence_capability,renderer_producer_atomic_observer=atomic_capability,
         diagnostic_limits=(dict(scope='engine_only',total_deadline_seconds=seconds,shared_log_limit=log_limit)
             if trace_renderer_producer_atomics else None))
+    http_policy=dict(local_news_http=local_news_http,http_mode='local_news_only' if local_news_http else 'capture_only',
+        http_capture_only=not local_news_http,http_capture_only_by_phase=dict(launcher=True,engine=not local_news_http),
+        http_local_route=route,prepared_news=news_proof)
     second_identity.update(diagnostics)
     mapping, handoff_env = provision_handoff(disc, output, engine, target=TARGET, hdd0_root=hdd)
     if (Path(mapping['elf']).resolve() != engine_elf or Path(mapping['launcher_elf']).resolve() != launcher_elf or
@@ -209,6 +284,8 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
             str(binary.with_suffix('.receipt.json')): identity['build_receipt_sha256']})
         for relative,digest in identity['http_capture_capability']['source_sha256'].items():
             retained[str(Path(identity['runtime_validation']['sdk_path'])/relative)]=digest
+    if news_proof:
+        retained[str(news_receipt)]=news_proof['news_receipt_sha256']
     if atomic_capability:
         for relative,digest in atomic_capability['sdk_source_sha256'].items():
             retained[str(Path(second_identity['runtime_validation']['sdk_path'])/relative)]=digest
@@ -221,8 +298,7 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
     mapping_path = output/'handoff-mapping.json'
     publish(mapping_path, (json.dumps(mapping, indent=2)+'\n').encode())
     retained[str(mapping_path)] = sha256_file(mapping_path)
-    result = dict(diagnostics,target=TARGET, actor=ACCOUNT, auth_only=False, scope=SCOPE, movies=movies,
-        http_capture_only=True,http_mode='capture_only',
+    result = dict(diagnostics,**http_policy,target=TARGET, actor=ACCOUNT, auth_only=False, scope=SCOPE, movies=movies,
         deadline_seconds=seconds, shared_log_limit=log_limit, owner_readiness=ready,
         owner_readiness_sha256=ready_hash, settings=proof, launcher_identity=first_identity,
         engine_identity=second_identity, launcher_spawn_requested=False, engine_process_started=False,
@@ -252,7 +328,12 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
                 _pair_inputs(launcher, launcher_elf, engine, engine_elf, disc, hdd, settings, ready, movies)
                 validate_mapping(mapping)
                 validate_capability(second_identity['runtime_validation'])
-                validate_http_capture_capability(second_identity['runtime_validation'])
+                if local_news_http:
+                    if (_local_news_inputs(hdd,settings,news_receipt,ready)!=(route,news_proof) or
+                            validate_http_local_capability(second_identity['runtime_validation'],route)!=second_http):
+                        raise ValueError('Local news HTTP qualification changed before engine launch')
+                else:
+                    validate_http_capture_capability(second_identity['runtime_validation'])
                 if trace_renderer_producer_atomics:
                     if (validate_fence_capability(engine)!=fence_capability or
                             validate_renderer_atomic_capability(engine,second_identity['runtime_validation'])!=atomic_capability):
@@ -275,8 +356,8 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
                     (controls/'replies').mkdir(mode=0o700)
                     pad = controls/'pad'; publish(pad, b'')
                     child_out = output/'engine'
-                    session = dict(diagnostics,schema_version=1, target=TARGET, image='mage_g', offline=False,
-                        scope=SCOPE, actor=ACCOUNT, auth_only=False, http_capture_only=True,
+                    session = dict(diagnostics,**http_policy,schema_version=1, target=TARGET, image='mage_g', offline=False,
+                        scope=SCOPE, actor=ACCOUNT, auth_only=False,
                         http_capture_capability=second_http,supervisor_pid=os.getpid(), nonce=uuid.uuid4().hex,
                         ownership=str(child_out/'ownership.json'), executable=str(executable), elf=str(engine_elf),
                         binary_sha256=second_identity['binary_sha256'], console=str(child_out/'console.log'),
@@ -294,7 +375,11 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
                     # Build from the clean connected context; never reuse the
                     # launcher's handoff/argv or the offline harness's actor.
                     engine_env = clean_environment(os.environ, disc, hdd, child_out, image='mage_g', movies=movies)
-                    engine_env['PS3RECOMP_HTTP_CAPTURE_ONLY']='1'
+                    engine_env['PS3RECOMP_HTTP_CAPTURE_ONLY']='0' if local_news_http else '1'
+                    if local_news_http:
+                        engine_env.update(PS3RECOMP_HTTP_LOCAL_ONLY='1',PS3RECOMP_HTTP_LOCAL_METHOD=route['method'],
+                            PS3RECOMP_HTTP_LOCAL_HOST=route['host'],PS3RECOMP_HTTP_LOCAL_PORT=str(route['port']),
+                            PS3RECOMP_HTTP_LOCAL_PATH=route['path'])
                     if trace_renderer_producer_atomics:
                         engine_env.update(MAG_V212_WWS_FENCE_TRACE='1',MAG_V212_RENDERER_PRODUCER_ATOMICS='1')
                     engine_env.pop('PS3RECOMP_METAL_HEADLESS', None)
@@ -363,6 +448,8 @@ def main():
     launch.add_argument('--seconds', type=float, default=180)
     launch.add_argument('--no-movies', action='store_true')
     launch.add_argument('--osk-initial-text')
+    launch.add_argument('--local-news-http',action='store_true',help='allow only the new owner-approved prepared news route in the engine')
+    launch.add_argument('--news-receipt',type=Path,help='guarded prepared news/settings-chain receipt required by --local-news-http')
     launch.add_argument('--trace-renderer-producer-atomics',action='store_true',
         help='engine-only qualified recorder and implied fence trace within the shared 180-second/8MiB budget')
     for kind in ('status','press','osk-confirm','stop'):
@@ -378,7 +465,8 @@ def main():
             result = probe(args.launcher_binary,args.launcher_elf,args.engine_binary,args.engine_elf,
                 args.disc_root,args.hdd_root,args.settings_receipt,args.owner_readiness,args.output,
                 args.seconds,movies=not args.no_movies,osk_initial_text=args.osk_initial_text,
-                trace_renderer_producer_atomics=args.trace_renderer_producer_atomics)
+                trace_renderer_producer_atomics=args.trace_renderer_producer_atomics,
+                local_news_http=args.local_news_http,news_receipt=args.news_receipt)
             child = result.get('engine_capture', {})
             success = child.get('reaped') and child.get('group_cleanup_verified') and not result['errors'] and not result.get('acceptance_failure')
         else:
