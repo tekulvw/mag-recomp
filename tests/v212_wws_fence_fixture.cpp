@@ -14,15 +14,15 @@ lv2_syscall_table g_lv2_syscalls{};
 #include "runtime/spu/spu_atomic_record.h"
 #include "runtime/platform/win32_compat.h"
 static unsigned configurations,record_snapshots;
-extern "C" int ps3_spu_atomic_record_configure(uint32_t ea,const uint32_t* ids,uint32_t count) {
- assert(ea==0x1768914&&count==2&&ids[0]==308268075&&ids[1]==407581476);++configurations;errno=EFAULT;return 0;
+extern "C" int ps3_spu_atomic_record_configure_ex(uint32_t ea,const uint32_t* ids,uint32_t count,uint32_t flags) {
+ assert(flags==1);assert(ea==0x1768914&&count==2&&ids[0]==308268075&&ids[1]==407581476);++configurations;errno=EFAULT;return 0;
 }
 extern "C" int ps3_spu_atomic_record_snapshot(ps3_spu_atomic_record_snapshot_data* out) {
  ++record_snapshots;assert(configurations==1);*out={};out->version=1;out->configured=1;
  out->word_ea=0x1768914;out->code_image_count=2;out->code_image_ids[0]=308268075;out->code_image_ids[1]=407581476;
  errno=EFAULT;return 0;
 }
-extern "C" size_t VirtualQuery(const void*,MEMORY_BASIC_INFORMATION*,size_t) {assert(false);return 0;}
+extern "C" size_t VirtualQuery(const void*,MEMORY_BASIC_INFORMATION*,size_t) {errno=EFAULT;return 0;}
 #endif
 static unsigned calls;
 static uint64_t now_us;

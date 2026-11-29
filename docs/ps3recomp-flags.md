@@ -255,10 +255,16 @@ sockets or automated input. See [the branch recipe](retail-v2.12-branch.md#bound
 The separate title-owned `MAG_V212_RENDERER_PRODUCER_ATOMICS=1` flag is set only by
 `--trace-renderer-producer-atomics`. It implies the source-qualified fence observer
 and configures the optional generic SDK recorder before guest threads. It retains
-last256 filtered producer publication tickets without hot printing, then prints
+last256 selected-producer and changed-word PUTLLC publication tickets without hot printing, then prints
 one bounded retained snapshot at the first250ms fence stall. It sets no SDK watch
 or behavior environment switches; PPU fast stores remain eligible. Missing API,
 module/native receipt or SDK source qualification rejects the requested mode.
 Old SDK default-off builds remain supported. See
 [the recorder recipe](retail-v2.12-branch.md#deferred-renderer-producer-atomics)
 for raw operand/status, loss, timing, racy metadata and slot-reuse limits.
+
+The recorder mode requires the source-qualified configure_ex extension. It also
+retains unselected changed-word PUTLLC writers as raw evidence; only the two
+producer identities and guarded policy context receive qualified labels. Its
+bounded queue view has at most32 raw headers and first-three-entry numeric job
+metadata. These additions change neither guest state nor the default-off mode.

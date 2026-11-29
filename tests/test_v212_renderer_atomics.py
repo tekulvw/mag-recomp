@@ -11,6 +11,8 @@ ROOT=Path(__file__).resolve().parents[1]
 ABI='''#pragma once
 #include <stdint.h>
 #define PS3_SPU_ATOMIC_RECORD_VERSION 1u
+#define PS3_SPU_ATOMIC_RECORD_HAS_CONFIGURE_EX 1u
+#define PS3_SPU_ATOMIC_RECORD_INCLUDE_OTHER_PUT_WORD_CHANGES 1u
 #define PS3_SPU_ATOMIC_RECORD_CAPACITY 256u
 #define PS3_SPU_ATOMIC_RECORD_MAX_IMAGES 4u
 extern "C" {
@@ -25,7 +27,7 @@ struct ps3_spu_atomic_record_snapshot_data {
  uint64_t first_sequence,last_sequence,published,dropped,overwritten;
  ps3_spu_atomic_record_entry records[256];
 };
-int ps3_spu_atomic_record_configure(uint32_t,const uint32_t*,uint32_t);
+int ps3_spu_atomic_record_configure_ex(uint32_t,const uint32_t*,uint32_t,uint32_t);
 int ps3_spu_atomic_record_snapshot(ps3_spu_atomic_record_snapshot_data*);
 }
 '''
@@ -55,22 +57,22 @@ class RendererAtomicTests(unittest.TestCase):
             out=Path(directory)
             (out/'mag_v212_renderer_atomic_guards.h').write_text('''#pragma once
 static constexpr RendererAtomicGuard renderer_atomic_guards[] = {
- {0x100,16,0x88201fb960ff6465ULL},{0x200,16,0x88201fb960ff6465ULL}};
+ {0x100,16,0x88201fb960ff6465ULL},{0x200,16,0x88201fb960ff6465ULL},{0x300,16,0x88201fb960ff6465ULL}};
 ''')
             platform=out/'runtime/platform';platform.mkdir(parents=True)
             (platform/'win32_compat.h').write_text(PLATFORM)
             sdk=out/'runtime/spu';sdk.mkdir(parents=True)
-            for available in (False,True):
+            for available in (False,'old-api',True):
                 header=sdk/'spu_atomic_record.h'
-                if available:header.write_text(ABI)
-                binary=out/('with-api' if available else 'without-api')
+                if available:header.write_text(ABI if available is True else ABI.replace('#define PS3_SPU_ATOMIC_RECORD_HAS_CONFIGURE_EX 1u',''))
+                binary=out/('with-api' if available is True else str(available)+'-without-ex')
                 args=['c++','-std=c++17','-pthread','-I',str(out),'-I',str(ROOT/'src'),
                     str(source),str(ROOT/'tests/v212_renderer_atomics_fixture.cpp'),'-o',str(binary)]
-                if available:args.insert(1,'-DFIXTURE_ATOMIC_API=1')
+                if available is True:args.insert(1,'-DFIXTURE_ATOMIC_API=1')
                 subprocess.run(args,check=True)
-                cases=('off','zero','invalid-flag','missing') if not available else (
+                cases=('off','zero','invalid-flag','missing') if available is not True else (
                     'off','zero','invalid-flag','capture','bound','filtered','guard','configure-error',
-                    'snapshot-error','bad-count','bad-sequence','wrong-config','metadata','unmapped','bad-slot','bad-builder','bad-userdata','bad-array','not-admitted','noaccess','zero-region','bad-region','unmapped-slot','bad-bytes','bad-self')
+                    'snapshot-error','bad-count','bad-sequence','wrong-config','metadata','unmapped','bad-slot','bad-builder','bad-userdata','bad-array','not-admitted','noaccess','zero-region','bad-region','unmapped-slot','bad-bytes','bad-self','policy','policy-get','policy-other-context','policy-other-resident','queue-cap','queue-array-mismatch','queue-selector-change','queue-bad-handle','wrong-record-word','wrong-record-line')
                 for mode in cases:
                     with self.subTest(api=available,mode=mode):
                         result=subprocess.run([str(binary),mode],capture_output=True,text=True)
@@ -86,24 +88,45 @@ static constexpr RendererAtomicGuard renderer_atomic_guards[] = {
                             self.assertIn('prior_get_sequence=1 delta_u32_mod=0x00020000 delta_hi16_mod=2 delta_is_proposal=1',result.stderr)
                         elif mode in ('metadata','unmapped','bad-slot','bad-builder','bad-userdata','bad-array','not-admitted','noaccess','zero-region','bad-region','unmapped-slot','bad-bytes','bad-self'):
                             self.assertEqual(len(records),3)
-                            self.assertEqual(result.stderr.count(' descriptor_ea='),0 if mode in ('unmapped','not-admitted','noaccess','zero-region','bad-region','unmapped-slot','bad-bytes','bad-self') else 1)
+                            self.assertEqual(result.stderr.count(' descriptor_ea='),0 if mode in ('unmapped','not-admitted','noaccess','zero-region','bad-region','unmapped-slot','bad-bytes','bad-self','queue-cap','queue-array-mismatch','queue-selector-change','queue-bad-handle') else 1)
                             if mode=='metadata':
                                 self.assertIn('words=11223344,FFFF0605,00000003,AABBCCDD',result.stderr)
-                                self.assertEqual(result.stderr.count(' prior_header_index='),3)
+                                self.assertEqual(result.stderr.count(' prior_header_index='),22)
+                                self.assertIn('writer_array=0x00003000 selected_array=0x00003000 writer_matches_selected=1 submitted_before=22 next_before=3',result.stderr)
                                 self.assertIn('builder=0x0176A430',result.stderr)
                                 self.assertIn('gather_words=00000100,00004180,00000010,01768910',result.stderr)
                                 self.assertIn('userdata_words=01768910,00000000',result.stderr)
-                            if mode in ('bad-builder','bad-slot','unmapped','bad-array','noaccess','zero-region','bad-region','unmapped-slot','bad-bytes','bad-self'):
+                            if mode in ('bad-builder','bad-slot','unmapped','bad-array','noaccess','zero-region','bad-region','unmapped-slot','bad-bytes','bad-self','queue-cap','queue-array-mismatch','queue-selector-change','queue-bad-handle'):
                                 self.assertNotIn('gather_words=',result.stderr)
                             if mode=='bad-userdata':self.assertNotIn('userdata_words=',result.stderr)
+                        elif mode.startswith('policy'):
+                            self.assertEqual(len(records),2 if mode=='policy-get' else 3,result.stderr)
+                            if mode=='policy':
+                                self.assertIn('context_image=379826064 resident_code=0',records[1])
+                                self.assertIn('prior_get_sequence=0',records[1])
+                                self.assertIn('pair_candidate=0',records[1])
+                            elif mode=='policy-get':self.assertNotIn('resident_code=0',result.stderr)
+                            else:self.assertIn('qualification=raw_unqualified',records[1])
+                        elif mode in ('queue-cap','queue-array-mismatch','queue-selector-change','queue-bad-handle'):
+                            self.assertEqual(len(records),3)
+                            if mode=='queue-cap':
+                                self.assertEqual(result.stderr.count(' prior_header_index='),32)
+                                self.assertIn('header_cap=32 header_count=32 truncated=1',result.stderr)
+                            if mode=='queue-array-mismatch':self.assertIn('writer_matches_selected=0',result.stderr)
+                            if mode=='queue-selector-change':self.assertIn('queue_changed=1',result.stderr)
+                            if mode=='queue-bad-handle':self.assertIn('writer_valid=0',result.stderr)
+                        elif mode in ('wrong-record-word','wrong-record-line'):
+                            self.assertEqual(len(records),2,result.stderr)
+                            self.assertIn('filtered=1',result.stderr)
                         elif mode=='bound':
                             self.assertEqual(len(records),256,result.stderr)
                             self.assertIn(' record_seq=45 ',records[0])
                             self.assertIn(' record_seq=300 ',records[-1])
                             self.assertIn('overwritten=44',result.stderr)
                         elif mode=='filtered':
-                            self.assertEqual(len(records),2,result.stderr)
-                            self.assertNotIn('resident_code=999',result.stderr)
+                            self.assertEqual(len(records),3,result.stderr)
+                            self.assertIn('qualification=raw_unqualified',records[1])
+                            self.assertIn('resident_code=999',records[1])
                         else:self.assertEqual(records,[],result.stderr)
                         self.assertNotIn('decoded_K',result.stderr)
 
@@ -143,7 +166,7 @@ static constexpr RendererAtomicGuard renderer_atomic_guards[] = {
         from tools import v212_renderer_atomics as tool
         profile=tool.load_profile()
         self.assertEqual(profile['word_ea'],0x01768914)
-        self.assertEqual([m['code_image_id'] for m in profile['modules']],[308268075,407581476])
+        self.assertEqual([m['code_image_id'] for m in profile['modules'][:2]],[308268075,407581476])
         self.assertEqual(profile['modules'][0]['sha256'],'25fcc2bfde6a6825a737c942bd36db0b62a66346d539d048150ee59774c314aa')
         self.assertEqual(profile['modules'][1]['sha256'],'84b3324dc89e348d24d53fb172c79e3f08cdb4118dc453bcdc2b5c12042ef29d')
         self.assertIn('renderer_atomic_guards',tool.guard_header(profile))

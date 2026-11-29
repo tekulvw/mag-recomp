@@ -13,8 +13,8 @@ extern "C" unsigned long long ps3_qpc_us(void) {return 4000000;}
 static const char* mode;
 static unsigned configured,snapshots;
 #ifdef FIXTURE_ATOMIC_API
-extern "C" int ps3_spu_atomic_record_configure(uint32_t ea,const uint32_t* ids,uint32_t count) {
-    ++configured;assert(ea==0x1768914 && count==2 && ids[0]==308268075 && ids[1]==407581476);
+extern "C" int ps3_spu_atomic_record_configure_ex(uint32_t ea,const uint32_t* ids,uint32_t count,uint32_t flags) {
+    ++configured;assert(flags==1);assert(ea==0x1768914 && count==2 && ids[0]==308268075 && ids[1]==407581476);
     errno=EIO;
     return !std::strcmp(mode,"configure-error") ? -1 : 0;
 }
@@ -34,7 +34,15 @@ extern "C" int ps3_spu_atomic_record_snapshot(ps3_spu_atomic_record_snapshot_dat
         r.spu_id=3;r.context_image_id=12;r.code_image_id=308268075;r.ctx_pc=0x4670;r.r0_link=0x45f8;
         r.wid=6;r.gpr3=3;r.gpr4=4;r.gpr6=6;r.gpr7=7;r.gpr8=8;r.gpr9=9;r.gpr13=13;r.gpr80=80;
     }
+    if(!std::strncmp(mode,"policy",6)) {
+        auto& r=data->records[1];r.code_image_id=0;r.context_image_id=379826064;
+        if(!std::strcmp(mode,"policy-get"))r.cmd=0xd0;
+        if(!std::strcmp(mode,"policy-other-context"))r.context_image_id=1;
+        if(!std::strcmp(mode,"policy-other-resident"))r.code_image_id=999;
+    }
     if(!std::strcmp(mode,"filtered"))data->records[1].code_image_id=999;
+    if(!std::strcmp(mode,"wrong-record-word"))data->records[1].word_ea+=4;
+    if(!std::strcmp(mode,"wrong-record-line"))data->records[1].line_ea+=128;
     if(!std::strcmp(mode,"bad-count"))data->count=257;
     if(!std::strcmp(mode,"bad-sequence"))data->records[1].sequence=1;
     if(!std::strcmp(mode,"wrong-config"))data->word_ea+=4;
@@ -72,6 +80,8 @@ int main(int argc,char**argv) {
     put(0x42a0,0x00160000);put(0x42a4,0x1768c00);
     put(0x4100,0x100);put(0x4104,0x4180);put(0x4108,0x10);put(0x410c,0x1768910);
     put(0x4180,0x12345678);put(0x4020,0x1768910);put(0x4024,0);
+    put(0x2008,3);put(0x203c,0x3000);put(0x2070,!std::strcmp(mode,"queue-cap")?0x00640003:0x00160003);
+    put(0x2520,!std::strcmp(mode,"queue-array-mismatch")?0x8000:0x3000);
     const auto before=bytes;
     errno=E2BIG;int status=mag_v212_renderer_atomics_init();assert(errno==E2BIG);
     bool off=!std::strcmp(mode,"off")||!std::strcmp(mode,"zero")||!std::strcmp(mode,"invalid-flag");
@@ -82,7 +92,7 @@ int main(int argc,char**argv) {
 #else
     assert(status==(off?0:-1));
 #endif
-    for(unsigned i=0;i<10;++i) {errno=E2BIG;mag_v212_renderer_atomics_dump(2000000,0x1000,22,0x2000,!std::strcmp(mode,"metadata")||!std::strcmp(mode,"unmapped")||!std::strcmp(mode,"bad-slot")||!std::strcmp(mode,"bad-builder")||!std::strcmp(mode,"bad-userdata")||!std::strcmp(mode,"bad-array"),!std::strcmp(mode,"bad-array")?0xfffffff0:0x3000);assert(errno==E2BIG);}
+    for(unsigned i=0;i<10;++i) {errno=E2BIG;mag_v212_renderer_atomics_dump(2000000,0x1000,22,!std::strcmp(mode,"queue-bad-handle")?0xfffffff0:0x2500,0x2000,!std::strcmp(mode,"metadata")||!std::strcmp(mode,"unmapped")||!std::strcmp(mode,"bad-slot")||!std::strcmp(mode,"bad-builder")||!std::strcmp(mode,"bad-userdata")||!std::strcmp(mode,"bad-array"),!std::strcmp(mode,"bad-array")?0xfffffff0:0x3000,!std::strcmp(mode,"queue-selector-change")?2:3);assert(errno==E2BIG);}
     assert(before==bytes);
     if(off)assert(configured==0 && snapshots==0);
 #ifdef FIXTURE_ATOMIC_API

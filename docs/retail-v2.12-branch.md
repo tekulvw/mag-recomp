@@ -422,23 +422,31 @@ coherence schemes, scheduler overrides and opt-in SPU fast switches absent.
 
 `tools.v212_interactive_harness run --trace-renderer-producer-atomics` selects a
 separate default-off diagnostic. It requires the exact engine, both qualified
-producer modules, a source-bound native receipt, and the reviewed generic SDK
+producer modules and the qualified original policy module, a source-bound native receipt, and the reviewed generic SDK
 atomic-recorder API. It is exclusive with the full writer trace and both path
 controls, rejects the120-second intro mode, and retains the ordinary60-second
 owned deadline and8MiB console limit. It implies `--trace-wws-fence` and records
 that implication in the session and result. It enables neither host sockets nor
 PPU watches, page guards, scheduler overrides or different input behavior.
 
-Before guest threads, the title adapter configures the generic recorder once for
+Before guest threads, the title adapter configures the generic recorder through
+the required version1 configure_ex extension once for
 wordEA `0x01768914` and resident code IDs308268075/407581476. The loaded original
 modules and metadata qualification are verified against
 [the exact profile](../profiles/retail-v2.12-renderer-atomics.json). Old SDKs still
-build and run with the diagnostic off; requesting it without the API fails closed.
+build and run with the diagnostic off; requesting it without the configure_ex
+capability fails closed.
 The harness checks the SDK implementation sources before launch and rehashes them
 after the owned run. Source registration does not establish runtime acceptance.
 
-The SDK retains the last256 publication tickets from those two resident programs,
-with no time window and no hot printing. At the first qualified250ms fence stall,
+The SDK retains the last256 publication tickets from those two resident programs
+and unselected PUTLLC attempts whose proposed watched word differs from their
+matching-line reservation snapshot. Unselected GET/UC operations and unchanged
+proposals remain excluded. Attempts with invalidated reservations can still be
+recorded, with their actual failure status. The adapter labels code0/context379826064
+as the source-qualified policy context and retains other admitted PUTLLC writers
+as raw_unqualified evidence, without operand decoding.
+There is no time window or hot printing. At the first qualified250ms fence stall,
 the adapter snapshots once and prints at most256 numeric records, retained window
 bounds and loss/overwrite/skipped counters. These are first/last retained records,
 not first-ever history. Snapshot copying can skip busy or overwritten slots and
@@ -450,8 +458,12 @@ as candidate proposed-minus-returned arithmetic only. It does not decode K,
 claim a committed delta, infer underflow, or prove the absence of other writers.
 Recording, snapshotting and printing can still perturb timing.
 
-The same one-time dump reads three prior raw headers (indices0–2) from the admitted
-selected array. Type1 permits only a16-aligned, nonzero, mapped jobslot of0x2B0
+The same one-time dump reads min(observed submitted marker,32) raw headers from
+the admitted selected array, with an explicit cap/truncation field. It compares
+the validated handle+0x20 PPU writer-array pointer with that selected array and
+logs submitted/next/selector values before and after the bounded copy. Changes
+are reported; unchanged values are not an atomic-snapshot proof. Narrow type1
+job metadata remains limited to the first three entries (indices0–2). Type1 permits only a16-aligned, nonzero, mapped jobslot of0x2B0
 bytes and an encoded byte count at most0x100. It copies numeric queued-header,
 builder, userdata-address, self, token and handle fields. Only the exact qualified
 builder plus self==recordEA admit two gather pairs and one prefix word; userdata
