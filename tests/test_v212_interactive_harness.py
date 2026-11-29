@@ -487,7 +487,8 @@ class InteractiveHarnessTests(unittest.TestCase):
             framework=json.loads(fixture.framework_path.read_text())
             for name in ('allowed_runtime_revisions','strict_runtime_revisions','strict_hle_runtime_revisions'):
                 framework[name]=[revision]
-            for role in ('runtime','runtime-v212'):framework['ps3recomp'][role]['commit']=revision
+            for role in ('runtime','runtime-v212'):
+                if role in framework['ps3recomp']:framework['ps3recomp'][role]['commit']=revision
             fixture.framework_path.write_text(json.dumps(framework))
             fixture.receipt['sdk_revision']=revision
             fixture.receipt['framework']={'sha256':sha256_file(fixture.framework_path)}
