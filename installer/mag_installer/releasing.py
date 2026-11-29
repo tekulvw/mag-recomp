@@ -26,6 +26,7 @@ import tempfile
 import unicodedata
 import zipfile
 
+from . import minisign
 from .distribution import SHIPPABLE_FILES, bundle
 from .model import InstallerError, Profile, host_key, relative_path
 from .platforms import publish_directory
@@ -499,9 +500,54 @@ def verify_artifact(artifact, root):
     return provenance
 
 
-def verify_set(directory, root, version=None, source_revision=None, preview=False):
+SIGNATURE = 'SHA256SUMS.txt.minisig'
+
+
+def _trusted_keys(root, preview, public_key, trusted_keys):
+    """The keys a set's signature is checked against: committed for a release, given for a preview."""
+    try:
+        if preview:
+            if public_key is None:
+                raise InstallerError('A preview set signature is checked only against a given --public-key')
+            path = Path(public_key)
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > 1024:
+                raise InstallerError('The preview public key must be an ordinary .pub file')
+            return [minisign.parse_public_key(path.read_bytes())]
+        keys = minisign.load_trusted_keys(trusted_keys if trusted_keys is not None
+                                          else Path(root).parent / 'profiles' / 'update-signing.json')
+    except minisign.MinisignError as exc:
+        raise InstallerError(f'Cannot read the signing keys: {exc}') from exc
+    if not keys:
+        raise InstallerError('profiles/update-signing.json lists no public keys to check the signature with')
+    return keys
+
+
+def _verify_signature(directory, sums_data, keys, kind, version, source_revision):
+    path = directory / SIGNATURE
+    if path.stat().st_size > minisign.MAX_SIGNATURE_BYTES:
+        raise InstallerError('The set signature is unexpectedly large')
+    try:
+        comment = minisign.verify(sums_data, path.read_bytes(), keys)
+        minisign.check_trusted_comment(comment, kind, version, source_revision)
+    except minisign.MinisignError as exc:
+        raise InstallerError(f'The set signature does not verify: {exc}') from exc
+    signature = minisign.parse_signature(path.read_bytes())
+    return {'key_id': minisign.key_id_hex(signature.key_id), 'trusted_comment': comment}
+
+
+def verify_set(directory, root, version=None, source_revision=None, preview=False, public_key=None,
+               trusted_keys=None):
+    """Check an exact installer set and write its SHA256SUMS.txt and RELEASE-ASSETS.json.
+
+    The set may also hold SHA256SUMS.txt.minisig. It is then verified over SHA256SUMS.txt: for a
+    release against profiles/update-signing.json (or `trusted_keys`), for a preview only against
+    `public_key` (a throwaway `.pub`), and its trusted comment must name this kind, version and
+    source commit. A `public_key` requires a preview set that carries a signature.
+    """
     directory, root = Path(directory), Path(root)
     if directory.is_symlink() or not directory.is_dir(): raise InstallerError('Release set directory must be ordinary')
+    if public_key is not None and not preview:
+        raise InstallerError('A release signature is checked only against the committed public keys')
     if not preview:
         _version(version)
         _revision(source_revision)
@@ -522,9 +568,16 @@ def verify_set(directory, root, version=None, source_revision=None, preview=Fals
         raise InstallerError('Release set target/version/source/kind binding differs')
     names = {artifact_name(version, target, preview) for target in TARGETS}
     base = names | {name + '.sha256' for name in names}
-    optional = {'SHA256SUMS.txt', 'RELEASE-ASSETS.json'}
-    if {path.name for path in children} - optional != base:
+    optional = {'SHA256SUMS.txt', 'RELEASE-ASSETS.json', SIGNATURE}
+    present = {path.name for path in children}
+    if present - optional != base:
         raise InstallerError('Unexpected, missing or nested file in the exact release set')
+    signed = SIGNATURE in present
+    if signed and 'SHA256SUMS.txt' not in present:
+        raise InstallerError('A set signature needs the SHA256SUMS.txt it signs')
+    if public_key is not None and not signed:
+        raise InstallerError('A --public-key was given but the set carries no signature')
+    keys = _trusted_keys(root, preview, public_key, trusted_keys) if signed else None
     sums = []
     for name in sorted(names):
         line = f'{_hash(directory / name)}  {name}\n'
@@ -542,9 +595,11 @@ def verify_set(directory, root, version=None, source_revision=None, preview=Fals
     manifest_path = directory / 'RELEASE-ASSETS.json'
     if manifest_path.exists() and manifest_path.read_bytes() != _json(manifest):
         raise InstallerError('Existing release attachment manifest differs')
+    # The signature is made after the manifest, so the manifest never lists it.
+    signature = _verify_signature(directory, sums_data, keys, kind, version, source_revision) if signed else None
     _same_or_new(sums_path, sums_data)
     _same_or_new(manifest_path, _json(manifest))
-    return manifest
+    return manifest if signature is None else manifest | {'signature': signature}
 
 
 def _packager_versions(root, target):
