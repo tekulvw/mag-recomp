@@ -1,4 +1,5 @@
 #include "mag_game_controls_mouse_aim.h"
+#include <algorithm>
 #include <cmath>
 #include <limits>
 namespace {
@@ -6,7 +7,10 @@ bool supported(MagMouseAimState state) {
     return state == MagMouseAimState::Basic || state == MagMouseAimState::Prone || state == MagMouseAimState::Sprint;
 }
 bool angular(double value) { return std::isfinite(value) && std::abs(value) <= std::numeric_limits<float>::max(); }
-bool modifier(double value) { return angular(value) && value >= 0; }
+// A damage modifier scales look by the soldier's condition: a fraction, a little above one at
+// most. Anything outside [0, MaxModifier] is not one (a register that did not hold it), so the
+// displacement is not delivered rather than scaled by it.
+bool modifier(double value) { return std::isfinite(value) && value >= 0 && value <= MagMouseAimMaxModifier; }
 }  // namespace
 bool MagGameControlsMouseAim::prepare(const MagMouseAimIdentity& id, double yaw, double pitch, double dt,
                                       bool rotation_allowed, bool mouse_owned) {
@@ -61,7 +65,8 @@ std::optional<double> MagGameControlsMouseAim::consume(const MagMouseAimIdentity
     if (!scale || !modifier(*scale)) return {};
     const double value = (yaw ? yaw_ : pitch_) * *scale;
     if (!angular(value) || value == 0) return {};
-    return value;
+    // One sample never turns a consumer by more than the step bound, whatever the motion.
+    return std::clamp(value, -MagMouseAimMaxStep, MagMouseAimMaxStep);
 }
 void MagGameControlsMouseAim::end(const MagMouseAimIdentity& id) {
     if (active_ && *active_ == id) cancel();

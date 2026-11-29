@@ -69,6 +69,10 @@ uint64_t now_ns() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+// The largest magnitude of a consumer's value the mouse adds to (radians or radians per frame); a
+// real angle or rate is far smaller, so anything beyond it is not one.
+constexpr double MaxLookBase = 1.0e6;
+
 // A sum that must stay a finite single-precision angle; the result is rounded to single precision.
 double single_sum(double base, double delta) {
     const double sum = base + delta;
@@ -312,7 +316,7 @@ struct MagGameControlsAdapter::State {
         bool on = [] { const char* v = std::getenv("MAG_GAME_CONTROLS_TRACE"); return v && *v && std::strcmp(v, "0"); }();
         std::chrono::steady_clock::time_point next{};
         unsigned routes{}, eligible{}, look_held{}, held_by_menu{}, mouse_eligible{}, motion_frames{}, prepares{},
-            prepare_motion{}, latched{}, consumer_seams{}, consumed{}, capture_on{}, capture_off{}, stick{}, seated{};
+            prepare_motion{}, latched{}, consumer_seams{}, consumed{}, unusable{}, capture_on{}, capture_off{}, stick{}, seated{};
         double dx{}, dy{};
     } look_trace;
     void trace_look() {
@@ -324,10 +328,10 @@ struct MagGameControlsAdapter::State {
             std::fprintf(stderr,
                          "[game-controls] trace look: routes=%u gameplay=%u look_held=%u held_by_menu=%u mouse_eligible=%u "
                          "motion_frames=%u (dx %.0f dy %.0f) prepared=%u with_motion=%u latched=%u consumer_seams=%u consumed=%u "
-                         "mouse lock requests on/off=%u/%u stick_look=%u seated=%u\n",
+                         "unusable=%u mouse lock requests on/off=%u/%u stick_look=%u seated=%u\n",
                          t.routes, t.eligible, t.look_held, t.held_by_menu, t.mouse_eligible, t.motion_frames, t.dx, t.dy,
-                         t.prepares, t.prepare_motion, t.latched, t.consumer_seams, t.consumed, t.capture_on, t.capture_off, t.stick,
-                         t.seated);
+                         t.prepares, t.prepare_motion, t.latched, t.consumer_seams, t.consumed, t.unusable, t.capture_on,
+                         t.capture_off, t.stick, t.seated);
         const bool on = t.on;
         t = LookTrace{};
         t.on = on;
@@ -1329,17 +1333,39 @@ struct MagGameControlsAdapter::State {
         const auto delta = latch.consume(*latch_identity, site, event == Hook::BasicPitch ? cpu.fpr[1] : 1.0);
         if (!delta) return;
         if (*delta != 0) ++look_trace.consumed;
+        // The game's own value the displacement is added to. One that is no plausible angle or
+        // rate (not finite, or beyond MaxLookBase) is left exactly as the game has it: the
+        // adapter never writes a value it cannot bound, and never cancels for the game's state.
+        std::optional<float> yaw;
+        uint64_t request = 0;
         if (event == Hook::BasicYaw) {
-            auto r = guest.reads();
-            const uint64_t request = uint64_t(actor_owner->actor) + ActorYawRequest;
-            const auto yaw = r.f32(request);
-            if (!yaw || !r.write_f32(request, float(single_sum(*yaw, *delta))))
-                throw std::runtime_error("cannot update the yaw request");
-        } else if (event == Hook::BasicPitch) {
-            cpu.fpr[31] = single_sum(cpu.fpr[31], *delta);
-        } else {
-            cpu.fpr[1] = single_sum(cpu.fpr[1], *delta);
+            request = uint64_t(actor_owner->actor) + ActorYawRequest;
+            yaw = guest.reads().f32(request);
+            if (!yaw) throw std::runtime_error("cannot read the yaw request");
         }
+        double& target = event == Hook::BasicPitch ? cpu.fpr[31] : cpu.fpr[1];
+        const double base = event == Hook::BasicYaw ? double(*yaw) : target;
+        if (!std::isfinite(base) || std::abs(base) > MaxLookBase) {
+            unusable_look(site, base, *delta);
+            return;
+        }
+        if (event == Hook::BasicYaw) {
+            if (!guest.reads().write_f32(request, float(single_sum(base, *delta))))
+                throw std::runtime_error("cannot update the yaw request");
+        } else {
+            target = single_sum(base, *delta);
+        }
+    }
+    // Once per site and session: the consumer's value the mouse could not be added to.
+    std::bitset<4> unusable_reported;
+    void unusable_look(MagMouseAimSite site, double base, double delta) {
+        ++look_trace.unusable;
+        const auto index = size_t(site);
+        if (unusable_reported[index]) return;
+        unusable_reported[index] = true;
+        static constexpr const char* names[] = {"basic yaw", "basic pitch", "sprint yaw", "sprint pitch"};
+        std::fprintf(stderr, "[game-controls] mouse look left the %s value alone: the game holds %g there, no angle "
+                             "the mouse can turn (displacement %g dropped)\n", names[index], base, delta);
     }
 
     // ---- Aim assist (7.6) --------------------------------------------------------------------

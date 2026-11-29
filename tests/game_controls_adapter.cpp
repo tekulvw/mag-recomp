@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -696,6 +697,56 @@ void mouse_look() {
     require(prepared(0, 40) == -0.001f, "vertical motion did not wake with the flipped sign");
     require(prepared(0, 0) == 0.0f, "a frame without motion wrote a wake input");
     require(prepared(-30, 0) == 0.001f, "the wake sign did not keep alternating");
+}
+
+// The mouse never writes a value it cannot bound into the game (7.5): a consumer value that is no
+// angle is left exactly as the game holds it, without cancelling, a damage modifier that is no
+// fraction is refused, and one sample's step is clamped to half a turn.
+void mouse_look_bounds() {
+    Harness h;
+    h.idle_tick();
+    mag_controls_set_window_capture(true, true);
+    const auto tick = [&](double dx, double dy, float request) {
+        mag_controls_push_relative_mouse(dx, dy);
+        h.m.putf(Actor + 0x188, request);
+        h.begin_tick();
+        h.enter_handler();
+        h.end_poll();
+        h.enter_actor();
+        h.cpu.gpr[30] = Logic;
+        h.cpu.gpr[31] = State;
+        h.cpu.fpr[31] = 1.0 / 30;
+        h.fire(Hook::Prepare);
+        require(h.status() == std::string("on-foot mouse prepared"), "mouse not prepared");
+        h.cpu.gpr[3] = Actor;
+        h.cpu.lr = 0x0061E7B4;
+        h.fire(Hook::YawRateEnter);
+        h.cpu.fpr[1] = 1.0;
+        h.fire(Hook::YawDamage);
+        h.fire(Hook::YawRateExit);
+        h.cpu.gpr[3] = Actor;
+        h.fire(Hook::BasicYaw);
+        h.cpu.gpr[31] = Actor;
+    };
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    tick(100, 40, nan);
+    require(std::isnan(h.m.getf(Actor + 0x188)), "a yaw request that is no angle was changed");
+    h.cpu.fpr[31] = std::numeric_limits<double>::infinity();
+    h.cpu.fpr[1] = 1.0;
+    require(!h.fire(Hook::BasicPitch) && std::isinf(h.cpu.fpr[31]), "a pitch that is no angle was changed");
+    require(h.status() == std::string("on-foot mouse prepared"), "the game's own value cancelled the adapter");
+    h.end_tick();
+    tick(100, 40, 3.0e7f);
+    require(h.m.getf(Actor + 0x188) == 3.0e7f, "a yaw request beyond any angle was changed");
+    h.cpu.fpr[31] = 0.5;
+    h.cpu.fpr[1] = 1.0e30;  // No damage modifier: the register did not hold one.
+    h.fire(Hook::BasicPitch);
+    require(h.cpu.fpr[31] == 0.5, "pitch scaled by a modifier that is no fraction");
+    h.end_tick();
+    // A flick far beyond half a turn in one sample turns half a turn.
+    tick(1.0e9, 0, 0.25f);
+    require(h.m.getf(Actor + 0x188) == float(0.25 - 3.14159265358979323846), "one sample turned more than half a turn");
+    h.end_tick();
 }
 
 void aim_assist() {
@@ -1881,7 +1932,7 @@ int main(int argc, char** argv) {
     const std::map<std::string, void (*)()> scenarios = {
         {"owner", owner_resolution}, {"lists", malformed_lists}, {"routes", routes}, {"tick", full_tick},
         {"route", route_recognition},
-        {"mouse", mouse_look},       {"assist", aim_assist},     {"lifecycle", lifecycle},
+        {"mouse", mouse_look},       {"mouse-bounds", mouse_look_bounds}, {"assist", aim_assist},     {"lifecycle", lifecycle},
         {"threads", threads_and_errors}, {"snapshot", update_snapshot}, {"menu", menu_holds_look},
         {"withdrawn", withdrawn_frame},
         {"menu-pad", menu_keyboard_pad}, {"menu-look-pad", menu_holding_look_gets_the_pad}, {"menu-r3", menu_r3_kill_self}, {"situational", situational_actions}, {"closed-menu-confirm", closed_menu_never_sees_confirm}, {"downed-x", downed_x_bleeds_out}, {"unread-presses", unread_presses_are_spent}, {"menu-unread-presses", menu_unread_presses_are_spent}, {"census", census},

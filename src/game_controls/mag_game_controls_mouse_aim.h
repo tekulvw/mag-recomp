@@ -8,6 +8,12 @@ enum class MagMouseAimState : uint8_t { Basic = 1, Prone = 18, Sprint = 23 };
 enum class MagMouseAimSite { BasicYaw, BasicPitch, SprintYaw, SprintPitch };
 enum class MagMouseModifierSite { YawRateDamage, SprintPitchDamage };
 
+// Bounds of what the latch delivers (docs/native-controls.md, 7.5): a damage modifier above
+// MaxModifier is refused, and one sample's displacement at one consumer is clamped to +-MaxStep
+// radians (half a turn).
+inline constexpr double MagMouseAimMaxModifier = 16.0;
+inline constexpr double MagMouseAimMaxStep = 3.14159265358979323846;
+
 struct MagMouseAimIdentity {
     uint64_t process_session{}, input_sample{}, outer_epoch{}, capture_generation{};
     uint32_t actor_handle{}, actor{}, logic{}, controller{}, state{};
