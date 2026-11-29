@@ -582,14 +582,17 @@ The prepared news validator must prove both guarded NewsURL carriers, the exact
 receipt. It preserves the existing strict archive/settings validator. The
 harness matches that prepared route to owner GO, retains the chain receipt and
 SDK source hashes, verifies them at handoff, and rehashes all inputs after cleanup.
-Only the exact published SDK202 HTTP source/header capability permits this mode;
+Only the exact published SDK202 HTTP transport, policy header and URI-parser
+source capability permits this mode;
 whole-runtime source authority remains independently validated.
 
 The launcher always sets capture1. The selected engine sets capture0 and only
 the exact local-method/host/port/path policy. All inherited HTTP policy variables
 are dropped. Capture1 takes precedence in the SDK. The policy admits no body,
 DNS, credentials, query, fragment or automatic redirect; denied requests retain
-the explicit pre-network exit85 outcome. Session/result metadata records the
+the explicit pre-network exit85 outcome at SendRequest. The qualified
+ParseUri boundary rejects fragments with its normal INVALID_URI result before
+query/fill writes; that API error is not a successful HTTP request. Session/result metadata records the
 policy for each phase rather than claiming both phases are capture-only.
 The existing180-second total, shared8MiB, D1/focus/ownership, selected account,
 optional bounded recorder and cleanup contracts remain in force. No API success,
