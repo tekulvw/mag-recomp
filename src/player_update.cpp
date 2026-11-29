@@ -33,7 +33,7 @@ std::string lower(std::string s) {
     for (auto &c : s) c = char(std::tolower((unsigned char)c));
     return s;
 }
-std::string format(const char *pattern, const std::string &a, const std::string &b = {}) {
+std::string fill_in(const char *pattern, const std::string &a, const std::string &b = {}) {
     std::string out, args[2] = {a, b};
     int next = 0;
     for (const char *p = pattern; *p; ++p) {
@@ -812,16 +812,16 @@ View view(const Config *config, const State &state, long long now, bool setup, b
     if (v.available) {
         const std::string version = state.tag.substr(1);
         v.page = state.page;
-        v.status = setup ? format(MAG_UPDATE_AVAILABLE_ROW, version, config->version) : format(MAG_UPDATE_IN_GAME, version);
+        v.status = setup ? fill_in(MAG_UPDATE_AVAILABLE_ROW, version, config->version) : fill_in(MAG_UPDATE_IN_GAME, version);
         v.banner = setup && (now >= state.later_at + later_interval || now < state.later_at);
-        v.title = format(MAG_UPDATE_BANNER_TITLE, version);
-        v.detail = format(MAG_UPDATE_BANNER_DETAIL, config->version);
-        v.update_label = format(MAG_UPDATE_NOW, std::to_string(config->minutes));
+        v.title = fill_in(MAG_UPDATE_BANNER_TITLE, version);
+        v.detail = fill_in(MAG_UPDATE_BANNER_DETAIL, config->version);
+        v.update_label = fill_in(MAG_UPDATE_NOW, std::to_string(config->minutes));
     } else if (checking) v.status = MAG_UPDATE_CHECKING;
     else if (state.status == "failed") v.status = MAG_UPDATE_FAILED;
     else if (state.error == "rate limited by GitHub") v.status = MAG_UPDATE_RATE_LIMITED;
     else if (state.status == "up_to_date" && state.checked_version == config->version)
-        v.status = format(MAG_UPDATE_UP_TO_DATE, config->version, ago(std::max(0ll, now - state.last_check)));
+        v.status = fill_in(MAG_UPDATE_UP_TO_DATE, config->version, ago(std::max(0ll, now - state.last_check)));
     else v.status = enabled ? MAG_UPDATE_NOT_CHECKED : MAG_UPDATE_OFF;
     if (checking) v.status = v.available ? v.status : std::string(MAG_UPDATE_CHECKING);
     return v;
