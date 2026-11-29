@@ -113,7 +113,7 @@ def _undo_step(data, report, member):
     size = report.get('source_bytes')
     if type(size) is not int or not 32 <= size < len(data):
         raise ValueError('News append chain source size changed')
-    entries, names, _, start, width, bs = psarc.parse(data)
+    entries, names, extract, start, width, bs = psarc.parse(data)
     if names.count(member) != 1:
         raise ValueError('News append chain member changed')
     target = names.index(member)+1; index, _, offset, count = entries[target]
@@ -138,6 +138,17 @@ def _undo_step(data, report, member):
     restored = bytes(restored)
     if psarc.digest(restored) != report.get('source_sha256'):
         raise ValueError('News append chain source identity changed')
+    before_entries, before_names, before_extract, *_ = psarc.parse(restored)
+    if (before_names != names or report.get('entry') != target or
+            report.get('members_verified') != len(entries) or
+            report.get('unrelated_members_unchanged') != len(entries)-1 or
+            report.get('before_member_sha256') != psarc.digest(before_extract(target)) or
+            report.get('after_member_sha256') != psarc.digest(extract(target)) or
+            report.get('old_payload_offset') != before_entries[target][2] or
+            report.get('new_payload_offset') != size or
+            report.get('appended_compressed_bytes') != stored or
+            (member == COMPILED and report.get('blocks_replaced') != count)):
+        raise ValueError('News append step member proof changed')
     return restored
 
 
