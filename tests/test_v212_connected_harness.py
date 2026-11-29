@@ -111,21 +111,24 @@ assert {k:v for k,v in os.environ.items() if k.startswith('PS3RECOMP_HTTP_LOCAL_
             with self.subTest(selected=selected,receipt=receipt),self.assertRaises(ValueError):
                 module.probe(*([Path('/unused')]*9),local_news_http=selected,news_receipt=receipt)
 
-    def test_local_http_component_requires_both_files_even_for_capture(self):
+    def test_local_http_component_requires_all_files_even_for_capture(self):
         module=self.module()
         with tempfile.TemporaryDirectory() as td:
-            sdk=Path(td);source=sdk/'http.c';header=sdk/'policy.h'
-            source.write_bytes(b'synthetic transport');header.write_bytes(b'synthetic policy')
-            sources={source.name:boot.sha256_file(source),header.name:boot.sha256_file(header)}
+            sdk=Path(td);source=sdk/'http.c';header=sdk/'policy.h';utility=sdk/'uri.c'
+            files={source:b'synthetic transport',header:b'synthetic policy',utility:b'synthetic URI parser'}
+            for path,payload in files.items():path.write_bytes(payload)
+            sources={path.name:boot.sha256_file(path) for path in files}
             runtime=dict(sdk_path=str(sdk),sdk_revision='a'*40)
             route=dict(method='GET',scheme='http',host='127.0.0.1',port=80,path='/news/index.xml')
             with patch.object(module,'HTTP_CAPTURE_SOURCES',{'old.c':'0'*64}),patch.object(module,'HTTP_LOCAL_SOURCES',sources):
                 self.assertEqual(module.validate_http_capture_capability(runtime)['source_sha256'],sources)
                 self.assertEqual(module.validate_http_local_capability(runtime,route)['source_sha256'],sources)
-                header.write_bytes(b'changed')
-                for call in (lambda:module.validate_http_capture_capability(runtime),lambda:module.validate_http_local_capability(runtime,route)):
-                    with self.assertRaises(ValueError):call()
-                header.unlink()
+                for path,payload in files.items():
+                    path.write_bytes(b'changed')
+                    for call in (lambda:module.validate_http_capture_capability(runtime),lambda:module.validate_http_local_capability(runtime,route)):
+                        with self.subTest(file=path.name),self.assertRaises(ValueError):call()
+                    path.write_bytes(payload)
+                utility.unlink()
                 with self.assertRaises(ValueError):module.validate_http_local_capability(runtime,route)
 
     def test_local_news_rehashes_chain_and_sdk_and_rejects_handoff_tamper(self):

@@ -43,10 +43,11 @@ HTTP_CAPTURE_SOURCES = {
 
 # Exact published SDK semantic component; the whole runtime remains independently validated.
 HTTP_LOCAL_SOURCES = {
-    'libs/network/cellHttp.c':'68cda5e36fec8762fb9a18f98092a5d0246302cd6c70684fdb3664222d93abd7',
-    'libs/network/cellHttp_local_policy.h':'53bd764b5e387c12126ccf1b0799fc929d141c881cf1bc17e4c4c5b824e16f69'}
+    'libs/network/cellHttp.c':'b2605fea5a852dab2cebe923ba63e95b064b7b3d8ddefd88015024b62f582211',
+    'libs/network/cellHttp_local_policy.h':'056ea2c74dafb0d64104c051b3798936995ffcb5d914020420d9ed9808e09070',
+    'libs/network/cellHttpUtil.c':'234e6623bcac24a22525cdb2e643b057b2d4eebeb301cd874fe39e44f6042ed6'}
 HTTP_LOCAL_COMPONENT = dict(source_pr='https://github.com/tekulvw/ps3recomp/pull/202',
-    source_revision='3b6762fe637fa84fd3e0b34d7ee9e0bedadd7ebc',policy_version=1)
+    source_revision='20b5d47b7bedfacaad24aa2cd6612abe40e4d4e7',policy_version=1)
 
 
 def _http_sources(runtime, sources):
@@ -61,8 +62,8 @@ def _http_sources(runtime, sources):
 
 
 def validate_http_capture_capability(runtime):
-    # The new local-policy component preserves exact capture1 precedence. Both
-    # its production files must match even when only capture mode is selected.
+    # The new local-policy component preserves exact capture1 precedence. All
+    # three production files must match even when only capture mode is selected.
     for sources in (HTTP_CAPTURE_SOURCES, HTTP_LOCAL_SOURCES):
         try: qualified=_http_sources(runtime,sources)
         except ValueError: continue
@@ -97,7 +98,8 @@ def validate_http_local_capability(runtime,route):
     qualified=_http_sources(runtime,HTTP_LOCAL_SOURCES)
     return dict(mode='local_route_only',source_sha256=qualified,
         source_revision=runtime['sdk_revision'],component=dict(HTTP_LOCAL_COMPONENT),route=validate_http_local_route(route),
-        stop_exit_code=85,dns=False,request_body_bytes=0,redirects=False)
+        stop_exit_code=85,parse_uri_fragment_error=0x80711005,
+        dns=False,request_body_bytes=0,redirects=False)
 
 
 def validate_prepared_news(hdd,settings,receipt):
