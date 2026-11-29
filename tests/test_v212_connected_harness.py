@@ -44,6 +44,83 @@ class ConnectedHarnessTests(unittest.TestCase):
                 fixture.engine_elf, fixture.disc, fixture.hdd, fixture.settings,
                 fixture.ready, fixture.root/'connected', **kwargs)
 
+    def recorder_caps(self, fixture):
+        from tools import v212_renderer_atomics as atomics
+        from tools import v212_wws_fence_profile as fence
+        from tools.prepare_inputs import ROOT,sha256_file
+        native={name:sha256_file(ROOT/name) for name in atomics.SOURCES.values()}
+        fence_cap=dict(source_sha256={name:sha256_file(ROOT/name) for name in fence.CAPABILITY_SOURCES.values()},
+            snapshot_limit=8,minimum_wait_us=250000)
+        atomic_cap=dict(native_source_sha256=native,sdk_source_sha256={'runtime.c':sha256_file(fixture.sdk/'runtime.c')},
+            capacity=256,dump_count=1,trigger='qualified target gate',runtime_accepted=False)
+        return fence_cap,atomic_cap
+
+    def test_connected_recorder_is_engine_only_bounded_and_source_retained(self):
+        module=self.module()
+        code="import os\nassert os.environ['MAG_V212_RENDERER_PRODUCER_ATOMICS']=='1'\nassert os.environ['MAG_V212_WWS_FENCE_TRACE']=='1'\nassert os.environ['PS3RECOMP_HTTP_CAPTURE_ONLY']=='1'"
+        tail="assert 'MAG_V212_RENDERER_PRODUCER_ATOMICS' not in os.environ\nassert 'MAG_V212_WWS_FENCE_TRACE' not in os.environ"
+        fixture=self.fixture(engine_code=code,launcher_tail=tail)
+        fence,atomic=self.recorder_caps(fixture)
+        with patch.object(module,'validate_fence_capability',return_value=fence) as f, \
+             patch.object(module,'validate_renderer_atomic_capability',return_value=atomic) as a, \
+             patch.dict(os.environ,{'MAG_V212_RENDERER_PRODUCER_ATOMICS':'1','MAG_V212_WWS_FENCE_TRACE':'1'}), \
+             patch('socket.socket',side_effect=AssertionError('no network preflight')):
+            result=self.run_fixture(fixture,seconds=180,trace_renderer_producer_atomics=True)
+        self.assertEqual(result['errors'],[]);self.assertTrue(result['engine_process_started'])
+        self.assertEqual(result['engine_capture']['exit_code'],0)
+        self.assertTrue(result['trace_renderer_producer_atomics'] and result['trace_wws_fence'])
+        self.assertEqual(result['renderer_producer_atomic_observer'],atomic)
+        self.assertEqual(result['diagnostic_limits'],dict(scope='engine_only',total_deadline_seconds=180,shared_log_limit=boot.MAX_LOG_BYTES))
+        session=json.loads((fixture.root/'connected/session.json').read_text())
+        self.assertTrue(session['trace_renderer_producer_atomics'] and session['trace_wws_fence'])
+        self.assertEqual(session['renderer_producer_atomic_observer'],atomic)
+        self.assertEqual(f.call_count,2);self.assertEqual(a.call_count,2)
+        self.assertEqual(f.call_args.args,(fixture.engine_binary,))
+        self.assertEqual(a.call_args.args[0],fixture.engine_binary)
+        self.assertEqual(a.call_args.args[1]['sdk_path'],str(fixture.sdk))
+
+    def test_connected_recorder_default_off_and_rejects_missing_cap_before_launch(self):
+        module=self.module();fixture=self.fixture(engine_code="import os\nassert 'MAG_V212_RENDERER_PRODUCER_ATOMICS' not in os.environ\nassert 'MAG_V212_WWS_FENCE_TRACE' not in os.environ")
+        with patch.object(module,'validate_renderer_atomic_capability') as a,patch.object(module,'validate_fence_capability') as f, \
+             patch.dict(os.environ,{'MAG_V212_RENDERER_PRODUCER_ATOMICS':'1','MAG_V212_WWS_FENCE_TRACE':'1'}):
+            result=self.run_fixture(fixture,seconds=4)
+            a.assert_not_called();f.assert_not_called()
+        self.assertFalse(result['trace_renderer_producer_atomics']);self.assertIsNone(result['renderer_producer_atomic_observer'])
+        fixture=self.fixture();fence,_=self.recorder_caps(fixture)
+        with patch.object(module,'validate_fence_capability',return_value=fence), \
+             patch.object(module,'validate_renderer_atomic_capability',side_effect=ValueError('changed recorder source')), \
+             patch.object(module,'run_owned') as launch,patch.object(module,'supervise') as engine:
+            with self.assertRaisesRegex(ValueError,'recorder source'):
+                self.run_fixture(fixture,seconds=4,trace_renderer_producer_atomics=True)
+            launch.assert_not_called();engine.assert_not_called()
+        self.assertFalse((fixture.root/'connected').exists())
+
+    def test_connected_recorder_rehashes_after_run_and_rejects_nonboolean(self):
+        module=self.module();fixture=self.fixture();fence,atomic=self.recorder_caps(fixture)
+        original=module.supervise
+        def changed(*args,**kwargs):
+            result=original(*args,**kwargs);(fixture.sdk/'runtime.c').write_bytes(b'changed after engine');return result
+        with patch.object(module,'validate_fence_capability',return_value=fence), \
+             patch.object(module,'validate_renderer_atomic_capability',return_value=atomic), \
+             patch.object(module,'supervise',side_effect=changed):
+            result=self.run_fixture(fixture,seconds=4,trace_renderer_producer_atomics=True)
+        self.assertIn(str(fixture.sdk/'runtime.c'),result['input_changes_after_run']);self.assertTrue(result['errors'])
+        fixture=self.fixture();fence,atomic=self.recorder_caps(fixture)
+        fence['source_sha256']={};atomic['native_source_sha256']={}
+        native=fixture.sdk.parent/'native-observer.cpp';native.write_bytes(b'synthetic observer')
+        atomic['native_source_sha256']={native.name:boot.sha256_file(native)}
+        def changed_native(*args,**kwargs):
+            result=original(*args,**kwargs);native.write_bytes(b'changed after engine');return result
+        with patch.object(module,'ROOT',native.parent), \
+             patch.object(module,'validate_fence_capability',return_value=fence), \
+             patch.object(module,'validate_renderer_atomic_capability',return_value=atomic), \
+             patch.object(module,'supervise',side_effect=changed_native):
+            result=self.run_fixture(fixture,seconds=4,trace_renderer_producer_atomics=True)
+        self.assertIn(str(native),result['input_changes_after_run']);self.assertTrue(result['errors'])
+        for value in (None,1,'1'):
+            with self.subTest(value=value),self.assertRaises(ValueError):
+                module.probe(*([Path('/unused')]*9),trace_renderer_producer_atomics=value)
+
     def test_exact_strict_runtime_failures_are_not_cleanup_success(self):
         module=self.module()
         cases=[('[hle] UNRESOLVED NID 0x1234ABCD lr=0x00001000 r3..r6=0 0 0 0; halting\n',88,'unresolved_import'),
@@ -126,7 +203,7 @@ class ConnectedHarnessTests(unittest.TestCase):
 
     def test_cli_fails_strict_runtime_exit_but_timeout_remains_capture_only(self):
         module=self.module()
-        arguments=['connected','run']
+        arguments=['connected','run','--trace-renderer-producer-atomics']
         for name in ('launcher-binary','launcher-elf','engine-binary','engine-elf',
                      'disc-root','hdd-root','settings-receipt','owner-readiness','output'):
             arguments+=['--'+name,'fixture']
@@ -136,8 +213,9 @@ class ConnectedHarnessTests(unittest.TestCase):
                 errors=['engine runtime failure: unresolved_import (exit 88)'] if failure else [],
                 stop_reason='unresolved_import' if failure else 'engine_capture_stopped')
             with self.subTest(failure=failure), patch.object(module.sys,'argv',arguments), \
-                    patch.object(module,'probe',return_value=record), contextlib.redirect_stdout(io.StringIO()):
+                    patch.object(module,'probe',return_value=record) as run, contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(module.main(),1 if failure else 0)
+                self.assertIs(run.call_args.kwargs['trace_renderer_producer_atomics'],True)
 
     def test_http_capture_capability_requires_exact_present_source(self):
         module=self.module()
