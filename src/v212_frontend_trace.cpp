@@ -1,0 +1,140 @@
+#include "v212_frontend_trace.h"
+#include "ppu_recomp.h"
+#include <atomic>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+// Frontend command observer for the exact retail 2.12 mage_g image (ELF sha256
+// 705a6ec6...a2b3). It names the original command seams by address only and
+// copies no original code: each wrapper prints the command's arguments and then
+// calls the original handler unchanged, without guest writes.
+//
+// The 2.12 handlers are reached only through their OPDs, which the frontend's
+// command table binds to the names below; no direct branch reaches them. Their
+// arguments are an array of 16-byte script values (r4) and a count (r5). Unlike
+// v1, the value type is the word at +4: the handlers mask it with 0x8F and test
+// bit 0x40 of a string, which then holds a pointer to its character pointer at
+// +8 instead of the character pointer itself. The output keeps v1's format, so
+// a masked type of 4 prints as arg<i>.type=4 with its value.
+
+extern "C" {
+extern uint8_t* vm_base;
+extern uint32_t ppu_vm_size;
+void ppu_register_function(uint64_t, void (*)(ppu_context*));
+}
+void func_003490E0(ppu_context*);
+void func_00348918(ppu_context*);
+void func_00348744(ppu_context*);
+void func_0034839C(ppu_context*);
+void func_00348570(ppu_context*);
+
+namespace {
+constexpr uint32_t kCommandToc = 0x15fc994;
+constexpr unsigned kTypeMask = 0x8f, kStringType = 4, kIndirectString = 0x40;
+
+bool readable(uint64_t address, uint64_t length) {
+    const uint64_t end = ppu_vm_size ? ppu_vm_size : UINT64_C(0x100000000);
+    return vm_base && address && address < end && length <= end-address;
+}
+
+[[noreturn]] void reject(const char* hook, const char* reason) {
+    std::fprintf(stderr, "[mag-frontend] 2.12 frontend trace rejected: %s %s\n", hook, reason);
+    std::fflush(stderr);
+    std::_Exit(89);
+}
+
+struct Word { uint16_t offset; uint32_t value; };
+struct Hook {
+    const char* kind;
+    uint32_t code, opd, table_slot, name;
+    const char* command;
+    Word words[10];
+    void (*wrapper)(ppu_context*);
+};
+
+std::atomic<unsigned> records{0};
+
+void append(char* line, size_t size, size_t& used, const char* format, ...) {
+    if (used >= size) return;
+    va_list args;
+    va_start(args, format);
+    const int wrote = std::vsnprintf(line+used, size-used, format, args);
+    va_end(args);
+    if (wrote > 0) used = used+size_t(wrote) < size ? used+size_t(wrote) : size-1;
+}
+
+void trace(ppu_context* ctx, const char* kind, void (*original)(ppu_context*)) {
+    if (records.fetch_add(1, std::memory_order_relaxed) < 512) {
+        const uint32_t args = uint32_t(ctx->gpr[4]), count = uint32_t(ctx->gpr[5]);
+        char line[1536];
+        size_t used = 0;
+        append(line, sizeof line, used, "[mag-frontend] %s count=%u lr=%08X", kind, count, unsigned(ctx->lr));
+        for (unsigned i = 0; i < count && i < 8; ++i) {
+            const uint64_t value = uint64_t(args)+16*i;
+            if (!readable(value, 16)) break;
+            const unsigned raw = vm_read32(value+4), type = raw & kTypeMask;
+            append(line, sizeof line, used, " arg%u.type=%u", i, type);
+            if (type != kStringType) continue;
+            uint64_t data = vm_read32(value+8);
+            if ((raw & kIndirectString) && readable(data, 4)) data = vm_read32(data);
+            else if (raw & kIndirectString) data = 0;
+            char text[128]{};
+            for (unsigned j = 0; j+1 < sizeof text && readable(data+j, 1); ++j) {
+                const unsigned ch = vm_read8(data+j);
+                if (!ch) break;
+                text[j] = (ch >= 32 && ch < 127) ? char(ch) : '?';
+            }
+            append(line, sizeof line, used, " value=%s", text);
+        }
+        std::fprintf(stderr, "%s\n", line);
+    }
+    original(ctx);
+}
+
+void event(ppu_context* c) { trace(c, "event", func_003490E0); }
+void load(ppu_context* c) { trace(c, "load", func_00348918); }
+void unload(ppu_context* c) { trace(c, "unload", func_00348744); }
+void stop(ppu_context* c) { trace(c, "stop", func_0034839C); }
+void start(ppu_context* c) { trace(c, "start", func_00348570); }
+
+// The guarded words cover each entry, the per-command manager call and the
+// value-layout reads (type at +4, mask 0x8F, bit 0x40, indirect string) that
+// the observer relies on. The four package commands share one shape.
+#define PACKAGE_WORDS(call) {{0x000,0x80c29964},{0x004,0x7c0802a6},{0x008,0xf821ff61},{0x074,call}, \
+    {0x098,0x801e0004},{0x09c,0x3960008f},{0x11c,0x54000672},{0x128,0x813e0008},{0x12c,0x80890000},{0x1d0,0x4bfffe5c}}
+const Hook hooks[] = {
+    {"event", 0x3490e0, 0x15ad0c0, 0x15f6408, 0x1226030, "Cmd_CallUIEvent",
+        {{0x000,0x2f850000},{0x004,0x7c0802a6},{0x008,0xf821fe21},{0x038,0x80040004},{0x03c,0x3900008f},
+         {0x040,0x7c004038},{0x044,0x2f800004},{0x124,0x55200672},{0x130,0x812a0004},{0x134,0x80090000}}, event},
+    {"load", 0x348918, 0x15ad0a8, 0x15f633c, 0x1225ec0, "Cmd_LoadUIPackage", PACKAGE_WORDS(0x4800b159), load},
+    {"unload", 0x348744, 0x15ad0a0, 0x15f6344, 0x1225ed8, "Cmd_UnloadUIPackage", PACKAGE_WORDS(0x4800b2a9), unload},
+    {"stop", 0x34839c, 0x15ad090, 0x15f6354, 0x1225f08, "Cmd_StopUIPackage", PACKAGE_WORDS(0x4800b5cd), stop},
+    {"start", 0x348570, 0x15ad098, 0x15f634c, 0x1225ef0, "Cmd_StartUIPackage", PACKAGE_WORDS(0x4800a0ed), start},
+};
+#undef PACKAGE_WORDS
+
+void verify(const Hook& hook) {
+    for (const Word& word : hook.words)
+        if (!readable(hook.code+word.offset, 4) || vm_read32(hook.code+word.offset) != word.value)
+            reject(hook.kind, "instruction identity mismatch");
+    if (!readable(hook.opd, 8) || vm_read32(hook.opd) != hook.code || vm_read32(hook.opd+4) != kCommandToc)
+        reject(hook.kind, "descriptor identity mismatch");
+    if (!readable(hook.table_slot, 8) || vm_read32(hook.table_slot) != hook.name ||
+        vm_read32(hook.table_slot+4) != hook.opd)
+        reject(hook.kind, "command table identity mismatch");
+    const size_t length = std::strlen(hook.command);
+    if (!readable(hook.name, length+1)) reject(hook.kind, "command name identity mismatch");
+    for (size_t i = 0; i <= length; ++i)
+        if (vm_read8(hook.name+i) != static_cast<unsigned char>(hook.command[i]))
+            reject(hook.kind, "command name identity mismatch");
+}
+}
+
+extern "C" void mag_v212_frontend_register() {
+    if (!std::getenv("MAG_TRACE_FRONTEND")) return;
+    // Verify all before installing any, so a mismatch never leaves a partial trace.
+    for (const Hook& hook : hooks) verify(hook);
+    for (const Hook& hook : hooks) ppu_register_function(hook.code, hook.wrapper);
+}
