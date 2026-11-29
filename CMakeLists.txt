@@ -427,6 +427,36 @@ if(MAG_RETAIL_V212)
             "v212-wws-fence-profile=${CMAKE_CURRENT_SOURCE_DIR}/profiles/retail-v2.12-wws-fence.json"
             "v212-wws-fence-tool=${CMAKE_CURRENT_SOURCE_DIR}/tools/v212_wws_fence_profile.py"
             "v212-wws-fence-guard=${MAG_V212_WWS_FENCE_GUARD}")
+        # Deferred recorder is inert without its explicit flag. Old SDKs still
+        # compile the default-off adapter; requesting it requires the API receipt.
+        set(MAG_V212_RENDERER_ATOMIC_GUARD "${CMAKE_CURRENT_BINARY_DIR}/mag_v212_renderer_atomic_guards.h")
+        execute_process(
+            COMMAND "${Python3_EXECUTABLE}" -m tools.v212_renderer_atomics
+                "${MAG_V212_ENGINE_ELF}" --header "${MAG_V212_RENDERER_ATOMIC_GUARD}"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+            RESULT_VARIABLE MAG_V212_RENDERER_ATOMIC_RESULT OUTPUT_QUIET ERROR_VARIABLE MAG_V212_RENDERER_ATOMIC_ERROR)
+        if(NOT MAG_V212_RENDERER_ATOMIC_RESULT EQUAL 0)
+            message(FATAL_ERROR "2.12 producer atomic source rejected: ${MAG_V212_RENDERER_ATOMIC_ERROR}")
+        endif()
+        target_sources(${PROJECT_NAME} PRIVATE src/v212_renderer_atomics.cpp)
+        set_source_files_properties(src/v212_renderer_atomics.cpp PROPERTIES
+            INCLUDE_DIRECTORIES "${PS3RECOMP_DIR};${CMAKE_CURRENT_BINARY_DIR}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/profiles/retail-v2.12-renderer-atomics.json"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/v212_renderer_atomics.py")
+        set_property(TARGET ${PROJECT_NAME} APPEND PROPERTY LINK_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/profiles/retail-v2.12-renderer-atomics.json"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/v212_renderer_atomics.py")
+        list(APPEND MAG_RECEIPT_EXTRA
+            "v212-renderer-atomics-adapter=${CMAKE_CURRENT_SOURCE_DIR}/src/v212_renderer_atomics.cpp"
+            "v212-renderer-atomics-header=${CMAKE_CURRENT_SOURCE_DIR}/src/v212_renderer_atomics.h"
+            "v212-renderer-atomics-profile=${CMAKE_CURRENT_SOURCE_DIR}/profiles/retail-v2.12-renderer-atomics.json"
+            "v212-renderer-atomics-tool=${CMAKE_CURRENT_SOURCE_DIR}/tools/v212_renderer_atomics.py"
+            "v212-renderer-atomics-guard=${MAG_V212_RENDERER_ATOMIC_GUARD}")
+        if(EXISTS "${PS3RECOMP_DIR}/runtime/spu/spu_atomic_record.h")
+            list(APPEND MAG_RECEIPT_EXTRA
+                "v212-renderer-atomics-sdk-api=${PS3RECOMP_DIR}/runtime/spu/spu_atomic_record.h")
+        endif()
         set_property(SOURCE src/v212_stubs.cpp APPEND PROPERTY COMPILE_DEFINITIONS MAG_V212_ENGINE=1)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
             "${CMAKE_CURRENT_SOURCE_DIR}/profiles/retail-v2.12-engine-network.json"

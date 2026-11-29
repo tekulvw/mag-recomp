@@ -10,6 +10,20 @@ uint8_t* vm_base;
 uint32_t ppu_vm_size;
 lv2_syscall_table g_lv2_syscalls{};
 }
+#ifdef FIXTURE_ATOMIC_API
+#include "runtime/spu/spu_atomic_record.h"
+#include "runtime/platform/win32_compat.h"
+static unsigned configurations,record_snapshots;
+extern "C" int ps3_spu_atomic_record_configure_ex(uint32_t ea,const uint32_t* ids,uint32_t count,uint32_t flags) {
+ assert(flags==1);assert(ea==0x1768914&&count==2&&ids[0]==308268075&&ids[1]==407581476);++configurations;errno=EFAULT;return 0;
+}
+extern "C" int ps3_spu_atomic_record_snapshot(ps3_spu_atomic_record_snapshot_data* out) {
+ ++record_snapshots;assert(configurations==1);*out={};out->version=1;out->configured=1;
+ out->word_ea=0x1768914;out->code_image_count=2;out->code_image_ids[0]=308268075;out->code_image_ids[1]=407581476;
+ errno=EFAULT;return 0;
+}
+extern "C" size_t VirtualQuery(const void*,MEMORY_BASIC_INFORMATION*,size_t) {errno=EFAULT;return 0;}
+#endif
 static unsigned calls;
 static uint64_t now_us;
 static ppu_context* expected;
@@ -43,7 +57,7 @@ static void invoke(ppu_context& c) {
 }
 int main(int argc,char** argv) {
     assert(argc==2);const char* mode=argv[1];
-    std::vector<uint8_t> memory(0xb80000);vm_base=memory.data();ppu_vm_size=memory.size();
+    std::vector<uint8_t> memory(!std::strcmp(mode,"atomic-enabled")?0x1768920:0xb80000);vm_base=memory.data();ppu_vm_size=memory.size();
     w16(0x12a0,40);w32(0x12a4,0x2000);w32(0x2000,0x3000);w32(0x1288,0x6000);
     for(unsigned i=0;i<28;++i)w32(0x3000+i*4,0xaabb0000+i);
     unsigned markers[]={42,41,65535,39,65535,65535,65535,65535};
@@ -69,9 +83,14 @@ int main(int argc,char** argv) {
             w16(0x3072,65535);w32(0x86ff8,0xabc00002);w32(0x86ffc,0x9000);
         }
     }
+    if(!std::strcmp(mode,"atomic-enabled")) {
+        w32(0x303c,0x7000);w16(0x3072,3);w32(0x7018,2);w32(0x701c,0x1768914);w16(0x1768914,65535);
+    }
     const std::vector<uint8_t> expected_memory=memory;
     g_lv2_syscalls.handlers[140]=other;g_lv2_syscalls.handlers[141]=sys_timer_usleep;
     g_lv2_syscalls.handlers[142]=other;
+    unsetenv("MAG_V212_RENDERER_PRODUCER_ATOMICS");
+    if(!std::strncmp(mode,"atomic-",7))setenv("MAG_V212_RENDERER_PRODUCER_ATOMICS","1",1);
     unsetenv("MAG_V212_WWS_FENCE_TRACE");
     if(std::strcmp(mode,"off"))setenv("MAG_V212_WWS_FENCE_TRACE","1",1);
     if(!std::strcmp(mode,"zero"))setenv("MAG_V212_WWS_FENCE_TRACE","0",1);
@@ -85,7 +104,7 @@ int main(int argc,char** argv) {
     errno=E2BIG;
     int status=mag_v212_wws_fence_observer_init();
     assert(errno==E2BIG);
-    bool rejected=!std::strcmp(mode,"guard")||!std::strcmp(mode,"predicate-guard")||!std::strcmp(mode,"veneer-guard")||!std::strcmp(mode,"wrong-handler")||!std::strcmp(mode,"null-handler");
+    bool rejected=!std::strcmp(mode,"atomic-missing")||!std::strcmp(mode,"guard")||!std::strcmp(mode,"predicate-guard")||!std::strcmp(mode,"veneer-guard")||!std::strcmp(mode,"wrong-handler")||!std::strcmp(mode,"null-handler");
     if(rejected){assert(status==-1&&g_lv2_syscalls.handlers[141]==before);return 0;}
     bool off=!std::strcmp(mode,"off")||!std::strcmp(mode,"zero")||!std::strcmp(mode,"invalid-flag");
     assert(status==(off?0:1));
@@ -115,4 +134,7 @@ int main(int argc,char** argv) {
         invoke(c);
         if(entries)assert(std::memcmp(memory.data(),expected_memory.data(),memory.size())==0);
     }
+#ifdef FIXTURE_ATOMIC_API
+    assert(configurations==1&&record_snapshots==1);
+#endif
 }
