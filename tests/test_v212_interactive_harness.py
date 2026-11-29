@@ -417,6 +417,7 @@ class InteractiveHarnessTests(unittest.TestCase):
                 harness.probe(*(root/name for name in ('binary','elf','disc','hdd','settings','output')), **kwargs)
 
     def check_offline_launch(self, loopback_sockets=None, trace_network=None, full_intro=None, trace_wws_fence=None, trace_spurs_dispatch=None, trace_renderer_gate_writes=None, gate_source_tamper=False, renderer_gate_control=None):
+        from tools.prepare_inputs import sha256_file
         harness = self.module()
         from tests import test_v212_boot_probe as fixtures
         fixture = fixtures.InputValidationTests(); self.addCleanup(fixture.doCleanups); fixture.setUp()
@@ -446,6 +447,22 @@ class InteractiveHarnessTests(unittest.TestCase):
             for relative in gate_sources:
                 path=fixture.sdk/relative;path.parent.mkdir(parents=True,exist_ok=True)
                 path.write_bytes(relative.encode())
+
+        # These capability files belong to the synthetic SDK source identity.
+        # Commit them before strict source validation and bind the fixture receipt.
+        if trace_spurs_dispatch or trace_renderer_gate_writes or renderer_gate_control:
+            fixture.git('add','.')
+            fixture.git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','synthetic capabilities')
+            revision=fixture.git('rev-parse','HEAD').strip()
+            framework=json.loads(fixture.framework_path.read_text())
+            for name in ('allowed_runtime_revisions','strict_runtime_revisions','strict_hle_runtime_revisions'):
+                framework[name]=[revision]
+            for role in ('runtime','runtime-v212'):
+                if role in framework['ps3recomp']:framework['ps3recomp'][role]['commit']=revision
+            fixture.framework_path.write_text(json.dumps(framework))
+            fixture.receipt['sdk_revision']=revision
+            fixture.receipt['framework']={'sha256':sha256_file(fixture.framework_path)}
+            fixture.binary.with_suffix('.receipt.json').write_text(json.dumps(fixture.receipt))
 
         def capture(command, env, child_output, seconds, identity, **options):
             self.assertEqual(seconds, 120 if full_intro else 60)
