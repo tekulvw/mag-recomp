@@ -77,6 +77,26 @@ for (auto k : {'''+','.join(f'"{k}"' for k in DEFAULTS)+'''}) { const char* v=st
             result=subprocess.run([str(tmp/'test')],env={**base,**overrides},check=True,capture_output=True,text=True)
             self.assertEqual(result.stdout.splitlines(),[f'{k}={v}' for k,v in overrides.items()])
 
+    def test_retail_v212_builds_alone_grant_every_entitlement(self):
+        """MAG 2.12 asks NP for entitlements and upgrade licenses by ID; v1.0 builds never set the grant."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp=Path(tmp)
+            source=tmp/'test.cpp'
+            source.write_text('''#include "mag_runtime_defaults.h"
+#include <cstdio>
+int main() { if (mag_apply_runtime_defaults()) return 2;
+const char* v=std::getenv("PS3RECOMP_NP_ENTITLEMENTS"); std::printf("%s\\n",v?v:"<unset>"); }
+''')
+            base={k:v for k,v in os.environ.items() if k not in KEYS and k!='PS3RECOMP_NP_ENTITLEMENTS'}
+            for defines,expected in (([],'<unset>'),(['-DMAG_RETAIL_V212=1'],'*')):
+                subprocess.run(['clang++','-std=c++17','-Wall','-Wextra','-Werror',*defines,'-I'+str(ROOT/'src'),
+                                str(source),'-o',str(tmp/'test')],check=True,capture_output=True,text=True)
+                result=subprocess.run([str(tmp/'test')],env=base,check=True,capture_output=True,text=True)
+                self.assertEqual(result.stdout.strip(),expected,defines)
+            # An explicit value, an empty one included, still wins.
+            result=subprocess.run([str(tmp/'test')],env={**base,'PS3RECOMP_NP_ENTITLEMENTS':''},check=True,capture_output=True,text=True)
+            self.assertEqual(result.stdout.strip(),'')
+
     @unittest.skipUnless(shutil.which('clang') and shutil.which('ar'),'clang and ar required')
     def test_defaults_reach_sdk_constructors(self):
         """An SDK constructor that reads its switches before main() sees the defaults."""

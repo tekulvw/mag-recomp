@@ -21,9 +21,9 @@ COMPILED = '/run/mag/ps3/global_resources/data_scripts.zrb'
 LOOSE = '/run/mag/ps3/scripts/news.zpr'
 # Input identities and record locations only; no original script or resource bytes.
 PROFILE = dict(
-    source_sha256='26b381b509245451295de1978f9f7f5ba108304b2c9c4e6b2b9f1533fa7cf908',
-    settings_receipt_sha256='3da1f65cb4d9dfc2bfef955d5c0376e18713226987e5d066ee13b7428e70f526',
-    settings_member_sha256='c978615e56811bd508a55ff88263e51618cbd51c58f412d0130211624e9f4b3f',
+    source_sha256='673633164c25bab355a7d42db02d9ffed3da8c96844998841cce72fa21903a4a',
+    settings_receipt_sha256='91cc877f55627a4bae29fd52454a19c7c0ab89a6e7a9a7afa24731a35d23157f',
+    settings_member_sha256='869c18a6934a271e122212e46b0fc12673f177b0849f519b1ffef32cd7f4c101',
     compiled_sha256='ac1e825d4bc9e4d78093fe04a46427944608999ec611ed90c38b4da43bc8a580',
     loose_sha256='35d6ae6f849e292dfd43641531cdbdf0ecf66222fb657f977b8204af96e64205',
     members=744, compiled_bytes=963840, loose_bytes=221,

@@ -37,7 +37,12 @@ MEMBER = '/run/mag/ps3/settings/maglocalsettings.lua'
 ARCHIVE = 'game/BCUS98110/USRDIR/tpps.psarc.sdat'
 MAX_LOG_BYTES = 8 * 1024 * 1024
 FIELDS = {'EnableNetwork', 'EnableServerOnClient', 'UseTestClient', 'UseNPTicket',
-          'MAPSServerAddr', 'MAPSServerTCPPort', 'MAPSServerUDPPort'}
+          'MAPSServerAddr', 'MAPSServerTCPPort', 'MAPSServerUDPPort', 'CheckEntitlements'}
+# Every 2.12 settings override grants all entitlements: the retail root settings
+# set MAGClientNetConfig.CheckEntitlements = true, and with it the engine asks NP
+# DRM about each unlock product. False makes every engine entitlement check
+# report "owned" (docs/retail-v2.12-branch.md, "Entitlements").
+ENTITLEMENT_GRANT = '\n-- MAG 2.12: every entitlement is owned\nMAGClientNetConfig.CheckEntitlements = false\n'
 
 
 def parse_literal_settings(text):
@@ -104,16 +109,37 @@ def parse_literal_settings(text):
         word = match[2]
         values[match[1]] = (word == 'true' if word in ('true', 'false') else
                             word[1:-1] if word.startswith('"') else int(word))
-    if table or debug_table or character_table or set(values)-{'PlayerName'} != FIELDS:
+    missing = FIELDS - set(values)
+    if table or debug_table or character_table or missing - {'CheckEntitlements'}:
         raise ValueError('Incomplete literal connection settings')
+    if missing:
+        raise ValueError('2.12 settings must grant every entitlement (CheckEntitlements = false)')
     expected = {'EnableNetwork': True, 'EnableServerOnClient': False,
                 'UseTestClient': False, 'UseNPTicket': False}
     if any(type(values[key]) is not type(want) or values[key] != want for key, want in expected.items()):
         raise ValueError('Probe settings must disable tickets and local server modes')
+    if values['CheckEntitlements'] is not False:
+        raise ValueError('2.12 settings must grant every entitlement (CheckEntitlements = false)')
     for field in ('MAPSServerTCPPort', 'MAPSServerUDPPort'):
         if type(values[field]) is not int or not 1 <= values[field] <= 65535:
             raise ValueError('Invalid literal connection port')
     return values
+
+
+def grant_entitlements(text):
+    """Return reviewed literal settings whose final CheckEntitlements is false.
+
+    Appends one literal override when the text does not already end that way, then
+    checks the result with the same strict parser every 2.12 probe uses.
+    """
+    try:
+        if parse_literal_settings(text)['CheckEntitlements'] is False:
+            return text
+    except ValueError:
+        pass
+    granted = text + ('' if text.endswith('\n') else '\n') + ENTITLEMENT_GRANT
+    parse_literal_settings(granted)
+    return granted
 
 
 def parse_loopback_settings(text):

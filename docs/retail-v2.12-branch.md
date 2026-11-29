@@ -146,6 +146,56 @@ a matching selected name, or an empty unlocked name passed to the original sette
 A process handoff must select that fresh engine profile;
 the launcher's in-memory identity is not transferred implicitly.
 
+## Entitlements
+
+Retail 2.12 treats all content as owned. The game decides ownership in two
+places, and each place has its own switch.
+
+- **The engine's ownership checks: the settings.** These checks decide which
+  unlock products (DLC gear and similar) a player owns. They depend on
+  `MAGClientNetConfig.CheckEntitlements`.
+  - The retail root settings set it to `true`. With it on, the engine asks NP
+    DRM about each product's license EDAT and upgrade license.
+  - With it `false`, every one of those checks reports "owned". The DLC EDATs
+    are license tokens, not content, so no additional files are loaded.
+  - Every authored 2.12 override must therefore end with
+    `MAGClientNetConfig.CheckEntitlements = false`.
+    `tools/v212_boot_probe.parse_literal_settings` refuses settings that leave
+    it out or set it otherwise, so a prepared runtime without the grant fails
+    validation before launch.
+  - `tools/v212_settings_author.py` adds the grant to a prepared override, as
+    one literal line. Its receipt is chained to the prior one.
+    `tools/v212_news_bootstrap.py` pins the resulting identities as its prior
+    settings.
+- **NP queries the settings do not cover: the runtime.**
+  `PS3RECOMP_NP_ENTITLEMENTS=*` is a compiled runtime default for 2.12 builds
+  only ([ps3recomp-flags.md](ps3recomp-flags.md)). The runtime reports any
+  entitlement or upgrade license asked about by ID as owned (fork #207).
+  - An owned entitlement is non-consumable and has nothing left to consume, so
+    the engine's consumable products never start a consumption ticket.
+  - `*` lists no entitlement IDs. Consumables stay unowned until the server
+    economy is ready and their IDs are listed explicitly.
+
+The settings and the runtime grant change nothing else:
+- the store and purchase flows stay explicitly unsupported;
+- DRM checks on real files answer for the file;
+- `UnlockAllItems` keeps its retail value. It is a local-host debug switch that
+  unlocks every item, not an entitlement grant.
+
+A prepared runtime from before this change needs its settings re-authored,
+followed by the news step:
+
+```sh
+python3 tools/v212_settings_author.py --prior-archive <before-news tpps.psarc.sdat> \
+    --prior-receipt <before-news prepared-settings-receipt.json> --output <fresh ignored dir A>
+python3 tools/v212_news_bootstrap.py --hdd-root <A>/hdd0 \
+    --settings-receipt <A>/prepared-settings-receipt.json --news-url <same 34-byte URL> \
+    --output <fresh ignored dir B>
+```
+
+Then install `<B>/hdd0/game/BCUS98110/USRDIR/tpps.psarc.sdat` into the
+disposable HDD, and use `<B>`'s settings and news receipts.
+
 ## Original movie playback
 
 Engine generation automatically applies its own exact-image movie-picture review.

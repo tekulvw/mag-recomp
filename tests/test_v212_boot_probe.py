@@ -34,6 +34,7 @@ MAGClientNetConfig.UseNPTicket = false
 MAGClientNetConfig.MAPSServerAddr = "127.0.0.1"
 MAGClientNetConfig.MAPSServerTCPPort = 51648
 MAGClientNetConfig.MAPSServerUDPPort = 63326
+MAGClientNetConfig.CheckEntitlements = false
 '''
 
 
@@ -106,6 +107,29 @@ class BootProbeTests(unittest.TestCase):
             with self.subTest(bad=bad[-70:]), self.assertRaises(ValueError):
                 probe.parse_loopback_settings(bad)
 
+    def test_settings_must_grant_every_entitlement(self):
+        without = SETTINGS.replace('MAGClientNetConfig.CheckEntitlements = false\n', '')
+        for bad in [without, SETTINGS + 'MAGClientNetConfig.CheckEntitlements = true\n',
+                    SETTINGS.replace('CheckEntitlements = false', 'CheckEntitlements = 0')]:
+            with self.subTest(bad=bad[-60:]), self.assertRaisesRegex(ValueError, 'entitlement|Incomplete|executable'):
+                probe.parse_loopback_settings(bad)
+        self.assertIs(probe.parse_loopback_settings(SETTINGS)['CheckEntitlements'], False)
+
+    def test_grant_entitlements_appends_one_literal_override_and_is_idempotent(self):
+        without = SETTINGS.replace('MAGClientNetConfig.CheckEntitlements = false\n', '')
+        granted = probe.grant_entitlements(without)
+        self.assertEqual(granted, without + probe.ENTITLEMENT_GRANT)
+        self.assertIs(probe.parse_loopback_settings(granted)['CheckEntitlements'], False)
+        self.assertEqual(probe.grant_entitlements(granted), granted)
+        self.assertEqual(probe.grant_entitlements(SETTINGS), SETTINGS)
+        enabled = without + 'MAGClientNetConfig.CheckEntitlements = true\n'
+        self.assertIs(probe.parse_loopback_settings(probe.grant_entitlements(enabled))['CheckEntitlements'], False)
+        self.assertTrue(probe.grant_entitlements(without.rstrip('\n')).endswith(probe.ENTITLEMENT_GRANT))
+        for bad in [without + 'dofile("override.lua")\n', without.replace('= 63326', '= 0'),
+                    without + 'MAGClientNetConfig.UseNPTicket = true\n']:
+            with self.subTest(bad=bad[-60:]), self.assertRaises(ValueError):
+                probe.grant_entitlements(bad)
+
     def test_static_debug_tag_before_original_shaped_network_table_is_allowed(self):
         original_shape = '''MAGDebugSettings = {
   dbgTag = "synthetic-debug-tag",
@@ -118,6 +142,7 @@ MAGClientNetConfig = {
   MAPSServerAddr = "127.0.0.1",
   MAPSServerTCPPort = 51648,
   MAPSServerUDPPort = 63326,
+  CheckEntitlements = false,
 }
 '''
         values = probe.parse_loopback_settings(original_shape)

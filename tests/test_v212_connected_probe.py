@@ -28,6 +28,7 @@ SETTINGS = '''MAGClientNetConfig = {
  MAPSServerAddr = "198.51.100.212",
  MAPSServerTCPPort = 10073,
  MAPSServerUDPPort = 10072,
+ CheckEntitlements = false,
 }
 '''
 

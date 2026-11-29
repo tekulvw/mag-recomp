@@ -206,6 +206,12 @@ inline int mag_apply_runtime_defaults()
              // walking (macOS Training +9.8%).
              Setting{"PS3RECOMP_RSX_ENCODE_THREAD", "1"},
 #endif
+#if defined(MAG_RETAIL_V212)
+             // Retail 2.12 only: every entitlement and upgrade license the game asks
+             // about by ID is owned (fork #207; docs/retail-v2.12-branch.md,
+             // "Entitlements"). Not a performance switch; v1.0 builds never set it.
+             Setting{"PS3RECOMP_NP_ENTITLEMENTS", "*"},
+#endif
          }) {
         if (std::getenv(setting.name)) continue;
 #ifdef _WIN32
