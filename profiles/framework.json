@@ -8,6 +8,11 @@
       "commit": "e01945ed11bb63989066e0be9e711b4d33621013",
       "path": "local/ps3recomp-runtime"
     },
+    "runtime-v212": {
+      "commit": "87525643fd37721d9ce0825b8c5a972547ddb4fb",
+      "path": "local/ps3recomp-runtime-v212",
+      "optional": true
+    },
     "lifter-spu": {
       "tag": "mag-recomp/lifter-spu-2026.10.07",
       "commit": "5244db92669b54831c6d3ebb7a96d58c4dbfa6df",
@@ -27,6 +32,12 @@
           "commit": "50e99247ee196ed9e1de8694141a8ff5b4ef9ccc"
         }
       ]
+    },
+    "lifter-ppu-v212": {
+      "tag": "mag-recomp/runtime-2026.11.27-depthsnap",
+      "commit": "e01945ed11bb63989066e0be9e711b4d33621013",
+      "path": "local/ps3recomp-lifter-v212",
+      "optional": true
     },
     "spu-programs": {
       "tag": "mag-recomp/spu-programs-2026.10.21",

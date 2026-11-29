@@ -15,7 +15,7 @@ import time
 
 from .model import InstallerError
 from .native_build import _ordinary, _source_files, _files
-from .native_recipe import ROLES, splice_pins, validate_source_tree
+from .native_recipe import splice_pins, validate_source_tree
 from .safety import Cancellation, file_digest
 
 
@@ -64,7 +64,7 @@ def _copy(source, target, token):
     return {'size':size,'sha256':digest.hexdigest()}
 
 
-def prepare(source_tree, sdks, output_archive, token=None, events=None):
+def prepare(source_tree, sdks, output_archive, token=None, events=None, retail_target='retail-v1.0'):
     """Prepare an owned local archive, without reading game inputs or publishing.
 
     The returned descriptor can be embedded in a separately reviewed maintained
@@ -81,20 +81,21 @@ def prepare(source_tree, sdks, output_archive, token=None, events=None):
     _ordinary(output.parent,True)
     if output.is_relative_to(source):
         raise InstallerError('Kit output must be outside the source tree')
-    if not isinstance(sdks,dict) or set(sdks) != set(ROLES):
-        raise InstallerError('Kit needs exactly the runtime, lifter-spu, lifter-ppu and spu-programs SDK identities')
+    pins = validate_source_tree(source, retail_target=retail_target) if retail_target != 'retail-v1.0' else validate_source_tree(source)
+    roles = tuple(pins)
+    if not isinstance(sdks,dict) or set(sdks) != set(roles):
+        raise InstallerError('Kit SDK identities do not match the selected retail target')
     selected={}
-    for role in ROLES:
+    for role in roles:
         record=sdks[role]
         if not isinstance(record,dict) or set(record) != {'path','revision'} or re.fullmatch('[0-9a-f]{40}',str(record.get('revision',''))) is None:
             raise InstallerError(f'SDK {role} requires a local path and exact lowercase full revision')
         path=_ordinary(record['path'],True)
         if output.is_relative_to(path):raise InstallerError('Kit output must be outside SDK source trees')
         selected[role]={'path':path,'revision':record['revision']}
-    pins = validate_source_tree(source)
-    for role in ROLES:
+    for role in roles:
         if selected[role]['revision'] != pins[role]['commit']:
-            raise InstallerError(f'SDK {role} must be the commit pinned in profiles/framework.json ({pins[role]["tag"]})')
+            raise InstallerError(f'SDK {role} must be the commit pinned in profiles/framework.json ({pins[role].get("tag", pins[role]["commit"])})')
     files=list(_source_files(source,token))
     git=shutil.which('git')
     if not git:raise InstallerError('Maintainer kit preparation requires local Git')
@@ -104,8 +105,12 @@ def prepare(source_tree, sdks, output_archive, token=None, events=None):
         env={'PATH':str(Path(git).parent)+os.pathsep+'/usr/bin:/bin', 'HOME':str(home),
              'TMPDIR':str(home),'GIT_CONFIG_NOSYSTEM':'1','GIT_CONFIG_GLOBAL':os.devnull,
              'GIT_OPTIONAL_LOCKS':'0','GIT_TERMINAL_PROMPT':'0','GIT_ALLOW_PROTOCOL':'file',
-             'GIT_CONFIG_COUNT':'2','GIT_CONFIG_KEY_0':'core.hooksPath','GIT_CONFIG_VALUE_0':os.devnull,
-             'GIT_CONFIG_KEY_1':'init.templateDir','GIT_CONFIG_VALUE_1':str(home/'empty-template')}
+             'GIT_CONFIG_COUNT':'4','GIT_CONFIG_KEY_0':'core.hooksPath','GIT_CONFIG_VALUE_0':os.devnull,
+             'GIT_CONFIG_KEY_1':'init.templateDir','GIT_CONFIG_VALUE_1':str(home/'empty-template'),
+             # Git's post-fetch maintenance otherwise races the inventory and
+             # tar walk by creating/removing .git/objects/maintenance.lock.
+             'GIT_CONFIG_KEY_2':'maintenance.auto','GIT_CONFIG_VALUE_2':'false',
+             'GIT_CONFIG_KEY_3':'gc.auto','GIT_CONFIG_VALUE_3':'0'}
         (home/'empty-template').mkdir()
         # A kit carries tracked source only: refuse untracked scratch, captures or
         # output that happen to sit inside the allowlisted directories.
@@ -121,7 +126,7 @@ def prepare(source_tree, sdks, output_archive, token=None, events=None):
         for path in sorted(files):
             relative=path.relative_to(source).as_posix()
             inventory.append({'path':relative,**_copy(path,kit/'source'/relative,token)})
-        for role in ROLES:
+        for role in roles:
             token.check();sdk=selected[role];clone=kit/'sdks'/role;clone.mkdir(parents=True)
             events({'event':'stage-start','stage':f'pin-sdk-{role}'})
             _git([git,'init','--quiet',str(clone)],temp,env,token)
@@ -142,7 +147,11 @@ def prepare(source_tree, sdks, output_archive, token=None, events=None):
             # Scrub local fetch provenance only in the newly owned checkout.
             (clone/'.git/FETCH_HEAD').unlink(missing_ok=True)
             shutil.rmtree(clone/'.git/logs',ignore_errors=True)
-        config={'schema_version':1,'source_tree':'source','sdks':{role:{'path':f'sdks/{role}','revision':selected[role]['revision'],'tag':pins[role]['tag']} for role in ROLES},'jobs':2,'native_graphics':False}
+        config={'schema_version':1,'source_tree':'source','sdks':{
+            role: {'path':f'sdks/{role}', 'revision':selected[role]['revision'],
+                   **({'tag': pins[role]['tag']} if 'tag' in pins[role] else {})}
+            for role in roles}, 'jobs':2, 'native_graphics':False}
+        if retail_target != 'retail-v1.0': config['retail_target'] = retail_target
         manifest={**config,'source_bytes':sum(item['size'] for item in inventory),'source_inventory':inventory}
         (kit/'KIT.json').write_text(json.dumps(manifest,indent=2,sort_keys=True)+'\n',encoding='utf-8')
         regular_files=list(_files(kit,token))
@@ -171,20 +180,21 @@ def prepare(source_tree, sdks, output_archive, token=None, events=None):
         return descriptor
 
 
-def pinned_sdks(source):
+def pinned_sdks(source, retail_target='retail-v1.0'):
     """The checkouts tools/fetch_ps3recomp.py created, at their pinned paths."""
     from .native_recipe import framework_pins
     return {role: {'path': Path(source) / pin['path'], 'revision': pin['commit']}
-            for role, pin in framework_pins(source).items()}
+            for role, pin in (framework_pins(source, retail_target=retail_target) if retail_target != 'retail-v1.0' else framework_pins(source)).items()}
 
 
 def main(argv=None):
     parser=argparse.ArgumentParser(description='Maintainer-only LOCAL source kit preparation. Does not publish, read game inputs or build MAG.')
     parser.add_argument('--source',type=Path,required=True,help='repository checkout after tools/fetch_ps3recomp.py')
     parser.add_argument('--output',type=Path,required=True)
+    parser.add_argument('--target',choices=('retail-v1.0','retail-v2.12'),default='retail-v1.0')
     args=parser.parse_args(argv)
     try:
-        print(json.dumps(prepare(args.source,pinned_sdks(args.source),args.output),indent=2))
+        print(json.dumps(prepare(args.source,pinned_sdks(args.source, args.target),args.output,retail_target=args.target),indent=2))
         return 0
     except (InstallerError,OSError) as exc:
         print(str(exc),file=__import__('sys').stderr);return 2

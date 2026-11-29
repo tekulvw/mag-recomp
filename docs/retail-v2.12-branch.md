@@ -1,0 +1,691 @@
+# Retail 2.12 branch foundation
+
+Development of BCUS98110 2.12 takes place on `codex/retail-v2.12`. The intended
+outcome is a full switch once the new build works. Permanent player-facing
+dual-version support is not the goal. Temporary target selection keeps the
+working v1.0 baseline separate while the new port is prepared and audited.
+
+The supported default remains retail v1.0. The 2.12 branch now has an explicit
+experimental native build, with separate original-code modules and source-bound
+launcher adapters. Its launcher and engine compile and link. The original launcher has completed
+authentication, all four patch-level checks and its engine-spawn request against
+an isolated protocol-1793 server. The engine completes THX and the MAG intro and renders the title screen with
+its original Continue prompt. Progression beyond that screen, character creation
+and login acceptance remain unproven. Do not apply v1 sign-in, controls,
+native SPU/Edge or renderer adapters to the new images.
+
+## Inputs and isolated paths
+
+First [assemble and verify the complete installation](retail-v2.12-preparation.md).
+`tools/targets.py` pins the original SELF/ELF identity pairs for both images.
+Supply independently decrypted copies using the same interpreter and environment
+as the rest of the repository. Decryption and all generated content remain private.
+
+| Working data | Existing default | Explicit 2.12 |
+| --- | --- | --- |
+| Machine image profile | `profiles/retail-v1.0.json` | `profiles/retail-v2.12.json` |
+| Inventory | `analysis/retail-v1.0/` | `analysis/retail-v2.12/` |
+| PPU source | `generated/retail-v1.0/` | `generated/retail-v2.12/` |
+| Default copied USRDIR | `local/retail-v1.0/PS3_GAME/USRDIR` | `local/retail-v2.12/dev_hdd0/game/BCUS98110/USRDIR` |
+
+`MAG_WORKSPACE` relocates these working paths as before. Each copied USRDIR must
+contain original `EBOOT.BIN`, `bin/mage_g.self`, and independently decrypted
+`EBOOT.elf`, `bin/mage_g.elf`. Preparation verifies these files; it does not perform
+decryption or copy them. It requires the complete launcher/engine pair for 2.12.
+
+```sh
+.venv/bin/python tools/prepare_inputs.py --target retail-v2.12 \
+  --source-root '/path/to/installation/dev_hdd0/game/BCUS98110/USRDIR' \
+  --installation '/path/to/installation'
+```
+
+`--installation` additionally verifies all 375 installation files and binds the
+machine profile to the receipt. It is optional for a binary-only offline audit.
+Use `--local-root` only when the copied SELF/ELF directory is elsewhere. Unknown
+targets, mixed executable pairs and outputs overlapping the other target's
+canonical roots are rejected, including resolved symlink aliases.
+
+## Pinned tools and PPU generation
+
+Fetch the analysis pin and the separately selected 2.12 PPU lifter:
+
+```sh
+.venv/bin/python tools/fetch_ps3recomp.py --role runtime --role lifter-spu --role lifter-ppu-v212
+.venv/bin/python tools/inventory.py --target retail-v2.12 \
+  --sdk local/ps3recomp-lifter-5244db9
+.venv/bin/python tools/lift.py --target retail-v2.12 --image EBOOT \
+  --sdk local/ps3recomp-lifter-v212
+.venv/bin/python tools/lift.py --target retail-v2.12 --image mage_g \
+  --sdk local/ps3recomp-lifter-v212 \
+  --nonlocal-profile profiles/retail-v2.12-nonlocal.json
+```
+
+Inventory uses the clean pinned analysis SDK. The 2.12 generator uses the clean
+optional `lifter-ppu-v212` role from `profiles/framework.json`; the existing v1 generation defaults
+stay unchanged. Inventory and generation require fresh output directories for
+2.12. An explicit `--output` may select another private directory but may not
+overlap v1 working roots. Existing evidence is never automatically deleted.
+
+Target and manifest hashes bind each inventory and receipt. The 2.12 path rejects
+v1 nonlocal-control-flow profiles and lift hooks, including `MAG_LIFT_HOOKS`.
+The independently reviewed 2.12 engine nonlocal profile is accepted only for its
+exact ELF, lifter source, restore function and protected continuation. It keeps
+Lua's original register restore, then transfers to the saved guest continuation
+through the lifter's existing context- and thread-qualified support. An ordinary
+host return from this restore corrupts the throwing path. Generation without this
+profile remains useful for comparison and audit, rather than engine boot acceptance.
+Unsupported generated PPU instructions and unresolved targets retain explicit
+execution guards. The normal CMake build defaults to v1.0;
+`-DMAG_RETAIL_TARGET=retail-v2.12` also requires the explicit
+`-DMAG_V212_EXPERIMENTAL_BUILD=ON` gate. Unsupported v1 adapter switches are rejected.
+
+## Experimental native preparation
+
+Prepare the original SPU programs and the independently decrypted primary PACE
+module into fresh ignored directories:
+
+```sh
+.venv/bin/python tools/v212_spu_prepare.py \
+  --sdk local/ps3recomp-runtime --output generated/retail-v2.12/spu-original
+.venv/bin/python tools/v212_pace_prepare.py \
+  --source /path/to/decrypted/libpace_g.prx \
+  --output generated/retail-v2.12/pace-native
+.venv/bin/python tools/firmware_lift.py --output generated/retail-v2.12/firmware
+```
+
+PACE preparation validates the original module identity and exact lifter sources,
+relocates it into a non-overlapping reservation, and preserves its real exports
+and module start/stop functions. The alternative `libpacePrx_g` image is retained
+for investigation and is rejected as a substitute by native build validation.
+The generated source and embedded module image remain private.
+
+Select the published SDK candidate and its source-bound manifest as absolute
+paths in `SDK_CANDIDATE_DIR` and `SDK_CANDIDATE_MANIFEST`. Configure a separate
+directory for each image, replacing `EBOOT` with `mage_g` for the engine:
+
+```sh
+cmake -S . -B build/retail-v2.12/EBOOT -G Ninja \
+  -DMAG_RETAIL_TARGET=retail-v2.12 -DMAG_V212_EXPERIMENTAL_BUILD=ON \
+  -DMAG_IMAGE=EBOOT -DPS3RECOMP_DIR="$SDK_CANDIDATE_DIR" \
+  -DMAG_RUNTIME_CANDIDATE_MANIFEST="$SDK_CANDIDATE_MANIFEST" \
+  -DRECOMP_DIR="$PWD/generated/retail-v2.12/EBOOT" \
+  -DMAG_FIRMWARE_DIR="$PWD/generated/retail-v2.12/firmware"
+cmake --build build/retail-v2.12/EBOOT --parallel 2
+```
+
+The original PACE imports require the typed loaded-library API from
+[SDK PR192](https://github.com/tekulvw/ps3recomp/pull/192), which is absent from the
+normal runtime baseline. Until that API is part of a reviewed runtime pin, select
+its explicit 2.12 SDK candidate with `MAG_RUNTIME_CANDIDATE_MANIFEST`, binding a clean
+SDK commit and tree, framework hash, reviewed ancestor revision, target,
+`codex/retail-v2.12` integration branch and a focused SDK source PR. This leaves
+the ordinary runtime allowlist unchanged. Candidate manifests and local SDK paths
+belong in ignored working data; no release tag is required or created by this flow.
+The engine also queries optional upgrade licenses. [SDK PR193](https://github.com/tekulvw/ps3recomp/pull/193)
+provides the native missing-license result and preserves an explicit error for
+present files whose EDAT verification is unsupported. The base-game preparation
+does not supply optional-content entitlements.
+
+Native receipts retain `experimental: true` and `not_runtime_verified: true` and
+bind the PPU, SPU, firmware, PACE and adapter sources. Execution requires separate
+explicit disc and HDD roots. The launcher handoff verifies the exact updated
+HDD engine, its native receipt and key hash at the actual spawn request; the
+original availability check still runs for both engine and PACE. A test uses a
+disposable HDD copy so the verified assembled installation remains unchanged.
+The observed launcher settings come from `tpps.psarc.sdat`, which takes precedence
+over the same member in `game.psarc.sdat`. A bounded headless bootstrap uses
+`tools/v212_boot_probe.py`, requiring a verified private TPPS settings proof with
+literal closed-loopback endpoints. It checks ownership and stops/reaps its exact
+process group; logs and receipts stay ignored. This tool exposes no live-host or
+input-injection option. Its loopback settings checks are not an OS egress sandbox.
+The engine has a separately qualified settings callback and original account
+setter with its own TOC. Local mode requires configured `UseNPTicket=false` and
+a matching selected name, or an empty unlocked name passed to the original setter.
+A process handoff must select that fresh engine profile;
+the launcher's in-memory identity is not transferred implicitly.
+
+## Original movie playback
+
+Engine generation automatically applies its own exact-image movie-picture review.
+It brackets the original graphics-frame selection and binds the selected immutable
+picture to the original texture descriptor. The original texture-copy routine
+captures that identity at the actual FIFO offset word before publishing the
+command. Removing the annotations restores the original generated instructions;
+the port does not skip movies or invent completion events. The engine's format
+block and functions have independent 2.12 guards, rather than v1 addresses.
+
+Build with the managed FFmpeg 9 dependencies and `PS3RECOMP_SAIL_FFMPEG=ON`, using
+explicit include/library paths from the installer dependency prefix when needed.
+A decoder-enabled 2.12 engine receipt requires the reviewed picture-capture
+metadata and instrumentation. A plain decoder build without that capture can
+publish a picture whose FIFO identity the checked renderer must reject, freezing
+reference publication. That is an executed failure, not a supported movie mode.
+
+The offline probe's explicit `--movies --image mage_g` mode requires that verified
+build capability and enables timed Sail, ATRAC presentation and checked GCM
+references together. It retains the same closed-loopback, headless, muted,
+no-input and bounded-cleanup behavior. A bounded offline run completed all 179 THX pictures and all 1,806 MAG intro
+pictures, performed the original close/finalize and rendered the original title
+screen with its Continue prompt. Separate runs of the same binary stopped at
+earlier startup boundaries, so startup stability remains unproven. This title
+screen does not establish character or login acceptance.
+
+For a complete natural intro, `--image mage_g --movies --full-intro` selects a
+fixed 120-second offline diagnostic. The 1,806-picture MAG movie plus THX and
+original startup exceed the ordinary one-minute probe budget. This explicit mode
+keeps input disabled, checks the decoder and picture-capture receipts and retains
+owned cleanup and the log cap. Omit `--seconds`, or supply exactly `120`; other
+overrides reject. Ordinary offline, visible, connected and session probes retain
+their existing limits.
+
+## Connected character harness
+
+`tools/v212_connected_harness.py` extends the owned controller interface through
+the original launcher-to-engine handoff. Its separate owner record must grant
+engine and character actions for the isolated actor; auth-only launcher readiness
+is rejected. The source-bound canonical images, original installed SELF pair,
+settings archive, runtime candidate and handoff request are checked again before
+starting the hash-identical engine copy in the stable private MAG bundle.
+
+One explicit maximum of 180 seconds and 8 MiB of console output covers both
+processes. The launcher remains headless and requires its genuine exit-90 spawn
+request. The engine receives a fresh connected identity and environment, its own
+D1 controller/OSK mailboxes and periodic latest-frame capture. The offline
+controller CLI retains its loopback-only policy and one-minute limit.
+
+Use this tool's own `status`, `press`, `osk-confirm` and `stop` companions with the
+same private run directory. Status and input recheck the current owner GO; exact
+owned cleanup remains available after GO revocation. Every process and controller
+receipt remains private. These permissions do not enable gameplay services or
+establish native character/login acceptance without an actual connected run.
+
+## Offline SPU audit
+
+```sh
+.venv/bin/python tools/target_spu_audit.py --target retail-v2.12 \
+  --sdk local/ps3recomp-runtime
+```
+
+The default output is `analysis/retail-v2.12/spu-lift-audit/`. Use a new `--output`
+directory for another audit. It validates the selected profile and framework-pinned
+runtime SDK, inventories embedded SPU ELFs and raw WWS modules, and generates fresh
+audit-only lifts with diagnostic manifests. The known policy region is accepted
+only after its source-bound hash matches. Sectionless SPU images use program headers.
+
+`audit.json` records tool/input hashes, discovery occurrences, unsupported code,
+unresolved direct targets, unknown roles, timeouts and failures. Each subprocess is
+bounded, and a ten-minute phase limit prevents unbounded generation. No production
+registrations are emitted. A nonzero CLI exit with a completed report can mean that
+hazards were found; it must not be converted into a coverage pass.
+
+## First real-input audit
+
+The original 2.12 launcher and engine were prepared and inventoried successfully.
+The inventory found 6,840 launcher and 56,130 engine function candidates; these are
+heuristic discovery counts rather than proof of execution coverage.
+
+| PPU census from the pinned lifter | Launcher | Engine |
+| --- | ---: | ---: |
+| Non-`.word` unsupported markers | 6 | 10 |
+| `.word` markers needing classification | 3,532 | 26,006 |
+| Unresolved-target marker stubs | 0 | 0 |
+| Fallthrough-into-gap candidates | 0 | 3 |
+| Static branch targets outside the input function map | 1,963 | 22,089 |
+
+The non-word markers are `vexptefp` and `vlogefp` in both images, plus `vsubuws`
+in the engine. The runtime has helpers for some of these; this does not establish
+that the selected older PPU lifter emits the correct calls. Updating or splicing a
+lifter requires its own source-bound validation, not a pin/allowlist bypass.
+
+The corrected SPU audit covered 11 unique embedded ELFs, 33 raw WWS modules and
+one exact known policy region. All 45 entry symbols were generated. Its census
+reported 310 unsupported words: 306 in two sectionless ELFs and four in the known
+policy. It also reported 61 unresolved direct targets in embedded ELFs, 150 in
+raw WWS modules and one in the policy. Forty-four program roles remain unattributed.
+
+These are initial census findings, not 310 proven reachable failures or a claim
+that the raw-module analysis is complete. `.word` sites can include embedded data,
+and branch scans can include data interpreted as instructions. Conversely, zero
+TODO markers cannot prove indirect-call or ABI coverage. The PPU audit writes a
+census baseline by design; a zero exit only means the census was retained.
+
+With the newer explicit lifter role, all 21 launcher/engine PPU translation units
+pass syntax checks without non-word TODOs, unresolved targets or missing
+continuations. The three engine fallthrough candidates were input-map boundary
+errors; their actual next functions are emitted and registered. Word-marker
+censuses and executed halt guards remain. All 46 prepared SPU C units also compile.
+
+Source-bound native launcher probes now verify the original local account setter,
+configured no-ticket mode, and the rendered three-faction background. Against a
+reserved nonserving loopback endpoint, the original SCERT client reaches its
+generic connection-failure/retry path. The selected TCP setting reaches the actual
+MAPS connect method; later UDP behavior remains unclassified.
+
+The engine probes execute original SPURS work. The optional-license query
+was qualified separately; Lua's nonlocal-return gap is handled by the exact
+profile above. The engine identity policy runs at the original connection
+consumer, after all authored settings tables have been parsed. A private literal
+`MAGCharacterData.PlayerName` selects the isolated actor through the original
+settings reader. The bounded engine probe now renders its initial Sony intro.
+These findings do not establish menu progression, character creation, login or
+real-match acceptance. Further connected engine and character probes require
+the isolated server owner's availability and source-bound capture handoff.
+
+## Bounded WWS fence observation
+
+The offline interactive harness has an explicit `--trace-wws-fence` option. It
+requires a native engine receipt bound to the observer source, header, exact-image
+profile, verification helper and generated guard header. It sets only
+`MAG_V212_WWS_FENCE_TRACE=1` after the normal environment sanitization; an inherited
+value cannot enable the option. The option enables neither sockets nor controller
+input. Existing explicit controller commands and focus cancellation remain unchanged.
+
+The engine installs this observer immediately after the real LV2 syscall table is
+initialized. With the flag absent, `0`, or any value other than exactly `1`, it
+leaves the table untouched. When enabled, it requires the original syscall141
+handler to be `sys_timer_usleep`, validates the loaded wait/predicate/veneer spans,
+and forwards every timer call to the saved handler exactly once. The handler still
+owns the sleep and return value. No generated PPU body needs to change.
+
+Only the exact engine's ten-microsecond wait with LR `0x001A5BFC` or `0x001A5C44`
+and `r30 == r28 + 0x2A0` qualifies. After observing the same job, token, handle,
+shared address and guest thread for at least250ms, it copies the bounded channel3
+marker fields and28 opaque BE32 words at shared offsets `+0x00..+0x6C`.
+The raw header remains opaque; the separately qualified next-entry fields below
+follow only the stated vector/entry/counter addresses.
+At most eight snapshots are emitted per process, at least one second
+apart for a given wait. Each record includes the job/token, handle/shared address,
+eight BE16 fields, minimum of fields1–7, the unsigned token comparison, module
+pointer, countdown and guest thread identity. LR identifies the reviewed wait;
+`thread_entry_cia` is stale entry metadata and is not a sampled program counter.
+
+These are sequential observations of concurrently changing fields, explicitly
+marked `non_atomic=1`. A matching minimum is diagnostic evidence, not an atomic
+completion publication. Out-of-range or changing identities decline capture.
+The observer never writes guest memory, advances a fence, changes sleep arguments,
+or supplies completion. It leaves existing cache files, HDD mounts and cold/warm
+state untouched. There is no generic SPURS log switch enabled by this option.
+
+The separate offline `--trace-spurs-dispatch` option enables the existing generic
+SDK scheduler diagnostic with the fixed value `PS3RECOMP_SPURS_DISPATCH_DIAG=10:1`:
+one second beginning ten seconds after the first SDK kernel pass. The harness
+requires the separately qualified `libs/spurs/cellSpurs.c` source hash, records
+that identity, window and cap in the session/result, and verifies that source
+remains unchanged after the run. No arbitrary diagnostic window is exposed.
+Inherited scheduler variables are discarded by the same clean environment as all
+other probe modes. READY_TARGET, freshness, SELF_DISPATCH and module-preemption
+behavior flags remain unset. Socket and focus/input policies remain unchanged.
+
+The SDK diagnostic describes workload-admission reasons and paired policy-module
+dispatch/return records. It has its own400,000-line maximum; the owned harness's
+8MiB console limit and ordinary60-second deadline remain independently enforced.
+A missing return inside a one-second capture window does not establish that a
+policy invocation never returns. This option requires no native rebuild and can
+be combined with the eight-record WWS fence observer to relate scheduler activity
+to an actually pending job token. It does not force dispatch or completion.
+
+Fence records also retain `qpc_us`, the existing admission clock sample, beside
+`elapsed_us`. It adds no clock call. Correlate it with SDK diagnostic nanoseconds
+only after checking their clock origins; aggregate host samples alone cannot
+establish ordered dispatch/return events.
+
+The exact original policy at engine EA `0x014D1680` (12,032 bytes,
+SHA256 `6a3af90518af72ed790b36b2081ab2040237d378bf3644d4461356b44bcfc58a`)
+qualifies one bounded next-entry observation. The profile verifies that module and
+its claim, selector-addressing and dependency-counter instruction spans against
+the exact engine. The observer reads fixed array3 and, separately, the selected
+array when the snapshot's `BE16(shared+0x0A)` is0–3. It retains full `shared+8`
+as `selector_word` and its lower half as `selector_low16`. The original policy
+rotates the full word; its LS-address and pointer-rotation operations give the
+same address selections for these admitted lower-half values. This does not
+claim an explicit original u16 extraction or assign meaning to upper-half bits.
+
+For each admitted array it reads the BE32 vector at `shared+0x30+4*index` and the
+BE16 next value at `shared+0x40+16*index+2`, then checks `arrayEA+8*N` in64-bit
+arithmetic before copying the two entry words. It applies no modulo or capacity
+mask. Only raw entry types2 and5 permit following entry word1 to four bounded
+counter bytes: BE16 count, u8 workload ID and u8 ready value. Other types remain
+raw metadata. Null, overflowing, changing or out-of-bounds entry addresses decline
+only that metadata; an invalid counter declines only the counter fields. The
+primary fence record and original timer handler still proceed. Every record
+remains a sequential, non-atomic observation, not a claim or completion change.
+
+## Fixed Renderer gate writer trace
+
+The offline interactive harness's explicit `--trace-renderer-gate-writes` option
+sets exactly these five existing SDK values after environment sanitization:
+
+```text
+PPU_WWATCH=01768914
+PPU_WWATCH_LEN=32
+PPU_WWATCH_MAX=2048
+PS3RECOMP_SPU_LINE_WATCH=01768914:0:20
+PS3RECOMP_SPU_PUT_WATCH=01768914
+```
+
+It requires exact source capabilities for the reviewed SDK's PPU loader/memory
+accessors and SPU atomic/DMA/inline-channel paths. Session/result metadata retain
+those source hashes, fixed address, windows, caps and coverage limits; the sources
+are rehashed after the run. It admits no arbitrary address/window override and
+keeps the ordinary60-second deadline and8MiB console limit. It rejects combining
+this mode with the separate120-second full-intro diagnostic. The existing fence
+observer may be enabled separately; generic dispatch diagnostics are not enabled
+implicitly. No native rebuild is required for this harness option.
+
+The fixed gate address came from an observed Renderer type2 dependency entry.
+If a later fence record names a different counter, records at `0x01768914` are
+unqualified for that new gate; the harness never silently follows another address.
+A count of65535 can represent a closed gate and is not proof of underflow.
+
+The PPU watch covers store starting addresses in `0x01768910..0x01768930` with
+cap2048. Normal guest stores report before validation/commit;64-bit stores can
+report as two32-bit halves. Successful normal conditional stores report after
+success. HLE inline reports have a separate cap64, are armed when the guest watch
+window initializes, and omit guest function/PC/LR. Raw host memcpy/memset/direct
+VM writes can be missed. Presence of PPU_WWATCH routes stores through logging
+instead of the inline bypass and can perturb timing.
+
+The SPU atomic watch covers committed PUTLLC/PUTLLUC/PUTQLLUC lines for20 seconds
+from its first helper invocation, capped at400,000 reports. It runs after lock
+release, so the printed word can race later writers and a line commit need not
+change this word. Ordinary PUT/list-element PUT/SDCRZ reports are attempts before
+validation/commit, capped at20,000. Their proposed four-byte view can include bytes
+outside a short transfer, and writes starting inside later bytes of the watched
+word can escape the predicate. ContextPC need not be the exact MFC instruction.
+Missing/capped output cannot establish the absence of a writer.
+
+Page-guard variables remain absent, including `PPU_WW_GUARD` even with value0,
+`PS3RECOMP_VM_WRITE_WATCH` and its strict variant. Reservation bypass, coherence
+scheme and scheduling behavior overrides remain absent. The option changes no
+intentional guest state, socket policy, input/focus behavior, cache or HDD mounts.
+It is not an all-writer proof or a completion override.
+
+Two mutually exclusive `--renderer-gate-control` choices isolate diagnostic path
+selection. They reuse the same six-file source capability and post-run hash check,
+keep the60-second/8MiB limits, and reject full-intro mode. They cannot be combined
+with `--trace-renderer-gate-writes`; there are no custom values or windows.
+
+| Control | Exact added environment | Meaning |
+| --- | --- | --- |
+| `ppu-slow` | `PPU_WWATCH=0` only | Presence selects the fallback PPU accessor path; numericEA0 arms no window and emits no target writer capture. No SPU watch is enabled. |
+| `spu-only` | `PS3RECOMP_SPU_LINE_WATCH=01768914:0:20`, `PS3RECOMP_SPU_PUT_WATCH=01768914` only | Leaves PPU_WWATCH absent and the compiled PPU fast-store path eligible. Enables only the existing bounded SPU watches. |
+
+Session/result metadata name the control variant, exact environment, active hooks,
+PPU path selection and applicable timing/coverage limits. The PPU-slow control
+still performs fallback diagnostic checks and can alter timing; it is not a
+cost-neutral selector. SPU-only retains the atomic/PUT reporting limits above,
+with no PPU/HLE writer coverage. Neither control proves masking, an all-writer
+history, or a root cause. The existing clean environment leaves page guards,
+coherence schemes, scheduler overrides and opt-in SPU fast switches absent.
+
+## Deferred Renderer producer atomics
+
+`tools.v212_interactive_harness run --trace-renderer-producer-atomics` selects a
+separate default-off diagnostic. It requires the exact engine, both qualified
+producer modules and the qualified original policy module, a source-bound native receipt, and the reviewed generic SDK
+atomic-recorder API. It is exclusive with the full writer trace and both path
+controls, rejects the120-second intro mode, and retains the ordinary60-second
+owned deadline and8MiB console limit. It implies `--trace-wws-fence` and records
+that implication in the session and result. It enables neither host sockets nor
+PPU watches, page guards, scheduler overrides or different input behavior.
+
+Before guest threads, the title adapter configures the generic recorder through
+the required version1 configure_ex extension once for
+wordEA `0x01768914` and resident code IDs308268075/407581476. The loaded original
+modules and metadata qualification are verified against
+[the exact profile](../profiles/retail-v2.12-renderer-atomics.json). Old SDKs still
+build and run with the diagnostic off; requesting it without the configure_ex
+capability fails closed.
+The harness checks the SDK implementation sources before launch and rehashes them
+after the owned run. Source registration does not establish runtime acceptance.
+
+The SDK retains the last256 publication tickets from those two resident programs
+and unselected PUTLLC attempts whose proposed watched word differs from their
+matching-line reservation snapshot. Unselected GET/UC operations and unchanged
+proposals remain excluded. Attempts with invalidated reservations can still be
+recorded, with their actual failure status. The adapter labels code0/context379826064
+as the source-qualified policy context and retains other admitted PUTLLC writers
+as raw_unqualified evidence, without operand decoding.
+There is no time window or hot printing. At the first qualified250ms fence wait whose actual gate counter is `0x01768914`,
+the adapter snapshots once and prints at most256 numeric records, retained window
+bounds and loss/overwrite/skipped counters. These are first/last retained records,
+not first-ever history. Snapshot copying can skip busy or overwritten slots and
+the counters are not an atomic global cut. GETLLAR values are returned LS data;
+PUT values are proposals captured before the operation, with status afterward.
+ContextPC and raw preferred register words are observations, not exact storePC or
+universal operand meanings. The adapter prints matching earlier GET/PUTLLC pairs
+as candidate proposed-minus-returned arithmetic only. It does not decode K,
+claim a committed delta, infer underflow, or prove the absence of other writers.
+Recording, snapshotting and printing can still perturb timing.
+
+The same one-time dump reads min(observed submitted marker,32) raw headers from
+the admitted selected array, with an explicit cap/truncation field. It compares
+the validated handle+0x20 PPU writer-array pointer with that selected array and
+logs submitted/next/selector values before and after the bounded copy. Changes
+are reported; unchanged values are not an atomic-snapshot proof. Narrow type1
+job metadata remains limited to the first three entries (indices0–2). Type1 permits only a16-aligned, nonzero, mapped jobslot of0x2B0
+bytes and an encoded byte count at most0x100. It copies numeric queued-header,
+builder, userdata-address, self, token and handle fields. Only the exact qualified
+builder plus self==recordEA admit two gather pairs and one prefix word; userdata
+is followed for eight bytes only inside the encoded record span. If the actual
+next gate counter is exactly `0x01768914`, it also reads four opaque BE32 words
+at the containing fixed image/BSS descriptor `0x01768910`. Every followed range
+uses a read-only committed/readable page query; no demand commit or page change
+is performed. Invalid metadata declines only that entry. These are current,
+sequential, racy reads. Completed slots can be reused, so they establish neither
+historical staged K nor admission, completion or generation. There is no broad
+memory dump or arbitrary pointer adaptation.
+
+Recorder timestamps follow SDK `spu_host_ns`: Darwin `CLOCK_MONOTONIC_RAW`,
+Windows QPC normalized to nanoseconds, and other hosts `CLOCK_MONOTONIC`.
+Darwin fence `ps3_qpc_us` uses a different monotonic clock domain. The one-time
+dump brackets a fresh RAW reading with two fence-clock readings and logs all
+three for approximate origin/skew correlation. Do not directly subtract record
+nanoseconds/1000 from fence microseconds. The bracket is a current calibration,
+not a clock-synchronized historical snapshot or exact ordering between threads.
+
+A non-target fence wait consumes no recorder snapshot or one-time reservation.
+Transient waits at other queue entries can continue normally and do not establish
+a persistent counter freeze. Only the existing source-qualified next-counter
+admission for `0x01768914` permits this dump; it does not classify all waits.
+
+The owner-GO connected harness accepts the same explicit
+`--trace-renderer-producer-atomics` selection. It qualifies the existing native
+observer and SDK recorder sources before either phase, enables the recorder and
+implied fence trace only for the engine, and retains and rehashes those sources
+after cleanup. Its result and session record the exact capabilities and shared
+budgets: at most180 seconds total across launcher and engine, and8MiB total logs.
+Both phases retain HTTP capture-only protection. Default connected runs leave
+the diagnostic flags absent; offline recorder runs retain their60-second cap.
+This changes no native code or input admission and adds no new log producer.
+
+## Reviewed inline coherent reads
+
+The optional engine-only profile
+`profiles/retail-v2.12-ppu-coherent-reads.json` integrates the standalone SDK201
+marked-line read API while keeping `lifter-ppu-v212` pinned to e019. It does not
+apply to v1, EBOOT, PACE, SRE or other generated headers. Unselected875 builds
+retain their existing path. An engine built with the201 API must carry the
+reviewed header transform; a transformed engine must use the matching semantic
+SDK sources. Build preflight and runtime receipts reject either mismatch.
+
+Fresh generation selects the profile explicitly:
+
+```sh
+python3 -m tools.lift --target retail-v2.12 --image mage_g \
+  --sdk <pinned-e019-lifter> --nonlocal-profile profiles/retail-v2.12-nonlocal.json \
+  --coherent-reads-profile profiles/retail-v2.12-ppu-coherent-reads.json \
+  --output <fresh-generated-directory>
+```
+
+For an existing complete reviewed lift, preserve a checkpoint, then use a fresh
+output directory. This validates the exact engine and header preimage, every
+recorded output, existing nonlocal/movie reviews, and the e019 generator role:
+
+```sh
+python3 -m tools.v212_ppu_coherent_reads \
+  --base <complete-reviewed-engine-lift> --output <fresh-generated-directory> \
+  --elf <exact-engine-ELF> \
+  --profile profiles/retail-v2.12-ppu-coherent-reads.json
+```
+
+The tool copies and verifies the existing files, changes only `ppu_recomp.h` and
+`provenance.json`, and retains every CPP byte and existing review. No root build
+or generated directory is edited in place. The changed common header requires
+rebuilding its19 engine translation units; it does not regenerate their bodies.
+
+Normal marked inline loads fall back through the original bounds/diagnostic
+selection to the SDK reader. Marked raw scalar reads use the raw-copy helper,
+and a marked raw quadword uses one16-byte helper call. Unmarked atomic/unaligned
+paths, byte order and raw stores remain unchanged. Helper errors fail closed.
+The SDK uses existing default/version writer ownership, including nested host
+sections, without changing marks, epochs, reservations, notifications or guest
+bytes. Unaligned cross-line reads are piecewise. A reader that chose the fast
+path before a line's first mark can still overlap that first publication. This
+is not an all-memory or all-writer atomicity guarantee.
+
+The review records both header hashes, canonical generic fragment identities,
+profile/tool hashes and the201 semantic component's API/ownership/version/loader
+source hashes. The actual whole-SDK revision/tree/framework remains independently
+bound by the normal target pin or explicit candidate manifest. A combined source
+candidate may have another HEAD while retaining those exact semantic files;
+no runtime or generator allowlist is expanded by this profile.
+
+The reproducible source-only regression uses synthetic bytes and the published
+SDK's real MFC partial-publication fixture:
+
+```sh
+python3 -m tools.test_v212_ppu_coherent_reads --sdk <reviewed-runtime>
+python3 -m tools.test_v212_ppu_coherent_reads --sdk <reviewed-runtime> --ubsan
+python3 -m tools.test_v212_ppu_coherent_reads --sdk <reviewed-runtime> --original-control
+```
+
+It checks inline/raw widths1/2/4/8/16 with default/version ownership. The unchanged
+header control must fail specifically at the manufactured mixed observation;
+the transformed header must pass without reservation-state changes. These tests
+establish the generic integration behavior, not the cause of a particular game
+freeze or runtime acceptance. Bounded owned verification remains separate.
+
+## Owner-scoped local news HTTP
+
+Connected runs remain HTTP capture-only in both phases by default. An explicit
+`--local-news-http --news-receipt <prepared-news-receipt>` selects a narrowly
+qualified engine request. It requires a new owner readiness `http_local_route`
+object with exactly `method`, `scheme`, `host`, `port` and `path`: GET, http, a
+canonical RFC1918/loopback IPv4 literal, integer port and exact news prefix plus
+`/index.xml`, without query or fragment. Existing readiness without that route
+cannot authorize HTTP. Actual service allocation and readiness belong to its
+owner; the harness performs no endpoint preflight or deployment.
+
+The prepared news validator must prove both guarded NewsURL carriers, the exact
+34-byte base, final archive and unchanged settings payload through the chain
+receipt. It preserves the existing strict archive/settings validator. The
+harness matches that prepared route to owner GO, retains the chain receipt and
+SDK source hashes, verifies them at handoff, and rehashes all inputs after cleanup.
+Only the exact published SDK202 HTTP transport, policy header and URI-parser
+source capability permits this mode;
+whole-runtime source authority remains independently validated.
+
+The launcher always sets capture1. The selected engine sets capture0 and only
+the exact local-method/host/port/path policy. All inherited HTTP policy variables
+are dropped. Capture1 takes precedence in the SDK. The policy admits no body,
+DNS, credentials, query, fragment or automatic redirect; denied requests retain
+the explicit pre-network exit85 outcome at SendRequest. The qualified
+ParseUri boundary rejects fragments with its normal INVALID_URI result before
+query/fill writes; that API error is not a successful HTTP request. Session/result metadata records the
+policy for each phase rather than claiming both phases are capture-only.
+The existing180-second total, shared8MiB, D1/focus/ownership, selected account,
+optional bounded recorder and cleanup contracts remain in force. No API success,
+news consumption, character creation or login acceptance is inferred from cleanup.
+
+## Bounded GCM reference wait observation
+
+The connected harness offers default-off `--trace-gcm-ref-wait`. It supplies only
+`MAG_V212_GCM_REF_TRACE=1` to the engine; inherited observer flags are discarded.
+The source review in `profiles/retail-v2.12-gcm-ref.json` binds the705a engine,
+original frame-wait span, and control-slot TOC word. The timer141 wrapper admits
+only the original10us call with LR1B299C, TOC15ECA10, control slot0173FD84,
+captured reference target in r30 and renderer identity in r31. A matching
+thread/target/renderer/control wait must persist250ms before observation. Eight
+attempts maximum, one second apart, share the existing connected180-second total
+and8MiB budget. No standalone performance or lifecycle acceptance is inferred.
+
+The optional published SDK204 TRY-query API is bound by exact header and
+implementation hashes, separately from the whole runtime candidate identity.
+It tries FIFO then REF locks and reports existing control PUT/published GET/REF,
+internal GET/call offset, checked state, pending deferred reports, pending REF
+queue values/publication count/receipt and the last four existing decoder trace
+entries. Busy/unavailable or invalid output declines SDK metadata and retains
+only bounded numeric status. These are current, potentially racy observations;
+published GET need not identify a current command. The API requires initialized,
+live VM storage with no concurrent teardown/unmap or VM-base/size replacement.
+The caller must maintain that lifetime; the query does not commit or inspect
+pages through VM helpers.
+
+Main installs this observer after the independent WWS observer, if selected.
+The wrapper verifies that prior handler, forwards to it exactly once and
+preserves context, result, errno and the original sleep. It does not write guest
+memory, kick a consumer, decode, flush or add hot-path tracking. Without the SDK
+query header the normal default-off build still compiles; an explicit request
+fails clearly. Only the small native adapter and main need recompilation; the
+19 generated PPU bodies and their compile definitions remain unchanged.
+
+The optional renderer atomic recorder separately accepts its previously reviewed
+SDK200 semantic file pair or the exact reviewed SDK203 pair, whose GETLLAR
+publication fix preserves that recorder ABI. Unknown file combinations remain
+rejected. Each result names the semantic component and actual whole-runtime
+candidate independently. Neither observation establishes a lost-work cause or
+justifies changing the reference predicate or scheduler.
+
+
+## Explicit ordinary PPU store fallback
+
+The connected harness accepts default-off `--ppu-store-fallback` for a bounded
+functional server-flow attempt. After exact SDK loader and memory-header checks,
+it sets only `PPU_WWATCH=0` in the engine's sanitized environment. The launcher
+retains its default store path. Zero arms no watched address or target logs;
+presence selects the existing ordinary scalar `vm_write*` path and disables the
+inline store bypass where gated. Raw vector stores are unchanged. The ordinary
+path keeps byte-order conversion, bounds/null handling, coherency publication,
+raw SPU register side effects and the GCM PUT wake hook. No guest value, wait,
+coherence scheme, page guard, server endpoint or input policy is overridden.
+
+The selection is retained in engine/session/result metadata with exact source
+hashes, checked before either phase and again before engine launch, and rehashed
+after cleanup. The existing180-second total, shared8MiB budget, fresh owner GO,
+private HTTP policy and D1/focus/neutral-ACK requirements remain intact. This
+changes timing through ordinary slow-path checks; it is a functional
+compatibility attempt, not evidence of a fast-store defect or a proven freeze
+fix. Omit the flag for the unchanged normal configuration. No native rebuild or
+SDK source change is needed for this selection.
+
+
+## Longer connected functional sessions
+
+The connected harness still defaults to180 seconds. An explicit `--seconds`
+selection above180 may be at most360, and requires a fresh single-use owner GO
+whose `max_total_seconds` exactly equals that selection and whose shared client
+log cap is8MiB. The issued/latest-start/capture-expiry timestamps must be aware,
+current at launch, and cover the entire latest-start window plus the selected
+run and ten seconds of cleanup margin. The source is rechecked immediately
+before the launcher; expiry remains checked at handoff and companion actions.
+No older GO authorizes this mode.
+
+Only a visible `focus_checked_mailbox` connected engine identity for the selected
+actor, matching session nonce, owner-GO hash and declared total can use the
+extended owned-process, supervisor and RPC caps. The launcher retains its
+60-second phase cap; its elapsed time and log bytes are subtracted before the
+engine starts. Existing phase ownership, cancellation, neutral-ACK and process
+group teardown checks remain unchanged. Offline, headless and ordinary visible
+probe limits are unchanged;361 seconds is rejected.
+
+For these longer totals only, the engine sets the existing `PS3_VERBOSE=0` quiet
+gate after exact SDK logging-header/event/SPU-source qualification. Dominant
+per-wait/event reports are suppressed; operations, errors, strict unresolved
+halts, network outcomes and the bounded GCM query remain active. These three
+hashes qualify the gate and dominant reporters; the independently validated
+whole SDK revision/tree still binds its other callers. Logging can change
+scheduling cost, so this mode is not a freeze-fix or performance claim. The
+shared8MiB cap and bounded postrun classifiers remain intact. Results and session
+metadata retain the selected total, owner capture coverage and source capability,
+which is rechecked at handoff and rehashed after cleanup.

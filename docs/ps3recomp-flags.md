@@ -1,5 +1,10 @@
 # ps3recomp switches mag-recomp uses
 
+The experimental 2.12 branch build defines `MAG_RETAIL_V212` and returns from
+`mag_apply_runtime_defaults()` before applying the v1 optimization defaults below.
+It starts with the pinned SDK defaults; explicit diagnostic environment values are
+preserved. These v1 performance settings are not assumed validated for 2.12.
+
 The ps3recomp runtime keeps most of its behaviour behind opt-in switches: environment variables
 it reads at run time and CMake options it reads at configure time. This page lists every one
 mag-recomp sets, with the value, the platforms, the file that sets it, the reason and how to turn
@@ -65,9 +70,9 @@ applied before the constructors it reached 21.0.
 | `PS3RECOMP_RSX_VS_CONSTANT_ROWS` | env | `1` | Windows, Linux | `src/mag_runtime_defaults.h` | The draw engine hands the backend only the vertex-constant rows the program reads (the span its instructions name, plus the viewport transform's two; a program that indexes constants through an address register, has flow control or does not terminate still gets the whole block), and the batched Vulkan backend stages just those rows into the draw's 8 KiB constant slot; fork #79, with the read-range analysis and the engine's reuse rule covered by `test_engine_program_identity`. MAG Training on Linux copied 8,140 B of constants per draw into write-combined memory, 62% of the 58 MB a frame the RSX walker wrote; with the rows it copies 160 B (3.8 row runs) per draw. Three interleaved Training rounds against the switch off on the same build: W (rows) vs the switch off, medians of guest flips: 41.99 vs 40.00, 42.00 vs 40.33, 41.00 vs 41.00 (+5.0%, +4.2%, 0.0%); median of medians 41.99 vs 40.33 (+4.1%), mean of in-match means 41.53 vs 40.37 (+2.9%); every run clean; the walker's frames at the same spot render the same scene, geometry and HUD. Windows (RTX 5090), three interleaved rounds against the switch off on the same build at main's Windows defaults: in-match means 51.81 vs 50.97, 51.78 vs 51.81, 52.78 vs 51.51 (+1.35% on the means, +0.7% on the medians of 51.91 vs 51.56), best p95 in every round (20.5 vs 20.9 ms), every run clean; the walker's CPU fell from 18.22 to 17.11 ms per frame (its copy into the Vulkan arena 1.41 to 0.12), spu0/spu1 busy unchanged (18.1 / 13.2 ms: Windows stays SPU-wave bound), GPU 16-17% busy, and the walker's frames at the same spot render the same scene, HUD and lighting. macOS is not yet measured, so off there. | `PS3RECOMP_RSX_VS_CONSTANT_ROWS=0` |
 | `PS3RECOMP_RSX_ENCODE_THREAD` | env | `1` | macOS | `src/mag_runtime_defaults.h` | The Metal draw engine records draws on a second thread while the FIFO walker keeps walking. macOS Training guest fps rose 9.8% (fork #73). Draw and present diagnostics keep the single-thread path. The pinned runtime reads this switch only in its Metal backend. | `0` |
 | `SPU_FLOAT_RZ` | env | `1` | all (takes effect on arm64 only) | `src/mag_runtime_defaults.h` | SPU code runs with round-toward-zero and flush-to-zero, so the single-precision helpers take their native form (#15). | `0` |
-| `PS3_VERBOSE` | env | `0` | all | `src/mag_runtime_defaults.h` | Quiet per-event logging. Without it a redirected stderr turns logging on, and one shared log lock changes the title's timing (#15). | `1` |
+| `PS3_VERBOSE` | env | `0` | all; explicit connected2.12 totals above180 seconds | `src/mag_runtime_defaults.h`, `tools/v212_connected_harness.py` | Quiet per-event logging. V1 uses the runtime default; connected2.12 long sessions select the source-qualified existing quiet gate for the engine only, retaining the shared8MiB cap, runtime operations and strict/network outcomes. Default2.12 totals up to180 seconds remain unchanged. | `1`; omit extended total |
 | `PS3RECOMP_GCM_INLINE_NO_GPU_WAIT` | env | `1` | all | `src/mag_runtime_defaults.h` | MAG patches fragment-program constants through NV308A inline data about 1,100 times per menu frame; draining the GPU before each held the menu near 10 fps. Report ordering is kept. macOS only before #136. | `0` |
-| `MAG_NATIVE_CONSUMER` | env | `1` | all | `src/mag_runtime_defaults.h` | Wakes the FIFO drain when the guest moves the put pointer instead of polling every 4 ms; SPU jobs waiting on RSX labels no longer sit out the poll (Training about 99 to 93 ms per update). macOS only before #136. | `0` |
+| `MAG_NATIVE_CONSUMER` | env | `1` for the v1 default; `0` for bounded 2.12 probes | all | `src/mag_runtime_defaults.h`, `tools/v212_boot_probe.py` | Wakes the FIFO drain when the guest moves the put pointer instead of polling every 4 ms; SPU jobs waiting on RSX labels no longer sit out the poll (Training about 99 to 93 ms per update). macOS only before #136. The experimental 2.12 probe explicitly disables the unported native consumer. | `0` |
 | `PS3RECOMP_RSX_DEFERRED_REPORTS` | env | `1` | all | `src/mag_runtime_defaults.h` | RSX reports and labels are queued and completed by the FIFO consumer once the GPU finishes, instead of inline; early label release needs it. Logs `[deferred reports] enabled` (#136). | `0` |
 | `PS3RECOMP_RSX_DEFERRED_REPORT_BATCH` | env | `256` | all | `src/mag_runtime_defaults.h` | Unissued deferred records that make the consumer take a completion ticket (runtime default 32). Under early release the records are already applied, so the batch only sets how often a backend submission is made; on the batched Vulkan engine each one also ends a merged render pass. 256 with capacity 8192 took Linux Training from +11.9% to +18.6% over the earlier defaults with pass merging. | another count |
 | `PS3RECOMP_RSX_DEFERRED_REPORT_CAPACITY` | env | `8192` | all | `src/mag_runtime_defaults.h` | How many deferred records may queue before a push waits (runtime default 1024, at most 8192). With a batch of 256 the Linux runs saw no capacity waits at 8192 (4096 before the batch change, #136). | another count |
@@ -113,15 +118,22 @@ and the engine. `tools/boot.py` and `tools/handoff.py` set the same ones for dia
 
 | Switch | Kind | Value | Platforms | Set in | Why | Opt out |
 |---|---|---|---|---|---|---|
-| `PS3RECOMP_SAIL_TIMED_THX` | env | `1` | builds with the movie decoder | `installer/mag_installer/native_package.py`, `tools/boot.py` | Timed Sail pictures. With the decoder but without the three movie switches each movie opens and closes at once and the game waits after the legal screen (#104, #131). | none in players; a build without the decoder never gets it |
-| `PS3RECOMP_SAIL_ATRAC_AUDIO` | env | `1` | builds with the movie decoder | `installer/mag_installer/native_package.py`, `tools/boot.py` | Movie ATRAC audio (#104, #131). | as above |
-| `PS3RECOMP_GCM_CHECKED_REF` | env | `1` | builds with the movie decoder | `installer/mag_installer/native_package.py`, `tools/boot.py` | Checked GCM references, which timed playback needs before it opens a movie (#104, #131). | as above |
-| `PS3_VFS_ROOT` | env | the game files (`game` in the MAG folder); on macOS, with a server chosen, the per-launch server view | all | `installer/mag_installer/native_package.py`, `installer/mag_installer/native_package_linux.py`, `installer/mag_installer/native_package_windows.py`, `src/player_settings_portable.cpp`, `src/player_settings_runtime.mm`, `tools/boot.py` | Where the runtime finds `PS3_GAME`. On macOS, with a server chosen, the player settings point it at a private per-launch view with the server's address (#11, #125); Windows and Linux keep the game files and use `PS3_VFS_OVERLAY`. | required |
+| `PS3RECOMP_SAIL_TIMED_THX` | env | `1` | builds with the movie decoder | `installer/mag_installer/native_package.py`, `tools/boot.py`, `tools/v212_boot_probe.py` | Timed Sail pictures. With the decoder but without the three movie switches each movie opens and closes at once and the game waits after the legal screen (#104, #131). The headless 2.12 probe sets all three only with explicit `--movies`, `--image mage_g` and a verified `movie_playback=true` build receipt. | none in players; omit `--movies` in the 2.12 probe |
+| `PS3RECOMP_SAIL_ATRAC_AUDIO` | env | `1` | builds with the movie decoder | `installer/mag_installer/native_package.py`, `tools/boot.py`, `tools/v212_boot_probe.py` | Movie ATRAC audio (#104, #131). The 2.12 probe requires the same explicit qualified movie mode and retains its muted headless environment. | as above |
+| `PS3RECOMP_GCM_CHECKED_REF` | env | `1` | builds with the movie decoder | `installer/mag_installer/native_package.py`, `tools/boot.py`, `tools/v212_boot_probe.py` | Checked GCM references, which timed playback needs before it opens a movie (#104, #131). Enabled with the other two movie switches only in the qualified 2.12 probe movie mode. | as above |
+| `PS3_VFS_ROOT` | env | the game files (`game` in the MAG folder); on macOS, with a server chosen, the per-launch server view | all | `installer/mag_installer/native_package.py`, `installer/mag_installer/native_package_linux.py`, `installer/mag_installer/native_package_windows.py`, `src/player_settings_portable.cpp`, `src/player_settings_runtime.mm`, `tools/boot.py`, `tools/handoff.py`, `tools/v212_boot_probe.py` | Where the runtime finds `PS3_GAME`. On macOS, with a server chosen, the player settings point it at a private per-launch view with the server's address (#11, #125); Windows and Linux keep the game files and use `PS3_VFS_OVERLAY`. | required |
+| `PS3_HDD0_ROOT` | env | explicit installed HDD root for experimental 2.12 handoff and bootstrap; packaged `game/dev_hdd0` | 2.12 | `tools/handoff.py`, `tools/v212_boot_probe.py`, `installer/mag_installer/native_package.py`, `installer/mag_installer/native_package_linux.py`, `installer/mag_installer/native_package_windows.py` | Keeps the verified updated HDD engine and data separate from the original disc root. The 2.12 package sets `PS3_VFS_ROOT` to `game/disc`. | required for 2.12 |
 | `PS3_VFS_OVERLAY` | env | `home/player/server/overlay` in the MAG folder, only with a server chosen | Windows, Linux | `src/player_settings_portable.cpp` | The runtime reads the one rewritten settings archive (the server's address) from this folder instead of the game files, so the MAG folder holds the game data once and zips at about the game's size (docs/player-settings.md). The launch hook clears it for offline play. | choose no server (offline); the game then reads every file from `PS3_VFS_ROOT` |
 | `PS3_GAMEDATA_ROOT` | env | `home/gamedata` in the MAG folder | all players | `installer/mag_installer/native_package.py`, `installer/mag_installer/native_package_linux.py`, `installer/mag_installer/native_package_windows.py` | Saves and trophies live in the installation, not the launch's log folder, so progress survives every launch. | required |
-| `PS3_BOOT_PATH` | env | `/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN` (launcher), `/dev_bdvd/PS3_GAME/USRDIR/bin/mage_g.self` (engine) | all | `installer/mag_installer/native_package.py`, `installer/mag_installer/native_package_linux.py`, `installer/mag_installer/native_package_windows.py`, `tools/boot.py`, `tools/handoff.py` | The guest path the title sees for its own image; the engine stage is started after the launcher hands off. | required |
-| `PS3_HLE_UNRESOLVED` | env | `halt` | all | `installer/mag_installer/native_package.py`, `installer/mag_installer/native_package_linux.py`, `installer/mag_installer/native_package_windows.py`, `tools/boot.py` | An unimplemented firmware import stops the game with its NID logged (exit 88) instead of carrying on with a made-up result. | none in players |
-| `PS3_SYSCALL_UNRESOLVED` | env | `halt` | all | `installer/mag_installer/native_package.py`, `installer/mag_installer/native_package_linux.py`, `installer/mag_installer/native_package_windows.py`, `tools/boot.py` | The same for an unimplemented system call. | none in players |
+| `PS3_BOOT_PATH` | env | `/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN` (v1 launcher), `/dev_bdvd/PS3_GAME/USRDIR/bin/mage_g.self` (v1 engine); `/dev_hdd0/game/BCUS98110/USRDIR/EBOOT.BIN` or `/dev_hdd0/game/BCUS98110/USRDIR/bin/mage_g.self` for 2.12 | all | `installer/mag_installer/native_package.py`, `installer/mag_installer/native_package_linux.py`, `installer/mag_installer/native_package_windows.py`, `tools/boot.py`, `tools/handoff.py`, `tools/v212_boot_probe.py` | The guest path the title sees for its own image; the engine stage is started after the launcher hands off. | required |
+| `PS3RECOMP_HTTP_CAPTURE_ONLY` | env | `1` in both connected phases by default; `0` only in an explicitly qualified local-news engine | all | `tools/v212_connected_harness.py` | Source-qualified capture mode logs bounded route metadata and exits85 before DNS/connect. Capture1 wins over the local policy. The launcher always retains capture1; engine opt-in requires new owner GO and prepared news receipts. | no opt out except the qualified `--local-news-http` engine mode |
+| `PS3RECOMP_HTTP_LOCAL_ONLY` | env | `1` only for the qualified local-news engine | all | `tools/v212_connected_harness.py` | SDK source-bound single-route HTTP guard; rejects other requests before DNS/socket. Default absent. | omit `--local-news-http` |
+| `PS3RECOMP_HTTP_LOCAL_METHOD` | env | `GET` | all | `tools/v212_connected_harness.py` | Exact method from the new owner route; no request body. | omit `--local-news-http` |
+| `PS3RECOMP_HTTP_LOCAL_HOST` | env | owner-approved canonical RFC1918 or loopback IPv4 literal | all | `tools/v212_connected_harness.py` | Must match prepared NewsURL; numeric-only transport, no DNS. | omit `--local-news-http` |
+| `PS3RECOMP_HTTP_LOCAL_PORT` | env | canonical decimal owner-approved port | all | `tools/v212_connected_harness.py` | Exact local news port, matched against preparation proof. | omit `--local-news-http` |
+| `PS3RECOMP_HTTP_LOCAL_PATH` | env | prepared prefix plus `/index.xml` | all | `tools/v212_connected_harness.py` | Exact owner-approved path, no query/fragment; redirects do not expand scope. | omit `--local-news-http` |
+| `PS3_HLE_UNRESOLVED` | env | `halt` | all | `installer/mag_installer/native_package.py`, `installer/mag_installer/native_package_linux.py`, `installer/mag_installer/native_package_windows.py`, `tools/boot.py`, `tools/v212_boot_probe.py` | An unimplemented firmware import stops the game with its NID logged (exit 88) instead of carrying on with a made-up result. | none in players |
+| `PS3_SYSCALL_UNRESOLVED` | env | `halt` | all | `installer/mag_installer/native_package.py`, `installer/mag_installer/native_package_linux.py`, `installer/mag_installer/native_package_windows.py`, `tools/boot.py`, `tools/v212_boot_probe.py` | The same for an unimplemented system call. | none in players |
 
 ## Player settings
 
@@ -131,8 +143,8 @@ see [player-settings.md](player-settings.md).
 | Switch | Kind | Value | Platforms | Set in | Why | Opt out |
 |---|---|---|---|---|---|---|
 | `PS3_NP_ONLINE_ID` | env | the player name | all | `src/player_settings_portable.cpp`, `src/player_settings_runtime.mm`, `tools/boot.py` | The runtime's online ID: the server signs players in by this name (#125). | leave the player name empty |
-| `PS3RECOMP_OSK_INITIAL_TEXT` | env | the player name | all | `src/player_settings_portable.cpp`, `src/player_settings_runtime.mm`, `tools/boot.py` | The sign-in keyboard opens with the name typed in, so the player only confirms it (#125). | leave the player name empty |
-| `PS3_NET_ONLINE` | env | `1` | all | `src/player_sign_in.h`, `src/player_settings_runtime.mm`, `tools/boot.py` | The network reports a live connection, so the title takes its online path; set only when the server overlay is ready, otherwise the game plays offline (#11, #125). | choose no server |
+| `PS3RECOMP_OSK_INITIAL_TEXT` | env | the player name | all | `src/player_settings_portable.cpp`, `src/player_settings_runtime.mm`, `tools/boot.py`, `tools/v212_connected_harness.py`, `tools/v212_interactive_harness.py` | The sign-in keyboard opens with the name typed in, so the player only confirms it (#125). | leave the player name empty |
+| `PS3_NET_ONLINE` | env | `1` | all | `src/player_sign_in.h`, `src/player_settings_runtime.mm`, `tools/boot.py`, `tools/v212_boot_probe.py`, `tools/v212_connected_probe.py` | The network reports a live connection, so the title takes its online path; set only when the server overlay is ready, otherwise the game plays offline (#11, #125). The offline 2.12 probe requires `--loopback-sockets`, verified loopback settings and owned non-serving port reservations. The separate connected launcher probe requires an owner readiness receipt for the isolated auth-only 2.12 server, matching literal settings and a disposable account. | choose no server; omit `--loopback-sockets` for the offline probe |
 | `PS3RECOMP_NP_LOCAL_TICKET` | env | `1` | all | `src/player_sign_in.h`, `src/player_settings_runtime.mm`, `tools/boot.py` | Only on a server with a ticket: the opt-in `ticket_file` setting, or a ticket fetched for the phase from a linked portal account ([player-settings.md](player-settings.md#account-link)), and for a `tools/boot.py` network profile that asks for it (`local_np_ticket`, or a `portal` block). The runtime's local NP ticket provider answers the game's own ticket request, so the game signs in with a ticket instead of the no-ticket profile's name. Without a ticket the players never set it. | leave `ticket_file` empty and do not link (`MAG --unlink`) |
 | `PS3RECOMP_NP_TICKET_FILE` | env | the `ticket_file` setting, or the fetched ticket | all | `src/player_sign_in.h`, `src/player_settings_runtime.mm`, `tools/boot.py` | Only on a server with a ticket: the `ticket_file` setting, or the linked account's `portal-ticket.bin`, which the supervisor (macOS: the game) fetches for the server before each phase, or the run's `portal-ticket.bin` that `tools/boot.py` fetches for a network profile with a `portal` block. The local NP ticket provider returns that file's exact bytes (1 to 4096), read at each ticket request. A missing, empty or oversized file fails the sign-in visibly instead of falling back to the name (fork #153). | leave `ticket_file` empty and do not link (`MAG --unlink`) |
 | `PS3RECOMP_NP_TICKET_REFILL` | env | `1` | all | `installer/mag_installer/native_package_linux.py`, `installer/mag_installer/native_package_windows.py`, `src/player_settings_runtime.mm` | Only with a ticket fetched from a linked portal account, never with a `ticket_file` setting. Each sign-in takes the ticket file once (the runtime renames it aside, reads and deletes it) and the next one, a reconnect or a return to the lobby, waits for a fresh ticket, which the supervisor (macOS: the game) keeps in the file from its own thread: refetched as soon as one is taken, replaced before the waiting one expires, and removed if it expires unreplaced. Without it a reconnect presented the launch's ticket again, and the server refused it as expired (fork #163). | none in players; unlink (`MAG --unlink`) to sign in by name |
@@ -145,7 +157,7 @@ see [player-settings.md](player-settings.md).
 |---|---|---|---|---|---|---|
 | `PS3RECOMP_RSX_VULKAN` | CMake | `ON` | Linux; Windows with the managed prefix | `installer/mag_installer/native_recipe.py` | Linux and Windows players present through the runtime's Vulkan backend (#128 for Windows). | omit it: Windows then builds D3D12 |
 | `PS3RECOMP_VULKAN_INCLUDE_DIR` | CMake | the managed prefix's `include` | Windows | `installer/mag_installer/native_recipe.py` | Vulkan-Headers come from the managed prefix; the loader comes from the GPU driver (#128). | needed with the Vulkan backend |
-| `PS3RECOMP_SAIL_FFMPEG` | CMake | `ON` | all (Windows when FFmpeg is configured) | `installer/mag_installer/native_recipe.py` | Links the movie decoder; the receipt records it and the movie switches above follow (#104). | omit it: no movies, and no movie switches |
+| `PS3RECOMP_SAIL_FFMPEG` | CMake | `ON`; `OFF` for the 2.12 launcher | all (Windows when FFmpeg is configured) | `installer/mag_installer/native_recipe.py`, `installer/mag_installer/native_v212.py` | Links the movie decoder; the receipt records it and the movie switches above follow (#104). The 2.12 engine requires its source-qualified movie lift; its launcher disables the decoder. | omit it: no movies, and no movie switches |
 | `PS3RECOMP_FFMPEG_RUNTIME` | CMake | `ON` | Linux; Windows with FFmpeg | `installer/mag_installer/native_recipe.py` | Loads FFmpeg at run time instead of linking it. | omit it |
 | `PS3RECOMP_FFMPEG_INCLUDE_DIR` | CMake | the FFmpeg headers | all with FFmpeg | `installer/mag_installer/native_recipe.py` | The pinned FFmpeg's headers. | with `PS3RECOMP_SAIL_FFMPEG` |
 | `PS3RECOMP_FFMPEG_AVCODEC_LIBRARY` | CMake | the FFmpeg library | all with FFmpeg | `installer/mag_installer/native_recipe.py` | The pinned FFmpeg libraries, not whatever the system has. | with `PS3RECOMP_SAIL_FFMPEG` |
@@ -164,12 +176,20 @@ Diagnostic switches that `tools/` sets for its own runs. Packaged players never 
 
 | Switch | Kind | Value | Platforms | Set in | Why | Opt out |
 |---|---|---|---|---|---|---|
+| `PPU_WWATCH` | env | `01768914` or `0` | bounded2.12 harnesses | `tools/v212_interactive_harness.py`, `tools/v212_connected_harness.py` | Explicit connected `--ppu-store-fallback` selects only engine `PPU_WWATCH=0`, requiring exact SDK source qualification within180s/8MiB, without a watched address or target logs. Default remains unchanged. Offline `--trace-renderer-gate-writes` observes the fixed dependency word. The exclusive `--renderer-gate-control ppu-slow` sets `0`: presence selects the fallback path while numericEA0 disables the window/logs. Both require exact SDK source capabilities and can perturb timing; neither page-protects memory. Plain store reports precede validation/commit; normal conditional reports follow success. | omit writer mode and both control variants |
+| `PPU_WWATCH_LEN` | env | `32` | bounded offline2.12 harness | `tools/v212_interactive_harness.py` | Fixed PPU watched span `0x01768910..0x01768930`, matching store starting addresses. | omit `--trace-renderer-gate-writes` |
+| `PPU_WWATCH_MAX` | env | `2048` | bounded offline2.12 harness | `tools/v212_interactive_harness.py` | Finite guest-store print cap. Separate HLE inline reports retain their own cap64 and omit guest PC/LR. | omit `--trace-renderer-gate-writes` |
+| `PS3RECOMP_SPU_LINE_WATCH` | env | `01768914:0:20` | bounded offline2.12 harness | `tools/v212_interactive_harness.py` | Full writer mode or exclusive `--renderer-gate-control spu-only`, with PPU_WWATCH absent for the latter. Fixed word/20-second window from the first atomic-watch helper invocation, cap400,000. Records committed atomic lines after lock release; the printed word may race and contextPC need not be the exact instruction. | omit writer mode and both control variants |
+| `PS3RECOMP_SPU_PUT_WATCH` | env | `01768914` | bounded offline2.12 harness | `tools/v212_interactive_harness.py` | Full writer mode or exclusive SPU-only control. Existing ordinary/list PUT and SDCRZ attempt reports, cap20,000, before validation/commit. Four-byte proposed views and short-transfer coverage have limits; reports do not prove committed writes. | omit writer mode and both control variants |
+| `PS3RECOMP_SPURS_DISPATCH_DIAG` | env | `10:1` | bounded offline2.12 harness | `tools/v212_interactive_harness.py` | Explicit `--trace-spurs-dispatch` selects one second of existing SDK admission/dispatch/return diagnostics, starting ten seconds after the first SDK kernel pass. The exact source capability is required; the SDK400,000-line cap and owned8MiB log cap both remain. It does not select scheduler behavior flags. | omit `--trace-spurs-dispatch` |
 | `PS3_HLE_TRACE` | env | `1` | all | `tools/boot.py` | Firmware import trace in diagnostic boots. | none |
 | `PS3_SCTRACE` | env | `1` or `fail` | all | `tools/boot.py` | System call trace: every call, or only failures. | `--syscall-trace` |
-| `PS3_NET_TRACE` | env | `1` | all | `tools/boot.py` | Socket trace when a network profile uses host sockets. | none |
-| `PS3RECOMP_METAL_FRAME_DUMP` | env | a file in the run's output folder | macOS | `tools/boot.py`, `tools/handoff.py` | The presented frame for the run's receipt (kept under the ignored output folder). | none |
-| `PS3RECOMP_METAL_FRAME_DUMP_FIRST_NONBLACK` | env | `1` | macOS | `tools/boot.py` | Dumps the first non-black frame instead of the last. | `--first-nonblack` |
-| `PS3RECOMP_METAL_HEADLESS` | env | `1` | macOS | `tools/boot.py` | Runs without a window unless the run asks to be visible. | `--visible` |
+| `PS3_NET_TRACE` | env | `1` | all | `tools/boot.py`, `tools/v212_connected_probe.py` | Socket trace when a network profile uses host sockets. The bounded connected 2.12 launcher probe retains its trace in the fresh private output directory after validating the owner readiness receipt. | none |
+| `PS3_MUTE` | env | `1` | WASAPI reads it on Windows; set in all 2.12 probe environments | `tools/v212_boot_probe.py` | Requests silent device submission without disabling the guest audio path. The SDL backend used by the headless probe is independently silenced through its dummy audio driver. | fixed for the bounded probe |
+| `PS3_NETCTL_IPV4_OVERRIDE` | env | `127.0.0.1` | bounded 2.12 loopback probes | `tools/v212_boot_probe.py` | With `--loopback-sockets`, cellNetCtl reports the explicit validated loopback IPv4 address. It does not select a live server or relax the archive/endpoint proof. | omit `--loopback-sockets` |
+| `PS3RECOMP_METAL_FRAME_DUMP` | env | a file in the run’s output folder; `frame.ppm` for bounded 2.12 probes | macOS | `tools/boot.py`, `tools/handoff.py`, `tools/v212_boot_probe.py` | The diagnostic surface readback stays in the ignored owned output directory. It is visual evidence, not a frame-rate measurement. | none |
+| `PS3RECOMP_METAL_FRAME_DUMP_FIRST_NONBLACK` | env | `1` for first-nonblack capture; `0` for `--latest-frame` in bounded 2.12 probes | macOS | `tools/boot.py`, `tools/v212_boot_probe.py`, `tools/v212_connected_harness.py` | The probe defaults to the SDK’s one-shot first-nonblack capture. `--latest-frame` instead overwrites the same owned `frame.ppm` every 120 SDK capture calls, retaining a later periodic diagnostic frame; capture-call counts are not FPS. | `tools/boot.py --first-nonblack`; the 2.12 probe uses `--latest-frame` for periodic capture |
+| `PS3RECOMP_METAL_HEADLESS` | env | `1` | macOS | `tools/boot.py`, `tools/v212_boot_probe.py` | Runs without a window; the bounded 2.12 probe always selects headless mode. | `tools/boot.py --visible`; no visible-mode option in the 2.12 probe |
 | `PS3RECOMP_VK_DEVICE` | env | the selected GPU index | Linux, Windows | `tools/check_render_frontend_native.py`, `tools/check_render_frontend_sdk.py` | The GPU checks pick a device. | `--gpu-index` |
 
 ## Set but not read by the pinned runtime
@@ -177,6 +197,30 @@ Diagnostic switches that `tools/` sets for its own runs. Packaged players never 
 | Switch | Kind | Value | Platforms | Set in | Why | Opt out |
 |---|---|---|---|---|---|---|
 | `PS3RECOMP_STRICT_HLE` | env | `1` | all | `tools/probe_edge_queue.py` | The edge-queue probe asks for strict HLE. The pinned runtime no longer reads this name; strict handling comes from `PS3_HLE_UNRESOLVED` and `PS3_SYSCALL_UNRESOLVED`. | no effect |
+
+## Owned 2.12 controller harness
+
+The explicit interactive harness uses the SDK's optional D1 channel from
+[SDK PR195](https://github.com/tekulvw/ps3recomp/pull/195), together with the normal
+AppKit launch lifecycle from [SDK PR194](https://github.com/tekulvw/ps3recomp/pull/194).
+It does not change the ordinary player input defaults or the pinned v1 runtime.
+These `PAD_` and `OSK_` names are outside the switch checker's prefix inventory:
+
+- `PAD_FILE_PROTOCOL=D1` selects the owned digital protocol.
+- `PAD_FILE_REQUIRE_FOCUS=1` and the fresh `PAD_FILE_ANALOG_NONCE` bind input to the
+  same process, native game window and focus generation. A locked or inactive
+  session pauses this mode; it has no lock override.
+- `PAD_FILE` names the fresh private command mailbox. Its `.state` and `.ack`
+  companions describe focus/OSK state, actual guest delivery and neutral release.
+- `PAD_NO_KEYBOARD=1` keeps desktop keys out of this owned virtual controller.
+- `OSK_NATIVE_CONTROL_FILE` names the current native dialog's confirmation mailbox.
+  Confirmation requires the current token and focused owned sheet; controller
+  input remains paused while the dialog is active.
+
+The already-authorized run supervisor owns process checks and cleanup. Routine
+status, button and dialog requests use bounded local request/reply files rather
+than desktop event injection. Raw commands, focus observations and game captures
+remain in the ignored run directory.
 
 ## Runtime defaults mag-recomp relies on
 
@@ -205,3 +249,39 @@ starts being set here; move its row up when that happens.
 No runtime switch is documented in mag-recomp's code as one that must stay off. Diagnostics stay
 off by default (#136). Other opt-in runtime switches become defaults here only after an A/B run
 shows they help.
+
+The title-owned `MAG_V212_WWS_FENCE_TRACE=1` diagnostic is separate from the SDK
+switch tables above. It is default-off and read only by the retail2.12 engine's
+bounded syscall141 observer. The offline interactive harness sets it through
+`--trace-wws-fence`; the explicit producer-recorder mode also implies it in either
+the offline or owner-GO connected harness, after validating its native source capability. It emits at
+most eight qualified fence snapshots and does not enable SPURS diagnostics,
+sockets or automated input. See [the branch recipe](retail-v2.12-branch.md#bounded-wws-fence-observation).
+
+The separate title-owned `MAG_V212_RENDERER_PRODUCER_ATOMICS=1` flag is set only by
+`--trace-renderer-producer-atomics` in the offline or connected harness. The
+connected selection enables only the engine phase, within the selected shared
+functional total (default180, explicitly owner-bound up to360 seconds) and8MiB budget. It implies the source-qualified fence observer
+and configures the optional generic SDK recorder before guest threads. It retains
+last256 selected-producer and changed-word PUTLLC publication tickets without hot printing, then prints
+one bounded retained snapshot at the first250ms fence wait whose admitted actual
+gate counter is `0x01768914`. Other waits do not consume the one-time capture. It sets no SDK watch
+or behavior environment switches; PPU fast stores remain eligible. Missing API,
+module/native receipt or SDK source qualification rejects the requested mode.
+Old SDK default-off builds remain supported. See
+[the recorder recipe](retail-v2.12-branch.md#deferred-renderer-producer-atomics)
+for raw operand/status, loss, timing, racy metadata and slot-reuse limits.
+
+The recorder mode requires the source-qualified configure_ex extension. It also
+retains unselected changed-word PUTLLC writers as raw evidence; only the two
+producer identities and guarded policy context receive qualified labels. Its
+bounded queue view has at most32 raw headers and first-three-entry numeric job
+metadata. These additions change neither guest state nor the default-off mode.
+
+The title-owned `MAG_V212_GCM_REF_TRACE=1` diagnostic is enabled only by the
+connected harness's explicit `--trace-gcm-ref-wait` selection. It applies only to
+the engine, after exact native/build/API/source qualification. The original
+10us timer call and result remain intact. At most eight TRY snapshots, at least
+one second apart after a matching250ms reference wait, share the selected
+functional total (default180, explicitly owner-bound up to360 seconds) and8MiB log budget. Older SDKs compile the inert default;
+requesting this mode without the qualified API is rejected before launch.

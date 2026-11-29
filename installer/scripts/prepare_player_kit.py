@@ -28,6 +28,7 @@ def main(argv=None):
     parser.add_argument('--root', type=Path, default=ROOT)
     parser.add_argument('--source', type=Path, required=True)
     parser.add_argument('--host', choices=sorted(PLAYER_HOSTS), required=True)
+    parser.add_argument('--target', choices=('retail-v1.0', 'retail-v2.12'), default='retail-v1.0')
     args = parser.parse_args(argv)
     root = args.root.resolve()
     archive = root / 'release/native-kit.tar.gz'
@@ -35,7 +36,7 @@ def main(argv=None):
     try:
         if archive.exists():
             raise InstallerError('release/native-kit.tar.gz already exists; use a clean stage')
-        descriptor = prepare(args.source, pinned_sdks(args.source), archive)
+        descriptor = prepare(args.source, pinned_sdks(args.source, args.target), archive, retail_target=args.target)
         record = {'schema_version': 1, 'host': args.host, 'distribution': 'source-kit',
                   'kit': {key: descriptor[key] for key in ('sha256', 'size', 'format', 'max_expanded_size', 'max_entries')}
                          | {'embedded': 'release/native-kit.tar.gz'},
@@ -43,6 +44,8 @@ def main(argv=None):
                   # the player chooses it; builds still check against the kit's own.
                   'reviewed_inputs': reviewed_identities(args.source),
                   'native_build_verified': False}
+        if args.target != 'retail-v1.0':
+            record.update(retail_target=args.target, experimental=True)
         manifest.write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
         print(json.dumps({'kit': archive.name, 'manifest': record}, indent=2))
         return 0
