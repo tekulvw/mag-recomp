@@ -49,12 +49,16 @@ struct Json {
     bool boolean = false;
     std::string text;  // a string's value, or a number's literal
     std::vector<Json> items;
-    std::vector<std::pair<std::string, Json>> members;
-    const Json *get(const std::string &key) const {
-        for (const auto &m : members) if (m.first == key) return &m.second;
-        return nullptr;
-    }
+    // An object's members in file order: keys[i] names values[i]. (Two vectors: a vector of pairs
+    // holding this still-incomplete type is refused by libstdc++ in C++20.)
+    std::vector<std::string> keys;
+    std::vector<Json> values;
+    const Json *get(const std::string &key) const;
 };
+const Json *Json::get(const std::string &key) const {
+    for (size_t i = 0; i < keys.size(); ++i) if (keys[i] == key) return &values[i];
+    return nullptr;
+}
 struct Parser {
     const std::string &s;
     size_t i = 0;
@@ -155,12 +159,13 @@ struct Parser {
                 space();
                 std::string key;
                 if (!string(key)) return false;
-                for (const auto &m : out.members) if (m.first == key) return false;  // duplicate keys
+                for (const auto &k : out.keys) if (k == key) return false;  // duplicate keys
                 space();
                 if (i >= s.size() || s[i++] != ':') return false;
                 Json member;
                 if (!value(member, depth + 1)) return false;
-                out.members.emplace_back(std::move(key), std::move(member));
+                out.keys.push_back(std::move(key));
+                out.values.push_back(std::move(member));
                 space();
                 if (i < s.size() && s[i] == ',') { ++i; continue; }
                 if (i < s.size() && s[i] == '}') { ++i; return true; }
