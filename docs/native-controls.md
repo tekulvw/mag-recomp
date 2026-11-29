@@ -36,6 +36,12 @@ time; the hooks then cost one null check each.
 
 ## 2. Guest interface facts
 
+The addresses, vtables, descriptors, caller return addresses and record offsets below are kept in
+one layout table per engine image. For retail v1.0 that is
+`src/game_controls/mag_game_controls_layout_v1.h`, and `mag_game_controls_layout.h` selects the
+table of the image being built. Another image gets its own table, qualified with its own evidence;
+until it has one, a build for it fails rather than fall back to the v1.0 values.
+
 ### 2.1 Fixed objects
 
 | Name | Address | Fields used |

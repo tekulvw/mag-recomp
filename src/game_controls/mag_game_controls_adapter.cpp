@@ -44,9 +44,6 @@ constexpr ActionId SeatSecondary = 0x2C4380C4;
 // Cycle equipment) and the left stick's horizontal (Strafe left and right).
 constexpr ActionId DriveActions[] = {0x2C4380C4, 0xCB535315, 0x44533986, 0xF3468EB5};
 
-// Caller return addresses of the two angle-rate helpers (section 3).
-constexpr uint64_t BasicYawCaller = 0x0061E7B4, SprintYawCaller = 0x00675CF0, SprintPitchCaller = 0x00676D78;
-
 // The engine's portable event flags and the game's published event bits (2.2).
 constexpr std::pair<uint32_t, uint32_t> EventBits[] = {
     {ControlChange, 0x0001}, {ControlDown, 0x0002}, {ControlUp, 0x0004}, {ControlRepeat, 0x0008},
@@ -726,7 +723,7 @@ struct MagGameControlsAdapter::State {
             char head[160];
             std::snprintf(head, sizeof head, "census role=%s context=%s enabled=%d state=%u/%08X controls=", role,
                           !frame ? "none" : gameplay_eligible ? "OnFoot" : "Menu",
-                          int(r.u8(uint64_t(handler) + 0x40).value_or(0xFF)), owner ? unsigned(owner->state_id) : 0u,
+                          int(r.u8(uint64_t(handler) + HandlerEnabled).value_or(0xFF)), owner ? unsigned(owner->state_id) : 0u,
                           owner ? r.u32(owner->state).value_or(0) : 0u);
             std::string line = head;
             if (const auto controls = guest.watched_controls(handler)) {
@@ -1009,10 +1006,11 @@ struct MagGameControlsAdapter::State {
     Tuning read_tuning(uint32_t tuning) const {
         auto r = guest.reads();
         const uint64_t t = tuning;
-        const auto curve = r.u32(t + 4);
-        const auto low = r.f32(t + 8), high = r.f32(t + 0x0C), epsilon = r.f32(t + 0x10), threshold = r.f32(t + 0x14);
-        const auto press = r.f32(t + 0x18), gap = r.f32(t + 0x1C), repeat = r.f32(t + 0x20), interval = r.f32(t + 0x24),
-                   refocus = r.f32(t + 0x28);
+        const auto curve = r.u32(t + TuningCurve);
+        const auto low = r.f32(t + TuningLow), high = r.f32(t + TuningHigh), epsilon = r.f32(t + TuningEpsilon),
+                   threshold = r.f32(t + TuningThreshold);
+        const auto press = r.f32(t + TuningPress), gap = r.f32(t + TuningGap), repeat = r.f32(t + TuningRepeat),
+                   interval = r.f32(t + TuningInterval), refocus = r.f32(t + TuningRefocus);
         if (!curve || !low || !high || !epsilon || !threshold || !press || !gap || !repeat || !interval || !refocus)
             throw std::runtime_error("tuning record unreadable");
         if (!(*low < *high) || !(*threshold >= 0.0f && *threshold <= 1.0f) || !(*epsilon >= 0.0f))

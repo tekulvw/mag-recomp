@@ -3,39 +3,13 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
+// The readers' vtable sets, mouse look states and element kinds, from the selected layout table.
+#define MAG_GAME_CONTROLS_LAYOUT_TABLES
+#include "mag_game_controls_layout.h"
 using namespace mag_guest;
 
 namespace {
 constexpr unsigned MaxListNodes = 256, MaxPackages = 256, MaxElementRecords = 2048;
-constexpr uint32_t ElementRecordStride = 0x28;
-
-constexpr uint32_t ActorVtables[] = {0x01A48888, 0x01A6AF98};
-constexpr uint32_t ControllerVtables[] = {0x01A6AC30, 0x01A6AC98};
-constexpr uint32_t LogicVtable = 0x01A6AE18;
-
-struct MouseState {
-    uint8_t id;
-    uint32_t vtable;
-    MagMouseAimState aim;
-};
-constexpr MouseState MouseStates[] = {
-    {1, 0x01A6DD28, MagMouseAimState::Basic}, {11, 0x01A6D1F8, MagMouseAimState::Basic},
-    {18, 0x01A6DB48, MagMouseAimState::Prone}, {23, 0x01A6BDF8, MagMouseAimState::Sprint}};
-
-enum class ElementKind { Plain, Scripted };
-struct ElementType {
-    uint32_t primary, secondary;
-    ElementKind kind;
-};
-constexpr ElementType ElementTypes[] = {
-    {0x01A49828, 0x01A49864, ElementKind::Plain}, {0x01A49CD8, 0x01A49D14, ElementKind::Plain},
-    {0x01A4A218, 0x01A4A254, ElementKind::Plain}, {0x01A4A340, 0x01A4A380, ElementKind::Plain},
-    {0x01A4A520, 0x01A4A55C, ElementKind::Plain}, {0x01A64ED8, 0x01A64F14, ElementKind::Plain},
-    {0x01A64F88, 0x01A64FC4, ElementKind::Plain}, {0x01A650B0, 0x01A650EC, ElementKind::Plain},
-    {0x01A4FCB8, 0x01A4FCF8, ElementKind::Scripted}, {0x01A64E28, 0x01A64E68, ElementKind::Scripted},
-    {0x01A64D38, 0x01A64D78, ElementKind::Scripted}};
-constexpr uint32_t ScriptedCallbackDescriptor = 0x01AE28D8, ScriptedCallbackEntry = 0x00F2AD8C;
-constexpr uint32_t UiHandlerVtable = 0x01A4EAB8, UiUpdateDescriptor = 0x01AE1868, UiUpdateEntry = 0x00F15B14;
 
 template <class T, size_t N>
 bool contains(const T (&values)[N], T value) {
@@ -96,7 +70,7 @@ std::optional<std::vector<MagGuestControl>> watched_controls(MagGuestReads& r, u
 }
 
 std::optional<unsigned> registration_count(MagGuestReads& r, uint32_t handler) {
-    const auto nodes = list_nodes(r, InputManager + 0x2C);
+    const auto nodes = list_nodes(r, InputManager + InputManagerHandlers);
     if (!nodes) return {};
     unsigned count = 0;
     for (uint32_t node : *nodes) {
@@ -112,11 +86,11 @@ struct LocalActor {
     uint32_t handle, actor;
 };
 std::optional<LocalActor> local_actor(MagGuestReads& r) {
-    const auto handle = r.u32(ObjectManager + 0x44);
+    const auto handle = r.u32(ObjectManager + ObjectManagerLocalActor);
     if (!handle || !(*handle >> 16) || !(*handle & 0xFFFF)) return {};
     const auto pool = r.u32(ActorPoolPointer);
     if (!pool || !mag_guest_pointer_like(*pool)) return {};
-    const auto actor = r.u32(uint64_t(*pool) + 0x28 + 4ull * (*handle >> 16));
+    const auto actor = r.u32(uint64_t(*pool) + ActorPoolSlots + 4ull * (*handle >> 16));
     if (!actor || !mag_guest_pointer_like(*actor)) return {};
     return LocalActor{*handle, *actor};
 }
@@ -161,7 +135,7 @@ std::optional<MagGuestOwner> resolve_owner(MagGuestReads& r, uint32_t handler, b
         return {};
     if (!equals(registration_count(r, handler), 1u)) return {};
 
-    const auto state_id = r.u8(uint64_t(owner.state) + 0x10);
+    const auto state_id = r.u8(uint64_t(owner.state) + StateId);
     const auto state_vtable = r.u32(owner.state);
     if (!state_id || !state_vtable || !mag_guest_pointer_like(*state_vtable) ||
         !equals(r.u32(uint64_t(owner.state) + 4), owner.actor))
@@ -182,7 +156,7 @@ std::optional<MagGuestOwner> resolve_owner(MagGuestReads& r, uint32_t handler, b
 // Returns false when the package or element vectors are malformed or `visit` rejects an element.
 template <class Visit>
 bool visit_active_elements(MagGuestReads& r, uint32_t max_element, Visit visit) {
-    const auto begin = r.u32(UiManager + 0x88), end = r.u32(UiManager + 0x8C);
+    const auto begin = r.u32(UiManager + UiManagerPackagesBegin), end = r.u32(UiManager + UiManagerPackagesEnd);
     if (!begin || !end || *begin > *end) return false;
     const uint32_t size = *end - *begin;
     if (size % 4 || size / 4 > MaxPackages || (size && !mag_guest_pointer_like(*begin))) return false;
@@ -190,7 +164,7 @@ bool visit_active_elements(MagGuestReads& r, uint32_t max_element, Visit visit) 
     for (uint32_t i = 0; i < size / 4; ++i) {
         const auto package = r.u32(uint64_t(*begin) + 4ull * i);
         if (!package || !mag_guest_pointer_like(*package)) return false;
-        const auto flags = r.u32(uint64_t(*package) + 0x40);
+        const auto flags = r.u32(uint64_t(*package) + PackageFlags);
         if (!flags) return false;
         if (!(*flags & 2)) continue;
         const auto first = r.u32(uint64_t(*package) + 4), past = r.u32(uint64_t(*package) + 8);
@@ -200,13 +174,13 @@ bool visit_active_elements(MagGuestReads& r, uint32_t max_element, Visit visit) 
         records += bytes / ElementRecordStride;
         if (records > MaxElementRecords) return false;
         for (uint32_t offset = 0; offset < bytes; offset += ElementRecordStride) {
-            const auto element = r.u32(uint64_t(*first) + offset + 0x24);
+            const auto element = r.u32(uint64_t(*first) + offset + ElementRecordElement);
             if (!element) return false;
             if (!*element) continue;  // Empty slot.
             if (!mag_guest_pointer_like(*element) || *element > max_element) return false;
-            const auto properties = r.u32(uint64_t(*element) + 0x50);
+            const auto properties = r.u32(uint64_t(*element) + ElementProperties);
             if (!properties || !mag_guest_pointer_like(*properties)) return false;
-            const auto active = r.u32(uint64_t(*properties) + 0x40);
+            const auto active = r.u32(uint64_t(*properties) + PropertiesActive);
             if (!active) return false;
             if (!(*active & 2)) continue;
             if (!visit(*element)) return false;
@@ -369,17 +343,17 @@ std::optional<unsigned> MagGameControlsGuest::registration_count(uint32_t handle
 
 std::optional<bool> MagGameControlsGuest::removal_pending(uint32_t handler) const {
     auto r = reads();
-    const auto current = r.u32(ProcessingState + 0x2F0);
+    const auto current = r.u32(ProcessingState + ProcessingCurrent);
     if (!current) return {};
     if (*current != handler) return false;
-    const auto deferred = r.u8(ProcessingState + 0x2F4);
+    const auto deferred = r.u8(ProcessingState + ProcessingDeferred);
     if (!deferred) return {};
     return *deferred != 0;
 }
 
 std::optional<std::vector<uint32_t>> MagGameControlsGuest::gameplay_routes() const {
     auto r = reads();
-    if (!equals(r.u32(PauseState + 0x9C0), 0u)) return {};
+    if (!equals(r.u32(PauseState + PauseStatePaused), 0u)) return {};
     std::vector<uint32_t> routes;
     if (!visit_active_elements(r, 0xFFFFFFFF, [&](uint32_t element) { return gameplay_element(r, element, routes); }))
         return {};
@@ -388,7 +362,7 @@ std::optional<std::vector<uint32_t>> MagGameControlsGuest::gameplay_routes() con
 
 std::optional<std::vector<uint32_t>> MagGameControlsGuest::system_routes(std::vector<uint32_t>* registered) const {
     auto r = reads();
-    const auto nodes = list_nodes(r, InputManager + 0x2C);
+    const auto nodes = list_nodes(r, InputManager + InputManagerHandlers);
     if (!nodes) return {};
     std::vector<uint32_t> listed;
     unsigned ui_registrations = 0;
@@ -422,7 +396,7 @@ std::optional<bool> MagGameControlsGuest::neutral_look(uint32_t handler) const {
     for (const auto& control : *controls) {
         const unsigned bit = mag_game_controls_look_bit(control.token);
         if (!bit) continue;
-        const auto value = r.f32(InputManager + 0x7E0 + 4ull * control.channel);
+        const auto value = r.f32(InputManager + InputManagerChannels + 4ull * control.channel);
         if (!value) return {};
         present |= bit;
         neutral = neutral && *value == 0.0f;
@@ -450,7 +424,7 @@ bool MagGameControlsGuest::freshly_constructed(uint32_t handler, uint32_t priori
 bool MagGameControlsGuest::clean_assist_record(uint32_t record) const {
     auto r = reads();
     const uint64_t a = record;
-    return equals(r.u32(a), 0u) && equals(r.u32(a + 4), 0u) && equals(r.f32(a + 8), 1.0f) &&
-           equals(r.f32(a + 0x30), 0.0f) && equals(r.f32(a + 0x34), 0.0f) && equals(r.f32(a + 0x38), 0.0f) &&
-           equals(r.f32(a + 0x3C), 1.0f);
+    return equals(r.u32(a), 0u) && equals(r.u32(a + AssistWordB), 0u) && equals(r.f32(a + AssistScale), 1.0f) &&
+           equals(r.f32(a + AssistVector), 0.0f) && equals(r.f32(a + (AssistVector + 4)), 0.0f) && equals(r.f32(a + (AssistVector + 8)), 0.0f) &&
+           equals(r.f32(a + AssistWeight), 1.0f);
 }
