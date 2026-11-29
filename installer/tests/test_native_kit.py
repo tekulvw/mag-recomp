@@ -1,6 +1,7 @@
 import os
 import hashlib
 import json
+import shutil
 from pathlib import Path
 import subprocess
 import tarfile
@@ -20,6 +21,8 @@ class NativeKitTests(unittest.TestCase):
         (source/'CMakeLists.txt').write_text('project(sample)\n')
         (source/'src/main.cpp').write_text('int main() {}\n')
         (source/'profiles/account-secret.json').write_text('PRIVATE')
+        (source/'profiles/network-settings.json').write_text('PRIVATE NETWORK SETTINGS')
+        (source/'profiles/retail-v2.12-engine-network.json').write_text('{"public_source_profile": true}')
         (source/'local').mkdir();(source/'local/game.bin').write_text('PRIVATE GAME')
         (source/'runs').mkdir();(source/'runs/raw.png').write_text('PRIVATE CAPTURE')
         sdk=root/'sdk';sdk.mkdir()
@@ -32,6 +35,21 @@ class NativeKitTests(unittest.TestCase):
 
     def git(self,*args):
         return subprocess.check_output(['/usr/bin/git',*args],text=True,stderr=subprocess.PIPE)
+
+    def test_copied_source_kit_passes_retail_212_source_preflight(self):
+        from mag_installer import native_recipe
+        source = Path(__file__).resolve().parents[2]
+        roles = json.loads((source / 'profiles/framework.json').read_text())['ps3recomp']
+        if 'runtime-v212' not in roles:
+            self.skipTest('Source checkout predates the reviewed 2.12 runtime role')
+        with tempfile.TemporaryDirectory() as temporary:
+            snapshot = Path(temporary).resolve() / 'source'
+            for path in native_kit._source_files(source, Cancellation()):
+                copied = snapshot / path.relative_to(source)
+                copied.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, copied)
+            pins = native_recipe.validate_source_tree(snapshot, 'retail-v2.12')
+            self.assertIn('runtime-v212', pins)
 
     def test_target_kit_keeps_commit_only_link_runtime_separate_from_generators(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -69,8 +87,9 @@ class NativeKitTests(unittest.TestCase):
             self.assertEqual(descriptor['size'],output.stat().st_size)
             with tarfile.open(output) as archive:
                 names=archive.getnames()
-                self.assertFalse(any('account-secret' in n or 'game.bin' in n or 'raw.png' in n for n in names))
+                self.assertFalse(any('account-secret' in n or 'network-settings' in n or 'game.bin' in n or 'raw.png' in n for n in names))
                 self.assertIn('source/src/main.cpp',names)
+                self.assertIn('source/profiles/retail-v2.12-engine-network.json', names)
                 manifest=json.load(archive.extractfile('KIT.json'))
                 self.assertEqual(manifest['jobs'],2)
                 self.assertEqual(manifest['source_bytes'],sum((source/item['path']).stat().st_size for item in manifest['source_inventory']))
@@ -157,7 +176,7 @@ class NativeKitTests(unittest.TestCase):
             root=Path(temp).resolve();source,sdks=self.fixture(root)
             identity=['-c','user.name=Fixture','-c','user.email=fixture@example.invalid']
             self.git('init','-q',str(source))
-            self.git('-C',str(source),'add','CMakeLists.txt','src/main.cpp')
+            self.git('-C',str(source),'add','CMakeLists.txt','src/main.cpp','profiles/retail-v2.12-engine-network.json')
             self.git('-C',str(source),*identity,'commit','-qm','fixture')
             (source/'src/scratch-capture.txt').write_text('UNTRACKED')
             pins={r:{'commit':s['revision'],'tag':'fixture'} for r,s in sdks.items()}
