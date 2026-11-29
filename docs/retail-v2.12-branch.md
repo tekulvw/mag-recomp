@@ -725,6 +725,14 @@ NewsDone, empty-slot, PMC/customization flow; successful intro playback alone
 does not establish that the hang is absent. No frame-rate claim follows from
 this baseline work.
 
+## RSX semaphore acquires
+
+2.12 adds SPU Edge MLAA, and the RSX waits for those jobs at an NV406E semaphore
+acquire, so 2.12 builds alone also default to `GCM_SEMA_ACQUIRE=1` and
+`GCM_SEMA_ACQUIRE_MS=100`; without the wait the final composite sampled the MLAA buffer
+mid-flight and showed misplaced 128x128 tiles (measurement and opt-out
+`GCM_SEMA_ACQUIRE=0` in [ps3recomp-flags.md](ps3recomp-flags.md#compiled-runtime-defaults)).
+
 ## Ported extensions
 
 The v1.0 extensions fall into two groups. Some bind no title address and run on 2.12
