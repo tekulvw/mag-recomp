@@ -247,13 +247,16 @@ shows they help.
 
 The title-owned `MAG_V212_WWS_FENCE_TRACE=1` diagnostic is separate from the SDK
 switch tables above. It is default-off and read only by the retail2.12 engine's
-bounded syscall141 observer. The offline interactive harness sets it only through
-`--trace-wws-fence`, after validating its native source capability. It emits at
+bounded syscall141 observer. The offline interactive harness sets it through
+`--trace-wws-fence`; the explicit producer-recorder mode also implies it in either
+the offline or owner-GO connected harness, after validating its native source capability. It emits at
 most eight qualified fence snapshots and does not enable SPURS diagnostics,
 sockets or automated input. See [the branch recipe](retail-v2.12-branch.md#bounded-wws-fence-observation).
 
 The separate title-owned `MAG_V212_RENDERER_PRODUCER_ATOMICS=1` flag is set only by
-`--trace-renderer-producer-atomics`. It implies the source-qualified fence observer
+`--trace-renderer-producer-atomics` in the offline or connected harness. The
+connected selection enables only the engine phase, within the existing shared
+180-second/8MiB budget. It implies the source-qualified fence observer
 and configures the optional generic SDK recorder before guest threads. It retains
 last256 selected-producer and changed-word PUTLLC publication tickets without hot printing, then prints
 one bounded retained snapshot at the first250ms fence wait whose admitted actual

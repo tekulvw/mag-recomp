@@ -22,7 +22,7 @@ if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.handoff import GUEST_ENGINE_V212, checked_hash, provision_handoff, validate_mapping, regular_file
 from tools.boot import classify_boot
-from tools.prepare_inputs import data_path, sha256_file
+from tools.prepare_inputs import ROOT, data_path, sha256_file
 from tools.targets import get_target
 from tools.v212_boot_probe import ARCHIVE, MAX_LOG_BYTES, TARGET, run_owned
 from tools.v212_connected_probe import ACCOUNT, clean_environment
@@ -31,6 +31,8 @@ from tools.v212_interactive_harness import (BUTTONS, D1Channel, OskLifecycle, en
 from tools.v212_session_probe import (_healthy, _pair_inputs, _read_readiness,
     _verify_inputs, read_request)
 from tools.verified_spu_jobs import fresh_output
+from tools.v212_wws_fence_profile import validate_capability as validate_fence_capability
+from tools.v212_renderer_atomics import validate_capability as validate_renderer_atomic_capability
 
 SCOPE = 'retail-v2.12-connected-character'
 # Qualified separately from controller support: this guard must stop before HTTP DNS/connect.
@@ -157,10 +159,12 @@ def request(output, kind, *, button=None, reports=2, timeout_ms=1000):
 
 def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, hdd_root,
           settings_receipt, readiness_path, output, seconds=180, movies=True,
-          log_limit=MAX_LOG_BYTES, *, osk_initial_text=None):
+          log_limit=MAX_LOG_BYTES, *, osk_initial_text=None, trace_renderer_producer_atomics=False):
     if (type(seconds) not in (int, float) or not math.isfinite(seconds) or not 1 <= seconds <= 180 or
             type(log_limit) is not int or not 1 <= log_limit <= MAX_LOG_BYTES or type(movies) is not bool):
         raise ValueError('Connected harness requires 1-180 seconds, bounded shared logs and explicit movies')
+    if type(trace_renderer_producer_atomics) is not bool:
+        raise ValueError('Connected renderer recording requires an explicit boolean selection')
     if osk_initial_text is not None and (not isinstance(osk_initial_text, str) or
             not re.fullmatch('[A-Za-z][A-Za-z0-9_-]{2,14}', osk_initial_text)):
         raise ValueError('Initial OSK test name must be 3-15 ASCII characters starting with a letter')
@@ -180,6 +184,16 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
     first_identity=dict(first_identity,http_capture_only=True,http_capture_capability=first_http)
     second_identity=dict(second_identity,http_capture_only=True,http_capture_capability=second_http)
     capability = validate_capability(second_identity['runtime_validation'])
+    fence_capability=validate_fence_capability(engine) if trace_renderer_producer_atomics else None
+    atomic_capability=(validate_renderer_atomic_capability(engine,second_identity['runtime_validation'])
+        if trace_renderer_producer_atomics else None)
+    diagnostics=dict(trace_renderer_producer_atomics=trace_renderer_producer_atomics,
+        trace_wws_fence=trace_renderer_producer_atomics,
+        fence_implied_by_renderer_producer_atomics=trace_renderer_producer_atomics,
+        wws_fence_observer=fence_capability,renderer_producer_atomic_observer=atomic_capability,
+        diagnostic_limits=(dict(scope='engine_only',total_deadline_seconds=seconds,shared_log_limit=log_limit)
+            if trace_renderer_producer_atomics else None))
+    second_identity.update(diagnostics)
     mapping, handoff_env = provision_handoff(disc, output, engine, target=TARGET, hdd0_root=hdd)
     if (Path(mapping['elf']).resolve() != engine_elf or Path(mapping['launcher_elf']).resolve() != launcher_elf or
             mapping.get('target') != TARGET or mapping['guest_path'] != GUEST_ENGINE_V212 or
@@ -195,6 +209,11 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
             str(binary.with_suffix('.receipt.json')): identity['build_receipt_sha256']})
         for relative,digest in identity['http_capture_capability']['source_sha256'].items():
             retained[str(Path(identity['runtime_validation']['sdk_path'])/relative)]=digest
+    if atomic_capability:
+        for relative,digest in atomic_capability['sdk_source_sha256'].items():
+            retained[str(Path(second_identity['runtime_validation']['sdk_path'])/relative)]=digest
+        for relative,digest in dict(fence_capability['source_sha256'],**atomic_capability['native_source_sha256']).items():
+            retained[str(ROOT/relative)]=digest
     for relative, (digest, _) in get_target(TARGET).executables.items():
         retained[str(hdd/'game/BCUS98110/USRDIR'/relative)] = digest
     _verify_inputs(retained)
@@ -202,7 +221,7 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
     mapping_path = output/'handoff-mapping.json'
     publish(mapping_path, (json.dumps(mapping, indent=2)+'\n').encode())
     retained[str(mapping_path)] = sha256_file(mapping_path)
-    result = dict(target=TARGET, actor=ACCOUNT, auth_only=False, scope=SCOPE, movies=movies,
+    result = dict(diagnostics,target=TARGET, actor=ACCOUNT, auth_only=False, scope=SCOPE, movies=movies,
         http_capture_only=True,http_mode='capture_only',
         deadline_seconds=seconds, shared_log_limit=log_limit, owner_readiness=ready,
         owner_readiness_sha256=ready_hash, settings=proof, launcher_identity=first_identity,
@@ -234,6 +253,10 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
                 validate_mapping(mapping)
                 validate_capability(second_identity['runtime_validation'])
                 validate_http_capture_capability(second_identity['runtime_validation'])
+                if trace_renderer_producer_atomics:
+                    if (validate_fence_capability(engine)!=fence_capability or
+                            validate_renderer_atomic_capability(engine,second_identity['runtime_validation'])!=atomic_capability):
+                        raise ValueError('Connected renderer diagnostic capability changed before engine launch')
                 executable, bundle = ensure_bundle(engine, mapping['binary_sha256'])
                 # The mapping and receipt keep the canonical artifact. Only the
                 # exact verified bundle copy is substituted at the OS launch.
@@ -252,7 +275,7 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
                     (controls/'replies').mkdir(mode=0o700)
                     pad = controls/'pad'; publish(pad, b'')
                     child_out = output/'engine'
-                    session = dict(schema_version=1, target=TARGET, image='mage_g', offline=False,
+                    session = dict(diagnostics,schema_version=1, target=TARGET, image='mage_g', offline=False,
                         scope=SCOPE, actor=ACCOUNT, auth_only=False, http_capture_only=True,
                         http_capture_capability=second_http,supervisor_pid=os.getpid(), nonce=uuid.uuid4().hex,
                         ownership=str(child_out/'ownership.json'), executable=str(executable), elf=str(engine_elf),
@@ -272,6 +295,8 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
                     # launcher's handoff/argv or the offline harness's actor.
                     engine_env = clean_environment(os.environ, disc, hdd, child_out, image='mage_g', movies=movies)
                     engine_env['PS3RECOMP_HTTP_CAPTURE_ONLY']='1'
+                    if trace_renderer_producer_atomics:
+                        engine_env.update(MAG_V212_WWS_FENCE_TRACE='1',MAG_V212_RENDERER_PRODUCER_ATOMICS='1')
                     engine_env.pop('PS3RECOMP_METAL_HEADLESS', None)
                     engine_env.pop('SDL_VIDEODRIVER', None)
                     engine_env['PS3RECOMP_METAL_FRAME_DUMP_FIRST_NONBLACK'] = '0'
@@ -338,6 +363,8 @@ def main():
     launch.add_argument('--seconds', type=float, default=180)
     launch.add_argument('--no-movies', action='store_true')
     launch.add_argument('--osk-initial-text')
+    launch.add_argument('--trace-renderer-producer-atomics',action='store_true',
+        help='engine-only qualified recorder and implied fence trace within the shared 180-second/8MiB budget')
     for kind in ('status','press','osk-confirm','stop'):
         command = commands.add_parser(kind)
         command.add_argument('--output', type=Path, required=True)
@@ -350,7 +377,8 @@ def main():
         if args.kind == 'run':
             result = probe(args.launcher_binary,args.launcher_elf,args.engine_binary,args.engine_elf,
                 args.disc_root,args.hdd_root,args.settings_receipt,args.owner_readiness,args.output,
-                args.seconds,movies=not args.no_movies,osk_initial_text=args.osk_initial_text)
+                args.seconds,movies=not args.no_movies,osk_initial_text=args.osk_initial_text,
+                trace_renderer_producer_atomics=args.trace_renderer_producer_atomics)
             child = result.get('engine_capture', {})
             success = child.get('reaped') and child.get('group_cleanup_verified') and not result['errors'] and not result.get('acceptance_failure')
         else:

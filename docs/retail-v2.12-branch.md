@@ -488,3 +488,13 @@ A non-target fence wait consumes no recorder snapshot or one-time reservation.
 Transient waits at other queue entries can continue normally and do not establish
 a persistent counter freeze. Only the existing source-qualified next-counter
 admission for `0x01768914` permits this dump; it does not classify all waits.
+
+The owner-GO connected harness accepts the same explicit
+`--trace-renderer-producer-atomics` selection. It qualifies the existing native
+observer and SDK recorder sources before either phase, enables the recorder and
+implied fence trace only for the engine, and retains and rehashes those sources
+after cleanup. Its result and session record the exact capabilities and shared
+budgets: at most180 seconds total across launcher and engine, and8MiB total logs.
+Both phases retain HTTP capture-only protection. Default connected runs leave
+the diagnostic flags absent; offline recorder runs retain their60-second cap.
+This changes no native code or input admission and adds no new log producer.
