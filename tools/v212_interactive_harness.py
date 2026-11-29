@@ -27,7 +27,7 @@ from tools.handoff import checked_hash, regular_file
 from tools.prepare_inputs import data_path, sha256_file
 from tools.targets import get_target
 from tools.v212_boot_probe import (ARCHIVE, MAX_LOG_BYTES, TARGET, ClosedLoopback,
-    run_owned, validate_inputs)
+    run_owned, validate_inputs, long_connected_identity)
 from tools.v212_visible_probe import ensure_bundle, visible_environment
 from tools.verified_spu_jobs import fresh_output
 from tools.v212_renderer_atomics import validate_capability as validate_renderer_atomic_capability
@@ -408,6 +408,9 @@ def confirm_osk(channel, log, control_file, lifecycle=None):
 class Controller:
     """Privileged supervisor side. External command clients do file I/O only."""
     def __init__(self, session, cancel_event, *, max_seconds=60):
+        if max_seconds>180 and (session.get('offline') is not False or not long_connected_identity(session) or
+                session['functional_budget_seconds']>max_seconds):
+            raise ValueError('Extended controller budget requires a connected session')
         self.session, self.cancel_event = session, cancel_event
         self.max_seconds = max_seconds
         self.guard = self.channel = self.log = None
@@ -526,11 +529,14 @@ def request(output, kind, *, button=None, reports=2, timeout_ms=1000):
 
 def rpc_request(output, kind, *, button=None, reports=2, timeout_ms=1000, max_seconds=60):
     """Unprivileged per-action client: bounded local files, no process/UI APIs."""
-    if type(max_seconds) is not int or not 1 <= max_seconds <= 180:
+    if type(max_seconds) is not int or not 1 <= max_seconds <= 360:
         raise ValueError('RPC deadline cap must be an explicit bounded integer')
     output = Path(output).resolve(strict=True)
     session = read_json(output/'session.json')
     nonce = session.get('nonce')
+    if max_seconds>180 and (not long_connected_identity(session) or
+            session.get('offline') is not False or session['functional_budget_seconds']>max_seconds):
+        raise ValueError('Extended RPC budget requires an owned connected session')
     if (session.get('schema_version') != 1 or session.get('target') != TARGET or
             not isinstance(nonce, str) or not re.fullmatch('[0-9a-f]{32}', nonce) or
             type(session.get('deadline_ms')) is not int or not 0 < session['deadline_ms']-sdk_clock_ms() <= max_seconds*1000 or
@@ -561,10 +567,17 @@ def rpc_request(output, kind, *, button=None, reports=2, timeout_ms=1000, max_se
 
 def supervise(command, environment, output, seconds, identity, session, *, max_seconds=60, log_limit=MAX_LOG_BYTES):
     """Only the existing owned loop signals/reaps; parent signals set its event."""
-    if (type(max_seconds) is not int or not 1 <= max_seconds <= 180 or
+    if (type(max_seconds) is not int or not 1 <= max_seconds <= 360 or
             type(seconds) not in (int, float) or not math.isfinite(seconds) or not 1 <= seconds <= max_seconds or
             type(log_limit) is not int or not 1 <= log_limit <= MAX_LOG_BYTES):
         raise ValueError('Supervisor needs explicit bounded duration and log limits')
+    if max_seconds>180 and (not long_connected_identity(session) or not long_connected_identity(identity) or
+            session.get('offline') is not False or session['functional_budget_seconds']>max_seconds or
+            session['functional_budget_seconds']!=identity['functional_budget_seconds'] or
+            seconds>session['functional_budget_seconds'] or
+            session['nonce']!=identity['interactive_nonce'] or
+            session['owner_readiness_sha256']!=identity['owner_readiness_sha256']):
+        raise ValueError('Extended supervisor budget requires the matching connected session')
     cancel = threading.Event()
     box = {}
     signals = []
