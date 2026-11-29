@@ -251,3 +251,14 @@ bounded syscall141 observer. The offline interactive harness sets it only throug
 `--trace-wws-fence`, after validating its native source capability. It emits at
 most eight qualified fence snapshots and does not enable SPURS diagnostics,
 sockets or automated input. See [the branch recipe](retail-v2.12-branch.md#bounded-wws-fence-observation).
+
+The separate title-owned `MAG_V212_RENDERER_PRODUCER_ATOMICS=1` flag is set only by
+`--trace-renderer-producer-atomics`. It implies the source-qualified fence observer
+and configures the optional generic SDK recorder before guest threads. It retains
+last256 filtered producer publication tickets without hot printing, then prints
+one bounded retained snapshot at the first250ms fence stall. It sets no SDK watch
+or behavior environment switches; PPU fast stores remain eligible. Missing API,
+module/native receipt or SDK source qualification rejects the requested mode.
+Old SDK default-off builds remain supported. See
+[the recorder recipe](retail-v2.12-branch.md#deferred-renderer-producer-atomics)
+for raw operand/status, loss, timing, racy metadata and slot-reuse limits.
