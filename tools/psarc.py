@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Append one replacement PSARC block; preserve unrelated bytes and verify members.
-Only supports a one-block existing/replacement member, PSARC 1.3 zlib, 30-byte TOC.
+"""Append replacement PSARC blocks; preserve unrelated bytes and verify members.
+The original CLI/replace API supports one block. replace_same_size_blocks additionally
+accepts same-length multi-block members, PSARC 1.3 zlib, 30-byte TOC.
 Input must be the decrypted PSAR file, output a distinct new disposable file.
 """
 import argparse, hashlib, json, pathlib, struct, zlib
@@ -54,6 +55,49 @@ def replace(src,member,payload):
   expected=payload if i==target else extract(i)
   if after_extract(i)!=expected:raise ValueError(f'Member {i} differs')
  return out,{'member':member,'entry':target,'members_verified':len(entries),'unrelated_members_unchanged':len(entries)-1,'before_member_sha256':digest(extract(target)),'after_member_sha256':digest(payload),'source_sha256':digest(src),'output_sha256':digest(out),'source_bytes':len(src),'output_bytes':len(out),'old_payload_offset':off,'new_payload_offset':len(src),'appended_compressed_bytes':len(stored),'format':'PSARC 1.3 zlib; unencrypted private runtime copy'}
+
+
+def replace_same_size_blocks(src, member, payload):
+ """Append a same-length multi-block member without changing its block indices.
+
+ Only the target offset and its existing size-table slots change. Every decoded
+ member is checked, including the name list. The original one-block API retains
+ its existing behavior and restrictions.
+ """
+ entries,names,extract,start,width,bs=parse(src)
+ if names.count(member)!=1:raise ValueError('Member not uniquely present')
+ target=names.index(member)+1;idx,length,off,blocks=entries[target]
+ if blocks<2 or len(payload)!=length:raise ValueError('Replacement must retain multi-block length and count')
+ for i,(other_idx,_,_,other_blocks) in enumerate(entries):
+  if i!=target and max(idx,other_idx)<min(idx+blocks,other_idx+other_blocks):
+   raise ValueError('Target shares a block table entry')
+ if len(src)>=(1<<40):raise ValueError('Append offset exceeds PSARC width')
+ stored=[]
+ for at in range(0,length,bs):
+  raw=payload[at:at+bs];compressed=zlib.compress(raw,9)
+  block=compressed if len(compressed)<len(raw) else raw
+  if len(block)!=bs and len(block)>=(1<<(width*8)):raise ValueError('Stored block too large')
+  stored.append(block)
+ out=bytearray(src)
+ out[32+target*30+25:32+target*30+30]=len(src).to_bytes(5,'big')
+ for i,block in enumerate(stored):
+  encoded=0 if len(block)==bs else len(block)
+  out[start+(idx+i)*width:start+(idx+i+1)*width]=encoded.to_bytes(width,'big')
+  out.extend(block)
+ out=bytes(out)
+ after_entries,after_names,after_extract,*_=parse(out)
+ if after_names!=names:raise ValueError('Names changed')
+ for i in range(len(entries)):
+  if after_extract(i)!=(payload if i==target else extract(i)):
+   raise ValueError(f'Member {i} differs')
+ return out,{'member':member,'entry':target,'members_verified':len(entries),
+             'unrelated_members_unchanged':len(entries)-1,'blocks_replaced':blocks,
+             'before_member_sha256':digest(extract(target)),'after_member_sha256':digest(payload),
+             'source_sha256':digest(src),'output_sha256':digest(out),
+             'source_bytes':len(src),'output_bytes':len(out),
+             'old_payload_offset':off,'new_payload_offset':len(src),
+             'appended_compressed_bytes':sum(map(len,stored)),
+             'format':'PSARC 1.3 zlib; unencrypted private runtime copy'}
 
 if __name__=='__main__':
  p=argparse.ArgumentParser(description=__doc__);p.add_argument('source',type=pathlib.Path);p.add_argument('member');p.add_argument('replacement',type=pathlib.Path);p.add_argument('output',type=pathlib.Path);a=p.parse_args()
