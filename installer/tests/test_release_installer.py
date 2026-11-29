@@ -346,7 +346,7 @@ class ReleaseTests(unittest.TestCase):
                 name = artifact_name(tag, target, False)
                 (directory / name).write_bytes(b'synthetic ' + name.encode())
                 digest = hashlib.sha256((directory / name).read_bytes()).hexdigest()
-                (directory / (name + '.sha256')).write_text(f'{digest}  {name}\n')
+                (directory / (name + '.sha256')).write_bytes(f'{digest}  {name}\n'.encode())
             self.assertNotIn('signature', verify_set(directory, ROOT, tag, REVISION))
             release = signer.keypair(b'release key')[0]
             recovery = signer.keypair(b'recovery key')[0]
