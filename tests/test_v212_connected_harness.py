@@ -44,6 +44,108 @@ class ConnectedHarnessTests(unittest.TestCase):
                 fixture.engine_elf, fixture.disc, fixture.hdd, fixture.settings,
                 fixture.ready, fixture.root/'connected', **kwargs)
 
+    def test_local_news_route_requires_exact_literal_owner_tuple(self):
+        module=self.module()
+        route=dict(method='GET',scheme='http',host='192.168.1.10',port=80,path='/news/index.xml')
+        self.assertEqual(module.validate_http_local_route(route),route)
+        for field,value in [('method','POST'),('scheme','https'),('host','news.invalid'),
+                ('host','8.8.8.8'),('host','169.254.1.1'),('host','010.0.0.1'),
+                ('port',True),('port','80'),('port',0),('path','/news/index.xml?q=1'),
+                ('path','/news/index.xml#part'),('path','/news\\index.xml'),('path','/news/ index.xml')]:
+            with self.subTest(field=field,value=value),self.assertRaises(ValueError):
+                module.validate_http_local_route(dict(route,**{field:value}))
+        for value in (None,{},dict(route,extra=True)):
+            with self.subTest(value=value),self.assertRaises(ValueError):module.validate_http_local_route(value)
+
+    def local_news(self,fixture):
+        route=dict(method='GET',scheme='http',host='127.0.0.1',port=80,path='/news/index.xml')
+        ready=json.loads(fixture.ready.read_text());ready['http_local_route']=route
+        fixture.ready.write_text(json.dumps(ready))
+        receipt=fixture.root/'prepared-news.json';receipt.write_text('synthetic prepared chain')
+        proof=dict(target='retail-v2.12',http_route=route,news_url='http://127.0.0.1/news',
+            archive_sha256=boot.sha256_file(fixture.archive),settings_receipt_sha256=boot.sha256_file(fixture.settings),
+            news_receipt_sha256=boot.sha256_file(receipt))
+        sources={'runtime.c':boot.sha256_file(fixture.sdk/'runtime.c')}
+        return route,receipt,proof,sources
+
+    def test_local_news_is_engine_only_explicit_and_source_bound(self):
+        module=self.module()
+        code="""import os
+assert os.environ['PS3RECOMP_HTTP_CAPTURE_ONLY']=='0'
+assert {k:v for k,v in os.environ.items() if k.startswith('PS3RECOMP_HTTP_LOCAL_')}==dict(
+ PS3RECOMP_HTTP_LOCAL_ONLY='1',PS3RECOMP_HTTP_LOCAL_METHOD='GET',PS3RECOMP_HTTP_LOCAL_HOST='127.0.0.1',
+ PS3RECOMP_HTTP_LOCAL_PORT='80',PS3RECOMP_HTTP_LOCAL_PATH='/news/index.xml')
+"""
+        fixture=self.fixture(engine_code=code,launcher_tail="assert os.environ['PS3RECOMP_HTTP_CAPTURE_ONLY']=='1'\nassert not any(k.startswith('PS3RECOMP_HTTP_LOCAL_') for k in os.environ)")
+        route,receipt,proof,sources=self.local_news(fixture)
+        with patch.object(module,'validate_prepared_news',return_value=proof) as validate, \
+             patch.object(module,'HTTP_LOCAL_SOURCES',sources), \
+             patch.dict(os.environ,{'PS3RECOMP_HTTP_LOCAL_ONLY':'1','PS3RECOMP_HTTP_LOCAL_HOST':'8.8.8.8'}), \
+             patch('socket.socket',side_effect=AssertionError('no host socket preflight')):
+            result=self.run_fixture(fixture,seconds=180,local_news_http=True,news_receipt=receipt)
+        self.assertEqual(result['errors'],[]);self.assertEqual(result['exit_code'],0)
+        self.assertEqual(validate.call_count,2)
+        self.assertFalse(result['http_capture_only']);self.assertTrue(result['local_news_http'])
+        self.assertEqual(result['http_capture_only_by_phase'],dict(launcher=True,engine=False))
+        self.assertEqual(result['http_local_route'],route)
+        self.assertEqual(result['engine_identity']['http_capture_capability']['source_sha256'],sources)
+        session=json.loads((fixture.root/'connected/session.json').read_text())
+        self.assertFalse(session['http_capture_only']);self.assertEqual(session['prepared_news'],proof)
+        self.assertEqual(result['deadline_seconds'],180);self.assertEqual(result['shared_log_limit'],boot.MAX_LOG_BYTES)
+
+    def test_local_news_rejects_missing_go_receipt_route_or_cap_before_launch(self):
+        module=self.module()
+        for failure in ('go','route','receipt','cap'):
+            fixture=self.fixture();route,receipt,proof,sources=self.local_news(fixture)
+            if failure=='go':
+                ready=json.loads(fixture.ready.read_text());del ready['http_local_route'];fixture.ready.write_text(json.dumps(ready))
+            if failure=='route':proof=dict(proof,http_route=dict(route,path='/another/index.xml'))
+            with self.subTest(failure=failure),patch.object(module,'validate_prepared_news',
+                    **({'side_effect':ValueError('invalid news chain')} if failure=='receipt' else {'return_value':proof})), \
+                 patch.object(module,'HTTP_LOCAL_SOURCES',{} if failure=='cap' else sources), \
+                 patch.object(module,'run_owned') as run,patch.object(module,'supervise') as engine:
+                with self.assertRaises(ValueError):self.run_fixture(fixture,local_news_http=True,news_receipt=receipt)
+                run.assert_not_called();engine.assert_not_called()
+            self.assertFalse((fixture.root/'connected').exists())
+        for selected,receipt in ((True,None),(False,Path('unused')),(1,Path('unused'))):
+            with self.subTest(selected=selected,receipt=receipt),self.assertRaises(ValueError):
+                module.probe(*([Path('/unused')]*9),local_news_http=selected,news_receipt=receipt)
+
+    def test_local_http_component_requires_all_files_even_for_capture(self):
+        module=self.module()
+        with tempfile.TemporaryDirectory() as td:
+            sdk=Path(td);source=sdk/'http.c';header=sdk/'policy.h';utility=sdk/'uri.c'
+            files={source:b'synthetic transport',header:b'synthetic policy',utility:b'synthetic URI parser'}
+            for path,payload in files.items():path.write_bytes(payload)
+            sources={path.name:boot.sha256_file(path) for path in files}
+            runtime=dict(sdk_path=str(sdk),sdk_revision='a'*40)
+            route=dict(method='GET',scheme='http',host='127.0.0.1',port=80,path='/news/index.xml')
+            with patch.object(module,'HTTP_CAPTURE_SOURCES',{'old.c':'0'*64}),patch.object(module,'HTTP_LOCAL_SOURCES',sources):
+                self.assertEqual(module.validate_http_capture_capability(runtime)['source_sha256'],sources)
+                self.assertEqual(module.validate_http_local_capability(runtime,route)['source_sha256'],sources)
+                for path,payload in files.items():
+                    path.write_bytes(b'changed')
+                    for call in (lambda:module.validate_http_capture_capability(runtime),lambda:module.validate_http_local_capability(runtime,route)):
+                        with self.subTest(file=path.name),self.assertRaises(ValueError):call()
+                    path.write_bytes(payload)
+                utility.unlink()
+                with self.assertRaises(ValueError):module.validate_http_local_capability(runtime,route)
+
+    def test_local_news_rehashes_chain_and_sdk_and_rejects_handoff_tamper(self):
+        module=self.module()
+        for changed in ('receipt','sdk','handoff'):
+            fixture=self.fixture();route,receipt,proof,sources=self.local_news(fixture)
+            original=module.run_owned if changed=='handoff' else module.supervise
+            target=fixture.sdk/'runtime.c' if changed=='sdk' else receipt
+            def tamper(*args,**kwargs):
+                capture=original(*args,**kwargs);target.write_bytes(b'changed after owned phase');return capture
+            name='run_owned' if changed=='handoff' else 'supervise'
+            with self.subTest(changed=changed),patch.object(module,'validate_prepared_news',return_value=proof), \
+                 patch.object(module,'HTTP_LOCAL_SOURCES',sources),patch.object(module,name,side_effect=tamper):
+                result=self.run_fixture(fixture,seconds=4,local_news_http=True,news_receipt=receipt)
+            self.assertTrue(result['errors']);self.assertIn(str(target),result['input_changes_after_run'])
+            if changed=='handoff':self.assertFalse(result['engine_process_started'])
+
     def recorder_caps(self, fixture):
         from tools import v212_renderer_atomics as atomics
         from tools import v212_wws_fence_profile as fence
@@ -203,7 +305,7 @@ class ConnectedHarnessTests(unittest.TestCase):
 
     def test_cli_fails_strict_runtime_exit_but_timeout_remains_capture_only(self):
         module=self.module()
-        arguments=['connected','run','--trace-renderer-producer-atomics']
+        arguments=['connected','run','--trace-renderer-producer-atomics','--local-news-http','--news-receipt','prepared-news.json']
         for name in ('launcher-binary','launcher-elf','engine-binary','engine-elf',
                      'disc-root','hdd-root','settings-receipt','owner-readiness','output'):
             arguments+=['--'+name,'fixture']
@@ -216,6 +318,8 @@ class ConnectedHarnessTests(unittest.TestCase):
                     patch.object(module,'probe',return_value=record) as run, contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(module.main(),1 if failure else 0)
                 self.assertIs(run.call_args.kwargs['trace_renderer_producer_atomics'],True)
+                self.assertIs(run.call_args.kwargs['local_news_http'],True)
+                self.assertEqual(run.call_args.kwargs['news_receipt'],Path('prepared-news.json'))
 
     def test_http_capture_capability_requires_exact_present_source(self):
         module=self.module()
@@ -284,6 +388,7 @@ class ConnectedHarnessTests(unittest.TestCase):
     def test_full_go_exact_request_launches_hash_identical_bundle_with_fresh_actor(self):
         code = '''import os,pathlib,sys
 assert os.environ['PS3RECOMP_HTTP_CAPTURE_ONLY']=='1'
+assert not any(k.startswith('PS3RECOMP_HTTP_LOCAL_') for k in os.environ)
 assert os.environ['MAG_LOCAL_ACCOUNT_NAME']=='v212probe'
 assert os.environ['MAG_LOCAL_NO_TICKET']=='1'
 assert os.environ['PS3_NET_ONLINE']=='1' and os.environ['PS3_NET_TRACE']=='1'
@@ -304,6 +409,7 @@ print('synthetic connected engine')
             calls.append((command, seconds, kwargs, session))
             return original(command, env, output, seconds, identity, session, **kwargs)
         with patch.object(module, 'supervise', side_effect=capture), \
+                patch.dict(os.environ,{'PS3RECOMP_HTTP_LOCAL_ONLY':'1','PS3RECOMP_HTTP_LOCAL_HOST':'8.8.8.8'}), \
                 patch('socket.socket', side_effect=AssertionError('no preflight')):
             result = self.run_fixture(fixture, seconds=180, movies=True, osk_initial_text='v212probe')
         self.assertTrue(result['engine_process_started']); self.assertEqual(result['exit_code'], 0)
