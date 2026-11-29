@@ -256,7 +256,8 @@ The separate title-owned `MAG_V212_RENDERER_PRODUCER_ATOMICS=1` flag is set only
 `--trace-renderer-producer-atomics`. It implies the source-qualified fence observer
 and configures the optional generic SDK recorder before guest threads. It retains
 last256 selected-producer and changed-word PUTLLC publication tickets without hot printing, then prints
-one bounded retained snapshot at the first250ms fence stall. It sets no SDK watch
+one bounded retained snapshot at the first250ms fence wait whose admitted actual
+gate counter is `0x01768914`. Other waits do not consume the one-time capture. It sets no SDK watch
 or behavior environment switches; PPU fast stores remain eligible. Missing API,
 module/native receipt or SDK source qualification rejects the requested mode.
 Old SDK default-off builds remain supported. See

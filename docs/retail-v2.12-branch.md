@@ -446,7 +446,7 @@ proposals remain excluded. Attempts with invalidated reservations can still be
 recorded, with their actual failure status. The adapter labels code0/context379826064
 as the source-qualified policy context and retains other admitted PUTLLC writers
 as raw_unqualified evidence, without operand decoding.
-There is no time window or hot printing. At the first qualified250ms fence stall,
+There is no time window or hot printing. At the first qualified250ms fence wait whose actual gate counter is `0x01768914`,
 the adapter snapshots once and prints at most256 numeric records, retained window
 bounds and loss/overwrite/skipped counters. These are first/last retained records,
 not first-ever history. Snapshot copying can skip busy or overwritten slots and
@@ -483,3 +483,8 @@ dump brackets a fresh RAW reading with two fence-clock readings and logs all
 three for approximate origin/skew correlation. Do not directly subtract record
 nanoseconds/1000 from fence microseconds. The bracket is a current calibration,
 not a clock-synchronized historical snapshot or exact ordering between threads.
+
+A non-target fence wait consumes no recorder snapshot or one-time reservation.
+Transient waits at other queue entries can continue normally and do not establish
+a persistent counter freeze. Only the existing source-qualified next-counter
+admission for `0x01768914` permits this dump; it does not classify all waits.

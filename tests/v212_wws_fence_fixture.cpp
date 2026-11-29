@@ -57,7 +57,7 @@ static void invoke(ppu_context& c) {
 }
 int main(int argc,char** argv) {
     assert(argc==2);const char* mode=argv[1];
-    std::vector<uint8_t> memory(0xb80000);vm_base=memory.data();ppu_vm_size=memory.size();
+    std::vector<uint8_t> memory(!std::strcmp(mode,"atomic-enabled")?0x1768920:0xb80000);vm_base=memory.data();ppu_vm_size=memory.size();
     w16(0x12a0,40);w32(0x12a4,0x2000);w32(0x2000,0x3000);w32(0x1288,0x6000);
     for(unsigned i=0;i<28;++i)w32(0x3000+i*4,0xaabb0000+i);
     unsigned markers[]={42,41,65535,39,65535,65535,65535,65535};
@@ -82,6 +82,9 @@ int main(int argc,char** argv) {
         if(!std::strcmp(mode,"entries-last-index")) {
             w16(0x3072,65535);w32(0x86ff8,0xabc00002);w32(0x86ffc,0x9000);
         }
+    }
+    if(!std::strcmp(mode,"atomic-enabled")) {
+        w32(0x303c,0x7000);w16(0x3072,3);w32(0x7018,2);w32(0x701c,0x1768914);w16(0x1768914,65535);
     }
     const std::vector<uint8_t> expected_memory=memory;
     g_lv2_syscalls.handlers[140]=other;g_lv2_syscalls.handlers[141]=sys_timer_usleep;

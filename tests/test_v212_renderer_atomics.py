@@ -72,7 +72,7 @@ static constexpr RendererAtomicGuard renderer_atomic_guards[] = {
                 subprocess.run(args,check=True)
                 cases=('off','zero','invalid-flag','missing') if available is not True else (
                     'off','zero','invalid-flag','capture','bound','filtered','guard','configure-error',
-                    'snapshot-error','bad-count','bad-sequence','wrong-config','metadata','unmapped','bad-slot','bad-builder','bad-userdata','bad-array','not-admitted','noaccess','zero-region','bad-region','unmapped-slot','bad-bytes','bad-self','policy','policy-get','policy-other-context','policy-other-resident','queue-cap','queue-array-mismatch','queue-selector-change','queue-bad-handle','wrong-record-word','wrong-record-line')
+                    'snapshot-error','bad-count','bad-sequence','wrong-config','metadata','unmapped','bad-slot','bad-builder','bad-userdata','bad-array','not-admitted','noaccess','zero-region','bad-region','unmapped-slot','bad-bytes','bad-self','policy','policy-get','policy-other-context','policy-other-resident','queue-cap','queue-array-mismatch','queue-selector-change','queue-bad-handle','wrong-record-word','wrong-record-line','nontarget-then-target')
                 for mode in cases:
                     with self.subTest(api=available,mode=mode):
                         result=subprocess.run([str(binary),mode],capture_output=True,text=True)
@@ -86,9 +86,13 @@ static constexpr RendererAtomicGuard renderer_atomic_guards[] = {
                                 self.assertRegex(result.stderr,r'qpc_before_us=4000000 record_clock_now_ns=[1-9][0-9]* qpc_after_us=4000000')
                             self.assertIn('gpr6=0x00000006 gpr7=0x00000007 gpr8=0x00000008 gpr9=0x00000009 gpr13=0x0000000D gpr80=0x00000050',result.stderr)
                             self.assertIn('prior_get_sequence=1 delta_u32_mod=0x00020000 delta_hi16_mod=2 delta_is_proposal=1',result.stderr)
-                        elif mode in ('metadata','unmapped','bad-slot','bad-builder','bad-userdata','bad-array','not-admitted','noaccess','zero-region','bad-region','unmapped-slot','bad-bytes','bad-self'):
+                        elif mode=='not-admitted':
+                            self.assertEqual(records,[],result.stderr)
+                            for marker in (' retained_window ',' queue_before ',' prior_header_index=',' descriptor_ea=','record_clock='):
+                                self.assertNotIn(marker,result.stderr)
+                        elif mode in ('metadata','unmapped','bad-slot','bad-builder','bad-userdata','bad-array','noaccess','zero-region','bad-region','unmapped-slot','bad-bytes','bad-self'):
                             self.assertEqual(len(records),3)
-                            self.assertEqual(result.stderr.count(' descriptor_ea='),0 if mode in ('unmapped','not-admitted','noaccess','zero-region','bad-region','unmapped-slot','bad-bytes','bad-self','queue-cap','queue-array-mismatch','queue-selector-change','queue-bad-handle') else 1)
+                            self.assertEqual(result.stderr.count(' descriptor_ea='),0 if mode in ('unmapped','noaccess','zero-region','bad-region') else 1)
                             if mode=='metadata':
                                 self.assertIn('words=11223344,FFFF0605,00000003,AABBCCDD',result.stderr)
                                 self.assertEqual(result.stderr.count(' prior_header_index='),22)
@@ -118,7 +122,7 @@ static constexpr RendererAtomicGuard renderer_atomic_guards[] = {
                         elif mode in ('wrong-record-word','wrong-record-line'):
                             self.assertEqual(len(records),2,result.stderr)
                             self.assertIn('filtered=1',result.stderr)
-                        elif mode=='bound':
+                        elif mode in ('bound','nontarget-then-target'):
                             self.assertEqual(len(records),256,result.stderr)
                             self.assertIn(' record_seq=45 ',records[0])
                             self.assertIn(' record_seq=300 ',records[-1])
