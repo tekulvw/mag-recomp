@@ -41,7 +41,7 @@ class NewsBootstrapTests(unittest.TestCase):
         loose = b'NewsProperties = {\n  NewsURL = "'+old_url+b'",\n  Other = "preserve",\n}\n'
         settings = (b'MAGClientNetConfig = {\n EnableNetwork = true,\n EnableServerOnClient = false,\n'
                     b' UseTestClient = false,\n UseNPTicket = false,\n MAPSServerAddr = "10.23.0.2",\n'
-                    b' MAPSServerTCPPort = 10073,\n MAPSServerUDPPort = 10072,\n}\n'
+                    b' MAPSServerTCPPort = 10073,\n MAPSServerUDPPort = 10072,\n CheckEntitlements = false,\n}\n'
                     b'MAGCharacterData = {\n PlayerName = "v212probe",\n}\n')
         baseline = fixture_archive({news.COMPILED:bytes(compiled), news.LOOSE:loose,
                                     MEMBER:settings, '/unchanged.bin':b'keep this asset'})
