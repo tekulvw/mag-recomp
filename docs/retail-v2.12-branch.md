@@ -774,7 +774,17 @@ Before installing any wrapper, the observer checks ten instruction words in each
 handler, including the value-layout reads and the per-command call. It also
 checks each descriptor's entry and TOC, the command-table slot and the command
 name. Any mismatch prints the failing check and exits with status 89. The trace
-is read-only and bounded to 512 records.
+is read-only and bounded to 512 lines.
+
+A frontend poll can repeat one record every few seconds; on the main menu the
+game sends `FEvent_KickedFromClan` about every 3 s. A record identical to the
+one printed just before it is therefore counted instead of printed, as long as
+it comes within 30 s of the previous occurrence. Identical means the same kind,
+count and values; the return address may differ. When a different record
+follows, one `[mag-frontend] <kind> repeated <n> times value=<arg0>` line reports
+the count; the `value=` part is omitted when the first argument is not a string.
+That line does not match the ordinary record format, and it counts toward the
+512 lines.
 
 The sign-in watch shares the start hook, as on v1. It is active only in the
 single-use ticket profile, which needs `PS3RECOMP_NP_TICKET_REFILL=1` with a
