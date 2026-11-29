@@ -7,7 +7,8 @@ import stat
 from pathlib import Path
 import time
 import uuid
-from tools.prepare_inputs import ROOT, verify_hash, validate_ppu_elf, data_path, load_framework
+from tools.prepare_inputs import (ROOT, verify_hash, validate_ppu_elf, data_path, load_framework,
+                                  runtime_pin, strict_runtime_revisions, sha256_file)
 from tools.targets import DEFAULT_TARGET, get_target, validate_target_profile
 
 GUEST_ENGINE='/dev_bdvd/PS3_GAME/USRDIR/bin/mage_g.self'
@@ -49,6 +50,16 @@ def checked_receipt(binary: Path, elf_hash: str, target: str = DEFAULT_TARGET) -
     return receipt
 
 
+def runtime_authority(receipt: dict, framework: dict, framework_path: Path, target: str) -> tuple[dict, list]:
+    """The framework, not a supplied mapping, chooses transition authority."""
+    candidate = receipt.get('runtime_candidate') is not None
+    authority_target = DEFAULT_TARGET if candidate else target
+    role, pin = runtime_pin(framework, authority_target)
+    return (dict(target=target, mode='candidate' if candidate else 'reviewed', role=role,
+                 commit=pin['commit'], framework_sha256=sha256_file(framework_path)),
+            sorted(strict_runtime_revisions(framework, authority_target)))
+
+
 def validate_mapping(mapping: dict) -> dict:
     """Recheck every immutable input before accepting a process transition."""
     target=mapping.get('target', DEFAULT_TARGET)
@@ -78,20 +89,17 @@ def validate_mapping(mapping: dict) -> dict:
     receipt=checked_receipt(Path(mapping['binary']),mapping['elf_sha256'],target)
     if receipt.get('image_name')!='mage_g':
         raise ValueError('Engine receipt must identify mage_g')
-    if receipt['sdk_revision'] not in mapping['strict_revisions']:
-        candidate=receipt.get('runtime_candidate',{})
-        if target!='retail-v2.12' or candidate.get('base_runtime_revision') not in mapping['strict_revisions']:
+    framework, framework_path = load_framework()
+    if target == DEFAULT_TARGET:
+        strict = sorted(strict_runtime_revisions(framework))
+        if mapping.get('strict_revisions') != strict or receipt['sdk_revision'] not in strict:
             raise ValueError('Engine runtime must support both strict failure policies')
-        # An explicit 2.12 source candidate stays outside the legacy allowlist.
-        # Revalidate the exact clean SDK/tree and immutable manifest at transition.
-        from tools.provenance import runtime_identity
-        manifest=Path(candidate['manifest_path'])
-        checked_hash(manifest,candidate['manifest_sha256'])
-        framework,framework_path=load_framework()
-        actual=runtime_identity(Path(receipt['sdk_path']),framework,framework_path,manifest,target)
-        if (actual['sdk_revision']!=receipt['sdk_revision'] or
-                actual.get('runtime_candidate')!=candidate):
-            raise ValueError('Engine runtime candidate changed since its build')
+    else:
+        authority, strict = runtime_authority(receipt, framework, framework_path, target)
+        if mapping.get('runtime_authority') != authority or mapping.get('strict_revisions') != strict:
+            raise ValueError('Engine runtime authority changed or belongs to another target')
+        from tools.provenance import validate_runtime_record
+        validate_runtime_record(receipt, framework, framework_path, target)
     if mapping['guest_path']!=guest or mapping['command']!=[mapping['binary'],mapping['elf']]:
         raise ValueError('Engine command or guest path does not match prepared image')
     return receipt
@@ -106,7 +114,7 @@ def provision_handoff(vfs: Path, output: Path, engine_binary: Path,
     manifest=json.loads(data_path(selected.profile).read_text())
     validate_target_profile(manifest,target)
     images=manifest['images']
-    framework=load_framework()[0]
+    framework,framework_path=load_framework()
     engine=images['mage_g'];launcher=images['EBOOT']
     verify_hash(Path(launcher['elf']),launcher['elf_sha256'])
     # Read the retail launcher's key identity without storing or logging its bytes.
@@ -131,10 +139,12 @@ def provision_handoff(vfs: Path, output: Path, engine_binary: Path,
         vfs=str(vfs.resolve()),guest_path=guest,self=str(source),
         elf=engine['elf'],binary=str(binary),self_sha256=engine['source_sha256'],
         elf_sha256=engine['elf_sha256'],binary_sha256=receipt['binary_sha256'],
-        key_sha256=key_digest,strict_revisions=sorted(set(framework['strict_runtime_revisions'])&set(framework['strict_hle_runtime_revisions'])),
+        key_sha256=key_digest,strict_revisions=sorted(strict_runtime_revisions(framework)),
         command=[str(binary),engine['elf']])
     if target!='retail-v1.0':
+        authority, strict = runtime_authority(receipt, framework, framework_path, target)
         mapping.update(target=target,hdd0_root=str(Path(hdd0_root).resolve()),
+                       runtime_authority=authority,strict_revisions=strict,
                        launcher_elf=launcher['elf'],launcher_elf_sha256=launcher['elf_sha256'],
                        launcher_source_sha256=launcher['source_sha256'],
                        engine_profile_policy='fresh engine guest initialization; launcher local account/ticket hooks are not inherited')

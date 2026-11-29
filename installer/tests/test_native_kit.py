@@ -33,6 +33,31 @@ class NativeKitTests(unittest.TestCase):
     def git(self,*args):
         return subprocess.check_output(['/usr/bin/git',*args],text=True,stderr=subprocess.PIPE)
 
+    def test_target_kit_keeps_commit_only_link_runtime_separate_from_generators(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve(); source, original = self.fixture(root)
+            sdk = root / 'sdk'
+            (sdk / 'runtime.txt').write_text('reviewed link runtime\n')
+            self.git('-C', str(sdk), '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                     'commit', '-qam', 'reviewed runtime')
+            revision = self.git('-C', str(sdk), 'rev-parse', 'HEAD').strip()
+            sdks = {r: original[r] for r in ('runtime', 'lifter-spu', 'lifter-ppu')}
+            sdks['lifter-ppu-v212'] = original['runtime']
+            sdks['runtime-v212'] = {'path': str(sdk), 'revision': revision}
+            pins = {r: {'commit': s['revision'], 'tag': 'fixture'} for r, s in sdks.items()}
+            pins['runtime-v212'] = {'commit': revision, 'path': 'local/ps3recomp-runtime-v212', 'optional': True}
+            with patch('mag_installer.native_kit.validate_source_tree', return_value=pins):
+                result = native_kit.prepare(source, sdks, root / 'kit.tar.gz', retail_target='retail-v2.12')
+            self.assertEqual(result['kit']['retail_target'], 'retail-v2.12')
+            self.assertNotIn('tag', result['kit']['sdks']['runtime-v212'])
+            extracted = root / 'extracted'; extracted.mkdir()
+            with tarfile.open(root / 'kit.tar.gz') as archive:
+                archive.extractall(extracted, filter='data')
+            for role, record in sdks.items():
+                self.assertEqual(self.git('-C', str(extracted / 'sdks' / role), 'rev-parse', 'HEAD').strip(),
+                                 record['revision'])
+            self.assertNotEqual(sdks['runtime']['revision'], revision)
+
     def test_prepares_only_curated_source_and_shallow_pinned_sdks(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp).resolve();source,sdks=self.fixture(root)

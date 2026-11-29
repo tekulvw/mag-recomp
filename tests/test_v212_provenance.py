@@ -30,7 +30,10 @@ class V212ProvenanceTests(unittest.TestCase):
             self.images[name] = dict(elf=str(elf), elf_sha256=pair[1], source_sha256=pair[0])
         self.profile = dict(target='retail-v2.12', title_id='BCUS98110', app_version='02.12', images=self.images)
         (self.root / 'profiles/retail-v2.12.json').write_text(json.dumps(self.profile))
-        framework = dict(allowed_runtime_revisions=['runtime'], ps3recomp={'lifter-ppu-v212': {'commit': 'lifter212'}, 'runtime': {'commit': 'runtime'}})
+        self.runtime = 'b' * 40
+        framework = dict(allowed_runtime_revisions=['runtime'], ps3recomp={
+            'lifter-ppu-v212': {'commit': 'lifter212'}, 'runtime': {'commit': 'runtime', 'path': 'local/runtime'},
+            'runtime-v212': {'commit': self.runtime, 'path': 'local/ps3recomp-runtime-v212', 'optional': True}})
         (self.root / 'profiles/framework.json').write_text(json.dumps(framework))
         self.lift = self.root / 'lift'
         self.lift.mkdir()
@@ -48,7 +51,7 @@ class V212ProvenanceTests(unittest.TestCase):
         patch('tools.provenance.ROOT', self.root).start()
         patch('tools.prepare_inputs.ROOT', self.root).start()
         patch('tools.prepare_inputs.WORKSPACE', self.root).start()
-        patch('tools.provenance.subprocess.check_output', side_effect=lambda args, **kw: 'runtime\n' if 'rev-parse' in args else '').start()
+        patch('tools.provenance.subprocess.check_output', side_effect=lambda args, **kw: self.runtime+'\n' if 'rev-parse' in args else '').start()
 
     def save_lift(self):
         (self.lift / 'provenance.json').write_text(json.dumps(self.record))
