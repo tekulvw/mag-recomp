@@ -33,7 +33,7 @@ static constexpr FenceGuard fence_guards[] = {
  {0xb7f814, 16, 0x88201fb960ff6465ULL}};
 ''')
             subprocess.run(['c++','-std=c++17','-pthread','-I',str(out),'-I',str(ROOT/'src'),
-                str(source),str(ROOT/'tests/v212_wws_fence_fixture.cpp'),'-o',str(out/'fixture')], check=True)
+                str(source),str(ROOT/'src/v212_renderer_atomics.cpp'),str(ROOT/'tests/v212_wws_fence_fixture.cpp'),'-o',str(out/'fixture')], check=True)
             cases = ('off','zero','invalid-flag','capture','spacing','reset-token','reset-handle',
                      'reset-job','reset-thread','malformed-object','malformed-handle','malformed-shared',
                      'high-pointer','wrong-r30','wrong-lr','wrong-usec','wrong-syscall','guard',
@@ -41,7 +41,7 @@ static constexpr FenceGuard fence_guards[] = {
                      'early','null-vm','alternate-lr','complete',
                      'entries-gate','entries-zero','entries-bad-counter','entries-null-counter',
                      'entries-other-type','entries-bad-array','entries-null-array','entries-overflow',
-                     'entries-selector-bad','entries-selector-upper','entries-last-index')
+                     'entries-selector-bad','entries-selector-upper','entries-last-index','atomic-missing')
             for mode in cases:
                 with self.subTest(mode=mode):
                     result = subprocess.run([str(out/'fixture'),mode],capture_output=True,text=True)
@@ -79,6 +79,34 @@ static constexpr FenceGuard fence_guards[] = {
                         self.assertEqual(result.stderr.count(' snapshot='),2,result.stderr)
                     else:
                         self.assertNotIn(' snapshot=',result.stderr)
+
+    def test_recorder_trigger_preserves_actual_timer_context_and_errno(self):
+        from tests.test_v212_renderer_atomics import ABI, PLATFORM
+        with tempfile.TemporaryDirectory() as directory:
+            out=Path(directory);(out/'runtime/syscalls').mkdir(parents=True)
+            (out/'runtime/spu').mkdir();(out/'runtime/platform').mkdir()
+            (out/'runtime/spu/spu_atomic_record.h').write_text(ABI)
+            (out/'runtime/platform/win32_compat.h').write_text(PLATFORM)
+            (out/'runtime/syscalls/lv2_syscall_table.h').write_text('''#pragma once
+#include <cstdint>
+struct ppu_context {uint64_t gpr[32]{},lr{},cia{},thread_id{};};
+extern "C" {typedef int64_t (*lv2_syscall_fn)(ppu_context*);
+struct lv2_syscall_table {lv2_syscall_fn handlers[1024];};
+extern lv2_syscall_table g_lv2_syscalls;int64_t sys_timer_usleep(ppu_context*);}
+''')
+            (out/'mag_v212_wws_fence_guards.h').write_text('''static constexpr FenceGuard fence_guards[]={
+{0x1a5ba8,204,0xb14747087aa06395ULL},{0x7ffd40,156,0xeb4f61260020abd5ULL},{0xb7f814,16,0x88201fb960ff6465ULL}};
+''')
+            (out/'mag_v212_renderer_atomic_guards.h').write_text('''static constexpr RendererAtomicGuard renderer_atomic_guards[]={
+{0x100,16,0x88201fb960ff6465ULL},{0x200,16,0x88201fb960ff6465ULL}};
+''')
+            subprocess.run(['c++','-std=c++17','-pthread','-DFIXTURE_ATOMIC_API','-I',str(out),'-I',str(ROOT/'src'),
+                str(ROOT/'src/v212_wws_fence_observer.cpp'),str(ROOT/'src/v212_renderer_atomics.cpp'),
+                str(ROOT/'tests/v212_wws_fence_fixture.cpp'),'-o',str(out/'fixture')],check=True)
+            result=subprocess.run([str(out/'fixture'),'atomic-enabled'],capture_output=True,text=True)
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertEqual(result.stderr.count(' retained_window '),1,result.stderr)
+            self.assertEqual(result.stderr.count(' snapshot='),8,result.stderr)
 
     def test_profile_has_exact_engine_and_wait_predicate_guards(self):
         self.assertIsNotNone(importlib.util.find_spec('tools.v212_wws_fence_profile'),

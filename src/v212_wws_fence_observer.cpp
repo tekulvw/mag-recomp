@@ -1,4 +1,5 @@
 #include "v212_wws_fence_observer.h"
+#include "v212_renderer_atomics.h"
 #include "runtime/syscalls/lv2_syscall_table.h"
 #include <algorithm>
 #include <atomic>
@@ -151,6 +152,9 @@ void observe(const ppu_context* ctx) {
         unsigned(minimum),unsigned(minimum>=token),be32(uint32_t(job)+0x288),int32_t(ctx->gpr[31]),
         (unsigned long long)ctx->thread_id,unsigned(ctx->lr),unsigned(ctx->cia),selector_word,
         unsigned(selector_low16),unsigned(selector_low16<=3),wait_metadata,selected_metadata);
+    mag_v212_renderer_atomics_dump(now,uint32_t(job),token,shared,
+        (wait3.counter_valid&&wait3.counter==0x1768914)||(selected.counter_valid&&selected.counter==0x1768914),
+        selected.valid ? selected.array : 0);
     if (count+1==8) std::fputs("[mag-v212-wws-fence] suppressed after 8 snapshots\n",stderr);
     std::fflush(stderr);
 }
@@ -162,13 +166,17 @@ int64_t timer(ppu_context* ctx) {
 int mag_v212_wws_fence_observer_init() {
     ErrnoGuard saved;
     const char* enabled=std::getenv("MAG_V212_WWS_FENCE_TRACE");
-    if (!enabled || std::strcmp(enabled,"1")) return 0;
+    if (!enabled || std::strcmp(enabled,"1")) {
+        if (mag_v212_renderer_atomics_requested()) return -1;
+        return 0;
+    }
     std::lock_guard<std::mutex> lock(installation);
     if (g_lv2_syscalls.handlers[141]==timer && original==sys_timer_usleep) return 1;
     if (g_lv2_syscalls.handlers[141]!=sys_timer_usleep || !source_matches()) {
         std::fputs("[mag-v212-wws-fence] rejected source or original timer handler; not installed\n",stderr);
         return -1;
     }
+    if (mag_v212_renderer_atomics_init()<0) return -1;
     original=g_lv2_syscalls.handlers[141];
     g_lv2_syscalls.handlers[141]=timer;
     std::fputs("[mag-v212-wws-fence] enabled snapshots=8 interval_us=1000000 minimum_wait_us=250000\n",stderr);
