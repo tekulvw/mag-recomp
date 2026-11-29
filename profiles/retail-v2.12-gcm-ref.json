@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "target": "retail-v2.12",
+  "image": "mage_g",
+  "elf_sha256": "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3",
+  "wait": {
+    "syscall": 141,
+    "sleep_us": 10,
+    "guest_sc": 1780168,
+    "admission_lr": 1780124,
+    "toc": 22989328,
+    "control_slot": 24378756,
+    "target_register": 30,
+    "renderer_register": 31,
+    "control_slot_register": 28
+  },
+  "guard_spans": [
+    {
+      "name": "frame_wait",
+      "address": 1779236,
+      "length": 1192,
+      "sha256": "9c4ba8a468d0fc4e4c4261fb1962d22b37b95fccc88e8150700c91075850e34f",
+      "fnv64": "cd768388e161bbe0"
+    },
+    {
+      "name": "control_slot_toc",
+      "address": 22996916,
+      "length": 4,
+      "sha256": "947b3fb4f628ff2f955b292642a7156c007760f6420e4222e06e9182f145df90",
+      "fnv64": "6764c17842344f5c"
+    }
+  ],
+  "limits": {
+    "minimum_wait_us": 250000,
+    "interval_us": 1000000,
+    "records": 8
+  },
+  "semantics": {
+    "original_handler_once": true,
+    "preserve_context_result_errno": true,
+    "read_only": true,
+    "current_racy": true,
+    "guest_writes": false,
+    "kick": false,
+    "decode": false,
+    "flush": false,
+    "hot_tracking": false,
+    "vm_helpers": false,
+    "busy": "decline SDK metadata; retain bounded numeric status",
+    "predicate": "signed32(control.reference - captured target) < 0; observer never changes the predicate"
+  },
+  "snapshot_api_version": 1,
+  "runtime_accepted": false
+}

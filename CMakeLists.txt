@@ -427,6 +427,36 @@ if(MAG_RETAIL_V212)
             "v212-wws-fence-profile=${CMAKE_CURRENT_SOURCE_DIR}/profiles/retail-v2.12-wws-fence.json"
             "v212-wws-fence-tool=${CMAKE_CURRENT_SOURCE_DIR}/tools/v212_wws_fence_profile.py"
             "v212-wws-fence-guard=${MAG_V212_WWS_FENCE_GUARD}")
+        # Query capability is optional: normal older SDKs compile the inert path.
+        set(MAG_V212_GCM_REF_GUARD "${CMAKE_CURRENT_BINARY_DIR}/mag_v212_gcm_ref_guards.h")
+        execute_process(
+            COMMAND "${Python3_EXECUTABLE}" -m tools.v212_gcm_ref_profile
+                "${MAG_V212_ENGINE_ELF}" --header "${MAG_V212_GCM_REF_GUARD}"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+            RESULT_VARIABLE MAG_V212_GCM_REF_RESULT OUTPUT_QUIET ERROR_VARIABLE MAG_V212_GCM_REF_ERROR)
+        if(NOT MAG_V212_GCM_REF_RESULT EQUAL 0)
+            message(FATAL_ERROR "2.12 GCM reference observer source rejected: ${MAG_V212_GCM_REF_ERROR}")
+        endif()
+        target_sources(${PROJECT_NAME} PRIVATE src/v212_gcm_ref_observer.cpp)
+        set_property(SOURCE src/main.cpp APPEND PROPERTY COMPILE_DEFINITIONS MAG_V212_GCM_REF_OBSERVER=1)
+        set_source_files_properties(src/v212_gcm_ref_observer.cpp PROPERTIES
+            INCLUDE_DIRECTORIES "${PS3RECOMP_DIR};${CMAKE_CURRENT_BINARY_DIR}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/profiles/retail-v2.12-gcm-ref.json"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/v212_gcm_ref_profile.py")
+        set_property(TARGET ${PROJECT_NAME} APPEND PROPERTY LINK_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/profiles/retail-v2.12-gcm-ref.json"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/v212_gcm_ref_profile.py")
+        list(APPEND MAG_RECEIPT_EXTRA
+            "v212-gcm-ref-adapter=${CMAKE_CURRENT_SOURCE_DIR}/src/v212_gcm_ref_observer.cpp"
+            "v212-gcm-ref-header=${CMAKE_CURRENT_SOURCE_DIR}/src/v212_gcm_ref_observer.h"
+            "v212-gcm-ref-profile=${CMAKE_CURRENT_SOURCE_DIR}/profiles/retail-v2.12-gcm-ref.json"
+            "v212-gcm-ref-tool=${CMAKE_CURRENT_SOURCE_DIR}/tools/v212_gcm_ref_profile.py"
+            "v212-gcm-ref-guard=${MAG_V212_GCM_REF_GUARD}")
+        if(EXISTS "${PS3RECOMP_DIR}/libs/video/gcm_read_snapshot.h")
+            list(APPEND MAG_RECEIPT_EXTRA
+                "v212-gcm-ref-sdk-api=${PS3RECOMP_DIR}/libs/video/gcm_read_snapshot.h")
+        endif()
         # Deferred recorder is inert without its explicit flag. Old SDKs still
         # compile the default-off adapter; requesting it requires the API receipt.
         set(MAG_V212_RENDERER_ATOMIC_GUARD "${CMAKE_CURRENT_BINARY_DIR}/mag_v212_renderer_atomic_guards.h")
