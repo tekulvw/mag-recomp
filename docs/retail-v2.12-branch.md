@@ -689,3 +689,36 @@ scheduling cost, so this mode is not a freeze-fix or performance claim. The
 shared8MiB cap and bounded postrun classifiers remain intact. Results and session
 metadata retain the selected total, owner capture coverage and source capability,
 which is rechecked at handoff and rehashed after cleanup.
+
+
+## Clean player-default baseline
+
+The 2.12 build now applies the same compiled runtime defaults as the selected
+platform's player build. The earlier blanket return skipped those defaults and
+is unsuitable for a player-default hang comparison. Explicit environment values
+still win, including0. Retail v1.0 behavior is unchanged.
+
+Use the connected harness's explicit `--player-baseline` mode for the clean
+comparison. It starts from an empty environment and uses the packaged Mac
+player's strict unresolved policy and receipt-selected movie settings. A decoder
+build selects timed THX, ATRAC and checked references for both images because
+that is what the player recipe does. It does not carry the older harness's
+consumer0, store watcher, trace observers, network trace or frame-dump settings.
+The mode rejects diagnostic observer/store selections and movie-disable overrides.
+Both fresh native receipts must bind the shared runtime-default header.
+
+The run remains an experimental 2.12 lab baseline, with explicit exceptions:
+controls/Rust input and the v1 native Edge adapter remain off because their title
+addresses are unported; the reviewed 2.12 runtime candidate is separately bound;
+private HOME/gamedata, dummy audio with its clock, the isolated server identity
+and HTTP policy, and focused D1/OSK transport provide lab safety. Observe the
+owned OS window without enabling the old frame-dump path. Use the shared Mac
+lane and nice15, and preserve owned-process cleanup and fresh server readiness.
+
+A clean rebuild uses new SDK checkouts, managed dependency sources/prefixes,
+PPU/PACE/SPU/firmware generation, native build directories and runtime caches.
+Do not restore old compiled/generated caches. Preserve the previous binaries,
+receipts, captures and runtime data as evidence. Check the same original
+NewsDone, empty-slot, PMC/customization flow; successful intro playback alone
+does not establish that the hang is absent. No frame-rate claim follows from
+this baseline work.
