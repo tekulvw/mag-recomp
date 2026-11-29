@@ -16,6 +16,9 @@ from mag_installer.releasing import check, stage, package_payload, verify_artifa
 ROOT = Path(__file__).resolve().parents[1]
 REVISION = 'a' * 40
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import minisign_signer as signer  # noqa: E402
+
 
 class ReleaseTests(unittest.TestCase):
     def kit_root(self, root, host, kit_bytes=b'synthetic kit'):
@@ -171,14 +174,14 @@ class ReleaseTests(unittest.TestCase):
             app = next(unpacked.glob('*/' + MAC_APP))
             subprocess.run(['codesign', '--verify', '--strict', str(app)], check=True)
 
-    def payload(self, root, target='macos-arm64'):
+    def payload(self, root, target='macos-arm64', version='preview-test'):
         payload = root / ('payload-' + target)
         payload.mkdir()
         from mag_installer.releasing import _binary_path, _app_plist, MAC_PLIST
         binary = payload / _binary_path(target)
         binary.parent.mkdir(parents=True, exist_ok=True)
         if target.startswith('macos-'):
-            (payload / MAC_PLIST).write_bytes(_app_plist('preview-test'))
+            (payload / MAC_PLIST).write_bytes(_app_plist(version))
         binary.write_bytes(b'SYNTHETIC ARCHIVE FIXTURE - NEVER EXECUTED')
         binary.chmod(0o755)
         licenses = payload / 'licenses'
@@ -190,7 +193,7 @@ class ReleaseTests(unittest.TestCase):
     def artifact(self, root, target='macos-arm64', version='preview-test', revision=REVISION):
         out = root / 'assets'
         out.mkdir(exist_ok=True)
-        return package_payload(self.payload(root, target), out, version, target, 'preview', revision, ROOT)
+        return package_payload(self.payload(root, target, version), out, version, target, 'preview', revision, ROOT)
 
     def test_release_policy_needs_a_release_please_tag_from_this_repository(self):
         self.assertEqual(check('v0.2.0', 'release', 'tekulvw/mag-recomp')['targets'], ['windows-x86_64', 'macos-arm64', 'linux-x86_64'])
@@ -280,6 +283,98 @@ class ReleaseTests(unittest.TestCase):
             verify_set(directory, ROOT, 'preview-test', REVISION, preview=True)
             (directory / 'RELEASE-ASSETS.json').write_text('{}')
             with self.assertRaises(InstallerError): verify_set(directory, ROOT, 'preview-test', REVISION, preview=True)
+
+    def signed_preview_set(self, root, version='preview-7'):
+        for target in ('windows-x86_64', 'macos-arm64', 'linux-x86_64'): self.artifact(root, target, version)
+        directory = root / 'assets'
+        verify_set(directory, ROOT, version, REVISION, preview=True)
+        secret = signer.keypair(b'throwaway preview key')[0]
+        public = signer.write_public_key(root / 'throwaway.pub', secret)
+        return directory, secret, public
+
+    def sign(self, directory, secret, comment, prehashed=True):
+        data = (directory / 'SHA256SUMS.txt').read_bytes()
+        signer.write_signature(directory / 'SHA256SUMS.txt.minisig', signer.sign(secret, data, comment, prehashed))
+
+    def test_preview_set_signature_is_checked_only_against_the_given_public_key(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            directory, secret, public = self.signed_preview_set(root)
+            with self.assertRaisesRegex(InstallerError, 'no signature'):
+                verify_set(directory, ROOT, 'preview-7', REVISION, preview=True, public_key=public)
+            comment = f'mag-recomp preview preview-7 source {REVISION}'
+            self.sign(directory, secret, comment)
+            result = verify_set(directory, ROOT, 'preview-7', REVISION, preview=True, public_key=public)
+            self.assertEqual(result['signature'], {'key_id': secret.key_id_hex, 'trusted_comment': comment})
+            self.assertNotIn('SHA256SUMS.txt.minisig', {record['name'] for record in result['files']})
+            self.assertNotIn(b'minisig', (directory / 'RELEASE-ASSETS.json').read_bytes())
+            with self.assertRaisesRegex(InstallerError, 'public-key'):
+                verify_set(directory, ROOT, 'preview-7', REVISION, preview=True)
+            other = signer.write_public_key(root / 'other.pub', signer.keypair(b'other')[0])
+            with self.assertRaisesRegex(InstallerError, 'not a trusted key'):
+                verify_set(directory, ROOT, 'preview-7', REVISION, preview=True, public_key=other)
+            for bad in (f'mag-recomp preview preview-8 source {REVISION}',
+                        f'mag-recomp preview preview-7 source {"b" * 40}',
+                        f'mag-recomp release v1.2.3 source {REVISION}'):
+                with self.subTest(comment=bad):
+                    self.sign(directory, secret, bad)
+                    with self.assertRaisesRegex(InstallerError, 'does not verify'):
+                        verify_set(directory, ROOT, 'preview-7', REVISION, preview=True, public_key=public)
+            self.sign(directory, secret, comment, prehashed=False)
+            with self.assertRaisesRegex(InstallerError, 'Legacy'):
+                verify_set(directory, ROOT, 'preview-7', REVISION, preview=True, public_key=public)
+            (directory / 'SHA256SUMS.txt.minisig').write_text(signer.sign(secret, b'other sums', comment))
+            with self.assertRaisesRegex(InstallerError, 'does not verify'):
+                verify_set(directory, ROOT, 'preview-7', REVISION, preview=True, public_key=public)
+            (directory / 'SHA256SUMS.txt').unlink()
+            (directory / 'RELEASE-ASSETS.json').unlink()
+            with self.assertRaisesRegex(InstallerError, 'needs the SHA256SUMS'):
+                verify_set(directory, ROOT, 'preview-7', REVISION, preview=True, public_key=public)
+
+    def test_release_set_signature_is_checked_against_the_committed_keys(self):
+        tag = 'v1.2.3'
+
+        def report(path, root):
+            target = next(target for target in ('windows-x86_64', 'macos-arm64', 'linux-x86_64') if target in path.name)
+            return {'target': target, 'version': tag, 'source_revision': REVISION, 'kind': 'release'}
+
+        with tempfile.TemporaryDirectory() as temp, patch('mag_installer.releasing.verify_artifact', report):
+            root = Path(temp)
+            directory = root / 'assets'
+            directory.mkdir()
+            for target in ('windows-x86_64', 'macos-arm64', 'linux-x86_64'):
+                name = artifact_name(tag, target, False)
+                (directory / name).write_bytes(b'synthetic ' + name.encode())
+                digest = hashlib.sha256((directory / name).read_bytes()).hexdigest()
+                (directory / (name + '.sha256')).write_text(f'{digest}  {name}\n')
+            self.assertNotIn('signature', verify_set(directory, ROOT, tag, REVISION))
+            release = signer.keypair(b'release key')[0]
+            recovery = signer.keypair(b'recovery key')[0]
+            keys = root / 'update-signing.json'
+            keys.write_text(json.dumps({'schema_version': 1, 'repository': 'tekulvw/mag-recomp', 'keys': [
+                {'id': release.key_id_hex, 'role': 'release', 'public_key': release.public_key_line},
+                {'id': recovery.key_id_hex, 'role': 'recovery', 'public_key': recovery.public_key_line}]}))
+            comment = f'mag-recomp release {tag} source {REVISION}'
+            for secret in (release, recovery):
+                with self.subTest(key=secret.key_id_hex):
+                    self.sign(directory, secret, comment)
+                    result = verify_set(directory, ROOT, tag, REVISION, trusted_keys=keys)
+                    self.assertEqual(result['signature']['key_id'], secret.key_id_hex)
+            if not json.loads((ROOT.parent / 'profiles' / 'update-signing.json').read_text())['keys']:
+                with self.assertRaisesRegex(InstallerError, 'no public keys'):
+                    verify_set(directory, ROOT, tag, REVISION)
+            with self.assertRaisesRegex(InstallerError, 'committed public keys'):
+                verify_set(directory, ROOT, tag, REVISION, public_key=root / 'x.pub', trusted_keys=keys)
+            for bad in (f'mag-recomp release v1.2.4 source {REVISION}',
+                        f'mag-recomp preview preview-7 source {REVISION}',
+                        f'mag-recomp release {tag} source {"b" * 40}'):
+                with self.subTest(comment=bad):
+                    self.sign(directory, release, bad)
+                    with self.assertRaisesRegex(InstallerError, 'does not verify'):
+                        verify_set(directory, ROOT, tag, REVISION, trusted_keys=keys)
+            self.sign(directory, signer.keypair(b'stranger')[0], comment)
+            with self.assertRaisesRegex(InstallerError, 'not a trusted key'):
+                verify_set(directory, ROOT, tag, REVISION, trusted_keys=keys)
 
     def test_unsafe_version_and_foreign_target_names_are_refused(self):
         for version in ('../escape', '/absolute', 'x\\y', '.', 'x:y'):

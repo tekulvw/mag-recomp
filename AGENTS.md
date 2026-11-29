@@ -73,10 +73,17 @@ Releases, release tags and merging release PRs are manual human actions. A passi
 an open release candidate PR does not authorize an agent to publish or cut a release.
 
 Release assets are only the installers CI builds from the release's own source
-(`.github/workflows/installers.yml`). An installer may contain this repository's tooling and source
-and the pinned ps3recomp source; never a built launcher or engine (`MagRecomp`), generated or lifted
-sources, firmware, or anything else derived from game files. Never attach anything else to a release,
-and never commit installer builds.
+(`.github/workflows/installers.yml`) and their metadata: the three platform installers, their
+`.sha256` files, `SHA256SUMS.txt` and `RELEASE-ASSETS.json`. The one later addition is
+`SHA256SUMS.txt.minisig`, which the user makes offline with `tools/sign_release.py` and their own
+key. An installer may contain this repository's tooling and source and the pinned ps3recomp source;
+never a built launcher or engine (`MagRecomp`), generated or lifted sources, firmware, or anything
+else derived from game files. Never attach anything else to a release, and never commit installer
+builds.
+
+Release signing keys belong to the user alone. Agents never create, read, copy, ask for or handle
+them or their passwords, and never run `minisign -G` or `-S` with a real key. Tests and CI preview
+runs use throwaway keys made at run time, which are never committed or uploaded.
 
 ## Start from current main
 
