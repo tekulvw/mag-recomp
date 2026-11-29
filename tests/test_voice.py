@@ -285,13 +285,16 @@ class VoiceBuildSwitch(unittest.TestCase):
         v212 = lists[lists.index('if(NOT MAG_RETAIL_V212)\n    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MagExtensions.cmake")'):]
         v212 = v212[v212.index('else()'):v212.index('endif()')]
         self.assertIn(include, v212)
-        self.assertNotIn('MagControls', v212)
+        # 2.12 also includes the controls adapter, whose push to talk voice reads (its own 2.12 table).
+        self.assertIn('MagControls', v212)
+        self.assertNotIn('MagRender', v212)
         # The Apple engine without the settings module still compiles the permission request.
         self.assertIn('elseif(MAG_VOICE)\n        # The voice service', lists)
         guard = (ROOT / 'cmake/MagRetailTarget.cmake').read_text()
         rejected = guard[guard.index('foreach(_unported'):guard.index(')', guard.index('foreach(_unported'))]
         self.assertNotIn('MAG_VOICE', rejected)
-        self.assertIn('MAG_GAME_CONTROLS', rejected)
+        self.assertNotIn('MAG_GAME_CONTROLS', rejected)
+        self.assertIn('MAG_RENDER_ADAPTER', rejected)
 
     def test_receipt_extras_are_paths_the_receipt_can_hash(self):
         # A MAG_VOICE=ON engine build hashes every receipt extra (tools/provenance.py); a value that

@@ -26,7 +26,10 @@ if(NOT MAG_RETAIL_V212)
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MagVoice.cmake")
 else()
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MagX86Level.cmake")
-    # Image-agnostic opt-in services only (docs/retail-v2.12-branch.md, "Ported extensions").
+    # Image-agnostic opt-in services and the 2.12-qualified controls adapter only
+    # (docs/retail-v2.12-branch.md, "Ported extensions").
+    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MagInput.cmake")
+    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MagControls.cmake")
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MagVoice.cmake")
 endif()
 
@@ -870,6 +873,8 @@ if(NOT MAG_RETAIL_V212)
     mag_enable_voice(${PROJECT_NAME} "${PS3RECOMP_DIR}" "${MAG_IMAGE}")
     mag_apply_extensions(${PROJECT_NAME})
 else()
+    mag_enable_input(${PROJECT_NAME})
+    mag_enable_game_controls(${PROJECT_NAME})
     mag_enable_voice(${PROJECT_NAME} "${PS3RECOMP_DIR}" "${MAG_IMAGE}")
 endif()
 if(MAG_RETAIL_V212)

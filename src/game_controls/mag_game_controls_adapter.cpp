@@ -1304,7 +1304,10 @@ struct MagGameControlsAdapter::State {
             latch.observe_modifier(*latch_identity, MagMouseModifierSite::YawRateDamage, cpu.fpr[1]);
     }
     void sprint_pitch_damage(const MagGameControlsCpu& cpu) {
-        if (sprint_pitch_observed && modifier_ready() && address(cpu.gpr[29]) == actor_owner->actor)
+        // The layout names the register that holds the actor here; without one, the observed scope's
+        // actor (r3 at SprintPitchRateEnter) is the only one this point can belong to.
+        if (sprint_pitch_observed && modifier_ready() &&
+            (SprintPitchDamageActor < 0 || address(cpu.gpr[SprintPitchDamageActor]) == actor_owner->actor))
             latch.observe_modifier(*latch_identity, MagMouseModifierSite::SprintPitchDamage, cpu.fpr[1]);
     }
 
