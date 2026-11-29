@@ -83,7 +83,9 @@ def hook_records(hooks) -> list:
     return [{'module': name, 'path': module.__file__, 'sha256': sha256_file(Path(module.__file__))} for name, module in hooks]
 
 
-def generate_lift(elf_path: Path, functions_path: Path, imports_path: Path, sdk_root: Path, output_dir: Path, nonlocal_profile: Path | None = None, hooks=(), target: str = DEFAULT_TARGET) -> dict:
+def generate_lift(elf_path: Path, functions_path: Path, imports_path: Path, sdk_root: Path, output_dir: Path, nonlocal_profile: Path | None = None, hooks=(), target: str = DEFAULT_TARGET, coherent_reads_profile: Path | None = None) -> dict:
+    if coherent_reads_profile is not None and (target != 'retail-v2.12' or elf_path.stem != 'mage_g'):
+        raise ValueError('Coherent-read profile is reviewed only for the2.12 engine')
     definition = get_target(target)
     validate_target_output(output_dir, target, workspace=prepare_inputs.WORKSPACE)
     if target != DEFAULT_TARGET and hooks:
@@ -125,6 +127,14 @@ def generate_lift(elf_path: Path, functions_path: Path, imports_path: Path, sdk_
         raise ValueError('Inventory is missing function/import manifest hashes; regenerate it')
     verify_hash(functions_path, manifests['functions_sha256'])
     verify_hash(imports_path, manifests['imports_sha256'])
+    coherent_review=None
+    if coherent_reads_profile is not None:
+        from tools.v212_ppu_coherent_reads import review_record
+        coherent_review=review_record(coherent_reads_profile)
+        if (image['elf_sha256'] != coherent_review['elf_sha256'] or
+                generator_revision != coherent_review['lifter_revision'] or
+                sha256_file(sdk_root/'tools/ppu_lifter.py') != coherent_review['lifter_tool_sha256']):
+            raise ValueError('Coherent-read profile must bind the exact engine and e019 generator')
     result = run_generator([sys.executable, str(sdk_root/'tools/ppu_lifter.py'), str(elf_path),
                             '--functions', str(functions_path), '--hle-stubs', str(imports_path),
                             '--code-end', summary['code_end'], '--jobs', '2', '--output', str(output_dir)] +
@@ -151,6 +161,11 @@ def generate_lift(elf_path: Path, functions_path: Path, imports_path: Path, sdk_
         if any(count != 1 for count in movie_census.values()):
             raise ValueError('2.12 movie capture needs both exact original bodies once')
         result['v212_movie_picture_hooks']=movie_review
+    if coherent_review is not None:
+        from tools.v212_ppu_coherent_reads import instrument_header, KEY
+        header=output_dir/'ppu_recomp.h'
+        header.write_bytes(instrument_header(header.read_bytes().decode('utf-8'),coherent_reads_profile).encode())
+        result[KEY]=coherent_review
     result['postprocessing'] = ('Fail at executed TODO/unresolved code; tools/lift.py' if target != DEFAULT_TARGET else
                                 'Fail at executed TODO/unresolved code; log verified retail entry function; tools/lift.py')
     if target == DEFAULT_TARGET and image['elf_sha256']==RETAIL_ELF:
@@ -183,6 +198,7 @@ if __name__ == '__main__':
                         help='ps3recomp checkout (default: $PS3RECOMP_DIR)')
     parser.add_argument('--output', type=Path)
     parser.add_argument('--nonlocal-profile', type=Path, help='Exact-image configuration for reviewed nonlocal control flow')
+    parser.add_argument('--coherent-reads-profile',type=Path,help='Reviewed engine-only e019 header transform for201 marked-line reads')
     parser.add_argument('--hook', action='append', default=[], help='Extension hook module applied after the built-in hooks (repeatable)')
     a=parser.parse_args()
     definition=get_target(a.target)
@@ -190,5 +206,5 @@ if __name__ == '__main__':
     analysis=data_path(definition.analysis)/a.image
     out=a.output or data_path(definition.generated)/a.image
     hooks = a.hook + [h for h in os.environ.get('MAG_LIFT_HOOKS', '').split(os.pathsep) if h]
-    generate_lift(Path(image['elf']), analysis/'reviewed-functions.json', analysis/f'{a.image}.imports.json', a.sdk, out, a.nonlocal_profile, hooks, target=a.target)
+    generate_lift(Path(image['elf']), analysis/'reviewed-functions.json', analysis/f'{a.image}.imports.json', a.sdk, out, a.nonlocal_profile, hooks, target=a.target, coherent_reads_profile=a.coherent_reads_profile)
     print('Generated and audited', out)
