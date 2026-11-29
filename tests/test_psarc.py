@@ -18,7 +18,70 @@ def archive():
     return bytes(data)
 
 
+def multiblock_archive():
+    chunks = [b'/large.bin\n/asset.bin\n', b'a' * 65536 + bytes(range(251)) * 9,
+              b'unrelated asset']
+    encoded, rows, index = [], [], 0
+    toc = 32 + 30 * len(chunks) + 2 * 4
+    offset = toc
+    for raw in chunks:
+        blocks = [raw[i:i + 65536] for i in range(0, len(raw), 65536)]
+        stored = [min((block, zlib.compress(block)), key=len) for block in blocks]
+        rows.append(bytes(16) + index.to_bytes(4, 'big') + len(raw).to_bytes(5, 'big') + offset.to_bytes(5, 'big'))
+        index += len(blocks); offset += sum(map(len, stored)); encoded.extend(stored)
+    sizes = b''.join((len(block) if len(block) < 65536 else 0).to_bytes(2, 'big') for block in encoded)
+    return (struct.pack('>4sI4sIIIII', b'PSAR', 0x10003, b'zlib', toc, 30, len(chunks), 65536, 2)
+            + b''.join(rows) + sizes + b''.join(encoded))
+
+
 class PsarcTests(unittest.TestCase):
+    def test_multiblock_same_size_append_preserves_every_unrelated_member(self):
+        source = multiblock_archive()
+        entries, names, extract, start, width, bs = psarc.parse(source)
+        original = [extract(i) for i in range(len(entries))]
+        payload = b'b' * len(original[1])
+        result, report = psarc.replace_same_size_blocks(source, '/large.bin', payload)
+        after_entries, after_names, after_extract, *_ = psarc.parse(result)
+        self.assertEqual(after_names, names)
+        self.assertEqual(after_entries[1][:2], entries[1][:2])
+        self.assertEqual(after_entries[1][2], len(source))
+        self.assertEqual(after_entries[1][3], 2)
+        self.assertEqual([after_extract(i) for i in range(3)], [original[0], payload, original[2]])
+        self.assertEqual(report['members_verified'], 3)
+        self.assertEqual(report['unrelated_members_unchanged'], 2)
+        self.assertEqual(report['blocks_replaced'], 2)
+        self.assertEqual(source, multiblock_archive())
+        allowed = set(range(32 + 30 + 25, 32 + 60)) | set(range(start + width, start + 3 * width))
+        self.assertTrue(all(result[i] == byte for i, byte in enumerate(source) if i not in allowed))
+
+    def test_multiblock_rejects_resize_missing_member_and_shared_index(self):
+        source = multiblock_archive(); entries, names, extract, *_ = psarc.parse(source)
+        with self.assertRaises(ValueError): psarc.replace_same_size_blocks(source, '/large.bin', extract(1)[:-1])
+        with self.assertRaises(ValueError): psarc.replace_same_size_blocks(source, '/missing', extract(1))
+        shared = bytearray(source)
+        shared[32 + 2 * 30 + 16:32 + 2 * 30 + 20] = (2).to_bytes(4, 'big')
+        shared[32 + 2 * 30 + 25:32 + 2 * 30 + 30] = entries[1][2].to_bytes(5, 'big')
+        with self.assertRaisesRegex(ValueError, 'shares'):
+            psarc.replace_same_size_blocks(bytes(shared), '/large.bin', extract(1))
+
+    def test_multiblock_verifies_unrelated_decoding_and_raw_full_blocks(self):
+        source = multiblock_archive(); entries, names, extract, *_ = psarc.parse(source)
+        # Deterministic incompressible bytes force the full-block size-table sentinel.
+        data = bytearray(); counter = 0
+        while len(data) < len(extract(1)):
+            data.extend(hashlib.sha256(str(counter).encode()).digest()); counter += 1
+        payload = bytes(data[:len(extract(1))])
+        result, _ = psarc.replace_same_size_blocks(source, '/large.bin', payload)
+        self.assertEqual(psarc.parse(result)[2](1), payload)
+        corrupt = bytearray(source); corrupt[entries[0][2]] ^= 0xff
+        with self.assertRaises((ValueError, zlib.error, UnicodeError)):
+            psarc.replace_same_size_blocks(bytes(corrupt), '/large.bin', payload)
+
+    def test_original_one_block_replacer_still_rejects_multiblock_target(self):
+        source = multiblock_archive(); payload = psarc.parse(source)[2](1)
+        with self.assertRaisesRegex(ValueError, 'one block'):
+            psarc.replace(source, '/large.bin', payload)
+
     def test_replace_preserves_unrelated_members_and_records_identity(self):
         source=archive(); payload=b'UseNPTicket = false\n'
         result,report=psarc.replace(source,'/settings.lua',payload)
