@@ -31,7 +31,7 @@
       "fnv64": "89be35d279e17656"
     }
   ],
-  "trigger": "first original guarded WWS fence observed for250ms",
+  "trigger": "first original guarded WWS fence observed for250ms whose actual gate counter is01768914",
   "qualification": "raw code identities/operands/status only; candidate GET/PUT arithmetic is proposed, not committed delta; no decoded K",
   "retention": "last256 publication tickets; first retained and last retained, not first-ever; gaps/loss explicit",
   "runtime_accepted": false,

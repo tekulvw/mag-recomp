@@ -109,7 +109,7 @@ SOURCES={
 def validate_profile(profile):
     expected=dict(schema_version=1,target='retail-v2.12',image='mage_g',elf_sha256=ELF_SHA256,
         word_ea=0x1768914,capacity=256,global_print_cap=256,dump_count=1,api_version=1,configure_ex_version=1,modules=MODULES,
-        trigger='first original guarded WWS fence observed for250ms',
+        trigger='first original guarded WWS fence observed for250ms whose actual gate counter is01768914',
         qualification='raw code identities/operands/status only; candidate GET/PUT arithmetic is proposed, not committed delta; no decoded K',
         retention='last256 publication tickets; first retained and last retained, not first-ever; gaps/loss explicit',
         producer_spans=PRODUCER_SPANS,observation=OBSERVATION,
@@ -167,6 +167,7 @@ def validate_capability(binary,runtime):
         unselected_capture='changed watched-word PUTLLC proposals, raw unqualified except source-qualified policy context0/379826064; no unselected GET/UC',capacity=256,global_record_print_cap=256,dump_count=1,
         clocks=dict(darwin='CLOCK_MONOTONIC_RAW with ps3_qpc_us bracket at dump; no direct subtraction',
             windows='QueryPerformanceCounter normalized ns',other='CLOCK_MONOTONIC ns'),
+        trigger=load_profile()['trigger'],
         time_window=None,hot_printing=False,ppu_watch=False,implies_fence_trace=True,
         native_source_sha256=native,guard_sha256=header_hash,sdk_source_sha256=dict(SDK_SOURCES),
         source_revision=runtime['sdk_revision'],observation=OBSERVATION,runtime_accepted=False,

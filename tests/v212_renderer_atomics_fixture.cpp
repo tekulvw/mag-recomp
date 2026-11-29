@@ -22,10 +22,10 @@ extern "C" int ps3_spu_atomic_record_snapshot(ps3_spu_atomic_record_snapshot_dat
     ++snapshots;assert(configured==1);*data={};
     data->version=1;data->configured=1;data->word_ea=0x1768914;data->code_image_count=2;
     data->code_image_ids[0]=308268075;data->code_image_ids[1]=407581476;
-    data->count=!std::strcmp(mode,"bound") ? 256 : 3;
-    data->first_sequence=!std::strcmp(mode,"bound") ? 45 : 1;
+    data->count=(!std::strcmp(mode,"bound")||!std::strcmp(mode,"nontarget-then-target")) ? 256 : 3;
+    data->first_sequence=(!std::strcmp(mode,"bound")||!std::strcmp(mode,"nontarget-then-target")) ? 45 : 1;
     data->last_sequence=data->first_sequence+data->count-1;data->published=data->last_sequence;
-    data->overwritten=!std::strcmp(mode,"bound") ? 44 : 0;
+    data->overwritten=(!std::strcmp(mode,"bound")||!std::strcmp(mode,"nontarget-then-target")) ? 44 : 0;
     for(unsigned i=0;i<data->count;++i) {
         auto& r=data->records[i];r.sequence=data->first_sequence+i;
         r.begin_qpc_ns=1000+i*100;r.end_qpc_ns=r.begin_qpc_ns+10;
@@ -92,10 +92,17 @@ int main(int argc,char**argv) {
 #else
     assert(status==(off?0:-1));
 #endif
-    for(unsigned i=0;i<10;++i) {errno=E2BIG;mag_v212_renderer_atomics_dump(2000000,0x1000,22,!std::strcmp(mode,"queue-bad-handle")?0xfffffff0:0x2500,0x2000,!std::strcmp(mode,"metadata")||!std::strcmp(mode,"unmapped")||!std::strcmp(mode,"bad-slot")||!std::strcmp(mode,"bad-builder")||!std::strcmp(mode,"bad-userdata")||!std::strcmp(mode,"bad-array"),!std::strcmp(mode,"bad-array")?0xfffffff0:0x3000,!std::strcmp(mode,"queue-selector-change")?2:3);assert(errno==E2BIG);}
+    for(unsigned i=0;i<10;++i) {
+        const bool target=std::strcmp(mode,"not-admitted") && (std::strcmp(mode,"nontarget-then-target")||i);
+        errno=E2BIG;
+        mag_v212_renderer_atomics_dump(2000000,0x1000,22,!std::strcmp(mode,"queue-bad-handle")?0xfffffff0:0x2500,
+            0x2000,target,!std::strcmp(mode,"bad-array")?0xfffffff0:0x3000,!std::strcmp(mode,"queue-selector-change")?2:3);
+        assert(errno==E2BIG);
+        if(!target)assert(snapshots==0);
+    }
     assert(before==bytes);
     if(off)assert(configured==0 && snapshots==0);
 #ifdef FIXTURE_ATOMIC_API
-    if(!off && !rejected)assert(configured==1 && snapshots==1);
+    if(!off && !rejected)assert(configured==1 && snapshots==(!std::strcmp(mode,"not-admitted")?0:1));
 #endif
 }
