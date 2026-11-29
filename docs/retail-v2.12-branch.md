@@ -636,3 +636,25 @@ publication fix preserves that recorder ABI. Unknown file combinations remain
 rejected. Each result names the semantic component and actual whole-runtime
 candidate independently. Neither observation establishes a lost-work cause or
 justifies changing the reference predicate or scheduler.
+
+
+## Explicit ordinary PPU store fallback
+
+The connected harness accepts default-off `--ppu-store-fallback` for a bounded
+functional server-flow attempt. After exact SDK loader and memory-header checks,
+it sets only `PPU_WWATCH=0` in the engine's sanitized environment. The launcher
+retains its default store path. Zero arms no watched address or target logs;
+presence selects the existing ordinary scalar `vm_write*` path and disables the
+inline store bypass where gated. Raw vector stores are unchanged. The ordinary
+path keeps byte-order conversion, bounds/null handling, coherency publication,
+raw SPU register side effects and the GCM PUT wake hook. No guest value, wait,
+coherence scheme, page guard, server endpoint or input policy is overridden.
+
+The selection is retained in engine/session/result metadata with exact source
+hashes, checked before either phase and again before engine launch, and rehashed
+after cleanup. The existing180-second total, shared8MiB budget, fresh owner GO,
+private HTTP policy and D1/focus/neutral-ACK requirements remain intact. This
+changes timing through ordinary slow-path checks; it is a functional
+compatibility attempt, not evidence of a fast-store defect or a proven freeze
+fix. Omit the flag for the unchanged normal configuration. No native rebuild or
+SDK source change is needed for this selection.

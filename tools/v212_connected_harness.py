@@ -51,6 +51,30 @@ HTTP_LOCAL_COMPONENT = dict(source_pr='https://github.com/tekulvw/ps3recomp/pull
     source_revision='20b5d47b7bedfacaad24aa2cd6612abe40e4d4e7',policy_version=1)
 
 
+# Existing SDK scalar-store implementation, qualified independently of the
+# whole runtime candidate. Zero selects the ordinary path without a watch EA.
+PPU_STORE_FALLBACK_SOURCES={
+    'runtime/ppu/ppu_loader.cpp':'b873b7feec07b5fea28dce3458fd1b93e78cd8647b9dfd766221269364047fc3',
+    'runtime/ppu/ppu_memory.h':'bf017906e7e87af21685a8392299f08a54ed8e138e817f96dbbf3b88b94b92fb'}
+
+
+def validate_ppu_store_fallback_capability(runtime):
+    sdk=Path(runtime['sdk_path'])
+    for relative,digest in PPU_STORE_FALLBACK_SOURCES.items():
+        try: checked_hash(sdk/relative,digest)
+        except OSError as error:
+            raise ValueError('Required ordinary PPU store source is missing: '+relative) from error
+    if not PPU_STORE_FALLBACK_SOURCES:raise ValueError('Ordinary PPU store sources are not qualified')
+    return dict(mode='ppu_store_fallback',environment={'PPU_WWATCH':'0'},scope='engine_only',
+        source_sha256=dict(PPU_STORE_FALLBACK_SOURCES),source_revision=runtime['sdk_revision'],
+        component=dict(source_pr='https://github.com/tekulvw/ps3recomp/pull/201',
+            source_revision='e47861c2171d6803ca675a1cf6deb88ddf697d2e'),
+        watched_address=None,target_logging=False,guest_value_override=False,
+        page_guards=False,coherence_scheme_changed=False,
+        path='ordinary scalar vm_write accessors; inline bypass disabled where gated; raw vector stores unchanged',
+        limits='Existing slow diagnostic checks change timing; no fault or freeze-causality proof; shared180s/8MiB limit')
+
+
 def _http_sources(runtime, sources):
     if not sources: raise ValueError('HTTP source capability is not qualified')
     sdk=Path(runtime['sdk_path'])
@@ -226,12 +250,14 @@ def request(output, kind, *, button=None, reports=2, timeout_ms=1000):
 def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, hdd_root,
           settings_receipt, readiness_path, output, seconds=180, movies=True,
           log_limit=MAX_LOG_BYTES, *, osk_initial_text=None, trace_renderer_producer_atomics=False,
-          local_news_http=False, news_receipt=None, trace_gcm_ref_wait=False):
+          local_news_http=False, news_receipt=None, trace_gcm_ref_wait=False, ppu_store_fallback=False):
     if (type(seconds) not in (int, float) or not math.isfinite(seconds) or not 1 <= seconds <= 180 or
             type(log_limit) is not int or not 1 <= log_limit <= MAX_LOG_BYTES or type(movies) is not bool):
         raise ValueError('Connected harness requires 1-180 seconds, bounded shared logs and explicit movies')
     if type(local_news_http) is not bool or (local_news_http != (news_receipt is not None)):
         raise ValueError('Local news HTTP requires explicit selection and its prepared news receipt')
+    if type(ppu_store_fallback) is not bool:
+        raise ValueError('Connected ordinary PPU store selection requires an explicit boolean')
     if type(trace_gcm_ref_wait) is not bool:
         raise ValueError('Connected GCM reference observer requires an explicit boolean selection')
     if type(trace_renderer_producer_atomics) is not bool:
@@ -266,13 +292,16 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
         if trace_renderer_producer_atomics else None)
     ref_capability=(validate_gcm_ref_capability(engine,second_identity['runtime_validation'])
         if trace_gcm_ref_wait else None)
-    diagnostics=dict(trace_gcm_ref_wait=trace_gcm_ref_wait,gcm_ref_observer=ref_capability,
+    store_capability=(validate_ppu_store_fallback_capability(second_identity['runtime_validation'])
+        if ppu_store_fallback else None)
+    diagnostics=dict(ppu_store_fallback=ppu_store_fallback,ppu_store_fallback_capability=store_capability,
+        trace_gcm_ref_wait=trace_gcm_ref_wait,gcm_ref_observer=ref_capability,
         trace_renderer_producer_atomics=trace_renderer_producer_atomics,
         trace_wws_fence=trace_renderer_producer_atomics,
         fence_implied_by_renderer_producer_atomics=trace_renderer_producer_atomics,
         wws_fence_observer=fence_capability,renderer_producer_atomic_observer=atomic_capability,
         diagnostic_limits=(dict(scope='engine_only',total_deadline_seconds=seconds,shared_log_limit=log_limit)
-            if (trace_renderer_producer_atomics or trace_gcm_ref_wait) else None))
+            if (trace_renderer_producer_atomics or trace_gcm_ref_wait or ppu_store_fallback) else None))
     http_policy=dict(local_news_http=local_news_http,http_mode='local_news_only' if local_news_http else 'capture_only',
         http_capture_only=not local_news_http,http_capture_only_by_phase=dict(launcher=True,engine=not local_news_http),
         http_local_route=route,prepared_news=news_proof)
@@ -294,6 +323,9 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
             retained[str(Path(identity['runtime_validation']['sdk_path'])/relative)]=digest
     if news_proof:
         retained[str(news_receipt)]=news_proof['news_receipt_sha256']
+    if store_capability:
+        for relative,digest in store_capability['source_sha256'].items():
+            retained[str(Path(second_identity['runtime_validation']['sdk_path'])/relative)]=digest
     if ref_capability:
         for relative,digest in ref_capability['sdk_source_sha256'].items():
             retained[str(Path(second_identity['runtime_validation']['sdk_path'])/relative)]=digest
@@ -354,6 +386,9 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
                 if trace_gcm_ref_wait:
                     if validate_gcm_ref_capability(engine,second_identity['runtime_validation'])!=ref_capability:
                         raise ValueError('Connected GCM query capability changed before engine launch')
+                if ppu_store_fallback:
+                    if validate_ppu_store_fallback_capability(second_identity['runtime_validation'])!=store_capability:
+                        raise ValueError('Ordinary PPU store qualification changed before engine launch')
                 executable, bundle = ensure_bundle(engine, mapping['binary_sha256'])
                 # The mapping and receipt keep the canonical artifact. Only the
                 # exact verified bundle copy is substituted at the OS launch.
@@ -400,6 +435,8 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
                         engine_env.update(MAG_V212_WWS_FENCE_TRACE='1',MAG_V212_RENDERER_PRODUCER_ATOMICS='1')
                     if trace_gcm_ref_wait:
                         engine_env['MAG_V212_GCM_REF_TRACE']='1'
+                    if ppu_store_fallback:
+                        engine_env['PPU_WWATCH']='0'
                     engine_env.pop('PS3RECOMP_METAL_HEADLESS', None)
                     engine_env.pop('SDL_VIDEODRIVER', None)
                     engine_env['PS3RECOMP_METAL_FRAME_DUMP_FIRST_NONBLACK'] = '0'
@@ -468,6 +505,8 @@ def main():
     launch.add_argument('--osk-initial-text')
     launch.add_argument('--local-news-http',action='store_true',help='allow only the new owner-approved prepared news route in the engine')
     launch.add_argument('--news-receipt',type=Path,help='guarded prepared news/settings-chain receipt required by --local-news-http')
+    launch.add_argument('--ppu-store-fallback',action='store_true',
+        help='engine-only qualified ordinary scalar-store path without a watched address; explicit functional compatibility mode')
     launch.add_argument('--trace-gcm-ref-wait',action='store_true',
         help='engine-only bounded read-only GCM reference wait TRY snapshots; no FIFO progress changes')
     launch.add_argument('--trace-renderer-producer-atomics',action='store_true',
@@ -485,7 +524,7 @@ def main():
             result = probe(args.launcher_binary,args.launcher_elf,args.engine_binary,args.engine_elf,
                 args.disc_root,args.hdd_root,args.settings_receipt,args.owner_readiness,args.output,
                 args.seconds,movies=not args.no_movies,osk_initial_text=args.osk_initial_text,
-                trace_renderer_producer_atomics=args.trace_renderer_producer_atomics,trace_gcm_ref_wait=args.trace_gcm_ref_wait,
+                trace_renderer_producer_atomics=args.trace_renderer_producer_atomics,trace_gcm_ref_wait=args.trace_gcm_ref_wait,ppu_store_fallback=args.ppu_store_fallback,
                 local_news_http=args.local_news_http,news_receipt=args.news_receipt)
             child = result.get('engine_capture', {})
             success = child.get('reaped') and child.get('group_cleanup_verified') and not result['errors'] and not result.get('acceptance_failure')
