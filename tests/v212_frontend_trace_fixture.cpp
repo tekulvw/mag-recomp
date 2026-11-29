@@ -74,6 +74,31 @@ int main(int argc,char** argv){
     unsetenv("MAG_TRACE_FRONTEND");
     install_image();
     if(mode=="disabled"){mag_v212_frontend_register();assert(callbacks.empty());return 0;}
+    if(mode.rfind("watch",0)==0){
+        // The single-use ticket profile's sign-in watch, without the trace.
+        const char* dir=getenv("WATCH_DIR");assert(dir);
+        const std::string ticket=std::string(dir)+"/ticket";
+        setenv("PS3RECOMP_NP_TICKET_REFILL",mode=="watch-off"?"0":"1",1);
+        setenv("PS3RECOMP_NP_TICKET_FILE",ticket.c_str(),1);
+        if(mode=="watch-guard")vm_write32(0x348570+0x098,0x801e0000);   // type read at +0 (v1 layout)
+        mag_v212_frontend_register();
+        if(mode=="watch-off"){assert(callbacks.empty());return 0;}
+        assert(callbacks.size()==1 && callbacks.count(0x348570));
+        write_string(0x900000,"UI_MainMenu");
+        write_string(0x900400,"UI_Error");
+        vm_write32(0x900500,0x900400);                  // indirect string: pointer to the character pointer
+        if(mode=="watch-refused"){
+            // No ticket file: the game took it and it was not refilled yet.
+            value(0x800000,0x44,0x900500);call(0x348570,0x800000,1);
+        } else if(mode=="watch-lost"){
+            value(0x800000,4,0x900000);call(0x348570,0x800000,1);
+            value(0x800100,4,0x900400);call(0x348570,0x800100,1);
+        } else if(mode=="watch-other"){
+            value(0x800000,3,0x40000000);call(0x348570,0x800000,1);   // not a string
+            call(0x348570,0,0);
+        } else return 2;
+        return 0;
+    }
     setenv("MAG_TRACE_FRONTEND","1",1);
     if(mode=="word-guard")vm_write32(0x348570+0x074,0x4800b5cd);   // start calling stop's manager
     if(mode=="layout-guard")vm_write32(0x3490e0+0x038,0x80040000); // type read at +0 (v1 layout)

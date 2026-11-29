@@ -66,6 +66,40 @@ void ppu_register_function(uint64_t,void(*)(ppu_context*));
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr.count(b'[mag-frontend] start '), 512)
 
+    def watch(self, mode):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run([str(self.binary), mode], capture_output=True, timeout=30,
+                                    env={'WATCH_DIR': tmp, 'PATH': '/usr/bin:/bin'})
+            marker = Path(tmp)/'sign-in-refused'
+            return result, marker.read_text() if marker.exists() else None
+
+    def test_sign_in_watch_marks_a_refused_ticket_sign_in(self):
+        result, marker = self.watch('watch-refused')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(marker, 'UI_Error\n')
+        self.assertIn(b'[mag-net] error screen before the ticket sign-in completed', result.stderr)
+        self.assertNotIn(b'[mag-frontend]', result.stderr)
+
+    def test_sign_in_watch_tells_a_lost_connection_apart(self):
+        result, marker = self.watch('watch-lost')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIsNone(marker)
+        self.assertIn(b'[mag-net] game server connection lost after sign-in', result.stderr)
+
+    def test_sign_in_watch_ignores_other_values_and_needs_the_refill_profile(self):
+        for mode in ('watch-other', 'watch-off'):
+            with self.subTest(mode=mode):
+                result, marker = self.watch(mode)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIsNone(marker)
+                self.assertEqual(result.stderr, b'')
+
+    def test_sign_in_watch_checks_the_start_identity(self):
+        result, marker = self.watch('watch-guard')
+        self.assertEqual(result.returncode, 89, result.stderr)
+        self.assertIn(b'2.12 frontend trace rejected: start instruction identity mismatch', result.stderr)
+        self.assertIsNone(marker)
+
     def test_identity_mismatch_rejects_before_installing(self):
         for mode, reason in (('word-guard', b'start instruction identity mismatch'),
                              ('layout-guard', b'event instruction identity mismatch'),
