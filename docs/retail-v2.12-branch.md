@@ -774,5 +774,18 @@ Before installing any wrapper, the observer checks ten instruction words in each
 handler, including the value-layout reads and the per-command call. It also
 checks each descriptor's entry and TOC, the command-table slot and the command
 name. Any mismatch prints the failing check and exits with status 89. The trace
-is read-only and bounded to 512 records. The v1 sign-in watch, which shares the
-v1 start hook, is not installed on 2.12.
+is read-only and bounded to 512 records.
+
+The sign-in watch shares the start hook, as on v1. It is active only in the
+single-use ticket profile, which needs `PS3RECOMP_NP_TICKET_REFILL=1` with a
+`PS3RECOMP_NP_TICKET_FILE`. Each screen the game starts goes to the shared
+`SignInProgress` (`src/player_sign_in_refusal.h`). It reads the first value in the
+2.12 layout above. An error screen before a ticket sign-in completed leaves the
+`sign-in-refused` marker for the ticket refill, and one after it reports a lost
+connection. With the watch alone, only the start command is installed, under the
+same identity checks. It writes no guest memory and prints nothing for other
+screens. The screen names it compares (`UI_Error`, `UI_MainMenu`, and the deploy,
+load, spawn and HUD packages) are game-chosen UI package names. Every 2.12 patch
+archive that carries the UI resource still defines all ten, through the newest
+(r467225 to r489979). The encrypted HDD `game.psarc.sdat` was not inspected. A
+2.12 ticket sign-in game run still has to confirm the marker and the refill.

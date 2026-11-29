@@ -1,10 +1,13 @@
 #include "v212_frontend_trace.h"
 #include "ppu_recomp.h"
+#include "player_sign_in_refusal.h"
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <string>
 
 // Frontend command observer for the exact retail 2.12 mage_g image (ELF sha256
 // 705a6ec6...a2b3). It names the original command seams by address only and
@@ -65,6 +68,20 @@ void append(char* line, size_t size, size_t& used, const char* format, ...) {
     if (wrote > 0) used = used+size_t(wrote) < size ? used+size_t(wrote) : size-1;
 }
 
+// The text of a string script value whose type word is `raw`, in the 2.12 layout above; empty when
+// unreadable. Nonprinting bytes become '?'.
+void string_text(uint64_t value, unsigned raw, char (&text)[128]) {
+    std::memset(text, 0, sizeof text);
+    uint64_t data = vm_read32(value+8);
+    if ((raw & kIndirectString) && readable(data, 4)) data = vm_read32(data);
+    else if (raw & kIndirectString) data = 0;
+    for (unsigned j = 0; j+1 < sizeof text && readable(data+j, 1); ++j) {
+        const unsigned ch = vm_read8(data+j);
+        if (!ch) break;
+        text[j] = (ch >= 32 && ch < 127) ? char(ch) : '?';
+    }
+}
+
 void trace(ppu_context* ctx, const char* kind, void (*original)(ppu_context*)) {
     if (records.fetch_add(1, std::memory_order_relaxed) < 512) {
         const uint32_t args = uint32_t(ctx->gpr[4]), count = uint32_t(ctx->gpr[5]);
@@ -77,15 +94,8 @@ void trace(ppu_context* ctx, const char* kind, void (*original)(ppu_context*)) {
             const unsigned raw = vm_read32(value+4), type = raw & kTypeMask;
             append(line, sizeof line, used, " arg%u.type=%u", i, type);
             if (type != kStringType) continue;
-            uint64_t data = vm_read32(value+8);
-            if ((raw & kIndirectString) && readable(data, 4)) data = vm_read32(data);
-            else if (raw & kIndirectString) data = 0;
-            char text[128]{};
-            for (unsigned j = 0; j+1 < sizeof text && readable(data+j, 1); ++j) {
-                const unsigned ch = vm_read8(data+j);
-                if (!ch) break;
-                text[j] = (ch >= 32 && ch < 127) ? char(ch) : '?';
-            }
+            char text[128];
+            string_text(value, raw, text);
             append(line, sizeof line, used, " value=%s", text);
         }
         std::fprintf(stderr, "%s\n", line);
@@ -93,11 +103,52 @@ void trace(ppu_context* ctx, const char* kind, void (*original)(ppu_context*)) {
     original(ctx);
 }
 
+// The sign-in watch (player_sign_in_refusal.h), the 2.12 form of the v1 one in stubs.cpp: in the
+// single-use ticket profile, every screen the game starts goes to SignInProgress, which marks an
+// error screen shown before a ticket sign-in completed for the ticket refill and tells a refused
+// sign-in from a lost connection. It reads the start command's first value only and writes no guest
+// memory. The screen names it compares (UI_Error, UI_MainMenu and the deploy, load, spawn and HUD
+// screens) are package names of the game's UI resource, which the 2.12 patch archives still define.
+const char* sign_in_watch_file() {
+    static const char* file = []() -> const char* {
+        const char* refill = std::getenv("PS3RECOMP_NP_TICKET_REFILL");
+        const char* path = std::getenv("PS3RECOMP_NP_TICKET_FILE");
+        return refill && !std::strcmp(refill, "1") && path && *path ? path : nullptr;
+    }();
+    return file;
+}
+
+void watch_sign_in(ppu_context* ctx, const char* file) {
+    const uint32_t args = uint32_t(ctx->gpr[4]), count = uint32_t(ctx->gpr[5]);
+    char screen[128]{};
+    if (count >= 1 && readable(args, 16)) {
+        const unsigned raw = vm_read32(uint64_t(args)+4);
+        if ((raw & kTypeMask) == kStringType) string_text(args, raw, screen);
+    }
+    static std::mutex lock;
+    static mag::SignInProgress progress{file};
+    mag::ErrorScreen error;
+    { std::lock_guard<std::mutex> hold(lock); error = progress.screen_started(screen); }
+    if (error == mag::ErrorScreen::SignInRefused)
+        std::fprintf(stderr, "[mag-net] error screen before the ticket sign-in completed: the game server refused it or never answered\n");
+    else if (error == mag::ErrorScreen::ConnectionLost)
+        std::fprintf(stderr, "[mag-net] game server connection lost after sign-in (error screen after the sign-in completed; not a sign-in refusal)\n");
+}
+
+bool tracing() {
+    static const bool on = std::getenv("MAG_TRACE_FRONTEND") != nullptr;
+    return on;
+}
+
 void event(ppu_context* c) { trace(c, "event", func_003490E0); }
 void load(ppu_context* c) { trace(c, "load", func_00348918); }
 void unload(ppu_context* c) { trace(c, "unload", func_00348744); }
 void stop(ppu_context* c) { trace(c, "stop", func_0034839C); }
-void start(ppu_context* c) { trace(c, "start", func_00348570); }
+void start(ppu_context* c) {
+    if (const char* file = sign_in_watch_file()) watch_sign_in(c, file);
+    if (tracing()) trace(c, "start", func_00348570);
+    else func_00348570(c);
+}
 
 // The guarded words cover each entry, the per-command manager call and the
 // value-layout reads (type at +4, mask 0x8F, bit 0x40, indirect string) that
@@ -133,8 +184,17 @@ void verify(const Hook& hook) {
 }
 
 extern "C" void mag_v212_frontend_register() {
-    if (!std::getenv("MAG_TRACE_FRONTEND")) return;
-    // Verify all before installing any, so a mismatch never leaves a partial trace.
-    for (const Hook& hook : hooks) verify(hook);
-    for (const Hook& hook : hooks) ppu_register_function(hook.code, hook.wrapper);
+    if (tracing()) {
+        // Verify all before installing any, so a mismatch never leaves a partial trace.
+        for (const Hook& hook : hooks) verify(hook);
+        for (const Hook& hook : hooks) ppu_register_function(hook.code, hook.wrapper);
+        return;
+    }
+    // The sign-in watch alone needs only the start command, under the same identity checks.
+    if (!sign_in_watch_file()) return;
+    for (const Hook& hook : hooks) {
+        if (std::strcmp(hook.kind, "start")) continue;
+        verify(hook);
+        ppu_register_function(hook.code, hook.wrapper);
+    }
 }
