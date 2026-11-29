@@ -234,6 +234,21 @@ class TrustedKeyListTests(unittest.TestCase):
             text = signer.sign(key[0], b'sums', RELEASE)
             self.assertEqual(minisign.verify(b'sums', text, keys), RELEASE)
 
+    def test_an_id_minisign_printed_without_leading_zeros(self):
+        # minisign prints the key id as a plain hex number, so an id whose top digits are zero is
+        # shorter than 16 digits on the .pub file's first line; that is what the player pastes.
+        key = signer.keypair(b'leading zeros', b'\x21\x43\x65\x87\xa9\xcb\x0d\x00')
+        self.assertEqual(key[2], '000DCBA987654321')
+        self.write([{'id': 'DCBA987654321', 'role': 'release', 'public_key': key[1]}])
+        keys = minisign.load_trusted_keys(self.path)
+        self.assertEqual(keys[0].id, '000DCBA987654321')
+        self.assertEqual(minisign.verify(b'sums', signer.sign(key[0], b'sums', RELEASE), keys), RELEASE)
+        printed = f'untrusted comment: minisign public key DCBA987654321\n{key[1]}\n'
+        self.assertEqual(minisign.parse_public_key(printed)[0], key[0].key_id)
+        self.write([{'id': 'DCBA98765432', 'role': 'release', 'public_key': key[1]}])
+        with self.assertRaises(MinisignError):
+            minisign.load_trusted_keys(self.path)
+
     def test_invalid_key_lists_are_refused(self):
         good = self.entry(self.release, 'release')
         cases = {
@@ -305,7 +320,9 @@ class RealMinisignTests(unittest.TestCase):
                         '-t', RELEASE], check=True, timeout=60, stdin=subprocess.DEVNULL, capture_output=True)
         text = (self.root / 'SHA256SUMS.txt.minisig').read_text()
         key_id, _ = minisign.parse_public_key(self.public)
-        self.assertEqual(lines(self.public)[0], f'untrusted comment: minisign public key {minisign.key_id_hex(key_id)}')
+        # minisign drops the id's leading zeros.
+        printed = lines(self.public)[0].removeprefix('untrusted comment: minisign public key ')
+        self.assertEqual(printed.zfill(16), minisign.key_id_hex(key_id))
         self.assertEqual(minisign.parse_signature(text).algorithm, b'ED')
         self.assertEqual(minisign.verify(self.data.read_bytes(), text, [self.public]), RELEASE)
         self.assertEqual(minisign.verify(self.data.read_bytes(), text, [lines(self.public)[1]]), RELEASE)
