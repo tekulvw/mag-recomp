@@ -10,7 +10,7 @@ below the group order, and [S]B must equal R + [k]A (the cofactorless equation).
 verifies; it never creates keys or signatures.
 
 `profiles/update-signing.json` (at the repository root) lists the trusted public keys. Each entry is
-`{"id": "<16 uppercase hex>", "role": "release" | "recovery", "public_key": "<base64>"}`, where
+`{"id": "<uppercase hex, at most 16 digits>", "role": "release" | "recovery", "public_key": "<base64>"}`, where
 `public_key` is the second line of the `.pub` file minisign writes and `id` is the key id minisign
 prints on its first line.
 """
@@ -138,7 +138,7 @@ class Signature(NamedTuple):
 
 
 class TrustedKey(NamedTuple):
-    id: str                   # 16 uppercase hex, as minisign prints it
+    id: str                   # 16 uppercase hex digits (minisign may print fewer: no leading zeros)
     role: str                 # 'release' or 'recovery'
     key_id: bytes             # 8 bytes, as stored in the key and signature files
     public_key: bytes         # 32-byte Ed25519 public key
@@ -205,8 +205,9 @@ def parse_public_key(text_or_line):
     if raw[:2] != PUBLIC_KEY_ALGORITHM:
         raise MinisignError('Unsupported public key algorithm')
     key_id, public_key = raw[2:10], raw[10:]
-    named = re.fullmatch(r'untrusted comment: minisign public key ([0-9A-Fa-f]{16})', comment or '')
-    if named and named.group(1).upper() != key_id_hex(key_id):
+    # minisign prints the id without leading zeros, so it may be shorter than 16 digits.
+    named = re.fullmatch(r'untrusted comment: minisign public key ([0-9A-Fa-f]{1,16})', comment or '')
+    if named and named.group(1).upper().zfill(16) != key_id_hex(key_id):
         raise MinisignError('The public key file names a different key id than the key it holds')
     return key_id, public_key
 
@@ -297,8 +298,11 @@ def load_signing_profile(path):
     for entry in entries:
         if not isinstance(entry, dict) or set(entry) != {'id', 'role', 'public_key'}:
             raise MinisignError('Each signing key has exactly id, role and public_key')
-        if not isinstance(entry['id'], str) or not re.fullmatch(r'[0-9A-F]{16}', entry['id']):
-            raise MinisignError('A signing key id is 16 uppercase hex digits')
+        # As minisign prints it on the .pub file's first line: uppercase hex, up to 16 digits (it
+        # drops leading zeros). Kept and compared as 16 digits.
+        if not isinstance(entry['id'], str) or not re.fullmatch(r'[0-9A-F]{1,16}', entry['id']):
+            raise MinisignError('A signing key id is the uppercase hex id minisign prints (at most 16 digits)')
+        entry = {**entry, 'id': entry['id'].zfill(16)}
         if entry['role'] not in ROLES:
             raise MinisignError('A signing key role is release or recovery')
         if not isinstance(entry['public_key'], str) or '\n' in entry['public_key']:

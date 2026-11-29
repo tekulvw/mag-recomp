@@ -95,7 +95,7 @@ untrusted comment: minisign public key 0123456789ABCDEF
 RWQ...(56 base64 characters)
 ```
 
-- `id` is the 16 hex digits at the end of the **first** line (`0123456789ABCDEF` above).
+- `id` is the hex key id at the end of the **first** line (`0123456789ABCDEF` above), copied as it is. minisign drops leading zeros, so it can be shorter than 16 digits.
 - `public_key` is the whole **second** line, exactly as written.
 - `role` is `release` for the key that signs releases and `recovery` for the offline recovery key.
 
@@ -163,7 +163,7 @@ The user creates two keys offline (the spec's
 
 1. `cat mag-release.pub mag-recovery.pub`.
 2. For each file, add one entry to `keys` in `profiles/update-signing.json`
-   ([Update signing keys](#update-signing-keys)): the 16 hex digits after
+   ([Update signing keys](#update-signing-keys)): the hex key id after
    `minisign public key` on the first line as `id`, the second line as `public_key`, and the role
    (`release` or `recovery`).
 3. Run `python3 -m unittest tests.test_minisign` from `installer/` (it loads the committed list)
