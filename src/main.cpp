@@ -1,6 +1,9 @@
 #include "mag_runtime_defaults.h"
 #ifdef MAG_RETAIL_V212
 #include "v212_boot.h"
+#ifdef MAG_V212_WWS_FENCE_OBSERVER
+#include "v212_wws_fence_observer.h"
+#endif
 #endif
 /*
  * ps3recomp game project -- entry point template.
@@ -552,6 +555,9 @@ int main(int argc, char** argv)
     ppu_sysprx_register();   /* boot-critical CRT */
     ppu_fs_register();       /* cellFs over the game directory */
     lv2_init_syscalls();     /* the lv2 syscall table */
+#ifdef MAG_V212_WWS_FENCE_OBSERVER
+    if (mag_v212_wws_fence_observer_init() < 0) return 89;
+#endif
 
     /* Install the guest-callback hook, then start the frame clock. It no-ops
      * until the title registers its vblank and flip handlers during init. */

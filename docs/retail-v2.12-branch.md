@@ -270,3 +270,150 @@ settings reader. The bounded engine probe now renders its initial Sony intro.
 These findings do not establish menu progression, character creation, login or
 real-match acceptance. Further connected engine and character probes require
 the isolated server owner's availability and source-bound capture handoff.
+
+## Bounded WWS fence observation
+
+The offline interactive harness has an explicit `--trace-wws-fence` option. It
+requires a native engine receipt bound to the observer source, header, exact-image
+profile, verification helper and generated guard header. It sets only
+`MAG_V212_WWS_FENCE_TRACE=1` after the normal environment sanitization; an inherited
+value cannot enable the option. The option enables neither sockets nor controller
+input. Existing explicit controller commands and focus cancellation remain unchanged.
+
+The engine installs this observer immediately after the real LV2 syscall table is
+initialized. With the flag absent, `0`, or any value other than exactly `1`, it
+leaves the table untouched. When enabled, it requires the original syscall141
+handler to be `sys_timer_usleep`, validates the loaded wait/predicate/veneer spans,
+and forwards every timer call to the saved handler exactly once. The handler still
+owns the sleep and return value. No generated PPU body needs to change.
+
+Only the exact engine's ten-microsecond wait with LR `0x001A5BFC` or `0x001A5C44`
+and `r30 == r28 + 0x2A0` qualifies. After observing the same job, token, handle,
+shared address and guest thread for at least250ms, it copies the bounded channel3
+marker fields and28 opaque BE32 words at shared offsets `+0x00..+0x6C`.
+The raw header remains opaque; the separately qualified next-entry fields below
+follow only the stated vector/entry/counter addresses.
+At most eight snapshots are emitted per process, at least one second
+apart for a given wait. Each record includes the job/token, handle/shared address,
+eight BE16 fields, minimum of fields1–7, the unsigned token comparison, module
+pointer, countdown and guest thread identity. LR identifies the reviewed wait;
+`thread_entry_cia` is stale entry metadata and is not a sampled program counter.
+
+These are sequential observations of concurrently changing fields, explicitly
+marked `non_atomic=1`. A matching minimum is diagnostic evidence, not an atomic
+completion publication. Out-of-range or changing identities decline capture.
+The observer never writes guest memory, advances a fence, changes sleep arguments,
+or supplies completion. It leaves existing cache files, HDD mounts and cold/warm
+state untouched. There is no generic SPURS log switch enabled by this option.
+
+The separate offline `--trace-spurs-dispatch` option enables the existing generic
+SDK scheduler diagnostic with the fixed value `PS3RECOMP_SPURS_DISPATCH_DIAG=10:1`:
+one second beginning ten seconds after the first SDK kernel pass. The harness
+requires the separately qualified `libs/spurs/cellSpurs.c` source hash, records
+that identity, window and cap in the session/result, and verifies that source
+remains unchanged after the run. No arbitrary diagnostic window is exposed.
+Inherited scheduler variables are discarded by the same clean environment as all
+other probe modes. READY_TARGET, freshness, SELF_DISPATCH and module-preemption
+behavior flags remain unset. Socket and focus/input policies remain unchanged.
+
+The SDK diagnostic describes workload-admission reasons and paired policy-module
+dispatch/return records. It has its own400,000-line maximum; the owned harness's
+8MiB console limit and ordinary60-second deadline remain independently enforced.
+A missing return inside a one-second capture window does not establish that a
+policy invocation never returns. This option requires no native rebuild and can
+be combined with the eight-record WWS fence observer to relate scheduler activity
+to an actually pending job token. It does not force dispatch or completion.
+
+Fence records also retain `qpc_us`, the existing admission clock sample, beside
+`elapsed_us`. It adds no clock call. Correlate it with SDK diagnostic nanoseconds
+only after checking their clock origins; aggregate host samples alone cannot
+establish ordered dispatch/return events.
+
+The exact original policy at engine EA `0x014D1680` (12,032 bytes,
+SHA256 `6a3af90518af72ed790b36b2081ab2040237d378bf3644d4461356b44bcfc58a`)
+qualifies one bounded next-entry observation. The profile verifies that module and
+its claim, selector-addressing and dependency-counter instruction spans against
+the exact engine. The observer reads fixed array3 and, separately, the selected
+array when the snapshot's `BE16(shared+0x0A)` is0–3. It retains full `shared+8`
+as `selector_word` and its lower half as `selector_low16`. The original policy
+rotates the full word; its LS-address and pointer-rotation operations give the
+same address selections for these admitted lower-half values. This does not
+claim an explicit original u16 extraction or assign meaning to upper-half bits.
+
+For each admitted array it reads the BE32 vector at `shared+0x30+4*index` and the
+BE16 next value at `shared+0x40+16*index+2`, then checks `arrayEA+8*N` in64-bit
+arithmetic before copying the two entry words. It applies no modulo or capacity
+mask. Only raw entry types2 and5 permit following entry word1 to four bounded
+counter bytes: BE16 count, u8 workload ID and u8 ready value. Other types remain
+raw metadata. Null, overflowing, changing or out-of-bounds entry addresses decline
+only that metadata; an invalid counter declines only the counter fields. The
+primary fence record and original timer handler still proceed. Every record
+remains a sequential, non-atomic observation, not a claim or completion change.
+
+## Fixed Renderer gate writer trace
+
+The offline interactive harness's explicit `--trace-renderer-gate-writes` option
+sets exactly these five existing SDK values after environment sanitization:
+
+```text
+PPU_WWATCH=01768914
+PPU_WWATCH_LEN=32
+PPU_WWATCH_MAX=2048
+PS3RECOMP_SPU_LINE_WATCH=01768914:0:20
+PS3RECOMP_SPU_PUT_WATCH=01768914
+```
+
+It requires exact source capabilities for the reviewed SDK's PPU loader/memory
+accessors and SPU atomic/DMA/inline-channel paths. Session/result metadata retain
+those source hashes, fixed address, windows, caps and coverage limits; the sources
+are rehashed after the run. It admits no arbitrary address/window override and
+keeps the ordinary60-second deadline and8MiB console limit. It rejects combining
+this mode with the separate120-second full-intro diagnostic. The existing fence
+observer may be enabled separately; generic dispatch diagnostics are not enabled
+implicitly. No native rebuild is required for this harness option.
+
+The fixed gate address came from an observed Renderer type2 dependency entry.
+If a later fence record names a different counter, records at `0x01768914` are
+unqualified for that new gate; the harness never silently follows another address.
+A count of65535 can represent a closed gate and is not proof of underflow.
+
+The PPU watch covers store starting addresses in `0x01768910..0x01768930` with
+cap2048. Normal guest stores report before validation/commit;64-bit stores can
+report as two32-bit halves. Successful normal conditional stores report after
+success. HLE inline reports have a separate cap64, are armed when the guest watch
+window initializes, and omit guest function/PC/LR. Raw host memcpy/memset/direct
+VM writes can be missed. Presence of PPU_WWATCH routes stores through logging
+instead of the inline bypass and can perturb timing.
+
+The SPU atomic watch covers committed PUTLLC/PUTLLUC/PUTQLLUC lines for20 seconds
+from its first helper invocation, capped at400,000 reports. It runs after lock
+release, so the printed word can race later writers and a line commit need not
+change this word. Ordinary PUT/list-element PUT/SDCRZ reports are attempts before
+validation/commit, capped at20,000. Their proposed four-byte view can include bytes
+outside a short transfer, and writes starting inside later bytes of the watched
+word can escape the predicate. ContextPC need not be the exact MFC instruction.
+Missing/capped output cannot establish the absence of a writer.
+
+Page-guard variables remain absent, including `PPU_WW_GUARD` even with value0,
+`PS3RECOMP_VM_WRITE_WATCH` and its strict variant. Reservation bypass, coherence
+scheme and scheduling behavior overrides remain absent. The option changes no
+intentional guest state, socket policy, input/focus behavior, cache or HDD mounts.
+It is not an all-writer proof or a completion override.
+
+Two mutually exclusive `--renderer-gate-control` choices isolate diagnostic path
+selection. They reuse the same six-file source capability and post-run hash check,
+keep the60-second/8MiB limits, and reject full-intro mode. They cannot be combined
+with `--trace-renderer-gate-writes`; there are no custom values or windows.
+
+| Control | Exact added environment | Meaning |
+| --- | --- | --- |
+| `ppu-slow` | `PPU_WWATCH=0` only | Presence selects the fallback PPU accessor path; numericEA0 arms no window and emits no target writer capture. No SPU watch is enabled. |
+| `spu-only` | `PS3RECOMP_SPU_LINE_WATCH=01768914:0:20`, `PS3RECOMP_SPU_PUT_WATCH=01768914` only | Leaves PPU_WWATCH absent and the compiled PPU fast-store path eligible. Enables only the existing bounded SPU watches. |
+
+Session/result metadata name the control variant, exact environment, active hooks,
+PPU path selection and applicable timing/coverage limits. The PPU-slow control
+still performs fallback diagnostic checks and can alter timing; it is not a
+cost-neutral selector. SPU-only retains the atomic/PUT reporting limits above,
+with no PPU/HLE writer coverage. Neither control proves masking, an all-writer
+history, or a root cause. The existing clean environment leaves page guards,
+coherence schemes, scheduler overrides and opt-in SPU fast switches absent.
