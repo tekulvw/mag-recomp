@@ -54,6 +54,7 @@ _SUPERVISOR = r'''
 #ifndef MAG_VERSION
 #define MAG_VERSION "unknown"
 #endif
+/* MAG_UPDATE_CONFIG: a release build's update check (src/player_update.h), defined only then. */
 
 static wchar_t g_root[MAX_PATH] = L".";
 /* MAG.exe --mag-verify-install: the installer's check of an updated app (installer update.py). It
@@ -272,6 +273,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
     wchar_t reports[8] = L""; GetEnvironmentVariableW(L"MAG_REPORTS", reports, 8);
     /* MAG_SOCIAL=0 from the caller: no friends or presence (docs/player-social.md). */
     wchar_t social[8] = L""; GetEnvironmentVariableW(L"MAG_SOCIAL", social, 8);
+    /* MAG_UPDATE_CHECK=0 from the caller: no update check this launch (labs and kiosks). */
+    wchar_t update_check[8] = L""; GetEnvironmentVariableW(L"MAG_UPDATE_CHECK", update_check, 8);
     const wchar_t *send_logs = NULL;  /* --send-reports <launch log folder>: the detached report sender */
     const wchar_t *server = NULL, *player = NULL, *portal_url = NULL;
     int account = 0;  /* --link 1, --unlink 2, --link-token 3: manage the account link, then exit */
@@ -456,6 +459,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
      * one click. Command-line choices, --no-prompt and MAG_SKIP_SETUP go straight in. */
 #ifndef MAG_TARGET_V212
     if (prompt && !server && !player && !(skip[0] && wcscmp(skip, L"0"))) {
+#ifdef MAG_UPDATE_CONFIG
+        /* The update check, for setup only: the settings window checks in the background. */
+        set_env(L"MAG_UPDATE_CONFIG", MAG_UPDATE_CONFIG);
+        if (!wcscmp(update_check, L"0")) set_env(L"MAG_UPDATE_CHECK", L"0");
+#else
+        (void)update_check;
+#endif
         DWORD chosen = run_settings(job, engine, logs, NULL);
         if (chosen == 3) { mag_reports_end(NULL); return 0; }  /* Cancel: the player chose not to play */
         if (chosen) notice(logs, L"The settings window could not open; starting with the saved settings.", 0, MB_ICONWARNING);
@@ -644,6 +654,10 @@ def package(config, workspace, destination, token=None, events=None, environment
         if isinstance(config.get('build_options'), dict):
             # What this app was built with (no paths), so updating it keeps the same options.
             runtime['build_options'] = config['build_options']
+        from .native_package import update_settings, update_environment
+        updates = update_settings(config, workspace, 'windows-x86_64')
+        if updates is not None:
+            runtime['updates'] = updates
         (resources / 'runtime.json').write_text(json.dumps(runtime, indent=2) + '\n', encoding='utf-8')
         scratch = destination / '.supervisor-build'; scratch.mkdir()
         (scratch / 'supervisor_config.h').write_text(
@@ -656,7 +670,9 @@ def package(config, workspace, destination, token=None, events=None, environment
             '#define MAG_VERSION "' + product_version(workspace) + '"\n'
             '#define MAG_RUNTIME_DEFAULTS {' + ''.join('{' + _c_wide(key) + ', ' + _c_wide(value) + '}, '
                                                       for key, value in sorted(playback_environment(records).items()))
-            + '{NULL, NULL}}\n', encoding='utf-8')
+            + '{NULL, NULL}}\n'
+            + ('#define MAG_UPDATE_CONFIG L' + json.dumps(update_environment(updates)) + '\n' if updates is not None else ''),
+            encoding='utf-8')
         (scratch / 'supervisor.c').write_text(_SUPERVISOR, encoding='utf-8')
         copy_supervisor_sources(workspace, scratch)
         _compile(config['msvc']['clang_cl'], environment, scratch, destination / 'MAG.exe', token)

@@ -3,8 +3,12 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import minisign_signer as signer  # noqa: E402
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'scripts' / 'publish_release.py'
@@ -95,6 +99,88 @@ class ReleasePublicationTests(unittest.TestCase):
         self.tag = 'v1; echo unsafe'
         with self.assertRaises(publisher.PublicationError): self.publish()
         self.assertFalse(self.calls)
+
+    def test_a_signature_in_the_set_or_on_the_release_refuses_the_set_upload(self):
+        (self.root / 'SHA256SUMS.txt.minisig').write_text('synthetic')
+        with self.assertRaises(publisher.PublicationError): self.publish()
+        self.assertFalse(self.calls)
+        (self.root / 'SHA256SUMS.txt.minisig').unlink()
+        self.remote['assets'] = [{'name': 'SHA256SUMS.txt.minisig'}]
+        with self.assertRaises(publisher.PublicationError): self.publish()
+        self.assertFalse([argv for argv in self.calls if argv[:3] == ['gh', 'release', 'upload']])
+
+
+class SignaturePublicationTests(unittest.TestCase):
+    """publish_signature: the one asset that may follow the set, after it verifies."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.tag, self.revision = 'v1.2.3', 'c' * 40
+        self.secret = signer.keypair(b'release test key')[0]
+        self.keys = self.root / 'update-signing.json'
+        self.keys.write_text(json.dumps({'schema_version': 1, 'repository': 'example/mag', 'keys': [
+            {'id': self.secret.key_id_hex, 'role': 'release', 'public_key': self.secret.public_key_line}]}))
+        self.files = {}
+        sums = ''
+        for name in sorted(publisher.archive_names(self.tag)):
+            data = ('synthetic fixture ' + name).encode()
+            line = f'{hashlib.sha256(data).hexdigest()}  {name}\n'
+            self.files[name], self.files[name + '.sha256'] = data, line.encode()
+            sums += line
+        self.files['SHA256SUMS.txt'] = sums.encode()
+        records = [{'name': name, 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
+                   for name, data in sorted(self.files.items())]
+        self.files['RELEASE-ASSETS.json'] = json.dumps({'schema_version': 1, 'version': self.tag, 'kind': 'release',
+                                                        'source_revision': self.revision, 'files': records}).encode()
+        self.remote = {'tag_name': self.tag, 'draft': False, 'immutable': False,
+                       'assets': [{'name': name, 'size': len(data)} for name, data in self.files.items()]}
+        self.calls = []
+        self.signature = self.root / 'SHA256SUMS.txt.minisig'
+        self.signature.write_text(signer.sign(self.secret, self.files['SHA256SUMS.txt'],
+                                              f'mag-recomp release {self.tag} source {self.revision}'))
+
+    def runner(self, argv, **kwargs):
+        self.calls.append(argv)
+        if argv[:2] == ['gh', 'api']:
+            return subprocess.CompletedProcess(argv, 0, json.dumps(self.remote))
+        if argv[:3] == ['gh', 'release', 'download']:
+            destination = Path(argv[argv.index('--dir') + 1])
+            for name in ('SHA256SUMS.txt', 'RELEASE-ASSETS.json'):
+                (destination / name).write_bytes(self.files[name])
+        return subprocess.CompletedProcess(argv, 0, '')
+
+    def publish(self):
+        return publisher.publish_signature(self.signature, self.tag, 'example/mag', self.runner, self.keys)
+
+    def test_uploads_only_the_verified_signature(self):
+        self.assertEqual(self.publish()['source_revision'], self.revision)
+        self.assertEqual([argv[:3] for argv in self.calls],
+                         [['gh', 'api', '--method'], ['gh', 'release', 'download'], ['gh', 'release', 'upload']])
+        self.assertEqual(self.calls[-1], ['gh', 'release', 'upload', self.tag, '--repo', 'example/mag', str(self.signature)])
+
+    def test_existing_signature_wrong_tag_and_bad_signature_never_upload(self):
+        self.remote['assets'].append({'name': 'SHA256SUMS.txt.minisig', 'size': 1})
+        with self.assertRaisesRegex(publisher.PublicationError, 'already has'): self.publish()
+        self.remote['assets'].pop()
+        self.signature.write_text(signer.sign(self.secret, self.files['SHA256SUMS.txt'],
+                                              f'mag-recomp release v1.2.4 source {self.revision}'))
+        with self.assertRaisesRegex(publisher.PublicationError, 'does not verify'): self.publish()
+        self.signature.write_text(signer.sign(signer.keypair(b'stranger')[0], self.files['SHA256SUMS.txt'],
+                                              f'mag-recomp release {self.tag} source {self.revision}'))
+        with self.assertRaisesRegex(publisher.PublicationError, 'does not verify'): self.publish()
+        self.assertFalse([argv for argv in self.calls if argv[:3] == ['gh', 'release', 'upload']])
+
+    def test_empty_key_list_refuses_before_any_command(self):
+        self.keys.write_text(json.dumps({'schema_version': 1, 'repository': 'example/mag', 'keys': []}))
+        with self.assertRaisesRegex(publisher.PublicationError, 'no public keys'): self.publish()
+        self.assertFalse(self.calls)
+
+    def test_command_line_modes(self):
+        self.assertEqual(publisher.main(['--signature', str(self.signature), '--tag', self.tag,
+                                         '--source-revision', self.revision]), 2)
+        self.assertEqual(publisher.main(['--directory', str(self.root), '--tag', self.tag]), 2)
 
 
 if __name__ == '__main__':

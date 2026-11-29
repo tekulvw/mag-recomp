@@ -32,13 +32,15 @@ def main(argv=None):
     command.add_argument('--version')
     command.add_argument('--source-revision')
     command.add_argument('--preview', action='store_true')
+    command.add_argument('--public-key', type=Path,
+                         help='with --preview: a throwaway .pub that the set signature must verify with')
     args = parser.parse_args(argv)
     try:
         if args.command == 'check': result = releasing.check(args.version, 'preview' if args.preview else 'release', os.environ.get('GITHUB_REPOSITORY', 'unknown'))
         elif args.command == 'stage': result = {'stage': str(releasing.stage(ROOT, args.output))}
         elif args.command == 'build': result = {'artifact': str(releasing.build(ROOT, args.output, args.version, args.preview))}
         elif args.command == 'verify': result = releasing.verify_artifact(args.artifact, ROOT)
-        else: result = releasing.verify_set(args.directory, ROOT, args.version, args.source_revision, args.preview)
+        else: result = releasing.verify_set(args.directory, ROOT, args.version, args.source_revision, args.preview, args.public_key)
     except (InstallerError, OSError, ValueError, subprocess.SubprocessError) as exc:
         print(json.dumps({'event': 'release-refused', 'message': str(exc)}), file=sys.stderr)
         return 2

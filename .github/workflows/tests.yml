@@ -101,11 +101,11 @@ jobs:
       - uses: ./.github/actions/windows-llvm
       - name: Pinned Rust toolchain
         run: rustup toolchain install 1.99.0 --profile minimal
-      - name: Settings window tests
+      - name: Settings window and update check tests
         env:
           # The driver's pictures of the synthetic window on stand-in screens (1280x720, 1080p at 150%).
           MAG_TEST_SCREENSHOTS: ${{ runner.temp }}/settings-screenshots
-        run: python -m unittest tests.test_player_settings_window -v
+        run: python -m unittest tests.test_player_settings_window tests.test_player_update -v
       - name: Settings window screenshots
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -133,7 +133,7 @@ jobs:
       - name: Pinned Rust toolchain
         run: rustup toolchain install 1.99.0 --profile minimal
       - name: macOS settings tests
-        run: python -m unittest tests.test_player_settings tests.test_player_controls_settings tests.test_player_settings_window tests.test_player_reports -v
+        run: python -m unittest tests.test_player_settings tests.test_player_controls_settings tests.test_player_settings_window tests.test_player_reports tests.test_player_update -v
   python:
     # Required check. Runs on the self-hosted Linux runners so pull requests are gated without
     # hosted minutes; tests that need macOS skip themselves here and run in python-macos below.
@@ -150,8 +150,9 @@ jobs:
       - uses: ./.github/actions/self-hosted-linux
         with:
           rust: 'true'
-          # Opus for the voice service's codec tests (tests/test_voice.py).
-          packages: libopus-dev
+          # Opus for the voice service's codec tests (tests/test_voice.py); minisign for the
+          # release-signing tests that use real minisign keys and signatures.
+          packages: libopus-dev minisign
       - uses: ./.github/actions/sccache
         with:
           prefix: mag-recomp/tests-python

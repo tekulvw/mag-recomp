@@ -22,6 +22,19 @@
 - (BOOL)unlink:(NSString **)message;
 @end
 
+// The panel's update check (src/player_update_macos.mm): the banner and the Updates row. Setup
+// checks in the background; afterwards (F10) the row only reports what setup found.
+@interface MAGUpdateChecker : NSObject
+- (instancetype)initWithSettingsPath:(NSString *)settingsPath;
+// (Re)starts it: `changed` runs on the main queue whenever what it shows changes.
+- (void)useSetup:(BOOL)setup enabled:(BOOL)enabled changed:(void (^)(void))changed;
+- (void)setEnabled:(BOOL)enabled;
+- (void)checkNow;
+- (void)later;
+@property(nonatomic,readonly) BOOL banner, canCheckNow;
+@property(nonatomic,readonly) NSString *title, *detail, *updateLabel, *page, *status;
+@end
+
 @interface MAGSettingsController : NSWindowController <NSWindowDelegate, NSTextFieldDelegate>
 @property(nonatomic,readonly) NSDictionary *settings;
 @property(nonatomic,readonly) BOOL editing;
@@ -29,6 +42,7 @@
 - (instancetype)initWithPath:(NSString *)path settings:(NSDictionary *)settings error:(NSError *)error;
 - (void)setControlsPane:(id<MAGControlsSettingsPane>)pane view:(NSView *)view;
 - (void)setAccountLinker:(id<MAGAccountLinking>)linker;
+- (void)setUpdateChecker:(MAGUpdateChecker *)checker;
 - (void)adoptSettings:(NSDictionary *)settings;  // saved elsewhere (the account's player name)
 - (BOOL)runSetup;
 - (void)showSettings:(id)sender;

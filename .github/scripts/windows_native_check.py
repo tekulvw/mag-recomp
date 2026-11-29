@@ -8,6 +8,7 @@ and the installer's MAG.exe supervisor with clang-cl. Linking the game and
 generated title code are out of scope. Run from an MSVC developer environment.
 """
 import argparse
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -89,6 +90,7 @@ def main():
     # The installer compiles MAG.exe at package time; build it with synthetic identities.
     sys.path.insert(0, str(ROOT / 'installer'))
     from mag_installer import native_package_windows as supervisor
+    from mag_installer.native_package import update_environment
     from mag_installer.safety import Cancellation
     scratch = work / 'supervisor'
     scratch.mkdir(exist_ok=True)
@@ -96,7 +98,11 @@ def main():
     (scratch / 'supervisor_config.h').write_text(
         '#define MAG_GAME_ROOT ' + supervisor._c_wide('..\\game') + '\n' +
         ''.join(f'#define {name} "{digest}"\n' for name in ('MAG_LAUNCHER_SHA256', 'MAG_ENGINE_SHA256',
-                'MAG_LAUNCHER_ELF_SHA256', 'MAG_ENGINE_ELF_SHA256', 'MAG_ENGINE_SELF_SHA256')))
+                'MAG_LAUNCHER_ELF_SHA256', 'MAG_ENGINE_ELF_SHA256', 'MAG_ENGINE_SELF_SHA256')) +
+        # A release build's update check, as packaging writes it (synthetic, made-up key).
+        '#define MAG_UPDATE_CONFIG L' + json.dumps(update_environment(
+            {'repository': 'tekulvw/mag-recomp', 'api': 'https://api.github.com', 'keys': ['RWQ' + 'A' * 53],
+             'platform': 'windows-x86_64', 'version': '0.0.0'})) + '\n')
     (scratch / 'supervisor.c').write_text(supervisor._SUPERVISOR)
     supervisor.copy_supervisor_sources(ROOT, scratch)  # the account link and settings rules
     try:

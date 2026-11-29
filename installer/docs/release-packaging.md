@@ -31,7 +31,9 @@ Linux archives use `.tar.gz` instead of `.zip` to preserve executable permission
 
 Each archive has an exact `.sha256` companion. `verify-set` checks the complete per-target set,
 writes `SHA256SUMS.txt` and `RELEASE-ASSETS.json`, and `scripts/publish_release.py` re-verifies
-the set and attaches it to the existing release without replacing or deleting any asset.
+the set and attaches it to the existing release without replacing or deleting any asset. The user
+later adds one more asset, `SHA256SUMS.txt.minisig`, offline ([Signing a release](#signing-a-release)).
+`RELEASE-ASSETS.json` does not list it, because it is made after the manifest.
 
 ## CI flow
 
@@ -48,7 +50,11 @@ its own for pull requests and pushes to `main`:
 3. **macos**: unit tests, frozen build, smoke checks and readiness check.
 4. **linux**: unit tests, pinned runtime and MAG source compilation with synthetic headers, native
    supervisor relocation/handoff tests, frozen build, smoke checks and readiness check.
-5. **verify** (pull requests and `main`): the same `verify-set` check a release runs, on the preview set.
+5. **verify** (`main` only, since it needs the macOS installer): the same `verify-set` check a
+   release runs, on the preview set. It then makes a throwaway minisign key in `$RUNNER_TEMP`
+   (`minisign -G -W`, no password), signs the preview set with `tools/sign_release.py`'s local mode
+   (`mag-recomp preview preview-N source <commit>`), and runs `verify-set --public-key` with that
+   key. Nothing is uploaded and the key is deleted with the job.
 6. **publish** (releases only): `verify-set` and `publish_release.py`.
 
 The kit and its per-host `release/player-build.json` are not part of the fixed source registry:
@@ -65,6 +71,113 @@ Smoke checks run the frozen executable with an empty program `PATH`: `--help`, `
 synthetic installation. A checksum inventory is integrity metadata, not a signature: installers
 are unsigned, so macOS Gatekeeper and Windows SmartScreen warn on first launch.
 
+## Update signing keys
+
+`profiles/update-signing.json` (at the repository root) lists the public keys that may sign a
+release's `SHA256SUMS.txt` ([launcher updates](../../docs/superpowers/specs/2026-11-28-launcher-updates-design.md#release-signing)).
+It ships with no keys, so nothing checks or requires a signature until the user adds them:
+
+```json
+{
+  "schema_version": 1,
+  "repository": "tekulvw/mag-recomp",
+  "keys": [
+    {"id": "<release key id>", "role": "release", "public_key": "<release key line>"},
+    {"id": "<recovery key id>", "role": "recovery", "public_key": "<recovery key line>"}
+  ]
+}
+```
+
+Each `.pub` file minisign writes has two lines:
+
+```
+untrusted comment: minisign public key 0123456789ABCDEF
+RWQ...(56 base64 characters)
+```
+
+- `id` is the hex key id at the end of the **first** line (`0123456789ABCDEF` above), copied as it is. minisign drops leading zeros, so it can be shorter than 16 digits.
+- `public_key` is the whole **second** line, exactly as written.
+- `role` is `release` for the key that signs releases and `recovery` for the offline recovery key.
+
+Only public keys go here. A `.key` file is the secret half: it never enters the repository, CI, an
+agent session or a GitHub secret. `tools/check_public_tree.py` refuses minisign secret keys and a
+`.key` file beside a `.pub` file.
+
+The list is checked strictly (`mag_installer/minisign.py`, `load_trusted_keys`): only the three
+top-level fields and the three per-key fields; `id` must be the key id that the `public_key` line
+embeds; roles are `release` or `recovery`; ids and keys are unique; at most two keys per role and
+four in all (room for a rotation). Signatures must use minisign's prehashed `ED` algorithm (the
+default since minisign 0.11); the legacy `Ed` algorithm is refused.
+
+## Signing a release
+
+One signature covers a release: `SHA256SUMS.txt.minisig`, a minisign signature of
+`SHA256SUMS.txt` (which holds the three archives' SHA-256 hashes). Its trusted comment is exactly
+`mag-recomp release vX.Y.Z source <40-hex commit>`, so it cannot be replayed under another tag or
+mistaken for a preview signature (`mag-recomp preview preview-N source <commit>`). Players can
+check it by hand with `minisign -V -p mag-release.pub -m SHA256SUMS.txt`.
+
+The private key never leaves the user's computer: there is no CI secret and no signing job. Agents
+never create, read or handle the keys (AGENTS.md). After CI has attached the installers to a
+published release, the user runs, from a checkout of `main` on their own computer:
+
+```sh
+python3 tools/sign_release.py --tag vX.Y.Z --key "$HOME/mag-release-signing/mag-release.key"
+```
+
+1. It refuses a `--key` inside the repository working tree and refuses to run while
+   `profiles/update-signing.json` lists no keys.
+2. It downloads `SHA256SUMS.txt` and `RELEASE-ASSETS.json` with
+   `gh release download vX.Y.Z --pattern SHA256SUMS.txt --pattern RELEASE-ASSETS.json` into a new
+   temporary folder (the repository is the one `profiles/update-signing.json` names).
+3. It checks that `RELEASE-ASSETS.json` names exactly this tag and `kind: release`, that its hash
+   and size for `SHA256SUMS.txt` match, and that `SHA256SUMS.txt` holds exactly the three platform
+   archives of this tag with the manifest's hashes. The source commit comes from
+   `RELEASE-ASSETS.json`'s `source_revision`.
+4. It prints the lines to be signed and the trusted comment. Compare them with the CI run if in
+   doubt.
+5. It runs `minisign -S -s <key> -m SHA256SUMS.txt -x SHA256SUMS.txt.minisig -t "mag-recomp release
+   vX.Y.Z source <commit>"` (adding `-H` for minisign older than 0.11, so the signature is always
+   prehashed `ED`). minisign asks for the password itself; the script never opens the key file or
+   reads a password.
+6. It verifies the new signature with the committed public keys.
+7. Without `--upload` it stops there and prints where the signature is. With `--upload` it hands
+   the file to `publish_release.py --signature`, which checks the release again (published,
+   mutable, exactly the verified set, no signature yet, sizes and digests matching
+   `RELEASE-ASSETS.json`), verifies the signature over the release's own `SHA256SUMS.txt`, and runs
+   `gh release upload vX.Y.Z SHA256SUMS.txt.minisig` without `--clobber`. A release is signed once;
+   the signature is never replaced.
+
+```sh
+python3 tools/sign_release.py --tag vX.Y.Z --key "$HOME/mag-release-signing/mag-release.key" --upload
+```
+
+Until a release is signed, launchers that check for updates ignore it. If the user later turns on
+GitHub's immutable releases, signing has to move before publication.
+
+### Adding the public keys
+
+The user creates two keys offline (the spec's
+[key steps](../../docs/superpowers/specs/2026-11-28-launcher-updates-design.md#release-signing)):
+`mag-release` and a separately stored `mag-recovery`. Then, in a pull request:
+
+1. `cat mag-release.pub mag-recovery.pub`.
+2. For each file, add one entry to `keys` in `profiles/update-signing.json`
+   ([Update signing keys](#update-signing-keys)): the hex key id after
+   `minisign public key` on the first line as `id`, the second line as `public_key`, and the role
+   (`release` or `recovery`).
+3. Run `python3 -m unittest tests.test_minisign` from `installer/` (it loads the committed list)
+   and `python3 tools/check_public_tree.py`.
+
+### Key rotation
+
+Launchers accept a signature from any key in the list they were built with. To rotate the release
+key, a release signed with the current key ships a list with the new key; later releases are signed
+with the new key. If the release key is lost or leaked, sign the next release with the recovery
+key (`--key .../mag-recovery.key`) and drop the old release key from the list in that release;
+add a new release key there too. Launchers built before the recovery key was listed need one manual
+installer download.
+
 ## Commands
 
 ```sh
@@ -72,8 +185,16 @@ python3 scripts/release_installer.py check --version VERSION [--preview]
 python3 scripts/release_installer.py stage --output PATH
 python3 scripts/release_installer.py build --output PATH --version VERSION [--preview]
 python3 scripts/release_installer.py verify --artifact PATH
-python3 scripts/release_installer.py verify-set --directory PATH --version VERSION --source-revision COMMIT [--preview]
+python3 scripts/release_installer.py verify-set --directory PATH --version VERSION --source-revision COMMIT [--preview [--public-key THROWAWAY.pub]]
+python3 scripts/publish_release.py --directory PATH --tag TAG --source-revision COMMIT   # CI publish job, GH_REPO set
+python3 scripts/publish_release.py --signature SHA256SUMS.txt.minisig --tag TAG         # one later upload, GH_REPO set
+python3 ../tools/sign_release.py --tag TAG --key PATH [--upload]                         # the user, offline
 ```
+
+`verify-set` accepts the set with or without `SHA256SUMS.txt.minisig`. When it is present, the
+signature must verify over `SHA256SUMS.txt`: for a release with a key in
+`profiles/update-signing.json`, for a preview only with the `--public-key` given (which a release
+refuses), and its trusted comment must name this kind, version and source commit.
 
 `INSTALLER_SOURCE_REVISION` supplies the full source commit and `EXPECTED_TARGET` must equal the
 native host. Build-only pins (PyInstaller and its dependencies, with wheel hashes) are in

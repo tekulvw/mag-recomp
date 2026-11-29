@@ -325,7 +325,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Linux build and GUI dependencies
         run: |
-          pkgs="clang lld build-essential git pkg-config python3-tk libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libwayland-dev libxkbcommon-dev libasound2-dev libpulse-dev libudev-dev libgl1-mesa-dev libvulkan-dev libssl-dev zlib1g-dev libvulkan1 mesa-vulkan-drivers libsdl2-dev glslang-dev glslang-tools spirv-tools libspirv-cross-c-shared-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev xvfb"
+          pkgs="clang lld build-essential git pkg-config python3-tk libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libwayland-dev libxkbcommon-dev libasound2-dev libpulse-dev libudev-dev libgl1-mesa-dev libvulkan-dev libssl-dev zlib1g-dev libvulkan1 mesa-vulkan-drivers libsdl2-dev glslang-dev glslang-tools spirv-tools libspirv-cross-c-shared-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev xvfb minisign"
           for attempt in 1 2 3; do
             sudo apt-get -o Acquire::Retries=5 update && sudo apt-get -o Acquire::Retries=5 install -y $pkgs && exit 0
             # The runner image's git-core PPA has returned 503s; after a failure use Ubuntu's own packages.
@@ -406,6 +406,9 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      - uses: ./.github/actions/self-hosted-linux
+        with:
+          packages: minisign
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
@@ -418,6 +421,19 @@ jobs:
         run: |
           python installer/scripts/release_installer.py verify-set --directory installer-set \
             --version "preview-$GITHUB_RUN_NUMBER" --source-revision "$(git rev-parse HEAD)" --preview
+      - name: Sign the preview set with a throwaway key and verify the signature
+        # Exercises the release signing path without the real key: a key made in this job
+        # (no password), never uploaded or kept. Release signatures are made offline by the user.
+        run: |
+          minisign -v
+          keys="$(mktemp -d "$RUNNER_TEMP/preview-signing.XXXXXX")"
+          trap 'rm -rf "$keys"' EXIT
+          minisign -G -W -p "$keys/preview.pub" -s "$keys/preview.key" < /dev/null
+          python tools/sign_release.py --directory installer-set --preview --version "preview-$GITHUB_RUN_NUMBER" \
+            --source-revision "$(git rev-parse HEAD)" --key "$keys/preview.key" --public-key "$keys/preview.pub"
+          python installer/scripts/release_installer.py verify-set --directory installer-set \
+            --version "preview-$GITHUB_RUN_NUMBER" --source-revision "$(git rev-parse HEAD)" --preview \
+            --public-key "$keys/preview.pub"
 
   publish:
     name: Attach installers to the release

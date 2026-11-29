@@ -381,6 +381,43 @@ Tests:
 - `tests.test_player_reports`: the triggers and thresholds (drops, freezes, loading, audio drift after stalls), redaction, payload caps, the queue and retries, and an upload through the platform transport to a fake portal that checks the portal's rules.
 - `installer/tests/test_native_package.py` and `installer/tests/test_native_package_linux.py`: the real macOS and Linux supervisors send a crash report end to end.
 
+## Updates
+
+MAG Settings → General → **Updates** says whether a newer MAG is out. The design is in
+[the launcher-updates spec](superpowers/specs/2026-11-28-launcher-updates-design.md).
+
+- **Check for updates when MAG starts** is on by default. The setting is `check_updates` in the
+  settings file. A missing field means on, and the file holds `"check_updates": false` only when
+  the setting is off. With it off, MAG makes no request at all. **Check now** still works,
+  because you asked.
+- `MAG_UPDATE_CHECK=0` in the environment that starts MAG turns the check off for that launch.
+  This is for labs and kiosks.
+- **When it checks:** only in the settings window before a launch. It runs in the background,
+  and **Play MAG** never waits for it. It checks at most every 6 hours. **Check now** works at
+  most once a minute.
+- **When it never checks:**
+  - in the F10 window during play, which only repeats what setup found;
+  - with `--no-prompt`, `MAG_SKIP_SETUP=1`, `--server` or `--name`;
+  - on Linux without a desktop;
+  - in builds without updates. These are developer builds, preview installers and installers run
+    from source. Their Updates row says "Updates are not available in this build". This is also
+    true of every build until the project's signing keys are listed in
+    `profiles/update-signing.json`.
+- **What it sends:** one unauthenticated request to `api.github.com` for the latest stable release
+  of `tekulvw/mag-recomp`. The request uses the generic User-Agent `MAG-launcher` and carries no
+  identifiers. GitHub sees your IP address, as it does for any download. MAG also fetches the
+  release's `SHA256SUMS.txt` and `SHA256SUMS.txt.minisig`, both under 5 KB.
+- **What it offers:** a release only after `SHA256SUMS.txt` verifies against its minisign
+  signature with a key built into this MAG. The signature's trusted comment must also name
+  exactly that release's tag. An unsigned or badly signed release is never shown.
+- **The banner:** "MAG X is available" at the top of General, with **Update now** and
+  **Later**. For now, **Update now** opens the release page, and the installer there updates
+  your MAG folder in place (its **Update MAG** button). **Later** hides the banner for a day.
+  Offline, rate-limited or failed checks show no banner and no dialog. The Updates row says
+  "Couldn't check for updates", and `settings.log` gets one `[update]` line.
+- **State:** `update-state.json`, beside `settings.json`. It holds the ETag, the times of the
+  last and next check, and the verified offer. A damaged file is ignored and replaced.
+
 ## Kill Self
 
 Kill Self is the way out when a spawn leaves you stuck, such as a parachute that never lands. As on
@@ -451,7 +488,7 @@ MAG --server play.example.org --name Rook_7        # Linux, from the MAG folder
 MAG.exe --server play.example.org --name Rook_7    # Windows
 ```
 
-A server needs a player name. MAG Settings asks for it before the game starts and remembers it (`--no-prompt` turns the window off for automation). Without the window, the launch stops and says to add `--name`, or to link your account (`--link`), which supplies the name. You can also edit the file. It uses the macOS file's fields: `server_address`, `tcp_port`, `udp_port` (0 for the game default), `player_name`, `display_mode` (`windowed` or `borderless`), `output_width` and `output_height` (one of the four sizes), `render_scale` and `anti_aliasing` (kept for the Metal renderer), the optional `ticket_file` and `portal_url`, `send_reports` (`false` turns reports off; see [Reports](#reports)), and `voice_chat`, `voice_volume` and `voice_input` (see [Voice](#voice)). Each optional or display field is written only when it is not the default. Other keys are ignored, and the same validation rules apply. A damaged file is never overwritten. It is reported in `logs/launch-*/launcher.log`, and that launch plays offline.
+A server needs a player name. MAG Settings asks for it before the game starts and remembers it (`--no-prompt` turns the window off for automation). Without the window, the launch stops and says to add `--name`, or to link your account (`--link`), which supplies the name. You can also edit the file. It uses the macOS file's fields: `server_address`, `tcp_port`, `udp_port` (0 for the game default), `player_name`, `display_mode` (`windowed` or `borderless`), `output_width` and `output_height` (one of the four sizes), `render_scale` and `anti_aliasing` (kept for the Metal renderer), the optional `ticket_file` and `portal_url`, `send_reports` (`false` turns reports off; see [Reports](#reports)), `check_updates` (`false` turns the update check off; see [Updates](#updates)), and `voice_chat`, `voice_volume` and `voice_input` (see [Voice](#voice)). Each optional or display field is written only when it is not the default. Other keys are ignored, and the same validation rules apply. A damaged file is never overwritten. It is reported in `logs/launch-*/launcher.log`, and that launch plays offline.
 
 The game builds the same connection override as macOS (`src/player_settings_portable.cpp`, `src/player_server_overlay_portable.cpp`), but keeps only the file that changes. The game reads its files from `game` in the MAG folder (`PS3_VFS_ROOT`) as in offline play. With a server chosen, `home/player/server/overlay` holds one file: the settings archive at its usual place (`PS3_GAME/USRDIR/run/mag/ps3/game.psarc.sdat`), with the connection override added to its settings member. The launch tells the runtime about that folder (`PS3_VFS_OVERLAY`), and the runtime then reads that one file from it in place of the game's own, for every open, read, size check and directory listing; every other file and every folder still comes from `game`, and the game's own archive is never changed. The overlay is about the archive's size (a few MB), so the MAG folder holds the game data only once. `home/player/server/server-overlay.txt` records what the overlay was made for (the game folder, the server, its ports, the sign-in profile and the retail member it started from) and the archive's SHA-256. Each launch reuses an overlay that matches and rebuilds one that does not: after a change of server, of sign-in profile, or of the game folder's location (a moved or unzipped MAG folder), and when the file was changed or is missing. Offline play sets no overlay, and a launch never inherits one from its environment. (macOS builds its private view for each launch in the system's temporary folder, outside the MAG folder.)
 

@@ -25,6 +25,9 @@ struct PortableSettings {
     // Send performance and error reports (docs/player-settings.md, "Reports"). The file holds
     // "send_reports": false only when the player turned them off; no field means on.
     bool send_reports = true;
+    // Check for updates when MAG starts (docs/player-settings.md, "Updates"): "check_updates": false
+    // only when the player turned it off; no field means on.
+    bool check_updates = true;
     // Voice chat (docs/player-settings.md, "Voice"): "off" or "ptt" (push to talk), the playback
     // volume in percent (0 to 200) and the host input device's name (UTF-8; empty: the system's).
     // Each is written only when not the default.

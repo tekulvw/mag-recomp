@@ -37,6 +37,8 @@ from tools.v212_wws_fence_profile import validate_capability as validate_fence_c
 from tools.v212_renderer_atomics import validate_capability as validate_renderer_atomic_capability
 from tools.v212_gcm_ref_profile import validate_capability as validate_gcm_ref_capability
 
+from tools.v212_player_environment import capability as player_capability, environment as player_environment
+
 SCOPE = 'retail-v2.12-connected-character'
 # Qualified separately from controller support: this guard must stop before HTTP DNS/connect.
 HTTP_CAPTURE_SOURCES = {
@@ -300,10 +302,12 @@ def request(output, kind, *, button=None, reports=2, timeout_ms=1000):
 def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, hdd_root,
           settings_receipt, readiness_path, output, seconds=180, movies=True,
           log_limit=MAX_LOG_BYTES, *, osk_initial_text=None, trace_renderer_producer_atomics=False,
-          local_news_http=False, news_receipt=None, trace_gcm_ref_wait=False, ppu_store_fallback=False):
+          local_news_http=False, news_receipt=None, trace_gcm_ref_wait=False, ppu_store_fallback=False, player_baseline=False):
     if (type(seconds) not in (int, float) or not math.isfinite(seconds) or not 1 <= seconds <= 360 or
             type(log_limit) is not int or not 1 <= log_limit <= MAX_LOG_BYTES or type(movies) is not bool):
         raise ValueError('Connected harness requires 1-360 seconds, bounded shared logs and explicit movies')
+    if type(player_baseline) is not bool or (player_baseline and (not movies or trace_renderer_producer_atomics or trace_gcm_ref_wait or ppu_store_fallback)):
+        raise ValueError('Player baseline excludes diagnostic observer/store/movie overrides')
     if type(local_news_http) is not bool or (local_news_http != (news_receipt is not None)):
         raise ValueError('Local news HTTP requires explicit selection and its prepared news receipt')
     if type(ppu_store_fallback) is not bool:
@@ -346,8 +350,11 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
         if trace_gcm_ref_wait else None)
     store_capability=(validate_ppu_store_fallback_capability(second_identity['runtime_validation'])
         if ppu_store_fallback else None)
-    quiet_capability=(validate_long_run_quiet_capability(second_identity['runtime_validation']) if long_run else None)
-    diagnostics=dict(functional_budget_seconds=seconds,functional_budget=functional_budget,
+    quiet_capability=(validate_long_run_quiet_capability(second_identity['runtime_validation']) if long_run and not player_baseline else None)
+    baseline=player_capability(launcher,engine) if player_baseline else None
+    player_records=dict(launcher=dict(movie_playback=first_identity.get('movie_playback_available') is True),
+        engine=dict(movie_playback=second_identity.get('movie_playback_available') is True))
+    diagnostics=dict(player_baseline=player_baseline,player_baseline_capability=baseline,functional_budget_seconds=seconds,functional_budget=functional_budget,
         quiet_high_volume_capability=quiet_capability,ppu_store_fallback=ppu_store_fallback,ppu_store_fallback_capability=store_capability,
         trace_gcm_ref_wait=trace_gcm_ref_wait,gcm_ref_observer=ref_capability,
         trace_renderer_producer_atomics=trace_renderer_producer_atomics,
@@ -377,6 +384,8 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
             retained[str(Path(identity['runtime_validation']['sdk_path'])/relative)]=digest
     if news_proof:
         retained[str(news_receipt)]=news_proof['news_receipt_sha256']
+    if baseline:
+        for relative,digest in baseline['source_sha256'].items():retained[str(ROOT/relative)]=digest
     if quiet_capability:
         for relative,digest in quiet_capability['source_sha256'].items():
             retained[str(Path(second_identity['runtime_validation']['sdk_path'])/relative)]=digest
@@ -397,6 +406,8 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
         retained[str(hdd/'game/BCUS98110/USRDIR'/relative)] = digest
     _verify_inputs(retained)
     fresh_output(output)
+    userdata=output/'userdata'
+    if player_baseline:(userdata/'home/gamedata').mkdir(parents=True,mode=0o700)
     mapping_path = output/'handoff-mapping.json'
     publish(mapping_path, (json.dumps(mapping, indent=2)+'\n').encode())
     retained[str(mapping_path)] = sha256_file(mapping_path)
@@ -412,7 +423,8 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
     try:
         with launcher_signals(cancel):
             launcher_out = output/'launcher'
-            launcher_env = clean_environment(os.environ, disc, hdd, launcher_out)
+            launcher_env = (player_environment(disc,hdd,launcher_out,userdata,image='EBOOT',records=player_records)
+                if player_baseline else clean_environment(os.environ, disc, hdd, launcher_out))
             launcher_env.update(handoff_env)
             launcher_env['PS3RECOMP_HTTP_CAPTURE_ONLY']='1'
             if long_run:
@@ -451,8 +463,10 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
                         raise ValueError('Ordinary PPU store qualification changed before engine launch')
                 if long_run:
                     validate_functional_budget(seconds,ready,starting=False)
-                    if validate_long_run_quiet_capability(second_identity['runtime_validation'])!=quiet_capability:
+                    if not player_baseline and validate_long_run_quiet_capability(second_identity['runtime_validation'])!=quiet_capability:
                         raise ValueError('Quiet logging qualification changed before engine launch')
+                if player_baseline and player_capability(launcher,engine)!=baseline:
+                    raise ValueError('Player baseline receipts changed before engine launch')
                 executable, bundle = ensure_bundle(engine, mapping['binary_sha256'])
                 # The mapping and receipt keep the canonical artifact. Only the
                 # exact verified bundle copy is substituted at the OS launch.
@@ -489,8 +503,9 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
                         owner_readiness_sha256=ready_hash, settings=proof)
                     # Build from the clean connected context; never reuse the
                     # launcher's handoff/argv or the offline harness's actor.
-                    engine_env = clean_environment(os.environ, disc, hdd, child_out, image='mage_g', movies=movies)
-                    if long_run:engine_env['PS3_VERBOSE']='0'
+                    engine_env = (player_environment(disc,hdd,child_out,userdata,image='mage_g',records=player_records)
+                        if player_baseline else clean_environment(os.environ, disc, hdd, child_out, image='mage_g', movies=movies))
+                    if long_run and not player_baseline:engine_env['PS3_VERBOSE']='0'
                     engine_env['PS3RECOMP_HTTP_CAPTURE_ONLY']='0' if local_news_http else '1'
                     if local_news_http:
                         engine_env.update(PS3RECOMP_HTTP_LOCAL_ONLY='1',PS3RECOMP_HTTP_LOCAL_METHOD=route['method'],
@@ -504,7 +519,7 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
                         engine_env['PPU_WWATCH']='0'
                     engine_env.pop('PS3RECOMP_METAL_HEADLESS', None)
                     engine_env.pop('SDL_VIDEODRIVER', None)
-                    engine_env['PS3RECOMP_METAL_FRAME_DUMP_FIRST_NONBLACK'] = '0'
+                    if not player_baseline:engine_env['PS3RECOMP_METAL_FRAME_DUMP_FIRST_NONBLACK'] = '0'
                     engine_env.update(PAD_FILE_PROTOCOL='D1', PAD_FILE_REQUIRE_FOCUS='1',
                         PAD_FILE_ANALOG_NONCE=session['nonce'], PAD_FILE=str(pad),
                         OSK_NATIVE_CONTROL_FILE=session['osk_control_file'])
@@ -567,6 +582,7 @@ def main():
         launch.add_argument('--'+name, type=Path, required=True)
     launch.add_argument('--seconds', type=float, default=180,help='default180; explicit owner-bound functional total up to360 seconds')
     launch.add_argument('--no-movies', action='store_true')
+    launch.add_argument('--player-baseline',action='store_true',help='shared compiled player defaults and receipt-selected movies; no diagnostic rendering/store overrides')
     launch.add_argument('--osk-initial-text')
     launch.add_argument('--local-news-http',action='store_true',help='allow only the new owner-approved prepared news route in the engine')
     launch.add_argument('--news-receipt',type=Path,help='guarded prepared news/settings-chain receipt required by --local-news-http')
@@ -590,7 +606,7 @@ def main():
                 args.disc_root,args.hdd_root,args.settings_receipt,args.owner_readiness,args.output,
                 args.seconds,movies=not args.no_movies,osk_initial_text=args.osk_initial_text,
                 trace_renderer_producer_atomics=args.trace_renderer_producer_atomics,trace_gcm_ref_wait=args.trace_gcm_ref_wait,ppu_store_fallback=args.ppu_store_fallback,
-                local_news_http=args.local_news_http,news_receipt=args.news_receipt)
+                local_news_http=args.local_news_http,news_receipt=args.news_receipt,player_baseline=args.player_baseline)
             child = result.get('engine_capture', {})
             success = child.get('reaped') and child.get('group_cleanup_verified') and not result['errors'] and not result.get('acceptance_failure')
         else:

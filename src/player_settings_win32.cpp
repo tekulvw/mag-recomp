@@ -19,6 +19,7 @@
 #include "player_settings_debug.h"
 #include "player_settings_text.h"
 #include "player_settings_window.h"
+#include "player_update.h"
 #include "player_input_win32_map.h"
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -61,11 +62,12 @@ enum : int {
     IdPage = 320,  // the scrolling page: every control of General, Controls and Debug
     IdDebugPage = 120, IdDebugNote,
     IdVoiceChat = 130, IdVoiceVolume,
+    IdUpdateNow = 140, IdUpdateLater, IdCheckUpdates, IdCheckNow, IdUpdateStatus, IdUpdateTitle, IdUpdateDetail,
     IdDebugItem = 400,  // + its index in mag_settings_debug_items; its hint is IdDebugHint + index
     IdDebugHint = 450,
     IdBinding = 1000,  // + row * 4 + slot * 2, and + 1 for its clear button
 };
-constexpr UINT_PTR CaptureTimer = 1, ConfirmTimer = 2;
+constexpr UINT_PTR CaptureTimer = 1, ConfirmTimer = 2, UpdateTimer = 3;
 constexpr UINT AccountProgress = WM_APP + 1, AccountFinished = WM_APP + 2;
 constexpr const wchar_t* WindowClass = L"MAGSettingsWindow";
 constexpr const wchar_t* RowsClass = L"MAGSettingsRows";
@@ -222,6 +224,14 @@ struct Window {
     // Send report's comment: a multi-line box under the Reports group, its title, hint and counter.
     HWND report_comment_title = nullptr, report_comment_hint = nullptr, report_comment = nullptr, report_counter = nullptr;
     std::vector<Row> connection_rows, graphics_rows, voice_rows, reports_rows;
+    // Updates (src/player_update.h): the banner at the top of General (setup only, once a signed
+    // release verified), and the Updates group at its end.
+    std::unique_ptr<update::Checker> updates;
+    update::View update_view;
+    HWND update_title = nullptr, update_detail = nullptr, update_now = nullptr, update_later = nullptr;
+    HWND heading_updates = nullptr, check_updates = nullptr, check_now = nullptr, update_status = nullptr;
+    std::vector<Row> banner_rows, updates_rows;
+    std::vector<HWND> banner;
     // Debug: one row per mag_settings_debug_items entry.
     HWND heading_debug = nullptr, debug_note = nullptr;
     std::vector<Row> debug_rows;
@@ -366,6 +376,7 @@ void read_general() {
     f.render_scale = int(SendMessageW(s->rendering, CB_GETCURSEL, 0, 0));
     f.anti_aliasing = int(SendMessageW(s->anti_aliasing, CB_GETCURSEL, 0, 0));
     f.send_reports = SendMessageW(s->send_reports, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    f.check_updates = SendMessageW(s->check_updates, BM_GETCHECK, 0, 0) == BST_CHECKED;
     if (const int voice = int(SendMessageW(s->voice_chat, CB_GETCURSEL, 0, 0)); voice >= 0) f.voice_chat = voice;
     // The step shown keeps a saved volume between steps; another step replaces it.
     if (const int step = int(SendMessageW(s->voice_volume, CB_GETCURSEL, 0, 0)); step >= 0) settings_form_set_voice_volume_step(f, step);
@@ -384,6 +395,7 @@ void fill_general() {
     SendMessageW(s->rendering, CB_SETCURSEL, f.render_scale, 0);
     SendMessageW(s->anti_aliasing, CB_SETCURSEL, f.anti_aliasing, 0);
     SendMessageW(s->send_reports, BM_SETCHECK, f.send_reports ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(s->check_updates, BM_SETCHECK, f.check_updates ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(s->voice_chat, CB_SETCURSEL, f.voice_chat, 0);
     SendMessageW(s->voice_volume, CB_SETCURSEL, settings_form_voice_volume_step(f), 0);
 }
@@ -433,6 +445,24 @@ void request_report_now() {
     layout();
 }
 
+// The banner and the Updates row, from the checker's view.
+void refresh_updates() {
+    if (!s->updates) return;
+    s->updates->set_enabled(s->form->check_updates);
+    const update::View& v = s->update_view = s->updates->current();
+    set_text(s->update_title, v.title);
+    set_text(s->update_detail, v.detail);
+    set_text(s->update_now, v.update_label.empty() ? std::string(MAG_SETTINGS_CHECK_NOW) : v.update_label);
+    set_text(s->update_status, v.status);
+    EnableWindow(s->check_now, v.can_check_now && !s->pending);
+}
+void open_release_page() {
+    const std::string page = s->update_view.page;
+    if (page.empty()) return;
+    if (settings_window_open_page) settings_window_open_page(page);
+    else ShellExecuteW(nullptr, L"open", wide(page).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
 // After any edit (the macOS panel's changed:): Apply, the status line and the Account row.
 void changed() {
     if (s->pending) return;
@@ -443,6 +473,7 @@ void changed() {
     set_text(s->status, dirty ? MAG_SETTINGS_STATUS_DIRTY : MAG_SETTINGS_STATUS_CLEAN);
     refresh_account();
     refresh_report();
+    refresh_updates();
 }
 
 // ---- Layout: top to bottom, as the macOS stack views place it (all in points) ----
@@ -519,6 +550,12 @@ void layout() {
     }
     for (HWND h : s->general) show(h, general);
     for (HWND h : {s->tcp, s->udp, s->tcp_label, s->udp_label}) show(h, general && s->advanced);
+    const bool banner = general && s->update_view.banner;
+    for (HWND h : s->banner) show(h, banner);
+    if (banner) {
+        layout_group(y, s->banner_rows, false);
+        y += spacing + 6;
+    }
     if (general) {
         place(s->heading_connection, left, y, width, 20);
         y += 20 + spacing;
@@ -554,7 +591,11 @@ void layout() {
         place(s->report_comment, left, y, width, 64);
         y += 64 + 3;
         place(s->report_comment_hint, left, y, width, hint);
-        y += hint + spacing;
+        y += hint + spacing + 6;
+        place(s->heading_updates, left, y, width, 20);
+        y += 20 + spacing;
+        layout_group(y, s->updates_rows, false);
+        y += spacing;
     }
     const bool controls = s->controls_page;
     for (HWND h : {s->device[0], s->device[1], s->mode_label, s->mode, s->assist, s->column[0], s->column[1], s->column[2], s->rows,
@@ -1365,6 +1406,14 @@ void command(int id, int code) {
         if (code == CBN_SELCHANGE) changed();
         return;
     case IdSendReports: changed(); return;
+    case IdCheckUpdates: changed(); layout(); return;
+    case IdCheckNow:
+        if (s->updates) { s->updates->check_now(); refresh_updates(); layout(); }
+        return;
+    case IdUpdateNow: open_release_page(); return;
+    case IdUpdateLater:
+        if (s->updates) { s->updates->later(); refresh_updates(); layout(); }
+        return;
     case IdReportNow: request_report_now(); return;
     case IdReportComment:
         if (code == EN_CHANGE) report_comment_changed();
@@ -1558,6 +1607,11 @@ LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
             else if (s->capture.device == SettingsDevice::Controller) poll_controller();
         }
         if (w == ConfirmTimer && s->pending) tick();
+        if (w == UpdateTimer && s->updates) {
+            bool fresh = false;
+            s->updates->current(&fresh);
+            if (fresh) { refresh_updates(); layout(); }
+        }
         return 0;
     case WM_ACTIVATE:
         if (LOWORD(w) == WA_INACTIVE) end_capture(s->capture.on ? MAG_CONTROLS_CAPTURE_CANCELED : nullptr);
@@ -1644,6 +1698,17 @@ void build() {
         if (r.hint) w.general.push_back(r.hint);
         return r;
     };
+    // The update banner: not part of `general`, it shows only while there is an update to offer.
+    w.update_title = label(" ", nullptr, nullptr, IdUpdateTitle);
+    SendMessageW(w.update_title, WM_SETFONT, WPARAM(s->heading), FALSE);
+    heading_text.push_back(w.update_title);
+    w.update_detail = small_label(" ", IdUpdateDetail);
+    w.update_now = button(" ", IdUpdateNow);
+    w.banner_rows.push_back(Row{w.update_title, w.update_detail, w.update_now});
+    w.update_later = button(MAG_UPDATE_LATER, IdUpdateLater);
+    Row later{label(MAG_UPDATE_LATER_TITLE), small_label(MAG_UPDATE_LATER_HINT), w.update_later};
+    w.banner_rows.push_back(later);
+    w.banner = {w.update_title, w.update_detail, w.update_now, later.title, later.hint, w.update_later};
     w.server = edit(IdServer, MAG_SETTINGS_SERVER_PLACEHOLDER);
     row(w.connection_rows, MAG_SETTINGS_SERVER, MAG_SETTINGS_SERVER_HINT, w.server);
     w.name = edit(IdName, MAG_SETTINGS_NAME_PLACEHOLDER);
@@ -1701,6 +1766,14 @@ void build() {
     w.report_counter = make(L"STATIC", shown(report_comment_counter("")), SS_RIGHT, IdReportCounter);
     small_text.push_back(w.report_counter);
     w.general.insert(w.general.end(), {w.report_comment_title, w.report_comment_hint, w.report_comment, w.report_counter});
+    // General: Updates.
+    w.heading_updates = label(MAG_SETTINGS_HEADING_UPDATES, s->heading);
+    heading_text.push_back(w.heading_updates);
+    w.general.push_back(w.heading_updates);
+    w.check_updates = button(MAG_SETTINGS_CHECK_UPDATES_ON, IdCheckUpdates, BS_AUTOCHECKBOX);
+    row(w.updates_rows, MAG_SETTINGS_CHECK_UPDATES, MAG_SETTINGS_CHECK_UPDATES_HINT, w.check_updates);
+    w.check_now = button(MAG_SETTINGS_CHECK_NOW, IdCheckNow);
+    w.update_status = row(w.updates_rows, MAG_SETTINGS_CHECK_NOW, " ", w.check_now, IdUpdateStatus).hint;
     w.general.insert(w.general.end(), {w.heading_connection, w.advanced_link, w.connection_note, w.heading_graphics, w.graphics_note,
                                        w.heading_voice, w.voice_note, w.heading_reports});
     // Controls.
@@ -1770,6 +1843,9 @@ SettingsWindowResult settings_window_run(SettingsForm& form, const std::filesyst
     window.path = settings;
     window.options = options;
     window.account = std::make_unique<SettingsAccount>(settings);
+    // Setup checks in the background (MAG_UPDATE_CONFIG from the supervisor); in game the row only
+    // reports what setup found.
+    window.updates = update::checker_from_environment(settings, options.setup, form.check_updates);
     s = &window;
     window.group_brush = CreateSolidBrush(GroupFill);
     window.face_brush = GetSysColorBrush(COLOR_BTNFACE);
@@ -1808,6 +1884,9 @@ SettingsWindowResult settings_window_run(SettingsForm& form, const std::filesyst
     show_page(0);
     if (!options.notice.empty()) show_error(options.notice);
     changed();
+    window.updates->start();
+    refresh_updates();
+    SetTimer(window.hwnd, UpdateTimer, 250, nullptr);
     layout();
     // Centred on the screen the window opened on.
     physical_pixels([&] {

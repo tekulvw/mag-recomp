@@ -9,6 +9,7 @@
 #include "player_settings_form.h"
 #include "player_settings_window.h"
 #include "player_report_request.h"
+#include "player_update.h"
 #include <SDL2/SDL.h>
 #include <algorithm>
 #include <cstdint>
@@ -97,6 +98,10 @@ public:
     void set_page_scroll(int points) { page_scroll_ = std::max(0, points); }
     SDL_Rect page_thumb() const;
     bool visible(const std::string& name) const;  // shown, and wholly inside the page (and the list)
+    // The Updates row and the banner (src/player_update.h). The panel makes its checker from the
+    // environment; tests hand it one.
+    void set_updates(std::unique_ptr<update::Checker> updates);
+    const update::View& update_view() const { return update_view_; }
 
 private:
     enum class Kind { Segment, Text, Choice, Button, Link, Slot, Clear, Slider, Check, Note };
@@ -207,6 +212,9 @@ private:
     };
     std::shared_ptr<Mailbox> mailbox_;
     std::string account_status_, account_button_, report_status_, report_comment_;
+    std::unique_ptr<update::Checker> updates_;
+    update::View update_view_;
+    void refresh_updates();
 };
 
 // Bringing the settings window to the front with the keyboard, as the Windows window does with
