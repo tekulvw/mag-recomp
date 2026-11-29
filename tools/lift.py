@@ -164,7 +164,9 @@ def generate_lift(elf_path: Path, functions_path: Path, imports_path: Path, sdk_
     if coherent_review is not None:
         from tools.v212_ppu_coherent_reads import instrument_header, KEY
         header=output_dir/'ppu_recomp.h'
-        header.write_bytes(instrument_header(header.read_bytes().decode('utf-8'),coherent_reads_profile).encode())
+        # The generator writes text-mode CRLF on Windows; the reviewed preimage is LF.
+        source=header.read_bytes().decode('utf-8').replace('\r\n','\n')
+        header.write_bytes(instrument_header(source,coherent_reads_profile).encode())
         result[KEY]=coherent_review
     result['postprocessing'] = ('Fail at executed TODO/unresolved code; tools/lift.py' if target != DEFAULT_TARGET else
                                 'Fail at executed TODO/unresolved code; log verified retail entry function; tools/lift.py')
