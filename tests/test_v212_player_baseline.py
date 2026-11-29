@@ -1,5 +1,6 @@
 """Synthetic player-environment parity; no game, window or network tests."""
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -67,6 +68,7 @@ class PlayerEnvironmentTests(unittest.TestCase):
             with self.assertRaises(ValueError):player.capability(*binaries)
 
 class ConnectedPlayerTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == 'posix' and all(hasattr(os, name) for name in ('waitid', 'WNOWAIT')), 'POSIX waitid/WNOWAIT required')
     def test_source_bound_player_mode_both_phases_without_diagnostic_overrides(self):
         from tests import test_v212_connected_harness as fixtures
         owner=fixtures.ConnectedHarnessTests();self.addCleanup(owner.doCleanups)
