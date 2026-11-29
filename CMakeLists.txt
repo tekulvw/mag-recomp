@@ -26,6 +26,8 @@ if(NOT MAG_RETAIL_V212)
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MagVoice.cmake")
 else()
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MagX86Level.cmake")
+    # Image-agnostic opt-in services only (docs/retail-v2.12-branch.md, "Ported extensions").
+    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MagVoice.cmake")
 endif()
 
 # ---------------------------------------------------------------------------
@@ -544,6 +546,9 @@ if(APPLE)
         enable_language(OBJC OBJCXX)
         include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MagPlayerSettings.cmake")
         mag_enable_player_settings(${PROJECT_NAME} "${PS3RECOMP_DIR}")
+    elseif(MAG_VOICE)
+        # The voice service's microphone permission request is Objective-C++ (cmake/MagVoice.cmake).
+        enable_language(OBJCXX)
     endif()
 elseif(NOT MAG_RETAIL_V212)
     # Windows and Linux players choose their server and name in a settings file. Inert unless
@@ -864,6 +869,8 @@ if(NOT MAG_RETAIL_V212)
     mag_enable_native_edgegeom(${PROJECT_NAME} "${PS3RECOMP_DIR}" "${SPU_DIR}" "${MAG_IMAGE}")
     mag_enable_voice(${PROJECT_NAME} "${PS3RECOMP_DIR}" "${MAG_IMAGE}")
     mag_apply_extensions(${PROJECT_NAME})
+else()
+    mag_enable_voice(${PROJECT_NAME} "${PS3RECOMP_DIR}" "${MAG_IMAGE}")
 endif()
 if(MAG_RETAIL_V212)
     list(APPEND MAG_RECEIPT_EXTRA "v212-player-runtime-defaults=${CMAKE_CURRENT_SOURCE_DIR}/src/mag_runtime_defaults.h")

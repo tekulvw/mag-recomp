@@ -11,8 +11,10 @@ launcher adapters. Its launcher and engine compile and link. The original launch
 authentication, all four patch-level checks and its engine-spawn request against
 an isolated protocol-1793 server. The engine completes THX and the MAG intro and renders the title screen with
 its original Continue prompt. Progression beyond that screen, character creation
-and login acceptance remain unproven. Do not apply v1 sign-in, controls,
-native SPU/Edge or renderer adapters to the new images.
+and login acceptance remain unproven. Never apply v1 addresses, lifted-body pins or
+v1 seam tables to the new images. An extension is ported to 2.12 either because it
+binds no title address (see [Ported extensions](#ported-extensions)) or through its
+own separately qualified 2.12 seam table, found with instruction-word evidence.
 
 ## Inputs and isolated paths
 
@@ -77,7 +79,7 @@ profile remains useful for comparison and audit, rather than engine boot accepta
 Unsupported generated PPU instructions and unresolved targets retain explicit
 execution guards. The normal CMake build defaults to v1.0;
 `-DMAG_RETAIL_TARGET=retail-v2.12` also requires the explicit
-`-DMAG_V212_EXPERIMENTAL_BUILD=ON` gate. Unsupported v1 adapter switches are rejected.
+`-DMAG_V212_EXPERIMENTAL_BUILD=ON` gate. Unported v1 adapter switches are rejected.
 
 ## Experimental native preparation
 
@@ -722,6 +724,24 @@ receipts, captures and runtime data as evidence. Check the same original
 NewsDone, empty-slot, PMC/customization flow; successful intro playback alone
 does not establish that the hang is absent. No frame-rate claim follows from
 this baseline work.
+
+## Ported extensions
+
+The v1.0 extensions fall into two groups. Some bind no title address and run on 2.12
+through the same opt-in module once its 2.12 rejection is lifted. The others bind v1
+functions, data or lifted bodies. Those keep their 2.12 rejection until a separate
+2.12 seam table is qualified with instruction-word guards and a match rationale.
+v1 and 2.12 engine code generation differs widely, so seams are reviewed one by one
+and never carried over by pattern. Each port still needs a game-run confirmation
+before a player build may select it.
+
+| Extension | 2.12 status |
+| --- | --- |
+| Voice (`MAG_VOICE`, [voice-chat.md](voice-chat.md)) | Accepted. It is the same HLE cellVoice service, and 2.12 imports the same ten voice functions. Push to talk needs the controls adapter, so a 2.12 voice build is receive-only (and the lab modes). Off by default, and the installer does not offer it for 2.12 until a game run confirms it. |
+| Game controls, Rust input (`MAG_GAME_CONTROLS`, `MAG_INPUT_RUST`) | Rejected: address-bound. |
+| Native Edge geometry, render adapter and frontend | Rejected: address-bound. |
+| `MAG_EXTENSIONS`, v1 lift hooks | Rejected. |
+| `MAG_TRACE_FRONTEND` | Ported with its own 2.12 seam table (below). |
 
 ## Frontend screen and event trace
 

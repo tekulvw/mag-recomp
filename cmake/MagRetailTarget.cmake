@@ -14,9 +14,12 @@ if(MAG_RETAIL_TARGET STREQUAL "retail-v2.12")
             "Native acceptance is separate from the explicit experimental build.")
     endif()
     set(MAG_RETAIL_V212 TRUE)
+    # Address-bound adapters stay rejected until a separately qualified 2.12 seam table exists.
+    # MAG_VOICE is image-agnostic (HLE cellVoice handlers, no title addresses) and is accepted;
+    # its push to talk still needs MAG_GAME_CONTROLS, so a 2.12 voice build is receive-only.
     foreach(_unported MAG_RENDER_FRONTEND_RUST MAG_RENDER_FRONTEND_NATIVE MAG_RENDER_ADAPTER
             MAG_RENDER_ADAPTER_SHADOW_VIEW MAG_RENDER_ADAPTER_COHORT MAG_RENDER_ADAPTER_UI_HANDOFF
-            MAG_GAME_CONTROLS MAG_NATIVE_EDGEGEOM MAG_VOICE MAG_INPUT_RUST)
+            MAG_GAME_CONTROLS MAG_NATIVE_EDGEGEOM MAG_INPUT_RUST)
         if(${_unported})
             message(FATAL_ERROR "${_unported} is not ported to retail-v2.12")
         endif()
