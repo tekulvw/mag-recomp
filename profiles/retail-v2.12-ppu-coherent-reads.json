@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "target": "retail-v2.12",
+  "image": "mage_g",
+  "elf_sha256": "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3",
+  "lifter_role": "lifter-ppu-v212",
+  "lifter_revision": "e01945ed11bb63989066e0be9e711b4d33621013",
+  "lifter_tool_sha256": "d1473eaa146b2f630fd127b425d6cafacbaae0d58f06dc17e5bd1cc070dd8773",
+  "input_header_sha256": "85d946a44267a8246201763bbed42e4a8f7c4fa467fec859c0b0d4a1d0a6fc2f",
+  "output_header_sha256": "2c82e363d2b9e60b85e7b829865e6e234253e985a0a13173be1c842947714563",
+  "generic_fragments_sha256": {
+    "inline_predicate": "4bd9fe53f0233dd70601c7add29d4290b17dfd6c6641f4ad91125d661da03e4c",
+    "raw_load": "5de449d51e59186cd10fe08eedece25463628bee60ff412ed6f67e54c62144bb",
+    "raw_quadword": "04e220c233aabc34bc5fa746753daee2ce8d499263ab3e066ca9fcbe5d171011"
+  },
+  "api_version": 1,
+  "max_raw_copy_bytes": 16,
+  "semantic_component_revision": "e47861c2171d6803ca675a1cf6deb88ddf697d2e",
+  "semantic_component_source_pr": "https://github.com/tekulvw/ps3recomp/pull/201",
+  "sdk_semantic_sources_sha256": {
+    "runtime/spu/spu_ppu_read.h": "04600f92f270453e6e8e540da3360ae390704d05543232be7c109210ea2e7c35",
+    "runtime/spu/spu_coherency.c": "b02de70b4dd1aec599f46c14dfad650f0a5bcfeefff486343c4edab93727d348",
+    "runtime/ppu/ppu_loader.cpp": "b873b7feec07b5fea28dce3458fd1b93e78cd8647b9dfd766221269364047fc3",
+    "runtime/spu/spu_coherency.h": "1e12863b959755744d95561a99fca1ae4809c345386983258e1534143516c756",
+    "runtime/spu/spu_coh_section.h": "2b110fdd75304940bb7f3c7a30ac29f743edaffc0ffd166870375a1de6162062",
+    "runtime/spu/spu_coh_version.h": "79d6791d075540feade1efb73837cd96db006f97ff2fbd81b0617349e4153db9",
+    "runtime/spu/spu_coh_version.inc": "86678d813e9b7fa9bb257f30c685841313d2c7606105726d283bc3eededc77b3",
+    "runtime/spu/spu_coh_ops.h": "e5d5fa6c17ee12464ae240b29b43a10df0231977e5a259e7836646c23726f5b0"
+  },
+  "semantics": "previously marked normal inline loads fall back; raw scalar/quad serialize; aligned16 one copy; unaligned crossline piecewise; no raw-store changes",
+  "coverage": "exact engine header only; no PACE/SRE/HLE-inline/all-writer or first-mark guarantee",
+  "runtime_accepted": false
+}
