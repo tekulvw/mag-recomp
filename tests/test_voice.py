@@ -274,6 +274,25 @@ class VoiceBuildSwitch(unittest.TestCase):
         self.assertIn('mag_enable_voice(${PROJECT_NAME} "${PS3RECOMP_DIR}" "${MAG_IMAGE}")', lists)
         self.assertIn('list(APPEND MAG_RECEIPT_EXTRA ${MAG_VOICE_RECEIPT_EXTRA})', lists)
 
+    def test_retail_v212_includes_the_same_opt_in_service(self):
+        # Voice binds no title address, so 2.12 takes the identical opt-in module: both target
+        # branches include it and enable it, and with MAG_VOICE off nothing is added on either.
+        lists = (ROOT / 'CMakeLists.txt').read_text()
+        include = 'include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MagVoice.cmake")'
+        enable = 'mag_enable_voice(${PROJECT_NAME} "${PS3RECOMP_DIR}" "${MAG_IMAGE}")'
+        self.assertEqual(lists.count(include), 2)
+        self.assertEqual(lists.count(enable), 2)
+        v212 = lists[lists.index('if(NOT MAG_RETAIL_V212)\n    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MagExtensions.cmake")'):]
+        v212 = v212[v212.index('else()'):v212.index('endif()')]
+        self.assertIn(include, v212)
+        self.assertNotIn('MagControls', v212)
+        # The Apple engine without the settings module still compiles the permission request.
+        self.assertIn('elseif(MAG_VOICE)\n        # The voice service', lists)
+        guard = (ROOT / 'cmake/MagRetailTarget.cmake').read_text()
+        rejected = guard[guard.index('foreach(_unported'):guard.index(')', guard.index('foreach(_unported'))]
+        self.assertNotIn('MAG_VOICE', rejected)
+        self.assertIn('MAG_GAME_CONTROLS', rejected)
+
     def test_receipt_extras_are_paths_the_receipt_can_hash(self):
         # A MAG_VOICE=ON engine build hashes every receipt extra (tools/provenance.py); a value that
         # is not a file or directory fails the build after linking. Configure a stand-in project.

@@ -37,11 +37,16 @@ class RetailTargetCmakeTests(unittest.TestCase):
 
     def test_v212_rejects_unported_adapter_switches(self):
         for switch in ('MAG_RENDER_FRONTEND_RUST', 'MAG_RENDER_ADAPTER', 'MAG_GAME_CONTROLS',
-                       'MAG_NATIVE_EDGEGEOM', 'MAG_VOICE', 'MAG_INPUT_RUST'):
+                       'MAG_NATIVE_EDGEGEOM', 'MAG_INPUT_RUST'):
             with self.subTest(switch=switch):
                 result = self.configure_guard('retail-v2.12', experimental=True, extra=[f'-D{switch}=ON'])
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('not ported', result.stderr)
+
+    def test_v212_accepts_image_agnostic_voice(self):
+        result = self.configure_guard('retail-v2.12', experimental=True, extra=['-DMAG_VOICE=ON'])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('selected=retail-v2.12', result.stdout)
 
     def test_unknown_target_fails_before_runtime_configuration(self):
         result = self.configure_guard('guess')
