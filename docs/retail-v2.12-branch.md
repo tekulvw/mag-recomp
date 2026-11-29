@@ -658,3 +658,34 @@ changes timing through ordinary slow-path checks; it is a functional
 compatibility attempt, not evidence of a fast-store defect or a proven freeze
 fix. Omit the flag for the unchanged normal configuration. No native rebuild or
 SDK source change is needed for this selection.
+
+
+## Longer connected functional sessions
+
+The connected harness still defaults to180 seconds. An explicit `--seconds`
+selection above180 may be at most360, and requires a fresh single-use owner GO
+whose `max_total_seconds` exactly equals that selection and whose shared client
+log cap is8MiB. The issued/latest-start/capture-expiry timestamps must be aware,
+current at launch, and cover the entire latest-start window plus the selected
+run and ten seconds of cleanup margin. The source is rechecked immediately
+before the launcher; expiry remains checked at handoff and companion actions.
+No older GO authorizes this mode.
+
+Only a visible `focus_checked_mailbox` connected engine identity for the selected
+actor, matching session nonce, owner-GO hash and declared total can use the
+extended owned-process, supervisor and RPC caps. The launcher retains its
+60-second phase cap; its elapsed time and log bytes are subtracted before the
+engine starts. Existing phase ownership, cancellation, neutral-ACK and process
+group teardown checks remain unchanged. Offline, headless and ordinary visible
+probe limits are unchanged;361 seconds is rejected.
+
+For these longer totals only, the engine sets the existing `PS3_VERBOSE=0` quiet
+gate after exact SDK logging-header/event/SPU-source qualification. Dominant
+per-wait/event reports are suppressed; operations, errors, strict unresolved
+halts, network outcomes and the bounded GCM query remain active. These three
+hashes qualify the gate and dominant reporters; the independently validated
+whole SDK revision/tree still binds its other callers. Logging can change
+scheduling cost, so this mode is not a freeze-fix or performance claim. The
+shared8MiB cap and bounded postrun classifiers remain intact. Results and session
+metadata retain the selected total, owner capture coverage and source capability,
+which is rechecked at handoff and rehashed after cleanup.

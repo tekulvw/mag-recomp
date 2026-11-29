@@ -268,6 +268,21 @@ def validate_inputs(binary, elf, image, disc_root, hdd_root, settings_receipt):
     return identity
 
 
+def long_connected_identity(identity):
+    """An extended cap belongs only to an explicit owned connected session."""
+    if not isinstance(identity,dict):return False
+    seconds=identity.get('functional_budget_seconds')
+    return (identity.get('scope')=='retail-v2.12-connected-character' and
+        identity.get('target')==TARGET and identity.get('image')=='mage_g' and
+        identity.get('actor')=='v212probe' and identity.get('auth_only') is False and
+        identity.get('offline') is not True and type(seconds) in (int,float) and
+        math.isfinite(seconds) and 180<seconds<=360 and
+        isinstance(identity.get('owner_readiness_sha256'),str) and
+        re.fullmatch('[0-9a-f]{64}',identity['owner_readiness_sha256']) is not None and
+        isinstance(identity.get('interactive_nonce',identity.get('nonce')),str) and
+        re.fullmatch('[0-9a-f]{32}',identity.get('interactive_nonce',identity.get('nonce'))) is not None)
+
+
 def run_owned(command, environment, output, seconds, identity=None, log_limit=MAX_LOG_BYTES, *,
               headless=True, input_mode='none', max_seconds=60, cancel_event=None):
     if cancel_event is not None and not isinstance(cancel_event, threading.Event):
@@ -276,11 +291,14 @@ def run_owned(command, environment, output, seconds, identity=None, log_limit=MA
             input_mode not in ('none','focus_checked_keyboard','focus_checked_mailbox') or
             (headless and input_mode != 'none')):
         raise ValueError('Owned lifecycle requires an explicit supported headless/input mode')
-    if (type(max_seconds) is not int or not 1 <= max_seconds <= 180 or
+    if (type(max_seconds) is not int or not 1 <= max_seconds <= 360 or
+            (max_seconds>180 and (headless or input_mode!='focus_checked_mailbox' or
+                not long_connected_identity(identity) or identity['functional_budget_seconds']>max_seconds or
+                (isinstance(seconds,(int,float)) and seconds>identity['functional_budget_seconds']))) or
             isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or
             not math.isfinite(seconds) or not 1 <= seconds <= max_seconds or
             type(log_limit) is not int or not 1 <= log_limit <= MAX_LOG_BYTES):
-        raise ValueError('Probe deadline must fit its explicit cap (default 60, maximum 180 seconds) and bounded logs')
+        raise ValueError('Probe deadline must fit its explicit cap (default 60, maximum 180; connected mailbox session maximum 360 seconds) and bounded logs')
     if os.name != 'posix' or not hasattr(os, 'waitid') or not hasattr(os, 'WNOWAIT'):
         raise ValueError('Owned bootstrap lifecycle currently requires POSIX waitid/WNOWAIT')
     output = fresh_output(output)
