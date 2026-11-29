@@ -597,3 +597,42 @@ policy for each phase rather than claiming both phases are capture-only.
 The existing180-second total, shared8MiB, D1/focus/ownership, selected account,
 optional bounded recorder and cleanup contracts remain in force. No API success,
 news consumption, character creation or login acceptance is inferred from cleanup.
+
+## Bounded GCM reference wait observation
+
+The connected harness offers default-off `--trace-gcm-ref-wait`. It supplies only
+`MAG_V212_GCM_REF_TRACE=1` to the engine; inherited observer flags are discarded.
+The source review in `profiles/retail-v2.12-gcm-ref.json` binds the705a engine,
+original frame-wait span, and control-slot TOC word. The timer141 wrapper admits
+only the original10us call with LR1B299C, TOC15ECA10, control slot0173FD84,
+captured reference target in r30 and renderer identity in r31. A matching
+thread/target/renderer/control wait must persist250ms before observation. Eight
+attempts maximum, one second apart, share the existing connected180-second total
+and8MiB budget. No standalone performance or lifecycle acceptance is inferred.
+
+The optional published SDK204 TRY-query API is bound by exact header and
+implementation hashes, separately from the whole runtime candidate identity.
+It tries FIFO then REF locks and reports existing control PUT/published GET/REF,
+internal GET/call offset, checked state, pending deferred reports, pending REF
+queue values/publication count/receipt and the last four existing decoder trace
+entries. Busy/unavailable or invalid output declines SDK metadata and retains
+only bounded numeric status. These are current, potentially racy observations;
+published GET need not identify a current command. The API requires initialized,
+live VM storage with no concurrent teardown/unmap or VM-base/size replacement.
+The caller must maintain that lifetime; the query does not commit or inspect
+pages through VM helpers.
+
+Main installs this observer after the independent WWS observer, if selected.
+The wrapper verifies that prior handler, forwards to it exactly once and
+preserves context, result, errno and the original sleep. It does not write guest
+memory, kick a consumer, decode, flush or add hot-path tracking. Without the SDK
+query header the normal default-off build still compiles; an explicit request
+fails clearly. Only the small native adapter and main need recompilation; the
+19 generated PPU bodies and their compile definitions remain unchanged.
+
+The optional renderer atomic recorder separately accepts its previously reviewed
+SDK200 semantic file pair or the exact reviewed SDK203 pair, whose GETLLAR
+publication fix preserves that recorder ABI. Unknown file combinations remain
+rejected. Each result names the semantic component and actual whole-runtime
+candidate independently. Neither observation establishes a lost-work cause or
+justifies changing the reference predicate or scheduler.

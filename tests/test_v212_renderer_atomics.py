@@ -1,6 +1,7 @@
 """Synthetic generic-recorder ABI/VM only; no SDK adoption or original execution."""
 import importlib.util
 import json
+import hashlib
 import subprocess
 import tempfile
 import unittest
@@ -163,6 +164,25 @@ static constexpr RendererAtomicGuard renderer_atomic_guards[] = {
                         self.assertEqual(result['sdk_source_sha256'],sources)
                     else:
                         with self.subTest(change=change),self.assertRaises(ValueError):tool.validate_capability(binary,runtime)
+
+    def test_203_semantic_variant_preserves_old_pair_and_rejects_unknown(self):
+        from tools import v212_renderer_atomics as tool
+        with tempfile.TemporaryDirectory() as td:
+            sdk=Path(td);api=sdk/'api.h';impl=sdk/'channels.c';api.write_bytes(b'api')
+            old={'api.h':hashlib.sha256(b'api').hexdigest(),'channels.c':hashlib.sha256(b'old').hexdigest()}
+            new=dict(old,**{'channels.c':hashlib.sha256(b'203').hexdigest()})
+            with patch.dict(tool.SDK_SOURCES,old,clear=True),patch.dict(tool.SDK_SOURCES_203,new,clear=True):
+                for content,revision in ((b'old','b17c25aced5332229a05f33dfd0202bd17e3a567'),
+                        (b'203','8e3196273cf5b66158577d8da518363f526a9e16')):
+                    impl.write_bytes(content);sources,component=tool.qualify_sdk_sources(sdk)
+                    self.assertEqual(sources,new if content==b'203' else old)
+                    self.assertEqual(component['source_revision'],revision)
+                impl.write_bytes(b'unknown')
+                with self.assertRaises(ValueError):tool.qualify_sdk_sources(sdk)
+                impl.write_bytes(b'203');api.write_bytes(b'tampered API')
+                with self.assertRaises(ValueError):tool.qualify_sdk_sources(sdk)
+                api.unlink()
+                with self.assertRaises(ValueError):tool.qualify_sdk_sources(sdk)
 
     def test_exact_module_profile_and_native_receipt_capability(self):
         self.assertIsNotNone(importlib.util.find_spec('tools.v212_renderer_atomics'),

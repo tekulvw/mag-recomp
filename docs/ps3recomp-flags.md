@@ -277,3 +277,11 @@ retains unselected changed-word PUTLLC writers as raw evidence; only the two
 producer identities and guarded policy context receive qualified labels. Its
 bounded queue view has at most32 raw headers and first-three-entry numeric job
 metadata. These additions change neither guest state nor the default-off mode.
+
+The title-owned `MAG_V212_GCM_REF_TRACE=1` diagnostic is enabled only by the
+connected harness's explicit `--trace-gcm-ref-wait` selection. It applies only to
+the engine, after exact native/build/API/source qualification. The original
+10us timer call and result remain intact. At most eight TRY snapshots, at least
+one second apart after a matching250ms reference wait, share the existing
+180-second total and8MiB log budget. Older SDKs compile the inert default;
+requesting this mode without the qualified API is rejected before launch.

@@ -146,6 +146,51 @@ assert {k:v for k,v in os.environ.items() if k.startswith('PS3RECOMP_HTTP_LOCAL_
             self.assertTrue(result['errors']);self.assertIn(str(target),result['input_changes_after_run'])
             if changed=='handoff':self.assertFalse(result['engine_process_started'])
 
+    def ref_cap(self,fixture):
+        from tools import v212_gcm_ref_profile as ref
+        return dict(native_source_sha256={name:boot.sha256_file(ref.ROOT/name) for name in ref.SOURCES.values()},
+            sdk_source_sha256={'runtime.c':boot.sha256_file(fixture.sdk/'runtime.c')},
+            limits=dict(minimum_wait_us=250000,interval_us=1000000,records=8),current_racy=True)
+
+    def test_gcm_ref_observer_engine_only_and_bounded(self):
+        module=self.module()
+        fixture=self.fixture(engine_code="import os\nassert os.environ['MAG_V212_GCM_REF_TRACE']=='1'\nassert os.environ['PS3RECOMP_HTTP_CAPTURE_ONLY']=='1'",
+            launcher_tail="assert 'MAG_V212_GCM_REF_TRACE' not in os.environ")
+        cap=self.ref_cap(fixture)
+        with patch.object(module,'validate_gcm_ref_capability',return_value=cap) as checked, \
+             patch.dict(os.environ,{'MAG_V212_GCM_REF_TRACE':'1'}), \
+             patch('socket.socket',side_effect=AssertionError('no host socket')):
+            result=self.run_fixture(fixture,seconds=180,trace_gcm_ref_wait=True)
+        self.assertEqual(result['errors'],[]);self.assertTrue(result['engine_process_started'])
+        self.assertEqual(result['engine_capture']['exit_code'],0)
+        self.assertTrue(result['trace_gcm_ref_wait']);self.assertEqual(result['gcm_ref_observer'],cap)
+        self.assertEqual(checked.call_count,2)
+        session=json.loads((fixture.root/'connected/session.json').read_text())
+        self.assertEqual(session['gcm_ref_observer'],cap)
+        self.assertEqual(session['diagnostic_limits'],dict(scope='engine_only',total_deadline_seconds=180,shared_log_limit=boot.MAX_LOG_BYTES))
+
+    def test_gcm_ref_default_off_missing_cap_and_nonboolean_rejected(self):
+        module=self.module();fixture=self.fixture(engine_code="import os\nassert 'MAG_V212_GCM_REF_TRACE' not in os.environ")
+        with patch.object(module,'validate_gcm_ref_capability') as checked,patch.dict(os.environ,{'MAG_V212_GCM_REF_TRACE':'1'}):
+            result=self.run_fixture(fixture,seconds=4);checked.assert_not_called()
+        self.assertFalse(result['trace_gcm_ref_wait']);self.assertIsNone(result['gcm_ref_observer'])
+        fixture=self.fixture()
+        with patch.object(module,'validate_gcm_ref_capability',side_effect=ValueError('GCM query source changed')), \
+             patch.object(module,'run_owned') as launched:
+            with self.assertRaisesRegex(ValueError,'GCM query source'):self.run_fixture(fixture,trace_gcm_ref_wait=True)
+            launched.assert_not_called()
+        self.assertFalse((fixture.root/'connected').exists())
+        for value in (None,1,'1'):
+            with self.assertRaises(ValueError):module.probe(*([Path('/unused')]*9),trace_gcm_ref_wait=value)
+
+    def test_gcm_ref_sources_rehashed_after_run(self):
+        module=self.module();fixture=self.fixture();cap=self.ref_cap(fixture);original=module.supervise
+        def changed(*args,**kwargs):
+            result=original(*args,**kwargs);(fixture.sdk/'runtime.c').write_bytes(b'changed');return result
+        with patch.object(module,'validate_gcm_ref_capability',return_value=cap),patch.object(module,'supervise',side_effect=changed):
+            result=self.run_fixture(fixture,seconds=4,trace_gcm_ref_wait=True)
+        self.assertIn(str(fixture.sdk/'runtime.c'),result['input_changes_after_run']);self.assertTrue(result['errors'])
+
     def recorder_caps(self, fixture):
         from tools import v212_renderer_atomics as atomics
         from tools import v212_wws_fence_profile as fence

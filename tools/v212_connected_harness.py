@@ -34,6 +34,7 @@ from tools.v212_session_probe import (_healthy, _pair_inputs, _read_readiness,
 from tools.verified_spu_jobs import fresh_output
 from tools.v212_wws_fence_profile import validate_capability as validate_fence_capability
 from tools.v212_renderer_atomics import validate_capability as validate_renderer_atomic_capability
+from tools.v212_gcm_ref_profile import validate_capability as validate_gcm_ref_capability
 
 SCOPE = 'retail-v2.12-connected-character'
 # Qualified separately from controller support: this guard must stop before HTTP DNS/connect.
@@ -225,12 +226,14 @@ def request(output, kind, *, button=None, reports=2, timeout_ms=1000):
 def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, hdd_root,
           settings_receipt, readiness_path, output, seconds=180, movies=True,
           log_limit=MAX_LOG_BYTES, *, osk_initial_text=None, trace_renderer_producer_atomics=False,
-          local_news_http=False, news_receipt=None):
+          local_news_http=False, news_receipt=None, trace_gcm_ref_wait=False):
     if (type(seconds) not in (int, float) or not math.isfinite(seconds) or not 1 <= seconds <= 180 or
             type(log_limit) is not int or not 1 <= log_limit <= MAX_LOG_BYTES or type(movies) is not bool):
         raise ValueError('Connected harness requires 1-180 seconds, bounded shared logs and explicit movies')
     if type(local_news_http) is not bool or (local_news_http != (news_receipt is not None)):
         raise ValueError('Local news HTTP requires explicit selection and its prepared news receipt')
+    if type(trace_gcm_ref_wait) is not bool:
+        raise ValueError('Connected GCM reference observer requires an explicit boolean selection')
     if type(trace_renderer_producer_atomics) is not bool:
         raise ValueError('Connected renderer recording requires an explicit boolean selection')
     if osk_initial_text is not None and (not isinstance(osk_initial_text, str) or
@@ -261,12 +264,15 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
     fence_capability=validate_fence_capability(engine) if trace_renderer_producer_atomics else None
     atomic_capability=(validate_renderer_atomic_capability(engine,second_identity['runtime_validation'])
         if trace_renderer_producer_atomics else None)
-    diagnostics=dict(trace_renderer_producer_atomics=trace_renderer_producer_atomics,
+    ref_capability=(validate_gcm_ref_capability(engine,second_identity['runtime_validation'])
+        if trace_gcm_ref_wait else None)
+    diagnostics=dict(trace_gcm_ref_wait=trace_gcm_ref_wait,gcm_ref_observer=ref_capability,
+        trace_renderer_producer_atomics=trace_renderer_producer_atomics,
         trace_wws_fence=trace_renderer_producer_atomics,
         fence_implied_by_renderer_producer_atomics=trace_renderer_producer_atomics,
         wws_fence_observer=fence_capability,renderer_producer_atomic_observer=atomic_capability,
         diagnostic_limits=(dict(scope='engine_only',total_deadline_seconds=seconds,shared_log_limit=log_limit)
-            if trace_renderer_producer_atomics else None))
+            if (trace_renderer_producer_atomics or trace_gcm_ref_wait) else None))
     http_policy=dict(local_news_http=local_news_http,http_mode='local_news_only' if local_news_http else 'capture_only',
         http_capture_only=not local_news_http,http_capture_only_by_phase=dict(launcher=True,engine=not local_news_http),
         http_local_route=route,prepared_news=news_proof)
@@ -288,6 +294,11 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
             retained[str(Path(identity['runtime_validation']['sdk_path'])/relative)]=digest
     if news_proof:
         retained[str(news_receipt)]=news_proof['news_receipt_sha256']
+    if ref_capability:
+        for relative,digest in ref_capability['sdk_source_sha256'].items():
+            retained[str(Path(second_identity['runtime_validation']['sdk_path'])/relative)]=digest
+        for relative,digest in ref_capability['native_source_sha256'].items():
+            retained[str(ROOT/relative)]=digest
     if atomic_capability:
         for relative,digest in atomic_capability['sdk_source_sha256'].items():
             retained[str(Path(second_identity['runtime_validation']['sdk_path'])/relative)]=digest
@@ -340,6 +351,9 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
                     if (validate_fence_capability(engine)!=fence_capability or
                             validate_renderer_atomic_capability(engine,second_identity['runtime_validation'])!=atomic_capability):
                         raise ValueError('Connected renderer diagnostic capability changed before engine launch')
+                if trace_gcm_ref_wait:
+                    if validate_gcm_ref_capability(engine,second_identity['runtime_validation'])!=ref_capability:
+                        raise ValueError('Connected GCM query capability changed before engine launch')
                 executable, bundle = ensure_bundle(engine, mapping['binary_sha256'])
                 # The mapping and receipt keep the canonical artifact. Only the
                 # exact verified bundle copy is substituted at the OS launch.
@@ -384,6 +398,8 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
                             PS3RECOMP_HTTP_LOCAL_PATH=route['path'])
                     if trace_renderer_producer_atomics:
                         engine_env.update(MAG_V212_WWS_FENCE_TRACE='1',MAG_V212_RENDERER_PRODUCER_ATOMICS='1')
+                    if trace_gcm_ref_wait:
+                        engine_env['MAG_V212_GCM_REF_TRACE']='1'
                     engine_env.pop('PS3RECOMP_METAL_HEADLESS', None)
                     engine_env.pop('SDL_VIDEODRIVER', None)
                     engine_env['PS3RECOMP_METAL_FRAME_DUMP_FIRST_NONBLACK'] = '0'
@@ -452,6 +468,8 @@ def main():
     launch.add_argument('--osk-initial-text')
     launch.add_argument('--local-news-http',action='store_true',help='allow only the new owner-approved prepared news route in the engine')
     launch.add_argument('--news-receipt',type=Path,help='guarded prepared news/settings-chain receipt required by --local-news-http')
+    launch.add_argument('--trace-gcm-ref-wait',action='store_true',
+        help='engine-only bounded read-only GCM reference wait TRY snapshots; no FIFO progress changes')
     launch.add_argument('--trace-renderer-producer-atomics',action='store_true',
         help='engine-only qualified recorder and implied fence trace within the shared 180-second/8MiB budget')
     for kind in ('status','press','osk-confirm','stop'):
@@ -467,7 +485,7 @@ def main():
             result = probe(args.launcher_binary,args.launcher_elf,args.engine_binary,args.engine_elf,
                 args.disc_root,args.hdd_root,args.settings_receipt,args.owner_readiness,args.output,
                 args.seconds,movies=not args.no_movies,osk_initial_text=args.osk_initial_text,
-                trace_renderer_producer_atomics=args.trace_renderer_producer_atomics,
+                trace_renderer_producer_atomics=args.trace_renderer_producer_atomics,trace_gcm_ref_wait=args.trace_gcm_ref_wait,
                 local_news_http=args.local_news_http,news_receipt=args.news_receipt)
             child = result.get('engine_capture', {})
             success = child.get('reaped') and child.get('group_cleanup_verified') and not result['errors'] and not result.get('acceptance_failure')
