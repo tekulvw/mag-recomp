@@ -119,7 +119,7 @@ endif()
 if(MAG_RUNTIME_CANDIDATE_MANIFEST OR MAG_RETAIL_V212)
     execute_process(
         COMMAND ${MAG_TOOL_ENV} "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/provenance.py"
-            --validate-runtime --target "${MAG_RETAIL_TARGET}" --sdk "${PS3RECOMP_DIR}" --recomp "${RECOMP_DIR}" ${MAG_RUNTIME_CANDIDATE_ARGS}
+            --validate-runtime --target "${MAG_RETAIL_TARGET}" --image "${MAG_IMAGE}" --sdk "${PS3RECOMP_DIR}" --recomp "${RECOMP_DIR}" ${MAG_RUNTIME_CANDIDATE_ARGS}
         RESULT_VARIABLE MAG_RUNTIME_CANDIDATE_RESULT ERROR_VARIABLE MAG_RUNTIME_CANDIDATE_ERROR)
     if(NOT MAG_RUNTIME_CANDIDATE_RESULT EQUAL 0)
         message(FATAL_ERROR "Runtime SDK validation failed: ${MAG_RUNTIME_CANDIDATE_ERROR}")
