@@ -251,3 +251,21 @@ bounded syscall141 observer. The offline interactive harness sets it only throug
 `--trace-wws-fence`, after validating its native source capability. It emits at
 most eight qualified fence snapshots and does not enable SPURS diagnostics,
 sockets or automated input. See [the branch recipe](retail-v2.12-branch.md#bounded-wws-fence-observation).
+
+The separate title-owned `MAG_V212_RENDERER_PRODUCER_ATOMICS=1` flag is set only by
+`--trace-renderer-producer-atomics`. It implies the source-qualified fence observer
+and configures the optional generic SDK recorder before guest threads. It retains
+last256 selected-producer and changed-word PUTLLC publication tickets without hot printing, then prints
+one bounded retained snapshot at the first250ms fence wait whose admitted actual
+gate counter is `0x01768914`. Other waits do not consume the one-time capture. It sets no SDK watch
+or behavior environment switches; PPU fast stores remain eligible. Missing API,
+module/native receipt or SDK source qualification rejects the requested mode.
+Old SDK default-off builds remain supported. See
+[the recorder recipe](retail-v2.12-branch.md#deferred-renderer-producer-atomics)
+for raw operand/status, loss, timing, racy metadata and slot-reuse limits.
+
+The recorder mode requires the source-qualified configure_ex extension. It also
+retains unselected changed-word PUTLLC writers as raw evidence; only the two
+producer identities and guarded policy context receive qualified labels. Its
+bounded queue view has at most32 raw headers and first-three-entry numeric job
+metadata. These additions change neither guest state nor the default-off mode.

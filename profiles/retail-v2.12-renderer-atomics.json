@@ -1,0 +1,164 @@
+{
+  "schema_version": 1,
+  "target": "retail-v2.12",
+  "image": "mage_g",
+  "elf_sha256": "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3",
+  "word_ea": 24545556,
+  "capacity": 256,
+  "global_print_cap": 256,
+  "dump_count": 1,
+  "api_version": 1,
+  "modules": [
+    {
+      "address": 21081984,
+      "length": 2992,
+      "code_image_id": 308268075,
+      "sha256": "25fcc2bfde6a6825a737c942bd36db0b62a66346d539d048150ee59774c314aa",
+      "fnv64": "45d72db64030883c"
+    },
+    {
+      "address": 20842752,
+      "length": 15296,
+      "code_image_id": 407581476,
+      "sha256": "84b3324dc89e348d24d53fb172c79e3f08cdb4118dc453bcdc2b5c12042ef29d",
+      "fnv64": "ee5716a2f30c18db"
+    },
+    {
+      "address": 21829248,
+      "length": 12032,
+      "context_image_id": 379826064,
+      "sha256": "6a3af90518af72ed790b36b2081ab2040237d378bf3644d4461356b44bcfc58a",
+      "fnv64": "89be35d279e17656"
+    }
+  ],
+  "trigger": "first original guarded WWS fence observed for250ms whose actual gate counter is01768914",
+  "qualification": "raw code identities/operands/status only; candidate GET/PUT arithmetic is proposed, not committed delta; no decoded K",
+  "retention": "last256 publication tickets; first retained and last retained, not first-ever; gaps/loss explicit",
+  "runtime_accepted": false,
+  "producer_spans": [
+    {
+      "name": "constructor",
+      "address": 11644764,
+      "length": 76,
+      "sha256": "3ca37ace0214039dd493cf25eeb73839fe9854cd13c6a9bf14b788ad6081dccf"
+    },
+    {
+      "name": "configuration_fields",
+      "address": 11768732,
+      "length": 296,
+      "sha256": "589e5299e094c2fd7834579977287251e05e82e1d39604fcfffb237eb6a4ac2f"
+    },
+    {
+      "name": "gather_prefix_branch",
+      "address": 11770632,
+      "length": 208,
+      "sha256": "8e412844e994ebb4e0f67a6871a020b7d39a5533ddca5902f015a1631124c2be"
+    },
+    {
+      "name": "append_gather_pair",
+      "address": 11766552,
+      "length": 224,
+      "sha256": "88151c5a85217cf2646f8f3fa01c8598200f65069e58e8251c17b22f66e9c101"
+    },
+    {
+      "name": "build_record_and_list",
+      "address": 11769960,
+      "length": 536,
+      "sha256": "ffd9f5c145776e4376cd976035a88ccec87aedeebe42124ecc92671224e8863b"
+    },
+    {
+      "name": "finalize_header",
+      "address": 11768316,
+      "length": 416,
+      "sha256": "8f6e7b6a94ab1f74017fdf27c6a72cc8d5531e43de56a844ba5faa821ba66b6c"
+    },
+    {
+      "name": "producer_submit_gate",
+      "address": 1783644,
+      "length": 200,
+      "sha256": "0478eb3ce147a78acdc79be2f11052d36df4f6c46b21538149d4d1759f5bc6a3"
+    },
+    {
+      "name": "frame_rearm",
+      "address": 1779328,
+      "length": 84,
+      "sha256": "f87bd71d0a8ecc3d4ee4f86a6e11eaf50ee13600683fb027311208b9876c5561"
+    },
+    {
+      "name": "type1_publish_coordinates",
+      "address": 8400952,
+      "length": 68,
+      "sha256": "7c37fca66227f7e19000dfaab3e175dca1cfe83fba508b29af902f74af8e5605"
+    },
+    {
+      "name": "type2_publish_coordinates",
+      "address": 8398472,
+      "length": 52,
+      "sha256": "cd76f603d7bec8ba7148a070ad390f7fd6fc2401e8f4d11f8acb045bac372aac"
+    },
+    {
+      "name": "type1_header_CAS",
+      "address": 8395512,
+      "length": 168,
+      "sha256": "b9782aeaf933ef5e2119eabc16c43d3df2d8ebf66c92238a3543d4cfd8b7fe13"
+    },
+    {
+      "name": "type2_header_CAS",
+      "address": 8396104,
+      "length": 208,
+      "sha256": "2119f60eec10e0c10282cef237735b283c735300550d77b5717084cc215b72cc"
+    }
+  ],
+  "observation": {
+    "current_racy": true,
+    "slot_reuse_possible": true,
+    "descriptor_ea": 24545552,
+    "descriptor_bytes": 16,
+    "descriptor_admission": "actual next gate counter is exactly01768914",
+    "header_stride": 8,
+    "type_be16_offset": 2,
+    "type1_record_word": 1,
+    "encoded_bytes_mask": 511,
+    "encoded_bytes_max": 256,
+    "jobslot_alignment": 16,
+    "jobslot_bytes": 688,
+    "numeric_fields": [
+      640,
+      648,
+      652,
+      656,
+      672,
+      676
+    ],
+    "qualified_builder": 24552496,
+    "require_self_equals_record": true,
+    "gather_bytes": [
+      256,
+      16
+    ],
+    "prefix_bytes": [
+      384,
+      4
+    ],
+    "userdata_bytes": 8,
+    "userdata_admission": "inside recordEA..recordEA+encoded_bytes",
+    "mapping": "read-only VirtualQuery committed readable regions; no commits,guards,bitmap writes",
+    "qualifications": "current numeric memory only; no admission/completion/generation/historical K proof; unknown metadata declines affected entry",
+    "raw_header_cap": 32,
+    "type1_metadata_indices": [
+      0,
+      1,
+      2
+    ],
+    "raw_header_count": "min(observed BE16shared+70,32); explicit truncation; require same admitted selection",
+    "queue_writer_array_be32_offset": 32,
+    "queue_before_after": [
+      "submitted_BE16shared+70",
+      "next_BE16shared+72",
+      "selector_word",
+      "selected_array"
+    ],
+    "queue_admission": "validated handle; individually mapped read-only ranges; changes raw,unchanged not atomic proof"
+  },
+  "configure_ex_version": 1
+}

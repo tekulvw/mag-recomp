@@ -248,6 +248,21 @@ class InteractiveHarnessTests(unittest.TestCase):
     def test_network_trace_is_explicit_and_does_not_enable_host_sockets(self):
         self.check_offline_launch(trace_network=True)
 
+    def test_deferred_renderer_recorder_is_opt_in_implies_fence_and_has_no_host_sockets(self):
+        self.assertIn('trace_renderer_producer_atomics',__import__('inspect').signature(self.module().probe).parameters)
+        self.check_offline_launch(trace_renderer_producer_atomics=True)
+
+    def test_deferred_renderer_recorder_rehashes_sdk_sources_after_run(self):
+        self.check_offline_launch(trace_renderer_producer_atomics=True,atomic_source_tamper=True)
+
+    def test_deferred_renderer_recorder_rejects_conflicts_before_inputs(self):
+        harness=self.module();paths=[Path('/unused')/n for n in ('binary','elf','disc','hdd','settings','output')]
+        for mode in ('1',1,None):
+            with self.assertRaises(ValueError):harness.probe(*paths,trace_renderer_producer_atomics=mode)
+        for extra in (dict(full_intro=True),dict(trace_renderer_gate_writes=True),
+                      dict(renderer_gate_control='ppu-slow'),dict(renderer_gate_control='spu-only')):
+            with self.assertRaises(ValueError):harness.probe(*paths,trace_renderer_producer_atomics=True,**extra)
+
     def test_renderer_gate_controls_select_exact_paths_without_full_capture_or_sockets(self):
         import inspect
         self.assertIn('renderer_gate_control',inspect.signature(self.module().probe).parameters)
@@ -343,15 +358,17 @@ class InteractiveHarnessTests(unittest.TestCase):
             root=Path(directory)
             for name in ('binary','elf','settings'):(root/name).write_text('synthetic')
             for name in ('disc','hdd','sdk'):(root/name).mkdir()
+            (root/'binary').with_suffix('.receipt.json').write_text('{}')
             identity=dict(movie_playback_available=True,
                 runtime_validation=dict(sdk_path=str(root/'sdk'),sdk_revision='synthetic'))
             with patch.object(harness.sys,'platform','darwin'), \
                  patch.object(harness,'validate_inputs',return_value=identity), \
                  patch.object(harness,'validate_capability',return_value={}), \
+                 patch('tools.v212_wws_fence_profile.validate_capability',return_value={}), \
                  patch.object(harness,'ClosedLoopback') as ports, \
                  patch.object(harness,'supervise') as run:
                 for mode in (dict(trace_renderer_gate_writes=True),
-                        dict(renderer_gate_control='ppu-slow'),dict(renderer_gate_control='spu-only')):
+                        dict(renderer_gate_control='ppu-slow'),dict(renderer_gate_control='spu-only'),dict(trace_renderer_producer_atomics=True)):
                     with self.subTest(mode=mode),self.assertRaises(ValueError):
                         harness.probe(*(root/name for name in ('binary','elf','disc','hdd','settings','output')),**mode)
                 ports.assert_not_called();run.assert_not_called()
@@ -373,6 +390,7 @@ class InteractiveHarnessTests(unittest.TestCase):
             with patch.object(harness.sys,'platform','darwin'), \
                  patch.object(harness,'validate_inputs',return_value=identity), \
                  patch.object(harness,'validate_capability',return_value={}), \
+                 patch('tools.v212_wws_fence_profile.validate_capability',return_value={}), \
                  patch.object(harness,'ClosedLoopback') as ports, \
                  patch.object(harness,'supervise') as run:
                 with self.assertRaises(ValueError):
@@ -416,14 +434,16 @@ class InteractiveHarnessTests(unittest.TestCase):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 harness.probe(*(root/name for name in ('binary','elf','disc','hdd','settings','output')), **kwargs)
 
-    def check_offline_launch(self, loopback_sockets=None, trace_network=None, full_intro=None, trace_wws_fence=None, trace_spurs_dispatch=None, trace_renderer_gate_writes=None, gate_source_tamper=False, renderer_gate_control=None):
+    def check_offline_launch(self, loopback_sockets=None, trace_network=None, full_intro=None, trace_wws_fence=None, trace_spurs_dispatch=None, trace_renderer_gate_writes=None, gate_source_tamper=False, renderer_gate_control=None, trace_renderer_producer_atomics=None, atomic_source_tamper=False):
+        import hashlib
         from tools.prepare_inputs import sha256_file
         harness = self.module()
         from tests import test_v212_boot_probe as fixtures
         fixture = fixtures.InputValidationTests(); self.addCleanup(fixture.doCleanups); fixture.setUp()
         fixture.receipt.update(image_name='mage_g', movie_playback=True,
             elf_sha256=fixture.manifest['images']['mage_g']['elf_sha256'])
-        if trace_wws_fence:
+        effective_fence=bool(trace_wws_fence or trace_renderer_producer_atomics)
+        if effective_fence:
             from tools import v212_wws_fence_profile as fence
             from tools.prepare_inputs import sha256_file
             fixture.receipt['extensions']={name: {'sha256':sha256_file(fence.ROOT/relative)}
@@ -431,6 +451,15 @@ class InteractiveHarnessTests(unittest.TestCase):
             import hashlib
             fixture.receipt['extensions']['v212-wws-fence-guard']={'sha256':hashlib.sha256(
                 fence.guard_header(fence.load_profile()).encode()).hexdigest()}
+        from tools import v212_renderer_atomics as atomics
+        atomic_sources={'runtime/spu/spu_atomic_record.h':hashlib.sha256(b'synthetic recorder API').hexdigest()}
+        if trace_renderer_producer_atomics:
+            api=fixture.sdk/'runtime/spu/spu_atomic_record.h';api.parent.mkdir(parents=True,exist_ok=True)
+            api.write_bytes(b'synthetic recorder API')
+            fixture.receipt.setdefault('extensions',{}).update({name:{'sha256':sha256_file(atomics.ROOT/relative)}
+                for name,relative in atomics.SOURCES.items()})
+            fixture.receipt['extensions']['v212-renderer-atomics-guard']={'sha256':hashlib.sha256(atomics.guard_header(atomics.load_profile()).encode()).hexdigest()}
+            fixture.receipt['extensions']['v212-renderer-atomics-sdk-api']={'sha256':atomic_sources['runtime/spu/spu_atomic_record.h']}
         fixture.binary.with_suffix('.receipt.json').write_text(json.dumps(fixture.receipt))
         output = fixture.root/'interactive'
         import hashlib
@@ -448,9 +477,10 @@ class InteractiveHarnessTests(unittest.TestCase):
                 path=fixture.sdk/relative;path.parent.mkdir(parents=True,exist_ok=True)
                 path.write_bytes(relative.encode())
 
-        # These capability files belong to the synthetic SDK source identity.
-        # Commit them before strict source validation and bind the fixture receipt.
-        if trace_spurs_dispatch or trace_renderer_gate_writes or renderer_gate_control:
+
+        # Capability fixture sources belong to the synthetic pinned SDK tree.
+        # Target2.12 rejects untracked files as well as dirty tracked sources.
+        if trace_spurs_dispatch or trace_renderer_gate_writes or renderer_gate_control or trace_renderer_producer_atomics:
             fixture.git('add','.')
             fixture.git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','synthetic capabilities')
             revision=fixture.git('rev-parse','HEAD').strip()
@@ -488,12 +518,21 @@ class InteractiveHarnessTests(unittest.TestCase):
             else:
                 self.assertNotIn('MAG_TRACE_NETWORK', env)
             self.assertIs(identity['trace_network'], bool(trace_network))
-            self.assertIs(identity['trace_wws_fence'], bool(trace_wws_fence))
-            if trace_wws_fence:
+            self.assertIs(identity['trace_wws_fence'], effective_fence)
+            if effective_fence:
                 self.assertEqual(env['MAG_V212_WWS_FENCE_TRACE'],'1')
                 self.assertEqual(identity['wws_fence_observer']['snapshot_limit'],8)
             else:
                 self.assertNotIn('MAG_V212_WWS_FENCE_TRACE',env)
+            self.assertIs(identity['trace_renderer_producer_atomics'],bool(trace_renderer_producer_atomics))
+            self.assertIs(identity['fence_implied_by_renderer_producer_atomics'],bool(trace_renderer_producer_atomics))
+            if trace_renderer_producer_atomics:
+                self.assertEqual(env['MAG_V212_RENDERER_PRODUCER_ATOMICS'],'1')
+                self.assertEqual(identity['renderer_producer_atomic_observer']['capacity'],256)
+                self.assertFalse(identity['renderer_producer_atomic_observer']['ppu_watch'])
+            else:
+                self.assertNotIn('MAG_V212_RENDERER_PRODUCER_ATOMICS',env)
+                self.assertIsNone(identity['renderer_producer_atomic_observer'])
             if trace_spurs_dispatch:
                 self.assertEqual(env['PS3RECOMP_SPURS_DISPATCH_DIAG'],'10:1')
                 self.assertEqual(identity['spurs_dispatch_observer']['sdk_line_cap'],400000)
@@ -538,8 +577,9 @@ class InteractiveHarnessTests(unittest.TestCase):
                 self.assertNotIn(name,env)
             self.assertNotIn('PS3RECOMP_METAL_HEADLESS', env)
             session = json.loads((output/'session.json').read_text())
+            self.assertIs(session['trace_renderer_producer_atomics'],bool(trace_renderer_producer_atomics))
             self.assertIs(session['full_intro'], bool(full_intro))
-            self.assertIs(session['trace_wws_fence'], bool(trace_wws_fence))
+            self.assertIs(session['trace_wws_fence'], effective_fence)
             self.assertIs(session['trace_spurs_dispatch'],bool(trace_spurs_dispatch))
             self.assertIs(session['trace_renderer_gate_writes'],bool(trace_renderer_gate_writes))
             self.assertEqual(session['renderer_gate_control'],renderer_gate_control)
@@ -552,6 +592,7 @@ class InteractiveHarnessTests(unittest.TestCase):
             self.assertEqual(Path(env['PAD_FILE']).read_bytes(), b'')
             self.assertFalse(Path(env['OSK_NATIVE_CONTROL_FILE']).exists())
             child_output.mkdir()
+            if atomic_source_tamper:(fixture.sdk/'runtime/spu/spu_atomic_record.h').write_bytes(b'changed after capture')
             if gate_source_tamper:(fixture.sdk/'runtime/ppu/ppu_loader.cpp').write_bytes(b'changed after capture')
             return dict(identity, errors=[], reaped=True, group_cleanup_verified=True)
 
@@ -563,7 +604,7 @@ class InteractiveHarnessTests(unittest.TestCase):
                 patch('tools.v212_visible_probe.assert_not_running'), \
                 patch.object(harness, 'ensure_bundle', side_effect=lambda binary,digest:prepare(binary,digest,workspace=fixture.root)), \
                 patch.object(harness, 'run_owned', side_effect=capture), \
-                patch.dict(os.environ, {'MAG_V212_WWS_FENCE_TRACE':'1',
+                patch.dict(os.environ, {'MAG_V212_WWS_FENCE_TRACE':'1','MAG_V212_RENDERER_PRODUCER_ATOMICS':'1',
                     'PS3RECOMP_SPURS_DISPATCH_DIAG':'0:999','PS3RECOMP_SPURS_READY_TARGET':'1',
                     'SPURS_PM_FRESH':'1','PS3RECOMP_SPURS_SELF_DISPATCH':'1',
                     'PS3RECOMP_SPURS_MODULE_POLL_PREEMPT':'1',
@@ -573,8 +614,10 @@ class InteractiveHarnessTests(unittest.TestCase):
                     'PPU_RESV_OFF':'1','PS3RECOMP_COH_VERSIONS':'1','SPU_LOCKLINE_MODE':'exclusive',
                     'PS3RECOMP_VM_WRITE_WATCH':'1','PS3RECOMP_VM_WRITE_WATCH_STRICT':'1','PPU_WWATCH_DYNAMIC':'1'}), \
                 patch.dict(harness.SPURS_DISPATCH_SOURCES,spurs_sources,clear=True), \
-                patch.dict(harness.RENDERER_GATE_WRITE_SOURCES,gate_sources,clear=True):
+                patch.dict(harness.RENDERER_GATE_WRITE_SOURCES,gate_sources,clear=True), \
+                patch.dict(atomics.SDK_SOURCES,atomic_sources,clear=True):
             network = {} if loopback_sockets is None else dict(loopback_sockets=loopback_sockets)
+            if trace_renderer_producer_atomics is not None:network['trace_renderer_producer_atomics']=trace_renderer_producer_atomics
             if trace_network is not None: network['trace_network'] = trace_network
             if full_intro is not None: network['full_intro'] = full_intro
             if trace_wws_fence is not None: network['trace_wws_fence'] = trace_wws_fence
@@ -584,9 +627,9 @@ class InteractiveHarnessTests(unittest.TestCase):
             result = harness.probe(fixture.binary, fixture.root/'mage_g.elf', fixture.disc,
                 fixture.hdd, fixture.settings, output, osk_initial_text='Harness212', **network)
         self.assertTrue(result['reservations_released'])
-        if gate_source_tamper:
+        if gate_source_tamper or atomic_source_tamper:
             self.assertEqual(result['errors'],['Validated interactive inputs changed during the owned run'])
-            self.assertEqual(result['input_changes_after_run'],[str(fixture.sdk/'runtime/ppu/ppu_loader.cpp')])
+            self.assertEqual(result['input_changes_after_run'],[str(fixture.sdk/('runtime/spu/spu_atomic_record.h' if atomic_source_tamper else 'runtime/ppu/ppu_loader.cpp'))])
         else:
             self.assertEqual(result['errors'], [])
             self.assertEqual(result['input_changes_after_run'], [])

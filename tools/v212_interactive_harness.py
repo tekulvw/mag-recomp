@@ -30,6 +30,7 @@ from tools.v212_boot_probe import (ARCHIVE, MAX_LOG_BYTES, TARGET, ClosedLoopbac
     run_owned, validate_inputs)
 from tools.v212_visible_probe import ensure_bundle, visible_environment
 from tools.verified_spu_jobs import fresh_output
+from tools.v212_renderer_atomics import validate_capability as validate_renderer_atomic_capability
 
 # Source-only capability from ps3recomp PR195 and AppKit lifecycle PR194. The
 # complete runtime candidate is independently checked by validate_inputs.
@@ -629,7 +630,7 @@ def supervise(command, environment, output, seconds, identity, session, *, max_s
     return result
 
 
-def probe(binary, elf, disc_root, hdd_root, settings_receipt, output, seconds=None, movies=True, *, osk_initial_text=None, loopback_sockets=False, trace_network=False, full_intro=False, trace_wws_fence=False, trace_spurs_dispatch=False, trace_renderer_gate_writes=False, renderer_gate_control=None):
+def probe(binary, elf, disc_root, hdd_root, settings_receipt, output, seconds=None, movies=True, *, osk_initial_text=None, loopback_sockets=False, trace_network=False, full_intro=False, trace_wws_fence=False, trace_spurs_dispatch=False, trace_renderer_gate_writes=False, renderer_gate_control=None, trace_renderer_producer_atomics=False):
     """Launch one offline engine; explicit companion commands drive its SDK."""
     if type(full_intro) is not bool or (full_intro and movies is not True):
         raise ValueError('Full-intro mode requires an explicit movie-enabled engine')
@@ -650,6 +651,11 @@ def probe(binary, elf, disc_root, hdd_root, settings_receipt, output, seconds=No
         raise ValueError('WWS fence tracing requires an explicit boolean selection')
     if type(trace_spurs_dispatch) is not bool:
         raise ValueError('SPURS dispatch tracing requires an explicit boolean selection')
+    if type(trace_renderer_producer_atomics) is not bool or (trace_renderer_producer_atomics and
+            (full_intro or trace_renderer_gate_writes or renderer_gate_control is not None)):
+        raise ValueError('Deferred Renderer atomic recording requires an exclusive boolean mode and cap60')
+    fence_implied_by_recorder=trace_renderer_producer_atomics
+    trace_wws_fence=trace_wws_fence or trace_renderer_producer_atomics
     if type(trace_renderer_gate_writes) is not bool or (trace_renderer_gate_writes and full_intro):
         raise ValueError('Renderer gate writer tracing requires an explicit boolean and a maximum60-second run')
     if renderer_gate_control is not None:
@@ -672,6 +678,8 @@ def probe(binary, elf, disc_root, hdd_root, settings_receipt, output, seconds=No
     dispatch_capability = validate_spurs_dispatch_capability(identity['runtime_validation']) if trace_spurs_dispatch else None
     gate_write_capability = (validate_renderer_gate_write_capability(identity['runtime_validation'],renderer_gate_control or 'full')
         if trace_renderer_gate_writes or renderer_gate_control is not None else None)
+    atomic_capability=(validate_renderer_atomic_capability(binary,identity['runtime_validation'])
+        if trace_renderer_producer_atomics else None)
     retained = {str(path): sha256_file(path) for path in (binary, elf, binary.with_suffix('.receipt.json'),
         settings, hdd/ARCHIVE, hdd/'game/BCUS98110/PARAM.SFO', data_path(get_target(TARGET).profile))}
     for relative, (digest, _) in get_target(TARGET).executables.items():
@@ -680,6 +688,12 @@ def probe(binary, elf, disc_root, hdd_root, settings_receipt, output, seconds=No
         if diagnostic:
             for relative,digest in diagnostic['source_sha256'].items():
                 retained[str(Path(identity['runtime_validation']['sdk_path'])/relative)] = digest
+    if atomic_capability:
+        for relative,digest in atomic_capability['sdk_source_sha256'].items():
+            retained[str(Path(identity['runtime_validation']['sdk_path'])/relative)] = digest
+        from tools.prepare_inputs import ROOT
+        for relative,digest in atomic_capability['native_source_sha256'].items():
+            retained[str(ROOT/relative)]=digest
     values = identity['settings']['values']
     with ClosedLoopback(values['MAPSServerTCPPort'], values['MAPSServerUDPPort']) as held:
         executable, bundle = ensure_bundle(binary, identity['binary_sha256'])
@@ -696,6 +710,9 @@ def probe(binary, elf, disc_root, hdd_root, settings_receipt, output, seconds=No
             actor='Port212Test', loopback_sockets=loopback_sockets, trace_network=trace_network,
             full_intro=full_intro, movies=movies, trace_wws_fence=trace_wws_fence,
             trace_spurs_dispatch=trace_spurs_dispatch, spurs_dispatch_observer=dispatch_capability,
+            trace_renderer_producer_atomics=trace_renderer_producer_atomics,
+            renderer_producer_atomic_observer=atomic_capability,
+            fence_implied_by_renderer_producer_atomics=fence_implied_by_recorder,
             trace_renderer_gate_writes=trace_renderer_gate_writes,
             renderer_gate_write_observer=gate_write_capability if trace_renderer_gate_writes else None,
             renderer_gate_control=renderer_gate_control,
@@ -710,6 +727,9 @@ def probe(binary, elf, disc_root, hdd_root, settings_receipt, output, seconds=No
         identity.update(movies=movies, full_intro=full_intro, bundle=bundle, interactive_harness=capability,
             trace_wws_fence=trace_wws_fence, wws_fence_observer=fence_capability,
             trace_spurs_dispatch=trace_spurs_dispatch, spurs_dispatch_observer=dispatch_capability,
+            trace_renderer_producer_atomics=trace_renderer_producer_atomics,
+            renderer_producer_atomic_observer=atomic_capability,
+            fence_implied_by_renderer_producer_atomics=fence_implied_by_recorder,
             trace_renderer_gate_writes=trace_renderer_gate_writes,
             renderer_gate_write_observer=gate_write_capability if trace_renderer_gate_writes else None,
             renderer_gate_control=renderer_gate_control,
@@ -726,6 +746,7 @@ def probe(binary, elf, disc_root, hdd_root, settings_receipt, output, seconds=No
             PAD_FILE_ANALOG_NONCE=nonce, PAD_FILE=str(pad), OSK_NATIVE_CONTROL_FILE=session['osk_control_file'])
         if trace_network: env['MAG_TRACE_NETWORK'] = '1'
         if trace_wws_fence: env['MAG_V212_WWS_FENCE_TRACE'] = '1'
+        if trace_renderer_producer_atomics: env['MAG_V212_RENDERER_PRODUCER_ATOMICS']='1'
         if trace_spurs_dispatch: env['PS3RECOMP_SPURS_DISPATCH_DIAG'] = '10:1'
         if gate_write_capability: env.update(gate_write_capability['environment'])
         if osk_initial_text is not None: env['PS3RECOMP_OSK_INITIAL_TEXT'] = osk_initial_text
@@ -754,6 +775,7 @@ def main():
     launch.add_argument('--loopback-sockets', action='store_true', help='enable native sockets only with the verified reserved literal loopback settings')
     gate_mode = launch.add_mutually_exclusive_group()
     gate_mode.add_argument('--trace-renderer-gate-writes', action='store_true', help='fixed01768914 writer diagnostics with source-qualified coverage limits; cap60, no page guards')
+    gate_mode.add_argument('--trace-renderer-producer-atomics',action='store_true',help='deferred last256 producer atomic records once at first guarded stall; implies fence trace; cap60')
     gate_mode.add_argument('--renderer-gate-control', choices=('ppu-slow','spu-only'), help='fixed diagnostic control: log-free PPU fallback, or unchanged PPU path with SPU watches only; cap60')
     launch.add_argument('--trace-spurs-dispatch', action='store_true', help='fixed source-qualified SDK scheduler diagnostic10:1; no scheduling or socket changes')
     launch.add_argument('--trace-wws-fence', action='store_true', help='capture at most eight qualified read-only WWS fence observations; does not enable sockets')
@@ -773,7 +795,7 @@ def main():
             result = probe(args.binary, args.elf, args.disc_root, args.hdd_root,
                 args.settings_receipt, args.output, args.seconds, movies=not args.no_movies,
                 osk_initial_text=args.osk_initial_text, loopback_sockets=args.loopback_sockets,
-                trace_network=args.trace_network, full_intro=args.full_intro, trace_wws_fence=args.trace_wws_fence, trace_spurs_dispatch=args.trace_spurs_dispatch, trace_renderer_gate_writes=args.trace_renderer_gate_writes, renderer_gate_control=args.renderer_gate_control)
+                trace_network=args.trace_network, full_intro=args.full_intro, trace_wws_fence=args.trace_wws_fence, trace_spurs_dispatch=args.trace_spurs_dispatch, trace_renderer_gate_writes=args.trace_renderer_gate_writes, renderer_gate_control=args.renderer_gate_control, trace_renderer_producer_atomics=args.trace_renderer_producer_atomics)
             success = result.get('reaped') and result.get('group_cleanup_verified') and not result['errors']
         else:
             result = request(args.output, args.kind, button=getattr(args, 'button', None),

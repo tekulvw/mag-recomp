@@ -417,3 +417,74 @@ cost-neutral selector. SPU-only retains the atomic/PUT reporting limits above,
 with no PPU/HLE writer coverage. Neither control proves masking, an all-writer
 history, or a root cause. The existing clean environment leaves page guards,
 coherence schemes, scheduler overrides and opt-in SPU fast switches absent.
+
+## Deferred Renderer producer atomics
+
+`tools.v212_interactive_harness run --trace-renderer-producer-atomics` selects a
+separate default-off diagnostic. It requires the exact engine, both qualified
+producer modules and the qualified original policy module, a source-bound native receipt, and the reviewed generic SDK
+atomic-recorder API. It is exclusive with the full writer trace and both path
+controls, rejects the120-second intro mode, and retains the ordinary60-second
+owned deadline and8MiB console limit. It implies `--trace-wws-fence` and records
+that implication in the session and result. It enables neither host sockets nor
+PPU watches, page guards, scheduler overrides or different input behavior.
+
+Before guest threads, the title adapter configures the generic recorder through
+the required version1 configure_ex extension once for
+wordEA `0x01768914` and resident code IDs308268075/407581476. The loaded original
+modules and metadata qualification are verified against
+[the exact profile](../profiles/retail-v2.12-renderer-atomics.json). Old SDKs still
+build and run with the diagnostic off; requesting it without the configure_ex
+capability fails closed.
+The harness checks the SDK implementation sources before launch and rehashes them
+after the owned run. Source registration does not establish runtime acceptance.
+
+The SDK retains the last256 publication tickets from those two resident programs
+and unselected PUTLLC attempts whose proposed watched word differs from their
+matching-line reservation snapshot. Unselected GET/UC operations and unchanged
+proposals remain excluded. Attempts with invalidated reservations can still be
+recorded, with their actual failure status. The adapter labels code0/context379826064
+as the source-qualified policy context and retains other admitted PUTLLC writers
+as raw_unqualified evidence, without operand decoding.
+There is no time window or hot printing. At the first qualified250ms fence wait whose actual gate counter is `0x01768914`,
+the adapter snapshots once and prints at most256 numeric records, retained window
+bounds and loss/overwrite/skipped counters. These are first/last retained records,
+not first-ever history. Snapshot copying can skip busy or overwritten slots and
+the counters are not an atomic global cut. GETLLAR values are returned LS data;
+PUT values are proposals captured before the operation, with status afterward.
+ContextPC and raw preferred register words are observations, not exact storePC or
+universal operand meanings. The adapter prints matching earlier GET/PUTLLC pairs
+as candidate proposed-minus-returned arithmetic only. It does not decode K,
+claim a committed delta, infer underflow, or prove the absence of other writers.
+Recording, snapshotting and printing can still perturb timing.
+
+The same one-time dump reads min(observed submitted marker,32) raw headers from
+the admitted selected array, with an explicit cap/truncation field. It compares
+the validated handle+0x20 PPU writer-array pointer with that selected array and
+logs submitted/next/selector values before and after the bounded copy. Changes
+are reported; unchanged values are not an atomic-snapshot proof. Narrow type1
+job metadata remains limited to the first three entries (indices0–2). Type1 permits only a16-aligned, nonzero, mapped jobslot of0x2B0
+bytes and an encoded byte count at most0x100. It copies numeric queued-header,
+builder, userdata-address, self, token and handle fields. Only the exact qualified
+builder plus self==recordEA admit two gather pairs and one prefix word; userdata
+is followed for eight bytes only inside the encoded record span. If the actual
+next gate counter is exactly `0x01768914`, it also reads four opaque BE32 words
+at the containing fixed image/BSS descriptor `0x01768910`. Every followed range
+uses a read-only committed/readable page query; no demand commit or page change
+is performed. Invalid metadata declines only that entry. These are current,
+sequential, racy reads. Completed slots can be reused, so they establish neither
+historical staged K nor admission, completion or generation. There is no broad
+memory dump or arbitrary pointer adaptation.
+
+Recorder timestamps follow SDK `spu_host_ns`: Darwin `CLOCK_MONOTONIC_RAW`,
+Windows QPC normalized to nanoseconds, and other hosts `CLOCK_MONOTONIC`.
+Darwin fence `ps3_qpc_us` uses a different monotonic clock domain. The one-time
+dump brackets a fresh RAW reading with two fence-clock readings and logs all
+three for approximate origin/skew correlation. Do not directly subtract record
+nanoseconds/1000 from fence microseconds. The bracket is a current calibration,
+not a clock-synchronized historical snapshot or exact ordering between threads.
+
+A non-target fence wait consumes no recorder snapshot or one-time reservation.
+Transient waits at other queue entries can continue normally and do not establish
+a persistent counter freeze. Only the existing source-qualified next-counter
+admission for `0x01768914` permits this dump; it does not classify all waits.
