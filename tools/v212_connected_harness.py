@@ -2,11 +2,12 @@
 """Owner-GO-gated 2.12 launcher handoff to a visible native D1 engine.
 
 The owner supplies full engine/character GO; auth-only launcher readiness is
-insufficient. One 180-second/8MiB budget covers both owned process groups.
+insufficient. The default180-second/8MiB budget covers both owned groups; explicit owner-bound functional sessions may select up to360 seconds.
 No network preflight, service activation, desktop events or identity inheritance.
 """
 import argparse
 from contextlib import contextmanager
+from datetime import datetime,timezone
 import json
 import ipaddress
 import math
@@ -72,7 +73,49 @@ def validate_ppu_store_fallback_capability(runtime):
         watched_address=None,target_logging=False,guest_value_override=False,
         page_guards=False,coherence_scheme_changed=False,
         path='ordinary scalar vm_write accessors; inline bypass disabled where gated; raw vector stores unchanged',
-        limits='Existing slow diagnostic checks change timing; no fault or freeze-causality proof; shared180s/8MiB limit')
+        limits='Existing slow diagnostic checks change timing; no fault or freeze-causality proof; selected connected total/8MiB limit')
+
+
+LONG_RUN_QUIET_SOURCES={
+    'runtime/ps3_log.h':'83b730c74756735380481ee825f94a858e2e2abf1417bd41aac33c1b621c60fe',
+    'runtime/syscalls/sys_event.c':'3c2e81cf765145b95f7918487677dd10817e1c02ec3b902c93e70dd785d5f631',
+    'runtime/spu/spu_workload.c':'3b5eb3b7b8f09e834c9811e9ae4e2ab2f8ef5414867f97a3fc7783a9f2178880'}
+
+
+def validate_long_run_quiet_capability(runtime):
+    sdk=Path(runtime['sdk_path'])
+    if not LONG_RUN_QUIET_SOURCES:raise ValueError('Quiet logging sources are not qualified')
+    for relative,digest in LONG_RUN_QUIET_SOURCES.items():
+        try:checked_hash(sdk/relative,digest)
+        except OSError as error:raise ValueError('Required quiet logging source is missing: '+relative) from error
+    return dict(environment={'PS3_VERBOSE':'0'},source_sha256=dict(LONG_RUN_QUIET_SOURCES),
+        source_revision=runtime['sdk_revision'],scope='engine_only',
+        coverage='logging gate and dominant event/SPU reporters; whole SDK authority independently validates other callers',
+        strict_failures_retained=True,network_outcomes_retained=True,simulation_operations_changed=False)
+
+
+def validate_functional_budget(seconds,ready,*,starting=True):
+    if type(seconds) not in (int,float) or not math.isfinite(seconds) or not 1<=seconds<=360:
+        raise ValueError('Connected total must be finite and bounded by360 seconds')
+    result=dict(selected_seconds=seconds,maximum_total_seconds=180,shared_log_bytes=MAX_LOG_BYTES,
+        quiet_high_volume_logs=False)
+    if seconds<=180:return result
+    if (type(ready.get('max_total_seconds')) not in (int,float) or
+            ready['max_total_seconds']!=seconds or ready.get('single_run') is not True or
+            type(ready.get('shared_client_log_bytes')) is not int or ready['shared_client_log_bytes']!=MAX_LOG_BYTES):
+        raise ValueError('Extended functional budget must exactly match fresh owner GO and shared logs')
+    try:
+        issued,latest,expiry=(datetime.fromisoformat(ready[key]) for key in
+            ('issued_at_utc','latest_start_utc','capture_expires_at_utc'))
+        if any(t.tzinfo is None for t in (issued,latest,expiry)):raise ValueError('timezone required')
+    except (KeyError,TypeError,ValueError) as error:
+        raise ValueError('Extended functional GO requires explicit UTC start/capture windows') from error
+    now=datetime.now(timezone.utc)
+    if (not issued<=latest or (expiry-latest).total_seconds()<seconds+10 or
+            now>=expiry or (starting and not issued<=now<=latest)):
+        raise ValueError('Extended functional GO is expired or lacks full start/run/cleanup coverage')
+    return dict(result,maximum_total_seconds=360,quiet_high_volume_logs=True,capture_cleanup_margin_seconds=10,
+        owner_capture_expires_at_utc=ready['capture_expires_at_utc'])
 
 
 def _http_sources(runtime, sources):
@@ -244,16 +287,23 @@ def request(output, kind, *, button=None, reports=2, timeout_ms=1000):
     if kind != 'stop':
         checked_hash(Path(session['owner_readiness_path']), session['owner_readiness_sha256'])
         _read_readiness(session['owner_readiness_path'])
-    return rpc_request(output, kind, button=button, reports=reports, timeout_ms=timeout_ms, max_seconds=180)
+    budget=session.get('functional_budget_seconds',180)
+    if type(budget) not in (int,float) or not math.isfinite(budget) or not 1<=budget<=360:
+        raise ValueError('Connected companion budget is invalid')
+    if budget>180 and kind!='stop':
+        ready,_=_read_readiness(session['owner_readiness_path'])
+        validate_functional_budget(budget,ready,starting=False)
+    return rpc_request(output, kind, button=button, reports=reports, timeout_ms=timeout_ms,
+        max_seconds=360 if budget>180 else 180)
 
 
 def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, hdd_root,
           settings_receipt, readiness_path, output, seconds=180, movies=True,
           log_limit=MAX_LOG_BYTES, *, osk_initial_text=None, trace_renderer_producer_atomics=False,
           local_news_http=False, news_receipt=None, trace_gcm_ref_wait=False, ppu_store_fallback=False):
-    if (type(seconds) not in (int, float) or not math.isfinite(seconds) or not 1 <= seconds <= 180 or
+    if (type(seconds) not in (int, float) or not math.isfinite(seconds) or not 1 <= seconds <= 360 or
             type(log_limit) is not int or not 1 <= log_limit <= MAX_LOG_BYTES or type(movies) is not bool):
-        raise ValueError('Connected harness requires 1-180 seconds, bounded shared logs and explicit movies')
+        raise ValueError('Connected harness requires 1-360 seconds, bounded shared logs and explicit movies')
     if type(local_news_http) is not bool or (local_news_http != (news_receipt is not None)):
         raise ValueError('Local news HTTP requires explicit selection and its prepared news receipt')
     if type(ppu_store_fallback) is not bool:
@@ -268,6 +318,8 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
     readiness_path = Path(readiness_path).absolute()
     ready, ready_hash = _read_readiness(readiness_path)
     checked_hash(readiness_path, ready_hash)
+    functional_budget=validate_functional_budget(seconds,ready)
+    long_run=seconds>180
     if sys.platform != 'darwin':
         raise ValueError('Connected native focus harness currently requires macOS')
     launcher, launcher_elf, engine, engine_elf, disc, hdd, settings = (
@@ -294,7 +346,9 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
         if trace_gcm_ref_wait else None)
     store_capability=(validate_ppu_store_fallback_capability(second_identity['runtime_validation'])
         if ppu_store_fallback else None)
-    diagnostics=dict(ppu_store_fallback=ppu_store_fallback,ppu_store_fallback_capability=store_capability,
+    quiet_capability=(validate_long_run_quiet_capability(second_identity['runtime_validation']) if long_run else None)
+    diagnostics=dict(functional_budget_seconds=seconds,functional_budget=functional_budget,
+        quiet_high_volume_capability=quiet_capability,ppu_store_fallback=ppu_store_fallback,ppu_store_fallback_capability=store_capability,
         trace_gcm_ref_wait=trace_gcm_ref_wait,gcm_ref_observer=ref_capability,
         trace_renderer_producer_atomics=trace_renderer_producer_atomics,
         trace_wws_fence=trace_renderer_producer_atomics,
@@ -323,6 +377,9 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
             retained[str(Path(identity['runtime_validation']['sdk_path'])/relative)]=digest
     if news_proof:
         retained[str(news_receipt)]=news_proof['news_receipt_sha256']
+    if quiet_capability:
+        for relative,digest in quiet_capability['source_sha256'].items():
+            retained[str(Path(second_identity['runtime_validation']['sdk_path'])/relative)]=digest
     if store_capability:
         for relative,digest in store_capability['source_sha256'].items():
             retained[str(Path(second_identity['runtime_validation']['sdk_path'])/relative)]=digest
@@ -358,6 +415,9 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
             launcher_env = clean_environment(os.environ, disc, hdd, launcher_out)
             launcher_env.update(handoff_env)
             launcher_env['PS3RECOMP_HTTP_CAPTURE_ONLY']='1'
+            if long_run:
+                checked_hash(readiness_path,ready_hash)
+                validate_functional_budget(seconds,ready)
             first = run_owned([str(launcher), str(launcher_elf)], launcher_env, launcher_out,
                 min(60, seconds), dict(first_identity, phase='launcher'), log_limit, cancel_event=cancel)
             result.update(launcher_capture=first, exit_code=first['exit_code'], log_bytes_total=first['log_bytes'])
@@ -389,6 +449,10 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
                 if ppu_store_fallback:
                     if validate_ppu_store_fallback_capability(second_identity['runtime_validation'])!=store_capability:
                         raise ValueError('Ordinary PPU store qualification changed before engine launch')
+                if long_run:
+                    validate_functional_budget(seconds,ready,starting=False)
+                    if validate_long_run_quiet_capability(second_identity['runtime_validation'])!=quiet_capability:
+                        raise ValueError('Quiet logging qualification changed before engine launch')
                 executable, bundle = ensure_bundle(engine, mapping['binary_sha256'])
                 # The mapping and receipt keep the canonical artifact. Only the
                 # exact verified bundle copy is substituted at the OS launch.
@@ -419,13 +483,14 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
                         handoff_request_path=mapping['request'], handoff_request_sha256=request_hash)
                     publish(output/'session.json', (json.dumps(session, indent=2)+'\n').encode())
                     retained[str(output/'session.json')] = sha256_file(output/'session.json')
-                    engine_identity = dict(second_identity, phase='engine', actor=ACCOUNT, account_name=ACCOUNT,
+                    engine_identity = dict(second_identity, scope=SCOPE,phase='engine', actor=ACCOUNT, account_name=ACCOUNT,
                         auth_only=False, movies=movies, bundle=bundle, interactive_harness=capability,
                         interactive_nonce=session['nonce'], owner_readiness=ready,
                         owner_readiness_sha256=ready_hash, settings=proof)
                     # Build from the clean connected context; never reuse the
                     # launcher's handoff/argv or the offline harness's actor.
                     engine_env = clean_environment(os.environ, disc, hdd, child_out, image='mage_g', movies=movies)
+                    if long_run:engine_env['PS3_VERBOSE']='0'
                     engine_env['PS3RECOMP_HTTP_CAPTURE_ONLY']='0' if local_news_http else '1'
                     if local_news_http:
                         engine_env.update(PS3RECOMP_HTTP_LOCAL_ONLY='1',PS3RECOMP_HTTP_LOCAL_METHOD=route['method'],
@@ -452,7 +517,7 @@ def probe(launcher_binary, launcher_elf, engine_binary, engine_elf, disc_root, h
                         result['stop_reason'] = 'deadline_budget'
                     else:
                         child = supervise([str(executable), mapping['elf']], engine_env, child_out,
-                            remaining, engine_identity, session, max_seconds=180, log_limit=budget)
+                            remaining, engine_identity, session, max_seconds=360 if long_run else 180, log_limit=budget)
                         result.update(engine_process_started=child.get('ownership_verified') is True,
                             engine_capture=child, exit_code=child.get('exit_code'),
                             log_bytes_total=first['log_bytes']+child.get('log_bytes', 0))
@@ -500,7 +565,7 @@ def main():
     for name in ('launcher-binary','launcher-elf','engine-binary','engine-elf','disc-root',
                  'hdd-root','settings-receipt','owner-readiness','output'):
         launch.add_argument('--'+name, type=Path, required=True)
-    launch.add_argument('--seconds', type=float, default=180)
+    launch.add_argument('--seconds', type=float, default=180,help='default180; explicit owner-bound functional total up to360 seconds')
     launch.add_argument('--no-movies', action='store_true')
     launch.add_argument('--osk-initial-text')
     launch.add_argument('--local-news-http',action='store_true',help='allow only the new owner-approved prepared news route in the engine')
@@ -510,7 +575,7 @@ def main():
     launch.add_argument('--trace-gcm-ref-wait',action='store_true',
         help='engine-only bounded read-only GCM reference wait TRY snapshots; no FIFO progress changes')
     launch.add_argument('--trace-renderer-producer-atomics',action='store_true',
-        help='engine-only qualified recorder and implied fence trace within the shared 180-second/8MiB budget')
+        help='engine-only qualified recorder and implied fence trace within the selected shared functional total/8MiB budget')
     for kind in ('status','press','osk-confirm','stop'):
         command = commands.add_parser(kind)
         command.add_argument('--output', type=Path, required=True)
