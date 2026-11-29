@@ -737,8 +737,8 @@ before a player build may select it.
 
 | Extension | 2.12 status |
 | --- | --- |
-| Voice (`MAG_VOICE`, [voice-chat.md](voice-chat.md)) | Accepted. It is the same HLE cellVoice service, and 2.12 imports the same ten voice functions. Push to talk needs the controls adapter, so a 2.12 voice build is receive-only (and the lab modes). Off by default, and the installer does not offer it for 2.12 until a game run confirms it. |
-| Game controls, Rust input (`MAG_GAME_CONTROLS`, `MAG_INPUT_RUST`) | Rejected: address-bound. |
+| Voice (`MAG_VOICE`, [voice-chat.md](voice-chat.md)) | Accepted. It is the same HLE cellVoice service, and 2.12 imports the same ten voice functions. Push to talk needs the controls adapter: with `MAG_GAME_CONTROLS` it is on K as on v1.0, otherwise a 2.12 voice build is receive-only (and the lab modes). Off by default, and the installer does not offer it for 2.12 until a game run confirms it. |
+| Game controls, Rust input (`MAG_GAME_CONTROLS`, `MAG_INPUT_RUST`) | Accepted on Windows and Linux for on-foot gameplay, with the 2.12 table and seams of [native-controls.md](native-controls.md) 2.4 and 3.1: prepare the lift with `tools/v212_controls_hooks.py`. HUD routes, aim assist and button prompts stay native. The Rust input engine binds no address. Off by default, and the installer does not offer it for 2.12 until a game run confirms it. |
 | Native Edge geometry, render adapter and frontend | Rejected: address-bound. |
 | `MAG_EXTENSIONS`, v1 lift hooks | Rejected. |
 | `MAG_TRACE_FRONTEND` | Ported with its own 2.12 seam table (below). |

@@ -16,14 +16,19 @@ if(MAG_RETAIL_TARGET STREQUAL "retail-v2.12")
     set(MAG_RETAIL_V212 TRUE)
     # Address-bound adapters stay rejected until a separately qualified 2.12 seam table exists.
     # MAG_VOICE is image-agnostic (HLE cellVoice handlers, no title addresses) and is accepted;
-    # its push to talk still needs MAG_GAME_CONTROLS, so a 2.12 voice build is receive-only.
+    # its push to talk needs MAG_GAME_CONTROLS. MAG_INPUT_RUST is image-agnostic. MAG_GAME_CONTROLS
+    # has the 2.12 on-foot seam table (tools/v212_controls_hooks.py), checked by MagControls.cmake.
     foreach(_unported MAG_RENDER_FRONTEND_RUST MAG_RENDER_FRONTEND_NATIVE MAG_RENDER_ADAPTER
             MAG_RENDER_ADAPTER_SHADOW_VIEW MAG_RENDER_ADAPTER_COHORT MAG_RENDER_ADAPTER_UI_HANDOFF
-            MAG_GAME_CONTROLS MAG_NATIVE_EDGEGEOM MAG_INPUT_RUST)
+            MAG_NATIVE_EDGEGEOM)
         if(${_unported})
             message(FATAL_ERROR "${_unported} is not ported to retail-v2.12")
         endif()
     endforeach()
+    if(MAG_GAME_CONTROLS AND APPLE)
+        # The macOS desktop capture comes with MAG Settings, which the 2.12 build does not have yet.
+        message(FATAL_ERROR "MAG_GAME_CONTROLS on retail-v2.12 needs the Windows or Linux desktop capture")
+    endif()
     if(MAG_EXTENSIONS)
         message(FATAL_ERROR "MAG_EXTENSIONS are not ported to retail-v2.12")
     endif()

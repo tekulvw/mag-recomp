@@ -108,6 +108,32 @@ class GameControlsBuild(unittest.TestCase):
         else:
             self.assertEqual(names & self.DESKTOP_BACKENDS, {'player_input_desktop_sdl.cpp'})
 
+    V212_TOOLS = ('tools/render_hooks/common.py', 'tools/render_hooks/controls.py', 'tools/v212_controls_hooks.py')
+
+    def record_v212(self, target='retail-v2.12', tools=None):
+        hooks = dict(schema_version=1, stages=['controls'], target=target, changed_outputs=['ppu_recomp_001.cpp'],
+                     tools=tools or {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in self.V212_TOOLS})
+        (self.recomp / 'provenance.json').write_text(json.dumps({'status': 'complete', 'v212_controls_hooks': hooks}))
+
+    def test_v212_needs_its_own_controls_record(self):
+        options = ('-DMAG_GAME_CONTROLS=ON', '-DMAG_INPUT_RUST=ON', '-DMAG_RETAIL_V212=TRUE', '-DMAG_GAME_CONTROLS_DESKTOP=sdl')
+        self.record()  # A v1.0 preparation is not a 2.12 one.
+        self.assertIn('tools/v212_controls_hooks.py', self.configure(*options, expected=1).stderr)
+        self.record_v212(target='retail-v1.0')
+        self.assertIn('not for retail-v2.12', self.configure(*options, expected=1).stderr)
+        self.record_v212(tools={name: '0' * 64 for name in self.V212_TOOLS})
+        self.assertIn('prepared by a different', self.configure(*options, expected=1).stderr)
+        self.record_v212()
+        self.configure(*options)
+        report = self.report()
+        self.assertEqual(report['lifted'], 'ppu_recomp_000.cpp:NOTFOUND;ppu_recomp_001.cpp:MAG_GAME_CONTROLS_HOOKS=1')
+        self.assertIn(str(ROOT / 'src/game_controls/mag_game_controls_adapter.cpp'), report['sources'].split(';'))
+
+    def test_v1_build_ignores_a_v212_record(self):
+        self.record_v212()
+        self.assertIn('--stage controls',
+                      self.configure('-DMAG_GAME_CONTROLS=ON', '-DMAG_INPUT_RUST=ON', expected=1).stderr)
+
     def test_sdl_desktop_backend_renames_only_the_sdk_seams(self):
         self.record()
         self.configure('-DMAG_GAME_CONTROLS=ON', '-DMAG_INPUT_RUST=ON', '-DMAG_GAME_CONTROLS_DESKTOP=sdl')

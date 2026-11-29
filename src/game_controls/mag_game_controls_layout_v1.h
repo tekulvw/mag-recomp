@@ -8,6 +8,8 @@
  * and element tables for the unit that defines MAG_GAME_CONTROLS_LAYOUT_TABLES (the readers). */
 #ifndef MAG_GAME_CONTROLS_LAYOUT_V1_SCALARS
 #define MAG_GAME_CONTROLS_LAYOUT_V1_SCALARS
+// UI routes (5.4, 5.5): the UI manager's packages and elements are qualified for this image.
+#define MAG_GAME_CONTROLS_UI_ROUTES 1
 #include "mag_game_controls_mouse_aim.h"
 #include <cstdint>
 
@@ -32,6 +34,10 @@ constexpr uint32_t ProcessingCurrent = 0x2F0, ProcessingDeferred = 0x2F4;
 
 // ---- Vtables, descriptors and movement states (2.2) ----
 constexpr uint32_t BaseHandlerVtable = 0x01A57350;
+// A handler vtable's slots holding its update and control-callback descriptors.
+constexpr uint32_t HandlerUpdateSlot = 8, HandlerCallbackSlot = 12;
+// Movement states are named by (id, vtable) pairs.
+constexpr bool StateIdsQualified = true;
 // The movement state a local player has before the first spawn of a match: the pre-battle lobby
 // and the first deploy screen (docs/native-controls.md, 2.2). Never seen once the player spawned.
 constexpr uint8_t PreSpawnStateId = 0;
@@ -48,6 +54,10 @@ constexpr uint32_t CameraVtable = 0x01A644E0;
 constexpr uint32_t CameraTarget = 0x22C, CameraAssistRecord = 0x1A0;
 // Caller return addresses of the two angle-rate helpers (section 3).
 constexpr uint64_t BasicYawCaller = 0x0061E7B4, SprintYawCaller = 0x00675CF0, SprintPitchCaller = 0x00676D78;
+// The register holding the actor at SprintPitchDamage (section 3).
+constexpr int SprintPitchDamageActor = 29;
+// The UI manager's embedded handler is registered exactly once (5.5).
+constexpr bool UiHandlerRegistered = true;
 
 // ---- Record fields (2.2) ----
 // Actor fields.

@@ -39,8 +39,8 @@ time; the hooks then cost one null check each.
 The addresses, vtables, descriptors, caller return addresses and record offsets below are kept in
 one layout table per engine image. For retail v1.0 that is
 `src/game_controls/mag_game_controls_layout_v1.h`, and `mag_game_controls_layout.h` selects the
-table of the image being built. Another image gets its own table, qualified with its own evidence;
-until it has one, a build for it fails rather than fall back to the v1.0 values.
+table of the image being built. Another image gets its own table, qualified with its own evidence,
+and never falls back to the v1.0 values: retail 2.12 has one for on-foot gameplay (2.4).
 
 ### 2.1 Fixed objects
 
@@ -376,6 +376,48 @@ Look tokens (the four look-axis channels): `0xC8A3E21D` (turnleft), `0x941734A2`
 
 The catalog, default bindings and profile validation live in `mag_game_controls_catalog.{h,cpp}`.
 
+### 2.4 Retail 2.12 (on-foot)
+
+The retail 2.12 engine image (ELF SHA-256 `705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3`)
+has its own table, `src/game_controls/mag_game_controls_layout_v212.h`, for on-foot gameplay. Each
+value was qualified on the 2.12 image: fixed objects through the 2.12 statements that load them in
+functions whose statements align with the v1.0 ones, vtables by their class identities, offsets
+by the 2.12 statements that read them. Values not listed here are the v1.0 ones, re-checked.
+
+| Name | 2.12 address or offset | v1.0 |
+| --- | --- | --- |
+| Object manager | `0x01784290` (`+0x44` local actor handle) | `0x01FB3D90` |
+| Actor pool pointer | `0x01680370` (actor `i` at `pool+0x28+4*i`) | `0x01D39078` |
+| Input manager | `0x01789360` (handler list `+0x2C`, channel values `+0x7F0`) | `0x01FB8E60`, `+0x7E0` |
+| Pause state | `0x0171F110`, u32 at `+0xBD0` | `0x01DC8100`, `+0x9C0` |
+| Input processing state | `0x01705F20`, `+0x368` handler, `+0x36C` deferral flag | `0x01DB3B18`, `+0x2F0`, `+0x2F4` |
+| Actor remote flag | actor `+0x6B8` | `+0x6B4` |
+| Base handler vtable | `0x0154A5B0`; update descriptor at vtable `+0xC` (`0x00325268`, TOC `0x015FC994`), control callback at `+0x10` | `0x01A57350`, `+8`, `+12` |
+| Actor vtables | `0x01539278`, `0x01560CB0` | |
+| Controller vtables | `0x01560948`, `0x015609B0` | |
+| Logic vtable | `0x01560B30` | |
+| Basic, jump/fall, prone, sprint states | `0x01563D68`, `0x015631C0`, `0x01563B70`, `0x01561CC0` | |
+| Pre-spawn, awaiting-spawn, downed states | `0x01562DD0`, `0x01562200`, `0x015635B0` | |
+| UI handler | vtable `0x0154B758`, update descriptor `0x015AD828` = (`0x00CDE9F4`, TOC) | |
+
+Differences in behaviour, all of them fail-closed toward the native path:
+
+- **State ids.** The 2.12 states take their ids at run time, so the table does not qualify them:
+  a movement state is named by its vtable alone. The census (section 4) prints the ids.
+- **No UI routes.** The 2.12 UI keeps its packages in a list and its elements in pointer arrays;
+  that layout is not qualified. So 5.4 is only "not paused": gameplay is allowed with no routes,
+  and no HUD element takes host input. 5.5 lists the registered handlers only: the UI handler is
+  known by its vtable and update descriptor, is not listed, and may be registered once at most.
+  In-match menus keep the rules that need no UI reading: a disabled player handler, the spawn
+  screens' states (8.2) and a menu holding look (7.2) leave the keyboard pad live.
+- **Aim assist and button prompts stay native.** The 2.12 assist record grew and the prompt seam
+  is not matched, so neither has a seam (3.1): assist stays on for keyboard and mouse, and prompts
+  show the PlayStation icons.
+- **Sprint pitch damage** has no register holding the actor (3.1); the observed sprint pitch rate
+  scope already names it.
+- Builds: Windows and Linux only. The macOS desktop capture comes with MAG Settings, which the 2.12
+  build does not have yet, so configuring `MAG_GAME_CONTROLS` there fails.
+
 ## 3. Seams
 
 The hook stage `controls` of `tools/render_hooks/prepare.py` adds one guarded call per seam to the
@@ -423,6 +465,32 @@ consumer when `lr` is `0x00676D78`.
 
 The stage also pins, without changing them, three UI functions whose behaviour the eligibility
 rules in section 5 depend on (`002726B8`, `0026F91C`, `0023F108`).
+
+### 3.1 Retail 2.12 seams
+
+`tools/v212_controls_hooks.py` prepares a 2.12 lift (by the `lifter-ppu-v212` lifter) with the same
+events, pinned by the SHA-256 of each 2.12 lifted body. Its record `v212_controls_hooks` is what
+`MAG_GAME_CONTROLS` checks on a 2.12 build. Registers are those of the table above unless stated.
+
+| Event | 2.12 function | Seam |
+| --- | --- | --- |
+| `OuterEnter` / `OuterExit` | `000190D4` | entry/exit |
+| `PollEnter` / `PollExit` | `0032C670` | entry/exit (the poll's body after its prologue, entered once per poll) |
+| `SampleSeal` | `0032C670` | point, after label `0032CAF8`, where every pad-reading path joins |
+| `HandlerEnter` / `HandlerExit`, `ControlLoop`, `ControlRecognize`, `ControlCallback` | `00325268` | entry/exit; after label `00325314`; before the call returning to `00325384` (continuation `0032543C`); before the event-bits store at r29 `+0x18` |
+| `HandlerRemove` | `00322FAC` | entry/exit, entry r4 handler |
+| `HandlerDestroy` | `0032B308`, `0032D51C` | entry/exit |
+| `HandlerConstruct` | `003272F8` | entry/exit |
+| `HandlerAdd` | `00322248` | entry/exit |
+| `HandlerRefresh` | `00325834` | entry/exit (also the base vtable's `+8` slot on 2.12) |
+| `ActorEnter` / `ActorExit`, `Prepare` | `00575DA4` | entry/exit; after the call returning to `00575F68` |
+| `YawRateEnter` / exit, `YawDamage` | `00575320` | entry/exit; before f31 is scaled by the damage multiplier in f1 |
+| `SprintPitchRateEnter` / exit, `SprintPitchDamage` | `00525474` | entry/exit; before f31 is scaled by f1. No register holds the actor |
+| `BasicYaw`, `BasicPitch` | `0056BEF8` | before the first read of the yaw request (f13 from r3 `+0x188`); before the magnitude of the pitch request f31 is taken (r31 actor, f1 damage multiplier) |
+| `SprintPitch`, `SprintYaw` | `0059C684` | before the calls returning to `0059C724` and `0059C744` |
+
+Caller return addresses on 2.12: basic yaw `0x00575684`, sprint yaw `0x0059CD44`, sprint pitch
+`0x0059C6CC`. No assist or prompt seam is installed, and no UI function is pinned.
 
 ## 4. Runtime lifetime
 

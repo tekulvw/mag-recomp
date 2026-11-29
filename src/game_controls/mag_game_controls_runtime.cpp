@@ -222,6 +222,10 @@ void start(const char*) {
     mag_game_controls_install_hooks(hook);
     running.store(true, std::memory_order_release);
     std::fprintf(stderr, "[game-controls] registered; controller sticks keep the native response; awaiting the local player\n");
+#if defined(MAG_RETAIL_V212)
+    // docs/native-controls.md, 2.4: what the 2.12 table leaves native.
+    std::fprintf(stderr, "[game-controls] retail 2.12: on-foot only; HUD routes, aim assist and button prompts stay native\n");
+#endif
 }
 void stop() {
     running.store(false, std::memory_order_release);

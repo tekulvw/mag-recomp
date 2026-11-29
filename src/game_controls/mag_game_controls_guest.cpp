@@ -9,7 +9,10 @@
 using namespace mag_guest;
 
 namespace {
-constexpr unsigned MaxListNodes = 256, MaxPackages = 256, MaxElementRecords = 2048;
+constexpr unsigned MaxListNodes = 256;
+#if MAG_GAME_CONTROLS_UI_ROUTES
+constexpr unsigned MaxPackages = 256, MaxElementRecords = 2048;
+#endif
 
 template <class T, size_t N>
 bool contains(const T (&values)[N], T value) {
@@ -48,7 +51,7 @@ bool descriptor_is(MagGuestReads& r, uint64_t slot, uint32_t entry, uint32_t toc
 
 bool base_update(MagGuestReads& r, uint32_t handler) {
     const auto vtable = r.u32(handler);
-    return vtable && mag_guest_pointer_like(*vtable) && descriptor_is(r, uint64_t(*vtable) + 8, BaseUpdateEntry, SharedToc);
+    return vtable && mag_guest_pointer_like(*vtable) && descriptor_is(r, uint64_t(*vtable) + HandlerUpdateSlot, BaseUpdateEntry, SharedToc);
 }
 
 std::optional<std::vector<MagGuestControl>> watched_controls(MagGuestReads& r, uint32_t handler) {
@@ -100,6 +103,13 @@ bool equals(const std::optional<T>& value, T expected) {
     return value && *value == expected;
 }
 
+// Whether a state's id matches; a table without qualified state ids names each movement state by
+// its vtable alone (2.2).
+constexpr bool state_is(uint8_t a, uint8_t b) {
+    if constexpr (StateIdsQualified) return a == b;
+    else return true;
+}
+
 std::optional<MagGuestOwner> resolve_owner(MagGuestReads& r, uint32_t handler, bool allow_disabled) {
     if (!mag_guest_pointer_like(handler) || handler < 0x1000C) return {};
     MagGuestOwner owner;
@@ -141,17 +151,18 @@ std::optional<MagGuestOwner> resolve_owner(MagGuestReads& r, uint32_t handler, b
         !equals(r.u32(uint64_t(owner.state) + 4), owner.actor))
         return {};
     owner.state_id = *state_id;
-    owner.pre_spawn = (*state_id == PreSpawnStateId && *state_vtable == PreSpawnStateVtable) ||
-                      (*state_id == AwaitingSpawnStateId && *state_vtable == AwaitingSpawnStateVtable);
-    owner.downed = *state_id == DownedStateId && *state_vtable == DownedStateVtable;
+    owner.pre_spawn = (state_is(*state_id, PreSpawnStateId) && *state_vtable == PreSpawnStateVtable) ||
+                      (state_is(*state_id, AwaitingSpawnStateId) && *state_vtable == AwaitingSpawnStateVtable);
+    owner.downed = state_is(*state_id, DownedStateId) && *state_vtable == DownedStateVtable;
     for (const auto& supported : MouseStates)
-        if (supported.id == *state_id && supported.vtable == *state_vtable) {
+        if (state_is(supported.id, *state_id) && supported.vtable == *state_vtable) {
             owner.mouse_supported = true;
             owner.aim = supported.aim;
         }
     return owner;
 }
 
+#if MAG_GAME_CONTROLS_UI_ROUTES
 // Visits the element of every active record in every active UI package (5.4 and 5.5 bounds).
 // Returns false when the package or element vectors are malformed or `visit` rejects an element.
 template <class Visit>
@@ -200,7 +211,7 @@ bool gameplay_element(MagGuestReads& r, uint32_t element, std::vector<uint32_t>&
     const auto primary = r.u32(element), secondary = r.u32(uint64_t(element) + 4);
     if (!primary || !secondary) return false;
     const auto* type = element_type(*primary, *secondary);
-    if (!type || !descriptor_is(r, uint64_t(*secondary) + 8, BaseUpdateEntry, SharedToc)) return false;
+    if (!type || !descriptor_is(r, uint64_t(*secondary) + HandlerUpdateSlot, BaseUpdateEntry, SharedToc)) return false;
     const uint64_t handler = uint64_t(element) + 4;
     const auto enabled = r.u8(handler + HandlerEnabled);
     if (!enabled) return false;
@@ -208,7 +219,7 @@ bool gameplay_element(MagGuestReads& r, uint32_t element, std::vector<uint32_t>&
     const auto fixed = r.u32(handler + HandlerFixedMask), mapped = r.u32(handler + HandlerMappedMask);
     if (!fixed || !mapped) return false;
     if (type->kind == ElementKind::Scripted) {
-        if (!descriptor_is(r, uint64_t(*secondary) + 12, ScriptedCallbackEntry, SharedToc, ScriptedCallbackDescriptor) ||
+        if (!descriptor_is(r, uint64_t(*secondary) + HandlerCallbackSlot, ScriptedCallbackEntry, SharedToc, ScriptedCallbackDescriptor) ||
             !list_nodes(r, uint32_t(handler + HandlerList)))
             return false;
         routes.push_back(uint32_t(handler));
@@ -217,6 +228,7 @@ bool gameplay_element(MagGuestReads& r, uint32_t element, std::vector<uint32_t>&
     const uint64_t head = handler + HandlerList;
     return equals(r.u32(head), uint32_t(head)) && equals(r.u32(head + 4), uint32_t(head)) && !*fixed && !*mapped;
 }
+#endif  // MAG_GAME_CONTROLS_UI_ROUTES
 
 // 5.5 base route: accepted when disabled, listed once when enabled with readable list and masks.
 bool base_route(MagGuestReads& r, uint32_t handler, std::vector<uint32_t>& listed) {
@@ -355,8 +367,12 @@ std::optional<std::vector<uint32_t>> MagGameControlsGuest::gameplay_routes() con
     auto r = reads();
     if (!equals(r.u32(PauseState + PauseStatePaused), 0u)) return {};
     std::vector<uint32_t> routes;
+#if MAG_GAME_CONTROLS_UI_ROUTES
     if (!visit_active_elements(r, 0xFFFFFFFF, [&](uint32_t element) { return gameplay_element(r, element, routes); }))
         return {};
+#endif
+    // Without UI routes (a table whose UI layout is not qualified) gameplay needs only no pause;
+    // the owner's own checks (5.1) and a menu's hold on look (7.2) still keep menus native.
     return routes;
 }
 
@@ -369,7 +385,8 @@ std::optional<std::vector<uint32_t>> MagGameControlsGuest::system_routes(std::ve
     for (uint32_t node : *nodes) {
         const auto handler = r.u32(uint64_t(node) + 8);
         if (!handler) return {};
-        if (*handler == UiHandler) {
+        // A table without the UI handler's address knows it by its vtable alone.
+        if (UiHandler ? *handler == UiHandler : equals(r.u32(*handler), UiHandlerVtable)) {
             ++ui_registrations;
             continue;
         }
@@ -377,13 +394,19 @@ std::optional<std::vector<uint32_t>> MagGameControlsGuest::system_routes(std::ve
             !base_route(r, *handler, listed))
             return {};
     }
-    if (ui_registrations != 1 || !equals(r.u32(UiHandler), UiHandlerVtable) ||
-        !descriptor_is(r, uint64_t(UiHandlerVtable) + 8, UiUpdateEntry, SharedToc, UiUpdateDescriptor))
+    if constexpr (UiHandlerRegistered) {
+        if (ui_registrations != 1 || !equals(r.u32(UiHandler), UiHandlerVtable)) return {};
+    } else if (ui_registrations > 1) {
+        return {};
+    }
+    if (!descriptor_is(r, uint64_t(UiHandlerVtable) + HandlerUpdateSlot, UiUpdateEntry, SharedToc, UiUpdateDescriptor))
         return {};
     // The routes listed so far are the enabled handlers registered with the input manager.
     if (registered) registered->assign(listed.begin(), listed.end());
+#if MAG_GAME_CONTROLS_UI_ROUTES
     if (!visit_active_elements(r, 0xFFFFFFAB, [&](uint32_t element) { return base_route(r, element + 4, listed); }))
         return {};
+#endif
     return listed;
 }
 

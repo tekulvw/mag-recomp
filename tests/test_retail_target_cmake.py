@@ -1,6 +1,7 @@
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -36,12 +37,26 @@ class RetailTargetCmakeTests(unittest.TestCase):
         self.assertIn('selected=retail-v2.12', result.stdout)
 
     def test_v212_rejects_unported_adapter_switches(self):
-        for switch in ('MAG_RENDER_FRONTEND_RUST', 'MAG_RENDER_ADAPTER', 'MAG_GAME_CONTROLS',
-                       'MAG_NATIVE_EDGEGEOM', 'MAG_INPUT_RUST'):
+        for switch in ('MAG_RENDER_FRONTEND_RUST', 'MAG_RENDER_ADAPTER', 'MAG_NATIVE_EDGEGEOM'):
             with self.subTest(switch=switch):
                 result = self.configure_guard('retail-v2.12', experimental=True, extra=[f'-D{switch}=ON'])
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('not ported', result.stderr)
+
+    def test_v212_accepts_the_input_engine_and_qualified_controls(self):
+        cases = [['-DMAG_INPUT_RUST=ON']]
+        if sys.platform != 'darwin':
+            cases.append(['-DMAG_INPUT_RUST=ON', '-DMAG_GAME_CONTROLS=ON'])
+        for extra in cases:
+            with self.subTest(extra=extra):
+                result = self.configure_guard('retail-v2.12', experimental=True, extra=extra)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS host check')
+    def test_v212_controls_refuse_the_macos_capture(self):
+        result = self.configure_guard('retail-v2.12', experimental=True, extra=['-DMAG_GAME_CONTROLS=ON'])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Windows or Linux desktop', result.stderr)
 
     def test_v212_accepts_image_agnostic_voice(self):
         result = self.configure_guard('retail-v2.12', experimental=True, extra=['-DMAG_VOICE=ON'])

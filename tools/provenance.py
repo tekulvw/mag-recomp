@@ -19,8 +19,10 @@ def validate_v212_lift_extensions(record: dict, elf_hash: str, *, require_nonloc
     from tools.v212_ppu_coherent_reads import KEY as coherent_key, validate_record as validate_coherent_record
     if coherent_key in record:validate_coherent_record(record[coherent_key],elf_hash)
     movie_key='v212_movie_picture_hooks'
-    if any(value for key,value in record.items() if 'hooks' in key and key != movie_key):
+    from tools.v212_controls_hooks import KEY as controls_key, validate_record as validate_controls_record
+    if any(value for key,value in record.items() if 'hooks' in key and key not in (movie_key, controls_key)):
         raise ValueError('2.12 cannot use stale v1 lift hooks')
+    if controls_key in record:validate_controls_record(record[controls_key],elf_hash)
     if movie_key in record:
         from tools.v212_movie_picture_hooks import validate_record as validate_movie_record
         validate_movie_record(record[movie_key],elf_hash)
