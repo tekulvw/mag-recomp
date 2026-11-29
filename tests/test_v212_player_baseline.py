@@ -22,7 +22,7 @@ class PlayerEnvironmentTests(unittest.TestCase):
         self.assertEqual(env['PS3_HLE_UNRESOLVED'],'halt')
         self.assertEqual(env['PS3_SYSCALL_UNRESOLVED'],'halt')
         self.assertEqual(env['HOME'],'/private/userdata/home')
-        self.assertEqual(env['PS3_GAMEDATA_ROOT'],'/private/userdata/home/gamedata')
+        self.assertEqual(env['PS3_GAMEDATA_ROOT'],str(Path('/private/userdata')/'home'/'gamedata'))
         self.assertEqual(env['SDL_AUDIODRIVER'],'dummy')
         self.assertEqual(env['PS3RECOMP_AUDIO_DUMMY_CLOCK'],'1')
         for name in ('MAG_NATIVE_CONSUMER','PPU_WWATCH','MAG_TRACE_NETWORK','PS3_NET_TRACE',
@@ -73,6 +73,7 @@ class ConnectedPlayerTests(unittest.TestCase):
         from tests import test_v212_connected_harness as fixtures
         owner=fixtures.ConnectedHarnessTests();self.addCleanup(owner.doCleanups)
         checks="""import os
+from pathlib import Path
 assert 'PS3RECOMP_METAL_FRAME_DUMP' not in os.environ
 assert 'MAG_NATIVE_CONSUMER' not in os.environ
 assert 'PPU_WWATCH' not in os.environ
@@ -80,7 +81,7 @@ assert 'MAG_TRACE_NETWORK' not in os.environ and 'PS3_NET_TRACE' not in os.envir
 assert os.environ['PS3RECOMP_AUDIO_DUMMY_CLOCK']=='1'
 assert os.environ['PS3RECOMP_GCM_CHECKED_REF']=='1'
 assert '/connected/userdata/home' in os.environ['HOME']
-assert os.environ['PS3_GAMEDATA_ROOT'].endswith('/home/gamedata')
+assert os.environ['PS3_GAMEDATA_ROOT'].endswith(str(Path('/')/'home'/'gamedata'))
 """
         f=owner.fixture(engine_code=checks,launcher_tail=checks)
         digest=player.sha256_file(player.ROOT/'src/mag_runtime_defaults.h')
