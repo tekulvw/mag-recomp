@@ -20,7 +20,23 @@ FORM = ['src/player_settings_form.cpp', 'src/player_report_request.cpp', 'src/pl
         'src/player_portal.cpp', 'src/player_server_overlay_portable.cpp',
         'src/player_archive.cpp', 'src/player_inflate.cpp', 'src/player_sha256.cpp',
         'src/player_controls_settings.cpp', 'src/player_controls_store.cpp', 'src/player_controls_rust.cpp',
-        'src/player_preferences_file.cpp']
+        'src/player_preferences_file.cpp', 'src/player_update.cpp']
+# The update check's Ed25519 (vendored Monocypher, C): compiled apart, as CMake does.
+MONOCYPHER = ['src/third_party/monocypher/monocypher.c', 'src/third_party/monocypher/monocypher-ed25519.c']
+
+
+def monocypher_objects(folder, clang_cl=None):
+    objects = []
+    for source in MONOCYPHER:
+        if clang_cl:
+            target = Path(folder) / (Path(source).stem + '.obj')
+            subprocess.run([clang_cl, '/nologo', '/c', '/TC', '/w', '/MT', str(ROOT / source), '/Fo' + str(target)], check=True, timeout=120)
+        else:
+            target = Path(folder) / (Path(source).stem + '.o')
+            compiler = shutil.which('cc') or shutil.which('clang') or shutil.which('gcc')
+            subprocess.run([compiler, '-O1', '-w', '-c', str(ROOT / source), '-o', str(target)], check=True, timeout=120)
+        objects.append(str(target))
+    return objects
 
 
 def sdl_flags():
@@ -64,7 +80,7 @@ class SdlSettingsPanelTests(unittest.TestCase):
                         str(ROOT / 'tests/player_settings_window.cpp'), str(ROOT / 'src/player_settings_sdl.cpp'),
                         str(ROOT / 'src/player_settings_sdl_x11.cpp'),
                         str(ROOT / 'src/player_settings_account.cpp'), str(ROOT / 'src/player_settings_debug.cpp'),
-                        *[str(ROOT / s) for s in FORM], str(cls.root / 'cargo/release/libmag_input.a'),
+                        *[str(ROOT / s) for s in FORM], *monocypher_objects(cls.root), str(cls.root / 'cargo/release/libmag_input.a'),
                         *[f for f in cls.sdl if f.startswith(('-l', '-L', '-Wl'))], *link, '-o', str(cls.binary)],
                        check=True, timeout=300)
 
@@ -159,7 +175,7 @@ class Win32SettingsWindowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             sources = ('src/player_settings_win32.cpp', 'src/player_settings_session.cpp', 'src/player_settings_form.cpp',
                        'src/player_settings_account.cpp', 'src/player_report_request.cpp', 'src/player_settings_debug.cpp',
-                       'tests/player_settings_win32_driver.cpp')
+                       'src/player_update.cpp', 'tests/player_settings_win32_driver.cpp')
             for source in sources:
                 for controls in ([], ['-DMAG_PLAYER_SETTINGS_CONTROLS=1', '-DMAG_PLAYER_INPUT_HOLD=1',
                                       '-DMAG_PLAYER_RENDER_SCALE_SUPPORTED=1', '-DMAG_PLAYER_VOICE_SUPPORTED=1']):
@@ -190,6 +206,7 @@ class Win32SettingsWindowTests(unittest.TestCase):
                             '/D_CRT_SECURE_NO_WARNINGS', '/I' + str(ROOT / 'src'), '/I' + str(root),
                             str(ROOT / 'tests/player_settings_win32_driver.cpp'), str(ROOT / 'src/player_settings_win32.cpp'),
                             str(ROOT / 'src/player_settings_account.cpp'), str(ROOT / 'src/player_settings_debug.cpp'), str(root / 'map.obj'), *[str(ROOT / s) for s in FORM],
+                            *monocypher_objects(root, compiler),
                             '/Fo' + str(root) + '\\', '/Fe' + str(binary), '/link', '/SUBSYSTEM:CONSOLE', str(root / 'cargo/release/mag_input.lib'),
                             'user32.lib', 'gdi32.lib', 'comctl32.lib', 'xinput.lib', 'shell32.lib', 'userenv.lib', 'ws2_32.lib',
                             'bcrypt.lib', 'ntdll.lib', 'advapi32.lib', 'dbghelp.lib'], check=True, timeout=300)

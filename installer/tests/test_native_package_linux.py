@@ -189,7 +189,7 @@ int main(void) {
             self.assertEqual(check.returncode,1);self.assertIn('identity changed',check.stderr)
             self.assertFalse((install/'launch-error.log').exists())
 
-    def install_fixture(self, root, game_source):
+    def install_fixture(self, root, game_source, config=None):
         """A packaged MAG whose launcher and engine are this synthetic C program."""
         # The build workspace sits beside the MAG folder, never inside it.
         install=root/'install';install.mkdir();workspace=self.fixture(root/'build')
@@ -210,7 +210,7 @@ int main(void) {
             manifest['images'][image]['elf_sha256']=digest(elfpath)
         manifest['images']['mage_g']['source_sha256']=digest(disc/'bin/mage_g.self')
         (workspace/'profiles/retail-v1.0.json').write_text(json.dumps(manifest))
-        package({'host':'linux-x86_64'},workspace,install/'MAG')
+        package(config or {'host':'linux-x86_64'},workspace,install/'MAG')
         return install
 
     # A launcher and engine stand-in that records each phase's ticket and name, then hands off.
@@ -293,6 +293,53 @@ int main(int argc,char** argv) {
             self.assertEqual(run.returncode, 23, run.stderr)
             self.assertEqual(calls, ['setup - skip=1 settings=1', 'launcher skip=1', 'setup --notice=player-name skip=1 settings=1',
                                      'launcher skip=1', 'engine skip=0'])
+
+    @unittest.skipUnless(sys.platform=='linux','requires Linux ELF loader and OpenSSL development headers')
+    def test_native_supervisor_hands_setup_the_update_check(self):
+        """A release build's `updates` block reaches the settings window at setup only (src/player_update.h);
+        --no-prompt and MAG_SKIP_SETUP never see it, MAG_UPDATE_CHECK=0 is passed on, and a build without
+        the block has no update check at all."""
+        source = r"""
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+int main(int argc,char** argv) {
+ const char* home=getenv("HOME");char path[4096];snprintf(path,sizeof path,"%s/calls.txt",home);
+ FILE* f=fopen(path,"a");if(!f)return 60;
+ const char* config=getenv("MAG_UPDATE_CONFIG");const char* check=getenv("MAG_UPDATE_CHECK");
+ fprintf(f,"%s config=%s check=%s\n",argc>1&&!strcmp(argv[1],"--mag-player-settings-setup")?"setup":"game",config?config:"-",check?check:"-");
+ fclose(f);return argc>1?0:23;
+}
+"""
+        updates = {'repository': 'tekulvw/mag-recomp', 'api': 'https://api.github.com', 'keys': ['RWQ' + 'A' * 53]}
+        for block in (updates, None):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                install = self.install_fixture(root, source, {'host': 'linux-x86_64', **({'updates': block} if block else {})})
+                runtime = json.loads((install / 'MAG/resources/runtime.json').read_text())
+                base = {k: v for k, v in os.environ.items() if not k.startswith(('MAG_UPDATE', 'MAG_SKIP')) and k not in ('DISPLAY', 'WAYLAND_DISPLAY')}
+                base['XDG_CONFIG_HOME'] = str(root / 'config')
+
+                def launch(*args, **extra):
+                    calls = install / 'home/calls.txt'
+                    calls.unlink(missing_ok=True)
+                    subprocess.run([str(install / 'MAG/MAG'), *args], env={**base, **extra}, capture_output=True, text=True, timeout=30)
+                    return calls.read_text().splitlines() if calls.exists() else []
+
+                if block is None:
+                    self.assertNotIn('updates', runtime)
+                    self.assertTrue(all('config=-' in line for line in launch(DISPLAY=':fixture')))
+                    continue
+                expected = {**updates, 'platform': 'linux-x86_64', 'version': runtime['version']}
+                self.assertEqual(runtime['updates'], expected)
+                calls = launch(DISPLAY=':fixture')
+                self.assertTrue(calls[0].startswith('setup config={'), calls)
+                self.assertEqual(json.loads(calls[0].split('config=', 1)[1].rsplit(' check=', 1)[0]), expected)
+                self.assertTrue(launch(DISPLAY=':fixture', MAG_UPDATE_CHECK='0')[0].endswith('check=0'))
+                # A caller's own MAG_UPDATE_CONFIG never reaches the game, and automation never checks.
+                for args, extra in ((['--no-prompt'], {}), ([], {'MAG_SKIP_SETUP': '1'})):
+                    calls = launch(*args, DISPLAY=':fixture', MAG_UPDATE_CONFIG='{"api":"http://evil.example"}', **extra)
+                    self.assertTrue(calls and all('config=-' in line for line in calls), (args, calls))
 
     # A launcher and engine stand-in that records the input method variables each phase receives.
     INPUT_METHOD_RECORDER=r'''

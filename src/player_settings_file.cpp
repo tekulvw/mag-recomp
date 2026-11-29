@@ -241,6 +241,7 @@ bool mag::parse_portable_settings(const std::string &json, PortableSettings &set
         !text("display_mode", parsed.display_mode) || !number("output_width", parsed.output_width) ||
         !number("output_height", parsed.output_height) || !number("render_scale", parsed.render_scale) ||
         !text("anti_aliasing", parsed.anti_aliasing) || !flag("send_reports", parsed.send_reports) ||
+        !flag("check_updates", parsed.check_updates) ||
         !text("voice_chat", parsed.voice_chat) || !number("voice_volume", parsed.voice_volume) ||
         !text("voice_input", parsed.voice_input))
         return false;
@@ -267,6 +268,7 @@ std::string mag::format_portable_settings(const PortableSettings &s) {
            (s.render_scale == 100 ? std::string() : ",\n  \"render_scale\": " + std::to_string(s.render_scale)) +
            (s.anti_aliasing == "off" ? std::string() : ",\n  \"anti_aliasing\": " + quoted(s.anti_aliasing)) +
            (s.send_reports ? std::string() : ",\n  \"send_reports\": false") +
+           (s.check_updates ? std::string() : ",\n  \"check_updates\": false") +
            (s.voice_chat == "off" ? std::string() : ",\n  \"voice_chat\": " + quoted(s.voice_chat)) +
            (s.voice_volume == 100 ? std::string() : ",\n  \"voice_volume\": " + std::to_string(s.voice_volume)) +
            (s.voice_input.empty() ? std::string() : ",\n  \"voice_input\": " + quoted(s.voice_input)) + "\n}\n";

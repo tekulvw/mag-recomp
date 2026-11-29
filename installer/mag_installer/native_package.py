@@ -217,6 +217,14 @@ int main(int argc,char **argv) { @autoreleasepool {
  if(showSettings)env[@"MAG_PLAYER_SHOW_SETTINGS"]=@"1";else if(skipSetup)env[@"MAG_SKIP_SETUP"]=@"1";
  // MAG_SOCIAL=0 from the caller: no friends or presence (docs/player-social.md).
  const char *callerSocial=getenv("MAG_SOCIAL");if(callerSocial&&!strcmp(callerSocial,"0"))env[@"MAG_SOCIAL"]=@"0";
+ // The update check (src/player_update.h): a release build's `updates` block, for setup only;
+ // MAG_UPDATE_CHECK=0 from the caller turns it off for this launch.
+ {id updates=m[@"updates"];
+  if(!skipSetup&&[updates isKindOfClass:NSDictionary.class]){
+   NSData *data=[NSJSONSerialization dataWithJSONObject:updates options:NSJSONWritingSortedKeys error:nil];
+   NSString *text=data?[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]:nil;
+   if(text)env[@"MAG_UPDATE_CONFIG"]=text;
+   const char *check=getenv("MAG_UPDATE_CHECK");if(check&&!strcmp(check,"0"))env[@"MAG_UPDATE_CHECK"]=@"0";}}
  int result=run(launcher,launcherElf,logs,env,[logs stringByAppendingPathComponent:@"launcher.log"]);
  report.session.launcher_exit=result;
  if(result!=90){signInNotice(ownedOverlay,logs,skipSetup);return result;}
@@ -244,6 +252,24 @@ int main(int argc,char **argv) { @autoreleasepool {
 # What the supervisors of this installer do for an in-place update (installer update.py): the
 # --mag-verify-install check, and the session lock they hold while MAG runs. Recorded in runtime.json.
 SUPERVISOR_FEATURES = ['mag-verify-install', 'session-lock']
+
+
+def update_settings(config, workspace, platform):
+    """The app's `updates` block (runtime.json, and MAG_UPDATE_CONFIG for its settings window), or
+    None: only a build whose installer gave one (player_build.update_channel). Without it the app,
+    its receipts and its supervisor are exactly as before."""
+    block = config.get('updates')
+    if not isinstance(block, dict):
+        return None
+    return {**block, 'platform': platform, 'version': product_version(workspace)}
+
+
+def update_environment(updates):
+    """MAG_UPDATE_CONFIG's value: the block as compact ASCII JSON (src/player_update.h, parse_config)."""
+    text = json.dumps(updates, sort_keys=True, separators=(',', ':'))
+    if not text.isascii() or any(ord(c) < 32 for c in text):
+        raise InstallerError('The update configuration must be plain ASCII')
+    return text
 
 
 # Why MAG asks for the microphone (Info.plist NSMicrophoneUsageDescription).
@@ -415,6 +441,8 @@ def package(config, workspace, destination, token=None, events=None):
         if isinstance(config.get('build_options'), dict):
             # What this app was built with (no paths), so updating it keeps the same options.
             runtime['build_options'] = config['build_options']
+        if (updates := update_settings(config, workspace, 'macos-arm64')) is not None:
+            runtime['updates'] = updates  # the launcher hands it to the settings panel at setup
         for role, name in [('launcher','MagRecomp'),('engine','MagEngine')]:
             # A distinct package receipt binds transformed bytes and the build's
             # immutable source receipt; it does not rewrite the source build.

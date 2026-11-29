@@ -5,6 +5,7 @@
 #include "player_settings_debug.h"
 #include "player_settings_form.h"
 #include "player_settings_sdl_panel.h"
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -654,6 +655,84 @@ static void controls(const fs::path& folder) {
 // A screen shorter than the panel: the page scrolls between the segments and the footer, which
 // stay in the window. With no view height, or one the layout fits in, nothing moves.
 static bool same(const SDL_Rect& a, const SDL_Rect& b) { return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h; }
+// Updates (src/player_update.h): the row without an update configuration, the check_updates
+// setting, and the banner for a verified offer (cached in the state file; nothing is fetched).
+static void updates(const fs::path& folder) {
+    fs::create_directories(folder);
+    const fs::path settings = folder / "settings.json";
+    std::ofstream(settings) << "{\"server_address\": \"play.magtest.online\", \"player_name\": \"Rook_7\"}";
+    std::string error;
+    unsetenv("MAG_UPDATE_CONFIG");
+    SettingsWindowOptions setup;
+    setup.setup = true;
+    {
+        SettingsForm form;
+        CHECK(settings_form_load(settings, form, error) && form.check_updates);
+        SettingsPanel panel(form, settings, setup);
+        CHECK(panel.shown("check:updates") && panel.label("check:updates") == "On" && panel.enabled("check:updates"));
+        CHECK(panel.shown("button:check_now") && !panel.enabled("button:check_now") && !panel.shown("button:update_now"));
+        CHECK(panel.update_view().status == "Updates are not available in this build.");
+        click(panel, "check:updates");
+        CHECK(!form.check_updates && panel.enabled("button:apply"));
+        click(panel, "button:apply");
+        CHECK(read(settings).find("\"check_updates\": false") != std::string::npos);
+        PortableSettings stored;
+        bool exists = false;
+        CHECK(load_portable_settings(settings, stored, exists, error) && !stored.check_updates);
+        click(panel, "check:updates");
+        click(panel, "button:apply");
+        CHECK(read(settings).find("check_updates") == std::string::npos);
+    }
+    update::Config config;
+    config.platform = "linux-x86_64";
+    config.version = "0.15.1";
+    update::parse_version("0.15.1", config.current);
+    config.keys.resize(1);
+    const long long clock = (long long)std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    update::State offer;
+    offer.checked_version = "0.15.1";
+    offer.status = "available";
+    offer.tag = offer.latest_tag = "v0.16.0";
+    offer.page = "https://github.com/tekulvw/mag-recomp/releases/tag/v0.16.0";
+    offer.archive = "mag-installer-v0.16.0-linux-x86_64.tar.gz";
+    offer.archive_sha256 = std::string(64, 'a');
+    offer.sums_sha256 = std::string(64, 'b');
+    offer.last_check = clock;
+    offer.next_check = clock + 3600;
+    const fs::path state = folder / "update-state.json";
+    CHECK(update::save_state(state, offer, error));
+    auto checker = [&](bool in_setup) {
+        return std::make_unique<update::Checker>(config, state, in_setup, true, [] { return std::unique_ptr<portal::Transport>(); });
+    };
+    {
+        SettingsForm form;
+        CHECK(settings_form_load(settings, form, error));
+        SettingsPanel panel(form, settings, setup);
+        std::string opened;
+        panel.open_page = [&](const std::string& url) { opened = url; };
+        panel.set_updates(checker(true));
+        CHECK(panel.shown("button:update_now") && panel.label("button:update_now") == "Update now (about 20 minutes)");
+        CHECK(panel.update_view().title == "MAG 0.16.0 is available" && panel.shown("button:update_later"));
+        CHECK(panel.update_view().status == "MAG 0.16.0 is available (you have 0.15.1).");
+        click(panel, "button:update_now");
+        CHECK(opened == offer.page);
+        click(panel, "button:update_later");
+        CHECK(!panel.shown("button:update_now") && update::load_state(state).later_at > 0);
+    }
+    {
+        SettingsForm form;
+        CHECK(settings_form_load(settings, form, error));
+        update::State fresh = update::load_state(state);
+        fresh.later_at = 0;
+        CHECK(update::save_state(state, fresh, error));
+        SettingsPanel in_game(form, settings, SettingsWindowOptions{});
+        in_game.set_updates(checker(false));
+        CHECK(!in_game.shown("button:update_now") && !in_game.enabled("button:check_now"));
+        CHECK(in_game.update_view().status == "MAG 0.16.0 is available. It will be offered next time you start MAG.");
+    }
+}
+
 static void scrolling(const fs::path& folder) {
     fs::create_directories(folder);
     const fs::path settings = folder / "settings.json";
@@ -854,6 +933,7 @@ int main(int argc, char** argv) {
     general(folder / "general");
     general_apply(folder / "apply");
     debug(folder / "debug");
+    updates(folder / "updates");
     fs::create_directories(folder / "controls");
     controls(folder / "controls");
     scrolling(folder / "scrolling");  // after controls(): the catalog it registers gives a Controls page

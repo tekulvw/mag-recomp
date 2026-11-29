@@ -591,6 +591,9 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
                                for role, item in kit['sdks'].items()}}
             if managed.get('prefix'):
                 config['managed_prefix'] = str(managed['prefix'])
+            # The update check, for release installers only (none from preview or source installers).
+            if (updates := update_channel(source_tree, environ)) is not None:
+                config['updates'] = updates
             if controls:
                 # The pinned Rust toolchain, beside the other managed tools.
                 from .managed_tools import rust_toolchain
@@ -702,6 +705,89 @@ def _remember(cache, source, output, host, inputs, binding, app, stages, started
     except (OSError, InstallerError, KeyError, TypeError) as exc:
         events({'event': 'install-record-failed',
                 'message': f'Could not remember this build\'s inputs for later updates ({exc}). The next update asks for them.'})
+
+
+def installer_provenance():
+    """This frozen installer's PROVENANCE.json, or None (running from source)."""
+    if not getattr(sys, 'frozen', False):
+        return None
+    executable = Path(sys.executable).resolve()
+    for path in [executable.parent / 'PROVENANCE.json', *[parent / 'PROVENANCE.json' for parent in executable.parents[3:4]]]:
+        try:
+            data = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict):
+            return data
+    return None
+
+
+UPDATE_REPOSITORY = 'tekulvw/mag-recomp'
+UPDATE_API = 'https://api.github.com'
+
+
+def _update_keys(records):
+    """The base64 public keys of a key list (profiles/update-signing.json's `keys`), checked."""
+    import base64
+    import binascii
+    import re
+    if not isinstance(records, list) or len(records) > 8:
+        raise InstallerError('The update signing key list is invalid')
+    keys = []
+    for record in records:
+        key = record.get('public_key') if isinstance(record, dict) else record
+        try:
+            raw = base64.b64decode(key, validate=True) if isinstance(key, str) and re.fullmatch(r'[A-Za-z0-9+/=]{56}', key) else b''
+        except (binascii.Error, ValueError):
+            raw = b''
+        if len(raw) != 42 or raw[:2] != b'Ed':
+            raise InstallerError('An update signing key is not a minisign public key')
+        keys.append(key)
+    return keys
+
+
+def update_channel(source_tree, environ=None, provenance=None):
+    """The update check this build's app gets (docs/superpowers/specs/2026-11-28-launcher-updates-design.md,
+    "Inert outside release builds"), or None for none.
+
+    Only a release installer from tekulvw/mag-recomp gives one, with the keys of the kit's
+    profiles/update-signing.json (none listed: none). Preview and from-source installers give none,
+    except a lab's test channel: MAG_UPDATE_TEST_CHANNEL=<file> naming an API base on this computer
+    and its test keys, which a release installer refuses.
+    """
+    environ = os.environ if environ is None else environ
+    provenance = installer_provenance() if provenance is None else provenance
+    release = (isinstance(provenance, dict) and provenance.get('kind') == 'release'
+               and provenance.get('source_repository') == UPDATE_REPOSITORY)
+    test = environ.get('MAG_UPDATE_TEST_CHANNEL')
+    if test:
+        if release:
+            raise InstallerError('A release installer refuses MAG_UPDATE_TEST_CHANNEL; use a preview installer for update tests')
+        import re
+        try:
+            channel = json.loads(Path(test).read_text(encoding='utf-8'))
+        except (OSError, ValueError) as exc:
+            raise InstallerError(f'Cannot read the update test channel {test}: {exc}') from exc
+        api = channel.get('api') if isinstance(channel, dict) else None
+        if not isinstance(api, str) or not re.fullmatch(r'https?://(127\.0\.0\.1|localhost)(:[0-9]{1,5})?', api):
+            raise InstallerError('The update test channel needs an "api" on 127.0.0.1 or localhost, such as http://127.0.0.1:8080')
+        keys = _update_keys(channel.get('keys'))
+        if not keys:
+            raise InstallerError('The update test channel lists no test keys')
+        return {'repository': UPDATE_REPOSITORY, 'api': api, 'channel': 'test', 'keys': keys}
+    if not release:
+        return None
+    path = Path(source_tree) / 'profiles/update-signing.json'
+    try:
+        profile = json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        raise InstallerError(f'Cannot read {path}: {exc}') from exc
+    if not isinstance(profile, dict) or profile.get('repository', UPDATE_REPOSITORY) != UPDATE_REPOSITORY:
+        raise InstallerError('profiles/update-signing.json names another repository')
+    keys = _update_keys(profile.get('keys', []))
+    return {'repository': UPDATE_REPOSITORY, 'api': UPDATE_API, 'keys': keys} if keys else None
 
 
 def installer_version(root):

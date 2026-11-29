@@ -79,6 +79,7 @@ void settings_form_fill_general(SettingsForm& form, const PortableSettings& stor
     form.render_scale = index_of(mag_settings_render_scales, stored.render_scale);
     form.anti_aliasing = stored.anti_aliasing == "fxaa" ? 1 : 0;
     form.send_reports = stored.send_reports;
+    form.check_updates = stored.check_updates;
     form.voice_chat = stored.voice_chat == "ptt" ? 1 : 0;
     form.voice_volume = stored.voice_volume;
     form.voice_input = stored.voice_input;
@@ -126,6 +127,7 @@ bool settings_form_general_draft(const SettingsForm& form, PortableSettings& dra
     draft.render_scale = mag_settings_render_scales[std::clamp(form.render_scale, 0, MAG_SETTINGS_RENDER_SCALES - 1)];
     draft.anti_aliasing = mag_settings_anti_aliasing_values[std::clamp(form.anti_aliasing, 0, MAG_SETTINGS_ANTI_ALIASING_MODES - 1)];
     draft.send_reports = form.send_reports;
+    draft.check_updates = form.check_updates;
     draft.voice_chat = mag_settings_voice_values[std::clamp(form.voice_chat, 0, MAG_SETTINGS_VOICE_MODES - 1)];
     draft.voice_volume = std::clamp(form.voice_volume, 0, MAG_SETTINGS_VOICE_VOLUME_MAX);
     draft.voice_input = trim(form.voice_input);
@@ -139,6 +141,7 @@ static bool same(const PortableSettings& a, const PortableSettings& b) {
            a.player_name == b.player_name && a.ticket_file == b.ticket_file && a.portal_url == b.portal_url &&
            a.display_mode == b.display_mode && a.output_width == b.output_width && a.output_height == b.output_height &&
            a.render_scale == b.render_scale && a.anti_aliasing == b.anti_aliasing && a.send_reports == b.send_reports &&
+           a.check_updates == b.check_updates &&
            a.voice_chat == b.voice_chat && a.voice_volume == b.voice_volume && a.voice_input == b.voice_input;
 }
 

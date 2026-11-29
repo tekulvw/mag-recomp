@@ -122,6 +122,11 @@ static NSStackView *row(NSString *title,NSString *hint,NSView *control) {
     NSTextField *_reportStatus,*_reportCounter;
     NSTextView *_reportComment;
     NSString *_reportRequested;
+    // Updates: the banner at the top of General and the Updates group at its end.
+    MAGUpdateChecker *_updates;
+    NSBox *_banner;
+    NSTextField *_bannerTitle,*_bannerDetail,*_updateStatus;
+    NSButton *_updateNow,*_checkUpdates,*_checkNow;
     id<MAGAccountLinking> _linker;
     BOOL _linking;
     NSArray<NSControl*> *_fields;
@@ -194,6 +199,17 @@ static NSStackView *row(NSString *title,NSString *hint,NSView *control) {
             add(rows,debugRow);
         }
         add(_debug,group(rows));add(_debug,label(@MAG_SETTINGS_DEBUG_NOTE,11,YES));
+    }
+    {   // The update banner: shown only while a verified release is on offer (setup).
+        NSStackView *banner=stack(NSUserInterfaceLayoutOrientationVertical,5);
+        _bannerTitle=label(@"",13,NO);_bannerTitle.font=[NSFont boldSystemFontOfSize:13];_bannerTitle.identifier=@"update_title";
+        _bannerDetail=label(@"",11,YES);_bannerDetail.identifier=@"update_detail";
+        add(banner,_bannerTitle);add(banner,_bannerDetail);add(banner,label(@MAG_UPDATE_NOW_HINT,11,YES));
+        NSStackView *actions=stack(NSUserInterfaceLayoutOrientationHorizontal,8);
+        _updateNow=[NSButton buttonWithTitle:@"" target:self action:@selector(updateNow:)];_updateNow.identifier=@"update_now";
+        NSButton *later=[NSButton buttonWithTitle:@MAG_UPDATE_LATER target:self action:@selector(updateLater:)];later.identifier=@"update_later";
+        [actions addArrangedSubview:_updateNow];[actions addArrangedSubview:later];[banner addArrangedSubview:actions];
+        _banner=group(banner);_banner.identifier=@"update_banner";_banner.hidden=YES;add(_general,_banner);
     }
     NSTextField *heading=label(@MAG_SETTINGS_HEADING_CONNECTION,14,NO);heading.font=[NSFont boldSystemFontOfSize:14];add(_general,heading);
     _server=[NSTextField textFieldWithString:@""];_server.placeholderString=@MAG_SETTINGS_SERVER_PLACEHOLDER;_server.identifier=@"server_address";_server.delegate=self;
@@ -270,6 +286,16 @@ static NSStackView *row(NSString *title,NSString *hint,NSView *control) {
     _reportCounter=label(@"",11,YES);_reportCounter.identifier=@"report_counter";_reportCounter.alignment=NSTextAlignmentRight;
     add(comment,_reportCounter);
     add(reports,separator());add(reports,comment);add(_general,group(reports));
+    gap=[NSView new];[gap.heightAnchor constraintEqualToConstant:6].active=YES;add(_general,gap);
+    heading=label(@MAG_SETTINGS_HEADING_UPDATES,14,NO);heading.font=[NSFont boldSystemFontOfSize:14];add(_general,heading);
+    _checkUpdates=[NSButton checkboxWithTitle:@MAG_SETTINGS_CHECK_UPDATES_ON target:self action:@selector(changed:)];_checkUpdates.identifier=@"check_updates";
+    _checkNow=[NSButton buttonWithTitle:@MAG_SETTINGS_CHECK_NOW target:self action:@selector(checkNow:)];_checkNow.identifier=@"check_now";
+    _updateStatus=label(@MAG_UPDATE_UNAVAILABLE,11,YES);_updateStatus.identifier=@"update_status";_checkNow.enabled=NO;
+    NSStackView *updates=stack(NSUserInterfaceLayoutOrientationVertical,5);
+    add(updates,row(@MAG_SETTINGS_CHECK_UPDATES,@MAG_SETTINGS_CHECK_UPDATES_HINT,_checkUpdates));add(updates,separator());
+    NSStackView *checkRow=row(@MAG_SETTINGS_CHECK_NOW,@"",_checkNow);
+    [(NSStackView *)checkRow.arrangedSubviews.firstObject addArrangedSubview:_updateStatus];
+    add(updates,checkRow);add(_general,group(updates));
     add(_root,_errorLabel);
     _confirmation=stack(NSUserInterfaceLayoutOrientationVertical,7);_confirmation.identifier=@"display_confirmation";
     add(_confirmation,label(@MAG_SETTINGS_CONFIRM_QUESTION,13,NO));_countdown=label(@"",11,YES);add(_confirmation,_countdown);
@@ -286,7 +312,7 @@ static NSStackView *row(NSString *title,NSString *hint,NSView *control) {
     _applyButton.keyEquivalent=@"\r";
     _playButton=[NSButton buttonWithTitle:@MAG_SETTINGS_PLAY target:self action:@selector(play:)];_playButton.keyEquivalent=@"\r";_playButton.hidden=YES;_playButton.enabled=!_recovery;_playButton.identifier=@"play";
     for(NSButton *button in @[_cancelButton,_applyButton,_playButton])[footer addArrangedSubview:button];
-    add(_root,footer);_fields=@[_server,_name,_tcp,_udp,_mode,_resolution,_rendering,_aa,_sendReports,_section];
+    add(_root,footer);_fields=@[_server,_name,_tcp,_udp,_mode,_resolution,_rendering,_aa,_sendReports,_checkUpdates,_section];
     if(MAG_PLAYER_VOICE_SUPPORTED)_fields=[_fields arrayByAddingObjectsFromArray:@[_voice,_voiceVolume]];
     [self fill:settings];[self changed:nil];
     if(error)[self showError:error.localizedDescription];
@@ -403,6 +429,7 @@ static NSStackView *row(NSString *title,NSString *hint,NSView *control) {
     [_rendering selectItemAtIndex:index==NSNotFound?0:index];
     [_aa selectItemAtIndex:[settings[@"anti_aliasing"] isEqual:@"fxaa"]?1:0];
     _sendReports.state=[settings[@"send_reports"] isEqual:@NO]?NSControlStateValueOff:NSControlStateValueOn;
+    _checkUpdates.state=[settings[@"check_updates"] isEqual:@NO]?NSControlStateValueOff:NSControlStateValueOn;
     [_voice selectItemAtIndex:[settings[@"voice_chat"] isEqual:@"ptt"]?1:0];
     [_voiceVolume selectItemAtIndex:mag_settings_voice_volume_step([settings[@"voice_volume"]?:@100 intValue])];
 }
@@ -424,6 +451,7 @@ static NSStackView *row(NSString *title,NSString *hint,NSView *control) {
     draft[@"render_scale"]=@(mag_settings_render_scales[_rendering.indexOfSelectedItem]);
     draft[@"anti_aliasing"]=_aa.indexOfSelectedItem==1?@"fxaa":@"off";
     if(_sendReports.state==NSControlStateValueOff)draft[@"send_reports"]=@NO;  // no field: on
+    if(_checkUpdates.state==NSControlStateValueOff)draft[@"check_updates"]=@NO;  // no field: on
     // Defaults are dropped by validation. A saved volume between the menu's steps is kept until
     // another step is picked.
     draft[@"voice_chat"]=_voice.indexOfSelectedItem==1?@"ptt":@"off";
@@ -439,7 +467,31 @@ static NSStackView *row(NSString *title,NSString *hint,NSView *control) {
     NSDictionary *draft=[self draft:NULL];BOOL dirty=[self onDebug]?NO:[self onControls]?[_controlsPane controlsDirty]:(_needsSave||![draft isEqual:self.settings]);
     _applyButton.enabled=dirty;_resolution.enabled=_mode.indexOfSelectedItem==0;
     _status.stringValue=dirty?@MAG_SETTINGS_STATUS_DIRTY:@MAG_SETTINGS_STATUS_CLEAN;
-    [self refreshAccount];[self refreshReport];
+    [self refreshAccount];[self refreshReport];[_updates setEnabled:_checkUpdates.state==NSControlStateValueOn];[self refreshUpdates];
+}
+// The banner and the Updates row, from the checker.
+- (void)refreshUpdates {
+    if(!_updates)return;
+    BOOL banner=_updates.banner;
+    _bannerTitle.stringValue=_updates.title;_bannerDetail.stringValue=_updates.detail;_updateNow.title=_updates.updateLabel;
+    _updateStatus.stringValue=_updates.status;_checkNow.enabled=_updates.canCheckNow&&!_pending;
+    if(_banner.hidden==banner){_banner.hidden=!banner;[self fit];}
+}
+- (void)setUpdateChecker:(MAGUpdateChecker *)checker {
+    _updates=checker;
+    [self startUpdates:NO];
+}
+- (void)startUpdates:(BOOL)setup {
+    __weak MAGSettingsController *weak=self;
+    [_updates useSetup:setup enabled:_checkUpdates.state==NSControlStateValueOn changed:^{[weak refreshUpdates];}];
+    [self refreshUpdates];
+}
+- (void)checkNow:(id)sender {[_updates checkNow];[self refreshUpdates];}
+- (void)updateLater:(id)sender {[_updates later];[self refreshUpdates];}
+// Until MAG applies updates itself, Update now opens the release page (the installer updates in place).
+- (void)updateNow:(id)sender {
+    NSURL *page=_updates.page.length?[NSURL URLWithString:_updates.page]:nil;
+    if(page)[NSWorkspace.sharedWorkspace openURL:page];
 }
 // The Send report row: a request needs the supervisor's MAG_REPORT_REQUEST and a linked account.
 - (BOOL)linked {
@@ -518,8 +570,9 @@ static NSStackView *row(NSString *title,NSString *hint,NSView *control) {
 - (void)setEditing:(BOOL)editing {_editing=editing;if(self.editingChanged)self.editingChanged(editing);}
 - (void)showSettings:(id)sender {if(!self.editing)[_controlsPane reloadControls];[self changed:nil];self.editing=YES;[self.window makeKeyAndOrderFront:nil];[NSApp activateIgnoringOtherApps:YES];}
 - (BOOL)runSetup {
-    _startup=YES;_playButton.hidden=NO;_applyButton.keyEquivalent=@"";[self fit];[self showSettings:nil];
+    _startup=YES;_playButton.hidden=NO;_applyButton.keyEquivalent=@"";[self startUpdates:YES];[self fit];[self showSettings:nil];
     NSModalResponse result=[NSApp runModalForWindow:self.window];[self.window orderOut:nil];self.editing=NO;_startup=NO;_playButton.hidden=YES;
+    [self startUpdates:NO];  // in game (F10) the row only reports what setup found
     _applyButton.keyEquivalent=@"\r";return result==NSModalResponseOK;
 }
 - (void)play:(id)sender {
