@@ -20,9 +20,11 @@ void vm_write32(uint64_t a,uint32_t b){for(int i=0;i<4;++i)vm_write8(a+i,uint8_t
 void ppu_register_function(uint64_t a,void(*f)(ppu_context*)){callbacks[a]=f;}
 
 static std::map<std::string,unsigned> originals;
+static uint64_t call_lr=0x00ABCDEF, now_ms=0;
+extern "C" uint64_t mag_v212_frontend_test_clock_ms(){return now_ms;}
 static void original(const char* kind,ppu_context* c){
     ++originals[kind];
-    assert(c->gpr[1]==0x7000 && c->lr==0x00ABCDEF);
+    assert(c->gpr[1]==0x7000 && c->lr==call_lr);
     c->gpr[3]=1;
 }
 void func_003490E0(ppu_context* c){original("event",c);}
@@ -60,7 +62,7 @@ static void install_image(){
 static void value(uint32_t a,uint32_t type,uint32_t data){vm_write32(a,0);vm_write32(a+4,type);vm_write32(a+8,data);vm_write32(a+12,0);}
 static bool check_memory=true;
 static void call(uint32_t code,uint32_t args,uint32_t count){
-    ppu_context c{};c.gpr[1]=0x7000;c.gpr[4]=args;c.gpr[5]=count;c.lr=0x00ABCDEF;
+    ppu_context c{};c.gpr[1]=0x7000;c.gpr[4]=args;c.gpr[5]=count;c.lr=call_lr;
     auto it=callbacks.find(code);assert(it!=callbacks.end());
     std::vector<uint8_t> before;
     if(check_memory)before=memory;
@@ -126,9 +128,28 @@ int main(int argc,char** argv){
         return 0;
     }
     if(mode=="bound"){
+        // Alternating records are never repeats, so they use the whole budget.
         value(0x800000,4,0x900000);check_memory=false;
-        for(int i=0;i<600;++i)call(0x348570,0x800000,1);
-        assert(originals["start"]==600);
+        for(int i=0;i<600;++i){call(0x348570,0x800000,1);call(0x34839c,0x800000,1);}
+        assert(originals["start"]==600&&originals["stop"]==600);
+        return 0;
+    }
+    if(mode=="repeat"){
+        write_string(0x900600,"FEvent_KickedFromClan");
+        value(0x800000,4,0x900600);check_memory=false;
+        call(0x3490e0,0x800000,1);                             // printed
+        for(int i=1;i<=5000;++i){now_ms=3000u*i;call_lr=0x00ABCDEF+4*(i%3);call(0x3490e0,0x800000,1);}
+        call_lr=0x00ABCDEF;
+        value(0x800100,4,0x900000);
+        now_ms+=1000;call(0x348570,0x800100,1);                // summary, then printed
+        now_ms+=1000;call(0x348570,0x800100,1);                // suppressed
+        now_ms+=30000;call(0x348570,0x800100,1);               // after the window: summary, printed
+        value(0x800010,3,0x40000000);
+        now_ms+=1;call(0x3490e0,0x800000,1);                   // printed
+        now_ms+=1;call(0x3490e0,0x800000,2);                   // another count: printed
+        now_ms+=1;call(0x348918,0,0);call(0x348918,0,0);       // printed, suppressed
+        now_ms+=1;call(0x34839c,0x800100,1);                   // no-value summary, printed
+        assert(originals["event"]==5003&&originals["start"]==3&&originals["load"]==2&&originals["stop"]==1);
         return 0;
     }
     return 2;

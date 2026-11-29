@@ -1,8 +1,8 @@
 #include "v212_frontend_trace.h"
 #include "ppu_recomp.h"
 #include "player_sign_in_refusal.h"
-#include <atomic>
 #include <cstdarg>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -57,8 +57,6 @@ struct Hook {
     void (*wrapper)(ppu_context*);
 };
 
-std::atomic<unsigned> records{0};
-
 void append(char* line, size_t size, size_t& used, const char* format, ...) {
     if (used >= size) return;
     va_list args;
@@ -82,24 +80,82 @@ void string_text(uint64_t value, unsigned raw, char (&text)[128]) {
     }
 }
 
-void trace(ppu_context* ctx, const char* kind, void (*original)(ppu_context*)) {
-    if (records.fetch_add(1, std::memory_order_relaxed) < 512) {
-        const uint32_t args = uint32_t(ctx->gpr[4]), count = uint32_t(ctx->gpr[5]);
-        char line[1536];
-        size_t used = 0;
-        append(line, sizeof line, used, "[mag-frontend] %s count=%u lr=%08X", kind, count, unsigned(ctx->lr));
-        for (unsigned i = 0; i < count && i < 8; ++i) {
-            const uint64_t value = uint64_t(args)+16*i;
-            if (!readable(value, 16)) break;
-            const unsigned raw = vm_read32(value+4), type = raw & kTypeMask;
-            append(line, sizeof line, used, " arg%u.type=%u", i, type);
-            if (type != kStringType) continue;
-            char text[128];
-            string_text(value, raw, text);
-            append(line, sizeof line, used, " value=%s", text);
-        }
-        std::fprintf(stderr, "%s\n", line);
+// A record identical to the one printed just before it (same kind, count and values; the return
+// address may differ) within kRepeatWindowMs of its last occurrence is counted instead of printed,
+// so a frontend poll repeating on one screen cannot use up the record budget. When a different
+// record follows, one "[mag-frontend] <kind> repeated <n> times[ value=<arg0>]" line reports the
+// suppressed repeats; it does not match the ordinary record format.
+constexpr unsigned kRecordLimit = 512;
+constexpr uint64_t kRepeatWindowMs = 30000;
+
+#ifdef MAG_V212_FRONTEND_TEST_CLOCK
+extern "C" uint64_t mag_v212_frontend_test_clock_ms();
+uint64_t clock_ms() { return mag_v212_frontend_test_clock_ms(); }
+#else
+uint64_t clock_ms() {
+    using namespace std::chrono;
+    return uint64_t(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+}
+#endif
+
+struct TraceState {
+    std::mutex lock;
+    unsigned records = 0, repeats = 0;
+    std::string last_key, last_kind, last_value;
+    bool last_has_value = false;
+    uint64_t last_seen = 0;
+};
+TraceState& trace_state() { static TraceState state; return state; }
+
+void record(ppu_context* ctx, const char* kind) {
+    const uint32_t args = uint32_t(ctx->gpr[4]), count = uint32_t(ctx->gpr[5]);
+    char detail[1536];
+    size_t used = 0;
+    detail[0] = 0;
+    char first[128]{};
+    bool has_first = false;
+    for (unsigned i = 0; i < count && i < 8; ++i) {
+        const uint64_t value = uint64_t(args)+16*i;
+        if (!readable(value, 16)) break;
+        const unsigned raw = vm_read32(value+4), type = raw & kTypeMask;
+        append(detail, sizeof detail, used, " arg%u.type=%u", i, type);
+        if (type != kStringType) continue;
+        char text[128];
+        string_text(value, raw, text);
+        append(detail, sizeof detail, used, " value=%s", text);
+        if (i == 0) { std::memcpy(first, text, sizeof first); has_first = true; }
     }
+    std::string key = std::string(kind)+" count="+std::to_string(count)+detail;
+    const uint64_t now = clock_ms();
+    TraceState& state = trace_state();
+    std::lock_guard<std::mutex> hold(state.lock);
+    if (key == state.last_key && now-state.last_seen < kRepeatWindowMs) {
+        ++state.repeats;
+        state.last_seen = now;
+        return;
+    }
+    // A repeat summary counts toward the record budget like any other line.
+    if (state.repeats && state.records < kRecordLimit) {
+        ++state.records;
+        if (state.last_has_value)
+            std::fprintf(stderr, "[mag-frontend] %s repeated %u times value=%s\n",
+                state.last_kind.c_str(), state.repeats, state.last_value.c_str());
+        else
+            std::fprintf(stderr, "[mag-frontend] %s repeated %u times\n", state.last_kind.c_str(), state.repeats);
+    }
+    state.repeats = 0;
+    if (state.records >= kRecordLimit) return;
+    ++state.records;
+    std::fprintf(stderr, "[mag-frontend] %s count=%u lr=%08X%s\n", kind, count, unsigned(ctx->lr), detail);
+    state.last_key = std::move(key);
+    state.last_kind = kind;
+    state.last_value = first;
+    state.last_has_value = has_first;
+    state.last_seen = now;
+}
+
+void trace(ppu_context* ctx, const char* kind, void (*original)(ppu_context*)) {
+    record(ctx, kind);
     original(ctx);
 }
 
