@@ -29,6 +29,28 @@ class V212BootTests(unittest.TestCase):
             result=subprocess.run([str(binary)],env={**env,**overrides},check=True,capture_output=True,text=True)
             self.assertEqual(result.stdout.splitlines(),[key+'=0' for key in player.DEFAULTS])
 
+    def test_v212_alone_waits_on_rsx_semaphore_acquires(self):
+        """2.12's SPU MLAA output is complete only after the RSX waits at its acquire; v1.0 keeps the runtime default."""
+        keys=('GCM_SEMA_ACQUIRE','GCM_SEMA_ACQUIRE_MS')
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); source=root/'sema.cpp'; binary=root/'sema'
+            source.write_text('#include "mag_runtime_defaults.h"\n#include <cstdio>\n'
+                'int main() { if (mag_apply_runtime_defaults()) return 2;\n'
+                'for (auto key : {' + ','.join('"'+key+'"' for key in keys) + '}) {'
+                ' const char* value=getenv(key); std::printf("%s=%s\\n",key,value?value:"<unset>"); } }\n')
+            env={key:value for key,value in os.environ.items() if key not in keys}
+            for defines,expected in (([],['GCM_SEMA_ACQUIRE=<unset>','GCM_SEMA_ACQUIRE_MS=<unset>']),
+                                     (['-DMAG_RETAIL_V212=1'],['GCM_SEMA_ACQUIRE=1','GCM_SEMA_ACQUIRE_MS=100'])):
+                with self.subTest(defines=defines):
+                    subprocess.run(['clang++','-std=c++17','-Wall','-Wextra','-Werror',*defines,'-I',str(ROOT/'src'),
+                        str(source),'-o',str(binary)],check=True,capture_output=True)
+                    result=subprocess.run([str(binary)],env=env,check=True,capture_output=True,text=True)
+                    self.assertEqual(result.stdout.splitlines(),expected)
+            # An explicit value, 0 included, still wins on 2.12.
+            result=subprocess.run([str(binary)],env={**env,'GCM_SEMA_ACQUIRE':'0','GCM_SEMA_ACQUIRE_MS':'0'},
+                check=True,capture_output=True,text=True)
+            self.assertEqual(result.stdout.splitlines(),['GCM_SEMA_ACQUIRE=0','GCM_SEMA_ACQUIRE_MS=0'])
+
     def test_explicit_mounts_select_update_metadata_and_missing_roots_fail(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
