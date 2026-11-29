@@ -401,7 +401,8 @@ if(MAG_RETAIL_V212)
         if(NOT MAG_V212_ENGINE_RESULT EQUAL 0)
             message(FATAL_ERROR "2.12 engine network profile rejected: ${MAG_V212_ENGINE_ERROR}")
         endif()
-        target_sources(${PROJECT_NAME} PRIVATE src/v212_engine_hooks.cpp src/v212_movie_picture_hooks.cpp)
+        target_sources(${PROJECT_NAME} PRIVATE src/v212_engine_hooks.cpp src/v212_movie_picture_hooks.cpp
+            src/v212_frontend_trace.cpp)
         # A timer-table observer needs only this small TU and main's startup seam;
         # generated PPU compile definitions and source bodies remain unchanged.
         set(MAG_V212_WWS_FENCE_GUARD "${CMAKE_CURRENT_BINARY_DIR}/mag_v212_wws_fence_guards.h")

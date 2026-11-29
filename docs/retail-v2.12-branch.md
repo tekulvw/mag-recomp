@@ -741,3 +741,38 @@ before a player build may select it.
 | Game controls, Rust input (`MAG_GAME_CONTROLS`, `MAG_INPUT_RUST`) | Rejected: address-bound. |
 | Native Edge geometry, render adapter and frontend | Rejected: address-bound. |
 | `MAG_EXTENSIONS`, v1 lift hooks | Rejected. |
+| `MAG_TRACE_FRONTEND` | Ported with its own 2.12 seam table (below). |
+
+## Frontend screen and event trace
+
+`MAG_TRACE_FRONTEND` now has its own 2.12 engine observer,
+`src/v212_frontend_trace.cpp`. The v1 table in `src/stubs.cpp` is not applied to
+the 2.12 images. The observer prints the same `[mag-frontend] <kind> count=...
+lr=... arg<i>.type=... value=...` lines as v1, so the existing screen and event
+parsers work unchanged. Without the variable it installs nothing.
+
+The five frontend commands were matched to v1 by the frontend's own command
+table: both images bind the same command names, in the same order, to one
+descriptor each. No direct branch reaches the 2.12 handlers. The table and
+addresses are:
+
+| Kind | Command | v1.0 entry | 2.12 entry | 2.12 descriptor |
+|---|---|---|---|---|
+| event | `Cmd_CallUIEvent` | `0x00263AD0` | `0x003490E0` | `0x015AD0C0` |
+| load | `Cmd_LoadUIPackage` | `0x00263458` | `0x00348918` | `0x015AD0A8` |
+| unload | `Cmd_UnloadUIPackage` | `0x002633E4` | `0x00348744` | `0x015AD0A0` |
+| stop | `Cmd_StopUIPackage` | `0x0026374C` | `0x0034839C` | `0x015AD090` |
+| start | `Cmd_StartUIPackage` | `0x002637C0` | `0x00348570` | `0x015AD098` |
+
+The 2.12 argument layout differs from v1. Each script value is 16 bytes, but its
+type is the word at +4, which the handlers mask with `0x8F`. A string with bit
+`0x40` set holds a pointer to its character pointer at +8 rather than the
+character pointer itself. The observer reads both forms and prints the masked
+type, so a string still appears as `type=4`.
+
+Before installing any wrapper, the observer checks ten instruction words in each
+handler, including the value-layout reads and the per-command call. It also
+checks each descriptor's entry and TOC, the command-table slot and the command
+name. Any mismatch prints the failing check and exits with status 89. The trace
+is read-only and bounded to 512 records. The v1 sign-in watch, which shares the
+v1 start hook, is not installed on 2.12.
