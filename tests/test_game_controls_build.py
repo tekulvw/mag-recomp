@@ -129,6 +129,20 @@ class GameControlsBuild(unittest.TestCase):
         self.assertEqual(report['lifted'], 'ppu_recomp_000.cpp:NOTFOUND;ppu_recomp_001.cpp:MAG_GAME_CONTROLS_HOOKS=1')
         self.assertIn(str(ROOT / 'src/game_controls/mag_game_controls_adapter.cpp'), report['sources'].split(';'))
 
+    def test_v212_links_its_own_settings_seams_and_digest(self):
+        # 2.12 builds no Windows/Linux settings window, whose sources otherwise supply the digest
+        # helper and the pump seams the desktop backends call.
+        self.record_v212()
+        for desktop in ('win32', 'sdl'):
+            self.configure('-DMAG_GAME_CONTROLS=ON', '-DMAG_INPUT_RUST=ON', '-DMAG_RETAIL_V212=TRUE',
+                           f'-DMAG_GAME_CONTROLS_DESKTOP={desktop}')
+            names = {Path(entry).name for entry in self.report()['sources'].split(';')}
+            self.assertTrue({'player_sha256.cpp', 'mag_game_controls_settings_none.cpp'} <= names, desktop)
+        self.record()
+        self.configure('-DMAG_GAME_CONTROLS=ON', '-DMAG_INPUT_RUST=ON', '-DMAG_GAME_CONTROLS_DESKTOP=win32')
+        names = {Path(entry).name for entry in self.report()['sources'].split(';')}
+        self.assertNotIn('mag_game_controls_settings_none.cpp', names, 'v1.0 has its settings window')
+
     def test_v1_build_ignores_a_v212_record(self):
         self.record_v212()
         self.assertIn('--stage controls',
