@@ -118,24 +118,36 @@ def _pace_package_input(workspace, installed_files, token):
     return prx, expected, _digest(profile, token)
 
 
-def _update_receipt_matches(record, framework, framework_hash, inputs, pace_profile_hash):
+def _update_runtime_pin(framework):
+    pin = framework['ps3recomp'].get('runtime-v212')
+    if (not isinstance(pin, dict) or set(pin) != {'commit', 'path', 'optional'}
+            or pin['optional'] is not True or not isinstance(pin['commit'], str)
+            or re.fullmatch(r'[0-9a-f]{40}', pin['commit']) is None
+            or pin['path'] != 'local/ps3recomp-runtime-v212'):
+        raise InstallerError('The 2.12 package requires a reviewed commit-only runtime-v212 pin '
+                             'at local/ps3recomp-runtime-v212.')
+    return pin['commit']
+
+
+def _update_receipt_matches(record, framework, framework_hash, runtime, inputs, pace_profile_hash):
     lift = record.get('lift_provenance', {})
     spu = record.get('spu_provenance', {})
     pace = record.get('pace_provenance', {})
     pins = framework['ps3recomp']
-    runtime = pins['runtime']['commit']
+    spu_generator = pins['runtime']['commit']
     lifter = pins['lifter-ppu-v212']['commit']
     return (
         record.get('target') == UPDATE_TARGET
         and record.get('experimental') is True
         and record.get('not_runtime_verified') is True
         and 'runtime_candidate' not in record
+        and record.get('sdk_role') == 'runtime-v212'
         and record.get('sdk_revision') == runtime
         and record.get('framework', {}).get('sha256') == framework_hash
         and spu.get('target') == UPDATE_TARGET
         and spu.get('profile_sha256') == inputs.profile_sha256
         and spu.get('framework_sha256') == framework_hash
-        and spu.get('sdk_revision') == runtime
+        and spu.get('sdk_revision') == spu_generator
         and pace.get('target') == UPDATE_TARGET
         and pace.get('variant') == 'libpace_g'
         and pace.get('framework_sha256') == framework_hash
@@ -166,6 +178,7 @@ def load_package_inputs(config, workspace, binary_name, token):
         if target == UPDATE_TARGET:
             if manifest.get('title_id') != 'BCUS98110' or manifest.get('app_version') != '02.12':
                 raise InstallerError('Native content profile does not identify retail 2.12')
+            runtime = _update_runtime_pin(framework)
             inputs.profile_sha256 = _digest(manifest_file, token)
             framework_hash = _digest(framework_file, token)
             inputs.installation, inputs.installed_files, inputs.installation_receipt_sha256 = _installation(
@@ -178,7 +191,8 @@ def load_package_inputs(config, workspace, binary_name, token):
                     or not 0 < key['address'] < 2**32 or not re.fullmatch(r'[\da-f]{64}', key['sha256'])):
                 raise InstallerError('Invalid retail 2.12 launcher handoff profile')
             inputs.key_address, inputs.key_sha256 = key['address'], key['sha256']
-        strict = set(framework['strict_runtime_revisions']) & set(framework['strict_hle_runtime_revisions'])
+        else:
+            strict = set(framework['strict_runtime_revisions']) & set(framework['strict_hle_runtime_revisions'])
         for role, folder, image, elf_name, _ in IMAGES:
             binary = _ordinary(contained(workspace, f'{folder}/{binary_name}'))
             receipt = _ordinary(contained(workspace, f'{folder}/{binary.with_suffix(".receipt.json").name}'))
@@ -189,10 +203,10 @@ def load_package_inputs(config, workspace, binary_name, token):
                     or record.get('image_name') != image
                     or record.get('target', DEFAULT_TARGET) != target):
                 raise InstallerError(f'Native source receipt mismatch: {receipt}')
-            if target == UPDATE_TARGET and not _update_receipt_matches(
-                    record, framework, framework_hash, inputs, pace_profile_hash):
-                raise InstallerError(f'Native source receipt does not bind the exact 2.12 target, profile and pins: {receipt}')
-            if record.get('sdk_revision') not in strict:
+            if target == UPDATE_TARGET:
+                if not _update_receipt_matches(record, framework, framework_hash, runtime, inputs, pace_profile_hash):
+                    raise InstallerError(f'Native source receipt does not bind the exact 2.12 target, profile and pins: {receipt}')
+            elif record.get('sdk_revision') not in strict:
                 raise InstallerError('Packaged runtime must support strict syscall/HLE policies')
             base = f'local/{target}/{HDD_USRDIR}' if target == UPDATE_TARGET else f'{DISC_DATA}/PS3_GAME/USRDIR'
             elf = _ordinary(contained(workspace, base + '/' + elf_name))

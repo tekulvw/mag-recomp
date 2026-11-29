@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import struct
 import sys
 from pathlib import Path
@@ -28,6 +29,34 @@ def load_framework():
     if WORKSPACE != ROOT and (WORKSPACE / FRAMEWORK_OVERLAY).is_file():
         path = WORKSPACE / FRAMEWORK_OVERLAY
     return json.loads(path.read_text()), path
+
+
+def runtime_pin(framework: dict, target: str = DEFAULT_TARGET) -> tuple[str, dict]:
+    """Select native runtime authority only; generation roles are independent."""
+    get_target(target)
+    roles = {'retail-v1.0': 'runtime', 'retail-v2.12': 'runtime-v212'}
+    if target not in roles:
+        raise ValueError('No reviewed runtime role for target ' + target)
+    role = roles[target]
+    pin = framework.get('ps3recomp', {}).get(role)
+    if not isinstance(pin, dict) or not all(isinstance(pin.get(k), str) and pin[k] for k in ('commit', 'path')):
+        raise ValueError('Missing or incomplete reviewed runtime role ' + role)
+    if role == 'runtime-v212':
+        if (set(pin) != {'commit', 'path', 'optional'} or pin['optional'] is not True or
+                re.fullmatch(r'[0-9a-f]{40}', pin['commit']) is None or
+                pin['path'] != 'local/ps3recomp-runtime-v212'):
+            raise ValueError('runtime-v212 requires its canonical distinct path and an optional full source commit without a tag')
+    return role, pin
+
+
+def strict_runtime_revisions(framework: dict, target: str = DEFAULT_TARGET) -> set[str]:
+    """Normal target authority; candidates explicitly use the legacy intersection."""
+    get_target(target)
+    if target != DEFAULT_TARGET:
+        return {runtime_pin(framework, target)[1]['commit']}
+    return set(framework.get('strict_runtime_revisions', [])) & set(framework.get('strict_hle_runtime_revisions', []))
+
+
 # The existing installer reads this AST literal without executing source tools.
 # tests/test_targets.py binds it to the default target registry to prevent drift.
 RETAIL = {

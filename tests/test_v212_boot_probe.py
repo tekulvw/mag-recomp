@@ -319,12 +319,15 @@ class InputValidationTests(unittest.TestCase):
         self.base = self.git('rev-parse', 'HEAD').strip()
         framework = dict(allowed_runtime_revisions=[self.base], strict_runtime_revisions=[self.base],
                          strict_hle_runtime_revisions=[self.base], ps3recomp={
-                             'runtime': {'commit': self.base}, 'lifter-ppu-v212': {'commit': 'lifter'}})
+                             'runtime': {'commit': self.base, 'path': 'local/runtime'},
+                             'runtime-v212': {'commit': self.base, 'path': 'local/ps3recomp-runtime-v212', 'optional': True},
+                             'lifter-ppu-v212': {'commit': 'lifter'}})
         self.framework_path = self.root / 'profiles/framework.json'
         self.framework_path.write_text(json.dumps(framework))
         self.receipt = dict(target='retail-v2.12', experimental=True, not_runtime_verified=True, image_name='EBOOT',
                             binary_sha256=probe.sha256_file(self.binary), elf_sha256=images['EBOOT']['elf_sha256'],
-                            sdk_revision=self.base, sdk_path=str(self.sdk), lift_provenance=dict(target='retail-v2.12',
+                            sdk_revision=self.base, sdk_path=str(self.sdk), sdk_role='runtime-v212',
+                            framework={'sha256':probe.sha256_file(self.framework_path)}, lift_provenance=dict(target='retail-v2.12',
                                 lifter_role='lifter-ppu-v212', sdk_revision='lifter'))
         self.binary.with_suffix('.receipt.json').write_text(json.dumps(self.receipt))
         # Keep synthetic endpoints separate from the real bootstrap's fixed

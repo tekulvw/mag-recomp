@@ -324,9 +324,10 @@ def preflight(config_path, output, token=None):
     for key, value in config.get('ffmpeg', {}).items():
         inputs.append(_ordinary(value, key == 'include'))
     if is_v212:
-        runtime = config['sdks']['runtime']
-        if runtime['revision'] != pins['runtime']['commit']:
-            raise InstallerError('SDK runtime must be the 2.12 commit pinned in profiles/framework.json')
+        runtime_role = native_v212.LINK_RUNTIME_ROLE
+        runtime = config['sdks'][runtime_role]
+        if runtime['revision'] != pins[runtime_role]['commit']:
+            raise InstallerError(f'SDK {runtime_role} must be the 2.12 commit pinned in profiles/framework.json')
         env = _environment(config, Path(tempfile.gettempdir()))
         native_v212.validate_runtime_pin(config['git'], runtime, env, _probe)
         receipt = native_v212.verify_inputs(source, data_root, config, token)
@@ -376,7 +377,8 @@ def preflight(config_path, output, token=None):
                 raise InstallerError(f'game_controls.{tool} must be Rust {channel[1] if channel else "of rust-toolchain.toml"}, not: {version}')
     for role, sdk in config['sdks'].items():
         if sdk['revision'] != pins[role]['commit']:
-            raise InstallerError(f'SDK {role} must be the commit pinned in profiles/framework.json ({pins[role]["tag"]})')
+            identity = pins[role].get('tag', pins[role]['commit'])
+            raise InstallerError(f'SDK {role} must be the commit pinned in profiles/framework.json ({identity})')
         tree = _ordinary(sdk['path'], True); inputs.append(tree)
         revision = _probe([config['git'], '-C', tree, 'rev-parse', sdk['revision'] + '^{commit}'], env)
         if revision != sdk['revision']:
@@ -384,8 +386,12 @@ def preflight(config_path, output, token=None):
         # Kit repositories are created on POSIX; Windows extraction has no
         # executable bits, so compare content there, not file modes.
         mode = ['-c', 'core.filemode=false'] if 'msvc' in config else []
-        if _probe([config['git'], '-C', tree, *mode, 'status', '--porcelain', '--untracked-files=no'], env):
-            raise InstallerError(f'SDK {role} has tracked changes; provide a clean local checkout')
+        strict = role == native_v212.LINK_RUNTIME_ROLE
+        untracked = '--untracked-files=all' if strict else '--untracked-files=no'
+        status = [config['git'], '-C', tree, *mode, 'status', '--porcelain', untracked]
+        if _probe(status, env):
+            changes = 'changes' if strict else 'tracked changes'
+            raise InstallerError(f'SDK {role} has {changes}; provide a clean local checkout')
     for path in inputs:
         if output == path or output.is_relative_to(path) or path.is_relative_to(output):
             raise InstallerError(f'Native destination overlaps source input: {path}')
@@ -550,12 +556,12 @@ def install(config_path, output, resume=False, token=None, events=None, retry_lo
                     summary = compile_cache.summarize(stage['id'], build_dir, stats, config['ninja'], env,
                                                       compile_cache.timings_path(config), time.monotonic() - started)
                     events({**summary, 'message': compile_cache.message(summary)})
-            revision = config['sdks']['runtime']['revision']
             if is_v212:
+                revision = config['sdks'][native_v212.LINK_RUNTIME_ROLE]['revision']
                 binaries = native_v212.validate_receipts(workspace, revision, binary_name(), token)
                 shader_warm = {'status': 'skipped', 'reason': 'retail-v2.12'}
             else:
-                binaries = _validate_receipts(workspace, revision, token)
+                binaries = _validate_receipts(workspace, config['sdks']['runtime']['revision'], token)
                 token.check()
                 # Translate the game's shaders into the player's cache (Windows); never fails the build.
                 from .shader_warm import warm

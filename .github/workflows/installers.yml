@@ -105,7 +105,7 @@ jobs:
               echo 'Experimental 2.12 installers are preview artifacts only; release publication is manual.' >&2
               exit 1
             fi
-            python tools/fetch_ps3recomp.py --role runtime --role lifter-spu --role lifter-ppu --role lifter-ppu-v212
+            python tools/fetch_ps3recomp.py --role runtime --role lifter-spu --role lifter-ppu --role lifter-ppu-v212 --role runtime-v212
           else
             python tools/fetch_ps3recomp.py
           fi

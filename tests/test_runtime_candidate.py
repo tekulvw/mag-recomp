@@ -21,7 +21,8 @@ class RuntimeCandidateTests(unittest.TestCase):
         self.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
                  'commit', '-qm', 'candidate')
         self.revision = self.git('rev-parse', 'HEAD').strip()
-        self.framework = {'allowed_runtime_revisions': ['a' * 40]}
+        self.framework = {'allowed_runtime_revisions': ['a' * 40],
+                          'ps3recomp': {'runtime': {'commit': 'a' * 40, 'path': 'local/runtime', 'tag': 'baseline'}}}
         self.framework_path = self.root / 'framework.json'
         self.framework_path.write_text(json.dumps(self.framework))
         self.manifest = self.root / 'candidate.json'
@@ -82,7 +83,9 @@ class RuntimeCandidateTests(unittest.TestCase):
         self.assertNotIn('runtime_candidate', result)
 
     def test_v212_candidate_requires_source_bound_integration_and_baseline(self):
-        self.framework['ps3recomp'] = {'runtime': {'commit': self.revision}}
+        self.framework['ps3recomp'] = {'runtime': {'commit': self.revision, 'path': 'local/runtime', 'tag': 'baseline'}}
+        self.framework['strict_runtime_revisions'] = [self.revision]
+        self.framework['strict_hle_runtime_revisions'] = [self.revision]
         self.framework_path.write_text(json.dumps(self.framework))
         self.data.update(framework_sha256=sha256_file(self.framework_path), target='retail-v2.12',
                          base_runtime_revision=self.revision, integration_branch='codex/retail-v2.12',
@@ -101,6 +104,8 @@ class RuntimeCandidateTests(unittest.TestCase):
                 self.data[field] = saved
         self.data['base_runtime_revision'] = '0' * 40
         self.framework['ps3recomp']['runtime']['commit'] = '0' * 40
+        self.framework['strict_runtime_revisions'] = ['0' * 40]
+        self.framework['strict_hle_runtime_revisions'] = ['0' * 40]
         self.framework_path.write_text(json.dumps(self.framework))
         self.data['framework_sha256'] = sha256_file(self.framework_path)
         self.write_manifest()

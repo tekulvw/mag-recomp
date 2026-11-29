@@ -18,8 +18,9 @@ from mag_installer import native_package, native_package_linux, native_package_w
 
 TARGET = 'retail-v2.12'
 HDD = Path('dev_hdd0/game/BCUS98110/USRDIR')
-RUNTIME = 'a' * 40
-LIFTER = 'b' * 40
+SPU_GENERATOR = 'e01945ed11bb63989066e0be9e711b4d33621013'
+LINK_RUNTIME = '87525643fd37721d9ce0825b8c5a972547ddb4fb'
+LIFTER = SPU_GENERATOR
 REPOSITORY = Path(__file__).resolve().parents[2]
 ASSEMBLER_SPEC = importlib.util.spec_from_file_location(
     'prepare_v212_install_fixture', REPOSITORY / 'tools/prepare_v212_install.py')
@@ -44,8 +45,12 @@ def fixture(root, windows=False):
     write(installation / HDD / 'game.psarc.sdat', disc.read_bytes())
     patch_file = write(installation / HDD / 'patches/fixture.psarc', b'synthetic patch')
     framework = write(workspace / 'profiles/framework.json', {
-        'ps3recomp': {'runtime': {'commit': RUNTIME}, 'lifter-ppu-v212': {'commit': LIFTER}},
-        'strict_runtime_revisions': [RUNTIME], 'strict_hle_runtime_revisions': [RUNTIME],
+        'ps3recomp': {
+            'runtime': {'commit': SPU_GENERATOR},
+            'runtime-v212': {'commit': LINK_RUNTIME, 'path': 'local/ps3recomp-runtime-v212', 'optional': True},
+            'lifter-ppu-v212': {'commit': LIFTER},
+        },
+        'strict_runtime_revisions': [SPU_GENERATOR], 'strict_hle_runtime_revisions': [SPU_GENERATOR],
     })
     write(workspace / 'profiles/retail-v2.12-launcher.json',
           {'target': TARGET, 'handoff': {'key_source': {'address': 0x445500, 'sha256': '1' * 64}}})
@@ -74,7 +79,7 @@ def fixture(root, windows=False):
         receipts[binary.with_suffix('.receipt.json')] = {
             'target': TARGET, 'experimental': True, 'not_runtime_verified': True,
             'image_name': image, 'elf_sha256': images[image]['elf_sha256'],
-            'binary_sha256': digest(binary.read_bytes()), 'sdk_revision': RUNTIME,
+            'binary_sha256': digest(binary.read_bytes()), 'sdk_revision': LINK_RUNTIME, 'sdk_role': 'runtime-v212',
             'framework': {'sha256': digest(framework.read_bytes())},
             'lift_provenance': {'target': TARGET, 'sdk_revision': LIFTER,
                                 'lifter_role': 'lifter-ppu-v212', 'elf_sha256': images[image]['elf_sha256']},
@@ -105,7 +110,7 @@ def fixture(root, windows=False):
     for path, record in receipts.items():
         write(path, {**record, 'spu_provenance': {
             'target': TARGET, 'framework_sha256': digest(framework.read_bytes()),
-            'sdk_revision': RUNTIME, 'profile_sha256': digest(profile.read_bytes()),
+            'sdk_revision': SPU_GENERATOR, 'profile_sha256': digest(profile.read_bytes()),
         }})
     write(workspace / '.release-please-manifest.json', {'.': '9.8.7'})
     for name in set(native_package.SUPERVISOR_SOURCES + native_package_linux.SUPERVISOR_SOURCES):
@@ -164,6 +169,7 @@ class NativePackageV212Tests(unittest.TestCase):
                 for role in ('launcher', 'engine'):
                     receipt = json.loads((resources / 'package-receipts' / (role + '.json')).read_text())
                     self.assertEqual(receipt['target'], TARGET)
+                    self.assertEqual(receipt['sdk_revision'], LINK_RUNTIME)
                     self.assertEqual(receipt['content_profile_sha256'], runtime['content_profile_sha256'])
                 self.assertTrue((folder / 'game/disc/PS3_GAME/PARAM.SFO').is_file())
                 marker = folder / 'game/installation-receipt.json'
@@ -185,23 +191,54 @@ class NativePackageV212Tests(unittest.TestCase):
                 self.assertNotIn('/dev_bdvd/', captured['config'])
 
     def test_mixed_target_or_candidate_receipts_fail_before_writing(self):
-        changes = ({'target': 'retail-v1.0'}, {'runtime_candidate': {}},
-                   {'pace_provenance': {'variant': 'libpacePrx_g'}},
-                   {'spu_provenance': {'profile_sha256': '0' * 64}}, {'sdk_revision': 'c' * 40},
-                   {'lift_provenance': {'target': TARGET, 'lifter_role': 'lifter-ppu-v212',
-                                        'sdk_revision': 'c' * 40}})
-        for invalid in changes:
-            with self.subTest(invalid=invalid), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp).resolve()
-                workspace, installation, _, receipts = fixture(root)
-                path = receipts[1]
-                write(path, json.loads(path.read_text()) | invalid)
-                folder = root / 'MAG'
-                folder.mkdir()
-                with self.assertRaisesRegex(InstallerError, 'receipt'):
-                    native_package.package({'retail_target': TARGET, 'installation': installation},
-                                           workspace, folder / 'MAG.app')
-                self.assertEqual(list(folder.iterdir()), [])
+        changes = (
+            ('target', 'retail-v1.0'),
+            ('runtime_candidate', {}),
+            ('runtime_candidate', None),
+            ('sdk_role', 'runtime'),
+            ('sdk_role', None),
+            ('sdk_revision', SPU_GENERATOR),
+            ('framework', {'sha256': '0' * 64}),
+            ('pace_provenance', {'variant': 'libpacePrx_g'}),
+            ('spu_provenance', {'sdk_revision': LINK_RUNTIME}),
+            ('spu_provenance', {'profile_sha256': '0' * 64}),
+            ('lift_provenance', {'sdk_revision': LINK_RUNTIME}),
+        )
+        hosts = ('macos', 'linux', 'windows')
+        for host in hosts:
+            for field, value in changes:
+                with self.subTest(host=host, field=field, value=value), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp).resolve()
+                    workspace, installation, _, receipts = fixture(root, host == 'windows')
+                    path = receipts[1]
+                    record = json.loads(path.read_text())
+                    if field.endswith('_provenance'):
+                        value = record[field] | value
+                    write(path, record | {field: value})
+                    folder = root / 'MAG'
+                    folder.mkdir()
+                    config = {'retail_target': TARGET, 'installation': installation}
+                    if host == 'linux':
+                        config['host'] = 'linux-x86_64'
+                    elif host == 'windows':
+                        config['msvc'] = {}
+                    with self.assertRaisesRegex(InstallerError, 'receipt'):
+                        native_package.package(config, workspace, folder / ('MAG.app' if host == 'macos' else 'MAG'))
+                    self.assertEqual(list(folder.iterdir()), [])
+
+    def test_reviewed_runtime_pin_requires_its_exact_checkout_path(self):
+        from mag_installer.native_package_target import _update_runtime_pin
+
+        framework = {'ps3recomp': {'runtime-v212': {'commit': LINK_RUNTIME, 'optional': True}}}
+        pin = framework['ps3recomp']['runtime-v212']
+        pin['path'] = 'local/ps3recomp-runtime-v212'
+        self.assertEqual(_update_runtime_pin(framework), LINK_RUNTIME)
+        for path in ('local/ps3recomp-runtime', 'local/./ps3recomp-runtime-v212',
+                     './local/ps3recomp-runtime-v212'):
+            with self.subTest(path=path):
+                pin['path'] = path
+                with self.assertRaisesRegex(InstallerError, 'local/ps3recomp-runtime-v212'):
+                    _update_runtime_pin(framework)
 
     def test_changed_installation_data_cleans_up_new_pair(self):
         with tempfile.TemporaryDirectory() as tmp:

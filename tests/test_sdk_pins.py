@@ -63,8 +63,14 @@ class PinTableTests(unittest.TestCase):
     def test_building_guide_uses_the_table(self):
         guide = (ROOT / 'BUILDING.md').read_text()
         for role, pin in self.table.items():
-            self.assertIn(pin['tag'], guide, role)
-            self.assertIn(pin['path'], guide, role)
+            if role == 'runtime-v212':
+                runtime_guide = (ROOT / 'docs/v212-reviewed-runtime.md').read_text()
+                self.assertIn(pin['commit'], runtime_guide, role)
+                self.assertIn(pin['path'], runtime_guide, role)
+                self.assertNotIn('tag', pin)
+            else:
+                self.assertIn(pin['tag'], guide, role)
+                self.assertIn(pin['path'], guide, role)
 
 
 class FetchTests(unittest.TestCase):

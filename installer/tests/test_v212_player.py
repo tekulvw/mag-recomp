@@ -62,11 +62,14 @@ class PlayerTargetTests(unittest.TestCase):
     def test_source_kit_pins_use_only_target_sdk_roles(self):
         pins = {'runtime': {'path': 'sdk/runtime', 'commit': 'a' * 40},
                 'lifter-spu': {'path': 'sdk/analysis', 'commit': 'b' * 40},
-                'lifter-ppu-v212': {'path': 'sdk/ppu212', 'commit': 'c' * 40}}
+                'lifter-ppu-v212': {'path': 'sdk/ppu212', 'commit': 'c' * 40},
+                'lifter-ppu': {'path': 'sdk/firmware', 'commit': 'd' * 40},
+                'runtime-v212': {'path': 'sdk/runtime212', 'commit': 'e' * 40, 'optional': True}}
         with patch('mag_installer.native_recipe.framework_pins', return_value=pins):
             sdks = native_kit.pinned_sdks(Path('/source'), retail_target='retail-v2.12')
-        self.assertEqual(set(sdks), {'runtime', 'lifter-spu', 'lifter-ppu-v212'})
+        self.assertEqual(set(sdks), {'runtime', 'lifter-spu', 'lifter-ppu', 'lifter-ppu-v212', 'runtime-v212'})
         self.assertEqual(sdks['lifter-ppu-v212']['revision'], 'c' * 40)
+        self.assertEqual(sdks['runtime-v212']['revision'], 'e' * 40)
 
     def test_build_binding_names_target_and_all_decrypted_input_identities(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -83,13 +86,16 @@ class PlayerTargetTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp); header = root / 'sdk/runtime/prx/prx_loader.h'; header.parent.mkdir(parents=True)
             header.write_text('// old pinned API\n')
-            kit = {'retail_target': 'retail-v2.12', 'sdks': {'runtime': {'path': 'sdk', 'revision': 'a' * 40}}}
+            kit = {'retail_target': 'retail-v2.12', 'sdks': {'runtime-v212': {'path': 'sdk', 'revision': 'a' * 40}}}
             with self.assertRaisesRegex(InstallerError, 'reviewed 2.12 SDK pin'):
                 player_build.validate_target_kit(kit, root, 'retail-v2.12')
             header.write_text('#define PRX_LOADED_EXPORT_LIMIT 256\n')
             player_build.validate_target_kit(kit, root, 'retail-v2.12')
             with self.assertRaisesRegex(InstallerError, 'target'):
                 player_build.validate_target_kit(kit, root, 'retail-v1.0')
+            kit['sdks']['runtime'] = kit['sdks'].pop('runtime-v212')
+            with self.assertRaisesRegex(InstallerError, 'runtime-v212'):
+                player_build.validate_target_kit(kit, root, 'retail-v2.12')
 
 
     def test_player_install_checks_212_receipt_and_decrypted_identities_before_tools(self):
@@ -115,7 +121,7 @@ class PlayerTargetTests(unittest.TestCase):
             output = root / 'MAG'
             runtime = 'sdk'
             kit = {'retail_target': native_v212.TARGET, 'source_tree': 'source',
-                   'sdks': {'runtime': {'path': runtime}}}
+                   'sdks': {'runtime-v212': {'path': runtime}}}
             originals = {'EBOOT.BIN': b'original launcher', 'bin/mage_g.self': b'original engine',
                          'bin/libpace_g.sprx': b'original PACE'}
             executables = {'EBOOT.elf': b'\x7fELFlauncher', 'bin/mage_g.elf': b'\x7fELFengine',
