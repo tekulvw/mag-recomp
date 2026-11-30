@@ -74,6 +74,12 @@ class GameControlsAdapterTests(unittest.TestCase):
     def test_handler_lifecycle_tombstones_and_proven_registration(self):
         self.run_scenario('lifecycle')
 
+    def test_a_rejoined_world_attaches_again_when_its_add_refreshes_the_handler_before_returning(self):
+        self.run_scenario('rejoin')
+
+    def test_a_rejoined_world_attaches_again_when_the_refresh_follows_the_add(self):
+        self.run_scenario('rejoin-refresh-after-add')
+
     def test_foreign_threads_and_events_outside_a_tick_are_ignored_and_errors_cancel(self):
         self.run_scenario('threads')
 

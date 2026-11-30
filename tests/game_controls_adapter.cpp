@@ -879,6 +879,97 @@ void lifecycle() {
     require(h.status() == std::string("native control map changed; waiting for fresh input"), "refresh did not cancel");
 }
 
+// Leaving a match and joining others without a restart. Each new world builds the local handler
+// afresh at the same address the last world's handler had. Retail 2.12's add refreshes the
+// handler before it returns; v1.0's refreshes it only after. With either order, the adapter attaches
+// again on the next spawn, however many joins failed in between.
+void rejoin_scenario(bool refresh_inside_add) {
+    Harness h;
+    require(h.idle_tick() == Attached, "the first world did not attach");
+    const uint32_t first = h.m.get32(Handler + 4), last = h.m.get32(Handler + 8);
+    uint32_t generation = Generation;
+    // The world ends: the handler leaves the input manager and is destroyed, and the local actor goes.
+    const auto teardown = [&] {
+        h.cpu.gpr[4] = Handler;
+        h.fire(Hook::HandlerRemove);
+        h.m.link(InputManager + 0x2C, {Registered});
+        h.fire(Hook::HandlerRemoveExit);
+        h.cpu.gpr[3] = Handler;
+        h.fire(Hook::HandlerDestroy);
+        h.fire(Hook::HandlerDestroyed);
+        h.m.put32(ObjectManager + 0x44, 0);
+    };
+    // A new world: a new local actor generation, and the handler constructed fresh at the same
+    // address, given its controls, then added to the input manager and refreshed.
+    const auto build = [&](bool removal_pending = false) {
+        const uint32_t handle = Index << 16 | ++generation;
+        h.m.put32(ObjectManager + 0x44, handle);
+        h.m.put32(Actor + 4, handle);
+        h.cpu.gpr[3] = Handler;
+        h.cpu.gpr[4] = 0;
+        h.cpu.gpr[5] = 0;
+        h.fire(Hook::HandlerConstruct);
+        h.m.link(Handler + 4, {});
+        h.fire(Hook::HandlerConstructed);
+        h.m.put32(Handler + 4, first);
+        h.m.put32(Handler + 8, last);
+        h.m.put32(first + 4, Handler + 4);
+        h.m.put32(last, Handler + 4);
+        if (removal_pending) {
+            h.m.put32(Processing + 0x2F0, Handler);
+            h.m.put8(Processing + 0x2F4, 1);
+        }
+        h.cpu.gpr[3] = InputManager;
+        h.cpu.gpr[4] = Handler;
+        h.fire(Hook::HandlerAdd);
+        h.m.link(InputManager + 0x2C, {Registered, Registered + 0x10});
+        const auto refresh = [&] {
+            h.cpu.gpr[3] = Handler;
+            h.fire(Hook::HandlerRefresh);
+            h.fire(Hook::HandlerRefreshed);
+        };
+        if (refresh_inside_add) {
+            refresh();
+            h.cpu.gpr[3] = 0;  // What the refresh left in r3, not the handler.
+            h.fire(Hook::HandlerAdded);
+        } else {
+            h.cpu.gpr[3] = Handler;
+            h.fire(Hook::HandlerAdded);
+            refresh();
+        }
+        h.m.put32(Processing + 0x2F0, 0);
+        h.m.put8(Processing + 0x2F4, 0);
+    };
+    const auto attaches = [&](const char* why) {
+        // The first tick of a new world finds a new local owner and starts over; the next attaches,
+        // and the actor update keeps it.
+        for (int tick = 0; tick < 2 && h.status() != std::string(Attached); ++tick) h.idle_tick();
+        require(h.status() == Attached, why);
+    };
+
+    teardown();
+    require(h.status() == std::string("owned input handler removed"), "teardown did not cancel");
+    require(h.idle_tick() != Attached && h.status() != std::string(Attached), "attached with no local actor");
+    // A join that reached the pre-battle lobby, then dropped.
+    build();
+    require(h.status() == std::string("owned input handler reconstructed"), "reconstruction did not cancel");
+    attaches("the pre-battle world did not attach");
+    teardown();
+    // A join closed while loading: built and torn down without a tick.
+    build();
+    teardown();
+    // A join whose add happened while the game was still removing the handler is not proof.
+    build(true);
+    require(h.idle_tick() == "input handler awaiting valid registration", "pending removal lifted the tombstone");
+    teardown();
+    // The join that spawns.
+    build();
+    attaches("the spawned world did not attach again");
+    require(h.idle_tick() == Attached && h.status() == std::string(Attached), "the spawned world lost its attachment");
+}
+void rejoin() { rejoin_scenario(true); }
+void rejoin_refresh_after_add() { rejoin_scenario(false); }
+
 void threads_and_errors() {
     Harness h;
     // Nothing happens before the first update tick or from another thread.
@@ -1933,6 +2024,7 @@ int main(int argc, char** argv) {
         {"owner", owner_resolution}, {"lists", malformed_lists}, {"routes", routes}, {"tick", full_tick},
         {"route", route_recognition},
         {"mouse", mouse_look},       {"mouse-bounds", mouse_look_bounds}, {"assist", aim_assist},     {"lifecycle", lifecycle},
+        {"rejoin", rejoin}, {"rejoin-refresh-after-add", rejoin_refresh_after_add},
         {"threads", threads_and_errors}, {"snapshot", update_snapshot}, {"menu", menu_holds_look},
         {"withdrawn", withdrawn_frame},
         {"menu-pad", menu_keyboard_pad}, {"menu-look-pad", menu_holding_look_gets_the_pad}, {"menu-r3", menu_r3_kill_self}, {"situational", situational_actions}, {"closed-menu-confirm", closed_menu_never_sees_confirm}, {"downed-x", downed_x_bleeds_out}, {"unread-presses", unread_presses_are_spent}, {"menu-unread-presses", menu_unread_presses_are_spent}, {"census", census},

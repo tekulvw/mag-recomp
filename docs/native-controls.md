@@ -705,9 +705,13 @@ Events (each returns false and does not need the update-tick scope):
 - `HandlerAdded`: pop. A pending addition for the same lifetime becomes ready when the returned r3
   is the handler, its registration count is now one and its removal is known not pending;
   otherwise it is dropped.
-- `HandlerRefresh`: if the handler is the owner's handler, not tombstoned, and has no ready pending
-  addition, cancel ("native control map changed; waiting for fresh input"). Push the pending
-  addition (or an empty one).
+- `HandlerRefresh`: when the innermost open addition scope is for this handler on the input manager
+  with the pending addition's lifetime, the pending addition is not yet ready, the handler's
+  registration count is one and its removal is known not pending, the addition becomes ready: the
+  add listed the handler and refreshes it before returning (retail 2.12 does; v1.0 refreshes only
+  after the add returns, so no addition scope is open then). Then, if the handler is the owner's
+  handler, not tombstoned, and has no ready pending addition, cancel ("native control map changed;
+  waiting for fresh input"). Push the pending addition (or an empty one).
 - `HandlerRefreshed`: pop. When the popped scope was ready and the pending addition is still ready
   with the same lifetime: if the registration count is one and removal is known not pending, the
   handler is no longer tombstoned. Drop the pending addition.
