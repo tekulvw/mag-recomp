@@ -353,9 +353,21 @@ turned the gunsight about 2 degrees. Holding the keyboard key for the right stic
 further. The mouse pushed the stick about half way, below the full-stick rate, for about a third of
 a second. A seat turns at its own rate for that deflection, so how far a turret turns for a given
 mouse move depends on that rate. It also depends on whether the turret acts on a deflection below
-its controls' press threshold, which the gesture engine reports as idle (7.3 step 9). Neither has
-been measured on a turret yet. `trace seat look` (section 4) records them for each seat handler.
-The server owns the turret's aim on retail 2.12 and returns it after a turn, a separate issue.
+its controls' press threshold, which the gesture engine reports as idle (7.3 step 9). `trace seat
+look` (section 4) records both for each seat handler. The server owns the turret's aim on retail
+2.12 and returns it after a turn, a separate issue.
+
+A later run measured them on the same turret (Baku, seat 0). Its look controls' tuning record has a
+press threshold of 0.30 (low 0.10, high 0.90, curve 0). Holding the right stick's key for 2 s turned
+it 10 to 15 degrees, so it turns about 5 to 7 degrees a second at full stick. A slow sweep of 400
+counts over about 1 s pushed the stick 30 times, at most 0.16, so every push was below the
+threshold. That was 0.094 stick-seconds, and the turret turned 1 or 2 degrees. A fast sweep of 800
+counts in 8 steps pushed fully 6 times but owed more than a full push could give: 0.153
+stick-seconds, 3 or 4 degrees. So on retail 2.12 a weapon seat reads the mouse's travel rather than
+its speed, each push lifted above the press threshold (7.5, `WeaponSeatMouseTravel`). A *weapon
+seat handler* is a seat handler that also watches the button the player's contract gives Fire: the
+turret's does (R1), and a passenger seat's free look does not, so it keeps the speed stick. v1.0
+keeps the speed stick everywhere: its turrets were not measured.
 
 **Catalog revision 3** retires the command screen action (`0xC6DCD89F`, commandscreen): the game
 watches it on the Select button, so its token is an alias of Select and Tab presses it, as the
@@ -448,6 +460,9 @@ Differences in behaviour, all of them fail-closed toward the native path:
   renderer recognizes the four icon textures), and a 2.12 seat HUD showed them labelled with keys.
 - **Change seats on Crouch's keys** while seated (2.3, `SeatChangeOnStance`): the seat HUD's Change
   seats prompt is the Triangle picture, which names Crouch's key.
+- **Mouse travel in a weapon seat** (2.3, 7.5, `WeaponSeatMouseTravel`): a measured turret turned
+  slowly and its press threshold dropped every push from a slow sweep, so a weapon seat reads the
+  mouse's travel, each push lifted above the threshold.
 - **Sprint pitch damage** has no register holding the actor (3.1); the observed sprint pitch rate
   scope already names it.
 - Builds: Windows and Linux only. The macOS desktop capture comes with MAG Settings, which the 2.12
@@ -1044,6 +1059,34 @@ The deflection goes to the recognizer (7.3 step 9) as the control's value, so th
 stick pushed that far. The mouse lock stays on in a seat (7.2 step 5), and the mouse is accepted as
 the look device, so a controller's stick takes over again when it moves.
 
+**Mouse travel in a weapon seat.** Where the layout table sets `WeaponSeatMouseTravel` (retail
+2.12, 2.3), a weapon seat handler's own look controls read the mouse's travel instead:
+
+- Each poll, the frame's motion converted as above is owed to the seat. Each radian of yaw or pitch
+  adds 1/0.15 (about 6.7) stick-seconds to that axis. Each axis's debt is kept within ±8
+  stick-seconds. Moving the mouse sets the axis's direction.
+- Each poll pays the debt at up to full stick: the deflection is the debt divided by the poll
+  interval (above), clamped to [-1, 1], and the deflection times the interval is taken off the debt.
+  A deflection below the *lift* is never given. The lift is just above the press threshold of the
+  seat's look controls, 0.02 above the threshold the seat's look controls last showed (none before
+  they are first read). A smaller debt waits until it is more than half a lifted push, and is then
+  paid as one lifted push. The difference stays owed, against the motion, so slow sweeps pay what
+  they owe on average.
+- A debt against the axis's direction that is no larger than a lifted push over the longest
+  interval is such a remainder: it waits for motion that way instead of pushing back. A larger
+  debt is paid even against the direction, so turning back first pays the turn still owed.
+- When stick look is off, or no weapon seat handler was found in the previous poll, the debts are
+  cleared. A seat change or a dismount leaves nothing owed.
+- In recognition (7.3 step 9) the seat's look controls read the axis's deflection, as above. A
+  nonzero value below the record's own press threshold (before the lift is known) is lifted to 0.02
+  above it.
+
+The rate was chosen from the measured turret (2.3): at 5 to 7 degrees per second, a 1000-count
+sweep at the default sensitivity (1 radian) gives about 6.7 stick-seconds, 33 to 47 degrees. An
+800-count sweep gives 27 to 37 degrees. The cap (about 1200 counts) bounds how long one sweep keeps
+the turret turning, at most about 8 s. The player's sensitivity scales the travel, as it scales hip
+mouse look.
+
 ### 7.6 Aim assist (KBM)
 
 Aim assist is denied while the engine's policy does not allow it (`mag_controls_assist_allowed`).
@@ -1445,7 +1488,9 @@ adapter through seam events with a fake PPU register file, and check published t
 writes and engine calls. No test uses game files or lifted code. The synthetic world uses the v1.0
 table; the seat scenario also runs in a second build with `MAG_GAME_CONTROLS_TEST_SEAT_STANCE`, which
 turns on the 2.12 rule `SeatChangeOnStance` (2.3) in that table, so both settings of the rule are
-checked.
+checked. The weapon seat scenario does the same with `MAG_GAME_CONTROLS_TEST_WEAPON_SEAT`, which
+turns on `WeaponSeatMouseTravel` (7.5); it paces its polls 0.1 s apart, the longest interval the
+conversion assumes, so each push is exact.
 
 The desktop capture core runs against a fake window system and a fake engine
 (`tests/test_player_desktop_capture_core.py`). The SDL backend runs against a real SDL event queue

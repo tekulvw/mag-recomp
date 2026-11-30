@@ -2321,6 +2321,107 @@ void gunner_seat_trace() {
     g.poll();
 }
 
+// Mouse travel in a weapon seat (7.5). On retail 2.12 a field hospital's turret turns about 5 to 7
+// degrees per second at full stick, and a slow mouse sweep pushed its stick only below its press
+// threshold (0.30 there): 400 counts turned it 1 or 2 degrees, 800 counts 3 or 4. Where the layout
+// sets WeaponSeatMouseTravel, the mouse's look is owed to a weapon seat (a seat handler that also
+// watches Fire's button) as stick-seconds and paid at up to full stick, each push lifted just above
+// the control's press threshold (0.5 in this world, so 0.52):
+// - a slow sweep pays in lifted pushes, never one below the threshold, and in total what it owed;
+// - a fast sweep pushes fully for as long as it owes, after the mouse has stopped;
+// - turning back first pays what is still owed;
+// - the passenger seat's free look keeps the speed stick.
+// Without the rule (v1.0) the turret reads the speed stick as before. Each poll is paced 0.1 s apart,
+// the longest interval the conversion assumes, so the pushes are exact.
+void weapon_seat_travel() {
+    GunnerSeat g;
+    require(g.h.idle_tick() == Attached, "first tick did not attach on foot");
+    mag_controls_set_window_capture(true, true);
+    constexpr double Interval = 0.1, Lift = 0.52, PerRadian = 1.0 / 0.15;
+    const auto paced = [&](double dx) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(105));
+        if (dx) mag_controls_push_relative_mouse(dx, 0);
+        return g.poll();
+    };
+    // The free look reads the mouse's speed in either build: 3 counts in 0.1 s push it 0.01.
+    g.mount(true, false, "the passenger seat did not attach");
+    paced(0);
+    auto read = paced(3);
+    require(std::abs(read.look_right - 0.01f) < 1e-4f, "the passenger seat's free look lost the speed stick");
+
+    g.mount(false, true, "the gunner's seat did not attach");
+    paced(0);
+    paced(0);
+    // A slow sweep: 3 counts (0.003 rad) a poll for ten polls.
+    double paid = 0;
+    unsigned pushes = 0;
+    for (int i = 0; i < 10; ++i) {
+        read = paced(3);
+        const double right = read.turret_right;
+        require(read.turret_left == 0.0f, "a slow sweep right pushed the turret left");
+        if constexpr (mag_guest::WeaponSeatMouseTravel) {
+            require(right == 0.0 || std::abs(right - Lift) < 1e-6, "a slow sweep pushed the turret below its press threshold");
+        } else {
+            require(std::abs(right - 0.01) < 1e-4, "without the rule the turret lost the speed stick");
+        }
+        pushes += right > 0;
+        paid += right * Interval;
+    }
+    if constexpr (mag_guest::WeaponSeatMouseTravel) {
+        const double owed = 10 * 0.003 * PerRadian;
+        require(pushes >= 3 && pushes <= 5, "a slow sweep was not paid in lifted pushes");
+        require(std::abs(paid - owed) <= Lift * Interval / 2 + 1e-9, "a slow sweep did not pay what it owed");
+    }
+    // At rest nothing more is paid (what remains is less than half a lifted push).
+    for (int i = 0; i < 3; ++i) {
+        read = paced(0);
+        require(read.turret_right == 0.0f && read.turret_left == 0.0f, "a turret at rest kept turning");
+    }
+
+    // A fast sweep: 60 counts (0.06 rad) in one poll, then the mouse stops.
+    read = paced(60);
+    if constexpr (mag_guest::WeaponSeatMouseTravel) {
+        paid = read.turret_right * Interval;
+        require(read.turret_right == 1.0f, "a fast sweep did not push the turret fully");
+        unsigned full = 1;
+        for (int i = 0; i < 8; ++i) {
+            read = paced(0);
+            require(read.turret_left == 0.0f, "a fast sweep pushed the turret back");
+            require(read.turret_right == 0.0f || read.turret_right >= 0.5f, "a fast sweep's tail was below the threshold");
+            full += read.turret_right == 1.0f;
+            paid += read.turret_right * Interval;
+        }
+        require(full >= 3, "a fast sweep did not keep the turret pushed after the mouse stopped");
+        require(std::abs(paid - 0.06 * PerRadian) <= Lift * Interval, "a fast sweep did not pay what it owed");
+    } else {
+        require(std::abs(read.turret_right - 0.2f) < 1e-4f, "without the rule a fast sweep lost the speed stick");
+        read = paced(0);
+        require(read.turret_right == 0.0f, "without the rule the turret kept turning after the mouse stopped");
+    }
+
+    // Turning back first pays what is still owed: 60 counts right, then 30 left.
+    auto first = paced(60), second = paced(-30);
+    paid = (first.turret_right + second.turret_right) * Interval;
+    double back = (first.turret_left + second.turret_left) * Interval;
+    for (int i = 0; i < 6; ++i) {
+        read = paced(0);
+        paid += read.turret_right * Interval;
+        back += read.turret_left * Interval;
+    }
+    if constexpr (mag_guest::WeaponSeatMouseTravel) {
+        require(back == 0.0, "turning back pushed the turret left while it still owed a turn right");
+        require(std::abs(paid - 0.03 * PerRadian) <= Lift * Interval, "turning back did not pay the net turn");
+    }
+
+    // Changing back to the passenger seat and dismounting leave nothing owed behind.
+    g.mount(true, false, "changing back to the passenger seat did not attach");
+    paced(60);
+    g.mount(false, true, "the gunner's seat did not attach again");
+    paced(0);
+    read = paced(0);
+    require(read.turret_right == 0.0f, "a sweep in the passenger seat was paid to the turret");
+}
+
 // Controller mode leaves a seat to the controller: the mouse pushes no stick.
 void mounted_weapon_controller_mode() {
     ControlsProfile profile = mag_game_controls_default_profile();
@@ -2352,7 +2453,8 @@ int main(int argc, char** argv) {
         {"prompt-queries", prompt_queries}, {"mounted", mounted_weapon},
         {"registered-on-foot", registered_handler_on_foot}, {"mounted-controller-mode", mounted_weapon_controller_mode},
         {"vehicle-driver", vehicle_driver}, {"seat-context", seat_context}, {"gunner-seat", gunner_seat},
-        {"gunner-seat-trace", gunner_seat_trace}};
+        {"gunner-seat-trace", gunner_seat_trace},
+        {"weapon-seat-travel", weapon_seat_travel}};
     try {
         if (argc != 2 || !scenarios.count(argv[1])) throw std::runtime_error("usage: game_controls_adapter <scenario>");
         scenarios.at(argv[1])();
