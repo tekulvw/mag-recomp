@@ -325,6 +325,21 @@ player's contract gives Cycle weapons, Cycle equipment, Strafe left and Strafe r
 *drive handler*: a driver's. 7.2 to 7.5 give their rules: keyboard
 and mouse stand in for the pad there, as a controller's buttons and stick reach them.
 
+**Change seats on Crouch's keys (retail 2.12).** A hosted Domination match on retail 2.12
+(Windows, 2026-11-30) spawned a S.V.E.R. player seated in a field hospital, an emplacement. The
+local player had movement state id 14 under the 2.12 seat state's vtable (`0x01562890`), outside
+the mouse look table. A registered handler watched the look channels and one more channel, so it was
+a seat handler, and the poll attached on foot with the mouse locked, as in a v1.0 seat. The player's
+handler watched Change seats on the Triangle's channel beside Crouch/prone, as in v1.0. The seat's
+HUD showed "EXIT" and "CHANGE SEATS" beside the Circle and Triangle pictures, which 12.5 labels with
+Interact's and Crouch's keys (E and C). E (Interact) and a controller's Triangle each sent a seat
+request; C sent none, because Crouch's keys pressed only Crouch there, and Change seats read V.
+So on retail 2.12, while the player is seated, the keys bound to Crouch/prone also press the
+player's own Change seats (`mag_game_controls_seated_alias`, gated by the layout table's
+`SeatChangeOnStance`), as the console's Triangle presses both. Crouch still reads them, as it reads
+the Triangle, and V keeps working. On foot, and once the seat's handler is gone, C presses Crouch
+alone. v1.0 keeps its rule (`SeatChangeOnStance` off): its seat prompts were not checked for this.
+
 **Catalog revision 3** retires the command screen action (`0xC6DCD89F`, commandscreen): the game
 watches it on the Select button, so its token is an alias of Select and Tab presses it, as the
 controller's Select does. Upgrading a revision 2 profile moves Confirm from Return to X and Bleed
@@ -411,8 +426,11 @@ Differences in behaviour, all of them fail-closed toward the native path:
   In-match menus keep the rules that need no UI reading: a disabled player handler, the spawn
   screens' states (8.2) and a menu holding look (7.2) leave the keyboard pad live.
 - **Aim assist and button prompts stay native.** The 2.12 assist record grew and the prompt seam
-  is not matched, so neither has a seam (3.1): assist stays on for keyboard and mouse, and prompts
-  show the PlayStation icons.
+  is not matched, so neither has a seam (3.1): assist stays on for keyboard and mouse, and text
+  prompts keep the game's button names. The picture prompts of 12.5 read no guest layout (the
+  renderer recognizes the four icon textures), and a 2.12 seat HUD showed them labelled with keys.
+- **Change seats on Crouch's keys** while seated (2.3, `SeatChangeOnStance`): the seat HUD's Change
+  seats prompt is the Triangle picture, which names Crouch's key.
 - **Sprint pitch damage** has no register holding the actor (3.1); the observed sprint pitch rate
   scope already names it.
 - Builds: Windows and Linux only. The macOS desktop capture comes with MAG Settings, which the 2.12
@@ -829,7 +847,9 @@ Returns false (the game recognizes the control itself) unless every step below a
 4. While the player is downed (2.2), on the owner's handler, an action with a downed alias (Bleed
    out, whose alias is Confirm, 2.3) that has no offer of its own is recognized as its alias when
    the alias has an offer, or when the recognition entry of `n` last used the alias (so a press
-   finishes on the action it began on). On a seat handler a non-system action with a *seat alias*
+   finishes on the action it began on). Where the layout table sets `SeatChangeOnStance` (retail
+   2.12, 2.3), while the player is seated, the owner's Change seats is treated the same way with
+   the alias Crouch/prone (`mag_game_controls_seated_alias`). On a seat handler a non-system action with a *seat alias*
    is treated the same way: Cycle weapons, on R2 (a turret's secondary weapon), has the alias Aim
    (`mag_game_controls_seat_alias`), so the right mouse button fires it as well as R2's own keys.
    On a drive handler a non-system action with a *drive alias* is treated the same way: Cycle
@@ -1397,7 +1417,10 @@ Evidence for the default (the rule for in-repository code on by default, AGENTS.
 
 Synthetic only: tests build a fake big-endian guest memory with the records of section 2, drive the
 adapter through seam events with a fake PPU register file, and check published tuples, register
-writes and engine calls. No test uses game files or lifted code.
+writes and engine calls. No test uses game files or lifted code. The synthetic world uses the v1.0
+table; the seat scenario also runs in a second build with `MAG_GAME_CONTROLS_TEST_SEAT_STANCE`, which
+turns on the 2.12 rule `SeatChangeOnStance` (2.3) in that table, so both settings of the rule are
+checked.
 
 The desktop capture core runs against a fake window system and a fake engine
 (`tests/test_player_desktop_capture_core.py`). The SDL backend runs against a real SDL event queue

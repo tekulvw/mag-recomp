@@ -14,6 +14,7 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -2000,6 +2001,129 @@ void vehicle_driver() {
     poll({26, 22}, false);
 }
 
+// A seat's context (2.3). A player spawned seated in a field hospital on retail 2.12 saw the seat's
+// prompts "[E] EXIT" and "[C] CHANGE SEATS" (the Circle and Triangle pictures, named by Interact's and
+// Crouch's keys, 12.5), but C sent no seat change: the player's handler watches Change seats on the
+// Triangle's channel beside Crouch, and only V pressed it. The player attaches on foot, mounts (the seat
+// state and the seat's handler appear), changes seats, and dismounts back on foot:
+// - on foot, C crouches and changes no seat;
+// - seated, E presses the player's Interact (exit), V changes seats, the mouse turns the seat (its
+//   right stick) with the lock kept, and where the layout allows it (SeatChangeOnStance, retail 2.12)
+//   C changes seats too, as the console's Triangle does; elsewhere C changes no seat;
+// - dismounted, the player is on foot again and C only crouches.
+void seat_context() {
+    Harness h;
+    // Change seats on the player's handler, on Crouch's channel (16 in this world, the Triangle).
+    const uint32_t seat_next = watch(h.m, Handler, 7, SeatNext, 16);
+    require(h.idle_tick() == Attached, "first tick did not attach on foot");
+    mag_controls_set_window_capture(true, true);
+    const auto value = [&](uint32_t record) { return mag_guest_tuple_value(h.tuple_at(record)); };
+    const auto press = [&](uint32_t key, bool down) { mag_controls_push_event({{InputSource::Keyboard, key}, down, time_ns()}); };
+    struct Read {
+        float stance, seat_next, interact, stick_right;
+    };
+    std::optional<Seat> mounted;
+    // One poll as the game runs it: the seat's handler first (when mounted), then the player's.
+    const auto poll = [&]() {
+        Read out{};
+        h.m.put32(Pad + 0x80, 0);
+        h.begin_tick();
+        if (mounted) {
+            h.enter_handler(mounted->handler);
+            for (uint32_t record : {mounted->left, mounted->right, mounted->up, mounted->down})
+                h.recognize_record(record, mounted->handler);
+            out.stick_right = value(mounted->right);
+            h.m.put32(Pad + 0x80, Look);
+            h.fire(Hook::HandlerExit);
+        }
+        h.enter_handler();
+        h.recognize(Stance);
+        h.recognize_record(seat_next, Handler);
+        h.recognize(Interact);
+        out.stance = mag_guest_tuple_value(h.tuple(Stance));
+        out.seat_next = value(seat_next);
+        out.interact = mag_guest_tuple_value(h.tuple(Interact));
+        h.end_poll();
+        h.enter_actor();
+        h.end_tick();
+        return out;
+    };
+
+    // On foot: C crouches and changes no seat.
+    press(6, true);
+    auto read = poll();
+    require(read.stance == 1.0f, "C did not crouch on foot");
+    require(read.seat_next == 0.0f, "C changed seats on foot");
+    press(6, false);
+    poll();
+    poll();
+
+    // Mount: the seat state and the seat's own handler (the look channels) appear.
+    mounted = add_seat(h.m);
+    seat_state(h.m);
+    require(h.idle_tick() == Attached, "a seat did not attach");
+    for (int i = 0; i < 4; ++i) read = poll();
+    require(capture_on && mouse_on, "the seat released the mouse lock");
+    require(h.status() == std::string(Attached), "the seat was reported as a menu holding look");
+
+    // E presses the player's own Interact (exit the seat), as the Circle does.
+    press(8, true);
+    read = poll();
+    require(read.interact == 1.0f, "E did not press Interact (exit) in a seat");
+    press(8, false);
+    read = poll();
+    require(read.interact == 0.0f, "Interact stayed pressed after E was released");
+    poll();
+
+    // V changes seats.
+    press(25, true);
+    read = poll();
+    require(read.seat_next == 1.0f, "V did not change seats");
+    press(25, false);
+    read = poll();
+    require(read.seat_next == 0.0f, "Change seats stayed pressed after V was released");
+    poll();
+
+    // C, the key the Triangle picture shows, still presses Crouch (the Triangle presses both), and
+    // changes seats where the layout allows it.
+    press(6, true);
+    read = poll();
+    if constexpr (mag_guest::SeatChangeOnStance)
+        require(read.seat_next == 1.0f, "C did not change seats in a seat");
+    else
+        require(read.seat_next == 0.0f, "C changed seats where the layout does not allow it");
+    require(read.stance == 1.0f, "C stopped pressing Crouch in a seat");
+    read = poll();
+    if constexpr (mag_guest::SeatChangeOnStance) require(read.seat_next == 1.0f, "a held C let go of Change seats");
+    press(6, false);
+    read = poll();
+    require(read.seat_next == 0.0f && read.stance == 0.0f, "releasing C did not release Change seats and Crouch");
+    poll();
+
+    // The mouse turns the seat: it pushes the seat's right stick.
+    mag_controls_push_relative_mouse(1000, 0);
+    read = poll();
+    require(read.stick_right == 1.0f, "the mouse did not turn the seat");
+    read = poll();
+    require(read.stick_right == 0.0f, "a mouse at rest did not centre the seat's stick");
+
+    // Dismount: the seat's handler goes away and the player is back in a soldier state.
+    h.m.link(InputManager + 0x2C, {Registered, Registered + 0x10});
+    h.m.put32(State, BasicStateVtable);
+    h.m.put8(State + 0x10, 1);
+    mounted.reset();
+    require(h.idle_tick() == Attached, "dismounting did not attach on foot again");
+    poll();
+    require(capture_on && mouse_on, "the mouse lock was not kept on foot");
+    press(6, true);
+    read = poll();
+    require(read.stance == 1.0f, "C did not crouch after dismounting");
+    require(read.seat_next == 0.0f, "C changed seats after dismounting");
+    press(6, false);
+    read = poll();
+    require(read.stance == 0.0f, "Crouch stayed pressed after C was released");
+}
+
 // Controller mode leaves a seat to the controller: the mouse pushes no stick.
 void mounted_weapon_controller_mode() {
     ControlsProfile profile = mag_game_controls_default_profile();
@@ -2030,7 +2154,7 @@ int main(int argc, char** argv) {
         {"menu-pad", menu_keyboard_pad}, {"menu-look-pad", menu_holding_look_gets_the_pad}, {"menu-r3", menu_r3_kill_self}, {"situational", situational_actions}, {"closed-menu-confirm", closed_menu_never_sees_confirm}, {"downed-x", downed_x_bleeds_out}, {"unread-presses", unread_presses_are_spent}, {"menu-unread-presses", menu_unread_presses_are_spent}, {"census", census},
         {"prompt-queries", prompt_queries}, {"mounted", mounted_weapon},
         {"registered-on-foot", registered_handler_on_foot}, {"mounted-controller-mode", mounted_weapon_controller_mode},
-        {"vehicle-driver", vehicle_driver}};
+        {"vehicle-driver", vehicle_driver}, {"seat-context", seat_context}};
     try {
         if (argc != 2 || !scenarios.count(argv[1])) throw std::runtime_error("usage: game_controls_adapter <scenario>");
         scenarios.at(argv[1])();

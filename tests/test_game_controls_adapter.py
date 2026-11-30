@@ -30,21 +30,28 @@ class GameControlsAdapterTests(unittest.TestCase):
         env = {**os.environ, 'CARGO_TARGET_DIR': str(work / 'cargo')}
         subprocess.run(['cargo', 'build', '--manifest-path', str(ROOT / 'crates/mag-input/Cargo.toml'),
                         '--release', '--locked', '--offline'], cwd=ROOT, env=env, check=True)
+        cls.compiler, cls.work = compiler, work
+        cls.binary = cls.build('game_controls_adapter')
+        cls.seat_stance_binary = None
+
+    @classmethod
+    def build(cls, name, *defines):
         src = ROOT / 'src'
         sources = [ROOT / 'tests/game_controls_adapter.cpp', src / 'player_controls_rust.cpp',
                    src / 'player_input_capture.cpp'] + [src / 'game_controls' / f'{name}.cpp' for name in CONTROLS]
-        cls.binary = work / 'game_controls_adapter'
-        args = [compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-pthread', f'-I{src}',
-                f'-I{src / "game_controls"}', *map(str, sources), str(work / 'cargo/release/libmag_input.a'),
-                '-o', str(cls.binary)]
+        binary = cls.work / name
+        args = [cls.compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-pthread', *defines, f'-I{src}',
+                f'-I{src / "game_controls"}', *map(str, sources), str(cls.work / 'cargo/release/libmag_input.a'),
+                '-o', str(binary)]
         if sys.platform == 'darwin':
             args += ['-framework', 'Security', '-framework', 'SystemConfiguration', '-liconv', '-lresolv']
         else:
             args += ['-ldl', '-lm']
         subprocess.run(args, check=True)
+        return binary
 
-    def run_scenario(self, name):
-        result = subprocess.run([str(self.binary), name], capture_output=True, text=True)
+    def run_scenario(self, name, binary=None):
+        result = subprocess.run([str(binary or self.binary), name], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_owner_resolution_accepts_the_local_player_and_rejects_each_broken_link(self):
@@ -133,6 +140,17 @@ class GameControlsAdapterTests(unittest.TestCase):
 
     def test_controller_mode_leaves_a_mounted_weapon_to_the_controller(self):
         self.run_scenario('mounted-controller-mode')
+
+    def test_a_seat_takes_its_own_context_and_dismounting_returns_on_foot(self):
+        # v1.0 layout: in a seat V changes seats and C does not.
+        self.run_scenario('seat-context')
+
+    def test_c_also_changes_seats_where_the_layout_allows_it(self):
+        # The retail 2.12 rule (SeatChangeOnStance), on the same synthetic world.
+        cls = type(self)
+        if cls.seat_stance_binary is None:
+            cls.seat_stance_binary = cls.build('game_controls_adapter_seat_stance', '-DMAG_GAME_CONTROLS_TEST_SEAT_STANCE')
+        self.run_scenario('seat-context', cls.seat_stance_binary)
 
 
 if __name__ == '__main__':

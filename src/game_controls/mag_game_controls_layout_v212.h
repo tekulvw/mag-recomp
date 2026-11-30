@@ -52,6 +52,9 @@ constexpr uint64_t BasicYawCaller = 0x00575684, SprintYawCaller = 0x0059CD44, Sp
 constexpr int SprintPitchDamageActor = -1;
 // The UI handler may be registered at most once.
 constexpr bool UiHandlerRegistered = false;
+// Change seats also reads Crouch/prone's keys while seated (2.3, 7.3 step 4): the seat HUD's Change
+// seats prompt is the Triangle picture, which names Crouch's key (12.5), and no prompt text names V here.
+constexpr bool SeatChangeOnStance = true;
 
 // ---- Record fields (2.2) ----
 constexpr uint32_t ActorYawInput = 0x184, ActorYawRequest = 0x188, ActorPitchInput = 0x18C;

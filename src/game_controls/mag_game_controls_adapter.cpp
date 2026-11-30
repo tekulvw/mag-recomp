@@ -1107,9 +1107,12 @@ struct MagGameControlsAdapter::State {
         // Step 4. While the player is downed, the player's own Bleed out also reads Confirm's keys
         // (2.3). One action per press: its own keys first, then the alias's, otherwise the action the
         // record last used, so a press finishes on the action it began on.
-        // A driver's handler reads Move forward's and Move backward's keys (W, S) on its triggers; a
-        // seat handler's control on R2 also reads Aim's keys (the right mouse button).
+        // While seated (where the layout allows it), the player's own Change seats also reads Crouch's
+        // keys, as the console's Triangle presses both. A driver's handler reads Move forward's and Move
+        // backward's keys (W, S) on its triggers; a seat handler's control on R2 also reads Aim's keys
+        // (the right mouse button).
         const ActionId alias = gameplay && owner->downed                           ? mag_game_controls_downed_alias(action)
+                             : SeatChangeOnStance && gameplay && seated()         ? mag_game_controls_seated_alias(action)
                              : registered && drive_handlers.count(handler) && !system ? mag_game_controls_drive_alias(action)
                              : registered && seat_handlers.count(handler) && !system ? mag_game_controls_seat_alias(action)
                                                                                     : 0;

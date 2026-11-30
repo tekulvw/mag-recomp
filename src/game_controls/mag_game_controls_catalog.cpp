@@ -77,6 +77,7 @@ ActionId mag_game_controls_token_action(uint32_t token) {
 
 mag::ActionId mag_game_controls_downed_alias(ActionId action) { return action == Bleedout ? Confirm : 0; }
 mag::ActionId mag_game_controls_seat_alias(ActionId action) { return action == CycleWeapons ? Aim : 0; }
+mag::ActionId mag_game_controls_seated_alias(ActionId action) { return action == SeatNext ? Stance : 0; }
 mag::ActionId mag_game_controls_drive_alias(ActionId action) {
     return action == CycleWeapons ? Forward : action == CycleEquipment ? Backward : 0;
 }
