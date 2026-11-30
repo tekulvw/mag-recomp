@@ -39,11 +39,12 @@ constexpr const char* MapChanged = "native control map changed; waiting for fres
 constexpr double FullStickRate = 3.0, MinStickInterval = 1.0 / 240, MaxStickInterval = 1.0 / 10, FirstStickInterval = 1.0 / 30;
 // Mouse travel in a weapon seat (7.5, where the layout sets WeaponSeatMouseTravel): each radian of
 // mouse look is this many seconds of full stick on the seat, carried over polls up to the cap. A
-// retail 2.12 field hospital's turret turns about 5 to 7 degrees per second at full stick (2.3),
-// so a 1000-count sweep at the default sensitivity (1 radian) gives it about 6.7 stick-seconds, 33
-// to 47 degrees, and the cap (about 1200 counts) bounds how long one sweep keeps it turning. Pushes
-// are lifted just above the control's press threshold.
-constexpr double WeaponSeatStickSeconds = 1.0 / 0.15, WeaponSeatMaxCarry = 8.0, WeaponSeatLiftMargin = 0.02;
+// retail 2.12 field hospital's turret turns about 40 degrees per second at full stick (2.3), so a
+// 1000-count sweep at the default sensitivity (1 radian) gives it 0.9 stick-seconds, about 36
+// degrees, and a 400-count sweep about 14. The cap keeps the seat turning at most 0.25 s after the
+// mouse stops: travel owed beyond it is dropped. Pushes are lifted just above the control's press
+// threshold.
+constexpr double WeaponSeatStickSeconds = 0.9, WeaponSeatMaxCarry = 0.25, WeaponSeatLiftMargin = 0.02;
 constexpr ActionId FireAction = 0x58DE09CF;
 
 // Cycle weapons: the action on R2, a turret's secondary weapon (2.3).
