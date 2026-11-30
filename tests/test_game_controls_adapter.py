@@ -152,6 +152,21 @@ class GameControlsAdapterTests(unittest.TestCase):
             cls.seat_stance_binary = cls.build('game_controls_adapter_seat_stance', '-DMAG_GAME_CONTROLS_TEST_SEAT_STANCE')
         self.run_scenario('seat-context', cls.seat_stance_binary)
 
+    def test_the_mouse_turns_a_gunners_seat_and_the_passenger_seat_around_it(self):
+        self.run_scenario('gunner-seat')
+
+    def test_the_trace_says_what_a_seats_look_controls_were_given(self):
+        result = subprocess.run([str(self.binary), 'gunner-seat-trace'], capture_output=True, text=True,
+                                env={**os.environ, 'MAG_GAME_CONTROLS_TRACE': '1'})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = [line for line in result.stderr.splitlines() if 'trace seat look: handler=100D0000' in line]
+        self.assertTrue(lines, result.stderr)
+        # The turret watches the look channels (20..23), R1 (8) and R2 (17) in this world; the mouse gave
+        # its look controls two polls of stick, one of them part way.
+        self.assertIn('channels=00F20100', lines[-1])
+        self.assertRegex(lines[-1], r' mouse=2 \(0\.\d+ stick-s\)')
+        self.assertIn('peak=1.00', lines[-1])
+
 
 if __name__ == '__main__':
     unittest.main()
