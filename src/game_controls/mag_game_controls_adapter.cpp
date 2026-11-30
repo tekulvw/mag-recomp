@@ -541,6 +541,14 @@ struct MagGameControlsAdapter::State {
     void refresh_enter(uint32_t handler) {
         const auto it = lifecycle.additions.find(handler);
         const bool found = it != lifecycle.additions.end();
+        // A refresh inside the open addition of the same handler (retail 2.12 refreshes before its add
+        // returns; v1.0 only after) proves that addition here once the handler is listed.
+        if (found && !it->second.ready && !lifecycle.adds.empty()) {
+            const auto& add = lifecycle.adds.back();
+            if (add.handler == handler && add.manager == InputManager && add.lifetime == it->second.lifetime &&
+                registered_once(handler) && removal_known_clear(handler))
+                it->second.ready = true;
+        }
         if (owner_handler(handler) && !lifecycle.is_tombstoned(handler) && !(found && it->second.ready)) cancel(MapChanged);
         Lifecycle::push(lifecycle.refreshes,
                         {handler, found ? std::optional<Lifecycle::Pending>(it->second) : std::nullopt});
