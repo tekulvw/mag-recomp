@@ -280,7 +280,7 @@ struct MagGameControlsAdapter::State {
     bool gameplay_eligible{}, mouse_eligible{};
     // 7.5: the mouse drives the right stick this poll, and the deflection it gives (x right, y up).
     bool stick_look{};
-    double stick_x{}, stick_y{};
+    double stick_x{}, stick_y{}, stick_interval{};
     uint64_t seal_ns{}, previous_seal_ns{};
     std::optional<InputContext> last_context;
     std::vector<uint32_t> system_routes;
@@ -318,6 +318,16 @@ struct MagGameControlsAdapter::State {
         unsigned routes{}, eligible{}, look_held{}, held_by_menu{}, mouse_eligible{}, motion_frames{}, prepares{},
             prepare_motion{}, latched{}, consumer_seams{}, consumed{}, unusable{}, capture_on{}, capture_off{}, stick{}, seated{};
         double dx{}, dy{};
+        // Per seat handler: what its own look controls were given (2.3, 7.5), so a seat that turns
+        // too little can be told apart from one that is not given the stick. Stick-seconds are the
+        // deflection summed over the poll intervals: a seat turns that many seconds' worth of its own
+        // full-stick rate.
+        struct SeatLook {
+            unsigned reads{}, native{}, mouse{}, other{}, down{}, under{};
+            double mouse_s{}, other_s{}, peak{};
+            Tuning tuning{};
+        };
+        std::map<uint32_t, SeatLook> seats;
     } look_trace;
     void trace_look() {
         auto& t = look_trace;
@@ -332,6 +342,18 @@ struct MagGameControlsAdapter::State {
                          t.routes, t.eligible, t.look_held, t.held_by_menu, t.mouse_eligible, t.motion_frames, t.dx, t.dy,
                          t.prepares, t.prepare_motion, t.latched, t.consumer_seams, t.consumed, t.unusable, t.capture_on,
                          t.capture_off, t.stick, t.seated);
+        for (const auto& [handler, seat] : t.seats) {
+            uint32_t channels = 0;
+            if (const auto controls = guest.watched_controls(handler))
+                for (const auto& control : *controls) channels |= 1u << control.channel;
+            std::fprintf(stderr,
+                         "[game-controls] trace seat look: handler=%08X channels=%08X native=%u reads=%u mouse=%u (%.3f stick-s) "
+                         "other=%u (%.3f stick-s) peak=%.2f down=%u below_threshold=%u tuning curve=%u low=%.3f "
+                         "high=%.3f threshold=%.3f\n",
+                         handler, channels, seat.native, seat.reads, seat.mouse, seat.mouse_s, seat.other, seat.other_s, seat.peak,
+                         seat.down, seat.under, seat.tuning.curve, seat.tuning.low, seat.tuning.high,
+                         seat.tuning.threshold);
+        }
         const bool on = t.on;
         t = LookTrace{};
         t.on = on;
@@ -890,10 +912,11 @@ struct MagGameControlsAdapter::State {
     void update_stick_look(const MagGuestOwner& local) {
         stick_look = gameplay_eligible && !local.mouse_supported && !look_held_by_menu && profile.mode != InputMode::Controller;
         stick_x = stick_y = 0;
-        if (!stick_look || !mouse_motion()) return;
         const double interval = previous_seal_ns && seal_ns > previous_seal_ns
                                     ? std::clamp(double(seal_ns - previous_seal_ns) / 1e9, MinStickInterval, MaxStickInterval)
                                     : FirstStickInterval;
+        stick_interval = interval;
+        if (!stick_look || !mouse_motion()) return;
         const auto look = mag_controls_mouse_look(frame->mouse_dx, frame->mouse_dy, profile.mouse, AimMode::Hip);
         stick_x = std::clamp(look.yaw / interval / FullStickRate, -1.0, 1.0);
         stick_y = std::clamp(look.pitch / interval / FullStickRate, -1.0, 1.0);
@@ -1132,7 +1155,11 @@ struct MagGameControlsAdapter::State {
         const bool remapped = profile.controller_remap && catalog && catalog->digital_controller;
         const bool deny_native = ((gameplay || system) && kbm) || remapped;
         auto existing = entries.find(n);
-        if (!offer && existing == entries.end() && !mouse_look && !stick && !deny_native) return false;
+        if (!offer && existing == entries.end() && !mouse_look && !stick && !deny_native) {
+            if (look_trace.on && registered && seat_handlers.count(handler) && mag_game_controls_look_token(action))
+                ++look_trace.seats[handler].native;
+            return false;
+        }
 
         // Steps 5 to 7.
         const Tuning tune = read_tuning(*tuning);
@@ -1162,6 +1189,19 @@ struct MagGameControlsAdapter::State {
             return false;
         }
         const auto& result = *recognized;
+        if (look_trace.on && registered && seat_handlers.count(handler) && mag_game_controls_look_token(action)) {
+            auto& seat = look_trace.seats[handler];
+            ++seat.reads;
+            seat.tuning = tune;
+            if (value > 0) {
+                (stick ? seat.mouse : seat.other)++;
+                (stick ? seat.mouse_s : seat.other_s) += value * stick_interval;
+                seat.peak = std::max(seat.peak, value);
+                const auto phase = uint32_t(result.phase);
+                (phase >= uint32_t(ControlPhase::Down) && phase <= uint32_t(ControlPhase::SecondPressed) ? seat.down
+                                                                                                         : seat.under)++;
+            }
+        }
 
         // Step 10.
         const uint32_t bits = game_event_bits(result.events);

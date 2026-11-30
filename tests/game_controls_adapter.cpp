@@ -17,6 +17,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 using namespace mag;
 using Hook = MagControlsHook;
@@ -2124,6 +2125,202 @@ void seat_context() {
     require(read.stance == 0.0f, "Crouch stayed pressed after C was released");
 }
 
+// A gunner's seat (2.3). On retail 2.12 (Windows, hosted Domination, 2026-11-30) a player in a field
+// hospital's passenger seat changed seats to its gunner's seat (seat 0: a minigun and rockets with a
+// gunsight view). The census showed two seat handlers in that state: the passenger seat's free look
+// (its own tokens on the look channels and two on L3) and the turret's (its own tokens on the look
+// channels and one each on R1 and R2), the same pair of handlers v1.0's seats use. In both seats
+// mouse look (7.5) is off by design, as the seat's state is outside the mouse look table; the mouse
+// drives the right stick of every seat handler instead. The player rides the passenger seat, changes
+// to the gunner's (both handlers, then the turret's alone), changes back, and dismounts:
+// - in the gunner's seat the mouse turns the turret (fast fully, slow part way, at rest centred), the
+//   left button fires its R1 and the right button its R2, with the mouse lock kept;
+// - back in the passenger seat the mouse turns the free look again, as before;
+// - dismounted, the mouse aims the soldier again and pushes no seat's stick.
+struct FreeLook {
+    uint32_t handler, l3, left, right, up, down;
+};
+FreeLook add_free_look(Memory& m) {
+    const uint32_t handler = 0x100E0000, vtable = 0x01A70200;
+    handler_base(m, handler, vtable, true);
+    m.put32(vtable + 8, BaseDescriptor);
+    // L3 is Sprint's channel (11) in this world; watch slots 8..12 are this handler's.
+    return {handler, watch(m, handler, 8, 0x0E00F001, 11), watch(m, handler, 9, 0x0E00F002, 20),
+            watch(m, handler, 10, 0x0E00F003, 21), watch(m, handler, 11, 0x0E00F004, 22),
+            watch(m, handler, 12, 0x0E00F005, 23)};
+}
+// Registers the given handlers with the input manager after the UI's and the player's.
+void register_handlers(Memory& m, const std::vector<uint32_t>& handlers) {
+    std::vector<uint32_t> nodes = {Registered, Registered + 0x10};
+    uint32_t node = Registered + 0x20;
+    for (uint32_t handler : handlers) {
+        m.map(node, 0x10);
+        m.put32(node + 8, handler);
+        nodes.push_back(node);
+        node += 0x10;
+    }
+    m.link(InputManager + 0x2C, nodes);
+}
+
+struct GunnerSeat {
+    Harness h;
+    const FreeLook free_look = add_free_look(h.m);
+    const Seat turret = add_seat(h.m);
+    bool free_look_on = false, turret_on = false;
+    struct Read {
+        float fire, rockets, turret_right, turret_up, turret_left, look_right;
+        bool turret_taken, look_taken;
+    };
+    GunnerSeat() { register_handlers(h.m, {}); }
+    float value(uint32_t record) const { return mag_guest_tuple_value(h.tuple_at(record)); }
+    // Seats the player: the passenger seat's free look and the gunner's turret as asked, or on foot.
+    void seat(bool passenger, bool gunner) {
+        free_look_on = passenger;
+        turret_on = gunner;
+        std::vector<uint32_t> handlers;
+        if (gunner) handlers.push_back(turret.handler);
+        if (passenger) handlers.push_back(free_look.handler);
+        register_handlers(h.m, handlers);
+        if (handlers.empty()) {
+            h.m.put32(State, BasicStateVtable);
+            h.m.put8(State + 0x10, 1);
+        } else {
+            seat_state(h.m);
+        }
+    }
+    void mount(bool passenger, bool gunner, const char* why) {
+        seat(passenger, gunner);
+        require(h.idle_tick() == Attached, why);
+    }
+    // One poll as the game runs it: the seat handlers first (each consumes the look channels), then
+    // the player's; the actor update prepares mouse look where the state allows it.
+    Read poll() {
+        Read out{};
+        h.m.put32(Pad + 0x80, 0);
+        h.begin_tick();
+        if (turret_on) {
+            h.enter_handler(turret.handler);
+            h.recognize_record(turret.fire, turret.handler);
+            h.recognize_record(turret.rockets, turret.handler);
+            for (uint32_t record : {turret.left, turret.right, turret.up, turret.down})
+                out.turret_taken |= h.recognize_record(record, turret.handler);
+            h.m.put32(Pad + 0x80, Look);
+            h.fire(Hook::HandlerExit);
+        }
+        if (free_look_on) {
+            h.enter_handler(free_look.handler);
+            h.recognize_record(free_look.l3, free_look.handler);
+            for (uint32_t record : {free_look.left, free_look.right, free_look.up, free_look.down})
+                out.look_taken |= h.recognize_record(record, free_look.handler);
+            h.m.put32(Pad + 0x80, Look);
+            h.fire(Hook::HandlerExit);
+        }
+        h.enter_handler();
+        h.recognize(Fire);
+        h.recognize(AimAlias);
+        out.fire = value(turret.fire), out.rockets = value(turret.rockets);
+        out.turret_right = value(turret.right), out.turret_up = value(turret.up), out.turret_left = value(turret.left);
+        out.look_right = value(free_look.right);
+        h.end_poll();
+        h.enter_actor();
+        h.m.putf(Actor + 0x184, 0.7f);
+        h.m.putf(Actor + 0x18C, -0.4f);
+        h.cpu.gpr[30] = Logic;
+        h.cpu.gpr[31] = State;
+        h.cpu.fpr[31] = 1.0 / 30;
+        h.fire(Hook::Prepare);
+        h.end_tick();
+        return out;
+    }
+};
+
+void gunner_seat() {
+    GunnerSeat g;
+    auto& h = g.h;
+    require(h.idle_tick() == Attached, "first tick did not attach on foot");
+    mag_controls_set_window_capture(true, true);
+    const auto button = [](uint32_t which, bool down) {
+        mag_controls_push_event({{InputSource::Mouse, which}, down, time_ns()});
+    };
+
+    // The passenger seat: the mouse turns the free look.
+    g.mount(true, false, "the passenger seat did not attach");
+    mag_controls_push_relative_mouse(1000, 0);
+    auto read = g.poll();
+    require(read.look_taken && read.look_right == 1.0f, "the mouse did not turn the passenger seat's free look");
+    read = g.poll();
+    require(read.look_right == 0.0f, "a mouse at rest did not centre the free look");
+
+    // Change to the gunner's seat: the census showed the free look and the turret both registered,
+    // and the turret alone is checked too.
+    for (const bool with_free_look : {true, false}) {
+        g.mount(with_free_look, true, "the gunner's seat did not attach");
+        for (int i = 0; i < 4; ++i) read = g.poll();
+        require(capture_on && mouse_on, "the gunner's seat released the mouse lock");
+        require(h.status() == std::string(Attached), "the gunner's seat was reported as a menu or as mouse look");
+        // The mouse turns the turret: fast to the right fully, slowly up part way, at rest centred.
+        mag_controls_push_relative_mouse(1000, 0);
+        read = g.poll();
+        require(read.turret_taken && read.turret_right == 1.0f && read.turret_left == 0.0f && read.turret_up == 0.0f,
+                "fast mouse motion did not push the turret's stick right");
+        require(h.status() == std::string(Attached), "the soldier's mouse look ran in the gunner's seat");
+        if (with_free_look) require(read.look_right == 1.0f, "the free look beside the turret lost the mouse");
+        mag_controls_push_relative_mouse(0, -5);  // counts are down-positive
+        read = g.poll();
+        require(read.turret_up > 0.0f && read.turret_up < 1.0f && read.turret_right == 0.0f,
+                "slow upward motion did not push the turret's stick part way up");
+        read = g.poll();
+        require(read.turret_up == 0.0f && read.turret_right == 0.0f, "a mouse at rest did not centre the turret");
+        mag_controls_push_relative_mouse(-1000, 0);
+        read = g.poll();
+        require(read.turret_left == 1.0f && read.turret_right == 0.0f, "leftward motion did not push the turret left");
+        g.poll();
+        // The left button fires the minigun (R1), the right button the rockets (R2).
+        button(0, true);
+        read = g.poll();
+        require(read.fire == 1.0f, "the left mouse button did not fire the turret");
+        button(0, false);
+        read = g.poll();
+        require(read.fire == 0.0f, "the turret kept firing after the release");
+        button(1, true);
+        read = g.poll();
+        require(read.rockets == 1.0f, "the right mouse button did not fire the turret's rockets");
+        button(1, false);
+        read = g.poll();
+        require(read.rockets == 0.0f, "the rockets kept firing after the release");
+    }
+
+    // Back to the passenger seat: the turret's handler is gone and the mouse turns the free look.
+    g.mount(true, false, "changing back to the passenger seat did not attach");
+    mag_controls_push_relative_mouse(1000, 0);
+    read = g.poll();
+    require(read.look_right == 1.0f, "the mouse did not turn the free look after leaving the gunner's seat");
+    require(h.status() == std::string(Attached), "the soldier's mouse look ran in the passenger seat");
+    g.poll();
+
+    // Dismount: on foot the mouse aims the soldier again and no seat's stick moves.
+    g.mount(false, false, "dismounting did not attach on foot");
+    mag_controls_push_relative_mouse(1000, 0);
+    read = g.poll();
+    require(h.status() == std::string("on-foot mouse prepared"), "the mouse did not aim the soldier after dismounting");
+    require(read.look_right == 0.0f && read.turret_right == 0.0f, "a seat's stick moved on foot");
+}
+
+// The gunner's seat under MAG_GAME_CONTROLS_TRACE: the per-seat look line (checked on stderr by the
+// test) says what the turret's own look controls were given.
+void gunner_seat_trace() {
+    GunnerSeat g;
+    require(g.h.idle_tick() == Attached, "first tick did not attach on foot");
+    mag_controls_set_window_capture(true, true);
+    g.mount(false, true, "the gunner's seat did not attach");
+    mag_controls_push_relative_mouse(1000, 0);
+    g.poll();
+    mag_controls_push_relative_mouse(0, -5);
+    g.poll();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+    g.poll();
+}
+
 // Controller mode leaves a seat to the controller: the mouse pushes no stick.
 void mounted_weapon_controller_mode() {
     ControlsProfile profile = mag_game_controls_default_profile();
@@ -2154,7 +2351,8 @@ int main(int argc, char** argv) {
         {"menu-pad", menu_keyboard_pad}, {"menu-look-pad", menu_holding_look_gets_the_pad}, {"menu-r3", menu_r3_kill_self}, {"situational", situational_actions}, {"closed-menu-confirm", closed_menu_never_sees_confirm}, {"downed-x", downed_x_bleeds_out}, {"unread-presses", unread_presses_are_spent}, {"menu-unread-presses", menu_unread_presses_are_spent}, {"census", census},
         {"prompt-queries", prompt_queries}, {"mounted", mounted_weapon},
         {"registered-on-foot", registered_handler_on_foot}, {"mounted-controller-mode", mounted_weapon_controller_mode},
-        {"vehicle-driver", vehicle_driver}, {"seat-context", seat_context}};
+        {"vehicle-driver", vehicle_driver}, {"seat-context", seat_context}, {"gunner-seat", gunner_seat},
+        {"gunner-seat-trace", gunner_seat_trace}};
     try {
         if (argc != 2 || !scenarios.count(argv[1])) throw std::runtime_error("usage: game_controls_adapter <scenario>");
         scenarios.at(argv[1])();

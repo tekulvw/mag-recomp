@@ -340,6 +340,23 @@ player's own Change seats (`mag_game_controls_seated_alias`, gated by the layout
 the Triangle, and V keeps working. On foot, and once the seat's handler is gone, C presses Crouch
 alone. v1.0 keeps its rule (`SeatChangeOnStance` off): its seat prompts were not checked for this.
 
+**A gunner's seat (retail 2.12).** In the same match the player changed from the field hospital's
+passenger seat to its gunner's seat (seat 0: a minigun and rockets with a gunsight view). The census
+showed the same seat state (id 14, `0x01562890`) and two seat handlers: the passenger seat's free
+look (its own tokens on the four look channels and two on L3) and the turret's (its own tokens on
+the four look channels and one each on R1 and R2). That is the same pair of handlers as a v1.0
+turret seat, and the adapter classes both as seat handlers. The `trace look` lines showed
+`mouse_eligible=0`, `stick_look` and `seated` on every update: mouse look (7.5) stays off in every
+seat, on v1.0 too, because the seat state is outside the mouse look table. Instead, the mouse drives
+each seat handler's right stick (7.5, stick look). A 500-count horizontal move over 13 polls
+turned the gunsight about 2 degrees. Holding the keyboard key for the right stick turned it
+further. The mouse pushed the stick about half way, below the full-stick rate, for about a third of
+a second. A seat turns at its own rate for that deflection, so how far a turret turns for a given
+mouse move depends on that rate. It also depends on whether the turret acts on a deflection below
+its controls' press threshold, which the gesture engine reports as idle (7.3 step 9). Neither has
+been measured on a turret yet. `trace seat look` (section 4) records them for each seat handler.
+The server owns the turret's aim on retail 2.12 and returns it after a turn, a separate issue.
+
 **Catalog revision 3** retires the command screen action (`0xC6DCD89F`, commandscreen): the game
 watches it on the Select button, so its token is an alias of Select and Tab presses it, as the
 controller's Select does. Upgrading a revision 2 profile moves Confirm from Return to X and Bleed
@@ -550,7 +567,15 @@ natively).
 nothing changes behaviour. About once a second while handlers update, `trace look` counts how far
 mouse look got: handler updates, gameplay eligibility, look held by a menu, mouse eligibility,
 frames with motion and their summed counts, prepared and latched frames, look consumer seams run,
-nonzero displacements consumed, and the mouse-lock requests made (on and off). Every five seconds,
+nonzero displacements consumed, and the mouse-lock requests made (on and off). After each, one
+`trace seat look` line per seat handler (2.3) gives what that handler's own look controls were
+given: the handler, the channels it watches (as a mask), the records left to the game (`native`),
+the records the adapter recognized (`reads`), and the recognitions with a deflection from the mouse
+(`mouse`) and from keys or a controller (`other`). Each count is followed by its stick-seconds, the
+deflection summed over the poll intervals, so a seat turns that many seconds at its own full-stick
+rate. The line also gives the largest deflection (`peak`), how many deflected recognitions were held
+down or stayed below the control's press threshold (`down`, `below_threshold`), and the last look
+control's tuning record (curve, low, high, threshold). Every five seconds,
 `trace cost` gives the owner thread's update ticks, its hook calls per tick, the time spent in the
 hooks per tick, and each event above 2% of that time (by its number in `MagControlsHook`). The
 desktop backends add their own lines (section 8.1).
