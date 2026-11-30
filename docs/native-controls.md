@@ -359,7 +359,7 @@ look` (section 4) records both for each seat handler. The server owns the turret
 
 A later run measured them on the same turret (Baku, seat 0). Its look controls' tuning record has a
 press threshold of 0.30 (low 0.10, high 0.90, curve 0). Holding the right stick's key for 2 s turned
-it 10 to 15 degrees, so it turns about 5 to 7 degrees a second at full stick. A slow sweep of 400
+it 10 to 15 degrees, so it seemed to turn about 5 to 7 degrees a second at full stick. A slow sweep of 400
 counts over about 1 s pushed the stick 30 times, at most 0.16, so every push was below the
 threshold. That was 0.094 stick-seconds, and the turret turned 1 or 2 degrees. A fast sweep of 800
 counts in 8 steps pushed fully 6 times but owed more than a full push could give: 0.153
@@ -368,6 +368,14 @@ its speed, each push lifted above the press threshold (7.5, `WeaponSeatMouseTrav
 seat handler* is a seat handler that also watches the button the player's contract gives Fire: the
 turret's does (R1), and a passenger seat's free look does not, so it keeps the speed stick. v1.0
 keeps the speed stick everywhere: its turrets were not measured.
+
+The first tuning of that rule took the key measurement for the turret's rate, and it was wrong
+(the server returning the turret's aim probably held it back). With it, a slow 400-count sweep
+over about 1 s gave about 2.4 stick-seconds, all at full stick. The turret turned about 45 degrees
+by the time the mouse stopped and another 35 to 45 over the next 2 s. A fast sweep of 800 counts in
+8 steps gave about 5.3 stick-seconds and turned it 150 degrees or more, the last of it about 4 s
+after the mouse stopped. That puts its rate at about 40 degrees per second at full stick. The rule was retuned to that rate (7.5), and its carry now
+ends at most 0.25 s after the mouse stops.
 
 **Catalog revision 3** retires the command screen action (`0xC6DCD89F`, commandscreen): the game
 watches it on the Select button, so its token is an alias of Select and Tab presses it, as the
@@ -460,9 +468,10 @@ Differences in behaviour, all of them fail-closed toward the native path:
   renderer recognizes the four icon textures), and a 2.12 seat HUD showed them labelled with keys.
 - **Change seats on Crouch's keys** while seated (2.3, `SeatChangeOnStance`): the seat HUD's Change
   seats prompt is the Triangle picture, which names Crouch's key.
-- **Mouse travel in a weapon seat** (2.3, 7.5, `WeaponSeatMouseTravel`): a measured turret turned
-  slowly and its press threshold dropped every push from a slow sweep, so a weapon seat reads the
-  mouse's travel, each push lifted above the threshold.
+- **Mouse travel in a weapon seat** (2.3, 7.5, `WeaponSeatMouseTravel`): a measured turret's press
+  threshold dropped every push from a slow sweep, and a fast sweep was clipped at full stick, so a
+  weapon seat reads the mouse's travel (0.9 stick-seconds a radian, at most 0.25 owed), each push
+  lifted above the threshold.
 - **Sprint pitch damage** has no register holding the actor (3.1); the observed sprint pitch rate
   scope already names it.
 - Builds: Windows and Linux only. The macOS desktop capture comes with MAG Settings, which the 2.12
@@ -1063,8 +1072,9 @@ the look device, so a controller's stick takes over again when it moves.
 2.12, 2.3), a weapon seat handler's own look controls read the mouse's travel instead:
 
 - Each poll, the frame's motion converted as above is owed to the seat. Each radian of yaw or pitch
-  adds 1/0.15 (about 6.7) stick-seconds to that axis. Each axis's debt is kept within ±8
-  stick-seconds. Moving the mouse sets the axis's direction.
+  adds 0.9 stick-seconds to that axis. Each axis's debt is kept within ±0.25 stick-seconds, and
+  travel beyond that is dropped, so the seat stops turning at most 0.25 s after the mouse stops.
+  Moving the mouse sets the axis's direction.
 - Each poll pays the debt at up to full stick: the deflection is the debt divided by the poll
   interval (above), clamped to [-1, 1], and the deflection times the interval is taken off the debt.
   A deflection below the *lift* is never given. The lift is just above the press threshold of the
@@ -1081,11 +1091,13 @@ the look device, so a controller's stick takes over again when it moves.
   nonzero value below the record's own press threshold (before the lift is known) is lifted to 0.02
   above it.
 
-The rate was chosen from the measured turret (2.3): at 5 to 7 degrees per second, a 1000-count
-sweep at the default sensitivity (1 radian) gives about 6.7 stick-seconds, 33 to 47 degrees. An
-800-count sweep gives 27 to 37 degrees. The cap (about 1200 counts) bounds how long one sweep keeps
-the turret turning, at most about 8 s. The player's sensitivity scales the travel, as it scales hip
-mouse look.
+The rate was chosen from the measured turret (2.3). At about 40 degrees per second, a 1000-count
+sweep at the default sensitivity (1 radian) gives 0.9 stick-seconds, about 36 degrees, and a
+400-count sweep 0.36, about 14. A sweep paid as it is made never reaches the cap: 1000 counts over
+1 s owes 0.9 stick-seconds a second, under full stick. A faster sweep turns the turret at full
+stick while it lasts, and then for at most another 0.25 s. A flick of 1000 counts in 0.1 s turns it
+about 0.35 stick-seconds, about 14 degrees. The player's sensitivity scales the travel, as it
+scales hip mouse look.
 
 ### 7.6 Aim assist (KBM)
 

@@ -56,7 +56,8 @@ constexpr bool UiHandlerRegistered = false;
 // seats prompt is the Triangle picture, which names Crouch's key (12.5), and no prompt text names V here.
 constexpr bool SeatChangeOnStance = true;
 // The mouse drives a weapon seat's stick by its travel, lifted above the press threshold (7.5): a
-// field hospital's turret turns slowly and ignores nothing a slow mouse sweep pushed (2.3).
+// field hospital turret's press threshold dropped every push of a slow mouse sweep, and a fast sweep
+// was clipped at full stick (2.3).
 constexpr bool WeaponSeatMouseTravel = true;
 
 // ---- Record fields (2.2) ----
