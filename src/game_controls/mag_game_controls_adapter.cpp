@@ -37,6 +37,14 @@ constexpr const char* MapChanged = "native control map changed; waiting for fres
 // Mouse as the right stick (7.5): a mouse turning this fast pushes the stick fully, and the poll
 // interval the conversion assumes is kept within these bounds (seconds).
 constexpr double FullStickRate = 3.0, MinStickInterval = 1.0 / 240, MaxStickInterval = 1.0 / 10, FirstStickInterval = 1.0 / 30;
+// Mouse travel in a weapon seat (7.5, where the layout sets WeaponSeatMouseTravel): each radian of
+// mouse look is this many seconds of full stick on the seat, carried over polls up to the cap. A
+// retail 2.12 field hospital's turret turns about 5 to 7 degrees per second at full stick (2.3),
+// so a 1000-count sweep at the default sensitivity (1 radian) gives it about 6.7 stick-seconds, 33
+// to 47 degrees, and the cap (about 1200 counts) bounds how long one sweep keeps it turning. Pushes
+// are lifted just above the control's press threshold.
+constexpr double WeaponSeatStickSeconds = 1.0 / 0.15, WeaponSeatMaxCarry = 8.0, WeaponSeatLiftMargin = 0.02;
+constexpr ActionId FireAction = 0x58DE09CF;
 
 // Cycle weapons: the action on R2, a turret's secondary weapon (2.3).
 constexpr ActionId SeatSecondary = 0x2C4380C4;
@@ -281,6 +289,15 @@ struct MagGameControlsAdapter::State {
     // 7.5: the mouse drives the right stick this poll, and the deflection it gives (x right, y up).
     bool stick_look{};
     double stick_x{}, stick_y{}, stick_interval{};
+    // 7.5, mouse travel in a weapon seat: per axis (x right, y up), the stick-seconds still owed to
+    // the seat, the direction the mouse last moved, and this poll's deflection; and the press
+    // threshold its look controls last showed.
+    struct WeaponAxis {
+        double owed{}, deflection{};
+        int direction{};
+    };
+    WeaponAxis weapon_x, weapon_y;
+    float weapon_threshold{};
     uint64_t seal_ns{}, previous_seal_ns{};
     std::optional<InputContext> last_context;
     std::vector<uint32_t> system_routes;
@@ -288,7 +305,7 @@ struct MagGameControlsAdapter::State {
     // handlers of this poll (watching every look channel: a mounted weapon's, a vehicle seat's), the
     // channels seat handlers consumed in this poll, and the open seat handler update.
     std::vector<uint32_t> registered_routes;
-    std::set<uint32_t> seat_handlers, drive_handlers;
+    std::set<uint32_t> seat_handlers, drive_handlers, weapon_handlers;
     uint64_t seat_poll{};
     uint32_t seat_consumed{};
     struct SeatScope {
@@ -810,22 +827,29 @@ struct MagGameControlsAdapter::State {
         seat_poll = poll_number;
         seat_handlers.clear();
         drive_handlers.clear();
+        weapon_handlers.clear();
         // Seats are looked for only outside the soldier's aim states (2.2): on foot the soldier aims.
         if (!contract || !contract->look_mask || !owner || owner->mouse_supported) return;
-        // The channels of the driving buttons, as the player's handler takes them (7.4).
-        uint32_t drive_mask = 0;
+        // The channels of the driving buttons and of Fire, as the player's handler takes them (7.4).
+        uint32_t drive_mask = 0, fire_mask = 0;
         unsigned drive_found = 0;
-        for (const auto& [channel, action] : channel_actions)
+        for (const auto& [channel, action] : channel_actions) {
             if (std::find(std::begin(DriveActions), std::end(DriveActions), action) != std::end(DriveActions)) {
                 drive_mask |= 1u << channel;
                 ++drive_found;
             }
+            if (action == FireAction) fire_mask |= 1u << channel;
+        }
         for (uint32_t handler : registered_routes) {
             const auto controls = guest.watched_controls(handler);
             if (!controls) continue;
             uint32_t channels = 0;
             for (const auto& control : *controls) channels |= 1u << control.channel;
-            if ((channels & contract->look_mask) == contract->look_mask) seat_handlers.insert(handler);
+            if ((channels & contract->look_mask) == contract->look_mask) {
+                seat_handlers.insert(handler);
+                // A seat handler that also watches Fire's button is a weapon seat's (2.3).
+                if (channels & fire_mask) weapon_handlers.insert(handler);
+            }
             if (drive_found == std::size(DriveActions) && (channels & drive_mask) == drive_mask)
                 drive_handlers.insert(handler);
         }
@@ -916,22 +940,65 @@ struct MagGameControlsAdapter::State {
                                     ? std::clamp(double(seal_ns - previous_seal_ns) / 1e9, MinStickInterval, MaxStickInterval)
                                     : FirstStickInterval;
         stick_interval = interval;
-        if (!stick_look || !mouse_motion()) return;
-        const auto look = mag_controls_mouse_look(frame->mouse_dx, frame->mouse_dy, profile.mouse, AimMode::Hip);
+        const bool motion = stick_look && mouse_motion();
+        MouseLookDelta look{};
+        if (motion) look = mag_controls_mouse_look(frame->mouse_dx, frame->mouse_dy, profile.mouse, AimMode::Hip);
+        update_weapon_stick(look, interval);
+        if (!motion) return;
         stick_x = std::clamp(look.yaw / interval / FullStickRate, -1.0, 1.0);
         stick_y = std::clamp(look.pitch / interval / FullStickRate, -1.0, 1.0);
         mag_controls_accept_mouse(*sample_key);
         frame->policy = mag_controls_current_policy();
     }
+    // 7.5, mouse travel in a weapon seat: the mouse's look is owed to the seat as stick-seconds and
+    // paid each poll at up to full stick, so a sweep turns the seat in proportion to its length at
+    // the seat's own rate. A payment is never a push below the press threshold: a smaller debt waits
+    // until it reaches half a lifted push, and is then paid as one, the difference staying owed.
+    void update_weapon_stick(const MouseLookDelta& look, double interval) {
+        // The weapon seats found in the previous poll (this poll's are found after attaching).
+        if (!WeaponSeatMouseTravel || !stick_look || weapon_handlers.empty()) {
+            weapon_x = weapon_y = WeaponAxis{};
+            return;
+        }
+        const double lift = weapon_threshold > 0 ? std::min(1.0, double(weapon_threshold) + WeaponSeatLiftMargin) : 0.0;
+        const auto pay = [&](WeaponAxis& axis, double radians) {
+            if (radians != 0) {
+                axis.owed = std::clamp(axis.owed + radians * WeaponSeatStickSeconds, -WeaponSeatMaxCarry, WeaponSeatMaxCarry);
+                axis.direction = radians > 0 ? 1 : -1;
+            }
+            axis.deflection = 0;
+            // A small debt against the mouse's last direction is the remainder of a lifted push: it
+            // waits for motion that way rather than pushing back.
+            if (axis.owed == 0) return;
+            if ((axis.owed > 0 ? 1 : -1) != axis.direction && std::abs(axis.owed) <= lift * MaxStickInterval) return;
+            double deflection = std::clamp(axis.owed / interval, -1.0, 1.0);
+            if (std::abs(deflection) < lift) {
+                if (std::abs(axis.owed) <= lift * interval / 2) return;
+                deflection = std::copysign(lift, axis.owed);
+            }
+            axis.owed -= deflection * interval;
+            axis.deflection = deflection;
+        };
+        pay(weapon_x, look.yaw);
+        pay(weapon_y, look.pitch);
+    }
     // The deflection a look direction reads: turnleft, turnright, aimup, aimdown (look_tokens order).
-    double stick_value(uint32_t look) const {
+    static double stick_value(uint32_t look, double x, double y) {
         switch (mag_game_controls_look_bit(look)) {
-        case 1: return std::max(0.0, -stick_x);
-        case 2: return std::max(0.0, stick_x);
-        case 4: return std::max(0.0, stick_y);
-        case 8: return std::max(0.0, -stick_y);
+        case 1: return std::max(0.0, -x);
+        case 2: return std::max(0.0, x);
+        case 4: return std::max(0.0, y);
+        case 8: return std::max(0.0, -y);
         default: return 0.0;
         }
+    }
+    // A seat handler's look control: a weapon seat's reads the mouse's travel, lifted above the
+    // control's own press threshold; any other seat's reads the mouse's speed.
+    double seat_stick_value(uint32_t handler, uint32_t look, const Tuning& tune) {
+        if (!WeaponSeatMouseTravel || !weapon_handlers.count(handler)) return stick_value(look, stick_x, stick_y);
+        weapon_threshold = tune.threshold;
+        const double value = stick_value(look, weapon_x.deflection, weapon_y.deflection);
+        return value > 0 && value < tune.threshold ? std::min(1.0, double(tune.threshold) + WeaponSeatLiftMargin) : value;
     }
 
     // 7.2 step 3: attach the sealed sample for the local owner. False stops the handler update.
@@ -1170,7 +1237,7 @@ struct MagGameControlsAdapter::State {
         const bool native_contribution = preserve && value > 0;
         if (offer && offer->down && !mouse_look) value = 1.0;
         if (mouse_look) value = 0.0;
-        if (stick) value = stick_value(action);
+        if (stick) value = seat_stick_value(handler, action, tune);
 
         // Step 8.
         MagGuestTuple current;

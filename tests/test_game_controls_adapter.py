@@ -32,7 +32,7 @@ class GameControlsAdapterTests(unittest.TestCase):
                         '--release', '--locked', '--offline'], cwd=ROOT, env=env, check=True)
         cls.compiler, cls.work = compiler, work
         cls.binary = cls.build('game_controls_adapter')
-        cls.seat_stance_binary = None
+        cls.seat_stance_binary = cls.weapon_seat_binary = None
 
     @classmethod
     def build(cls, name, *defines):
@@ -154,6 +154,17 @@ class GameControlsAdapterTests(unittest.TestCase):
 
     def test_the_mouse_turns_a_gunners_seat_and_the_passenger_seat_around_it(self):
         self.run_scenario('gunner-seat')
+
+    def test_v1_weapon_seats_keep_the_speed_stick(self):
+        # v1.0 layout: no mouse travel in a weapon seat.
+        self.run_scenario('weapon-seat-travel')
+
+    def test_the_mouse_travel_turns_a_weapon_seat_above_its_press_threshold(self):
+        # The retail 2.12 rule (WeaponSeatMouseTravel), on the same synthetic world.
+        cls = type(self)
+        if cls.weapon_seat_binary is None:
+            cls.weapon_seat_binary = cls.build('game_controls_adapter_weapon_seat', '-DMAG_GAME_CONTROLS_TEST_WEAPON_SEAT')
+        self.run_scenario('weapon-seat-travel', cls.weapon_seat_binary)
 
     def test_the_trace_says_what_a_seats_look_controls_were_given(self):
         result = subprocess.run([str(self.binary), 'gunner-seat-trace'], capture_output=True, text=True,
