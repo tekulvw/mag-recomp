@@ -51,6 +51,12 @@ mag::ActionId mag_game_controls_downed_alias(mag::ActionId action);
 // second action whose keys also press `action` there: Aim (the right mouse button) for the control on
 // Cycle weapons' button, R2, which fires a turret's secondary weapon. 0 for every other action.
 mag::ActionId mag_game_controls_seat_alias(mag::ActionId action);
+// While the player is seated (docs/native-controls.md, 2.3 and 7.3), on the player's own handler, the
+// second action whose keys also press `action` there: Crouch/prone for Change seats, as the console's
+// Triangle does both (crouch on foot, change seats in a seat) and the seat's picture prompt names
+// Crouch's key for that button (12.5). Applied where the layout table allows it (SeatChangeOnStance).
+// 0 for every other action.
+mag::ActionId mag_game_controls_seated_alias(mag::ActionId action);
 // On a vehicle driver's own handler (docs/native-controls.md, 2.3 and 7.3), the second action whose keys
 // also press `action` there: Move forward (W) for the control on Cycle weapons' button, R2, which
 // accelerates, and Move backward (S) for Cycle equipment's, L2, which brakes and reverses. 0 otherwise.

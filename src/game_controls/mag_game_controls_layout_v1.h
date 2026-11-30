@@ -58,6 +58,14 @@ constexpr uint64_t BasicYawCaller = 0x0061E7B4, SprintYawCaller = 0x00675CF0, Sp
 constexpr int SprintPitchDamageActor = 29;
 // The UI manager's embedded handler is registered exactly once (5.5).
 constexpr bool UiHandlerRegistered = true;
+// Whether Change seats also reads Crouch/prone's keys while seated (2.3, 7.3 step 4). Not on this
+// image: its seat prompts were not checked for it. The adapter's synthetic tests build once more with
+// MAG_GAME_CONTROLS_TEST_SEAT_STANCE to cover the rule (docs/native-controls.md, 11).
+#if defined(MAG_GAME_CONTROLS_TEST_SEAT_STANCE)
+constexpr bool SeatChangeOnStance = true;
+#else
+constexpr bool SeatChangeOnStance = false;
+#endif
 
 // ---- Record fields (2.2) ----
 // Actor fields.
