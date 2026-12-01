@@ -5,6 +5,8 @@
 #include <vector>
 static bool drop_focus = false;
 static bool no_print = false;
+static bool drop_chord = false;
+static ULONGLONG chord_start = 0;
 static ULONGLONG key_down_time = 0;
 static unsigned paint_generation = 0;
 static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM w, LPARAM l) {
@@ -13,6 +15,19 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM w, LPARAM 
         if (GetRawInputData(reinterpret_cast<HRAWINPUT>(l), RID_INPUT, &raw, &size, sizeof(RAWINPUTHEADER)) != UINT(-1) &&
             raw.header.dwType == RIM_TYPEKEYBOARD) {
             const auto& key = raw.data.keyboard;
+            if (key.MakeCode == 0x1e || key.MakeCode == 0x1f) {
+                const ULONG_PTR bit = key.MakeCode == 0x1e ? 1 : 2;
+                if (key.Flags & RI_KEY_BREAK) {
+                    const auto prior = reinterpret_cast<ULONG_PTR>(GetPropW(window, L"v212.chord-up"));
+                    SetPropW(window, L"v212.chord-up", reinterpret_cast<HANDLE>(prior | bit));
+                    if (bit == 1) SetPropW(window, L"v212.chord-duration", reinterpret_cast<HANDLE>(GetTickCount64() - chord_start));
+                } else if (bit == 1) chord_start = GetTickCount64();
+                else if (GetAsyncKeyState(L'A') & 0x8000) {
+                    SetPropW(window, L"v212.chord-overlap", reinterpret_cast<HANDLE>(1));
+                    SetPropW(window, L"v212.chord-lead", reinterpret_cast<HANDLE>(GetTickCount64() - chord_start));
+                    if (drop_chord) ShowWindow(window, SW_MINIMIZE);
+                }
+            }
             SetPropW(window, (key.Flags & RI_KEY_BREAK) ? L"v212.raw-up" : L"v212.raw-down",
                 reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(key.MakeCode) + 1));
         }
@@ -27,7 +42,7 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM w, LPARAM 
     if (message == WM_KEYDOWN) {
         if (!GetPropW(window, L"v212.down")) key_down_time = GetTickCount64();
         SetPropW(window, L"v212.down", reinterpret_cast<HANDLE>(1));
-        if (drop_focus) ShowWindow(window, SW_MINIMIZE);
+        if (drop_focus || (drop_chord && w == 'S')) ShowWindow(window, SW_MINIMIZE);
     }
     if (message == WM_CLOSE) { DestroyWindow(window); return 0; }
     if (message == WM_DESTROY) { PostQuitMessage(0); return 0; }
@@ -90,6 +105,7 @@ int wmain(int argc, wchar_t** argv) {
         while (!std::filesystem::exists(argv[3]) && GetTickCount64() < until) Sleep(5);
         return 0;
     }
+    if (mode == L"--drop-chord-engine") { drop_chord = true; return run_window(false, false, false); }
     if (mode == L"--window-engine" || mode == L"--drop-window-engine" || mode == L"--no-print-window-engine" || mode == L"--modal-engine")
         return run_window(mode == L"--drop-window-engine", mode == L"--no-print-window-engine", mode == L"--modal-engine");
     if (mode == L"--engine") { Sleep(60000); return 0; }
@@ -101,7 +117,8 @@ int wmain(int argc, wchar_t** argv) {
     }
     wchar_t self[32768]{};
     if (!GetModuleFileNameW(nullptr, self, 32768)) return 3;
-    std::wstring child = mode == L"--window-supervisor" ? L"--window-engine" :
+    std::wstring child = mode == L"--drop-chord-supervisor" ? L"--drop-chord-engine" :
+        mode == L"--window-supervisor" ? L"--window-engine" :
         mode == L"--modal-supervisor" ? L"--modal-engine" :
         mode == L"--no-print-window-supervisor" ? L"--no-print-window-engine" :
         mode == L"--drop-window-supervisor" ? L"--drop-window-engine" : L"--engine";

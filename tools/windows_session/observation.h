@@ -71,6 +71,58 @@ inline InputResult press(const Session& session, const Process& process, WORD ke
     if (!result.up_queued) result.paused = true;
     return result;
 }
+// Hold the first ordinary key, then add the second, within one bounded operation.
+inline InputResult overlap(const Session& session, const Process& process, WORD first, WORD second,
+                           DWORD lead_ms, DWORD overlap_ms) {
+    InputResult result;
+    HWND window = owned_window(session, process);
+    auto ordinary = [](WORD key) {
+        return (key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9') ||
+            key == VK_RETURN || key == VK_ESCAPE || key == VK_SPACE || key == VK_TAB ||
+            key == VK_BACK || (key >= VK_LEFT && key <= VK_DOWN);
+    };
+    if (first == second || !ordinary(first) || !ordinary(second) || !lead_ms || !overlap_ms ||
+        lead_ms > max_key_hold_ms || overlap_ms > max_key_hold_ms - lead_ms ||
+        !foreground(session, process, window)) { result.paused = true; return result; }
+    for (int key : {static_cast<int>(first), static_cast<int>(second), VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN})
+        if (GetAsyncKeyState(key) & 0x8000) { result.paused = true; return result; }
+    INPUT keys[2]{};
+    const WORD values[2]{first, second};
+    for (unsigned index = 0; index < 2; ++index) {
+        const UINT scan = MapVirtualKeyW(values[index], MAPVK_VK_TO_VSC_EX);
+        if (!(scan & 0xff)) { result.paused = true; return result; }
+        keys[index].type = INPUT_KEYBOARD;
+        keys[index].ki.wScan = static_cast<WORD>(scan & 0xff);
+        keys[index].ki.dwFlags = KEYEVENTF_SCANCODE | ((scan & 0xff00) == 0xe000 ? KEYEVENTF_EXTENDEDKEY : 0);
+    }
+    auto wait = [&](DWORD milliseconds) {
+        const ULONGLONG until = GetTickCount64() + milliseconds;
+        do {
+            if (!foreground(session, process, window)) { result.paused = true; return false; }
+            Sleep(5);
+        } while (GetTickCount64() < until);
+        return true;
+    };
+    result.down_queued = SendInput(1, &keys[0], sizeof(INPUT));
+    if (!result.down_queued) { result.paused = true; return result; }
+    if (wait(lead_ms)) {
+        // Do not take over a second key that became held during the lead interval.
+        if (GetAsyncKeyState(second) & 0x8000) result.paused = true;
+        else {
+            const UINT sent = SendInput(1, &keys[1], sizeof(INPUT));
+            result.down_queued += sent;
+            if (sent) wait(overlap_ms);
+            else result.paused = true;
+        }
+    }
+    // Release every inserted key, including after focus loss or partial insertion.
+    for (UINT index = result.down_queued; index > 0; --index) {
+        keys[index - 1].ki.dwFlags |= KEYEVENTF_KEYUP;
+        result.up_queued += SendInput(1, &keys[index - 1], sizeof(INPUT));
+    }
+    if (result.up_queued != result.down_queued) result.paused = true;
+    return result;
+}
 inline bool capture(const Session& session, const Process& process, const std::filesystem::path& path, bool gpu = false) {
     struct PixelCoordinates {
         DPI_AWARENESS_CONTEXT previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
