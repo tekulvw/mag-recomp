@@ -148,6 +148,14 @@ class GameControlsBuild(unittest.TestCase):
         self.assertIn('--stage controls',
                       self.configure('-DMAG_GAME_CONTROLS=ON', '-DMAG_INPUT_RUST=ON', expected=1).stderr)
 
+    def test_v212_with_portable_settings_uses_the_real_settings_seams(self):
+        self.record_v212()
+        self.configure('-DMAG_GAME_CONTROLS=ON', '-DMAG_INPUT_RUST=ON', '-DMAG_RETAIL_V212=TRUE',
+                       '-DMAG_GAME_CONTROLS_DESKTOP=sdl', '-DMAG_PLAYER_PORTABLE_SETTINGS_ENABLED=ON')
+        names = {Path(entry).name for entry in self.report()['sources'].split(';')}
+        self.assertNotIn('mag_game_controls_settings_none.cpp', names)
+        self.assertNotIn('player_sha256.cpp', names, 'the portable settings target supplies the digest')
+
     def test_sdl_desktop_backend_renames_only_the_sdk_seams(self):
         self.record()
         self.configure('-DMAG_GAME_CONTROLS=ON', '-DMAG_INPUT_RUST=ON', '-DMAG_GAME_CONTROLS_DESKTOP=sdl')

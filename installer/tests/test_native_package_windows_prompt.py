@@ -1,5 +1,6 @@
 """The Windows supervisor's setup window and account link: when they may appear (synthetic, host-built)."""
 import os
+import json
 import shutil
 import subprocess
 import tempfile
@@ -78,20 +79,29 @@ class WindowsSetupTests(unittest.TestCase):
     # a hosted MinGW may have older headers (no BCRYPT_SHA256_ALG_HANDLE).
     @unittest.skipUnless(MINGW and os.name != 'nt', 'MinGW-w64 cross compiler, off Windows')
     def test_supervisor_compiles(self):
+        from mag_installer.native_package_target import PackageInputs
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             windows.copy_supervisor_sources(ROOT, folder)
             digest = '"' + '0' * 64 + '"'
-            (folder / 'supervisor_config.h').write_text(
+            config = (
                 '#define MAG_GAME_ROOT L"..\\\\game"\n' + ''.join(
                     f'#define {name} {digest}\n' for name in ('MAG_LAUNCHER_SHA256', 'MAG_ENGINE_SHA256', 'MAG_LAUNCHER_ELF_SHA256',
                                                              'MAG_ENGINE_ELF_SHA256', 'MAG_ENGINE_SELF_SHA256')))
             (folder / 'supervisor.c').write_text(windows._SUPERVISOR, encoding='utf-8')
             gcc = MINGW[:-2] + 'cc'
-            result = subprocess.run([gcc if Path(gcc).exists() else MINGW, '-x', 'c', '-std=c11', '-Wall', '-Werror',
-                                     '-Wno-unused-function', '-c', str(folder / 'supervisor.c'), '-o', str(folder / 's.o')],
-                                    capture_output=True, text=True, timeout=120)
-            self.assertEqual(result.returncode, 0, result.stderr)
+            target = PackageInputs('retail-v2.12', {'images': {'EBOOT': {'source_sha256': '0' * 64}}},
+                                   key_address=0x445500, key_sha256='0' * 64)
+            target_config = target.supervisor_config(lambda value: 'L' + json.dumps(value))
+            target_config += ''.join(f'#define MAG_TARGET_{name}_RECEIPT_SHA256 {digest}\n'
+                                     for name in ('LAUNCHER', 'ENGINE'))
+            for extra in ('', target_config):
+                with self.subTest(v212=bool(extra)):
+                    (folder / 'supervisor_config.h').write_text(config + extra)
+                    result = subprocess.run([gcc if Path(gcc).exists() else MINGW, '-x', 'c', '-std=c11', '-Wall', '-Werror',
+                                             '-Wno-unused-function', '-c', str(folder / 'supervisor.c'), '-o', str(folder / 's.o')],
+                                            capture_output=True, text=True, timeout=120)
+                    self.assertEqual(result.returncode, 0, result.stderr)
 
 
     def test_friends_run_beside_the_engine_only(self):

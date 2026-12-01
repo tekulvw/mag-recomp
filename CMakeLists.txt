@@ -553,7 +553,9 @@ if(APPLE)
         # The voice service's microphone permission request is Objective-C++ (cmake/MagVoice.cmake).
         enable_language(OBJCXX)
     endif()
-elseif(NOT MAG_RETAIL_V212)
+else()
+    set(MAG_PLAYER_PORTABLE_SETTINGS_ENABLED ON)
+    mag_v212_require_hdd_overlay("${PS3RECOMP_DIR}")
     # Windows and Linux players choose their server and name in a settings file. Inert unless
     # the packaged supervisor supplies MAG_PLAYER_SETTINGS_PATH (src/player_settings_portable.cpp).
     # The supervisor fetches portal tickets (src/player_portal.cpp); the game only checks the
@@ -625,7 +627,7 @@ elseif(NOT MAG_RETAIL_V212)
     # adapter as Metal's, inert at 100%. The launch hook passes the setting on and the settings
     # window offers it only where this is built (MAG_PLAYER_RENDER_SCALE_SUPPORTED),
     # appended after the window sources set their own definitions.
-    if(PS3RECOMP_RSX_VULKAN)
+    if(PS3RECOMP_RSX_VULKAN AND NOT MAG_RETAIL_V212)
         include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MagRenderScale.cmake")
         mag_enable_player_render_scale(${PROJECT_NAME} "${PS3RECOMP_DIR}" vulkan)
         set_property(SOURCE src/player_settings_portable.cpp src/player_settings_sdl.cpp src/player_settings_win32.cpp

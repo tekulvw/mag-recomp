@@ -1,0 +1,90 @@
+"""Retail 2.12 player settings use the installed HDD archive, over synthetic inputs."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import unittest
+
+from tests import test_player_settings_portable as portable
+from tools import psarc
+
+ARCHIVE = Path('game/BCUS98110/USRDIR/tpps.psarc.sdat')
+
+
+@unittest.skipUnless(portable.COMPILER, 'C++ compiler')
+class V212PlayerSettingsTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        portable.PortablePlayerSettingsTests.setUpClass.__func__(cls)
+        root = cls.binary.parent
+        cls.binary = root / 'driver-v212'
+        subprocess.run([portable.COMPILER, '-std=c++20', '-Wall', '-Wextra', '-Werror',
+                        '-DMAG_RETAIL_V212=1', '-DMAG_PLAYER_ARCHIVE_NO_ZLIB=1',
+                        '-DMAG_PLAYER_SETTINGS_MEMBER_SHA256="%s"' % hashlib.sha256(portable.RETAIL_LIKE).hexdigest(),
+                        '-I' + str(portable.ROOT / 'src'), '-I' + str(root),
+                        *[str(portable.ROOT / p) for p in cls.sources], '-o', str(cls.binary)],
+                       check=True, capture_output=True, timeout=120)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temp.cleanup()
+
+    def test_selected_server_rewrites_only_hdd_settings_and_reuses_them_for_engine(self):
+        root = self.binary.parent / self._testMethodName
+        hdd, disc, owned = root / 'hdd0', root / 'disc', root / 'owned'
+        archive = hdd / ARCHIVE
+        archive.parent.mkdir(parents=True)
+        original = portable.synthetic_archive(portable.RETAIL_LIKE)
+        archive.write_bytes(original)
+        (disc / portable.ARCHIVE).parent.mkdir(parents=True)
+        (disc / portable.ARCHIVE).write_bytes(b'disc settings must stay unused')
+        settings = root / 'settings.json'
+        settings.write_text(json.dumps(dict(server_address='127.0.0.1', player_name='Player212')))
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('MAG_', 'PS3'))}
+        env.update(MAG_PLAYER_SETTINGS_PATH=str(settings), MAG_PLAYER_OVERLAY_ROOT=str(owned),
+                   PS3_VFS_ROOT=str(disc), PS3_HDD0_ROOT=str(hdd), MAG_SKIP_SETUP='1')
+
+        def prepare(**extra):
+            result = subprocess.run([str(self.binary), 'prepare'], env={**env, **extra},
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return dict(line.split('=', 1) for line in result.stdout.splitlines())
+
+        values = prepare(MAG_PLAYER_SETUP='1', PS3_HDD0_OVERLAY=str(root / 'stale'))
+        overlay = owned / 'server-v212/overlay'
+        self.assertEqual(values['PS3_HDD0_OVERLAY'], str(overlay))
+        self.assertEqual(values['PS3_HDD0_ROOT'], str(hdd))
+        self.assertEqual(values['PS3_VFS_ROOT'], str(disc))
+        self.assertEqual(values['PS3_VFS_OVERLAY'], '')
+        self.assertEqual(values['MAG_LOCAL_ACCOUNT_NAME'], 'Player212')
+        self.assertEqual(values['MAG_LOCAL_NO_TICKET'], '1')
+        self.assertEqual(portable.files_under(overlay), [str(ARCHIVE)])
+        payload = psarc.parse((overlay / ARCHIVE).read_bytes())[2](1)
+        self.assertTrue(payload.startswith(portable.RETAIL_LIKE))
+        self.assertIn(b'MAPSServerAddr = "127.0.0.1"', payload)
+        self.assertEqual(archive.read_bytes(), original)
+        self.assertEqual((disc / portable.ARCHIVE).read_bytes(), b'disc settings must stay unused')
+        inode = (overlay / ARCHIVE).stat().st_ino
+        self.assertEqual(prepare()['PS3_HDD0_OVERLAY'], str(overlay))
+        self.assertEqual((overlay / ARCHIVE).stat().st_ino, inode)
+
+        # A ticket-backed server uses the same HDD resource, with ticket policy retained
+        # when the engine starts as a separate process from the saved launch snapshot.
+        ticket = root / 'synthetic-ticket.bin'
+        ticket.write_bytes(b'synthetic ticket')
+        settings.write_text(json.dumps(dict(server_address='127.0.0.1', player_name='Player212',
+                                            ticket_file=str(ticket))))
+        values = prepare(MAG_PLAYER_SETUP='1')
+        self.assertEqual(values['MAG_LOCAL_NO_TICKET'], '')
+        self.assertEqual(values['PS3RECOMP_NP_TICKET_FILE'], str(ticket))
+        self.assertIn(b'MAGClientNetConfig.UseNPTicket = true', psarc.parse((overlay / ARCHIVE).read_bytes())[2](1))
+        self.assertEqual(prepare()['PS3RECOMP_NP_TICKET_FILE'], str(ticket))
+        self.assertEqual(archive.read_bytes(), original)
+
+        # A later offline launch withdraws the inherited replacement and connection identity.
+        settings.write_text(json.dumps(dict(server_address='', player_name='Player212')))
+        values = prepare(MAG_PLAYER_SETUP='1', PS3_HDD0_OVERLAY=str(overlay))
+        self.assertEqual(values['PS3_HDD0_OVERLAY'], '')
+        self.assertEqual(values['MAG_LOCAL_NO_TICKET'], '')
+

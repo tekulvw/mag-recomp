@@ -6,6 +6,22 @@ set(MAG_RETAIL_V212 FALSE)
 if(NOT MAG_RETAIL_TARGET STREQUAL "retail-v1.0" AND NOT MAG_RETAIL_TARGET STREQUAL "retail-v2.12")
     message(FATAL_ERROR "MAG_RETAIL_TARGET must be retail-v1.0 or retail-v2.12")
 endif()
+
+# The portable 2.12 settings replace the installed HDD archive, which is separate
+# from the disc root. Older SDKs accept the environment but cannot apply it.
+function(mag_v212_require_hdd_overlay sdk)
+    if(NOT MAG_RETAIL_V212)
+        return()
+    endif()
+    set(_header "${sdk}/include/ps3emu/vfs_overlay.h")
+    if(EXISTS "${_header}")
+        file(STRINGS "${_header}" _capability
+            REGEX "^#define[ \t]+PS3RECOMP_HDD0_OVERLAY_VERSION[ \t]+1([ \t]|$)")
+    endif()
+    if(NOT _capability)
+        message(FATAL_ERROR "Retail 2.12 portable settings require reviewed SDK HDD file overlay version 1")
+    endif()
+endfunction()
 if(MAG_RETAIL_TARGET STREQUAL "retail-v2.12")
     if(NOT MAG_V212_EXPERIMENTAL_BUILD)
         message(FATAL_ERROR

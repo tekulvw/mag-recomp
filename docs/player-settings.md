@@ -2,6 +2,16 @@
 
 macOS, Windows and Linux player builds include a compact native **MAG Settings** window. It opens before the game starts at every launch, filled with the saved settings, so **Play MAG** is one click; change anything first if you like. **Cancel** quits without playing.
 
+Experimental retail 2.12 Windows/Linux builds use the same setup and account
+workflow. Their authoritative settings member is in the installed HDD TPPS
+archive. A private `server-v212/overlay` holds the selected server override, and
+`PS3_HDD0_OVERLAY` routes reads to it while retaining the original installation.
+These builds require SDK HDD file-overlay capability version 1; configuration
+fails visibly with an older runtime. The launcher saves the selected settings
+for the engine phase, and each phase obtains its own portal ticket. Native
+acceptance of setup, news, portal tickets and character persistence remains
+outstanding. The macOS 2.12 settings and controls port remains outstanding.
+
 Open it while playing with **F10** (Fn-F10 where the function keys control media), and on macOS also with **MAG → Settings…** or **Command-comma**.
 
 For scripts and test lanes, `--no-prompt` skips setup (`MAG.exe --no-prompt`, `./MAG --no-prompt`, `MAG.app/Contents/MacOS/MAG --no-prompt`), as does `MAG_SKIP_SETUP=1` in the environment that starts MAG; the packaged supervisor passes it on only then, never by default. `--settings` (macOS) still forces setup, as does holding **Option**; both are redundant now and kept harmless. On Windows and Linux, `--server` or `--name` on the command line also go straight in, and on Linux so does a session without a desktop (no `DISPLAY` or `WAYLAND_DISPLAY`, over SSH say).

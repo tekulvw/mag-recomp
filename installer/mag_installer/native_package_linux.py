@@ -329,10 +329,8 @@ int main(int argc,char** argv) {
   {"MAG_PLAYER_LOGS_ROOT",(root/"logs").string()}};  // MAG Settings' Debug page: Open logs folder
 #ifdef MAG_TARGET_V212
  env["PS3_HDD0_ROOT"]=(data/MAG_TARGET_HDD).string();
- env.erase("MAG_PLAYER_SETUP");
-#else
- for(auto& c:choices)env[c.first]=c.second;
 #endif
+ for(auto& c:choices)env[c.first]=c.second;
  // This supervisor opens setup itself, below; the launcher never does.
  env["MAG_SKIP_SETUP"]="1";
  // Required runtime defaults recorded at packaging (movie playback for decoder builds).
@@ -359,7 +357,6 @@ int main(int argc,char** argv) {
  const bool desktop=env.count("DISPLAY")||env.count("WAYLAND_DISPLAY");
  const bool interactive=prompt&&desktop&&!(skip&&*skip&&std::string(skip)!="0");
  signal(SIGINT,interrupted);signal(SIGTERM,interrupted);signal(SIGHUP,interrupted);
-#ifndef MAG_TARGET_V212
  if(interactive&&choices.empty()){
 #ifdef MAG_UPDATE_CONFIG
   // The update check, for setup only; MAG_UPDATE_CHECK=0 from the caller turns it off this launch.
@@ -373,9 +370,7 @@ int main(int argc,char** argv) {
  auto launch_settings=player_settings(settings,choices,settings_usable);
  {std::string earlier;mag::portal::take_sign_in_notice(ticket,earlier);}  // an earlier launch's note is done
  portal_ticket(env,link_file,ticket,launch_settings,true);
-#endif
  int result=run(launcher,le,logs,env,"launcher.log");report.launcher_exit=result;
-#ifndef MAG_TARGET_V212
  // A server needs a player name. When the game reports none, the settings window asks for it (or
  // for the account link, which supplies it), then the launcher starts again.
  {std::error_code none;const auto marker=root/"home/player/needs-player-name";
@@ -387,14 +382,11 @@ int main(int argc,char** argv) {
    portal_ticket(env,link_file,ticket,player_settings(settings,choices,settings_usable),true);  // linked meanwhile
    result=run(launcher,le,logs,env,("launcher-"+std::to_string(attempt)+".log").c_str());report.launcher_exit=result;
   }}
-#endif
  if(result!=90){
-#ifndef MAG_TARGET_V212
   show_sign_in_notice(ticket,logs,interactive);
   // A launch the player must correct (such as choosing a name) explains itself.
   std::error_code none;auto note=root/"home/player/launch-message.txt";
   if(fs::is_regular_file(fs::symlink_status(note,none))){auto text=read_file(note,4096);fs::remove(note,none);report.player_stop=true;fail(text);}
-#endif
   if(result)fail("The game stopped before it started (exit "+std::to_string(result)+"). Details: "+(logs/"launcher.log").string());end_report();return 0;}
  auto expected="{\"version\":1,\"token\":\""+token+"\",\"guest_path\":\"" MAG_TARGET_ENGINE_GUEST "\",\"kind\":\"mage_g\"}\n";
  if(read_file(request,4096)!=expected)fail("Engine handoff request identity mismatch");
@@ -402,15 +394,18 @@ int main(int argc,char** argv) {
  for(auto i=env.begin();i!=env.end();)if(i->first.find("MAG_HANDOFF_")==0||i->first.find("MAG_ENGINE_")==0||i->first=="MAG_PLAYER_SETUP"||i->first=="MAG_PLAYER_SET_SERVER"||i->first=="MAG_PLAYER_SET_NAME"||i->first=="MAG_SKIP_SETUP")i=env.erase(i);else ++i;
  // The engine signs in again (MAS, statistics) and gets its own fresh ticket; it reads the name the
  // launcher saved, so the settings are read again here.
-#ifndef MAG_TARGET_V212
  {std::map<std::string,std::string> none;auto engine_settings=player_settings(settings,none,settings_usable);
-  portal_ticket(env,link_file,ticket,engine_settings,false);social_start(env,link_file,ticket,engine_settings);}
+  portal_ticket(env,link_file,ticket,engine_settings,false);
+#ifndef MAG_TARGET_V212
+  social_start(env,link_file,ticket,engine_settings);
 #endif
+ }
  env["PS3_BOOT_PATH"]=MAG_TARGET_ENGINE_GUEST;
  report.engine_exit=run(engine,ee,logs,env,"engine.log");
 #ifndef MAG_TARGET_V212
- social.reset();show_sign_in_notice(ticket,logs,interactive);
+ social.reset();
 #endif
+ show_sign_in_notice(ticket,logs,interactive);
  end_report();return int(report.engine_exit);
  }catch(const std::exception& e){if(reporting&&report.launch_error.empty())report.launch_error=e.what();end_report();std::string msg="MAG could not start: "+std::string(e.what())+"\n";std::cerr<<msg;if(!root.empty()&&!verifying){int fd=open((root/"launch-error.log").c_str(),O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW,0600);if(fd>=0){write(fd,msg.data(),msg.size());close(fd);}}return 1;}
 }

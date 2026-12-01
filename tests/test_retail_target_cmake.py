@@ -10,11 +10,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @unittest.skipUnless(shutil.which('cmake'), 'CMake required')
 class RetailTargetCmakeTests(unittest.TestCase):
-    def configure_guard(self, target=None, experimental=False, extra=()):
+    def configure_guard(self, target=None, experimental=False, extra=(), hdd_sdk=None):
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp) / 'guard.cmake'
             script.write_text(f'include("{(ROOT / "cmake/MagRetailTarget.cmake").as_posix()}")\n'
-                              'message(STATUS "selected=${MAG_RETAIL_TARGET}")\n')
+                              'message(STATUS "selected=${MAG_RETAIL_TARGET}")\n'
+                              + (f'mag_v212_require_hdd_overlay("{Path(hdd_sdk).as_posix()}")\n' if hdd_sdk else ''))
             args = ['cmake'] + ([f'-DMAG_RETAIL_TARGET={target}'] if target else [])
             return subprocess.run(args + (['-DMAG_V212_EXPERIMENTAL_BUILD=ON'] if experimental else []) + list(extra) + ['-P', str(script)], capture_output=True, text=True)
 
@@ -67,6 +68,23 @@ class RetailTargetCmakeTests(unittest.TestCase):
         result = self.configure_guard('guess')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('MAG_RETAIL_TARGET', result.stderr)
+
+    def test_v212_portable_settings_require_the_sdk_hdd_overlay_capability(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sdk = Path(tmp)
+            result = self.configure_guard('retail-v2.12', experimental=True, hdd_sdk=sdk)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('HDD file overlay', result.stderr)
+            header = sdk / 'include/ps3emu/vfs_overlay.h'
+            header.parent.mkdir(parents=True)
+            header.write_text('#define PS3RECOMP_HDD0_OVERLAY_VERSION 1\n')
+            result = self.configure_guard('retail-v2.12', experimental=True, hdd_sdk=sdk)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            header.write_text('#define PS3RECOMP_HDD0_OVERLAY_VERSION 2\n')
+            result = self.configure_guard('retail-v2.12', experimental=True, hdd_sdk=sdk)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('HDD file overlay', result.stderr)
+            self.assertEqual(self.configure_guard('retail-v1.0', hdd_sdk=sdk).returncode, 0)
 
 
 if __name__ == '__main__':

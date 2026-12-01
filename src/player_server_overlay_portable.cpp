@@ -23,7 +23,11 @@
 namespace fs = std::filesystem;
 
 namespace {
+#ifdef MAG_RETAIL_V212
+const char *const archive_path = "game/BCUS98110/USRDIR/tpps.psarc.sdat";
+#else
 const char *const archive_path = "PS3_GAME/USRDIR/run/mag/ps3/game.psarc.sdat";
+#endif
 const char *const settings_member = "/run/mag/ps3/settings/maglocalsettings.lua";
 const uint64_t archive_limit = 512ull * 1024 * 1024;
 
