@@ -166,6 +166,13 @@ class GameControlsAdapterTests(unittest.TestCase):
             cls.weapon_seat_binary = cls.build('game_controls_adapter_weapon_seat', '-DMAG_GAME_CONTROLS_TEST_WEAPON_SEAT')
         self.run_scenario('weapon-seat-travel', cls.weapon_seat_binary)
 
+    def test_recapturing_between_polls_discards_old_weapon_mouse_travel(self):
+        self.run_scenario('weapon-seat-capture-reset')
+        cls = type(self)
+        if cls.weapon_seat_binary is None:
+            cls.weapon_seat_binary = cls.build('game_controls_adapter_weapon_seat', '-DMAG_GAME_CONTROLS_TEST_WEAPON_SEAT')
+        self.run_scenario('weapon-seat-capture-reset', cls.weapon_seat_binary)
+
     def test_the_trace_says_what_a_seats_look_controls_were_given(self):
         result = subprocess.run([str(self.binary), 'gunner-seat-trace'], capture_output=True, text=True,
                                 env={**os.environ, 'MAG_GAME_CONTROLS_TRACE': '1'})
