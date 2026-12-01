@@ -77,10 +77,14 @@ std::string ipv4(const std::string &host) {
 }
 
 std::string identity(const fs::path &source, const mag::ServerChoice &choice, const std::string &member) {
-    return "layout=runtime-file-overlay-v1\nsource=" + source.generic_string() + "\nserver_address=" + choice.server_address +
+    std::string result = "layout=runtime-file-overlay-v1\nsource=" + source.generic_string() + "\nserver_address=" + choice.server_address +
            "\ntcp_port=" + std::to_string(choice.tcp_port) + "\nudp_port=" + std::to_string(choice.udp_port) +
            "\nmember_sha256=" + member + "\nconnection_profile=" +
            (choice.np_ticket ? "portal-ticket-v1" : "community-no-ticket-v1") + "\n";
+#if defined(MAG_RETAIL_V212)
+    result += "entitlement_policy=retail-v212-all-owned-v1\n";
+#endif
+    return result;
 }
 
 std::string read_text(const fs::path &path) {
@@ -155,6 +159,10 @@ std::string mag::server_override_text(const std::string &host, int tcp_port, int
                        "MAGClientNetConfig.UseNPTicket = " + std::string(np_ticket ? "true" : "false") + "\n";
     if (tcp_port) text += "MAGClientNetConfig.MAPSServerTCPPort = " + std::to_string(tcp_port) + "\n";
     if (udp_port) text += "MAGClientNetConfig.MAPSServerUDPPort = " + std::to_string(udp_port) + "\n";
+#if defined(MAG_RETAIL_V212)
+    // Engine unlock checks use this policy independently of the NP provider.
+    text += "MAGClientNetConfig.CheckEntitlements = false\n";
+#endif
     return text;
 }
 
