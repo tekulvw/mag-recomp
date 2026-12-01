@@ -198,13 +198,12 @@ function(mag_enable_game_controls target)
     list(APPEND _sources "${_controls}/mag_game_controls_prompts.cpp" "${_controls}/mag_game_controls_icons.cpp"
         "${_controls}/mag_game_controls_prompts_runtime.cpp" "${_src}/player_prompt_labels.cpp"
         "${_src}/player_prompt_keycap.cpp")
-    if(APPLE OR MAG_RETAIL_V212)
+    if(NOT MAG_PLAYER_PORTABLE_SETTINGS_ENABLED AND (APPLE OR MAG_RETAIL_V212))
         # The icon identities are SHA-256 digests; elsewhere the v1.0 player settings already build it.
         list(APPEND _sources "${_src}/player_sha256.cpp")
     endif()
-    if(MAG_RETAIL_V212 AND _desktop MATCHES "^(win32|sdl)$")
-        # 2.12 builds no Windows/Linux settings window (CMakeLists.txt), but the window pump seams
-        # name its calls: answer them inertly, so F10 and the input hold stay with the game.
+    if(MAG_RETAIL_V212 AND NOT MAG_PLAYER_PORTABLE_SETTINGS_ENABLED AND _desktop MATCHES "^(win32|sdl)$")
+        # Standalone adapter configurations can omit the portable settings window.
         list(APPEND _sources "${_controls}/mag_game_controls_settings_none.cpp")
     endif()
     if(_desktop STREQUAL "macos")

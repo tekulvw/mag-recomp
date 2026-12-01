@@ -264,7 +264,7 @@ static void report(const wchar_t *message, int ok, int prompt) {
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int show) {
     (void)instance; (void)previous; (void)arguments; (void)show;
     /* First-run choices; the game validates and saves them in the player's settings file. */
-    static const wchar_t *usage = L"Usage: MAG.exe [--server <hostname or IPv4>] [--name <player name>] [--no-prompt] | MAG.exe --link | MAG.exe --unlink"
+    static const wchar_t *usage = L"Usage: MAG.exe [--server <hostname or IPv4>] [--name <player name>] [--no-prompt] [--mute] | MAG.exe --link | MAG.exe --unlink"
                                   L" | MAG.exe [--server <host>] [--portal-url <url>] --link-token < token";
     /* MAG_SKIP_SETUP=1 from the caller: no setup window, as with --no-prompt (read before the
      * inherited MAG_ variables are dropped). */
@@ -279,11 +279,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
     const wchar_t *server = NULL, *player = NULL, *portal_url = NULL;
     int account = 0;  /* --link 1, --unlink 2, --link-token 3: manage the account link, then exit */
     int prompt = 1;  /* --no-prompt: never ask (automation): no setup window, and a missing name stops with its message */
+    int mute = 0;  /* --mute: silence this launch through the runtime's normal audio switch. */
     int argc = 0; LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!argv) fail(L"Cannot read the command line", NULL);
     for (int i = 1; i < argc; i++) {
         const wchar_t *a = argv[i], **target = NULL; size_t prefix = 0;
         if (!wcscmp(a, L"--no-prompt")) { prompt = 0; continue; }
+        if (!wcscmp(a, L"--mute")) { mute = 1; continue; }
         if (!wcscmp(a, L"--mag-verify-install")) { g_verify = 1; continue; }
         if (!wcscmp(a, L"--link")) { account = 1; continue; }
         if (!wcscmp(a, L"--unlink")) { account = 2; continue; }
@@ -410,6 +412,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
     join(settings, config, L"settings.json");
 
     clear_inherited();
+    if (mute) set_env(L"PS3_MUTE", L"1");
     set_env(L"HOME", home);
     set_env(L"PS3_GAMEDATA_ROOT", gamedata);
     set_env(L"PS3_VFS_ROOT", vfs);
@@ -434,9 +437,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
     set_env(L"MAG_PLAYER_SETTINGS_PATH", settings);
     set_env(L"MAG_PLAYER_OVERLAY_ROOT", player_root);
     set_env(L"MAG_PLAYER_LOGS_ROOT", logs_root);  /* MAG Settings' Debug page: Open logs folder */
-#ifndef MAG_TARGET_V212
     set_env(L"MAG_PLAYER_SETUP", L"1");
-#endif
     /* The session summary (src/mag_session_monitor.h) and the settings window's Send report
      * request go to this launch's log folder; the report is decided when the session ends. */
     set_env(L"MAG_SESSION_DIR", logs);
@@ -457,7 +458,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
 
     /* Setup at every launch: the settings window, filled with the saved settings, so Play MAG is
      * one click. Command-line choices, --no-prompt and MAG_SKIP_SETUP go straight in. */
-#ifndef MAG_TARGET_V212
     if (prompt && !server && !player && !(skip[0] && wcscmp(skip, L"0"))) {
 #ifdef MAG_UPDATE_CONFIG
         /* The update check, for setup only: the settings window checks in the background. */
@@ -474,13 +474,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
     wchar_t sign_in[1024];
     mag_portal_take_notice(ticket, sign_in, 1024);  /* an earlier launch's note is done */
     portal_phase(settings, server, ticket, 1, logs, prompt);
-#endif
     join(log, logs, L"launcher.log");
     DWORD result = run(job, launcher, launcher_elf, logs, log);
     mag_reports_launcher_exit(result);
     /* A server needs a player name. When the game reports none, the settings window asks for it
      * (or for the account link, which supplies it), then the launcher starts again. */
-#ifndef MAG_TARGET_V212
     wchar_t marker[MAX_PATH]; join(marker, player_root, L"needs-player-name");
     for (int attempt = 2; result != 90 && prompt && attempt <= 4 && GetFileAttributesW(marker) != INVALID_FILE_ATTRIBUTES; attempt++) {
         wchar_t again[64];
@@ -496,9 +494,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
         mag_reports_launcher_exit(result);
     }
     DeleteFileW(marker);
-#endif
     if (result != 90) {
-#ifndef MAG_TARGET_V212
         /* A sign-in refused or expired during the session: say so once the game is gone. */
         if (mag_portal_take_notice(ticket, sign_in, 1024)) notice(logs, sign_in, prompt, MB_ICONWARNING);
         /* A launch the player must correct (such as choosing a name) explains itself. */
@@ -508,7 +504,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
             int n = MultiByteToWideChar(CP_UTF8, 0, (const char *)text, (int)(size < 4000 ? size : 4000), message, 2047);
             message[n > 0 ? n : 0] = 0; free(text); DeleteFileW(note); mag_reports_player_stop(); fail(message, NULL);
         }
-#endif
         if (result) fail(L"The game stopped before it started. Details are in", log);
         mag_reports_end(NULL);
         return 0;
@@ -528,13 +523,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
     /* The engine signs in again (MAS, statistics) with its own fresh ticket. */
     /* Friends and presence while the engine runs: this supervisor holds the device token and runs
      * the portal worker; the game exchanges lines with it through a folder next to the ticket. */
-#ifndef MAG_TARGET_V212
     if (portal_phase(settings, NULL, ticket, 0, logs, prompt) == MAG_PORTAL_READY) {
+#ifndef MAG_TARGET_V212
         wchar_t spool[MAX_PATH], friends_log[MAX_PATH];
         join(spool, player_root, L"social"); join(friends_log, logs, L"friends.log");
         mag_social_start(settings, NULL, spool, friends_log, social[0] && !wcscmp(social, L"0"));
-    }
 #endif
+    }
     join(log, logs, L"engine.log");
     DWORD code = run(job, engine, engine_elf, logs, log);
 #ifndef MAG_TARGET_V212
@@ -542,9 +537,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
 #endif
     mag_reports_engine_exit(code);
     mag_reports_end(NULL);
-#ifndef MAG_TARGET_V212
     if (mag_portal_take_notice(ticket, sign_in, 1024)) notice(logs, sign_in, prompt, MB_ICONWARNING);
-#endif
     return (int)code;
 }
 '''

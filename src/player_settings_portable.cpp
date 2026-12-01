@@ -24,12 +24,25 @@
 namespace fs = std::filesystem;
 
 namespace {
-// Retail v1.0 identity of the settings member, as on macOS (not game content). The synthetic tests
+// Identity of the authoritative settings member (not game content). Synthetic tests
 // build with their own made-up member's identity.
 #ifndef MAG_PLAYER_SETTINGS_MEMBER_SHA256
+#ifdef MAG_RETAIL_V212
+#define MAG_PLAYER_SETTINGS_MEMBER_SHA256 "825e035b898970abebcfb161b621fda6dec889ad9a82fe93782ef84058245e0c"
+#else
 #define MAG_PLAYER_SETTINGS_MEMBER_SHA256 "220ea0f1cfff8dfac86d4ea72fb68200a092304cbf51a1a3046fcf4783af8cfe"
 #endif
+#endif
 const char *const member_sha256 = MAG_PLAYER_SETTINGS_MEMBER_SHA256;
+#ifdef MAG_RETAIL_V212
+const char *const game_root_variable = "PS3_HDD0_ROOT";
+const char *const overlay_variable = "PS3_HDD0_OVERLAY";
+const char *const server_folder = "server-v212";
+#else
+const char *const game_root_variable = "PS3_VFS_ROOT";
+const char *const overlay_variable = "PS3_VFS_OVERLAY";
+const char *const server_folder = "server";
+#endif
 
 void export_variable(const char *name, const std::string &value) {
 #ifdef _WIN32
@@ -141,10 +154,10 @@ extern "C" int mag_player_settings_prepare(void) {
     const bool launcher = variable("MAG_PLAYER_SETUP") != nullptr;
     const fs::path snapshot = owned / "launch-settings.json";
     // Only this launch's server choice decides the overlay (set below).
-    unset_variable("PS3_VFS_OVERLAY");
+    unset_variable(overlay_variable);
     if (launcher) {
         // Earlier versions mirrored the whole game folder here; that copy is no longer used.
-        const auto note = mag::remove_legacy_server_view(path_variable("PS3_VFS_ROOT"), owned / "server");
+        const auto note = mag::remove_legacy_server_view(path_variable(game_root_variable), owned / server_folder);
         if (!note.empty()) say(note);
     }
     mag::PortableSettings settings;
@@ -238,17 +251,16 @@ extern "C" int mag_player_settings_prepare(void) {
         export_variable("PS3RECOMP_OSK_INITIAL_TEXT", settings.player_name);
     }
     if (!settings.server_address.empty()) {
-        auto result = mag::create_server_overlay(path_variable("PS3_VFS_ROOT"), owned / "server",
+        auto result = mag::create_server_overlay(path_variable(game_root_variable), owned / server_folder,
                                                  {settings.server_address, settings.tcp_port, settings.udp_port,
                                                   !settings.ticket_file.empty()}, member_sha256);
         if (result.status == mag::OverlayStatus::Ready) {
-            // The game root stays PS3_VFS_ROOT; the runtime reads the rewritten archive from the
-            // overlay instead (docs/player-settings.md).
-#ifdef _WIN32
-            _wputenv_s(L"PS3_VFS_OVERLAY", result.root.c_str());
-            SetEnvironmentVariableW(L"PS3_VFS_OVERLAY", result.root.c_str());
+            // Keep the installed files intact; only this target's settings archive is replaced.
+            const auto encoded = result.root.u8string();
+#ifdef MAG_RETAIL_V212
+            export_utf8_variable("PS3_HDD0_OVERLAY", std::string(encoded.begin(), encoded.end()));
 #else
-            export_variable("PS3_VFS_OVERLAY", result.root.string());
+            export_utf8_variable("PS3_VFS_OVERLAY", std::string(encoded.begin(), encoded.end()));
 #endif
             // No ticket file: the no-ticket profile signs in with the player's name. A ticket file
             // selects the portal ticket profile instead (player_sign_in.h).

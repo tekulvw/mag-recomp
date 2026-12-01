@@ -322,7 +322,12 @@ int main(int argc, char **argv) {
     if (!disc || !strstr(disc, "/game/disc") || !hdd || !strstr(hdd, "/game/dev_hdd0") ||
         !boot || strncmp(boot, prefix, strlen(prefix)) ||
         strcmp(boot + strlen(prefix), launcher ? "EBOOT.BIN" : "bin/mage_g.self") ||
-        getenv("MAG_LOCAL_NO_TICKET") || getenv("MAG_PLAYER_SETUP") || getenv("PS3_NET_TRACE")) return 62;
+        getenv("MAG_LOCAL_NO_TICKET") || getenv("PS3_NET_TRACE")) return 62;
+#ifdef __APPLE__
+    if (getenv("MAG_PLAYER_SETUP")) return 62;
+#else
+    if ((getenv("MAG_PLAYER_SETUP") != NULL) != launcher) return 62;
+#endif
     if (!launcher) return getenv("MAG_HANDOFF_TOKEN") ? 63 : 17;
     char bad_request[4096];
     snprintf(bad_request, sizeof bad_request, "%s/wrong-path", getenv("PS3_GAMEDATA_ROOT"));
