@@ -55,10 +55,33 @@ inline InputResult press(const Session& session, const Process& process, WORD ke
     return result;
 }
 inline bool capture(const Session& session, const Process& process, const std::filesystem::path& path) {
+    struct PixelCoordinates {
+        DPI_AWARENESS_CONTEXT previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        ~PixelCoordinates() { if (previous) SetThreadDpiAwarenessContext(previous); }
+    } coordinates;
+    if (!coordinates.previous) return false;
     HWND window = owned_window(session, process);
     RECT area{};
     if (!foreground(session, process, window) || !GetClientRect(window, &area) ||
         area.right <= 0 || area.bottom <= 0 || area.right > 16384 || area.bottom > 16384) return false;
+    POINT origin{};
+    if (!ClientToScreen(window, &origin)) return false;
+    RECT screen{origin.x, origin.y, origin.x + area.right, origin.y + area.bottom};
+    auto unobscured = [&] {
+        if (!foreground(session, process, window)) return false;
+        const LONG left = GetSystemMetrics(SM_XVIRTUALSCREEN), top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        if (screen.left < left || screen.top < top || screen.right > left + GetSystemMetrics(SM_CXVIRTUALSCREEN) ||
+            screen.bottom > top + GetSystemMetrics(SM_CYVIRTUALSCREEN)) return false;
+        unsigned examined = 0;
+        for (HWND above = GetWindow(window, GW_HWNDPREV); above; above = GetWindow(above, GW_HWNDPREV)) {
+            if (++examined > 1024) return false;
+            RECT other{}, intersection{};
+            if (IsWindowVisible(above) && !IsIconic(above) && GetWindowRect(above, &other) &&
+                IntersectRect(&intersection, &screen, &other)) return false;
+        }
+        return true;
+    };
+    if (!unobscured()) return false;
     BITMAPINFO info{};
     info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     info.bmiHeader.biWidth = area.right; info.bmiHeader.biHeight = -area.bottom;
@@ -69,7 +92,11 @@ inline bool capture(const Session& session, const Process& process, const std::f
     HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
     if (!bitmap) { DeleteDC(dc); return false; }
     HGDIOBJ previous = SelectObject(dc, bitmap);
-    bool ok = PrintWindow(window, dc, PW_CLIENTONLY | 2) && foreground(session, process, window);
+    HDC display = GetDC(nullptr);
+    bool ok = display && BitBlt(dc, 0, 0, area.right, area.bottom, display, origin.x, origin.y, SRCCOPY);
+    if (display) ReleaseDC(nullptr, display);
+    GdiFlush();
+    ok = ok && unobscured();
     if (ok) {
         const DWORD bytes = static_cast<DWORD>(area.right) * static_cast<DWORD>(area.bottom) * 4;
         BITMAPFILEHEADER header{}; header.bfType = 0x4d42;

@@ -37,8 +37,14 @@ static bool event_seen(HWND window, const wchar_t* key) {
     return GetPropW(window, key) != nullptr;
 }
 int wmain(int argc, wchar_t** argv) {
-    if (argc != 3) return 2;
+    if (argc != 3 && argc != 4) return 2;
+    std::ofstream report;
+    if (argc == 4) {
+        report.open(std::filesystem::path(argv[3]), std::ios::out | std::ios::trunc);
+        if (!report) return 2;
+    }
     const std::wstring mode = argv[1], file = argv[2];
+    auto record = [&](const std::string& value) { if (report.is_open()) report << value << '\n'; };
     const bool visual = mode == L"capture" || mode == L"input" || mode == L"focus-loss" || mode == L"hold" || mode == L"occlusion";
     Process other;
     const auto stop = std::filesystem::temp_directory_path() /
@@ -78,9 +84,25 @@ int wmain(int argc, wchar_t** argv) {
                 if (!fixture_front(window)) {
                     require(session.finish(1000), "unavailable-foreground cleanup failed");
                     std::wcout << L"SKIP foreground unavailable\n";
+                    record("SKIP foreground unavailable");
                     return 77;
                 }
                 require(focus(session, engine), "owned foreground operation missing");
+                // Windows may still be composing the opening animation after focus succeeds.
+                // Wait for the invented window's visible colour, not a fixed delay.
+                POINT center{}; RECT client{};
+                require(GetClientRect(window, &client) != 0, "fixture client bounds missing");
+                center.x = client.right / 2; center.y = client.bottom / 2;
+                require(ClientToScreen(window, &center) != 0, "fixture screen point missing");
+                const auto painted_until = GetTickCount64() + 2000;
+                COLORREF painted = CLR_INVALID;
+                do {
+                    HDC display = GetDC(nullptr);
+                    if (display) { painted = GetPixel(display, center.x, center.y); ReleaseDC(nullptr, display); }
+                    if (painted == RGB(19, 101, 211)) break;
+                    Sleep(5);
+                } while (GetTickCount64() < painted_until);
+                require(painted == RGB(19, 101, 211), "invented visible window never finished painting");
                 if (mode == L"occlusion") {
                     POINT origin{}; require(ClientToScreen(window, &origin) != 0, "fixture client origin missing");
                     HWND overlay = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE, L"STATIC", L"foreign fixture",
@@ -92,6 +114,7 @@ int wmain(int argc, wchar_t** argv) {
                     if (copied) std::filesystem::remove(path);
                     require(!copied && !std::filesystem::exists(path), "foreign overlay must pause visible capture without writing a frame");
                     require(session.finish(2000), "occluded fixture cleanup failed");
+                    record("PASS " + std::string(mode.begin(), mode.end()));
                     std::wcout << L"PASS " << mode << L"\n"; return 0;
                 }
                 if (mode == L"capture") {
@@ -123,6 +146,7 @@ int wmain(int argc, wchar_t** argv) {
                 require(!engine.alive(), "visible fixture survived normal cleanup");
                 DWORD exit_code = 0;
                 require(GetExitCodeProcess(engine.handle, &exit_code) && exit_code == 0, "fixture needed forced termination instead of normal close");
+                record("PASS " + std::string(mode.begin(), mode.end()));
                 std::wcout << L"PASS " << mode << L"\n"; return 0;
             }
             engine = Process{};
@@ -133,9 +157,11 @@ int wmain(int argc, wchar_t** argv) {
             if (other.handle) require(WaitForSingleObject(other.handle, 0) == WAIT_TIMEOUT, "unrelated process was stopped");
         }
         finish_other();
+        record("PASS " + std::string(mode.begin(), mode.end()));
         std::wcout << L"PASS " << mode << L"\n"; return 0;
     } catch (const std::exception& error) {
         finish_other();
+        record(error.what());
         std::cerr << error.what() << '\n'; return 1;
     }
 }
