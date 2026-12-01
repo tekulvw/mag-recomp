@@ -14,7 +14,7 @@ outstanding. The macOS 2.12 settings and controls port remains outstanding.
 
 Open it while playing with **F10** (Fn-F10 where the function keys control media), and on macOS also with **MAG → Settings…** or **Command-comma**.
 
-For scripts and test lanes, `--no-prompt` skips setup (`MAG.exe --no-prompt`, `./MAG --no-prompt`, `MAG.app/Contents/MacOS/MAG --no-prompt`), as does `MAG_SKIP_SETUP=1` in the environment that starts MAG; the packaged supervisor passes it on only then, never by default. `--settings` (macOS) still forces setup, as does holding **Option**; both are redundant now and kept harmless. On Windows and Linux, `--server` or `--name` on the command line also go straight in, and on Linux so does a session without a desktop (no `DISPLAY` or `WAYLAND_DISPLAY`, over SSH say).
+For scripts and test lanes, `--no-prompt` skips setup (`MAG.exe --no-prompt`, `./MAG --no-prompt`, `MAG.app/Contents/MacOS/MAG --no-prompt`), as does `MAG_SKIP_SETUP=1` in the environment that starts MAG; the packaged supervisor passes it on only then, never by default. `--settings` (macOS) still forces setup, as does holding **Option**; both are redundant now and kept harmless. On Windows and Linux, `--server` or `--name` on the command line also go straight in, and on Linux so does a session without a desktop (no `DISPLAY` or `WAYLAND_DISPLAY`, over SSH say). Windows `MAG.exe --mute` silences game audio for that launch, including setup, launcher and engine phases.
 
 ## Connection
 

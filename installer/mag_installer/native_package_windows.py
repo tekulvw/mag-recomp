@@ -264,7 +264,7 @@ static void report(const wchar_t *message, int ok, int prompt) {
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int show) {
     (void)instance; (void)previous; (void)arguments; (void)show;
     /* First-run choices; the game validates and saves them in the player's settings file. */
-    static const wchar_t *usage = L"Usage: MAG.exe [--server <hostname or IPv4>] [--name <player name>] [--no-prompt] | MAG.exe --link | MAG.exe --unlink"
+    static const wchar_t *usage = L"Usage: MAG.exe [--server <hostname or IPv4>] [--name <player name>] [--no-prompt] [--mute] | MAG.exe --link | MAG.exe --unlink"
                                   L" | MAG.exe [--server <host>] [--portal-url <url>] --link-token < token";
     /* MAG_SKIP_SETUP=1 from the caller: no setup window, as with --no-prompt (read before the
      * inherited MAG_ variables are dropped). */
@@ -279,11 +279,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
     const wchar_t *server = NULL, *player = NULL, *portal_url = NULL;
     int account = 0;  /* --link 1, --unlink 2, --link-token 3: manage the account link, then exit */
     int prompt = 1;  /* --no-prompt: never ask (automation): no setup window, and a missing name stops with its message */
+    int mute = 0;  /* --mute: silence this launch through the runtime's normal audio switch. */
     int argc = 0; LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!argv) fail(L"Cannot read the command line", NULL);
     for (int i = 1; i < argc; i++) {
         const wchar_t *a = argv[i], **target = NULL; size_t prefix = 0;
         if (!wcscmp(a, L"--no-prompt")) { prompt = 0; continue; }
+        if (!wcscmp(a, L"--mute")) { mute = 1; continue; }
         if (!wcscmp(a, L"--mag-verify-install")) { g_verify = 1; continue; }
         if (!wcscmp(a, L"--link")) { account = 1; continue; }
         if (!wcscmp(a, L"--unlink")) { account = 2; continue; }
@@ -410,6 +412,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
     join(settings, config, L"settings.json");
 
     clear_inherited();
+    if (mute) set_env(L"PS3_MUTE", L"1");
     set_env(L"HOME", home);
     set_env(L"PS3_GAMEDATA_ROOT", gamedata);
     set_env(L"PS3_VFS_ROOT", vfs);
