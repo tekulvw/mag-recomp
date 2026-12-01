@@ -9,12 +9,21 @@ The supported default remains retail v1.0. The 2.12 branch now has an explicit
 experimental native build, with separate original-code modules and source-bound
 launcher adapters. Its launcher and engine compile and link. The original launcher has completed
 authentication, all four patch-level checks and its engine-spawn request against
-an isolated protocol-1793 server. The engine completes THX and the MAG intro and renders the title screen with
-its original Continue prompt. Progression beyond that screen, character creation
-and login acceptance remain unproven. Never apply v1 addresses, lifted-body pins or
+an isolated protocol-1793 server. Private native lab runs have since exercised
+character creation/login, Training and hosted matches on Windows, using explicit
+SDK candidates and private harnesses. This does not establish ordinary packaged
+player acceptance or stable behavior on every platform. Never apply v1 addresses, lifted-body pins or
 v1 seam tables to the new images. An extension is ported to 2.12 either because it
 binds no title address (see [Ported extensions](#ported-extensions)) or through its
 own separately qualified 2.12 seam table, found with instruction-word evidence.
+
+The source-defined experimental installer recipe uses the reviewed `runtime-v212`
+pin `56812c7dd148988d354def26e079e6128252c277`, including the coherent-read API,
+optional-device/store behavior, entitlement policy and RUDP library calls used by
+the lab candidate. It prepares the engine's exact coherent-read profile and, on
+Windows/Linux, the managed controls lift. The ordinary v1.0 runtime/lifter pins
+are unchanged. Further runtime fixes require their own source review and pin
+update; this pin alone is not a claim that intermittent hangs are resolved.
 
 ## Inputs and isolated paths
 
@@ -796,10 +805,35 @@ before a player build may select it.
 | Extension | 2.12 status |
 | --- | --- |
 | Voice (`MAG_VOICE`, [voice-chat.md](voice-chat.md)) | Accepted. It is the same HLE cellVoice service, and 2.12 imports the same ten voice functions. Push to talk needs the controls adapter: with `MAG_GAME_CONTROLS` it is on K as on v1.0, otherwise a 2.12 voice build is receive-only (and the lab modes). Off by default, and the installer does not offer it for 2.12 until a game run confirms it. |
-| Game controls, Rust input (`MAG_GAME_CONTROLS`, `MAG_INPUT_RUST`) | Accepted on Windows and Linux for on-foot gameplay, with the 2.12 table and seams of [native-controls.md](native-controls.md) 2.4 and 3.1: prepare the lift with `tools/v212_controls_hooks.py`. HUD routes, aim assist and button prompts stay native. The Rust input engine binds no address. Off by default, and the installer does not offer it for 2.12 until a game run confirms it. |
+| Game controls, Rust input (`MAG_GAME_CONTROLS`, `MAG_INPUT_RUST`) | The explicit experimental installer target enables the qualified Windows/Linux adapter with managed Rust and a separate `mage_g-controls` lift prepared by `tools/v212_controls_hooks.py`. `MAG_GAME_CONTROLS=0` at installer build time omits the adapter and Rust toolchain. macOS 2.12 controls remain unavailable and an explicit request fails before tool acquisition. The [2.12 controls table and seams](native-controls.md) retain their documented platform/gameplay limits; HUD routes, aim assist and button prompts stay native. CMake's option remains off by default. Offline recipe checks do not establish live gameplay, authentication or performance acceptance. |
 | Native Edge geometry, render adapter and frontend | Rejected: address-bound. |
 | `MAG_EXTENSIONS`, v1 lift hooks | Rejected. |
 | `MAG_TRACE_FRONTEND` | Ported with its own 2.12 seam table (below). |
+
+### Experimental installer engine recipe
+
+The installer generates the engine with the reviewed nonlocal and coherent-read
+profiles, then prepares its separate controls copy when managed controls are
+selected. Only the engine receives the controls/input flags; the launcher keeps
+its own lift and disables the movie decoder. The engine links the exact reviewed
+`runtime-v212` commit from `profiles/framework.json`; original SPU generation and
+the e019 PPU lifter keep their separate pins. Private recipe scripts and candidate
+runtime manifests are unnecessary for this path. Voice remains unavailable in
+the experimental installer target.
+
+Build completion and direct packaging check the receipt against the selected
+engine lift, its generated output hashes, coherent review and, with controls,
+the exact controls hook/tool/base-lift identities and linked native/Rust source
+capabilities. A baseline engine receipt cannot advertise controls in the packaged
+build options. Receipts continue to identify the target as experimental and
+unverified; these checks do not grant runtime acceptance.
+
+The recipe alone does not establish a working packaged account/settings path.
+2.12 reads its authoritative settings from the HDD TPPS archive rather than the
+v1 disc archive. Target-specific settings, ticket application and an effective
+HDD overlay need their own source and live verification before claiming normal
+online-player readiness. macOS capture support and sustained real-match
+performance acceptance remain separate work.
 
 ## Frontend screen and event trace
 

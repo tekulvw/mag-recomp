@@ -546,9 +546,11 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
     x86_level = x86_level_override(environ, host)
     # Keyboard and mouse controls (mouse aim) unless MAG_GAME_CONTROLS=0; also checked before downloads.
     from .native_recipe import game_controls_enabled
-    controls = game_controls_enabled(environ) if not v212 else False
-    if v212 and environ.get('MAG_GAME_CONTROLS') == '1':
-        raise InstallerError('Keyboard/mouse controls are not qualified for the experimental 2.12 build.')
+    controls = game_controls_enabled(environ)
+    if v212 and not (windows or linux):
+        if environ.get('MAG_GAME_CONTROLS') == '1':
+            raise InstallerError('Retail 2.12 keyboard/mouse controls require the Windows or Linux desktop capture.')
+        controls = False
     # The per-user build cache (build_cache.py) unless MAG_BUILD_CACHE=0; also checked before downloads.
     from . import build_cache as build_caches
     reuse = build_caches.enabled(os.environ)

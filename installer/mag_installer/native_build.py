@@ -559,7 +559,7 @@ def install(config_path, output, resume=False, token=None, events=None, retry_lo
                     events({**summary, 'message': compile_cache.message(summary)})
             if is_v212:
                 revision = config['sdks'][native_v212.LINK_RUNTIME_ROLE]['revision']
-                binaries = native_v212.validate_receipts(workspace, revision, binary_name(), token)
+                binaries = native_v212.validate_receipts(workspace, revision, binary_name(), token, config=config)
                 shader_warm = {'status': 'skipped', 'reason': 'retail-v2.12'}
             else:
                 binaries = _validate_receipts(workspace, config['sdks']['runtime']['revision'], token)
