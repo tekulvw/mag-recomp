@@ -18,9 +18,10 @@ binds no title address (see [Ported extensions](#ported-extensions)) or through 
 own separately qualified 2.12 seam table, found with instruction-word evidence.
 
 The source-defined experimental installer recipe uses the reviewed `runtime-v212`
-pin `56812c7dd148988d354def26e079e6128252c277`, including the coherent-read API,
+pin `38213430b5d55644d0af64ebefe3b3b2b465f5a0`, including the coherent-read API,
 optional-device/store behavior, entitlement policy and RUDP library calls used by
-the lab candidate. It prepares the engine's exact coherent-read profile and, on
+the lab candidate, command-lifetime semaphore timeout handling, and optional HDD
+file overlays for installed settings. It prepares the engine's exact coherent-read profile and, on
 Windows/Linux, the managed controls lift. The ordinary v1.0 runtime/lifter pins
 are unchanged. Further runtime fixes require their own source review and pin
 update; this pin alone is not a claim that intermittent hangs are resolved.
