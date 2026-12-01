@@ -12,15 +12,20 @@ static Process external(const std::wstring& file, const std::wstring& stop) {
     require(CreateProcessW(file.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi) != 0, "external fixture startup");
     CloseHandle(pi.hThread); return {pi.hProcess, pi.dwProcessId};
 }
-static HWND fixture_window(DWORD pid) {
-    struct Search { DWORD pid; HWND window; } search{pid, nullptr};
+static HWND fixture_window(DWORD pid, bool modal_only = false) {
+    struct Search { DWORD pid; HWND window; HWND modal; } search{pid, nullptr, nullptr};
     EnumWindows([](HWND window, LPARAM pointer) -> BOOL {
         auto* value = reinterpret_cast<Search*>(pointer);
         DWORD id = 0; GetWindowThreadProcessId(window, &id);
-        if (id == value->pid && IsWindowVisible(window)) value->window = window;
+        if (id == value->pid && IsWindowVisible(window) &&
+            (!value->window || GetWindow(window, GW_OWNER))) value->window = window;
+        if (id == value->pid && IsWindowVisible(window)) {
+            wchar_t title[128]{}; GetWindowTextW(window, title, 128);
+            if (std::wstring(title) == L"Synthetic account prompt") value->modal = window;
+        }
         return TRUE;
     }, reinterpret_cast<LPARAM>(&search));
-    return search.window;
+    return modal_only ? search.modal : search.modal ? search.modal : search.window;
 }
 static bool fixture_front(HWND window) {
     const ULONGLONG until = GetTickCount64() + 1000;
@@ -45,7 +50,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     const std::wstring mode = argv[1], file = argv[2];
     auto record = [&](const std::string& value) { if (report.is_open()) report << value << '\n'; };
-    const bool visual = mode == L"capture" || mode == L"input" || mode == L"focus-loss" || mode == L"hold" || mode == L"occlusion";
+    const bool visual = mode == L"capture" || mode == L"input" || mode == L"focus-loss" || mode == L"hold" || mode == L"occlusion" || mode == L"modal" || mode == L"foreign";
     Process other;
     const auto stop = std::filesystem::temp_directory_path() /
         (L"v212-fixture-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
@@ -69,6 +74,7 @@ int wmain(int argc, wchar_t** argv) {
             const auto role = mode == L"root-exit" ? L"--root-exit" :
                 mode == L"nested-job" ? L"--nested-supervisor" :
                 mode == L"capture" ? L"--no-print-window-supervisor" :
+                mode == L"modal" ? L"--modal-supervisor" :
                 mode == L"focus-loss" ? L"--drop-window-supervisor" : visual ? L"--window-supervisor" : L"--supervisor";
             require(session.start(file, {role}), "owned fixture startup");
             if (mode == L"root-exit") require(WaitForSingleObject(session.root().handle, 3000) == WAIT_OBJECT_0, "root did not exit");
@@ -79,7 +85,7 @@ int wmain(int argc, wchar_t** argv) {
             if (visual) {
                 HWND window = nullptr;
                 const ULONGLONG window_until = GetTickCount64() + 2000;
-                while (!window && GetTickCount64() < window_until) { window = fixture_window(engine.pid); Sleep(5); }
+                while (!window && GetTickCount64() < window_until) { window = fixture_window(engine.pid, mode == L"modal"); Sleep(5); }
                 require(window != nullptr, "fixture window not observed");
                 if (!fixture_front(window)) {
                     require(session.finish(1000), "unavailable-foreground cleanup failed");
@@ -103,6 +109,21 @@ int wmain(int argc, wchar_t** argv) {
                     Sleep(5);
                 } while (GetTickCount64() < painted_until);
                 require(painted == RGB(19, 101, 211), "invented visible window never finished painting");
+                if (mode == L"foreign") {
+                    HWND foreign = CreateWindowExW(WS_EX_TOPMOST, L"STATIC", L"Foreign synthetic window",
+                        WS_POPUP | WS_VISIBLE, 240, 240, 200, 120, nullptr, nullptr, nullptr, nullptr);
+                    require(foreign != nullptr, "foreign window creation failed");
+                    const bool front = fixture_front(foreign);
+                    const auto input = front ? press(session, engine, L'A', 80) : InputResult{};
+                    const auto path = std::filesystem::path(stop.wstring() + L".bmp");
+                    const bool copied = front && capture(session, engine, path);
+                    DestroyWindow(foreign);
+                    require(front, "foreign foreground fixture unavailable");
+                    require(input.paused && !input.down_queued && !input.up_queued && !copied &&
+                        !std::filesystem::exists(path), "foreign target received owned input or capture");
+                    require(session.finish(2000), "foreign-target fixture cleanup failed");
+                    record("PASS foreign"); std::wcout << L"PASS foreign\n"; return 0;
+                }
                 if (mode == L"occlusion") {
                     POINT origin{}; require(ClientToScreen(window, &origin) != 0, "fixture client origin missing");
                     HWND overlay = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE, L"STATIC", L"foreign fixture",
@@ -117,9 +138,21 @@ int wmain(int argc, wchar_t** argv) {
                     record("PASS " + std::string(mode.begin(), mode.end()));
                     std::wcout << L"PASS " << mode << L"\n"; return 0;
                 }
-                if (mode == L"capture") {
+                if (mode == L"capture" || mode == L"modal") {
                     const auto image = std::filesystem::path(stop.wstring() + L".bmp");
-                    require(capture(session, engine, image), "owned window capture missing");
+                    if (!capture(session, engine, image)) {
+                        std::string why = "owned window capture missing; expected=" + std::to_string(reinterpret_cast<ULONG_PTR>(window)) +
+                            " selected=" + std::to_string(reinterpret_cast<ULONG_PTR>(owned_window(session, engine))) +
+                            " foreground=" + std::to_string(reinterpret_cast<ULONG_PTR>(GetForegroundWindow()));
+                        for (HWND above = GetWindow(window, GW_HWNDPREV); above; above = GetWindow(above, GW_HWNDPREV)) {
+                            if (!IsWindowVisible(above)) continue;
+                            DWORD pid = 0; GetWindowThreadProcessId(above, &pid);
+                            RECT rect{}; GetWindowRect(above, &rect);
+                            why += " above-pid=" + std::to_string(pid) + " rect=" + std::to_string(rect.left) + "," +
+                                std::to_string(rect.top) + "," + std::to_string(rect.right) + "," + std::to_string(rect.bottom);
+                        }
+                        throw std::runtime_error(why);
+                    }
                     std::ifstream stream(image, std::ios::binary);
                     BITMAPFILEHEADER header{}; BITMAPINFOHEADER info{};
                     stream.read(reinterpret_cast<char*>(&header), sizeof header);
@@ -129,6 +162,11 @@ int wmain(int argc, wchar_t** argv) {
                     unsigned char color[4]{}; stream.read(reinterpret_cast<char*>(color), 4);
                     require(color[0] == 211 && color[1] == 101 && color[2] == 19, "fixture pixel did not reach observation");
                     stream.close(); std::filesystem::remove(image);
+                    if (mode == L"modal") {
+                        const auto input = press(session, engine, L'A', 80);
+                        require(input.down_queued == 1 && input.up_queued == 1 &&
+                            event_seen(window, L"v212.down") && event_seen(window, L"v212.up"), "owned modal did not receive native input");
+                    }
                 } else {
                     const auto input = press(session, engine, L'A', mode == L"focus-loss" ? 300 : mode == L"hold" ? 3200 : 80);
                     require(input.down_queued == 1 && input.up_queued == 1, "owned keyboard queue operation missing");

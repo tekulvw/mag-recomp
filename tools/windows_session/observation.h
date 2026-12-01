@@ -5,6 +5,11 @@ inline constexpr DWORD max_key_hold_ms = 5000;
 struct InputResult { UINT down_queued = 0, up_queued = 0; bool paused = false; };
 inline HWND owned_window(const Session& session, const Process& process) {
     if (!process.alive() || !session.owns(process.handle)) return nullptr;
+    HWND active = GetForegroundWindow();
+    DWORD active_pid = 0;
+    if (active) GetWindowThreadProcessId(active, &active_pid);
+    // Native text/settings dialogs belong to the same retained engine process.
+    if (active_pid == process.pid && IsWindowVisible(active) && IsWindowEnabled(active)) return active;
     struct Search { DWORD pid; HWND window = nullptr; bool multiple = false; } search{process.pid};
     EnumWindows([](HWND window, LPARAM pointer) -> BOOL {
         auto& value = *reinterpret_cast<Search*>(pointer);
@@ -15,7 +20,13 @@ inline HWND owned_window(const Session& session, const Process& process) {
         }
         return TRUE;
     }, reinterpret_cast<LPARAM>(&search));
-    return search.multiple ? nullptr : search.window;
+    if (search.multiple || !search.window) return nullptr;
+    HWND popup = GetLastActivePopup(search.window);
+    if (popup && popup != search.window && IsWindowVisible(popup)) {
+        DWORD pid = 0; GetWindowThreadProcessId(popup, &pid);
+        return pid == process.pid && IsWindowEnabled(popup) ? popup : nullptr;
+    }
+    return IsWindowEnabled(search.window) ? search.window : nullptr;
 }
 inline bool foreground(const Session& session, const Process& process, HWND window) {
     return window && owned_window(session, process) == window &&

@@ -31,7 +31,7 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM w, LPARAM 
     }
     return DefWindowProcW(window, message, w, l);
 }
-static int run_window(bool drop, bool skip_print) {
+static int run_window(bool drop, bool skip_print, bool modal) {
     drop_focus = drop;
     no_print = skip_print;
     WNDCLASSW type{}; type.hInstance = GetModuleHandleW(nullptr);
@@ -41,6 +41,13 @@ static int run_window(bool drop, bool skip_print) {
         200, 200, 320, 200, nullptr, nullptr, type.hInstance, nullptr);
     if (!window) return 7;
     ShowWindow(window, SW_SHOW); UpdateWindow(window); SetForegroundWindow(window);
+    if (modal) {
+        HWND popup = CreateWindowW(type.lpszClassName, L"Synthetic account prompt", WS_POPUP | WS_CAPTION | WS_SYSMENU,
+            240, 240, 260, 160, window, nullptr, type.hInstance, nullptr);
+        if (!popup) return 12;
+        EnableWindow(window, FALSE);
+        ShowWindow(popup, SW_SHOW); UpdateWindow(popup); SetForegroundWindow(popup);
+    }
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0) { TranslateMessage(&message); DispatchMessageW(&message); }
     UnregisterClassW(type.lpszClassName, type.hInstance);
@@ -66,8 +73,8 @@ int wmain(int argc, wchar_t** argv) {
         while (!std::filesystem::exists(argv[3]) && GetTickCount64() < until) Sleep(5);
         return 0;
     }
-    if (mode == L"--window-engine" || mode == L"--drop-window-engine" || mode == L"--no-print-window-engine")
-        return run_window(mode == L"--drop-window-engine", mode == L"--no-print-window-engine");
+    if (mode == L"--window-engine" || mode == L"--drop-window-engine" || mode == L"--no-print-window-engine" || mode == L"--modal-engine")
+        return run_window(mode == L"--drop-window-engine", mode == L"--no-print-window-engine", mode == L"--modal-engine");
     if (mode == L"--engine") { Sleep(60000); return 0; }
     if (mode == L"--external") {
         if (argc != 3) return 5;
@@ -78,6 +85,7 @@ int wmain(int argc, wchar_t** argv) {
     wchar_t self[32768]{};
     if (!GetModuleFileNameW(nullptr, self, 32768)) return 3;
     std::wstring child = mode == L"--window-supervisor" ? L"--window-engine" :
+        mode == L"--modal-supervisor" ? L"--modal-engine" :
         mode == L"--no-print-window-supervisor" ? L"--no-print-window-engine" :
         mode == L"--drop-window-supervisor" ? L"--drop-window-engine" : L"--engine";
     std::wstring cmd = L"\"" + std::wstring(self) + L"\" " + child;

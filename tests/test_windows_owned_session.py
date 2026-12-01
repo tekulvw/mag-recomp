@@ -176,6 +176,12 @@ class WindowsWindowSessionTests(NativeFixture, unittest.TestCase):
     def test_native_key_events_reach_the_owned_fixture(self):
         self.check('input')
 
+    def test_owned_modal_receives_capture_and_native_key_events(self):
+        self.check('modal')
+
+    def test_foreign_foreground_receives_no_owned_key_or_capture(self):
+        self.check('foreign')
+
     def test_objective_length_hold_reaches_native_window_and_releases(self):
         self.check('hold')
 
