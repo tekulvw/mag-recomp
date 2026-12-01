@@ -87,4 +87,3 @@ class V212PlayerSettingsTests(unittest.TestCase):
         values = prepare(MAG_PLAYER_SETUP='1', PS3_HDD0_OVERLAY=str(overlay))
         self.assertEqual(values['PS3_HDD0_OVERLAY'], '')
         self.assertEqual(values['MAG_LOCAL_NO_TICKET'], '')
-
