@@ -9,12 +9,21 @@ The supported default remains retail v1.0. The 2.12 branch now has an explicit
 experimental native build, with separate original-code modules and source-bound
 launcher adapters. Its launcher and engine compile and link. The original launcher has completed
 authentication, all four patch-level checks and its engine-spawn request against
-an isolated protocol-1793 server. The engine completes THX and the MAG intro and renders the title screen with
-its original Continue prompt. Progression beyond that screen, character creation
-and login acceptance remain unproven. Never apply v1 addresses, lifted-body pins or
+an isolated protocol-1793 server. Private native lab runs have since exercised
+character creation/login, Training and hosted matches on Windows, using explicit
+SDK candidates and private harnesses. This does not establish ordinary packaged
+player acceptance or stable behavior on every platform. Never apply v1 addresses, lifted-body pins or
 v1 seam tables to the new images. An extension is ported to 2.12 either because it
 binds no title address (see [Ported extensions](#ported-extensions)) or through its
 own separately qualified 2.12 seam table, found with instruction-word evidence.
+
+The source-defined experimental installer recipe uses the reviewed `runtime-v212`
+pin `56812c7dd148988d354def26e079e6128252c277`, including the coherent-read API,
+optional-device/store behavior, entitlement policy and RUDP library calls used by
+the lab candidate. It prepares the engine's exact coherent-read profile and, on
+Windows/Linux, the managed controls lift. The ordinary v1.0 runtime/lifter pins
+are unchanged. Further runtime fixes require their own source review and pin
+update; this pin alone is not a claim that intermittent hangs are resolved.
 
 ## Inputs and isolated paths
 
