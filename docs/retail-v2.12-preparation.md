@@ -114,3 +114,53 @@ not a successful boot, original-server availability or native 2.12 compatibility
 
 Keep the installation and original inputs private. Back up the five input files and
 their checksum manifest separately from the original disc.
+
+## Include the Interdiction and Escalation mission packs
+
+The base update above does not contain the DLC map archives. A complete mission-pack
+installation also needs the original US `MAGPOWERPACK0001` (Interdiction) and
+`MAGPOWERPACK0002` (Escalation) files. The native recipe accepts explicit local,
+extracted package roots with `PARAM.SFO` and `USRDIR/` directly inside each:
+
+```json
+"dlc": {
+  "interdiction": "/path/to/MAGPOWERPACK0001/pkg",
+  "escalation": "/path/to/MAGPOWERPACK0002/pkg"
+}
+```
+
+Use both entries when packaging the complete 2.12 client. The recipe verifies every
+original file against `profiles/retail-v2.12-dlc.json`, then stages all 71 original
+USRDIR payload files into `game/dev_hdd0/game/BCUS98110/USRDIR/`. It verifies the DLC
+metadata without copying it over the base update's metadata. Selected pack identities
+are recorded as `optional_dlc` in the package's runtime metadata, and Windows session
+preparation verifies those selections and every packaged DLC file.
+
+Inputs must be complete original extracted packages. Missing, changed, unexpected or
+symlinked files and overlapping destinations are rejected. The packager copies local
+files; it does not fetch packages, create licenses or change entitlement policy. DLC
+payloads and extracted metadata stay private. Omitting `dlc` retains the base-only
+package; the v1.0 recipe does not accept this field.
+
+Set both local extracted package roots in the native build configuration before
+packaging:
+
+```json
+"dlc": {
+  "interdiction": "/path/to/MAGPOWERPACK0001/pkg",
+  "escalation": "/path/to/MAGPOWERPACK0002/pkg"
+}
+```
+
+Each root contains `PARAM.SFO` and `USRDIR/` directly. Packaging verifies every
+original file against `profiles/retail-v2.12-dlc.json`, then copies the 71 combined
+USRDIR payload files, including all six maps and their original audio, under
+`game/dev_hdd0/game/BCUS98110/USRDIR/`. DLC package icons and PARAM.SFO are verified
+but do not replace the base application's metadata. Selected pack identities are
+recorded under `optional_dlc` in `resources/runtime.json`; source-only Windows
+session preparation verifies the same selection and every packaged DLC payload.
+
+Without this configuration the base-only package remains available. DLC inputs
+are local and explicit: this does not fetch packages or create license data.
+Keep all extracted files private. Native playtesting, account entitlements and
+complete mode behavior are separate from byte verification.

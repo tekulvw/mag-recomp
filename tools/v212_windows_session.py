@@ -94,8 +94,11 @@ def prepare(config, workspace, package, supervisor_sha256, *, server, tcp_port, 
                             receipt_sha256=sha256(receipt_path), elf_sha256=record['elf_sha256'])
     if runtime.get('content_profile_sha256') != inputs.profile_sha256:
         raise ValueError('Package metadata differs from the verified 2.12 content profile')
+    if runtime.get('optional_dlc', {}) != inputs.dlc_metadata:
+        raise ValueError('Package optional DLC selection differs from the verified recipe')
     game = _ordinary(package.parent / 'game', True)
     expected_files = dict(inputs.installed_files)
+    expected_files.update(inputs.dlc_files)
     for role, name in [('launcher', 'EBOOT.elf'), ('engine', 'bin/mage_g.elf')]:
         expected_files[HDD_USRDIR + '/' + name] = {'sha256': inputs.records[role]['elf_sha256']}
     expected_files[INSTALLATION_RECEIPT] = {'sha256': inputs.installation_receipt_sha256}
@@ -109,7 +112,8 @@ def prepare(config, workspace, package, supervisor_sha256, *, server, tcp_port, 
         package=dict(supervisor=dict(path=str(supervisor), sha256=supervisor_sha256), **images),
         data=dict(root=str(game), file_count=len(expected_files),
                   content_profile_sha256=inputs.profile_sha256,
-                  installation_receipt_sha256=inputs.installation_receipt_sha256),
+                  installation_receipt_sha256=inputs.installation_receipt_sha256,
+                  optional_dlc=inputs.dlc_metadata),
         command=[str(supervisor), '--mute', '--no-prompt'], seconds=seconds,
         server=dict(host=server.lower(), tcp_port=tcp_port, player_name=player_name, ticket_mode='off'),
         server_ready=False, runtime_qualified=False, verified_capabilities=[])

@@ -3,6 +3,7 @@ import copy
 import importlib
 import importlib.util
 import json
+import shutil
 from pathlib import Path
 import sys
 import tempfile
@@ -59,6 +60,31 @@ class WindowsSessionPreparationTests(unittest.TestCase):
         self.assertFalse(plan['server_ready'])
         self.assertEqual(plan['package']['engine']['sha256'], self.tool().sha256(self.package / 'bin/MagEngine.exe'))
         self.assertFalse((self.package.parent / 'home').exists())
+
+    def test_selected_dlc_is_packaged_and_verified_separately_from_base_update(self):
+        from test_native_dlc import fixture as dlc_fixture
+        _, tree, selected, profile = dlc_fixture(self.root / 'addon')
+        shutil.copyfile(profile, self.workspace / 'profiles/retail-v2.12-dlc.json')
+        self.config['dlc'] = selected['dlc']
+        parent = self.root / 'with-dlc'; parent.mkdir()
+        with patch.object(windows, '_compile', side_effect=lambda cc, env, folder, output, token:
+                          output.write_bytes(b'synthetic supervisor, never executed')):
+            self.package = windows.package(self.config, self.workspace, parent / 'MAG', environment={})
+        plan = self.prepare()
+        data = self.package.parent / 'game/dev_hdd0/game/BCUS98110/USRDIR/run/mag/ps3/levels/fixture.psarc'
+        self.assertEqual(data.read_bytes(), b'invented map')
+        runtime_path = self.package / 'resources/runtime.json'
+        runtime = json.loads(runtime_path.read_text())
+        self.assertEqual(runtime['optional_dlc']['interdiction']['file_count'], 2)
+        self.assertNotIn(str(tree), json.dumps(runtime))
+        self.assertGreater(plan['data']['file_count'], 2)
+        data.write_bytes(b'changed packaged DLC')
+        with self.assertRaisesRegex(ValueError, 'data identity'):
+            self.prepare()
+        data.write_bytes(b'invented map')
+        runtime.pop('optional_dlc'); runtime_path.write_text(json.dumps(runtime))
+        with self.assertRaisesRegex(ValueError, 'DLC selection'):
+            self.prepare()
 
     def test_changed_packaged_binary_is_rejected(self):
         (self.package / 'bin/MagEngine.exe').write_bytes(b'other image')

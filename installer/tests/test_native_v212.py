@@ -63,11 +63,15 @@ class NativeV212Tests(unittest.TestCase):
             self.assertEqual(config['sdks'][LINK_ROLE]['revision'], LINK_PIN['commit'])
             self.assertEqual(config['installation'], str(root / 'installation'))
             self.assertEqual(config['pace_prx'], str(root / 'pace'))
+            dlc = fixture.load(root, {**raw, 'dlc': {'interdiction': 'installation', 'escalation': 'installation'}})
+            self.assertEqual(dlc['dlc'], {'interdiction': str(root / 'installation'),
+                                          'escalation': str(root / 'installation')})
             for fields in ({'retail_target': 'other'}, {'retail_target': None}, {'disc_root': 'disc'},
                            {'sdks': {**raw['sdks'], 'spu-programs': {'path': 'spu-programs', 'revision': 'd'*40}}},
                            {'sdks': {role: sdk for role, sdk in raw['sdks'].items() if role != LINK_ROLE}},
                            {'runtime_candidate': 'candidate'}, {'cmake_args': ['-DMAG_VOICE=ON']},
-                           {'build_options': {'game_controls': True}}):
+                           {'build_options': {'game_controls': True}}, {'dlc': {}}, {'dlc': []},
+                           {'dlc': {'unknown': 'installation'}}):
                 with self.subTest(fields=fields), self.assertRaises(InstallerError):
                     fixture.load(root, {**raw, **fields})
 
