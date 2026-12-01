@@ -102,7 +102,7 @@ jobs:
       - name: Invented package and owned-process fixtures only
         env:
           MAG_TEST_WINDOWS_UI: '1'
-        run: python -B -m unittest tests.test_v212_windows_session tests.test_windows_owned_session -v
+        run: python -B -m unittest tests.test_v212_windows_session tests.test_windows_owned_session tests.test_windows_session_task -v
   settings-window-windows:
     # The Win32 settings window, driven with synthetic messages; the python jobs run its SDL2 panel
     # and form tests on Linux and macOS.

@@ -2,7 +2,89 @@
 #include "owned_session.h"
 namespace v212_session {
 struct InputResult { UINT down_queued = 0, up_queued = 0; bool paused = false; };
-inline bool focus(const Session&, const Process&) { return false; }
-inline InputResult press(const Session&, const Process&, WORD, DWORD) { return {}; }
-inline bool capture(const Session&, const Process&, const std::filesystem::path&) { return false; }
+inline HWND owned_window(const Session& session, const Process& process) {
+    if (!process.alive() || !session.owns(process.handle)) return nullptr;
+    struct Search { DWORD pid; HWND window = nullptr; bool multiple = false; } search{process.pid};
+    EnumWindows([](HWND window, LPARAM pointer) -> BOOL {
+        auto& value = *reinterpret_cast<Search*>(pointer);
+        DWORD pid = 0; GetWindowThreadProcessId(window, &pid);
+        if (pid == value.pid && IsWindowVisible(window) && !GetWindow(window, GW_OWNER)) {
+            if (value.window) value.multiple = true;
+            value.window = window;
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&search));
+    return search.multiple ? nullptr : search.window;
+}
+inline bool foreground(const Session& session, const Process& process, HWND window) {
+    return window && owned_window(session, process) == window &&
+        !IsIconic(window) && GetForegroundWindow() == window;
+}
+inline bool focus(const Session& session, const Process& process) {
+    HWND window = owned_window(session, process);
+    if (!window) return false;
+    ShowWindowAsync(window, SW_RESTORE);
+    SetForegroundWindow(window);
+    return foreground(session, process, window);
+}
+inline InputResult press(const Session& session, const Process& process, WORD key, DWORD milliseconds) {
+    InputResult result;
+    HWND window = owned_window(session, process);
+    const bool ordinary = (key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9') ||
+        key == VK_RETURN || key == VK_ESCAPE || key == VK_SPACE || key == VK_TAB ||
+        key == VK_BACK || (key >= VK_LEFT && key <= VK_DOWN);
+    bool held = false;
+    for (int check : {static_cast<int>(key), VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN})
+        held = held || (GetAsyncKeyState(check) & 0x8000) != 0;
+    if (!ordinary || milliseconds > 500 || !milliseconds || held || !foreground(session, process, window)) {
+        result.paused = true; return result;
+    }
+    INPUT input{}; input.type = INPUT_KEYBOARD; input.ki.wVk = key;
+    result.down_queued = SendInput(1, &input, sizeof input);
+    if (!result.down_queued) { result.paused = true; return result; }
+    const ULONGLONG until = GetTickCount64() + milliseconds;
+    do {
+        if (!foreground(session, process, window)) { result.paused = true; break; }
+        Sleep(5);
+    } while (GetTickCount64() < until);
+    // Release only the key inserted above, even when foreground ownership changes.
+    input.ki.dwFlags = KEYEVENTF_KEYUP;
+    result.up_queued = SendInput(1, &input, sizeof input);
+    if (!result.up_queued) result.paused = true;
+    return result;
+}
+inline bool capture(const Session& session, const Process& process, const std::filesystem::path& path) {
+    HWND window = owned_window(session, process);
+    RECT area{};
+    if (!foreground(session, process, window) || !GetClientRect(window, &area) ||
+        area.right <= 0 || area.bottom <= 0 || area.right > 16384 || area.bottom > 16384) return false;
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = area.right; info.bmiHeader.biHeight = -area.bottom;
+    info.bmiHeader.biPlanes = 1; info.bmiHeader.biBitCount = 32; info.bmiHeader.biCompression = BI_RGB;
+    HDC dc = CreateCompatibleDC(nullptr);
+    if (!dc) return false;
+    void* pixels = nullptr;
+    HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+    if (!bitmap) { DeleteDC(dc); return false; }
+    HGDIOBJ previous = SelectObject(dc, bitmap);
+    bool ok = PrintWindow(window, dc, PW_CLIENTONLY | 2) && foreground(session, process, window);
+    if (ok) {
+        const DWORD bytes = static_cast<DWORD>(area.right) * static_cast<DWORD>(area.bottom) * 4;
+        BITMAPFILEHEADER header{}; header.bfType = 0x4d42;
+        header.bfOffBits = sizeof header + sizeof(BITMAPINFOHEADER); header.bfSize = header.bfOffBits + bytes;
+        HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) ok = false;
+        else {
+            auto write = [&](const void* data, DWORD count) {
+                DWORD written = 0; return WriteFile(file, data, count, &written, nullptr) && written == count;
+            };
+            ok = write(&header, sizeof header) && write(&info.bmiHeader, sizeof(BITMAPINFOHEADER)) && write(pixels, bytes);
+            CloseHandle(file);
+            if (!ok) DeleteFileW(path.c_str());
+        }
+    }
+    SelectObject(dc, previous); DeleteObject(bitmap); DeleteDC(dc);
+    return ok;
+}
 }

@@ -102,6 +102,8 @@ int wmain(int argc, wchar_t** argv) {
                 }
                 require(session.finish(2000), "normal fixture close failed");
                 require(!engine.alive(), "visible fixture survived normal cleanup");
+                DWORD exit_code = 0;
+                require(GetExitCodeProcess(engine.handle, &exit_code) && exit_code == 0, "fixture needed forced termination instead of normal close");
                 std::wcout << L"PASS " << mode << L"\n"; return 0;
             }
             engine = Process{};

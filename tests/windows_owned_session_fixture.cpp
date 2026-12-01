@@ -9,7 +9,6 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM w, LPARAM 
         SetPropW(window, L"v212.down", reinterpret_cast<HANDLE>(1));
         if (drop_focus) ShowWindow(window, SW_MINIMIZE);
     }
-    if (message == WM_KEYUP) SetPropW(window, L"v212.up", reinterpret_cast<HANDLE>(1));
     if (message == WM_CLOSE) { DestroyWindow(window); return 0; }
     if (message == WM_DESTROY) { PostQuitMessage(0); return 0; }
     if (message == WM_PAINT || message == WM_PRINTCLIENT) {

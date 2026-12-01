@@ -55,7 +55,12 @@ public:
     }
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;
-    ~Session() { if (job_) CloseHandle(job_); }
+    ~Session() {
+        if (job_) {
+            try { finish(0); } catch (...) { TerminateJobObject(job_, 124); }
+            CloseHandle(job_);
+        }
+    }
 
     bool start(const std::wstring& file, const std::vector<std::wstring>& arguments) {
         if (root_.handle || !std::filesystem::path(file).is_absolute()) return false;
@@ -126,6 +131,11 @@ public:
         return selected;
     }
     bool finish(DWORD grace_ms) {
+        std::vector<Process> retained;
+        for (DWORD pid : processes()) {
+            Process process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid), pid);
+            if (owns(process.handle)) retained.push_back(std::move(process));
+        }
         EnumWindows([](HWND window, LPARAM value) -> BOOL {
             auto* self = reinterpret_cast<Session*>(value);
             DWORD pid = 0; GetWindowThreadProcessId(window, &pid);
@@ -138,6 +148,11 @@ public:
         if (active_count() && !TerminateJobObject(job_, 124)) return false;
         const ULONGLONG reap_until = GetTickCount64() + 5000;
         while (active_count() && GetTickCount64() < reap_until) Sleep(5);
+        for (const auto& process : retained) {
+            const auto now = GetTickCount64();
+            if (WaitForSingleObject(process.handle, static_cast<DWORD>(now < reap_until ? reap_until - now : 0)) != WAIT_OBJECT_0)
+                return false;
+        }
         return active_count() == 0;
     }
     const Process& root() const { return root_; }
