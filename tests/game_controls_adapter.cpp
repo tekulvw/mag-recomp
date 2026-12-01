@@ -2428,6 +2428,29 @@ void weapon_seat_travel() {
     require(read.turret_right == 0.0f, "a sweep in the passenger seat was paid to the turret");
 }
 
+// A focus loss can be followed by recapture before the next game poll. A weapon's bounded
+// mouse travel belongs to the old capture and must not turn the turret after that reset.
+void weapon_seat_capture_reset() {
+    GunnerSeat g;
+    require(g.h.idle_tick() == Attached, "first tick did not attach on foot");
+    mag_controls_set_window_capture(true, true);
+    g.mount(false, true, "the gunner's seat did not attach");
+    g.poll();
+    g.poll();
+    mag_controls_push_relative_mouse(1000, 0);
+    auto read = g.poll();
+    require(read.turret_right == 1.0f, "a fast sweep did not start turning the turret");
+    mag_controls_set_window_capture(false, false);
+    mag_controls_set_window_capture(true, true);
+    read = g.poll();
+    require(read.turret_right == 0.0f && read.turret_left == 0.0f,
+            "old weapon mouse travel survived a capture reset");
+    mag_controls_push_relative_mouse(-1000, 0);
+    read = g.poll();
+    require(read.turret_left == 1.0f && read.turret_right == 0.0f,
+            "fresh mouse motion after recapture did not turn the turret left");
+}
+
 // Controller mode leaves a seat to the controller: the mouse pushes no stick.
 void mounted_weapon_controller_mode() {
     ControlsProfile profile = mag_game_controls_default_profile();
@@ -2460,7 +2483,8 @@ int main(int argc, char** argv) {
         {"registered-on-foot", registered_handler_on_foot}, {"mounted-controller-mode", mounted_weapon_controller_mode},
         {"vehicle-driver", vehicle_driver}, {"seat-context", seat_context}, {"gunner-seat", gunner_seat},
         {"gunner-seat-trace", gunner_seat_trace},
-        {"weapon-seat-travel", weapon_seat_travel}};
+        {"weapon-seat-travel", weapon_seat_travel},
+        {"weapon-seat-capture-reset", weapon_seat_capture_reset}};
     try {
         if (argc != 2 || !scenarios.count(argv[1])) throw std::runtime_error("usage: game_controls_adapter <scenario>");
         scenarios.at(argv[1])();

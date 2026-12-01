@@ -453,6 +453,11 @@ struct MagGameControlsAdapter::State {
         return listed && control_unchanged(record, cache.token, cache.binding, cache.tuning, cache.tuple);
     }
 
+    void reset_weapon_stick() {
+        weapon_x = weapon_y = WeaponAxis{};
+        weapon_threshold = 0;
+    }
+
     // 6.2.
     void cancel(const char* reason) {
         status = reason;
@@ -465,6 +470,7 @@ struct MagGameControlsAdapter::State {
         frame.reset();
         contract.reset();
         gameplay_eligible = mouse_eligible = stick_look = false;
+        reset_weapon_stick();
         clear_receipts();
         // Releasing engine input discards the sealed sample; it cannot be attached in this poll.
         sealed = false;
@@ -502,6 +508,7 @@ struct MagGameControlsAdapter::State {
         const uint64_t generation = mag_controls_current_generation();
         if (generation == seen_generation) return;
         seen_generation = generation;
+        reset_weapon_stick();
         reset_system_caches();
         reset_host_caches();
         clear_receipts();
@@ -958,7 +965,7 @@ struct MagGameControlsAdapter::State {
     void update_weapon_stick(const MouseLookDelta& look, double interval) {
         // The weapon seats found in the previous poll (this poll's are found after attaching).
         if (!WeaponSeatMouseTravel || !stick_look || weapon_handlers.empty()) {
-            weapon_x = weapon_y = WeaponAxis{};
+            reset_weapon_stick();
             return;
         }
         const double lift = weapon_threshold > 0 ? std::min(1.0, double(weapon_threshold) + WeaponSeatLiftMargin) : 0.0;
