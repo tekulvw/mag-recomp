@@ -39,7 +39,7 @@ static bool event_seen(HWND window, const wchar_t* key) {
 int wmain(int argc, wchar_t** argv) {
     if (argc != 3) return 2;
     const std::wstring mode = argv[1], file = argv[2];
-    const bool visual = mode == L"capture" || mode == L"input" || mode == L"focus-loss";
+    const bool visual = mode == L"capture" || mode == L"input" || mode == L"focus-loss" || mode == L"hold";
     Process other;
     const auto stop = std::filesystem::temp_directory_path() /
         (L"v212-fixture-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
@@ -62,6 +62,7 @@ int wmain(int argc, wchar_t** argv) {
             if (mode == L"unrelated") other = external(file, stop.wstring());
             const auto role = mode == L"root-exit" ? L"--root-exit" :
                 mode == L"nested-job" ? L"--nested-supervisor" :
+                mode == L"capture" ? L"--no-print-window-supervisor" :
                 mode == L"focus-loss" ? L"--drop-window-supervisor" : visual ? L"--window-supervisor" : L"--supervisor";
             require(session.start(file, {role}), "owned fixture startup");
             if (mode == L"root-exit") require(WaitForSingleObject(session.root().handle, 3000) == WAIT_OBJECT_0, "root did not exit");
@@ -93,13 +94,17 @@ int wmain(int argc, wchar_t** argv) {
                     require(color[0] == 211 && color[1] == 101 && color[2] == 19, "fixture pixel did not reach observation");
                     stream.close(); std::filesystem::remove(image);
                 } else {
-                    const auto input = press(session, engine, L'A', mode == L"focus-loss" ? 300 : 80);
+                    const auto input = press(session, engine, L'A', mode == L"focus-loss" ? 300 : mode == L"hold" ? 3200 : 80);
                     require(input.down_queued == 1 && input.up_queued == 1, "owned keyboard queue operation missing");
                     require(event_seen(window, L"v212.down"), "native key did not reach fixture");
                     if (mode == L"focus-loss") {
                         require(input.paused && engine.alive(), "focus loss did not pause a live game");
                         require(!(GetAsyncKeyState(L'A') & 0x8000), "owned key remained held");
                     } else require(event_seen(window, L"v212.up"), "native key release did not reach fixture");
+                    if (mode == L"hold") {
+                        const auto duration = reinterpret_cast<ULONG_PTR>(GetPropW(window, L"v212.duration"));
+                        require(duration >= 3000 && duration <= 5000, "objective-length native hold was not delivered");
+                    }
                 }
                 require(session.finish(2000), "normal fixture close failed");
                 require(!engine.alive(), "visible fixture survived normal cleanup");

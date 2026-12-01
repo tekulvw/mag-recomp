@@ -4,10 +4,18 @@
 #include <string>
 #include <vector>
 static bool drop_focus = false;
+static bool no_print = false;
+static ULONGLONG key_down_time = 0;
 static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM w, LPARAM l) {
-    if (message == WM_KEYUP) { SetPropW(window, L"v212.up", reinterpret_cast<HANDLE>(1)); return 0; }
+    if (no_print && (message == WM_PRINT || message == WM_PRINTCLIENT)) return 0;
+    if (message == WM_KEYUP) {
+        SetPropW(window, L"v212.up", reinterpret_cast<HANDLE>(1));
+        SetPropW(window, L"v212.duration", reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(GetTickCount64() - key_down_time)));
+        return 0;
+    }
     if (message == WM_KEYDOWN) {
         SetPropW(window, L"v212.down", reinterpret_cast<HANDLE>(1));
+        key_down_time = GetTickCount64();
         if (drop_focus) ShowWindow(window, SW_MINIMIZE);
     }
     if (message == WM_CLOSE) { DestroyWindow(window); return 0; }
@@ -23,8 +31,9 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM w, LPARAM 
     }
     return DefWindowProcW(window, message, w, l);
 }
-static int run_window(bool drop) {
+static int run_window(bool drop, bool skip_print) {
     drop_focus = drop;
+    no_print = skip_print;
     WNDCLASSW type{}; type.hInstance = GetModuleHandleW(nullptr);
     type.lpfnWndProc = window_proc; type.lpszClassName = L"V212SyntheticSessionWindow";
     if (!RegisterClassW(&type)) return 6;
@@ -57,8 +66,8 @@ int wmain(int argc, wchar_t** argv) {
         while (!std::filesystem::exists(argv[3]) && GetTickCount64() < until) Sleep(5);
         return 0;
     }
-    if (mode == L"--window-engine" || mode == L"--drop-window-engine")
-        return run_window(mode == L"--drop-window-engine");
+    if (mode == L"--window-engine" || mode == L"--drop-window-engine" || mode == L"--no-print-window-engine")
+        return run_window(mode == L"--drop-window-engine", mode == L"--no-print-window-engine");
     if (mode == L"--engine") { Sleep(60000); return 0; }
     if (mode == L"--external") {
         if (argc != 3) return 5;
@@ -69,6 +78,7 @@ int wmain(int argc, wchar_t** argv) {
     wchar_t self[32768]{};
     if (!GetModuleFileNameW(nullptr, self, 32768)) return 3;
     std::wstring child = mode == L"--window-supervisor" ? L"--window-engine" :
+        mode == L"--no-print-window-supervisor" ? L"--no-print-window-engine" :
         mode == L"--drop-window-supervisor" ? L"--drop-window-engine" : L"--engine";
     std::wstring cmd = L"\"" + std::wstring(self) + L"\" " + child;
     STARTUPINFOW si{}; si.cb = sizeof si;

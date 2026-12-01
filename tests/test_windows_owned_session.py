@@ -176,6 +176,9 @@ class WindowsWindowSessionTests(NativeFixture, unittest.TestCase):
     def test_native_key_events_reach_the_owned_fixture(self):
         self.check('input')
 
+    def test_objective_length_hold_reaches_native_window_and_releases(self):
+        self.check('hold')
+
     def test_focus_loss_releases_the_owned_key_without_stopping_the_game(self):
         self.check('focus-loss')
 
