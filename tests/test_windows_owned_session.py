@@ -49,6 +49,40 @@ class NativeFixture:
 
 @unittest.skipUnless(os.name == 'nt', 'Windows API fixture execution only')
 class WindowsOwnedSessionTests(NativeFixture, unittest.TestCase):
+    def test_supervisor_exit_before_engine_fails_promptly_and_records_the_boundary(self):
+        with tempfile.TemporaryDirectory() as name:
+            folder=Path(name)
+            session=folder/'session'; session.mkdir()
+            result = subprocess.run([str(self.host), '--supervisor', str(self.fixture),
+                '--engine', str(self.fixture), '--directory', str(session),
+                '--appdata', name, '--local-appdata', name, '--seconds', '10',
+                '--', '--exit-supervisor'], capture_output=True, text=True, timeout=4)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse((session/'ready.json').exists())
+            self.assertIn('Supervisor exited', (session/'failed.txt').read_text())
+
+    def test_explicit_close_before_engine_cleans_the_owned_startup(self):
+        with tempfile.TemporaryDirectory() as name:
+            folder=Path(name)
+            session=folder/'session'; session.mkdir()
+            process = subprocess.Popen([str(self.host), '--supervisor', str(self.fixture),
+                '--engine', str(self.fixture), '--directory', str(session),
+                '--appdata', name, '--local-appdata', name, '--seconds', '10',
+                '--', '--idle-supervisor'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                until=time.monotonic()+2
+                while not (session/'started.json').exists() and process.poll() is None and time.monotonic()<until:
+                    time.sleep(.02)
+                self.assertTrue((session/'started.json').exists(), 'Startup ownership not observed')
+                (session/'request.txt').write_text('1 close\n')
+                out,err=process.communicate(timeout=5)
+                self.assertEqual(process.returncode,0,out+err)
+                self.assertEqual(json.loads((session/'finished.json').read_text())['reason'],'close')
+                self.assertFalse((session/'ready.json').exists())
+            finally:
+                if process.poll() is None:
+                    process.kill(); process.communicate(timeout=5)
+
     def host_session(self, seconds, close):
         with tempfile.TemporaryDirectory() as name:
             base = Path(name)

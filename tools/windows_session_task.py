@@ -1,4 +1,4 @@
-"""Prepare one independent on-demand Windows session task; registers/runs nothing."""
+"""Explicitly prepare, register and clean up one independent on-demand Windows task."""
 import math
 import os
 from pathlib import Path, PureWindowsPath

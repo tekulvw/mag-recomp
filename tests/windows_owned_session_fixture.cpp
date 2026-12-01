@@ -40,6 +40,8 @@ static int run_window(bool drop) {
 int wmain(int argc, wchar_t** argv) {
     if (argc < 2) return 2;
     const std::wstring mode = argv[1];
+    if (mode == L"--exit-supervisor") return 11;
+    if (mode == L"--idle-supervisor") { Sleep(60000); return 0; }
     if (mode == L"--environment-supervisor") {
         wchar_t roaming[32768]{}, local[32768]{};
         if (!GetEnvironmentVariableW(L"APPDATA", roaming, 32768) ||

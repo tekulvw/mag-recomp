@@ -14,9 +14,11 @@ static void save(const std::filesystem::path& path, const std::string& text) {
     if (!ok || !MoveFileW(temporary.c_str(), path.c_str())) throw std::runtime_error("Cannot publish session observation");
 }
 int wmain(int argc, wchar_t** argv) {
+    std::filesystem::path directory;
+    bool observations = false;
     try {
         std::wstring supervisor, engine_file;
-        std::filesystem::path directory, roaming, local;
+        std::filesystem::path roaming, local;
         DWORD seconds = 0;
         std::vector<std::wstring> arguments;
         for (int i = 1; i < argc; ++i) {
@@ -43,13 +45,28 @@ int wmain(int argc, wchar_t** argv) {
         if (!SetEnvironmentVariableW(L"APPDATA", roaming.c_str()) || !SetEnvironmentVariableW(L"LOCALAPPDATA", local.c_str()))
             throw std::runtime_error("Cannot isolate session app data");
         save(directory / "owner.json", "{\"pid\":" + std::to_string(GetCurrentProcessId()) + "}\n");
+        observations = true;
         Session session;
         const ULONGLONG until = GetTickCount64() + static_cast<ULONGLONG>(seconds) * 1000;
         if (!session.start(supervisor, arguments)) throw std::runtime_error("Owned supervisor startup failed");
+        save(directory / "started.json", "{\"supervisor_pid\":" + std::to_string(session.root().pid) + "}\n");
         Process engine;
         while (GetTickCount64() < until && !engine.handle && session.active_count()) {
+            const auto request = directory / "request.txt";
+            if (std::filesystem::exists(request)) {
+                if (std::filesystem::file_size(request) > 128) throw std::runtime_error("Oversized startup request");
+                std::ifstream stream(request); unsigned long long sequence = 0; std::string operation, extra;
+                if (!(stream >> sequence >> operation) || !sequence || operation != "close" || (stream >> extra))
+                    throw std::runtime_error("Only explicit close is available before engine readiness");
+                stream.close(); std::filesystem::remove(request);
+                if (!session.finish(2000)) throw std::runtime_error("Owned startup cleanup failed");
+                save(directory / ("reply-" + std::to_string(sequence) + ".txt"), "closed\n");
+                save(directory / "finished.json", "{\"reason\":\"close\",\"remaining\":0}\n");
+                return 0;
+            }
             engine = session.engine(engine_file); Sleep(10);
         }
+        if (!engine.handle && !session.active_count()) throw std::runtime_error("Supervisor exited before engine readiness");
         if (!engine.handle) throw std::runtime_error("Exact owned engine was not observed within the session bound");
         save(directory / "ready.json", "{\"supervisor_pid\":" + std::to_string(session.root().pid) +
              ",\"engine_pid\":" + std::to_string(engine.pid) + "}\n");
@@ -92,5 +109,10 @@ int wmain(int argc, wchar_t** argv) {
         if (!session.finish(2000)) throw std::runtime_error("Owned cleanup failed");
         save(directory / "finished.json", "{\"reason\":\"" + reason + "\",\"remaining\":0}\n");
         return 0;
-    } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
+    } catch (const std::exception& error) {
+        if (observations) {
+            try { save(directory / "failed.txt", std::string(error.what()) + "\n"); } catch (...) {}
+        }
+        std::cerr << error.what() << '\n'; return 1;
+    }
 }
