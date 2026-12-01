@@ -11,6 +11,7 @@ from mag_installer import native_build, native_recipe, native_v212
 from mag_installer.model import InstallerError
 from mag_installer.safety import Cancellation
 import test_native_recipe as fixtures
+import v212_recipe_fixture
 
 
 TARGET = 'retail-v2.12'
@@ -112,6 +113,9 @@ class NativeV212Tests(unittest.TestCase):
                                             'build-launcher', 'configure-engine', 'build-engine'])
                 self.assertEqual(plan['prepare-inputs'][-1], str(ROOT / 'local/retail-v2.12-install'))
                 self.assertIn('--nonlocal-profile', plan['lift-engine'])
+                self.assertIn('--coherent-reads-profile', plan['lift-engine'])
+                self.assertIn(str(ROOT / 'profiles/retail-v2.12-ppu-coherent-reads.json'), plan['lift-engine'])
+                self.assertNotIn('--coherent-reads-profile', plan['lift-launcher'])
                 self.assertNotIn('--hook', plan['lift-engine'])
                 self.assertIn('-DPS3RECOMP_SAIL_FFMPEG=OFF', plan['configure-launcher'])
                 self.assertNotIn('-DPS3RECOMP_SAIL_FFMPEG=ON', plan['configure-launcher'])
@@ -133,6 +137,88 @@ class NativeV212Tests(unittest.TestCase):
                     for forbidden in ('MAG_RUNTIME_CANDIDATE', 'MAG_NATIVE_EDGEGEOM', 'MAG_GAME_CONTROLS'):
                         self.assertFalse(any(forbidden in arg for arg in argv))
                 self.assertFalse(any('retail-v1.0' in arg for args in plan.values() for arg in args))
+
+    def test_managed_controls_select_the_prepared_engine_only(self):
+        config = {'retail_target': TARGET, 'python': 'python', 'cmake': 'cmake', 'ninja': 'ninja',
+                  'game_controls': {'cargo': '/managed/cargo', 'rustc': '/managed/rustc'},
+                  'build_options': {'game_controls': True, 'voice': False},
+                  'ffmpeg': {'include': '/headers', **{k: f'/{k}' for k in ('avcodec', 'avformat', 'avutil', 'swscale')}}}
+        for host in ({'host': 'linux-x86_64', 'linux_toolchain': {'cc': '/cc', 'cxx': '/cxx'}},
+                     {'msvc': {'clang_cl': 'clang-cl'}, 'managed_prefix': '/deps'}):
+            with self.subTest(host=host):
+                native_v212.validate_options({**config, **host})
+                plan = {step['id']: step['argv'] for step in native_recipe.build_plan({**config, **host}, ROOT)}
+                self.assertLess(list(plan).index('lift-engine'), list(plan).index('prepare-controls-hooks'))
+                self.assertLess(list(plan).index('prepare-controls-hooks'), list(plan).index('configure-engine'))
+                self.assertEqual(plan['prepare-controls-hooks'][1:], [str(ROOT / 'tools/v212_controls_hooks.py'),
+                    '--base', str(ROOT / 'generated/retail-v2.12/mage_g'),
+                    '--output', str(ROOT / 'generated/retail-v2.12/mage_g-controls')])
+                engine = plan['configure-engine']
+                self.assertIn('-DRECOMP_DIR=' + (ROOT / 'generated/retail-v2.12/mage_g-controls').as_posix(), engine)
+                for option in ('-DMAG_GAME_CONTROLS=ON', '-DMAG_INPUT_RUST=ON',
+                               '-DMAG_INPUT_CARGO=/managed/cargo', '-DMAG_INPUT_RUSTC=/managed/rustc'):
+                    self.assertIn(option, engine)
+                    self.assertNotIn(option, plan['configure-launcher'])
+                self.assertIn('-DRECOMP_DIR=' + (ROOT / 'generated/retail-v2.12/EBOOT').as_posix(),
+                              plan['configure-launcher'])
+
+    def test_controls_options_require_managed_tools_and_a_supported_host(self):
+        base = {'ffmpeg': {'include': '/headers'}}
+        tools = {'cargo': '/managed/cargo', 'rustc': '/managed/rustc'}
+        for config in ({**base, 'host': 'linux-x86_64', 'build_options': {'game_controls': True}},
+                       {**base, 'game_controls': tools},
+                       {**base, 'host': 'macos-arm64', 'game_controls': tools},
+                       {**base, 'host': 'linux-x86_64', 'game_controls': tools,
+                        'build_options': {'game_controls': False}},
+                       {**base, 'host': 'linux-x86_64', 'game_controls': tools,
+                        'build_options': {'voice': True}}):
+            with self.subTest(config=config), self.assertRaises(InstallerError):
+                native_v212.validate_options(config)
+
+    def test_recipe_receipt_binds_prepared_controls_and_current_source(self):
+        from tools.v212_controls_hooks import ELF_SHA256, LIFTER_REVISION
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            config = {'host': 'linux-x86_64', 'game_controls': {'cargo': '/cargo', 'rustc': '/rustc'},
+                      'build_options': {'game_controls': True}}
+            record = v212_recipe_fixture.recipe(root, {'image_name': 'mage_g', 'elf_sha256': ELF_SHA256,
+                'lift_provenance': {'target': TARGET, 'elf_sha256': ELF_SHA256,
+                                    'sdk_revision': LIFTER_REVISION, 'lifter_role': 'lifter-ppu-v212'}}, True)
+            native_v212.validate_recipe_receipt(root, record, config)
+            prepared = root / 'generated/retail-v2.12/mage_g-controls/provenance.json'
+            baseline = json.loads((prepared.parent.parent / 'mage_g/provenance.json').read_text())
+            with self.assertRaisesRegex(InstallerError, 'selected.*lift'):
+                native_v212.validate_recipe_receipt(root, {**record, 'lift_provenance': baseline}, config)
+            for field in ('tools', 'base_provenance_sha256', 'target', 'lifter_revision'):
+                broken = json.loads(json.dumps(record))
+                broken['lift_provenance']['v212_controls_hooks'][field] = 'stale'
+                prepared.write_text(json.dumps(broken['lift_provenance']))
+                with self.subTest(field=field), self.assertRaisesRegex(InstallerError, 'controls'):
+                    native_v212.validate_recipe_receipt(root, broken, config)
+            prepared.write_text(json.dumps(record['lift_provenance']))
+            with self.assertRaisesRegex(InstallerError, 'controls.*source|controls.*capability'):
+                native_v212.validate_recipe_receipt(root, {**record, 'extensions': {}}, config)
+            output = prepared.parent / 'ppu_recomp_001.cpp'
+            output.write_bytes(b'changed after build')
+            with self.assertRaisesRegex(InstallerError, 'output'):
+                native_v212.validate_recipe_receipt(root, record, config)
+
+    def test_recipe_receipt_rejects_missing_coherent_review_and_foreign_launcher_hooks(self):
+        from tools.v212_controls_hooks import ELF_SHA256, LIFTER_REVISION
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            record = v212_recipe_fixture.recipe(root, {'image_name': 'mage_g', 'elf_sha256': ELF_SHA256,
+                'lift_provenance': {'target': TARGET, 'elf_sha256': ELF_SHA256,
+                                    'sdk_revision': LIFTER_REVISION, 'lifter_role': 'lifter-ppu-v212'}})
+            native_v212.validate_recipe_receipt(root, record, {})
+            with self.assertRaisesRegex(InstallerError, 'coherent.*runtime'):
+                native_v212.validate_recipe_receipt(root, {**record, 'ppu_coherent_reads_runtime': {}}, {})
+            missing = {k: v for k, v in record['lift_provenance'].items() if k != 'v212_ppu_coherent_reads'}
+            (root / 'generated/retail-v2.12/mage_g/provenance.json').write_text(json.dumps(missing))
+            with self.assertRaisesRegex(InstallerError, 'coherent'):
+                native_v212.validate_recipe_receipt(root, {**record, 'lift_provenance': missing}, {})
+            with self.assertRaisesRegex(InstallerError, 'launcher'):
+                native_v212.validate_recipe_receipt(root, {**record, 'image_name': 'EBOOT'}, {})
 
     def test_installation_and_primary_pace_are_checked(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -351,6 +437,8 @@ class NativeV212Tests(unittest.TestCase):
                                 'lifter_role': 'lifter-ppu-v212', 'sdk_revision': ppu, 'analysis_sdk_revision': analysis}
                 if image == 'mage_g':
                     lifts[image]['v212_movie_picture_hooks'] = review
+                    lifts[image] = v212_recipe_fixture.recipe(root, {'elf_sha256': digest,
+                        'lift_provenance': lifts[image]})['lift_provenance']
                 json_file(generated / image / 'provenance.json', lifts[image])
             profile_hash = json_file(root / 'profiles/retail-v2.12.json', profile)
             spu = {'target': TARGET, 'status': 'complete', 'not_runtime_verified': True,
@@ -375,10 +463,19 @@ class NativeV212Tests(unittest.TestCase):
                         'firmware_provenance': firmware, 'framework': {'sha256': framework_hash}}
                 if image == 'mage_g':
                     good['movie_playback'] = True
+                    good = v212_recipe_fixture.recipe(root, good)
                 json_file(binary.with_suffix('.receipt.json'), good)
             with (patch.object(native_v212, 'reviewed_identities', return_value=identities),
                   patch.object(native_build, '_verify_hash')):
                 self.assertEqual(native_v212.validate_receipts(root, runtime, 'MagRecomp'), binaries)
+                selected = v212_recipe_fixture.recipe(root, good, controls=True)
+                config = {'host': 'linux-x86_64', 'game_controls': {'cargo': '/cargo', 'rustc': '/rustc'},
+                          'build_options': {'game_controls': True}}
+                json_file(binary.with_suffix('.receipt.json'), selected)
+                self.assertEqual(native_v212.validate_receipts(root, runtime, 'MagRecomp', config=config), binaries)
+                json_file(binary.with_suffix('.receipt.json'), good)
+                with self.assertRaisesRegex(InstallerError, 'output receipt'):
+                    native_v212.validate_receipts(root, runtime, 'MagRecomp', config=config)
                 for bad in ({'target': 'retail-v1.0'}, {'runtime_candidate': {'experimental': True}},
                             {'spu_provenance': {**spu, 'profile_sha256': 'foreign'}},
                             {'pace_provenance': {**pace, 'variant': 'libpacePrx_g'}},

@@ -22,6 +22,10 @@ MOVIE_PROFILE = Path('profiles/retail-v2.12-movie-picture.json')
 MOVIE_TOOL = Path('tools/v212_movie_picture_hooks.py')
 MOVIE_SOURCES = ('v212_movie_picture_hooks.cpp', 'v212_movie_picture_hooks.h')
 MOVIE_REVIEW = 'v212_movie_picture_hooks'
+COHERENT_PROFILE = Path('profiles/retail-v2.12-ppu-coherent-reads.json')
+CONTROLS_TOOL = Path('tools/v212_controls_hooks.py')
+CONTROLS_TOOLS = ('tools/render_hooks/common.py', 'tools/render_hooks/controls.py', CONTROLS_TOOL.as_posix())
+CONTROLS_REVIEW = 'v212_controls_hooks'
 INSTALL_RECEIPT = 'installation-receipt.json'
 PACE_SOURCE = 'bin/libpace_g.sprx'
 PACE_DECRYPTED = 'bin/libpace_g.prx'
@@ -33,10 +37,21 @@ def validate_options(config):
     if not config.get('ffmpeg'):
         raise InstallerError('Retail 2.12 requires managed FFmpeg for the original engine intro')
     options = config.get('build_options')
-    if ('game_controls' in config or 'opus' in config
-            or isinstance(options, dict) and (options.get('game_controls') or options.get('voice'))
+    if ('opus' in config
+            or isinstance(options, dict) and options.get('voice')
             or isinstance(config.get('cmake_args'), list) and '-DMAG_VOICE=ON' in config['cmake_args']):
-        raise InstallerError('Voice and the v1 game controls adapter are unavailable for retail-v2.12')
+        raise InstallerError('Voice is unavailable for retail-v2.12')
+    controls = bool(config.get('game_controls'))
+    if controls and not ('msvc' in config or config.get('host') in ('windows-x86_64', 'linux-x86_64')):
+        raise InstallerError('Retail 2.12 game controls require the Windows or Linux desktop capture')
+    if isinstance(options, dict) and 'game_controls' in options and options['game_controls'] != controls:
+        raise InstallerError('The 2.12 game_controls build option must match its managed controls toolchain')
+
+
+def lift_directory(workspace, image, config=None):
+    """Select the generated input from the recipe, never from leftover directories."""
+    name = 'mage_g-controls' if image == 'mage_g' and (config or {}).get('game_controls') else image
+    return workspace / GENERATED / name
 
 
 def _json(path):
@@ -74,7 +89,8 @@ def validate_source_tree(workspace, pins):
                  INSTALL_PROFILE.as_posix(), PACE_PROFILE.as_posix(), 'profiles/retail-v2.12-nonlocal.json',
                  'profiles/retail-v2.12-nonlocal-config.json', 'profiles/retail-v2.12-spu-programs.json',
                  'profiles/retail-v2.12-launcher.json', 'profiles/retail-v2.12-engine-network.json',
-                 MOVIE_PROFILE.as_posix(), 'profiles/retail-v1.0-firmware.json',
+                 MOVIE_PROFILE.as_posix(), COHERENT_PROFILE.as_posix(), 'tools/v212_ppu_coherent_reads.py',
+                 *CONTROLS_TOOLS, 'profiles/retail-v1.0-firmware.json',
                  'profiles/retail-v1.0-engine-spu.json', 'src/v212_stubs.cpp', 'src/v212_pace.cpp',
                  *('src/' + name for name in MOVIE_SOURCES)):
         if not contained(workspace, name).is_file():
@@ -231,9 +247,14 @@ def build_stages(config, workspace, sdk, script, command, cmake_options):
     script('inventory', 'inventory.py', '--target', TARGET, '--sdk', sdk['lifter-spu'])
     for name, image in (('launcher', 'EBOOT'), ('engine', 'mage_g')):
         # tools/lift.py applies the source-qualified movie capture for this target and engine.
-        extra = ('--nonlocal-profile', workspace / 'profiles/retail-v2.12-nonlocal.json') if name == 'engine' else ()
+        extra = ('--nonlocal-profile', workspace / 'profiles/retail-v2.12-nonlocal.json',
+                 '--coherent-reads-profile', workspace / COHERENT_PROFILE) if name == 'engine' else ()
         script('lift-' + name, 'lift.py', '--target', TARGET, '--image', image,
                '--sdk', sdk['lifter-ppu-v212'], '--output', generated / image, *extra)
+    controls = config.get('game_controls')
+    if controls:
+        script('prepare-controls-hooks', CONTROLS_TOOL.name, '--base', generated / 'mage_g',
+               '--output', lift_directory(workspace, 'mage_g', config))
     script('original-spu', 'v212_spu_prepare.py', '--sdk', sdk['runtime'], '--output', spu)
     script('pace', 'v212_pace_prepare.py', '--source', usrdir / PACE_DECRYPTED,
            '--variant', 'libpace_g', '--sdk', sdk['lifter-ppu-v212'], '--output', pace)
@@ -246,8 +267,11 @@ def build_stages(config, workspace, sdk, script, command, cmake_options):
     cmake = config['cmake']
     for name, image, build, options in (('launcher', 'EBOOT', 'build', launcher),
                                         ('engine', 'mage_g', 'build-engine', common)):
+        extra = (['-DMAG_GAME_CONTROLS=ON', '-DMAG_INPUT_RUST=ON',
+                  '-DMAG_INPUT_CARGO=' + cmake_path(controls['cargo']),
+                  '-DMAG_INPUT_RUSTC=' + cmake_path(controls['rustc'])] if name == 'engine' and controls else [])
         command('configure-' + name, cmake, '-S', workspace, '-B', workspace / build, *options,
-                '-DMAG_IMAGE=' + image, '-DRECOMP_DIR=' + cmake_path(generated / image))
+                '-DMAG_IMAGE=' + image, '-DRECOMP_DIR=' + cmake_path(lift_directory(workspace, image, config)), *extra)
         command('build-' + name, cmake, '--build', workspace / build, '--target', 'MagRecomp',
                 '--parallel', config.get('jobs', 2))
 
@@ -271,7 +295,90 @@ def validate_movie_review(workspace, lift, elf_hash, lifter):
         raise InstallerError('2.12 engine lift is missing the exact source-bound movie picture review')
 
 
-def validate_receipts(workspace, runtime_revision, binary_file, token=None):
+def validate_recipe_receipt(workspace, record, config):
+    """Bind a build/package to the selected engine recipe without importing kit code."""
+    controls = bool(config.get('game_controls'))
+    options = config.get('build_options', {})
+    if 'game_controls' in options and options['game_controls'] != controls:
+        raise InstallerError('2.12 controls build option does not match the managed controls toolchain')
+    lift = record.get('lift_provenance', {})
+    if record.get('image_name') == 'EBOOT':
+        if CONTROLS_REVIEW in lift or 'v212_ppu_coherent_reads' in lift:
+            raise InstallerError('The 2.12 launcher cannot carry engine controls or coherent-read hooks')
+        return
+    selected = lift_directory(workspace, 'mage_g', config)
+    if lift != _json(selected / 'provenance.json'):
+        raise InstallerError('The 2.12 receipt does not match the selected engine lift')
+    profile = workspace / COHERENT_PROFILE
+    expected = _json(profile)
+    if (expected.get('target') != TARGET or expected.get('image') != 'mage_g'
+            or expected.get('elf_sha256') != record.get('elf_sha256')
+            or expected.get('lifter_revision') != lift.get('sdk_revision')):
+        raise InstallerError('The 2.12 coherent-read profile does not match the engine and lifter')
+    expected.update(profile_sha256=_sha256(profile),
+                    tool_sha256=_sha256(workspace / 'tools/v212_ppu_coherent_reads.py'))
+    if lift.get('v212_ppu_coherent_reads') != expected:
+        raise InstallerError('The 2.12 engine requires the exact source-bound coherent-read review')
+    capability = {'semantic_component_revision': expected['semantic_component_revision'],
+                  'source_pr': expected['semantic_component_source_pr'],
+                  'source_sha256': expected['sdk_semantic_sources_sha256'], 'runtime_accepted': False}
+    if record.get('ppu_coherent_reads_runtime') != capability:
+        raise InstallerError('The 2.12 coherent-read runtime receipt does not match its source review')
+    outputs = lift.get('outputs')
+    if not isinstance(outputs, dict) or not outputs:
+        raise InstallerError('The selected 2.12 engine lift has no generated output identities')
+    for name, digest in outputs.items():
+        if Path(name).name != name or _sha256(contained(selected, name)) != digest:
+            raise InstallerError('The selected 2.12 engine lift output changed: ' + name)
+    if not controls:
+        if CONTROLS_REVIEW in lift or 'game-controls-build' in record.get('extensions', {}):
+            raise InstallerError('The 2.12 controls-disabled recipe cannot use a controls engine')
+        return
+    # Read only literal identity tables. Importing a hook tool from the selected kit would execute it.
+    try:
+        tree = ast.parse((workspace / CONTROLS_TOOL).read_text(encoding='utf-8'))
+        names = {'SCHEMA_VERSION', 'TARGET', 'ELF_SHA256', 'LIFTER_REVISION', 'NAME', 'PINS', 'DEPENDENCIES'}
+        table = {node.targets[0].id: ast.literal_eval(node.value) for node in tree.body
+                 if isinstance(node, ast.Assign) and len(node.targets) == 1
+                 and isinstance(node.targets[0], ast.Name) and node.targets[0].id in names}
+        if (table['TARGET'] != TARGET or table['ELF_SHA256'] != record['elf_sha256']
+                or table['LIFTER_REVISION'] != lift.get('sdk_revision')):
+            raise ValueError('controls engine/lifter identity')
+        base_path = workspace / GENERATED / 'mage_g/provenance.json'
+        base = _json(base_path)
+        changed = sorted(name for name in outputs if outputs[name] != base.get('outputs', {}).get(name))
+        if set(outputs) != set(base.get('outputs', {})) or changed != sorted({pin['file'] for pin in table['PINS'].values()}):
+            raise ValueError('controls changed output identities')
+        expected = {'schema_version': table['SCHEMA_VERSION'], 'target': TARGET, 'elf_sha256': table['ELF_SHA256'],
+                    'lifter_revision': table['LIFTER_REVISION'], 'stages': [table['NAME']],
+                    'base_provenance_sha256': _sha256(base_path),
+                    'tools': {name: _sha256(workspace / name) for name in CONTROLS_TOOLS},
+                    'functions': {table['NAME']: sorted(table['PINS'])},
+                    'dependencies': {table['NAME']: sorted(table['DEPENDENCIES'])},
+                    'changed_outputs': changed,
+                    'meaning': 'Guarded observer hooks only; removing them restores every original body'}
+        if lift.get(CONTROLS_REVIEW) != expected:
+            raise ValueError('controls hook review')
+    except (OSError, SyntaxError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise InstallerError(f'The 2.12 engine controls review is missing, stale or foreign: {exc}') from exc
+    extensions = record.get('extensions', {})
+    for name, relative in (
+            ('game-controls-sources', 'src/game_controls'), ('game-controls-build', 'cmake/MagControls.cmake'),
+            ('rust-input-sources', 'crates/mag-input/src'), ('rust-input-manifest', 'crates/mag-input/Cargo.toml'),
+            ('rust-input-lock', 'crates/mag-input/Cargo.lock'), ('rust-input-toolchain', 'rust-toolchain.toml'),
+            ('rust-input-build', 'cmake/MagInput.cmake')):
+        path = contained(workspace, relative)
+        expected = ({'files': {p.relative_to(path).as_posix(): _sha256(p)
+                              for p in sorted(path.rglob('*')) if p.is_file()}}
+                    if path.is_dir() else {'sha256': _sha256(path)})
+        if extensions.get(name) != expected:
+            raise InstallerError('The 2.12 controls source capability is missing or stale: ' + name)
+    library = extensions.get('rust-input-library', {})
+    if not isinstance(library, dict) or re.fullmatch('[0-9a-f]{64}', str(library.get('sha256', ''))) is None:
+        raise InstallerError('The 2.12 controls capability lacks its built Rust input library identity')
+
+
+def validate_receipts(workspace, runtime_revision, binary_file, token=None, config=None):
     from .native_build import _verify_hash
     from .native_recipe import framework_pins
     profile_path = workspace / f'profiles/{TARGET}.json'
@@ -316,7 +423,7 @@ def validate_receipts(workspace, runtime_revision, binary_file, token=None):
         expected = images[image]
         elf = workspace / LOCAL_USRDIR / decrypted
         original_hash, elf_hash = reviewed['executables'][original]
-        lift = _json(generated / image / 'provenance.json')
+        lift = _json(lift_directory(workspace, image, config) / 'provenance.json')
         expected_fields = {'target': TARGET, 'image_name': image, 'binary_sha256': _sha256(binary, token),
                            'sdk_revision': runtime_revision, 'sdk_role': LINK_RUNTIME_ROLE,
                            'elf_sha256': elf_hash, 'lift_provenance': lift,
@@ -335,6 +442,7 @@ def validate_receipts(workspace, runtime_revision, binary_file, token=None):
             raise InstallerError(f'2.12 native output receipt is missing or mismatched: {receipt}')
         if image == 'mage_g':
             validate_movie_review(workspace, lift, elf_hash, lifter)
+        validate_recipe_receipt(workspace, record, config or {})
         _verify_hash(elf, elf_hash, token)
         results.append(str(binary))
     return results

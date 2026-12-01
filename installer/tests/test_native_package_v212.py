@@ -13,7 +13,9 @@ import unittest
 from unittest.mock import patch
 
 from mag_installer.model import InstallerError
+from mag_installer.safety import Cancellation
 from mag_installer import native_package, native_package_linux, native_package_windows
+import v212_recipe_fixture
 
 
 TARGET = 'retail-v2.12'
@@ -108,6 +110,8 @@ def fixture(root, windows=False):
         'installation': {'root': str(installation), 'receipt_sha256': digest(marker.read_bytes())},
     })
     for path, record in receipts.items():
+        if record['image_name'] == 'mage_g':
+            record = v212_recipe_fixture.recipe(workspace, record)
         write(path, {**record, 'spu_provenance': {
             'target': TARGET, 'framework_sha256': digest(framework.read_bytes()),
             'sdk_revision': SPU_GENERATOR, 'profile_sha256': digest(profile.read_bytes()),
@@ -119,6 +123,20 @@ def fixture(root, windows=False):
 
 
 class NativePackageV212Tests(unittest.TestCase):
+    def test_package_rejects_controls_advertised_from_a_baseline_engine(self):
+        from mag_installer import native_package_target
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace, _, _, _ = fixture(Path(tmp).resolve())
+            config = {'retail_target': TARGET, 'build_options': {'game_controls': True}}
+            with self.assertRaisesRegex(InstallerError, 'controls'):
+                native_package_target.load_package_inputs(config, workspace, 'MagRecomp', Cancellation())
+            receipt = workspace / 'build-engine/MagRecomp.receipt.json'
+            record = json.loads(receipt.read_text())
+            v212_recipe_fixture.recipe(workspace, record, controls=True)
+            config['game_controls'] = {'cargo': '/managed/cargo', 'rustc': '/managed/rustc'}
+            with self.assertRaisesRegex(InstallerError, 'selected engine lift'):
+                native_package_target.load_package_inputs(config, workspace, 'MagRecomp', Cancellation())
+
     def test_each_desktop_package_binds_hdd_layout_runtime_and_supervisor(self):
         for host in ('macos', 'linux', 'windows'):
             with self.subTest(host=host), tempfile.TemporaryDirectory() as tmp:

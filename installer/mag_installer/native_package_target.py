@@ -206,6 +206,8 @@ def load_package_inputs(config, workspace, binary_name, token):
             if target == UPDATE_TARGET:
                 if not _update_receipt_matches(record, framework, framework_hash, runtime, inputs, pace_profile_hash):
                     raise InstallerError(f'Native source receipt does not bind the exact 2.12 target, profile and pins: {receipt}')
+                from .native_v212 import validate_recipe_receipt
+                validate_recipe_receipt(workspace, record, config)
             elif record.get('sdk_revision') not in strict:
                 raise InstallerError('Packaged runtime must support strict syscall/HLE policies')
             base = f'local/{target}/{HDD_USRDIR}' if target == UPDATE_TARGET else f'{DISC_DATA}/PS3_GAME/USRDIR'
