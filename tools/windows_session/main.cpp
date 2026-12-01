@@ -84,7 +84,7 @@ int wmain(int argc, wchar_t** argv) {
                 std::string result;
                 if (operation == "press") {
                     unsigned key = 0, milliseconds = 0;
-                    if (!(input >> key >> milliseconds) || key > 255 || milliseconds > 500 || (input >> extra))
+                    if (!(input >> key >> milliseconds) || key > 255 || milliseconds > max_key_hold_ms || (input >> extra))
                         throw std::runtime_error("Invalid explicit key request");
                     const auto sent = press(session, engine, static_cast<WORD>(key), milliseconds);
                     result = "down=" + std::to_string(sent.down_queued) + " up=" + std::to_string(sent.up_queued) +

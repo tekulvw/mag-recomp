@@ -179,6 +179,9 @@ class WindowsWindowSessionTests(NativeFixture, unittest.TestCase):
     def test_objective_length_hold_reaches_native_window_and_releases(self):
         self.check('hold')
 
+    def test_foreign_overlay_pauses_visible_capture_without_writing_a_frame(self):
+        self.check('occlusion')
+
     def test_focus_loss_releases_the_owned_key_without_stopping_the_game(self):
         self.check('focus-loss')
 

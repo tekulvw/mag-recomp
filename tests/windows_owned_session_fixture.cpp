@@ -14,8 +14,8 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM w, LPARAM 
         return 0;
     }
     if (message == WM_KEYDOWN) {
+        if (!GetPropW(window, L"v212.down")) key_down_time = GetTickCount64();
         SetPropW(window, L"v212.down", reinterpret_cast<HANDLE>(1));
-        key_down_time = GetTickCount64();
         if (drop_focus) ShowWindow(window, SW_MINIMIZE);
     }
     if (message == WM_CLOSE) { DestroyWindow(window); return 0; }

@@ -39,7 +39,7 @@ static bool event_seen(HWND window, const wchar_t* key) {
 int wmain(int argc, wchar_t** argv) {
     if (argc != 3) return 2;
     const std::wstring mode = argv[1], file = argv[2];
-    const bool visual = mode == L"capture" || mode == L"input" || mode == L"focus-loss" || mode == L"hold";
+    const bool visual = mode == L"capture" || mode == L"input" || mode == L"focus-loss" || mode == L"hold" || mode == L"occlusion";
     Process other;
     const auto stop = std::filesystem::temp_directory_path() /
         (L"v212-fixture-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
@@ -81,6 +81,19 @@ int wmain(int argc, wchar_t** argv) {
                     return 77;
                 }
                 require(focus(session, engine), "owned foreground operation missing");
+                if (mode == L"occlusion") {
+                    POINT origin{}; require(ClientToScreen(window, &origin) != 0, "fixture client origin missing");
+                    HWND overlay = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE, L"STATIC", L"foreign fixture",
+                        WS_POPUP | WS_VISIBLE, origin.x + 8, origin.y + 8, 40, 40, nullptr, nullptr, nullptr, nullptr);
+                    require(overlay != nullptr, "foreign fixture overlay failed");
+                    const auto path = std::filesystem::path(stop.wstring() + L".bmp");
+                    const bool copied = capture(session, engine, path);
+                    DestroyWindow(overlay);
+                    if (copied) std::filesystem::remove(path);
+                    require(!copied && !std::filesystem::exists(path), "foreign overlay must pause visible capture without writing a frame");
+                    require(session.finish(2000), "occluded fixture cleanup failed");
+                    std::wcout << L"PASS " << mode << L"\n"; return 0;
+                }
                 if (mode == L"capture") {
                     const auto image = std::filesystem::path(stop.wstring() + L".bmp");
                     require(capture(session, engine, image), "owned window capture missing");

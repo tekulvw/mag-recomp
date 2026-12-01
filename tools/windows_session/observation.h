@@ -1,6 +1,7 @@
 #pragma once
 #include "owned_session.h"
 namespace v212_session {
+inline constexpr DWORD max_key_hold_ms = 5000;
 struct InputResult { UINT down_queued = 0, up_queued = 0; bool paused = false; };
 inline HWND owned_window(const Session& session, const Process& process) {
     if (!process.alive() || !session.owns(process.handle)) return nullptr;
@@ -36,7 +37,7 @@ inline InputResult press(const Session& session, const Process& process, WORD ke
     bool held = false;
     for (int check : {static_cast<int>(key), VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN})
         held = held || (GetAsyncKeyState(check) & 0x8000) != 0;
-    if (!ordinary || milliseconds > 500 || !milliseconds || held || !foreground(session, process, window)) {
+    if (!ordinary || milliseconds > max_key_hold_ms || !milliseconds || held || !foreground(session, process, window)) {
         result.paused = true; return result;
     }
     INPUT input{}; input.type = INPUT_KEYBOARD; input.ki.wVk = key;
