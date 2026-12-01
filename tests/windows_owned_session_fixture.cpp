@@ -40,6 +40,15 @@ static int run_window(bool drop) {
 int wmain(int argc, wchar_t** argv) {
     if (argc < 2) return 2;
     const std::wstring mode = argv[1];
+    if (mode == L"--environment-supervisor") {
+        wchar_t roaming[32768]{}, local[32768]{};
+        if (!GetEnvironmentVariableW(L"APPDATA", roaming, 32768) ||
+            !GetEnvironmentVariableW(L"LOCALAPPDATA", local, 32768)) return 10;
+        const auto path = std::filesystem::path(roaming) / "observed-local.txt";
+        std::ofstream stream(path);
+        const auto utf8 = std::filesystem::path(local).u8string();
+        stream.write(reinterpret_cast<const char*>(utf8.data()), static_cast<std::streamsize>(utf8.size()));
+    }
     if (mode == L"--task" && argc == 4) {
         std::ofstream(std::filesystem::path(argv[2])) << GetCurrentProcessId();
         const auto until = GetTickCount64() + 10000;

@@ -30,7 +30,7 @@ A replaced PID, unrelated same-name process, focus loss, a changed package, star
 
 - [x] Add source-only 2.12 session preparation using normal recipe/package validation; reject mixed images/pins, changed packaged bytes and non-2.12 inputs. Record readiness as unverified.
 - [x] Add native Windows job ownership and a synthetic supervisor/engine fixture; verify exact paths, ancestry/job membership and deadline/normal cleanup.
-- [ ] Add explicit bounded keyboard input and owned-window BMP capture; verify focus pause, neutral release and actual window evidence with fixtures.
-- [ ] Add independent task/action preparation and verify its startup/cleanup with synthetic programs. Never call the historical game driver.
+- [x] Add explicit bounded keyboard input and owned-window BMP capture; verify focus pause, neutral release and actual window evidence with fixtures.
+- [x] Add independent task/action preparation and verify its startup/cleanup with synthetic programs. Never call the historical game driver.
 - [ ] Run affected portable and Windows checks; publish the focused source PR with remaining native acceptance explicit.
 - [ ] Only after those checks, obtain a fresh bounded owned Windows/server window and test create, normal exit and same-character login. Preserve the original installation and private evidence.

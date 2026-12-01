@@ -51,9 +51,13 @@ class NativeFixture:
 class WindowsOwnedSessionTests(NativeFixture, unittest.TestCase):
     def host_session(self, seconds, close):
         with tempfile.TemporaryDirectory() as name:
-            folder = Path(name)
+            base = Path(name)
+            folder, roaming, local = base / 'session', base / 'roaming', base / 'local'
+            for path in (folder, roaming, local):
+                path.mkdir()
             command = [str(self.host), '--supervisor', str(self.fixture), '--engine', str(self.fixture),
-                       '--directory', name, '--seconds', str(seconds), '--', '--supervisor']
+                       '--directory', str(folder), '--appdata', str(roaming), '--local-appdata', str(local),
+                       '--seconds', str(seconds), '--', '--environment-supervisor']
             process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             try:
                 until = time.monotonic() + 5
@@ -61,6 +65,7 @@ class WindowsOwnedSessionTests(NativeFixture, unittest.TestCase):
                     time.sleep(0.02)
                 self.assertTrue((folder / 'ready.json').exists(), 'Standalone session never established an owned engine')
                 ready = json.loads((folder / 'ready.json').read_text())
+                self.assertEqual((roaming / 'observed-local.txt').read_text(encoding='utf-8'), str(local))
                 self.assertNotEqual(ready['engine_pid'], ready['supervisor_pid'])
                 if close:
                     (folder / 'request.tmp').write_text('1 close\n')
@@ -107,9 +112,12 @@ class WindowsWindowSessionTests(NativeFixture, unittest.TestCase):
         name = 'MAG212-' + uuid.uuid4().hex
         folder = self.folder / 'task session'
         folder.mkdir()
+        roaming, local = self.folder / 'task roaming', self.folder / 'task local'
+        roaming.mkdir(); local.mkdir()
         xml = task.task_xml(name=name, sid=task.current_user_sid(),
                             executable=str(self.host), arguments=['--supervisor', str(self.fixture),
                                 '--engine', str(self.fixture), '--directory', str(folder),
+                                '--appdata', str(roaming), '--local-appdata', str(local),
                                 '--seconds', '10', '--', '--supervisor'],
                             directory=str(self.folder), seconds=30)
         with task.OwnedTask(name, xml, self.folder / 'task.xml') as owned:

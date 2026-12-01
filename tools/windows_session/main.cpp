@@ -16,7 +16,7 @@ static void save(const std::filesystem::path& path, const std::string& text) {
 int wmain(int argc, wchar_t** argv) {
     try {
         std::wstring supervisor, engine_file;
-        std::filesystem::path directory;
+        std::filesystem::path directory, roaming, local;
         DWORD seconds = 0;
         std::vector<std::wstring> arguments;
         for (int i = 1; i < argc; ++i) {
@@ -26,6 +26,8 @@ int wmain(int argc, wchar_t** argv) {
             if (option == L"--supervisor") supervisor = argv[i];
             else if (option == L"--engine") engine_file = argv[i];
             else if (option == L"--directory") directory = argv[i];
+            else if (option == L"--appdata") roaming = argv[i];
+            else if (option == L"--local-appdata") local = argv[i];
             else if (option == L"--seconds") {
                 size_t consumed = 0; const auto value = std::stoul(argv[i], &consumed);
                 if (consumed != std::wstring(argv[i]).size() || !value || value > 900) throw std::runtime_error("Invalid session bound");
@@ -34,8 +36,12 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (!seconds || !std::filesystem::path(supervisor).is_absolute() ||
             !std::filesystem::path(engine_file).is_absolute() || !directory.is_absolute() ||
-            !std::filesystem::is_directory(directory) || !std::filesystem::is_empty(directory))
-            throw std::runtime_error("Explicit images and a new empty private session directory are required");
+            !std::filesystem::is_directory(directory) || !std::filesystem::is_empty(directory) ||
+            !roaming.is_absolute() || !local.is_absolute() ||
+            !std::filesystem::is_directory(roaming) || !std::filesystem::is_directory(local))
+            throw std::runtime_error("Explicit images, private app-data folders and a new empty session directory are required");
+        if (!SetEnvironmentVariableW(L"APPDATA", roaming.c_str()) || !SetEnvironmentVariableW(L"LOCALAPPDATA", local.c_str()))
+            throw std::runtime_error("Cannot isolate session app data");
         save(directory / "owner.json", "{\"pid\":" + std::to_string(GetCurrentProcessId()) + "}\n");
         Session session;
         const ULONGLONG until = GetTickCount64() + static_cast<ULONGLONG>(seconds) * 1000;
