@@ -56,6 +56,7 @@
     "mag_installer/v212_prepare.py",
     "mag_installer/native_v212.py",
     "mag_installer/native_package_target.py",
+    "mag_installer/native_dlc.py",
     "profiles/retail-v2.12-updates.json"
   ],
   "excludes": [

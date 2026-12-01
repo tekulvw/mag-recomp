@@ -95,7 +95,8 @@ def load_config(path):
     target = raw.get('retail_target', native_v212.DEFAULT_TARGET)
     roles = sdk_roles(target)
     target_required = {'installation', 'pace_prx', 'retail_target'} if target == native_v212.TARGET else {'disc_root'}
-    _object(raw, _REQUIRED | target_required, _OPTIONAL | {'retail_target'}, 'Native build configuration (including ffmpeg)')
+    _object(raw, _REQUIRED | target_required, _OPTIONAL | {'retail_target'} |
+            ({'dlc'} if target == native_v212.TARGET else set()), 'Native build configuration (including ffmpeg)')
     if target == native_v212.TARGET:
         native_v212.validate_options(raw)
     if type(raw['schema_version']) is not int or raw['schema_version'] != 1:
@@ -112,6 +113,12 @@ def load_config(path):
         raise InstallerError('linux_toolchain requires host=linux-x86_64')
     for key in ('source_tree', 'installation' if target == native_v212.TARGET else 'disc_root'):
         result[key] = _path(raw[key], path.parent, key, directory=True)
+    if 'dlc' in raw:
+        from .native_dlc import PACKS
+        if not isinstance(raw['dlc'], dict) or not raw['dlc'] or set(raw['dlc']) - PACKS.keys():
+            raise InstallerError('dlc must select local interdiction and/or escalation extracted directories')
+        result['dlc'] = {key: _path(value, path.parent, 'dlc.' + key, directory=True)
+                         for key, value in raw['dlc'].items()}
     for key in ('eboot_elf', 'engine_elf', 'firmware') + (('pace_prx',) if target == native_v212.TARGET else ()):
         result[key] = _path(raw[key], path.parent, key)
     for key in ('python', 'cmake', 'ninja', 'git'):

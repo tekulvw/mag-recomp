@@ -30,6 +30,8 @@ class PackageInputs:
     elfs: dict = field(default_factory=dict)
     installation: Path = None
     installed_files: dict = field(default_factory=dict)
+    dlc_files: dict = field(default_factory=dict)
+    dlc_metadata: dict = field(default_factory=dict)
     pace_prx: Path = None
     pace_sha256: str = ''
     installation_receipt_sha256: str = ''
@@ -41,11 +43,14 @@ class PackageInputs:
     def runtime_metadata(self):
         if self.target == DEFAULT_TARGET:
             return {}
-        return dict(retail_target=self.target, content_profile=self.target,
+        result = dict(retail_target=self.target, content_profile=self.target,
                     content_profile_sha256=self.profile_sha256, experimental=True,
                     launcher_self_sha256=self.manifest['images']['EBOOT']['source_sha256'],
                     installation_receipt_sha256=self.installation_receipt_sha256,
                     pace_prx_sha256=self.pace_sha256)
+        if self.dlc_metadata:
+            result['optional_dlc'] = self.dlc_metadata
+        return result
 
     def supervisor_config(self, wide_literal=None):
         """Render constants for a compiled supervisor and its platform-native path syntax."""
@@ -167,6 +172,8 @@ def load_package_inputs(config, workspace, binary_name, token):
     target = config.get('retail_target', DEFAULT_TARGET)
     if target not in (DEFAULT_TARGET, UPDATE_TARGET):
         raise InstallerError(f'Unsupported retail package target: {target!r}')
+    if 'dlc' in config and target != UPDATE_TARGET:
+        raise InstallerError('Optional DLC requires retail-v2.12')
     try:
         manifest_file = _ordinary(contained(workspace, f'profiles/{target}.json'))
         framework_file = _ordinary(contained(workspace, 'profiles/framework.json'))
@@ -216,6 +223,8 @@ def load_package_inputs(config, workspace, binary_name, token):
                 raise InstallerError(f'Native runtime ELF identity mismatch: {elf}')
             inputs.elfs[role] = elf
             inputs.records[role], inputs.originals[role] = record, (binary, receipt)
+        from . import native_dlc
+        inputs.dlc_files, inputs.dlc_metadata = native_dlc.load(config, workspace, inputs.installed_files, token)
         return inputs
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise InstallerError(f'Invalid package profile or receipt for {target}: {exc}') from exc
@@ -254,4 +263,6 @@ def stage_update(inputs, game, token):
         if _digest(destination, token) != expected:
             raise InstallerError(f'2.12 package rebuild input identity mismatch: {name}')
         copied += 1
+    from . import native_dlc
+    copied += native_dlc.stage(inputs.dlc_files, game, token)
     return {'copied': copied, 'linked': 0}
