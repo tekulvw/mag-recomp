@@ -7,7 +7,6 @@ import subprocess
 import tempfile
 import unittest
 import time
-import time
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -96,28 +95,37 @@ class WindowsOwnedSessionTests(NativeFixture, unittest.TestCase):
     def test_cleanup_reaps_children_after_supervisor_exit(self):
         self.check('root-exit')
 
+    def test_nested_supervisor_job_keeps_the_engine_in_the_owned_tree(self):
+        self.check('nested-job')
+
 
 @unittest.skipUnless(os.name == 'nt' and os.environ.get('MAG_TEST_WINDOWS_UI') == '1',
                      'Explicit Windows CI synthetic-window check only')
 class WindowsWindowSessionTests(NativeFixture, unittest.TestCase):
     def test_independent_interactive_task_starts_exact_fixture_and_is_removed(self):
         from tools import windows_session_task as task
-        self.assertTrue(hasattr(task, 'OwnedTask'), 'Independent task registration is missing')
-        ready, stop = self.folder / 'task ready.txt', self.folder / 'task stop.txt'
         name = 'MAG212-' + uuid.uuid4().hex
+        folder = self.folder / 'task session'
+        folder.mkdir()
         xml = task.task_xml(name=name, sid=task.current_user_sid(),
-                            executable=str(self.fixture), arguments=['--task', str(ready), str(stop)],
+                            executable=str(self.host), arguments=['--supervisor', str(self.fixture),
+                                '--engine', str(self.fixture), '--directory', str(folder),
+                                '--seconds', '10', '--', '--supervisor'],
                             directory=str(self.folder), seconds=30)
         with task.OwnedTask(name, xml, self.folder / 'task.xml') as owned:
-            try:
-                owned.start()
-                until = time.monotonic() + 8
-                while not ready.exists() and time.monotonic() < until:
-                    time.sleep(0.02)
-                self.assertTrue(ready.exists(), 'Independent task did not execute its exact fixture arguments')
-                self.assertGreater(int(ready.read_text()), 0)
-            finally:
-                stop.write_text('stop')
+            owned.start()
+            ready = folder / 'ready.json'
+            until = time.monotonic() + 8
+            while not ready.exists() and time.monotonic() < until:
+                time.sleep(0.02)
+            self.assertTrue(ready.exists(), 'Independent task did not start the exact owned host')
+            self.assertGreater(json.loads(ready.read_text())['engine_pid'], 0)
+            (folder / 'request.txt').write_text('1 close\n')
+            until = time.monotonic() + 6
+            while not (folder / 'finished.json').exists() and time.monotonic() < until:
+                time.sleep(0.02)
+            self.assertTrue((folder / 'finished.json').exists(), 'Independent task lost owned cleanup')
+            self.assertEqual(json.loads((folder / 'finished.json').read_text())['remaining'], 0)
         self.assertFalse(task.task_exists(name), 'Owned task survived cleanup')
 
     def test_owned_window_capture_and_normal_close(self):

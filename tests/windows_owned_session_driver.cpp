@@ -61,6 +61,7 @@ int wmain(int argc, wchar_t** argv) {
         } else {
             if (mode == L"unrelated") other = external(file, stop.wstring());
             const auto role = mode == L"root-exit" ? L"--root-exit" :
+                mode == L"nested-job" ? L"--nested-supervisor" :
                 mode == L"focus-loss" ? L"--drop-window-supervisor" : visual ? L"--window-supervisor" : L"--supervisor";
             require(session.start(file, {role}), "owned fixture startup");
             if (mode == L"root-exit") require(WaitForSingleObject(session.root().handle, 3000) == WAIT_OBJECT_0, "root did not exit");

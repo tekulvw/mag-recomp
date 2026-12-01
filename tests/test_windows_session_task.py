@@ -41,6 +41,31 @@ class WindowsTaskPreparationTests(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 self.tool().task_xml(**{**self.settings(), **changes})
 
+    def test_registered_task_default_privilege_is_accepted_but_elevation_is_rejected(self):
+        tool = self.tool()
+        expected = tool._document(tool.task_xml(**self.settings()))
+        actual = tool._document(tool.task_xml(**self.settings()))
+        principal = tool._find(actual, 'Principals/Principal')
+        principal.remove(tool._find(actual, 'Principals/Principal/RunLevel'))
+        tool.verify_definition(expected, actual)
+        ET.SubElement(principal, '{' + tool.NAMESPACE + '}RunLevel').text = 'HighestAvailable'
+        with self.assertRaises(RuntimeError):
+            tool.verify_definition(expected, actual)
+
+    def test_registered_task_cannot_change_action_or_add_a_trigger(self):
+        tool = self.tool()
+        expected = tool._document(tool.task_xml(**self.settings()))
+        for path, text in [('Actions/Exec/Command', r'C:\unrelated.exe'),
+                           ('Principals/Principal/UserId', 'S-1-5-18')]:
+            actual = tool._document(tool.task_xml(**self.settings()))
+            tool._find(actual, path).text = text
+            with self.subTest(path=path), self.assertRaises(RuntimeError):
+                tool.verify_definition(expected, actual)
+        actual = tool._document(tool.task_xml(**self.settings()))
+        ET.SubElement(tool._find(actual, 'Triggers'), '{' + tool.NAMESPACE + '}LogonTrigger')
+        with self.assertRaises(RuntimeError):
+            tool.verify_definition(expected, actual)
+
 
 if __name__ == '__main__':
     unittest.main()

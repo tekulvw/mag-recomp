@@ -62,10 +62,27 @@ int wmain(int argc, wchar_t** argv) {
     std::wstring cmd = L"\"" + std::wstring(self) + L"\" " + child;
     STARTUPINFOW si{}; si.cb = sizeof si;
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(self, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return 4;
+    const bool nested = mode == L"--nested-supervisor";
+    HANDLE job = nullptr;
+    if (nested) {
+        job = CreateJobObjectW(nullptr, nullptr);
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!job || !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof limits)) return 8;
+    }
+    if (!CreateProcessW(self, cmd.data(), nullptr, nullptr, FALSE, nested ? CREATE_SUSPENDED : 0,
+                        nullptr, nullptr, &si, &pi)) return 4;
+    if (nested) {
+        if (!AssignProcessToJobObject(job, pi.hProcess)) {
+            TerminateProcess(pi.hProcess, 9); WaitForSingleObject(pi.hProcess, 2000);
+            CloseHandle(pi.hThread); CloseHandle(pi.hProcess); CloseHandle(job); return 9;
+        }
+        ResumeThread(pi.hThread);
+    }
     CloseHandle(pi.hThread);
     if (mode == L"--root-exit") { CloseHandle(pi.hProcess); return 0; }
     WaitForSingleObject(pi.hProcess, 60000);
     CloseHandle(pi.hProcess);
+    if (job) CloseHandle(job);
     return 0;
 }

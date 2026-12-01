@@ -99,6 +99,20 @@ def _find(root, path):
     return root.find('/'.join('{' + NAMESPACE + '}' + part for part in path.split('/')))
 
 
+def verify_definition(expected, actual):
+    for path in ('RegistrationInfo/URI', 'Principals/Principal/UserId',
+                 'Principals/Principal/LogonType', 'Principals/Principal/RunLevel',
+                 'Actions/Exec/Command', 'Actions/Exec/Arguments', 'Actions/Exec/WorkingDirectory'):
+        a, b = _find(actual, path), _find(expected, path)
+        # Task Scheduler may omit the default least-privilege element on export.
+        actual_text = 'LeastPrivilege' if a is None and path.endswith('/RunLevel') else (a.text or '') if a is not None else None
+        if b is None or actual_text != (b.text or ''):
+            raise RuntimeError('Registered task identity changed: ' + path + ' (actual=' + repr(actual_text) + ')')
+    actions, triggers = _find(actual, 'Actions'), _find(actual, 'Triggers')
+    if actions is None or len(actions) != 1 or (triggers is not None and len(triggers)):
+        raise RuntimeError('Registered task actions or triggers changed')
+
+
 class OwnedTask:
     """Register without replacement; address only this exact action and user."""
     def __init__(self, name, xml, definition):
@@ -127,15 +141,7 @@ class OwnedTask:
 
     def _verify(self):
         actual = _document(_run('/Query', '/TN', self.name, '/XML').stdout)
-        for path in ('RegistrationInfo/URI', 'Principals/Principal/UserId',
-                     'Principals/Principal/LogonType', 'Principals/Principal/RunLevel',
-                     'Actions/Exec/Command', 'Actions/Exec/Arguments', 'Actions/Exec/WorkingDirectory'):
-            a, b = _find(actual, path), _find(self.expected, path)
-            if a is None or b is None or (a.text or '') != (b.text or ''):
-                raise RuntimeError('Registered task identity changed: ' + path)
-        actions = _find(actual, 'Actions')
-        if actions is None or len(actions) != 1:
-            raise RuntimeError('Registered task actions changed')
+        verify_definition(self.expected, actual)
 
     def start(self):
         if not self.created:
