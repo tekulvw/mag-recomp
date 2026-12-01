@@ -6,6 +6,7 @@
 static bool drop_focus = false;
 static bool no_print = false;
 static ULONGLONG key_down_time = 0;
+static unsigned paint_generation = 0;
 static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM w, LPARAM l) {
     if (message == WM_INPUT) {
         RAWINPUT raw{}; UINT size = sizeof raw;
@@ -17,6 +18,7 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM w, LPARAM 
         }
     }
     if (no_print && (message == WM_PRINT || message == WM_PRINTCLIENT)) return 0;
+    if (message == WM_TIMER) { ++paint_generation; InvalidateRect(window, nullptr, FALSE); return 0; }
     if (message == WM_KEYUP) {
         SetPropW(window, L"v212.up", reinterpret_cast<HANDLE>(1));
         SetPropW(window, L"v212.duration", reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(GetTickCount64() - key_down_time)));
@@ -35,6 +37,9 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM w, LPARAM 
         RECT rect{}; GetClientRect(window, &rect);
         HBRUSH brush = CreateSolidBrush(RGB(19, 101, 211));
         FillRect(dc, &rect, brush); DeleteObject(brush);
+        RECT marker{8, 8, 24, 24};
+        HBRUSH marker_brush = CreateSolidBrush((paint_generation & 1) ? RGB(255, 255, 255) : RGB(0, 0, 0));
+        FillRect(dc, &marker, marker_brush); DeleteObject(marker_brush);
         if (message == WM_PAINT) EndPaint(window, &paint);
         return 0;
     }
@@ -52,6 +57,7 @@ static int run_window(bool drop, bool skip_print, bool modal) {
     RAWINPUTDEVICE keyboard{1, 6, 0, window};
     if (!RegisterRawInputDevices(&keyboard, 1, sizeof keyboard)) return 13;
     ShowWindow(window, SW_SHOW); UpdateWindow(window); SetForegroundWindow(window);
+    SetTimer(window, 1, 16, nullptr); // Present fresh invented pixels for GPU capture freshness checks.
     if (modal) {
         HWND popup = CreateWindowW(type.lpszClassName, L"Synthetic account prompt", WS_POPUP | WS_CAPTION | WS_SYSMENU,
             240, 240, 260, 160, window, nullptr, type.hInstance, nullptr);

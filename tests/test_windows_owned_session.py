@@ -30,7 +30,7 @@ class NativeFixture:
                                (ROOT / 'tools/windows_session/main.cpp', cls.host)]:
             result = subprocess.run([compiler, '/nologo', '/std:c++20', '/EHsc', '/W4', '/WX',
                                      '/DUNICODE', '/D_UNICODE', str(source), '/Fe' + str(output),
-                                     '/link', 'user32.lib', 'gdi32.lib'], cwd=cls.folder,
+                                     '/link', 'user32.lib', 'gdi32.lib', 'd3d11.lib', 'dxgi.lib'], cwd=cls.folder,
                                     capture_output=True, text=True, timeout=120)
             if result.returncode:
                 raise AssertionError(result.stdout + result.stderr)
@@ -172,6 +172,16 @@ class WindowsWindowSessionTests(NativeFixture, unittest.TestCase):
 
     def test_owned_window_capture_and_normal_close(self):
         self.check('capture')
+
+    @unittest.skipUnless(os.environ.get('MAG_TEST_WINDOWS_GPU') == '1', 'Explicit real-GPU desktop qualification only')
+    def test_gpu_copy_contains_the_owned_native_window_pixels(self):
+        self.check('capture-gpu')
+
+    def test_foreign_foreground_blocks_gpu_capture(self):
+        self.check('foreign-gpu')
+
+    def test_foreign_overlap_blocks_gpu_capture(self):
+        self.check('occlusion-gpu')
 
     def test_native_key_events_reach_the_owned_fixture(self):
         self.check('input')

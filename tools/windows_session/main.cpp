@@ -20,6 +20,7 @@ int wmain(int argc, wchar_t** argv) {
         std::wstring supervisor, engine_file;
         std::filesystem::path roaming, local;
         DWORD seconds = 0;
+        bool display_awake = false;
         std::vector<std::wstring> arguments;
         for (int i = 1; i < argc; ++i) {
             const std::wstring option = argv[i];
@@ -30,6 +31,11 @@ int wmain(int argc, wchar_t** argv) {
             else if (option == L"--directory") directory = argv[i];
             else if (option == L"--appdata") roaming = argv[i];
             else if (option == L"--local-appdata") local = argv[i];
+            else if (option == L"--display-awake") {
+                const std::wstring value = argv[i];
+                if (value != L"on" && value != L"off") throw std::runtime_error("Display awake must be explicitly on or off");
+                display_awake = value == L"on";
+            }
             else if (option == L"--seconds") {
                 size_t consumed = 0; const auto value = std::stoul(argv[i], &consumed);
                 if (consumed != std::wstring(argv[i]).size() || !value || value > 900) throw std::runtime_error("Invalid session bound");
@@ -44,8 +50,11 @@ int wmain(int argc, wchar_t** argv) {
             throw std::runtime_error("Explicit images, private app-data folders and a new empty session directory are required");
         if (!SetEnvironmentVariableW(L"APPDATA", roaming.c_str()) || !SetEnvironmentVariableW(L"LOCALAPPDATA", local.c_str()))
             throw std::runtime_error("Cannot isolate session app data");
-        save(directory / "owner.json", "{\"pid\":" + std::to_string(GetCurrentProcessId()) + "}\n");
+        save(directory / "owner.json", "{\"pid\":" + std::to_string(GetCurrentProcessId()) +
+            ",\"display_awake\":" + (display_awake ? "true" : "false") + "}\n");
         observations = true;
+        DisplayAwake display(display_awake);
+        if (!display.active()) throw std::runtime_error("Cannot hold the owned test display awake");
         Session session;
         const ULONGLONG until = GetTickCount64() + static_cast<ULONGLONG>(seconds) * 1000;
         if (!session.start(supervisor, arguments)) throw std::runtime_error("Owned supervisor startup failed");
@@ -92,8 +101,8 @@ int wmain(int argc, wchar_t** argv) {
                 } else {
                     if (input >> extra) throw std::runtime_error("Unexpected session request argument");
                     if (operation == "focus") result = focus(session, engine) ? "focused" : "paused";
-                    else if (operation == "capture") result = capture(session, engine,
-                        directory / ("capture-" + std::to_string(sequence) + ".bmp")) ? "captured" : "paused";
+                    else if (operation == "capture" || operation == "capture-gpu") result = capture(session, engine,
+                        directory / ("capture-" + std::to_string(sequence) + ".bmp"), operation == "capture-gpu") ? "captured" : "paused";
                     else if (operation == "close") { reason = "close"; result = "closed"; }
                     else throw std::runtime_error("Unknown explicit session request");
                 }
