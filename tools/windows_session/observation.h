@@ -51,7 +51,11 @@ inline InputResult press(const Session& session, const Process& process, WORD ke
     if (!ordinary || milliseconds > max_key_hold_ms || !milliseconds || held || !foreground(session, process, window)) {
         result.paused = true; return result;
     }
-    INPUT input{}; input.type = INPUT_KEYBOARD; input.ki.wVk = key;
+    const UINT scan = MapVirtualKeyW(key, MAPVK_VK_TO_VSC_EX);
+    if (!(scan & 0xff)) { result.paused = true; return result; }
+    INPUT input{}; input.type = INPUT_KEYBOARD;
+    input.ki.wScan = static_cast<WORD>(scan & 0xff);
+    input.ki.dwFlags = KEYEVENTF_SCANCODE | ((scan & 0xff00) == 0xe000 ? KEYEVENTF_EXTENDEDKEY : 0);
     result.down_queued = SendInput(1, &input, sizeof input);
     if (!result.down_queued) { result.paused = true; return result; }
     const ULONGLONG until = GetTickCount64() + milliseconds;
@@ -60,7 +64,7 @@ inline InputResult press(const Session& session, const Process& process, WORD ke
         Sleep(5);
     } while (GetTickCount64() < until);
     // Release only the key inserted above, even when foreground ownership changes.
-    input.ki.dwFlags = KEYEVENTF_KEYUP;
+    input.ki.dwFlags |= KEYEVENTF_KEYUP;
     result.up_queued = SendInput(1, &input, sizeof input);
     if (!result.up_queued) result.paused = true;
     return result;

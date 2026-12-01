@@ -7,6 +7,15 @@ static bool drop_focus = false;
 static bool no_print = false;
 static ULONGLONG key_down_time = 0;
 static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM w, LPARAM l) {
+    if (message == WM_INPUT) {
+        RAWINPUT raw{}; UINT size = sizeof raw;
+        if (GetRawInputData(reinterpret_cast<HRAWINPUT>(l), RID_INPUT, &raw, &size, sizeof(RAWINPUTHEADER)) != UINT(-1) &&
+            raw.header.dwType == RIM_TYPEKEYBOARD) {
+            const auto& key = raw.data.keyboard;
+            SetPropW(window, (key.Flags & RI_KEY_BREAK) ? L"v212.raw-up" : L"v212.raw-down",
+                reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(key.MakeCode) + 1));
+        }
+    }
     if (no_print && (message == WM_PRINT || message == WM_PRINTCLIENT)) return 0;
     if (message == WM_KEYUP) {
         SetPropW(window, L"v212.up", reinterpret_cast<HANDLE>(1));
@@ -40,6 +49,8 @@ static int run_window(bool drop, bool skip_print, bool modal) {
     HWND window = CreateWindowW(type.lpszClassName, L"2.12 synthetic fixture", WS_OVERLAPPEDWINDOW,
         200, 200, 320, 200, nullptr, nullptr, type.hInstance, nullptr);
     if (!window) return 7;
+    RAWINPUTDEVICE keyboard{1, 6, 0, window};
+    if (!RegisterRawInputDevices(&keyboard, 1, sizeof keyboard)) return 13;
     ShowWindow(window, SW_SHOW); UpdateWindow(window); SetForegroundWindow(window);
     if (modal) {
         HWND popup = CreateWindowW(type.lpszClassName, L"Synthetic account prompt", WS_POPUP | WS_CAPTION | WS_SYSMENU,

@@ -176,6 +176,9 @@ class WindowsWindowSessionTests(NativeFixture, unittest.TestCase):
     def test_native_key_events_reach_the_owned_fixture(self):
         self.check('input')
 
+    def test_native_raw_keyboard_make_code_reaches_the_owned_fixture(self):
+        self.check('raw-input')
+
     def test_owned_modal_receives_capture_and_native_key_events(self):
         self.check('modal')
 

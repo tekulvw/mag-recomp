@@ -50,7 +50,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     const std::wstring mode = argv[1], file = argv[2];
     auto record = [&](const std::string& value) { if (report.is_open()) report << value << '\n'; };
-    const bool visual = mode == L"capture" || mode == L"input" || mode == L"focus-loss" || mode == L"hold" || mode == L"occlusion" || mode == L"modal" || mode == L"foreign";
+    const bool visual = mode == L"capture" || mode == L"input" || mode == L"focus-loss" || mode == L"hold" || mode == L"occlusion" || mode == L"modal" || mode == L"foreign" || mode == L"raw-input";
     Process other;
     const auto stop = std::filesystem::temp_directory_path() /
         (L"v212-fixture-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
@@ -178,6 +178,12 @@ int wmain(int argc, wchar_t** argv) {
                     if (mode == L"hold") {
                         const auto duration = reinterpret_cast<ULONG_PTR>(GetPropW(window, L"v212.duration"));
                         require(duration >= 3000 && duration <= 5000, "objective-length native hold was not delivered");
+                    }
+                    if (mode == L"raw-input") {
+                        require(event_seen(window, L"v212.raw-down") && event_seen(window, L"v212.raw-up"), "Raw Input keyboard edges did not reach fixture");
+                        require(reinterpret_cast<ULONG_PTR>(GetPropW(window, L"v212.raw-down")) == 0x1f &&
+                            reinterpret_cast<ULONG_PTR>(GetPropW(window, L"v212.raw-up")) == 0x1f,
+                            "Raw Input MakeCode did not identify physical A");
                     }
                 }
                 require(session.finish(2000), "normal fixture close failed");
