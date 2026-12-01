@@ -154,12 +154,13 @@ class NativeV212Tests(unittest.TestCase):
                     '--base', str(ROOT / 'generated/retail-v2.12/mage_g'),
                     '--output', str(ROOT / 'generated/retail-v2.12/mage_g-controls')])
                 engine = plan['configure-engine']
-                self.assertIn('-DRECOMP_DIR=' + (ROOT / 'generated/retail-v2.12/mage_g-controls').as_posix(), engine)
+                cmake_path = Path.as_posix if 'msvc' in host else str
+                self.assertIn('-DRECOMP_DIR=' + cmake_path(ROOT / 'generated/retail-v2.12/mage_g-controls'), engine)
                 for option in ('-DMAG_GAME_CONTROLS=ON', '-DMAG_INPUT_RUST=ON',
                                '-DMAG_INPUT_CARGO=/managed/cargo', '-DMAG_INPUT_RUSTC=/managed/rustc'):
                     self.assertIn(option, engine)
                     self.assertNotIn(option, plan['configure-launcher'])
-                self.assertIn('-DRECOMP_DIR=' + (ROOT / 'generated/retail-v2.12/EBOOT').as_posix(),
+                self.assertIn('-DRECOMP_DIR=' + cmake_path(ROOT / 'generated/retail-v2.12/EBOOT'),
                               plan['configure-launcher'])
 
     def test_controls_options_require_managed_tools_and_a_supported_host(self):

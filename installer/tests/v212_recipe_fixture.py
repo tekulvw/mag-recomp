@@ -4,8 +4,13 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+# Installer CI runs unittest discovery from installer/, without the repository on PYTHONPATH.
+# This fixture also uses public source tools, whose package lives at the repository root.
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 
 def digest(path):
