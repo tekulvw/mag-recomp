@@ -50,7 +50,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     const std::wstring mode = argv[1], file = argv[2];
     auto record = [&](const std::string& value) { if (report.is_open()) report << value << '\n'; };
-    const bool visual = mode == L"capture" || mode == L"input" || mode == L"focus-loss" || mode == L"hold" || mode == L"occlusion" || mode == L"modal" || mode == L"foreign" || mode == L"raw-input";
+    const bool visual = mode == L"capture" || mode == L"capture-gpu" || mode == L"input" || mode == L"focus-loss" || mode == L"hold" || mode == L"occlusion" || mode == L"occlusion-gpu" || mode == L"modal" || mode == L"foreign" || mode == L"foreign-gpu" || mode == L"raw-input";
     Process other;
     const auto stop = std::filesystem::temp_directory_path() /
         (L"v212-fixture-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
@@ -65,6 +65,8 @@ int wmain(int argc, wchar_t** argv) {
         std::filesystem::remove(stop, ignored);
     };
     try {
+        DisplayAwake display(visual);
+        require(display.active(), "fixture display request failed");
         Session session;
         if (mode == L"startup-failure") {
             require(!session.start(file + L".absent.exe", {}), "missing startup accepted");
@@ -109,28 +111,33 @@ int wmain(int argc, wchar_t** argv) {
                     Sleep(5);
                 } while (GetTickCount64() < painted_until);
                 require(painted == RGB(19, 101, 211), "invented visible window never finished painting");
-                if (mode == L"foreign") {
+                if (mode == L"capture-gpu") {
+                    const auto input = press(session, engine, L'A', 120);
+                    require(input.down_queued == 1 && input.up_queued == 1 && event_seen(window, L"v212.up"),
+                        "invented GPU fixture did not receive and release its key");
+                }
+                if (mode == L"foreign" || mode == L"foreign-gpu") {
                     HWND foreign = CreateWindowExW(WS_EX_TOPMOST, L"STATIC", L"Foreign synthetic window",
                         WS_POPUP | WS_VISIBLE, 240, 240, 200, 120, nullptr, nullptr, nullptr, nullptr);
                     require(foreign != nullptr, "foreign window creation failed");
                     const bool front = fixture_front(foreign);
                     const auto input = front ? press(session, engine, L'A', 80) : InputResult{};
                     const auto path = std::filesystem::path(stop.wstring() + L".bmp");
-                    const bool copied = front && capture(session, engine, path);
+                    const bool copied = front && capture(session, engine, path, mode == L"foreign-gpu");
                     DestroyWindow(foreign);
                     require(front, "foreign foreground fixture unavailable");
                     require(input.paused && !input.down_queued && !input.up_queued && !copied &&
                         !std::filesystem::exists(path), "foreign target received owned input or capture");
                     require(session.finish(2000), "foreign-target fixture cleanup failed");
-                    record("PASS foreign"); std::wcout << L"PASS foreign\n"; return 0;
+                    record("PASS " + std::string(mode.begin(), mode.end())); std::wcout << L"PASS " << mode << L"\n"; return 0;
                 }
-                if (mode == L"occlusion") {
+                if (mode == L"occlusion" || mode == L"occlusion-gpu") {
                     POINT origin{}; require(ClientToScreen(window, &origin) != 0, "fixture client origin missing");
                     HWND overlay = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE, L"STATIC", L"foreign fixture",
                         WS_POPUP | WS_VISIBLE, origin.x + 8, origin.y + 8, 40, 40, nullptr, nullptr, nullptr, nullptr);
                     require(overlay != nullptr, "foreign fixture overlay failed");
                     const auto path = std::filesystem::path(stop.wstring() + L".bmp");
-                    const bool copied = capture(session, engine, path);
+                    const bool copied = capture(session, engine, path, mode == L"occlusion-gpu");
                     DestroyWindow(overlay);
                     if (copied) std::filesystem::remove(path);
                     require(!copied && !std::filesystem::exists(path), "foreign overlay must pause visible capture without writing a frame");
@@ -138,12 +145,20 @@ int wmain(int argc, wchar_t** argv) {
                     record("PASS " + std::string(mode.begin(), mode.end()));
                     std::wcout << L"PASS " << mode << L"\n"; return 0;
                 }
-                if (mode == L"capture" || mode == L"modal") {
+                if (mode == L"capture" || mode == L"capture-gpu" || mode == L"modal") {
                     const auto image = std::filesystem::path(stop.wstring() + L".bmp");
-                    if (!capture(session, engine, image)) {
+                    bool copied = false;
+                    const ULONGLONG capture_until = GetTickCount64() + 3000;
+                    do {
+                        copied = capture(session, engine, image, mode == L"capture-gpu");
+                        if (copied || mode != L"capture-gpu") break;
+                        Sleep(10);
+                    } while (GetTickCount64() < capture_until);
+                    if (!copied) {
                         std::string why = "owned window capture missing; expected=" + std::to_string(reinterpret_cast<ULONG_PTR>(window)) +
                             " selected=" + std::to_string(reinterpret_cast<ULONG_PTR>(owned_window(session, engine))) +
                             " foreground=" + std::to_string(reinterpret_cast<ULONG_PTR>(GetForegroundWindow()));
+                        if (mode == L"capture-gpu") why += " gpu=" + gpu_observation_error;
                         for (HWND above = GetWindow(window, GW_HWNDPREV); above; above = GetWindow(above, GW_HWNDPREV)) {
                             if (!IsWindowVisible(above)) continue;
                             DWORD pid = 0; GetWindowThreadProcessId(above, &pid);

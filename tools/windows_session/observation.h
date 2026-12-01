@@ -1,5 +1,7 @@
 #pragma once
 #include "owned_session.h"
+#include "gpu_observation.h"
+#include "display_awake.h"
 namespace v212_session {
 inline constexpr DWORD max_key_hold_ms = 5000;
 struct InputResult { UINT down_queued = 0, up_queued = 0; bool paused = false; };
@@ -69,7 +71,7 @@ inline InputResult press(const Session& session, const Process& process, WORD ke
     if (!result.up_queued) result.paused = true;
     return result;
 }
-inline bool capture(const Session& session, const Process& process, const std::filesystem::path& path) {
+inline bool capture(const Session& session, const Process& process, const std::filesystem::path& path, bool gpu = false) {
     struct PixelCoordinates {
         DPI_AWARENESS_CONTEXT previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         ~PixelCoordinates() { if (previous) SetThreadDpiAwarenessContext(previous); }
@@ -83,6 +85,7 @@ inline bool capture(const Session& session, const Process& process, const std::f
     if (!ClientToScreen(window, &origin)) return false;
     RECT screen{origin.x, origin.y, origin.x + area.right, origin.y + area.bottom};
     auto unobscured = [&] {
+        if (gpu && !current_input_desktop()) return false;
         if (!foreground(session, process, window)) return false;
         const LONG left = GetSystemMetrics(SM_XVIRTUALSCREEN), top = GetSystemMetrics(SM_YVIRTUALSCREEN);
         if (screen.left < left || screen.top < top || screen.right > left + GetSystemMetrics(SM_CXVIRTUALSCREEN) ||
@@ -107,8 +110,9 @@ inline bool capture(const Session& session, const Process& process, const std::f
     HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
     if (!bitmap) { DeleteDC(dc); return false; }
     HGDIOBJ previous = SelectObject(dc, bitmap);
-    HDC display = GetDC(nullptr);
-    bool ok = display && BitBlt(dc, 0, 0, area.right, area.bottom, display, origin.x, origin.y, SRCCOPY);
+    HDC display = gpu ? nullptr : GetDC(nullptr);
+    bool ok = gpu ? gpu_client_pixels(screen, pixels) :
+        display && BitBlt(dc, 0, 0, area.right, area.bottom, display, origin.x, origin.y, SRCCOPY);
     if (display) ReleaseDC(nullptr, display);
     GdiFlush();
     ok = ok && unobscured();
