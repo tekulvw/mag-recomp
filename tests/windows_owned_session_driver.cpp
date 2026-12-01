@@ -143,7 +143,8 @@ int wmain(int argc, wchar_t** argv) {
                         }
                     }
                     require(session.finish(2000) && !engine.alive(), "chord normal cleanup failed");
-                    record("PASS " + std::string(mode.begin(), mode.end())); return 0;
+                    record("PASS " + std::string(mode.begin(), mode.end()));
+                    std::wcout << L"PASS " << mode << L"\n"; return 0;
                 }
                 if (mode == L"foreign" || mode == L"foreign-gpu") {
                     HWND foreign = CreateWindowExW(WS_EX_TOPMOST, L"STATIC", L"Foreign synthetic window",
