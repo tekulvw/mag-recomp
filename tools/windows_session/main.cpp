@@ -91,7 +91,15 @@ int wmain(int argc, wchar_t** argv) {
                 std::istringstream input(line); unsigned long long sequence = 0; std::string operation, extra;
                 if (!(input >> sequence >> operation) || sequence <= last) throw std::runtime_error("Invalid or replayed session request");
                 std::string result;
-                if (operation == "press") {
+                if (operation == "overlap") {
+                    unsigned first = 0, second = 0, lead = 0, hold = 0;
+                    if (!(input >> first >> second >> lead >> hold) || first > 255 || second > 255 ||
+                        lead > max_key_hold_ms || hold > max_key_hold_ms || (input >> extra))
+                        throw std::runtime_error("Invalid explicit overlapping key request");
+                    const auto sent = overlap(session, engine, static_cast<WORD>(first), static_cast<WORD>(second), lead, hold);
+                    result = "down=" + std::to_string(sent.down_queued) + " up=" + std::to_string(sent.up_queued) +
+                        " paused=" + std::to_string(sent.paused);
+                } else if (operation == "press") {
                     unsigned key = 0, milliseconds = 0;
                     if (!(input >> key >> milliseconds) || key > 255 || milliseconds > max_key_hold_ms || (input >> extra))
                         throw std::runtime_error("Invalid explicit key request");

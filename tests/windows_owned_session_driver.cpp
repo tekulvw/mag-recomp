@@ -50,7 +50,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     const std::wstring mode = argv[1], file = argv[2];
     auto record = [&](const std::string& value) { if (report.is_open()) report << value << '\n'; };
-    const bool visual = mode == L"capture" || mode == L"capture-gpu" || mode == L"input" || mode == L"focus-loss" || mode == L"hold" || mode == L"occlusion" || mode == L"occlusion-gpu" || mode == L"modal" || mode == L"foreign" || mode == L"foreign-gpu" || mode == L"raw-input";
+    const bool visual = mode == L"chord" || mode == L"chord-focus-loss" || mode == L"chord-invalid" || mode == L"capture" || mode == L"capture-gpu" || mode == L"input" || mode == L"focus-loss" || mode == L"hold" || mode == L"occlusion" || mode == L"occlusion-gpu" || mode == L"modal" || mode == L"foreign" || mode == L"foreign-gpu" || mode == L"raw-input";
     Process other;
     const auto stop = std::filesystem::temp_directory_path() /
         (L"v212-fixture-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
@@ -77,6 +77,8 @@ int wmain(int argc, wchar_t** argv) {
                 mode == L"nested-job" ? L"--nested-supervisor" :
                 mode == L"capture" ? L"--no-print-window-supervisor" :
                 mode == L"modal" ? L"--modal-supervisor" :
+                mode == L"chord-focus-loss" ? L"--drop-chord-supervisor" :
+                mode == L"chord-focus-loss" ? L"--drop-chord-supervisor" :
                 mode == L"focus-loss" ? L"--drop-window-supervisor" : visual ? L"--window-supervisor" : L"--supervisor";
             require(session.start(file, {role}), "owned fixture startup");
             if (mode == L"root-exit") require(WaitForSingleObject(session.root().handle, 3000) == WAIT_OBJECT_0, "root did not exit");
@@ -116,17 +118,47 @@ int wmain(int argc, wchar_t** argv) {
                     require(input.down_queued == 1 && input.up_queued == 1 && event_seen(window, L"v212.up"),
                         "invented GPU fixture did not receive and release its key");
                 }
+                if (mode == L"chord" || mode == L"chord-focus-loss" || mode == L"chord-invalid") {
+                    if (mode == L"chord-invalid") {
+                        for (const auto input : {overlap(session, engine, L'A', L'A', 300, 900),
+                             overlap(session, engine, L'A', VK_CONTROL, 300, 900),
+                             overlap(session, engine, L'A', L'S', 4900, 200),
+                             overlap(session, engine, L'A', L'S', 300, 0)})
+                            require(input.paused && !input.down_queued && !input.up_queued, "invalid chord inserted keys");
+                    } else {
+                        const auto input = overlap(session, engine, L'A', L'S', 300, 900);
+                        require(input.down_queued == 2 && input.up_queued == 2, "both chord edges were not queued");
+                        require(event_seen(window, L"v212.chord-overlap"), "physical Raw Input keys did not overlap");
+                        require(!(GetAsyncKeyState(L'A') & 0x8000) && !(GetAsyncKeyState(L'S') & 0x8000), "chord left an inserted key held");
+                        if (mode == L"chord-focus-loss") require(input.paused && engine.alive(), "chord focus loss failed to pause live process");
+                        else {
+                            require(!input.paused && event_seen(window, L"v212.chord-up"), "chord raw releases did not reach fixture");
+                            const auto released_until = GetTickCount64() + 1000;
+                            while (reinterpret_cast<ULONG_PTR>(GetPropW(window, L"v212.chord-up")) != 3 &&
+                                   GetTickCount64() < released_until) Sleep(5);
+                            require(reinterpret_cast<ULONG_PTR>(GetPropW(window, L"v212.chord-up")) == 3, "wrong Raw Input chord releases");
+                            const auto lead = reinterpret_cast<ULONG_PTR>(GetPropW(window, L"v212.chord-lead"));
+                            const auto duration = reinterpret_cast<ULONG_PTR>(GetPropW(window, L"v212.chord-duration"));
+                            require(lead >= 250 && lead <= 600 && duration >= 1100 && duration <= 1800, "chord native timing differs");
+                        }
+                    }
+                    require(session.finish(2000) && !engine.alive(), "chord normal cleanup failed");
+                    record("PASS " + std::string(mode.begin(), mode.end()));
+                    std::wcout << L"PASS " << mode << L"\n"; return 0;
+                }
                 if (mode == L"foreign" || mode == L"foreign-gpu") {
                     HWND foreign = CreateWindowExW(WS_EX_TOPMOST, L"STATIC", L"Foreign synthetic window",
                         WS_POPUP | WS_VISIBLE, 240, 240, 200, 120, nullptr, nullptr, nullptr, nullptr);
                     require(foreign != nullptr, "foreign window creation failed");
                     const bool front = fixture_front(foreign);
                     const auto input = front ? press(session, engine, L'A', 80) : InputResult{};
+                    const auto chord = front ? overlap(session, engine, L'A', L'S', 80, 80) : InputResult{};
                     const auto path = std::filesystem::path(stop.wstring() + L".bmp");
                     const bool copied = front && capture(session, engine, path, mode == L"foreign-gpu");
                     DestroyWindow(foreign);
                     require(front, "foreign foreground fixture unavailable");
-                    require(input.paused && !input.down_queued && !input.up_queued && !copied &&
+                    require(input.paused && !input.down_queued && !input.up_queued &&
+                        chord.paused && !chord.down_queued && !chord.up_queued && !copied &&
                         !std::filesystem::exists(path), "foreign target received owned input or capture");
                     require(session.finish(2000), "foreign-target fixture cleanup failed");
                     record("PASS " + std::string(mode.begin(), mode.end())); std::wcout << L"PASS " << mode << L"\n"; return 0;

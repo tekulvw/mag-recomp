@@ -195,6 +195,15 @@ class WindowsWindowSessionTests(NativeFixture, unittest.TestCase):
     def test_foreign_foreground_receives_no_owned_key_or_capture(self):
         self.check('foreign')
 
+    def test_overlapping_raw_keys_reach_native_window_with_bounded_timing(self):
+        self.check('chord')
+
+    def test_focus_loss_releases_both_inserted_chord_keys(self):
+        self.check('chord-focus-loss')
+
+    def test_invalid_chord_is_rejected_before_any_key_is_inserted(self):
+        self.check('chord-invalid')
+
     def test_objective_length_hold_reaches_native_window_and_releases(self):
         self.check('hold')
 
