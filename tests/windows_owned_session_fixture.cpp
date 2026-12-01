@@ -2,9 +2,46 @@
 #include <filesystem>
 #include <string>
 #include <vector>
+static bool drop_focus = false;
+static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM w, LPARAM l) {
+    if (message == WM_KEYUP) { SetPropW(window, L"v212.up", reinterpret_cast<HANDLE>(1)); return 0; }
+    if (message == WM_KEYDOWN) {
+        SetPropW(window, L"v212.down", reinterpret_cast<HANDLE>(1));
+        if (drop_focus) ShowWindow(window, SW_MINIMIZE);
+    }
+    if (message == WM_KEYUP) SetPropW(window, L"v212.up", reinterpret_cast<HANDLE>(1));
+    if (message == WM_CLOSE) { DestroyWindow(window); return 0; }
+    if (message == WM_DESTROY) { PostQuitMessage(0); return 0; }
+    if (message == WM_PAINT || message == WM_PRINTCLIENT) {
+        PAINTSTRUCT paint{};
+        HDC dc = message == WM_PAINT ? BeginPaint(window, &paint) : reinterpret_cast<HDC>(w);
+        RECT rect{}; GetClientRect(window, &rect);
+        HBRUSH brush = CreateSolidBrush(RGB(19, 101, 211));
+        FillRect(dc, &rect, brush); DeleteObject(brush);
+        if (message == WM_PAINT) EndPaint(window, &paint);
+        return 0;
+    }
+    return DefWindowProcW(window, message, w, l);
+}
+static int run_window(bool drop) {
+    drop_focus = drop;
+    WNDCLASSW type{}; type.hInstance = GetModuleHandleW(nullptr);
+    type.lpfnWndProc = window_proc; type.lpszClassName = L"V212SyntheticSessionWindow";
+    if (!RegisterClassW(&type)) return 6;
+    HWND window = CreateWindowW(type.lpszClassName, L"2.12 synthetic fixture", WS_OVERLAPPEDWINDOW,
+        200, 200, 320, 200, nullptr, nullptr, type.hInstance, nullptr);
+    if (!window) return 7;
+    ShowWindow(window, SW_SHOW); UpdateWindow(window); SetForegroundWindow(window);
+    MSG message{};
+    while (GetMessageW(&message, nullptr, 0, 0) > 0) { TranslateMessage(&message); DispatchMessageW(&message); }
+    UnregisterClassW(type.lpszClassName, type.hInstance);
+    return 0;
+}
 int wmain(int argc, wchar_t** argv) {
     if (argc < 2) return 2;
     const std::wstring mode = argv[1];
+    if (mode == L"--window-engine" || mode == L"--drop-window-engine")
+        return run_window(mode == L"--drop-window-engine");
     if (mode == L"--engine") { Sleep(60000); return 0; }
     if (mode == L"--external") {
         if (argc != 3) return 5;
@@ -14,7 +51,9 @@ int wmain(int argc, wchar_t** argv) {
     }
     wchar_t self[32768]{};
     if (!GetModuleFileNameW(nullptr, self, 32768)) return 3;
-    std::wstring cmd = L"\"" + std::wstring(self) + L"\" --engine";
+    std::wstring child = mode == L"--window-supervisor" ? L"--window-engine" :
+        mode == L"--drop-window-supervisor" ? L"--drop-window-engine" : L"--engine";
+    std::wstring cmd = L"\"" + std::wstring(self) + L"\" " + child;
     STARTUPINFOW si{}; si.cb = sizeof si;
     PROCESS_INFORMATION pi{};
     if (!CreateProcessW(self, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return 4;

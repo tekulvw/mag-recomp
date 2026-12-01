@@ -100,6 +100,8 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
       - uses: ./.github/actions/windows-llvm
       - name: Invented package and owned-process fixtures only
+        env:
+          MAG_TEST_WINDOWS_UI: '1'
         run: python -B -m unittest tests.test_v212_windows_session tests.test_windows_owned_session -v
   settings-window-windows:
     # The Win32 settings window, driven with synthetic messages; the python jobs run its SDL2 panel

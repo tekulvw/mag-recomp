@@ -1,4 +1,5 @@
-#include "../tools/windows_session/owned_session.h"
+#include "../tools/windows_session/observation.h"
+#include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <fstream>
@@ -11,9 +12,34 @@ static Process external(const std::wstring& file, const std::wstring& stop) {
     require(CreateProcessW(file.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi) != 0, "external fixture startup");
     CloseHandle(pi.hThread); return {pi.hProcess, pi.dwProcessId};
 }
+static HWND fixture_window(DWORD pid) {
+    struct Search { DWORD pid; HWND window; } search{pid, nullptr};
+    EnumWindows([](HWND window, LPARAM pointer) -> BOOL {
+        auto* value = reinterpret_cast<Search*>(pointer);
+        DWORD id = 0; GetWindowThreadProcessId(window, &id);
+        if (id == value->pid && IsWindowVisible(window)) value->window = window;
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&search));
+    return search.window;
+}
+static bool fixture_front(HWND window) {
+    const ULONGLONG until = GetTickCount64() + 1000;
+    do {
+        ShowWindow(window, SW_RESTORE); SetForegroundWindow(window);
+        if (GetForegroundWindow() == window) return true;
+        Sleep(5);
+    } while (GetTickCount64() < until);
+    return false;
+}
+static bool event_seen(HWND window, const wchar_t* key) {
+    const ULONGLONG until = GetTickCount64() + 1000;
+    while (!GetPropW(window, key) && GetTickCount64() < until) Sleep(5);
+    return GetPropW(window, key) != nullptr;
+}
 int wmain(int argc, wchar_t** argv) {
     if (argc != 3) return 2;
     const std::wstring mode = argv[1], file = argv[2];
+    const bool visual = mode == L"capture" || mode == L"input" || mode == L"focus-loss";
     Process other;
     const auto stop = std::filesystem::temp_directory_path() /
         (L"v212-fixture-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
@@ -34,12 +60,50 @@ int wmain(int argc, wchar_t** argv) {
             require(session.active_count() == 0, "failed startup left a child");
         } else {
             if (mode == L"unrelated") other = external(file, stop.wstring());
-            require(session.start(file, {mode == L"root-exit" ? L"--root-exit" : L"--supervisor"}), "owned fixture startup");
+            const auto role = mode == L"root-exit" ? L"--root-exit" :
+                mode == L"focus-loss" ? L"--drop-window-supervisor" : visual ? L"--window-supervisor" : L"--supervisor";
+            require(session.start(file, {role}), "owned fixture startup");
             if (mode == L"root-exit") require(WaitForSingleObject(session.root().handle, 3000) == WAIT_OBJECT_0, "root did not exit");
             Process engine;
             const ULONGLONG until = GetTickCount64() + 3000;
             while (GetTickCount64() < until && !engine.pid) { engine = session.engine(file); Sleep(5); }
             require(engine.pid && engine.pid != session.root().pid && engine.pid != other.pid, "unique owned engine not selected");
+            if (visual) {
+                HWND window = nullptr;
+                const ULONGLONG window_until = GetTickCount64() + 2000;
+                while (!window && GetTickCount64() < window_until) { window = fixture_window(engine.pid); Sleep(5); }
+                require(window != nullptr, "fixture window not observed");
+                if (!fixture_front(window)) {
+                    require(session.finish(1000), "unavailable-foreground cleanup failed");
+                    std::wcout << L"SKIP foreground unavailable\n";
+                    return 77;
+                }
+                require(focus(session, engine), "owned foreground operation missing");
+                if (mode == L"capture") {
+                    const auto image = std::filesystem::path(stop.wstring() + L".bmp");
+                    require(capture(session, engine, image), "owned window capture missing");
+                    std::ifstream stream(image, std::ios::binary);
+                    BITMAPFILEHEADER header{}; BITMAPINFOHEADER info{};
+                    stream.read(reinterpret_cast<char*>(&header), sizeof header);
+                    stream.read(reinterpret_cast<char*>(&info), sizeof info);
+                    require(header.bfType == 0x4d42 && info.biBitCount == 32 && info.biWidth > 0 && info.biHeight < 0, "invalid owned BMP");
+                    stream.seekg(header.bfOffBits + ((-info.biHeight / 2) * info.biWidth + info.biWidth / 2) * 4);
+                    unsigned char color[4]{}; stream.read(reinterpret_cast<char*>(color), 4);
+                    require(color[0] == 211 && color[1] == 101 && color[2] == 19, "fixture pixel did not reach observation");
+                    stream.close(); std::filesystem::remove(image);
+                } else {
+                    const auto input = press(session, engine, L'A', mode == L"focus-loss" ? 300 : 80);
+                    require(input.down_queued == 1 && input.up_queued == 1, "owned keyboard queue operation missing");
+                    require(event_seen(window, L"v212.down"), "native key did not reach fixture");
+                    if (mode == L"focus-loss") {
+                        require(input.paused && engine.alive(), "focus loss did not pause a live game");
+                        require(!(GetAsyncKeyState(L'A') & 0x8000), "owned key remained held");
+                    } else require(event_seen(window, L"v212.up"), "native key release did not reach fixture");
+                }
+                require(session.finish(2000), "normal fixture close failed");
+                require(!engine.alive(), "visible fixture survived normal cleanup");
+                std::wcout << L"PASS " << mode << L"\n"; return 0;
+            }
             engine = Process{};
             Process foreign = session.engine(file + L".other");
             require(!foreign.pid, "different executable accepted");

@@ -12,8 +12,7 @@ DRIVER = ROOT / 'tests/windows_owned_session_driver.cpp'
 FIXTURE = ROOT / 'tests/windows_owned_session_fixture.cpp'
 
 
-@unittest.skipUnless(os.name == 'nt', 'Windows API fixture execution only')
-class WindowsOwnedSessionTests(unittest.TestCase):
+class NativeFixture:
     @classmethod
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory()
@@ -38,9 +37,13 @@ class WindowsOwnedSessionTests(unittest.TestCase):
     def check(self, mode):
         result = subprocess.run([str(self.driver), mode, str(self.fixture)],
                                 capture_output=True, text=True, timeout=20)
+        if result.returncode == 77:
+            self.skipTest(result.stdout + result.stderr)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('PASS ' + mode, result.stdout)
 
+@unittest.skipUnless(os.name == 'nt', 'Windows API fixture execution only')
+class WindowsOwnedSessionTests(NativeFixture, unittest.TestCase):
     def test_descendants_are_selected_by_owned_job_and_exact_executable(self):
         self.check('ownership')
 
@@ -52,6 +55,19 @@ class WindowsOwnedSessionTests(unittest.TestCase):
 
     def test_cleanup_reaps_children_after_supervisor_exit(self):
         self.check('root-exit')
+
+
+@unittest.skipUnless(os.name == 'nt' and os.environ.get('MAG_TEST_WINDOWS_UI') == '1',
+                     'Explicit Windows CI synthetic-window check only')
+class WindowsWindowSessionTests(NativeFixture, unittest.TestCase):
+    def test_owned_window_capture_and_normal_close(self):
+        self.check('capture')
+
+    def test_native_key_events_reach_the_owned_fixture(self):
+        self.check('input')
+
+    def test_focus_loss_releases_the_owned_key_without_stopping_the_game(self):
+        self.check('focus-loss')
 
 
 if __name__ == '__main__':
