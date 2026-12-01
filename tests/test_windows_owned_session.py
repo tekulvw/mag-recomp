@@ -5,6 +5,8 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import time
+import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = ROOT / 'tools/windows_session/owned_session.h'
@@ -60,6 +62,26 @@ class WindowsOwnedSessionTests(NativeFixture, unittest.TestCase):
 @unittest.skipUnless(os.name == 'nt' and os.environ.get('MAG_TEST_WINDOWS_UI') == '1',
                      'Explicit Windows CI synthetic-window check only')
 class WindowsWindowSessionTests(NativeFixture, unittest.TestCase):
+    def test_independent_interactive_task_starts_exact_fixture_and_is_removed(self):
+        from tools import windows_session_task as task
+        self.assertTrue(hasattr(task, 'OwnedTask'), 'Independent task registration is missing')
+        ready, stop = self.folder / 'task ready.txt', self.folder / 'task stop.txt'
+        name = 'MAG212-' + uuid.uuid4().hex
+        xml = task.task_xml(name=name, sid=task.current_user_sid(),
+                            executable=str(self.fixture), arguments=['--task', str(ready), str(stop)],
+                            directory=str(self.folder), seconds=30)
+        with task.OwnedTask(name, xml, self.folder / 'task.xml') as owned:
+            try:
+                owned.start()
+                until = time.monotonic() + 8
+                while not ready.exists() and time.monotonic() < until:
+                    time.sleep(0.02)
+                self.assertTrue(ready.exists(), 'Independent task did not execute its exact fixture arguments')
+                self.assertGreater(int(ready.read_text()), 0)
+            finally:
+                stop.write_text('stop')
+        self.assertFalse(task.task_exists(name), 'Owned task survived cleanup')
+
     def test_owned_window_capture_and_normal_close(self):
         self.check('capture')
 

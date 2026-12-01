@@ -1,5 +1,6 @@
 #include <windows.h>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 static bool drop_focus = false;
@@ -39,6 +40,12 @@ static int run_window(bool drop) {
 int wmain(int argc, wchar_t** argv) {
     if (argc < 2) return 2;
     const std::wstring mode = argv[1];
+    if (mode == L"--task" && argc == 4) {
+        std::ofstream(std::filesystem::path(argv[2])) << GetCurrentProcessId();
+        const auto until = GetTickCount64() + 10000;
+        while (!std::filesystem::exists(argv[3]) && GetTickCount64() < until) Sleep(5);
+        return 0;
+    }
     if (mode == L"--window-engine" || mode == L"--drop-window-engine")
         return run_window(mode == L"--drop-window-engine");
     if (mode == L"--engine") { Sleep(60000); return 0; }
