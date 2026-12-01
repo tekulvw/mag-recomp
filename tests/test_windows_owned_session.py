@@ -1,10 +1,12 @@
 """Native Windows ownership checks use only invented fixture processes."""
 import os
+import json
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
+import time
 import time
 import uuid
 
@@ -24,7 +26,9 @@ class NativeFixture:
         if not compiler:
             raise unittest.SkipTest('Windows C++ compiler')
         cls.driver, cls.fixture = cls.folder / 'driver.exe', cls.folder / 'fixture.exe'
-        for source, output in [(DRIVER, cls.driver), (FIXTURE, cls.fixture)]:
+        cls.host = cls.folder / 'session.exe'
+        for source, output in [(DRIVER, cls.driver), (FIXTURE, cls.fixture),
+                               (ROOT / 'tools/windows_session/main.cpp', cls.host)]:
             result = subprocess.run([compiler, '/nologo', '/std:c++20', '/EHsc', '/W4', '/WX',
                                      '/DUNICODE', '/D_UNICODE', str(source), '/Fe' + str(output),
                                      '/link', 'user32.lib', 'gdi32.lib'], cwd=cls.folder,
@@ -46,6 +50,40 @@ class NativeFixture:
 
 @unittest.skipUnless(os.name == 'nt', 'Windows API fixture execution only')
 class WindowsOwnedSessionTests(NativeFixture, unittest.TestCase):
+    def host_session(self, seconds, close):
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            command = [str(self.host), '--supervisor', str(self.fixture), '--engine', str(self.fixture),
+                       '--directory', name, '--seconds', str(seconds), '--', '--supervisor']
+            process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                until = time.monotonic() + 5
+                while not (folder / 'ready.json').exists() and process.poll() is None and time.monotonic() < until:
+                    time.sleep(0.02)
+                self.assertTrue((folder / 'ready.json').exists(), 'Standalone session never established an owned engine')
+                ready = json.loads((folder / 'ready.json').read_text())
+                self.assertNotEqual(ready['engine_pid'], ready['supervisor_pid'])
+                if close:
+                    (folder / 'request.tmp').write_text('1 close\n')
+                    (folder / 'request.tmp').rename(folder / 'request.txt')
+                stdout, stderr = process.communicate(timeout=10)
+                self.assertEqual(process.returncode, 0, stdout + stderr)
+                final = json.loads((folder / 'finished.json').read_text())
+                self.assertEqual(final['reason'], 'close' if close else 'deadline')
+                self.assertEqual(final['remaining'], 0)
+                if close:
+                    self.assertEqual((folder / 'reply-1.txt').read_text().strip(), 'closed')
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                process.communicate(timeout=10)
+
+    def test_standalone_host_owns_startup_and_requested_cleanup(self):
+        self.host_session(10, True)
+
+    def test_standalone_host_cleans_its_tree_at_deadline(self):
+        self.host_session(1, False)
+
     def test_descendants_are_selected_by_owned_job_and_exact_executable(self):
         self.check('ownership')
 
