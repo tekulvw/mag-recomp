@@ -96,6 +96,8 @@ def prepare(config, workspace, package, supervisor_sha256, *, server, tcp_port, 
         raise ValueError('Package metadata differs from the verified 2.12 content profile')
     if runtime.get('optional_dlc', {}) != inputs.dlc_metadata:
         raise ValueError('Package optional DLC selection differs from the verified recipe')
+    if inputs.dlc_metadata and sha256(workspace / 'profiles/retail-v2.12-dlc.json') != sha256(ROOT / 'profiles/retail-v2.12-dlc.json'):
+        raise ValueError('Workspace DLC profile differs from the selected source profile')
     game = _ordinary(package.parent / 'game', True)
     expected_files = dict(inputs.installed_files)
     expected_files.update(inputs.dlc_files)
