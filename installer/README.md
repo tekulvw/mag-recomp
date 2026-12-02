@@ -36,6 +36,45 @@ mag-installer prepare-v212 --disc /path/to/original-disc \
   --updates /path/to/five-update-files --output /path/to/MAG-2.12-data
 ```
 
+### Additional local PKGs
+
+For an explicit 2.12 build, choose an optional **Additional PKG folder** in the
+wizard, or pass `--packages /path/to/packages`. No package-specific selections
+are required. Every immediate `.pkg` file (including `.PKG`) is inspected and
+imported; other files and subdirectories are not scanned. Packages must target
+BCUS98110 and contain supported PS3 game data.
+
+```sh
+mag-installer build --target retail-v2.12 --source /path/to/MAG-2.12-data \
+  --firmware /path/to/libsre.prx --output /path/to/MAG \
+  --packages /path/to/packages
+```
+
+Packages apply in case-insensitive filename order. Later packages replace earlier
+game data, so names such as `10-base.pkg` and `20-custom.pkg` express precedence.
+The importer reports the detected titles and files added or replaced. It preserves
+the original base installation and PKGs, and applies independent copies only to
+new package staging. Replacements are limited to game data under the title's
+`USRDIR`; executable inputs, base package metadata and unrelated paths are rejected.
+Invalid or incompatible PKGs stop the build rather than being silently skipped.
+
+The final `game/additional-packages.json` records package hashes, content IDs,
+application order, final file identities and replacement history. It contains no
+source-machine paths. The ordinary installation receipt continues to describe the
+original base subset; the additional receipt describes its game-data overrides.
+A hash records which local bytes were used; it does not establish package authorship
+or compatibility with every game behavior.
+
+Updates keep the remembered PKG folder and verify its current files. Use
+`--packages /another/folder` to change it, or `--no-packages` (uncheck **Use additional
+packages** in the wizard) to remove it from the next build. Retain the original
+base installation and PKGs for rebuilding; an overlaid game folder is not a pristine
+base input. This feature does not import arbitrary ZIP/7z or digital-edition layouts.
+Without a selected package folder, existing build behavior is unchanged. v1.0 does
+not accept additional PKGs. All package content remains local.
+
+### Build the prepared 2.12 installation
+
 The wizard prints copyable RPCS3 commands for three independent copies in
 `MAG-2.12-data-decrypted/USRDIR`: `EBOOT.BIN`, `bin/mage_g.self`, and
 `bin/libpace_g.sprx`. Run those commands yourself to create `EBOOT.elf`,

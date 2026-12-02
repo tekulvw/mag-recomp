@@ -385,7 +385,7 @@ def stage_game(workspace, folder, token, events, inputs=None):
     game = folder / GAME_FOLDER
     if inputs is not None and inputs.target == UPDATE_TARGET:
         game.mkdir()
-        counts = stage_update(inputs, game, token)
+        counts = stage_update(inputs, game, token, events)
     else:
         counts = link_tree(contained(workspace, WORKSPACE_GAME), game, token)
     events({'event': 'game-files-staged', **counts,

@@ -350,7 +350,7 @@ class PlayerBuildController(WizardController):
         return events
 
     def start(self, source, parent, cache, retry=False, jobs=None, voice=None, firmware=None, update=False,
-              *, retail_target=_RETAIL_V1, decrypted_dir=None):
+              *, retail_target=_RETAIL_V1, decrypted_dir=None, package_folder=None):
         """update: update the existing MAG folder in parent in place (player_build.update); source and
         firmware may then be empty, for the remembered ones."""
         if self.blocked:
@@ -370,7 +370,11 @@ class PlayerBuildController(WizardController):
             raise InstallerError('Choose the prepared 2.12 installation folder.')
         if not update and not str(source or '').strip():
             raise InstallerError('Choose your game folder and installation location.')
+        if package_folder is not None and retail_target != _RETAIL_V212:
+            raise InstallerError('Additional PKGs require retail 2.12.')
         target_options = {}
+        if package_folder is not None:
+            target_options['package_folder'] = Path(package_folder).expanduser() if package_folder else ''
         if retail_target == _RETAIL_V212:
             target_options['retail_target'] = retail_target
             if decrypted_dir:
@@ -514,6 +518,8 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
     source=tk.StringVar();parent=tk.StringVar(value=str(ux.default_parent()));firmware=tk.StringVar()
     target = tk.StringVar(value=_V1_LABEL)
     decrypted = tk.StringVar()
+    packages = tk.StringVar()
+    use_packages = tk.BooleanVar(value=True)
     selected_target = _V1_LABEL
     chosen_sources = {_V1_LABEL: '', _V212_LABEL: ''}
     preparation = None
@@ -562,10 +568,12 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
         prepare_button.grid(row=3, column=2, sticky='ew', padx=(8, 0))
     rows=((4,'Game folder' if not synthetic else 'Sample input folder',source,'folder'),
           *(() if synthetic else ((6,'Firmware file',firmware,'file'),
-                                 (8,'Decrypted 2.12 folder',decrypted,'folder'))),
-          (9,'Install inside',parent,'folder'))
+                                 (8,'Decrypted 2.12 folder',decrypted,'folder'),
+                                 (9,'Additional PKG folder',packages,'folder'))),
+          (11,'Install inside',parent,'folder'))
     source_label = None
     decrypted_widgets = []
+    package_widgets = []
     def browse(variable,kind):
         if kind=='file':
             current=variable.get().strip()
@@ -587,19 +595,28 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
         controls.extend((entry,button))
         if variable is decrypted:
             decrypted_widgets.extend((label_widget, entry, button))
+        if variable is packages:
+            package_widgets.extend((label_widget, entry, button))
         if variable in (source, firmware) and not synthetic:
             # The check result for this input, in words; Return or leaving the field checks a typed path.
             checks[label]=tk.StringVar(value='')
             ttk.Label(frame,textvariable=checks[label],wraplength=600).grid(row=row+1,column=1,columnspan=2,sticky='w')
             entry.bind('<Return>',lambda event:survey());entry.bind('<FocusOut>',lambda event:survey(changed_only=True))
+    if not synthetic:
+        package_options = ttk.Frame(frame)
+        package_options.grid(row=10,column=0,columnspan=3,sticky='ew')
+        package_box = ttk.Checkbutton(package_options,text='Use additional packages',variable=use_packages)
+        package_box.pack(side='left'); controls.append(package_box)
+        ttk.Label(package_options,text='Optional. Filename order; later PKGs replace earlier game data.',wraplength=490).pack(side='left',padx=8)
+        package_widgets.append(package_options)
     jobs=jobs_choice=voice=voice_initial=None
     voice_widgets = []
     if not synthetic:
         # Build option: how many compile jobs run at once (build_jobs.py), remembered between builds.
         jobs_choice=controller.jobs_choice(ux.default_cache())
         jobs=tk.StringVar(value=str(jobs_choice['value']))
-        ttk.Label(frame,text='Compile jobs').grid(row=10,column=0,sticky='nw',padx=(0,12),pady=6)
-        jobs_row=ttk.Frame(frame);jobs_row.grid(row=10,column=1,columnspan=2,sticky='ew',pady=6);jobs_row.columnconfigure(1,weight=1)
+        ttk.Label(frame,text='Compile jobs').grid(row=12,column=0,sticky='nw',padx=(0,12),pady=6)
+        jobs_row=ttk.Frame(frame);jobs_row.grid(row=12,column=1,columnspan=2,sticky='ew',pady=6);jobs_row.columnconfigure(1,weight=1)
         spin=ttk.Spinbox(jobs_row,from_=jobs_choice['minimum'],to=jobs_choice['maximum'],increment=1,width=5,textvariable=jobs)
         spin.grid(row=0,column=0,sticky='nw')
         ttk.Label(jobs_row,text=controller.jobs_hint(jobs_choice),wraplength=600).grid(row=0,column=1,sticky='w',padx=(12,0))
@@ -608,21 +625,21 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
         voice_initial=controller.voice_choice(ux.default_cache())
         voice=tk.BooleanVar(value=voice_initial)
         voice_label = ttk.Label(frame,text='Voice chat')
-        voice_label.grid(row=11,column=0,sticky='nw',padx=(0,12),pady=6)
-        voice_row=ttk.Frame(frame);voice_row.grid(row=11,column=1,columnspan=2,sticky='ew',pady=6);voice_row.columnconfigure(1,weight=1)
+        voice_label.grid(row=13,column=0,sticky='nw',padx=(0,12),pady=6)
+        voice_row=ttk.Frame(frame);voice_row.grid(row=13,column=1,columnspan=2,sticky='ew',pady=6);voice_row.columnconfigure(1,weight=1)
         voice_box=ttk.Checkbutton(voice_row,text='Include',variable=voice)
         voice_box.grid(row=0,column=0,sticky='nw')
         ttk.Label(voice_row,text=controller.VOICE_HINT,wraplength=600).grid(row=0,column=1,sticky='w',padx=(12,0))
         controls.append(voice_box)
         voice_widgets.extend((voice_label, voice_row))
-    destination_label=ttk.Label(frame,wraplength=760);destination_label.grid(row=12,column=0,columnspan=3,sticky='w',pady=8)
+    destination_label=ttk.Label(frame,wraplength=760);destination_label.grid(row=14,column=0,columnspan=3,sticky='w',pady=8)
     status=tk.StringVar(value=controller.blocked or 'Ready when you are.')
-    ttk.Label(frame,textvariable=status,wraplength=760).grid(row=13,column=0,columnspan=3,sticky='w',pady=8)
-    progress=ttk.Progressbar(frame,mode='indeterminate');progress.grid(row=14,column=0,columnspan=3,sticky='ew',pady=(0,10))
-    details=tk.Text(frame,height=9 if synthetic else 5,wrap='word',state='disabled');details.grid(row=15,column=0,columnspan=3,sticky='nsew')
-    frame.rowconfigure(15,weight=1)
+    ttk.Label(frame,textvariable=status,wraplength=760).grid(row=15,column=0,columnspan=3,sticky='w',pady=8)
+    progress=ttk.Progressbar(frame,mode='indeterminate');progress.grid(row=16,column=0,columnspan=3,sticky='ew',pady=(0,10))
+    details=tk.Text(frame,height=9 if synthetic else 5,wrap='word',state='disabled');details.grid(row=17,column=0,columnspan=3,sticky='nsew')
+    frame.rowconfigure(17,weight=1)
     if not synthetic:frame.rowconfigure(2,weight=2)
-    actions=ttk.Frame(frame);actions.grid(row=16,column=0,columnspan=3,sticky='ew',pady=(16,0))
+    actions=ttk.Frame(frame);actions.grid(row=18,column=0,columnspan=3,sticky='ew',pady=(16,0))
     closing=False
     surveyed={'source':None,'firmware':None}
     filled={'source':'','firmware':''}
@@ -654,7 +671,7 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
         selected_target = target.get()
         source.set(chosen_sources[selected_target])
         source_label.configure(text='Prepared 2.12 folder' if is_v212() else 'Game folder')
-        shown, hidden = (decrypted_widgets, voice_widgets) if is_v212() else (voice_widgets, decrypted_widgets)
+        shown, hidden = (decrypted_widgets + package_widgets, voice_widgets) if is_v212() else (voice_widgets, decrypted_widgets + package_widgets)
         for widget in shown:
             widget.grid()
         for widget in hidden:
@@ -737,6 +754,9 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
         plan_cache['shown']=output
         if not plan:return
         if is_v212():
+            remembered=plan.get('remembered') or {}
+            if not packages.get().strip() and remembered.get('package_folder'):
+                packages.set(remembered['package_folder'])
             return
         remembered=plan.get('remembered') or {}
         filled=False
@@ -751,7 +771,8 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
     def start():
         try:
             plan=update_plan()
-            options = ({'retail_target': _RETAIL_V212, 'decrypted_dir': decrypted.get().strip() or None}
+            options = ({'retail_target': _RETAIL_V212, 'decrypted_dir': decrypted.get().strip() or None,
+                        'package_folder': (packages.get().strip() or None) if use_packages.get() else ''}
                        if is_v212() else {})
             if plan:
                 controller.start(source.get().strip(),Path(parent.get()).expanduser(),ux.default_cache(),update=True,
@@ -871,7 +892,7 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
             if isinstance(widget,ttk.Label):widget.configure(wraplength=max(240,event.width-48))
     frame.bind('<Configure>',resize);window.protocol('WM_DELETE_WINDOW',close)
     if not synthetic:
-        for widget in decrypted_widgets:
+        for widget in decrypted_widgets + package_widgets:
             widget.grid_remove()
         target.trace_add('write', switch_target)
     if controller.blocked:append(controller.blocked)
@@ -879,7 +900,8 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
     if not synthetic:survey()
     return {'controller':controller,'source':source,'firmware':firmware,'parent':parent,'guide':guide_text,
             'guide_status':guide_status,'checks':checks,'survey':survey,'build':build,
-            'target':target,'decrypted':decrypted,'prepare':prepare_button}
+            'target':target,'decrypted':decrypted,'prepare':prepare_button,
+            'packages':packages,'use_packages':use_packages}
 
 
 class LocalBuildController(WizardController):

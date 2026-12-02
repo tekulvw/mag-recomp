@@ -58,6 +58,25 @@ class TargetMigrationTests(unittest.TestCase):
                 with self.assertRaisesRegex(InstallerError, 'target'):
                     updating.verify_app(app, host, output)
 
+    def test_update_keeps_or_explicitly_changes_additional_package_selection(self):
+        from contextlib import ExitStack
+        for request, expected in ((None, '/remembered/packages'), ('', ''), ('/new/packages', '/new/packages')):
+            with self.subTest(request=request), tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+                root = Path(temp); output = root / 'MAG'; output.mkdir()
+                app = make_pair(output, 'macos-arm64', 'old', 'retail-v2.12')
+                stack.enter_context(patch.object(player_build, '_manifest', return_value={'host': 'macos-arm64'}))
+                stack.enter_context(patch.object(player_build, 'host_key', return_value='macos-arm64'))
+                stack.enter_context(patch.object(player_build, 'readiness', return_value={'ready': True}))
+                stack.enter_context(patch.object(player_build, 'locate_v212_inputs', return_value={}))
+                stack.enter_context(patch.object(updating, 'running_reason', return_value=None))
+                stack.enter_context(patch.object(player_build, 'update_plan', return_value={
+                    'options': {}, 'remembered': {'package_folder': '/remembered/packages'},
+                    'from_version': 'old', 'to_version': 'new'}))
+                install = stack.enter_context(patch.object(player_build, 'install', return_value=output))
+                player_build.update(root, output, root / 'cache', source=root / 'original-base',
+                                    firmware=root / 'firmware', retail_target='retail-v2.12', package_folder=request)
+                self.assertEqual(install.call_args.kwargs['package_folder'], expected)
+
     def test_rebuild_inputs_are_required_and_rejected_updates_restore_the_old_pair(self):
         for host, _ in HOSTS:
             for _, typename, relative in REBUILD_INPUTS:

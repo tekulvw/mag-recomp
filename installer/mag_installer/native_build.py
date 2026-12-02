@@ -320,6 +320,10 @@ def preflight(config_path, output, token=None):
         for name in ('USRDIR/EBOOT.BIN', 'USRDIR/bin/mage_g.self', 'PARAM.SFO', 'USRDIR/run/mag/ps3/game.psarc.sdat'):
             _ordinary(data_root / name, False)
     inputs = [source, data_root, _ordinary(config_path, False)]
+    if config.get('package_folder'):
+        from .pkg_import import scan
+        scan(config['package_folder'], token)
+        inputs.append(_ordinary(config['package_folder'], True))
     for key in private_keys + ('python', 'cmake', 'ninja', 'git'):
         inputs.append(_ordinary(config[key], False))
     for key, value in config.get('ffmpeg', {}).items():
@@ -522,6 +526,9 @@ def install(config_path, output, resume=False, token=None, events=None, retry_lo
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 run_command([config['git'], 'clone', '--no-hardlinks', '--no-checkout', '--', sdk['path'], str(destination)], output, logs / f'clone-{role}.log', token, env, events, 'clone-' + role)
                 run_command([config['git'], '-C', str(destination), 'checkout', '--detach', sdk['revision']], output, logs / f'checkout-{role}.log', token, env, events, 'checkout-' + role)
+            if config.get('package_folder'):
+                from .pkg_import import prepare as import_packages
+                import_packages(config, workspace, token, events)
             plan = build_plan(config, workspace)
             if any(not stage['id'].replace('-', '').replace('_', '').isalnum() for stage in plan):
                 raise InstallerError('Invalid native stage identifier')

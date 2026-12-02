@@ -165,7 +165,11 @@ def _binding(inputs, record, token):
         for key, path in files.items():
             size, digest = file_digest(path, token)
             identities[key] = {'path': str(path.resolve()), 'size': size, 'sha256': digest}
-        return {'host': record['host'], 'kit': record['kit'], 'inputs': identities, 'retail_target': 'retail-v2.12'}
+        result = {'host': record['host'], 'kit': record['kit'], 'inputs': identities, 'retail_target': 'retail-v2.12'}
+        if inputs.get('package_folder'):
+            from .pkg_import import scan
+            result['additional_packages'] = scan(inputs['package_folder'], token)
+        return result
     disc = Path(inputs['disc_root'])
     files = {**{key: Path(inputs[key]) for key in ('eboot_elf', 'engine_elf', 'firmware')},
              **{name: disc / name for name in ('PARAM.SFO', 'USRDIR/EBOOT.BIN', 'USRDIR/bin/mage_g.self')}}
@@ -447,7 +451,7 @@ def _publish(output, build, status, name):
 
 
 def install(root, source, output, cache, token=None, events=None, retry=False, jobs=None, voice=None, firmware=None,
-            _update=None, retail_target='retail-v1.0', decrypted_dir=None):
+            _update=None, retail_target='retail-v1.0', decrypted_dir=None, package_folder=None):
     """firmware: the decrypted firmware module the player chose, else firmware/libsre.prx next to PS3_GAME.
     jobs: the compile job count the player chose (a number, or 'auto' for this computer's
     default); None uses the remembered choice or the default (build_jobs.py). Checked first.
@@ -534,7 +538,14 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
             raise InstallerError('Output and cache must be separate directories')
     token.check()
     events({'event': 'stage-start', 'stage': 'validate', 'message': 'Checking your game files'})
+    if package_folder and not v212:
+        raise InstallerError('Additional PKGs require --target retail-v2.12.')
     inputs = locate_v212_inputs(source, firmware, decrypted_dir) if v212 else locate_inputs(source, firmware)
+    if package_folder:
+        from .pkg_import import scan
+        package_folder = Path(package_folder).expanduser().absolute()
+        scan(package_folder, token)
+        inputs['package_folder'] = str(package_folder)
     record = _manifest(root)
     if v212 and record.get('retail_target') != retail_target:
         raise InstallerError('This installer carries the v1.0 source kit. Obtain the experimental 2.12 integration installer.')
@@ -765,7 +776,8 @@ def _remember(cache, source, output, host, inputs, binding, app, stages, started
         installs.record(cache, output, host=host, game_folder=str(source), firmware=str(inputs['firmware']),
                         firmware_copy=kept, version=app_version(app, host), build_seconds=round(now - started, 1),
                         stage_seconds=durations, peak_build_bytes=peak,
-                        **({'retail_target': inputs['retail_target'], 'decrypted_dir': str(Path(inputs['eboot_elf']).parents[1])}
+                        **({'retail_target': inputs['retail_target'], 'decrypted_dir': str(Path(inputs['eboot_elf']).parents[1]),
+                            'package_folder': inputs.get('package_folder')}
                            if inputs.get('retail_target') == 'retail-v2.12' else {}))
     except (OSError, InstallerError, KeyError, TypeError) as exc:
         events({'event': 'install-record-failed',
@@ -1051,7 +1063,7 @@ def _prepare_update_folder(build, output, binding, token, events):
 
 
 def update(root, output, cache, source=None, firmware=None, token=None, events=None, jobs=None, voice=None,
-           restore_previous=False, retail_target='retail-v1.0', decrypted_dir=None):
+           restore_previous=False, retail_target='retail-v1.0', decrypted_dir=None, package_folder=None):
     """Update the MAG folder output in place, or (restore_previous) put back the previous app kept
     by the last update. Only the app folder is replaced; game/, home/ and logs/ stay as they are.
 
@@ -1112,6 +1124,10 @@ def update(root, output, cache, source=None, firmware=None, token=None, events=N
         with _session_guard(output, host, events):
             if retail_target == 'retail-v2.12':
                 remembered = plan.get('remembered') or {}
+                if package_folder is None:
+                    package_folder = remembered.get('package_folder')
+                    if package_folder is None and (output / 'game/additional-packages.json').exists():
+                        raise InstallerError('Select the original local PKG folder with --packages, or explicitly use --no-packages. The current MAG was not changed.')
                 if source is None:
                     if remembered.get('retail_target') == retail_target:
                         source = Path(remembered['game_folder'])
@@ -1155,7 +1171,8 @@ def update(root, output, cache, source=None, firmware=None, token=None, events=N
                            _update={'environ': environ, 'voice': kept_voice, 'prepare': prepare, 'swap': swap,
                                     'after_tools': lambda: updating.check_space(output, peak, app_bytes,
                                                                                 updating.workspace_bytes(build))},
-                           **({'retail_target': retail_target, 'decrypted_dir': decrypted_dir} if retail_target != 'retail-v1.0' else {}))
+                           **({'retail_target': retail_target, 'decrypted_dir': decrypted_dir,
+                               'package_folder': package_folder} if retail_target != 'retail-v1.0' else {}))
 
 
 def _restore_previous(output, build, host, cache, write, token, events):

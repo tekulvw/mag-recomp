@@ -57,6 +57,7 @@
     "mag_installer/native_v212.py",
     "mag_installer/native_package_target.py",
     "mag_installer/native_dlc.py",
+    "mag_installer/pkg_import.py",
     "profiles/retail-v2.12-updates.json"
   ],
   "excludes": [

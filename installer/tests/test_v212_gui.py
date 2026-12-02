@@ -48,6 +48,18 @@ class Retail212GuiControllerTests(unittest.TestCase):
         self.assertEqual(dispatched, [(self.root, self.installation, self.cache,
                                       'retail-v2.12', self.decrypted)] * 2)
 
+    def test_generic_package_selection_reaches_build_and_update(self):
+        calls = []
+        def run(*args, **kwargs):
+            calls.append(kwargs['package_folder']); return args[2]
+        controller = self.controller(installer=run, updater=run)
+        for update in (False, True):
+            controller.start(self.installation, self.root, self.cache, update=update,
+                             retail_target='retail-v2.12', package_folder=self.local)
+            self.finish(controller)
+            self.assertEqual(controller.state, 'complete')
+        self.assertEqual(calls, [self.local, self.local])
+
     def test_preparation_returns_decryption_commands_without_dispatching_build(self):
         commands = ['rpcs3 --decrypt EBOOT.BIN', 'rpcs3 --decrypt mage_g.self',
                     'rpcs3 --decrypt libpace_g.sprx']
@@ -133,8 +145,11 @@ class Retail212WizardWindowTests(unittest.TestCase):
                         'decrypted_directory': str(prepared) + '-decrypted',
                         'decryption': {'commands': [command]}}
 
+            builds = []
+            def build(*args, **kwargs):
+                builds.append(kwargs.get('package_folder')); return args[2]
             controller = PlayerBuildController(root, readiness=lambda _root: {'ready': True},
-                                               preparer=prepare, detector=lambda: Detection('linux'))
+                                               preparer=prepare, installer=build, detector=lambda: Detection('linux'))
             window = tk.Tk()
             try:
                 with patch.object(gui.ux, 'default_cache', return_value=root / 'cache'), \
@@ -151,5 +166,13 @@ class Retail212WizardWindowTests(unittest.TestCase):
                     self.assertEqual(widgets['source'].get(), str(disc))
                     widgets['target'].set('Retail 2.12 (experimental)')
                     self.assertEqual(widgets['source'].get(), str(prepared))
+                    widgets['packages'].set(str(local))
+                    widgets['build'].invoke()
+                    self.assertTrue(wait_for(lambda: controller.state == 'complete', window.update))
+                    self.assertEqual(builds, [local])
+                    widgets['use_packages'].set(False)
+                    widgets['build'].invoke()
+                    self.assertTrue(wait_for(lambda: controller.state == 'complete', window.update))
+                    self.assertEqual(builds, [local, ''])
             finally:
                 window.destroy()

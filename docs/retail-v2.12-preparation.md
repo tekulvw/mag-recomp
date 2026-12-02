@@ -120,6 +120,26 @@ not a successful boot, original-server availability or native 2.12 compatibility
 Keep the installation and original inputs private. Back up the five input files and
 their checksum manifest separately from the original disc.
 
+## Additional local PKG folder
+
+The installer accepts `build --target retail-v2.12 --packages /path/to/packages`
+and the equivalent wizard field. Native build recipes use:
+
+```json
+"package_folder": "/path/to/packages"
+```
+
+Every immediate local PKG is inspected and extracted with the pinned helper into
+private staging. Packages apply by filename, case insensitive; later packages
+replace earlier game data in the new BCUS98110 HDD `USRDIR`. Exact executable
+inputs and package-level metadata remain protected. The original base and PKGs
+are preserved. Import happens before compilation; the final overlay happens after
+base verification and records its additions/replacements in
+`game/additional-packages.json`. There is no game-content download provider.
+See the [installer guide](../installer/README.md#additional-local-pkgs) for ordering,
+update continuity and supported input boundaries. The older extracted-package
+recipe below remains supported.
+
 ## Include the Interdiction and Escalation mission packs
 
 The base update above does not contain the DLC map archives. A complete mission-pack
