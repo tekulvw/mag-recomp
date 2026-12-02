@@ -31,6 +31,7 @@ class NativeKitTests(unittest.TestCase):
         self.git('-C',str(sdk),'add','runtime.txt')
         self.git('-C',str(sdk),'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','fixture')
         revision=self.git('-C',str(sdk),'rev-parse','HEAD').strip()
+        self.git('-C',str(sdk),'tag','fixture',revision)
         return source,{role:{'path':str(sdk),'revision':revision} for role in ROLES}
 
     def git(self,*args):
@@ -78,7 +79,30 @@ class NativeKitTests(unittest.TestCase):
             for role, record in sdks.items():
                 self.assertEqual(self.git('-C', str(extracted / 'sdks' / role), 'rev-parse', 'HEAD').strip(),
                                  record['revision'])
+                if role != 'runtime-v212':
+                    # The 2.12 generator checks the declared tag again after the
+                    # installer clones the embedded SDK into its build workspace.
+                    cloned = root / ('workspace-' + role)
+                    self.git('clone', '--quiet', '--no-hardlinks', '--no-checkout',
+                             str(extracted / 'sdks' / role), str(cloned))
+                    self.assertEqual(self.git('-C', str(cloned), 'rev-parse',
+                                              'refs/tags/fixture^{commit}').strip(), record['revision'])
             self.assertNotEqual(sdks['runtime']['revision'], revision)
+
+    def test_refuses_primary_tag_that_names_a_different_commit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve(); source, sdks = self.fixture(root)
+            sdk = root / 'sdk'
+            (sdk / 'runtime.txt').write_text('another commit\n')
+            self.git('-C', str(sdk), '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                     'commit', '-qam', 'another commit')
+            wrong = self.git('-C', str(sdk), 'rev-parse', 'HEAD').strip()
+            self.git('-C', str(sdk), 'tag', '-f', 'fixture', wrong)
+            pins = {r: {'commit': s['revision'], 'tag': 'fixture'} for r, s in sdks.items()}
+            with patch('mag_installer.native_kit.validate_source_tree', return_value=pins):
+                with self.assertRaisesRegex(InstallerError, 'tag fixture'):
+                    native_kit.prepare(source, sdks, root / 'kit.tar.gz')
+            self.assertFalse((root / 'kit.tar.gz').exists())
 
     def test_prepares_only_curated_source_and_shallow_pinned_sdks(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -149,7 +173,7 @@ class NativeKitTests(unittest.TestCase):
             pins['lifter-ppu']['splice_after']={'tag':'mag-recomp/lifter-fixture','commit':fixed}
             pins['lifter-ppu']['splice_after']['commit']=sdks['lifter-ppu']['revision']
             with patch('mag_installer.native_kit.validate_source_tree',return_value=pins):
-                with self.assertRaisesRegex(InstallerError,'does not name its pinned splice commit'):
+                with self.assertRaisesRegex(InstallerError,'does not name its pinned commit'):
                     native_kit.prepare(source,sdks,root/'refused.tar.gz')
 
     def test_owned_git_operations_disable_background_maintenance_before_archiving(self):

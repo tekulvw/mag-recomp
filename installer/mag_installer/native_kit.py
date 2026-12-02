@@ -134,13 +134,15 @@ def prepare(source_tree, sdks, output_archive, token=None, events=None, retail_t
             _git([git,'-C',str(clone),'-c','advice.detachedHead=false','checkout','--quiet','--detach',sdk['revision']],temp,env,token)
             if _git([git,'-C',str(clone),'rev-parse','HEAD'],temp,env,token) != sdk['revision']:
                 raise InstallerError(f'SDK {role} checkout identity mismatch')
-            # Further pinned commits read from this checkout by revision (the
-            # PPU splices' fixed lifters): pack each with its tag.
-            for extra in splice_pins(pins[role]):
+            # Generators validate their primary tag again at lift time. Keep it
+            # as well as the PPU splices' further tagged commits; commit-only
+            # runtime roles deliberately have no primary tag to copy.
+            tagged = ([pins[role]] if pins[role].get('tag') else []) + splice_pins(pins[role])
+            for extra in tagged:
                 ref='refs/tags/'+extra['tag']
                 _git([git,'-C',str(clone),'-c','protocol.file.allow=always','fetch','--quiet','--no-tags','--depth=1','--',str(sdk['path']),'+'+ref+':'+ref],temp,env,token)
                 if _git([git,'-C',str(clone),'rev-parse','--verify','--quiet',ref+'^{commit}'],temp,env,token) != extra['commit']:
-                    raise InstallerError(f"SDK {role} tag {extra['tag']} does not name its pinned splice commit")
+                    raise InstallerError(f"SDK {role} tag {extra['tag']} does not name its pinned commit")
             tracked=_git([git,'-C',str(clone),'ls-files','--stage'],temp,env,token)
             if any(line.startswith('160000 ') for line in tracked.splitlines()):
                 raise InstallerError(f'SDK {role} contains submodules; a complete curated source kit is required')
