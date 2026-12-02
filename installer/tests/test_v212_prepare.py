@@ -62,7 +62,7 @@ class PreparationTests(unittest.TestCase):
                         'update_pkg': pkg_row, 'settings_source': disc_rows[1]['path'],
                         'pkg_extractor_sha256': hashlib.sha256(extractor.read_bytes()).hexdigest()}
         (self.source / 'profiles/retail-v2.12-inputs.json').write_text(json.dumps(self.profile))
-        catalog = {'schema': 1, 'target': 'retail-v2.12', 'base_url': 'https://example.invalid/',
+        catalog = {'schema': 1, 'target': 'retail-v2.12',
                    'update_pkg': pkg_row, 'patches': patches}
         (self.resources / 'profiles/retail-v2.12-updates.json').write_text(json.dumps(catalog))
         # Network/catalog policy is tested by test_game_updates. Inject only
@@ -88,6 +88,14 @@ class PreparationTests(unittest.TestCase):
         self.assertEqual(result['state'], 'decryption-required')
         self.assertFalse(result['native_accepted'])
         self.assertIn('libpace_g.sprx', json.dumps(result['decryption']))
+
+    def test_missing_local_folder_fails_before_source_or_tool_acquisition(self):
+        with patch.object(v212_prepare, 'source_context', side_effect=AssertionError('unexpected source acquisition')):
+            with self.assertRaisesRegex(InstallerError, 'local update folder'):
+                v212_prepare.prepare(self.resources, self.disc, self.base / 'installation',
+                                     self.base / 'cache')
+        self.assertFalse((self.base / 'cache').exists())
+        self.assertFalse((self.base / 'installation').exists())
 
     def test_verified_layout_reused_but_tampered_layout_refused(self):
         self.prepare()

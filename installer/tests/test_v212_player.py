@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, redirect_stderr
 from unittest.mock import patch
 
 from mag_installer import native_kit, player_build
@@ -25,7 +25,7 @@ class PlayerTargetTests(unittest.TestCase):
             return event
         output = io.StringIO()
         with patch('mag_installer.v212_prepare.prepare', side_effect=prepared), redirect_stdout(output):
-            self.assertEqual(main(['prepare-v212', '--disc', '/disc', '--output', '/prepared', '--human']), 0)
+            self.assertEqual(main(['prepare-v212', '--disc', '/disc', '--output', '/prepared', '--updates', '/updates', '--human']), 0)
         for command in event['decryption']['commands']:
             self.assertIn(command, output.getvalue())
         self.assertIn('/prepared-decrypted', output.getvalue())
@@ -36,6 +36,15 @@ class PlayerTargetTests(unittest.TestCase):
             self.assertEqual(main(['prepare-v212', '--disc', '/disc', '--output', '/prepared', '--updates', '/updates']), 0)
         self.assertEqual(prepare.call_args.args[1:3], (Path('/disc'), Path('/prepared')))
         self.assertEqual(prepare.call_args.kwargs['local_dir'], Path('/updates'))
+
+    def test_prepare_cli_requires_explicit_local_update_folder(self):
+        error = io.StringIO()
+        with patch('mag_installer.v212_prepare.prepare') as prepare, redirect_stderr(error):
+            with self.assertRaises(SystemExit) as failure:
+                main(['prepare-v212', '--disc', '/disc', '--output', '/prepared'])
+        self.assertEqual(failure.exception.code, 2)
+        self.assertIn('--updates', error.getvalue())
+        prepare.assert_not_called()
 
     def test_explicit_target_passes_prepared_directory_without_changing_v1_cli(self):
         with patch('mag_installer.player_build.update_plan', return_value=None), \

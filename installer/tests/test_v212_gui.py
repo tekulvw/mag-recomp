@@ -58,7 +58,7 @@ class Retail212GuiControllerTests(unittest.TestCase):
             self.assertEqual((root, disc, output, cache, local_dir),
                              (self.root, self.disc, self.installation, self.cache, self.local))
             token.check()
-            events({'event': 'download', 'bytes': 10, 'total': 10})
+            events({'event': 'local-copy', 'name': 'synthetic.pkg', 'bytes': 10, 'total': 10})
             result = {'state': 'decryption-required', 'installation': str(output),
                       'decrypted_directory': str(self.decrypted), 'decryption': {'commands': commands}}
             events({'event': 'v212-prepared', **result})
@@ -68,9 +68,16 @@ class Retail212GuiControllerTests(unittest.TestCase):
         controller.start_prepare(self.disc, self.installation, self.cache, local_dir=self.local)
         events = self.finish(controller)
         self.assertEqual(controller.state, 'decryption-required')
-        self.assertEqual([event['event'] for event in events], ['download', '_prepared'])
+        self.assertEqual([event['event'] for event in events], ['local-copy', '_prepared'])
         self.assertEqual(events[-1]['result']['decryption']['commands'], commands)
         self.assertEqual(events_thread, [controller.worker])
+
+    def test_missing_update_selection_never_starts_a_preparation_worker(self):
+        controller = self.controller(preparer=lambda *args, **kwargs: self.fail('unexpected preparation'))
+        for selection in (None, '', '   '):
+            with self.subTest(selection=selection), self.assertRaisesRegex(InstallerError, 'local update folder'):
+                controller.start_prepare(self.disc, self.installation, self.cache, local_dir=selection)
+        self.assertFalse(controller.busy)
 
     def test_preparation_cancellation_releases_worker_and_does_not_publish_result(self):
         entered = threading.Event()
@@ -83,7 +90,7 @@ class Retail212GuiControllerTests(unittest.TestCase):
             token.check()
 
         controller = self.controller(preparer=prepare)
-        controller.start_prepare(self.disc, self.installation, self.cache)
+        controller.start_prepare(self.disc, self.installation, self.cache, local_dir=self.local)
         try:
             self.assertTrue(entered.wait(5))
             self.assertFalse(controller.request_close())
@@ -98,7 +105,7 @@ class Retail212GuiControllerTests(unittest.TestCase):
             raise InstallerError('Use a folder containing the matching update files.')
 
         controller = self.controller(preparer=prepare)
-        controller.start_prepare(self.disc, self.installation, self.cache)
+        controller.start_prepare(self.disc, self.installation, self.cache, local_dir=self.local)
         self.finish(controller)
         self.assertEqual(controller.state, 'failed')
         self.assertIn('matching update files', controller.error)

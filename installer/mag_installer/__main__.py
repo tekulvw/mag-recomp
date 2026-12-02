@@ -10,6 +10,7 @@ from .distribution import bundle
 from .model import InstallerError, Profile, host_key
 from .pipeline import install
 from .safety import Cancellation, Cancelled, validate_inputs
+from .ux import TOOL_TITLE, TOOL_DESCRIPTION, LOCAL_FILES_NOTICE
 
 
 def resource_root():
@@ -34,7 +35,7 @@ def main(argv=None):
     if sys.version_info < (3, 11):
         print('MAG installer source requires Python 3.11 or newer. Use a supported Python or a bundled player release.', file=sys.stderr)
         return 2
-    parser = argparse.ArgumentParser(description='MAG player installer. Open the wizard for automatic tool downloads, local compilation and app packaging. Use wizard --synthetic for the labelled demonstration.')
+    parser = argparse.ArgumentParser(description=f'{TOOL_TITLE}. {TOOL_DESCRIPTION} {LOCAL_FILES_NOTICE} Open the wizard for local preparation and compilation; use wizard --synthetic for the labelled demonstration.')
     def presentation(command, suppress=False):
         mode = command.add_mutually_exclusive_group()
         default = argparse.SUPPRESS if suppress else None
@@ -92,11 +93,11 @@ def main(argv=None):
     guide.add_argument('--source', type=Path, help='Check this game folder instead of the one found')
     guide.add_argument('--firmware', type=Path, help='Check this firmware module (libsre.prx) instead of the one found')
     guide.add_argument('--time-limit', type=float, default=None, help='Seconds to spend looking for RPCS3 (default 3)')
-    preparation = commands.add_parser('prepare-v212', help='Download or reuse the five verified update files and prepare a separate 2.12 installation')
+    preparation = commands.add_parser('prepare-v212', help='Verify five local update files and prepare a separate 2.12 installation; no game-content downloads')
     presentation(preparation, True)
     preparation.add_argument('--disc', type=Path, required=True, help='Original BCUS98110 disc root containing PS3_DISC.SFB and PS3_GAME')
     preparation.add_argument('--output', type=Path, required=True, help='New separate installation directory, or the same verified directory to reuse')
-    preparation.add_argument('--updates', type=Path, help='Use the original PKG and four PSARCs from this local folder instead of S3')
+    preparation.add_argument('--updates', type=Path, required=True, help='Local folder containing the original PKG and four PSARCs; game files are never downloaded')
     preparation.add_argument('--cache', type=Path)
     reuse = commands.add_parser('build-cache', help='Show, limit or clear the build cache that lets later builds reuse earlier work')
     presentation(reuse, True)
