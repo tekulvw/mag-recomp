@@ -341,5 +341,6 @@ def stage(files, metadata, game, token, events=None):
         record = metadata['files'][name]
         events({'event': 'package-file-staged', 'name': name, 'action': record['action'],
                 'message': f'{record["action"].capitalize()} game data: {name} ({record["package"]})'})
-    contained(game, RECEIPT).write_text(json.dumps(metadata, indent=2) + '\n', encoding='utf-8')
+    # Runtime metadata hashes these exact UTF-8/LF bytes on every platform.
+    contained(game, RECEIPT).write_bytes((json.dumps(metadata, indent=2) + '\n').encode('utf-8'))
     return len(files)

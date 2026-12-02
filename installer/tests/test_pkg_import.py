@@ -7,6 +7,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from mag_installer import pkg_import
 from mag_installer.model import InstallerError
@@ -172,7 +173,14 @@ class PackageImportTests(unittest.TestCase):
         config = {'retail_target': 'retail-v2.12', 'package_folder': str(self.folder)}
         inputs = load_package_inputs(config, workspace, 'MagRecomp', self.token)
         game = self.root / 'packaged-game'
-        stage_update(inputs, game, self.token)
+        original_write = Path.write_text
+        def windows_text_default(path, data, *args, **kwargs):
+            kwargs.setdefault('newline', '\r\n')
+            return original_write(path, data, *args, **kwargs)
+        # Reproduce Windows text-mode translation even on Unix test hosts.
+        with patch.object(Path, 'write_text', windows_text_default):
+            stage_update(inputs, game, self.token)
+        self.assertNotIn(b'\r\n', (game / pkg_import.RECEIPT).read_bytes())
         self.assertEqual((game / HDD / 'game.psarc.sdat').read_bytes(), b'modified game data')
         self.assertEqual((installation / HDD / 'game.psarc.sdat').read_bytes(), b'synthetic disc')
         self.assertEqual(inputs.runtime_metadata['additional_packages'][0]['name'], 'a.pkg')
