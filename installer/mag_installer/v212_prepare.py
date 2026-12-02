@@ -146,14 +146,15 @@ def _stage_decryption(module, profile, installation, token):
 
 
 def prepare(root, disc, output, cache, *, local_dir=None, pkg_extractor=None, token=None, events=None):
-    from .game_updates import acquire_updates
+    from .game_updates import acquire_updates, local_update_directory
     token = token or Cancellation(); events = events or (lambda event: None)
     token.check()
+    local_dir = local_update_directory(local_dir)
     disc, output, cache = [Path(p).expanduser().absolute() for p in (disc, output, cache)]
     if disc.name == 'PS3_GAME': disc = disc.parent
     # Resolve aliases for overlap checks before the source-kit loader or cache
     # can create anything. Each writable tree stays separate from user inputs.
-    inputs = [disc] + ([Path(local_dir).expanduser().absolute()] if local_dir is not None else [])
+    inputs = [disc, local_dir]
     writable = [output, decrypted_directory(output), cache]
     for index, destination in enumerate(writable):
         for other in inputs + writable[index + 1:]:
@@ -167,7 +168,7 @@ def prepare(root, disc, output, cache, *, local_dir=None, pkg_extractor=None, to
     with source_context(root, cache, token, events) as (source, default_extractor):
         module, profile = load_preparer(source, token, events, cache)
         try:
-            # Reject wrong/missing disc inputs before download, even when the
+            # Reject wrong/missing disc inputs before preparation, even when the
             # old installer retained only PS3_GAME without PS3_DISC.SFB.
             module.validate_files(disc, profile['disc_files'])
             with _exclusive_lock(output.with_name('.' + output.name + '.v212-lock'), True, events):

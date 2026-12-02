@@ -4,6 +4,19 @@ import os
 import sys
 
 
+TOOL_TITLE = 'MAG local preparation and research tool'
+TOOL_DESCRIPTION = (
+    'Inspect supported MAG game files, verify update and DLC inputs, and build a '
+    'separate installation for personal use. Preparation preserves your original '
+    'files and records the inputs used. Research references document package '
+    'provenance and version history.'
+)
+LOCAL_FILES_NOTICE = (
+    'Supply game, update and DLC files locally. The installer does not download '
+    'game content. Project source and build tools may be downloaded separately.'
+)
+
+
 def default_cache() -> Path:
     if sys.platform == 'win32':
         return Path(os.environ.get('LOCALAPPDATA', str(Path.home() / 'AppData/Local'))) / 'MAG Installer/Cache'
@@ -76,6 +89,8 @@ def format_event(event: dict) -> str:
         return 'Local build complete. Open the output folder to inspect the result.'
     if name == 'publish-start':
         return 'Finishing output'
+    if name == 'local-copy':
+        return f'Copying local update {event["name"]}: {size_text(event["bytes"])} / {size_text(event["total"])}'
     if 'download' in name:
         received = event.get('bytes', event.get('received', event.get('downloaded', 0)))
         return f'Downloading {event.get("tool", "tools")}: {size_text(received)}' + (f' / {size_text(event["total"])}' if event.get('total') else '')

@@ -313,6 +313,8 @@ class PlayerBuildController(WizardController):
             raise InstallerError('An operation is already running')
         if not str(disc or '').strip() or not str(output or '').strip():
             raise InstallerError('Choose the original MAG disc folder and a preparation location.')
+        if local_dir is None or not str(local_dir).strip():
+            raise InstallerError('Choose a local update folder containing the original PKG and four PSARCs.')
         self.error = ''
         self.token = token = Cancellation()
         self.state = 'preparing'
@@ -327,7 +329,7 @@ class PlayerBuildController(WizardController):
                 if prepare is None:
                     from .v212_prepare import decryption_guide, prepare
                 result = prepare(self.root, Path(disc).expanduser(), Path(output).expanduser(),
-                                 Path(cache).expanduser(), local_dir=Path(local_dir).expanduser() if local_dir else None,
+                                 Path(cache).expanduser(), local_dir=Path(local_dir).expanduser(),
                                  token=token, events=report)
                 token.check()
                 if self._preparer is None and self.detection and self.detection.rpcs3:
@@ -446,8 +448,8 @@ def _choose_v212_inputs(window, original_disc, install_parent):
     frame = ttk.Frame(dialog, padding=16)
     frame.pack(fill='both', expand=True)
     frame.columnconfigure(1, weight=1)
-    ttk.Label(frame, text='Choose your original MAG disc and a location for the prepared files. '
-              'Leave the local update folder blank to download the required update files.',
+    ttk.Label(frame, text='Choose your original MAG disc, the local folder containing the original update PKG '
+              'and four PSARCs, and a location for the prepared files. Game files are never downloaded.',
               wraplength=520).grid(row=0, column=0, columnspan=3, sticky='w', pady=(0, 12))
     disc = tk.StringVar(value=original_disc)
     destination = tk.StringVar(value=install_parent)
@@ -460,7 +462,7 @@ def _choose_v212_inputs(window, original_disc, install_parent):
             variable.set(chosen)
 
     for row, (label, variable) in enumerate((
-        ('Original MAG disc', disc), ('Prepare inside', destination), ('Local update folder (optional)', local),
+        ('Original MAG disc', disc), ('Prepare inside', destination), ('Local update folder', local),
     ), 1):
         ttk.Label(frame, text=label).grid(row=row, column=0, sticky='w', padx=(0, 8), pady=4)
         ttk.Entry(frame, textvariable=variable, width=38).grid(row=row, column=1, sticky='ew')
@@ -472,11 +474,11 @@ def _choose_v212_inputs(window, original_disc, install_parent):
 
     def submit():
         nonlocal result
-        if not disc.get().strip() or not destination.get().strip():
-            validation.set('Choose the original disc and where to prepare the update.')
+        if not disc.get().strip() or not destination.get().strip() or not local.get().strip():
+            validation.set('Choose the original disc, local update folder and where to prepare the update.')
             return
         result = (disc.get().strip(), Path(destination.get().strip()).expanduser() / 'MAG-2.12-data',
-                  local.get().strip() or None)
+                  local.get().strip())
         dialog.destroy()
 
     actions = ttk.Frame(frame)
@@ -506,8 +508,8 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
     window.geometry(f'860x{height}');window.minsize(680,600)
     frame=ttk.Frame(window,padding=24);frame.pack(fill='both',expand=True)
     frame.columnconfigure(1,weight=1)
-    ttk.Label(frame,text='Installer demonstration' if synthetic else 'Build MAG',font=('TkDefaultFont',22,'bold')).grid(row=0,column=0,columnspan=3,sticky='w',pady=(0,12))
-    intro=('SYNTHETIC ONLY. Uses sample text; no game is built or playable.' if synthetic else 'Choose your game files and installation location. Build MAG handles the required tools and build steps automatically.')
+    ttk.Label(frame,text='Installer demonstration' if synthetic else ux.TOOL_TITLE,wraplength=760,font=('TkDefaultFont',22,'bold')).grid(row=0,column=0,columnspan=3,sticky='w',pady=(0,12))
+    intro=('SYNTHETIC ONLY. Uses sample text; no game is built or playable.' if synthetic else f'{ux.TOOL_DESCRIPTION}\n\n{ux.LOCAL_FILES_NOTICE}')
     ttk.Label(frame,text=intro,wraplength=760).grid(row=1,column=0,columnspan=3,sticky='w',pady=(0,12))
     source=tk.StringVar();parent=tk.StringVar(value=str(ux.default_parent()));firmware=tk.StringVar()
     target = tk.StringVar(value=_V1_LABEL)

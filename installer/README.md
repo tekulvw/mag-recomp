@@ -1,21 +1,35 @@
 # MAG installer
 
+> **MAG local preparation and research tool**
+>
+> Inspect supported MAG game files, verify update and DLC inputs, and build a
+> separate installation for personal use. Preparation preserves your original
+> files and records the inputs used. Research references document package
+> provenance and version history.
+>
+> **Local game files only.** Supply game, update and DLC files locally. The
+> installer does not download game content. Project source and build tools may
+> be downloaded separately.
+
 The 2.12 integration branch also offers **Prepare 2.12…** and an explicit
-**Retail 2.12 (experimental)** selection. It downloads the original official
-update PKG and four installed PSARCs directly from the maintained AWS S3 URLs,
-or accepts identical local files. Each file is checked against shipped sizes
-and SHA-256 values. Interrupted transfers resume with a complete final digest
-check. No AWS login or credentials are needed once anonymous reads are enabled.
-The bucket currently requires its owner to enable those reads.
+**Retail 2.12 (experimental)** selection. Select a local folder containing the
+original update PKG and four patch PSARCs. Each file is checked against shipped
+sizes and SHA-256 values before preparation. Missing files are reported by name;
+there is no download fallback. The catalog records file identities and patch
+relationships, with no game-content download location.
 
 Preparation retains the original disc and HDD update separately. Choose the
 original disc root containing both `PS3_GAME` and `PS3_DISC.SFB`; an older MAG
 folder holding only `PS3_GAME` needs the missing original disc metadata supplied
 from the user's copy. The installer does not invent it or modify the original.
+A previously verified local cache can avoid copying the update files again, but
+an explicitly selected folder with matching originals is still required.
+Interdiction and Escalation DLC use the existing [local DLC recipe](../docs/retail-v2.12-preparation.md#include-the-interdiction-and-escalation-mission-packs);
+complete local DLC inputs are verified separately and are never fetched.
 
 ```sh
-mag-installer prepare-v212 --disc /path/to/original-disc --output /path/to/MAG-2.12-data
-# Offline alternative: add --updates /path/to/five-update-files
+mag-installer prepare-v212 --disc /path/to/original-disc \
+  --updates /path/to/five-update-files --output /path/to/MAG-2.12-data
 ```
 
 The wizard prints copyable RPCS3 commands for three independent copies in

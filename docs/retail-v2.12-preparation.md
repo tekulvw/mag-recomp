@@ -5,6 +5,11 @@ local inputs. It verifies all 355 original disc files, all 15 official update fi
 the four patch PSARCs and their embedded dependency chain. The result is an offline
 verified layout at APP_VER `02.12`, content level `489979`.
 
+The installer also requires local game inputs: `prepare-v212 --updates` selects
+an existing folder containing the original update PKG and all four patch archives.
+It does not download game, update or DLC content. Project-source and build-tool
+acquisition is separate; optional DLC continues to use complete local inputs.
+
 **Native execution of 2.12 is not supported yet.** This tool does not change v1.0
 build profiles, decrypt/lift executables, configure an emulator or boot the game.
 No PS3 or access to the former game download servers is needed for this preparation.

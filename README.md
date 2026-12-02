@@ -10,6 +10,17 @@ target; Windows x86_64 and Linux x86_64 builds use Vulkan.
 > copy, and everything generated from them stays on your machine. Read the full [legal notice](NOTICE.md)
 > before using this project.
 
+> **MAG local preparation and research tool**
+>
+> Inspect supported MAG game files, verify update and DLC inputs, and build a
+> separate installation for personal use. Preparation preserves your original
+> files and records the inputs used. Research references document package
+> provenance and version history.
+>
+> **Local game files only.** Supply game, update and DLC files locally. The
+> installer does not download game content. Project source and build tools may
+> be downloaded separately.
+
 ## Support
 
 Questions, install problems and play sessions: join the [MAG Recomp Discord](https://discord.gg/HBB95hUQ5f).
@@ -61,7 +72,9 @@ Metal renderer. Settings survive updates and rebuilds.
 
 ## For players
 
-You build MAG on your own computer from your own copy; nothing game-derived is ever downloaded.
+You build MAG on your own computer from your own local game files. The installer
+does not download game content; automatic downloads are limited to project source
+and build tools.
 
 1. **Get the installer** for your system (macOS on Apple Silicon, Windows 10/11 x86_64, or Ubuntu
    24.04+ x86_64) from a release, or from the build you were given.
