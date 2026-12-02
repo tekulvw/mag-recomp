@@ -54,6 +54,21 @@ class PlayerTargetTests(unittest.TestCase):
         self.assertEqual(build.call_args.kwargs['retail_target'], 'retail-v2.12')
         self.assertEqual(build.call_args.kwargs['decrypted_dir'], Path('/decrypted'))
 
+    def test_generic_package_folder_and_explicit_removal_reach_player_build(self):
+        with patch('mag_installer.player_build.update_plan', return_value=None), \
+             patch('mag_installer.player_build.install') as build, redirect_stdout(io.StringIO()):
+            self.assertEqual(main(['build', '--source', '/prepared', '--output', '/MAG',
+                                   '--target', 'retail-v2.12', '--packages', '/packages']), 0)
+        self.assertEqual(build.call_args.kwargs['package_folder'], Path('/packages'))
+        with patch('mag_installer.player_build.update') as update, redirect_stdout(io.StringIO()):
+            self.assertEqual(main(['update', '--output', '/MAG', '--target', 'retail-v2.12', '--no-packages']), 0)
+        self.assertEqual(update.call_args.kwargs['package_folder'], '')
+
+    def test_v1_cannot_select_additional_packages(self):
+        with patch('mag_installer.player_build.install') as build, redirect_stderr(io.StringIO()):
+            self.assertEqual(main(['build', '--source', '/disc', '--output', '/MAG', '--packages', '/packages']), 2)
+        build.assert_not_called()
+
     def test_v212_inputs_use_updated_executables_and_primary_pace(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp); install = root / 'installation'; decrypted = root / 'decrypted'

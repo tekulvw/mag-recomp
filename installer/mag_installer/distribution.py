@@ -29,7 +29,7 @@ SHIPPABLE_FILES = (
     'mag_installer/rpcs3_detect.py', 'mag_installer/input_guide.py', 'mag_installer/console.py',
     'mag_installer/update.py', 'mag_installer/installs.py', 'mag_installer/minisign.py',
     'mag_installer/game_updates.py', 'mag_installer/v212_prepare.py',
-    'mag_installer/native_v212.py', 'mag_installer/native_package_target.py', 'mag_installer/native_dlc.py',
+    'mag_installer/native_v212.py', 'mag_installer/native_package_target.py', 'mag_installer/native_dlc.py', 'mag_installer/pkg_import.py',
     'profiles/retail-v2.12-updates.json',
     'profiles/mag-unconfigured.json', 'profiles/synthetic-demonstration.json',
     'docs/design.md', 'docs/testing.md', 'docs/profile-format.md',

@@ -1,5 +1,6 @@
 """Resolve and verify the common desktop package ingredients for one retail target."""
 from dataclasses import dataclass, field
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -32,6 +33,8 @@ class PackageInputs:
     installed_files: dict = field(default_factory=dict)
     dlc_files: dict = field(default_factory=dict)
     dlc_metadata: dict = field(default_factory=dict)
+    package_files: dict = field(default_factory=dict)
+    package_metadata: dict = field(default_factory=dict)
     pace_prx: Path = None
     pace_sha256: str = ''
     installation_receipt_sha256: str = ''
@@ -50,6 +53,10 @@ class PackageInputs:
                     pace_prx_sha256=self.pace_sha256)
         if self.dlc_metadata:
             result['optional_dlc'] = self.dlc_metadata
+        if self.package_metadata:
+            result['additional_packages'] = self.package_metadata['packages']
+            result['package_overlay_sha256'] = hashlib.sha256(
+                (json.dumps(self.package_metadata, indent=2) + '\n').encode()).hexdigest()
         return result
 
     def supervisor_config(self, wide_literal=None):
@@ -172,7 +179,7 @@ def load_package_inputs(config, workspace, binary_name, token):
     target = config.get('retail_target', DEFAULT_TARGET)
     if target not in (DEFAULT_TARGET, UPDATE_TARGET):
         raise InstallerError(f'Unsupported retail package target: {target!r}')
-    if 'dlc' in config and target != UPDATE_TARGET:
+    if ('dlc' in config or 'package_folder' in config) and target != UPDATE_TARGET:
         raise InstallerError('Optional DLC requires retail-v2.12')
     try:
         manifest_file = _ordinary(contained(workspace, f'profiles/{target}.json'))
@@ -225,12 +232,15 @@ def load_package_inputs(config, workspace, binary_name, token):
             inputs.records[role], inputs.originals[role] = record, (binary, receipt)
         from . import native_dlc
         inputs.dlc_files, inputs.dlc_metadata = native_dlc.load(config, workspace, inputs.installed_files, token)
+        from . import pkg_import
+        inputs.package_files, inputs.package_metadata = pkg_import.load(
+            config, workspace, {**inputs.installed_files, **inputs.dlc_files}, token)
         return inputs
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise InstallerError(f'Invalid package profile or receipt for {target}: {exc}') from exc
 
 
-def stage_update(inputs, game, token):
+def stage_update(inputs, game, token, events=None):
     from .native_build import _copy_file
     from .native_package import _ordinary, _digest
     copied = 0
@@ -265,4 +275,6 @@ def stage_update(inputs, game, token):
         copied += 1
     from . import native_dlc
     copied += native_dlc.stage(inputs.dlc_files, game, token)
+    from . import pkg_import
+    copied += pkg_import.stage(inputs.package_files, inputs.package_metadata, game, token, events)
     return {'copied': copied, 'linked': 0}

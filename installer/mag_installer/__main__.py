@@ -88,6 +88,10 @@ def main(argv=None):
     upgrade.add_argument('--jobs', metavar='N', help='How many compile jobs run at once (1 to 64, or auto)')
     upgrade.add_argument('--voice', action=argparse.BooleanOptionalAction, default=None,
                          help='Build with or without voice chat; without either, the option this MAG was built with')
+    for command in (player, upgrade):
+        packages = command.add_mutually_exclusive_group()
+        packages.add_argument('--packages', dest='package_folder', type=Path, help='Local additional PKG folder (2.12 only); applied by filename, later packages replace earlier game data')
+        packages.add_argument('--no-packages', dest='package_folder', action='store_const', const='', help='Build without additional PKGs, including on an update')
     guide = commands.add_parser('guide', help='Find your RPCS3 files and MAG game folder, check them, and show what is left to prepare')
     presentation(guide, True)
     guide.add_argument('--source', type=Path, help='Check this game folder instead of the one found')
@@ -176,6 +180,10 @@ def main(argv=None):
             cache = args.cache or default_cache()
             target_options = ({'retail_target': args.target, 'decrypted_dir': args.decrypted_dir}
                               if args.target != 'retail-v1.0' else {})
+            if args.package_folder is not None:
+                if args.target != 'retail-v2.12':
+                    raise InstallerError('--packages and --no-packages require --target retail-v2.12.')
+                target_options['package_folder'] = args.package_folder
             if args.decrypted_dir and not target_options:
                 raise InstallerError('--decrypted-dir requires --target retail-v2.12.')
             if args.update or player_build.update_plan(ROOT, output, cache) is not None:
@@ -190,6 +198,8 @@ def main(argv=None):
                                  **({'firmware': args.firmware} if args.firmware is not None else {}), **target_options)
             return 0
         if args.command == 'update':
+            if args.package_folder is not None and args.target != 'retail-v2.12':
+                raise InstallerError('--packages and --no-packages require --target retail-v2.12.')
             from . import player_build
             from .ux import default_cache, destination
             for signum in (signal.SIGINT, signal.SIGTERM):
@@ -198,6 +208,7 @@ def main(argv=None):
             player_build.update(ROOT, output, args.cache or default_cache(), source=args.source, firmware=args.firmware,
                                 token=token, events=report, jobs=args.jobs, voice=args.voice,
                                 restore_previous=args.restore_previous,
+                                **({'package_folder': args.package_folder} if args.package_folder is not None else {}),
                                 **({'retail_target': args.target, 'decrypted_dir': args.decrypted_dir} if args.target != 'retail-v1.0' else {}))
             return 0
         if args.command == 'prepare-v212':

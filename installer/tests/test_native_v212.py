@@ -63,6 +63,8 @@ class NativeV212Tests(unittest.TestCase):
             self.assertEqual(config['sdks'][LINK_ROLE]['revision'], LINK_PIN['commit'])
             self.assertEqual(config['installation'], str(root / 'installation'))
             self.assertEqual(config['pace_prx'], str(root / 'pace'))
+            packages = fixture.load(root, {**raw, 'package_folder': 'installation'})
+            self.assertEqual(packages['package_folder'], str(root / 'installation'))
             dlc = fixture.load(root, {**raw, 'dlc': {'interdiction': 'installation', 'escalation': 'installation'}})
             self.assertEqual(dlc['dlc'], {'interdiction': str(root / 'installation'),
                                           'escalation': str(root / 'installation')})
