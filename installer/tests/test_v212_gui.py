@@ -168,11 +168,11 @@ class Retail212WizardWindowTests(unittest.TestCase):
                     self.assertEqual(widgets['source'].get(), str(prepared))
                     widgets['packages'].set(str(local))
                     widgets['build'].invoke()
-                    wait_for(window, lambda: controller.state == 'complete')
+                    self.assertTrue(wait_for(lambda: controller.state == 'complete', window.update))
                     self.assertEqual(builds, [local])
                     widgets['use_packages'].set(False)
                     widgets['build'].invoke()
-                    wait_for(window, lambda: controller.state == 'complete')
+                    self.assertTrue(wait_for(lambda: controller.state == 'complete', window.update))
                     self.assertEqual(builds, [local, ''])
             finally:
                 window.destroy()
