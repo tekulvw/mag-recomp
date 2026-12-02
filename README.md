@@ -21,6 +21,10 @@ target; Windows x86_64 and Linux x86_64 builds use Vulkan.
 > installer does not download game content. Project source and build tools may
 > be downloaded separately.
 
+The [2.12 research reference](docs/retail-v2.12-research-sources.md) records Sony-hosted
+packages, third-party preservation evidence, and the scope of each checksum.
+Installer game inputs remain local.
+
 ## Support
 
 Questions, install problems and play sessions: join the [MAG Recomp Discord](https://discord.gg/HBB95hUQ5f).

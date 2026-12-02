@@ -1,0 +1,171 @@
+{
+  "schema": 1,
+  "purpose": "research_references_only",
+  "checked_date": "2026-12-02",
+  "installer_download_catalog": false,
+  "notes": "Metadata and file identities only. Installer game inputs remain local. A checksum identifies bytes, not permission to redistribute.",
+  "references": [
+    {
+      "id": "sony-digital-launch",
+      "url": "https://blog.playstation.com/2010/12/20/mag-full-game-trial-on-december-21/",
+      "kind": "publisher_announcement",
+      "published_date": "2010-12-20",
+      "claim": "Sony describes the digital MAG release as including patches through v2.10."
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "sony-us-digital-210",
+      "label": "Sony US digital base 2.10",
+      "title_id": "NPUA70126",
+      "content_id": "UP9000-NPUA70126_00-DOWNLOADMAGU0001",
+      "app_version": "02.10",
+      "size": 5004977504,
+      "source_url": "http://ares.dl.playstation.net/cdn/UP9000/NPUA70126_00/ffMzBBXDedxaPJJXeHVGyqzoAzeEuJMYHACcAZrhSEBHJTjJiWYwbIMmIMZEmHexcULizPuvVaMMoQZbCNhINAECmlcBMeWxacuvH.pkg",
+      "source_kind": "sony_hosted",
+      "checksums": {
+        "sha256": "d83bd9db5ac708b4c179d6dfb55d53caca31ac7975450c165bf2b93476f55522"
+      },
+      "verification": "complete_http_response_sha256",
+      "scope": "Digital edition; generic VERSION=01.00 does not describe APP_VER. Digital first two patch archives differ from the disc profile."
+    },
+    {
+      "id": "disc-update-212",
+      "label": "Sony US disc executable update 2.12",
+      "title_id": "BCUS98110",
+      "content_id": "UP9000-BCUS98110_00-MAGPATCH00000001",
+      "size": 36198816,
+      "source_url": "http://b0.ww.np.dl.playstation.net/tppkg/np/BCUS98110/BCUS98110_T14/3f7843c709299fdc/UP9000-BCUS98110_00-MAGPATCH00000001-A0212-V0100-PE.pkg",
+      "source_kind": "sony_hosted",
+      "checksums": {
+        "sha256": "428e422ef55955f8d6de4c9489250788d038c6e56bd9c5f9929358ce734670c3"
+      },
+      "verification": "complete_preserved_local_file_sha256",
+      "source_check": "current_remote_package_header_content_id_and_size_match"
+    },
+    {
+      "id": "interdiction",
+      "label": "Interdiction US package",
+      "title_id": "BCUS98110",
+      "content_id": "UP9000-BCUS98110_00-MAGPOWERPACK0001",
+      "size": 451016768,
+      "source_url": "http://zeus.dl.playstation.net/cdn/UP9000/BCUS98110_00/7DAiuXnkXt2OlE48c46YXcxxnnXufDoob1uOQttQfT0PQHj2et2UyyryweY416SRiOaKrd6y9rRi1vm1VIy8tQhxIuKooTvTY9l9k.pkg",
+      "source_kind": "sony_hosted",
+      "checksums": {
+        "sha256": "8db19ad2cd3e4879d332f818e063ff5bcef966561ca67e1d198bd08c68251e9d"
+      },
+      "verification": "complete_preserved_local_file_sha256",
+      "source_check": "current_remote_package_header_content_id_and_size_match"
+    },
+    {
+      "id": "escalation",
+      "label": "Escalation US package",
+      "title_id": "BCUS98110",
+      "content_id": "UP9000-BCUS98110_00-MAGPOWERPACK0002",
+      "size": 462729424,
+      "source_url": "http://zeus.dl.playstation.net/cdn/UP9000/BCUS98110_00/nMyE4LMMe1U0Hoy92G4Aeg9KQIY3UyRVq0UvNOs8iG51o86hl0h8gBbMpgTIArkwjIKVwh1cdG1bdE97MtxorxH8SSYhbUYA8Plml.pkg",
+      "source_kind": "sony_hosted",
+      "checksums": {
+        "sha256": "f8d3abdef305a79dbe91ea2a70fb483d12de32326b160949879d04f98f3f0fbb"
+      },
+      "verification": "complete_preserved_local_file_sha256",
+      "source_check": "current_remote_package_header_content_id_and_size_match"
+    },
+    {
+      "id": "jumpsuit-digital-212-zip",
+      "label": "JumpSuit preserved digital 2.12 ZIP",
+      "filename": "NPUA70126_JumpSuit_Dump_MAG_2.12.zip",
+      "title_id": "NPUA70126",
+      "size": 4770031379,
+      "source_url": "https://archive.org/download/MAG-Recovered-PKGs-For-Archiving/MAG%20Archives/MAG%20JumpSuit%202.12%20Dump/NPUA70126_JumpSuit_Dump_MAG_2.12.zip",
+      "landing_url": "https://archive.org/details/MAG-Recovered-PKGs-For-Archiving",
+      "metadata_url": "https://archive.org/metadata/MAG-Recovered-PKGs-For-Archiving",
+      "source_kind": "third_party_preservation",
+      "checksums": {
+        "sha1": "7bc6e47a8093c0191661807a2024342e08523ca7"
+      },
+      "verification": "archive_reported_container_sha1_not_independently_computed",
+      "scope": "Complete ZIP not downloaded or validated as an installer input. Final two patch members independently verified below.",
+      "license_metadata": {
+        "url": "http://creativecommons.org/publicdomain/zero/1.0/",
+        "scope": "Uploader-supplied label; authority for proprietary game content not verified"
+      }
+    },
+    {
+      "id": "patch_r000000_445230.psarc",
+      "label": "patch_r000000_445230.psarc",
+      "size": 1397283797,
+      "requires": 0,
+      "provides": 445230,
+      "checksums": {
+        "sha256": "9039e71359bb253cc64ebcb0350e7ab511b62c3fcb48164d08328cf3be65f61e"
+      },
+      "verification": "complete_preserved_local_file_sha256",
+      "scope": "Disc-profile patch identity; no verified original Sony delivery URL recovered"
+    },
+    {
+      "id": "patch_r445230_465304.psarc",
+      "label": "patch_r445230_465304.psarc",
+      "size": 163343555,
+      "requires": 445230,
+      "provides": 465304,
+      "checksums": {
+        "sha256": "e257098c92b144c20fa8cb216ba48dbfd6d4ba749bb4ce6d28ed2312cbb8a7bc"
+      },
+      "verification": "complete_preserved_local_file_sha256",
+      "scope": "Disc-profile patch identity; no verified original Sony delivery URL recovered"
+    },
+    {
+      "id": "patch_r465304_467225.psarc",
+      "label": "patch_r465304_467225.psarc",
+      "size": 684130,
+      "requires": 465304,
+      "provides": 467225,
+      "checksums": {
+        "sha256": "2ab2276a7c0376d908f1233b5a867dabcfc6a2b18621970fc1b9a659582216eb"
+      },
+      "verification": "complete_preserved_local_file_sha256",
+      "scope": "Disc-profile patch identity; no verified original Sony delivery URL recovered",
+      "source_url": "https://archive.org/download/MAG-Recovered-PKGs-For-Archiving/MAG%20Archives/MAG%20JumpSuit%202.12%20Dump/NPUA70126_JumpSuit_Dump_MAG_2.12.zip",
+      "source_kind": "third_party_preservation",
+      "zip_member": "NPUA70126_JumpSuit_Dump_MAG_2.12/USRDIR/patches/patch_r465304_467225.psarc",
+      "zip_crc32": "f4cd4e15",
+      "additional_verification": "complete_remote_zip_member_sha256_and_crc32_match"
+    },
+    {
+      "id": "patch_r467225_489979.psarc",
+      "label": "patch_r467225_489979.psarc",
+      "size": 40166221,
+      "requires": 467225,
+      "provides": 489979,
+      "checksums": {
+        "sha256": "b5aa3361c57ba1c021b4caf705ba549b223a9503d77b282c7562c85237964b4d"
+      },
+      "verification": "complete_preserved_local_file_sha256",
+      "scope": "Disc-profile patch identity; no verified original Sony delivery URL recovered",
+      "source_url": "https://archive.org/download/MAG-Recovered-PKGs-For-Archiving/MAG%20Archives/MAG%20JumpSuit%202.12%20Dump/NPUA70126_JumpSuit_Dump_MAG_2.12.zip",
+      "source_kind": "third_party_preservation",
+      "zip_member": "NPUA70126_JumpSuit_Dump_MAG_2.12/USRDIR/patches/patch_r467225_489979.psarc",
+      "zip_crc32": "18aa6232",
+      "additional_verification": "complete_remote_zip_member_sha256_and_crc32_match"
+    },
+    {
+      "id": "sony-us-digital-update-212-provisional",
+      "label": "US digital 2.12 executable update (provisional)",
+      "title_id": "NPUA70126",
+      "size": 39499616,
+      "content_id": "UP9000-NPUA70126_00-DOWNLOADMAG00001",
+      "source_url": "http://b0.ww.np.dl.playstation.net/tppkg/np/NPUA70126/NPUA70126_T1/440ba5a4e5601131/UP9000-NPUA70126_00-DOWNLOADMAG00001-A0212-V0100-PE.pkg",
+      "source_kind": "sony_hosted",
+      "checksums": {
+        "sha256": "215aaebeb31d111ff8eeaec660126f590aad6ac362a5739fafed32e5724d4387",
+        "sha1": "eb8cab4ede1d3389e63217b0804c1b98e6aa60e7"
+      },
+      "verification": "complete_current_http_response_hashed",
+      "qualification": "not_accepted_installer_input",
+      "historical_manifest_sha1": "ca4c3a5cdc6bc26a13fb5a4abf11d6279172462d",
+      "historical_manifest_matches_current_response": false,
+      "scope": "Current response does not match the earlier manifest SHA1; earlier manifest retrieval used unverified TLS. Discrepancy unresolved."
+    }
+  ]
+}

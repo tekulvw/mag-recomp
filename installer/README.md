@@ -11,6 +11,10 @@
 > installer does not download game content. Project source and build tools may
 > be downloaded separately.
 
+See the [2.12 research sources and file identities](../docs/retail-v2.12-research-sources.md)
+for package provenance, edition differences and checksums. These references do not
+configure game-content downloads; preparation uses the local files you select.
+
 The 2.12 integration branch also offers **Prepare 2.12…** and an explicit
 **Retail 2.12 (experimental)** selection. Select a local folder containing the
 original update PKG and four patch PSARCs. Each file is checked against shipped
