@@ -126,6 +126,30 @@ class UpdateFixture(LayoutFixture):
     def player_files(self, output):
         return {name: digest_tree(output / name) for name in ('home', 'logs', 'game')}
 
+    def interrupt_update(self, root, output, cache, step='verify'):
+        def die(name):
+            if name == step:
+                raise Killed()
+        with patch.object(updating, '_step', side_effect=die), patch.object(updating, 'reverse', side_effect=Killed()):
+            with self.assertRaises((Killed, InstallerError)):
+                player_build.update(root, output, cache)
+
+    @contextlib.contextmanager
+    def active_session(self, output):
+        lock = output / updating.SESSION_LOCK
+        lock.touch()
+        handle = os.open(lock, os.O_RDWR)
+        try:
+            if os.name == 'nt':
+                import msvcrt
+                msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            yield
+        finally:
+            os.close(handle)
+
 
 class UpdateTests(UpdateFixture, unittest.TestCase):
     def test_update_replaces_only_the_app_and_keeps_the_previous_one(self):
@@ -223,6 +247,44 @@ class UpdateTests(UpdateFixture, unittest.TestCase):
                 journal = json.loads((build / 'build.json').read_text())
                 self.assertEqual((journal['state'], journal['swap']['phase']), ('complete', 'done'))
                 self.assertEqual(sorted(p.name for p in build.iterdir()), ['build.json', 'logs', 'previous'])
+
+    def test_recovery_preserves_backup_moved_before_its_marker(self):
+        # The first update has no previous.old to distinguish a newly moved backup from
+        # an older one. Exercise both it and a later update, including changed game data.
+        for older_backup in (False, True):
+            for after in ('app', 'game', 'marker'):
+                with self.subTest(older_backup=older_backup, after=after), tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+                    root, source, output, cache = self.installed(temp)
+                    self.setup_host(stack, 'macos-arm64', '0.16.0')
+                    if older_backup:
+                        player_build.update(root, output, cache)
+                        stack.enter_context(patch('mag_installer.native_package.package', side_effect=self.packager('0.17.0')))
+                    previous_version = '0.16.0' if older_backup else '0.15.0'
+                    old_game = digest_tree(output / 'game')
+                    (source / 'PS3_GAME/USRDIR/new-data.bin').write_bytes(b'synthetic changed game data')
+                    backup = root / 'MAG-build/previous'
+                    original_rename = updating._rename
+                    original_write = player_build._write_json
+                    def rename_and_die(source, destination):
+                        original_rename(source, destination)
+                        if Path(destination) == backup / ('MAG.app' if after == 'app' else 'game'):
+                            if after != 'marker':
+                                raise Killed()
+                    def write_and_die(path, record):
+                        original_write(path, record)
+                        if after == 'marker' and Path(path) == backup / 'previous.json':
+                            raise Killed()
+                    with patch.object(updating, '_rename', side_effect=rename_and_die), \
+                            patch('mag_installer.pipeline._write_json', side_effect=write_and_die):
+                        with self.assertRaises(Killed):
+                            player_build.update(root, output, cache, source=source)
+                    self.assertEqual(updating.app_version(backup / 'MAG.app', 'macos-arm64'), previous_version)
+                    player_build.update(root, output, cache)
+                    self.assertEqual(updating.app_version(backup / 'MAG.app', 'macos-arm64'), previous_version)
+                    self.assertEqual(digest_tree(backup / 'game'), old_game)
+                    self.assertTrue((output / 'game/PS3_GAME/USRDIR/new-data.bin').is_file())
+                    self.assertFalse((root / 'MAG-build/previous.old').exists())
+                    self.assertTrue(json.loads((backup / 'previous.json').read_text())['game'])
 
     def test_changed_game_files_are_swapped_too_and_kept_with_the_previous_app(self):
         with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
@@ -384,6 +446,47 @@ class RememberedInputTests(UpdateFixture, unittest.TestCase):
 
 
 class UpdateRefusalTests(UpdateFixture, unittest.TestCase):
+    def test_recovery_refuses_while_mag_runs_from_the_folder(self):
+        for step in ('stage', 'verify', 'keep'):
+            with self.subTest(step=step), tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+                root, source, output, cache = self.installed(temp)
+                self.setup_host(stack, 'macos-arm64', '0.16.0')
+                self.interrupt_update(root, output, cache, step)
+                (output / updating.SESSION_LOCK).touch()
+                before = digest_tree(root)
+                with self.active_session(output):
+                    with self.assertRaisesRegex(InstallerError, 'MAG is running'):
+                        player_build.update(root, output, cache)
+                # Windows byte locks also block reads; inspect the unchanged tree after release.
+                self.assertEqual(digest_tree(root), before)
+                (output / updating.SESSION_LOCK).unlink()
+                # Older supervisors have no session lock; their executable paths still block recovery.
+                engine = output / 'MAG.app/Contents/MacOS/MagEngine'
+                before = digest_tree(root)
+                with patch.object(platforms, 'running_executables', return_value=[os.path.realpath(engine)]):
+                    with self.assertRaisesRegex(InstallerError, 'MAG is running'):
+                        player_build.update(root, output, cache)
+                self.assertEqual(digest_tree(root), before)
+                player_build.update(root, output, cache)
+                self.assertEqual(updating.app_version(output / 'MAG.app', 'macos-arm64'), '0.16.0')
+
+    def test_recovery_holds_the_session_lock_through_the_swap(self):
+        with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+            root, source, output, cache = self.installed(temp)
+            self.setup_host(stack, 'macos-arm64', '0.16.0')
+            self.interrupt_update(root, output, cache)
+            lock = output / updating.SESSION_LOCK
+            lock.touch()
+            checked = []
+            def check_lock(step):
+                checked.append(step)
+                self.assertFalse(platforms.lock_is_free(lock), f'recovery released the session lock at {step}')
+            with patch.object(updating, '_step', side_effect=check_lock):
+                player_build.update(root, output, cache)
+            self.assertIn('move-in', checked)
+            self.assertIn('clean', checked)
+            self.assertTrue(platforms.lock_is_free(lock))
+
     def test_refuses_while_mag_runs_from_the_folder(self):
         with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
             root, source, output, cache = self.installed(temp)

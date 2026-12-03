@@ -873,13 +873,15 @@ void Checker::check_now() {
 }
 void Checker::later() {
     if (!config_) return;
-    std::lock_guard<std::mutex> hold(shared_->lock);
-    shared_->state.later_at = clock_();
-    shared_->changed = true;
     std::string error;
-    State saved = load_state(state_file_);  // keep what a running check may have written
-    saved.later_at = shared_->state.later_at;
-    if (!save_state(state_file_, saved, error)) log_(error);
+    bool saved;
+    {
+        std::lock_guard<std::mutex> hold(shared_->lock);
+        shared_->state.later_at = clock_();
+        shared_->changed = true;
+        saved = save_state(state_file_, shared_->state, error);
+    }
+    if (!saved) log_(error);
 }
 void Checker::set_enabled(bool enabled) {
     std::lock_guard<std::mutex> hold(shared_->lock);
@@ -914,11 +916,17 @@ void Checker::run(bool forced) {
         if (!transport) result = failed(state, "no HTTPS transport in this build");
         else result = check(*transport, config, state, clock(), forced);
         std::string error;
-        if (result.outcome != Outcome::NotDue && !save_state(file, state, error)) log("could not save the update state: " + error);
+        bool saved = true;
+        {
+            std::lock_guard<std::mutex> hold(shared->lock);
+            if (state.tag == shared->state.tag)
+                state.later_at = std::max(state.later_at, shared->state.later_at);  // Later pressed for this release meanwhile
+            if (result.outcome != Outcome::NotDue) saved = save_state(file, state, error);
+            shared->state = state;
+        }
+        if (!saved) log("could not save the update state: " + error);
         log(result.message);
         std::lock_guard<std::mutex> hold(shared->lock);
-        state.later_at = std::max(state.later_at, shared->state.later_at);  // Later pressed meanwhile
-        shared->state = state;
         shared->checking = false;
         shared->changed = true;
     }).detach();

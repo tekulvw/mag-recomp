@@ -516,7 +516,11 @@ def _advance(output, build, status, record, host, write, token, events):
         kept, older = build / PREVIOUS, build / (PREVIOUS + '.old')
         if record['kind'] == 'update':
             marker = _read_previous(kept)
-            if kept.exists() and not older.exists() and (marker or {}).get('swap') != record['id']:
+            # Once .MAG-previous has moved into kept, it belongs to this swap even if
+            # the process stopped before previous.json was written. Never rotate and
+            # delete that backup when resuming an older installer's interrupted swap.
+            if (previous.exists() and kept.exists() and not older.exists()
+                    and (marker or {}).get('swap') != record['id']):
                 kept.rename(older)  # the app an earlier update kept; replaced by this one
         private_directory(kept, exist_ok=True)
         if previous.exists():

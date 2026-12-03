@@ -14,6 +14,7 @@
 #include "third_party/monocypher/monocypher-ed25519.h"
 #include "third_party/monocypher/monocypher.h"
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -584,6 +585,83 @@ static void the_checker(const fs::path &scratch) {
     CHECK(!lines.empty() && lines.back().find("signature verified") != std::string::npos);
 }
 
+static void later_during_refresh(const fs::path &scratch) {
+    TestKey key("89");
+    Config c;
+    std::string error;
+    CHECK(parse_config(config_json("\"" + key.line() + "\""), c, error));
+    const long long now = 1800000000;
+    for (const auto &[status, tag] : {std::pair<int, std::string>{304, "v0.16.0"},
+                                    {200, "v0.16.0"}, {200, "v0.17.0"}}) {
+        const fs::path file = scratch / ("later-" + std::to_string(status) + "-" + tag) / "update-state.json";
+        FakeTransport initial;
+        serve(initial, signed_release(key));
+        State cached;
+        CHECK(check(initial, c, cached, now - check_interval, false).outcome == Outcome::Available);
+        CHECK(save_state(file, cached, error));
+
+        // Hold the response after the worker has copied the cached offer, and finish only
+        // after the UI has persisted Later. Transport destruction signals worker completion.
+        struct Gate {
+            std::mutex lock;
+            std::condition_variable changed;
+            bool entered = false, released = false, finished = false, timed_out = false;
+        };
+        struct BlockedTransport : mag::portal::Transport {
+            std::shared_ptr<Gate> gate;
+            FakeTransport replies;
+            ~BlockedTransport() override {
+                std::lock_guard<std::mutex> hold(gate->lock);
+                gate->finished = true;
+                gate->changed.notify_all();
+            }
+            Response post(const std::string &u, const std::string &b, const Headers &h) override { return send("POST", u, b, h); }
+            Response send(const std::string &m, const std::string &u, const std::string &b, const Headers &h) override {
+                if (u == api) {
+                    std::unique_lock<std::mutex> hold(gate->lock);
+                    gate->entered = true;
+                    gate->changed.notify_all();
+                    if (!gate->changed.wait_for(hold, std::chrono::seconds(10), [&] { return gate->released; }))
+                        gate->timed_out = true;
+                }
+                return replies.send(m, u, b, h);
+            }
+        };
+        auto gate = std::make_shared<Gate>();
+        auto transports = [gate, key, status = status, tag = tag]() -> std::unique_ptr<mag::portal::Transport> {
+            auto transport = std::make_unique<BlockedTransport>();
+            transport->gate = gate;
+            if (status == 304) transport->replies.reply(api, 304, "");
+            else serve(transport->replies, signed_release(key, tag));
+            return transport;
+        };
+        Checker checker(c, file, true, true, transports, [] { return now; }, [](const std::string &) {});
+        CHECK(checker.current().available && checker.current().banner);
+        checker.start();
+        {
+            std::unique_lock<std::mutex> hold(gate->lock);
+            CHECK(gate->changed.wait_for(hold, std::chrono::seconds(5), [&] { return gate->entered; }));
+        }
+        checker.later();
+        CHECK(!checker.current().banner && load_state(file).later_at == now);
+        {
+            std::unique_lock<std::mutex> hold(gate->lock);
+            gate->released = true;
+            gate->changed.notify_all();
+            CHECK(gate->changed.wait_for(hold, std::chrono::seconds(5), [&] { return gate->finished; }));
+            CHECK(!gate->timed_out);
+        }
+        CHECK(!checker.busy());
+        const bool same_tag = tag == "v0.16.0";
+        const State saved = load_state(file);
+        CHECK(saved.tag == tag && saved.status == "available" && saved.next_check == now + check_interval);
+        CHECK(saved.later_at == (same_tag ? now : 0));
+        CHECK(checker.current().available && checker.current().banner == !same_tag);
+        Checker reopened(c, file, true, true, {}, [] { return now + 60; }, [](const std::string &) {});
+        CHECK(reopened.current().available && reopened.current().banner == !same_tag);
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc == 4 && std::string(argv[1]) == "pubkey") { std::cout << TestKey(argv[2], hex_bytes(argv[3])).line() << "\n"; return 0; }
     if ((argc == 6 || argc == 7) && std::string(argv[1]) == "sign") {
@@ -623,6 +701,7 @@ int main(int argc, char **argv) {
     redirects();
     the_check(scratch);
     the_checker(scratch);
+    later_during_refresh(scratch);
     if (failures) { std::fprintf(stderr, "%d update check(s) failed\n", failures); return 1; }
     std::printf("update checks passed\n");
     return 0;
