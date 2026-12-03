@@ -452,11 +452,13 @@ class UpdateRefusalTests(UpdateFixture, unittest.TestCase):
                 root, source, output, cache = self.installed(temp)
                 self.setup_host(stack, 'macos-arm64', '0.16.0')
                 self.interrupt_update(root, output, cache, step)
+                (output / updating.SESSION_LOCK).touch()
+                before = digest_tree(root)
                 with self.active_session(output):
-                    before = digest_tree(root)
                     with self.assertRaisesRegex(InstallerError, 'MAG is running'):
                         player_build.update(root, output, cache)
-                    self.assertEqual(digest_tree(root), before)
+                # Windows byte locks also block reads; inspect the unchanged tree after release.
+                self.assertEqual(digest_tree(root), before)
                 (output / updating.SESSION_LOCK).unlink()
                 # Older supervisors have no session lock; their executable paths still block recovery.
                 engine = output / 'MAG.app/Contents/MacOS/MagEngine'
