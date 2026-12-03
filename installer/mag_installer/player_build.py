@@ -1018,8 +1018,12 @@ def update(root, output, cache, source=None, firmware=None, token=None, events=N
     with _exclusive_lock(lock, True, events, reclaim=True):
         # An interrupted swap is finished before anything else, whichever installer started it.
         status = _read_journal(journal) if build.is_dir() and not build.is_symlink() else None
-        if status is not None and updating.recover(output, build, status, host, write, token, events) is not None:
-            swap = status['swap']
+        swap = (status or {}).get('swap')
+        if isinstance(swap, dict) and swap.get('phase') in updating.OPEN_PHASES:
+            # Recovery can rename the app and game files too. Take the same session guard
+            # as a fresh update, before even reversing an interrupted swap.
+            with _session_guard(output, host, events):
+                updating.recover(output, build, status, host, write, token, events)
             message = (f'Finished the interrupted update: MAG{" " + swap["to_version"] if swap.get("to_version") else ""} '
                        f'is in {output}.' if swap.get('kind') == 'update' else f'Finished putting back the previous MAG in {output}.')
             events({'event': 'player-build-complete', 'output': str(output), 'app': str(output / app_name(host)),
