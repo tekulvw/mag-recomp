@@ -10,6 +10,7 @@
 #include "player_settings_window.h"
 #include "player_report_request.h"
 #include "player_update.h"
+#include "player_update_ui.h"
 #include <SDL2/SDL.h>
 #include <algorithm>
 #include <cstdint>
@@ -36,7 +37,7 @@ public:
 class SettingsPanel {
 public:
     static constexpr int width = 620;  // MAG_SETTINGS_WIDTH
-    enum class State { Open, Saved, Cancelled };
+    enum class State { Open, Saved, Cancelled, UpdateRequested };
 
     SettingsPanel(SettingsForm& form, std::filesystem::path settings, SettingsWindowOptions options,
                   SettingsDisplay* display = nullptr);
@@ -214,6 +215,7 @@ private:
     std::string account_status_, account_button_, report_status_, report_comment_;
     std::unique_ptr<update::Checker> updates_;
     update::View update_view_;
+    update::DownloadController download_;
     void refresh_updates();
 };
 

@@ -42,6 +42,9 @@ _SUPERVISOR = r'''
 #include "player_settings_portable.h"
 #include "player_social.h"
 #include "supervisor_config.h"
+#ifdef MAG_UPDATE_CONFIG
+#include "player_update_install.h"
+#endif
 #ifndef MAG_RUNTIME_DEFAULTS  // a config written before packaged defaults existed: none
 #define MAG_RUNTIME_DEFAULTS {}
 #endif
@@ -337,9 +340,21 @@ int main(int argc,char** argv) {
 #ifdef MAG_UPDATE_CONFIG
   // The update check, for setup only; MAG_UPDATE_CHECK=0 from the caller turns it off this launch.
   env["MAG_UPDATE_CONFIG"]=MAG_UPDATE_CONFIG;
+  const auto update_request=logs/"update-ready.json";
+  const auto update_cache=mag::update::default_update_cache("linux-x86_64");
+  env["MAG_UPDATE_REQUEST"]=update_request.string();env["MAG_UPDATE_INSTALL_ROOT"]=root.string();env["MAG_UPDATE_CACHE"]=update_cache.string();
   if(const char* check=getenv("MAG_UPDATE_CHECK");check&&std::string(check)=="0")env["MAG_UPDATE_CHECK"]="0";
 #endif
   int chosen=run_settings(engine,logs,env,nullptr);
+  if(chosen==4){
+#ifdef MAG_UPDATE_CONFIG
+   mag::update::Config update_config;std::string error;
+   if(!mag::update::parse_config(MAG_UPDATE_CONFIG,update_config,error)||!mag::update::launch_update(update_config,update_request,root,update_cache,getpid(),error))fail(error);
+   end_report();return 0;
+#else
+   fail("This build does not support installer handoff");
+#endif
+  }
   if(chosen==3){end_report();return 0;}  // Cancel: the player chose not to play
   if(chosen)std::cerr<<"The settings window could not open; starting with the saved settings.\n";
  }
@@ -500,10 +515,12 @@ def package(config, workspace, destination, token=None, events=None):
         # source: the same code the game binaries were built from.
         for name in SUPERVISOR_SOURCES:
             shutil.copyfile(_ordinary(contained(workspace, 'src/' + name)), scratch / name)
-        from .native_package import _run_tool
+        from .native_package import _run_tool, copy_update_sources, compile_update_crypto
+        update_sources = copy_update_sources(workspace, scratch) if updates is not None else ()
+        crypto_objects = compile_update_crypto([config.get('linux_toolchain', {}).get('cc', 'cc')], scratch, token) if updates is not None else []
         compiler = config.get('linux_toolchain', {}).get('cxx', 'c++')
         _run_tool([compiler, '-std=c++20', '-O2', '-I' + str(scratch), str(source),
-                   *[str(scratch / name) for name in SUPERVISOR_SOURCES if name.endswith('.cpp')],
+                   *[str(scratch / name) for name in (*SUPERVISOR_SOURCES, *update_sources) if name.endswith('.cpp')], *crypto_objects,
                    '-o', str(destination / 'MAG'), '-pthread', '-lssl', '-lcrypto', '-Wl,-rpath,$ORIGIN/lib'], token)
         _ordinary(destination / 'MAG').chmod(0o755)
         libraries = destination / 'lib'; libraries.mkdir()

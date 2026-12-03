@@ -425,6 +425,7 @@ int main(int argc, char** argv)
 #if defined(MAG_PLAYER_SETTINGS) || defined(MAG_PLAYER_PORTABLE_SETTINGS)
     // Setup and recovery run before allocating guest memory or connecting.
     const int settings_result = mag_player_settings_prepare();
+    if (settings_result == 4) return 4;
     if (settings_result <= 0) return settings_result < 0 ? 1 : 0;
 #endif
 #if defined(MAG_SOCIAL_BRIDGE)

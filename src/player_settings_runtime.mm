@@ -59,7 +59,7 @@ int mag_player_settings_prepare(void) { @autoreleasepool {
     // Setup at every launch, filled with the saved settings (MAG_SKIP_SETUP for automation).
     BOOL setup=MAGSettingsSetupWanted(launcherPhase,error!=nil);
     for(;;){
-        if(setup){[NSApp activateIgnoringOtherApps:YES];if(![controller runSetup])return 0;}
+        if(setup){[NSApp activateIgnoringOtherApps:YES];if(![controller runSetup])return controller.updateRequested?4:0;}
         settings=controller.settings;
         NSString *owned=environment("MAG_PLAYER_OVERLAY_ROOT");
         NSString *snapshot=[owned stringByAppendingPathComponent:@"launch-settings.json"];

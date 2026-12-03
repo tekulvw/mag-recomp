@@ -23,7 +23,8 @@ class WindowsSetupTests(unittest.TestCase):
         # Every launch: the settings window with Play MAG, before the launcher and its ticket.
         gate = 'if (prompt && !server && !player && !(skip[0] && wcscmp(skip, L"0"))) {'
         self.assertIn(gate, main)
-        self.assertIn('DWORD chosen = run_settings(job, engine, logs, NULL);\n        if (chosen == 3) { mag_reports_end(NULL); return 0; }', main)
+        self.assertIn('DWORD chosen = run_settings(job, engine, logs, NULL);', main)
+        self.assertIn('if (chosen == 3) { mag_reports_end(NULL); return 0; }', main)
         self.assertLess(main.index(gate), main.index('portal_phase(settings, server, ticket, 1, logs, prompt);'))
         self.assertLess(main.index('HANDLE job = CreateJobObjectW'), main.index(gate))
         self.assertLess(main.index('check(engine, MAG_ENGINE_SHA256)'), main.index(gate))  # a verified engine only

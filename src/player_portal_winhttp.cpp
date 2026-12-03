@@ -51,6 +51,15 @@ public:
     }
     Response send(const std::string &method, const std::string &url_text, const std::string &body,
                   const Headers &headers) override {
+        return perform(method,url_text,body,headers,1u<<20,{},{});
+    }
+    Response get_stream(const std::string &url,const Headers &headers,size_t limit,
+                        const StreamHeaders &head,const StreamData &data) override {
+        return perform("GET",url,"",headers,limit,head,data);
+    }
+private:
+    Response perform(const std::string &method,const std::string &url_text,const std::string &body,
+                     const Headers &headers,size_t limit,const StreamHeaders &head,const StreamData &data) {
         Response response;
         Url url;
         if (!split_request_url(url_text, url)) { response.error = "the portal address is not a valid URL"; return response; }
@@ -123,17 +132,18 @@ public:
                 }
             }
         }
-        for (;;) {
-            DWORD available = 0, read = 0;
-            if (!WinHttpQueryDataAvailable(request.h, &available)) return failed();
-            if (!available) break;
-            const size_t start = response.body.size();
-            response.body.resize(start + available);
-            if (!WinHttpReadData(request.h, response.body.data() + start, available, &read)) return failed();
-            response.body.resize(start + read);
-            if (response.body.size() > (1u << 20)) { response.body.clear(); response.headers.clear(); response.error = "the reply was too large"; return response; }
-        }
         response.status = int(status);
+        if(head && !head(response)) {response.error="the stream was stopped";return response;}
+        size_t total=0; char buffer[65536];
+        for (;;) {
+            DWORD read=0;
+            if(!WinHttpReadData(request.h,buffer,sizeof buffer,&read)) return failed();
+            if(!read) break;
+            if(read>limit-total) {response.status=0;response.error="the reply was too large";return response;}
+            total+=read;
+            if(data) {if(!data(buffer,read)) {response.error="the stream was stopped";return response;}}
+            else response.body.append(buffer,read);
+        }
         return response;
     }
 };

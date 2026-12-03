@@ -24,6 +24,9 @@
 #include <vector>
 
 namespace mag::update {
+// Consume only a bounded, recognized result written by the installer. Unknown files stay intact.
+std::string take_update_notice(const std::filesystem::path &installation);
+std::string take_update_notice_from_environment();
 
 // The only repository releases are fetched from, and GitHub's API.
 inline constexpr const char *official_repository = "tekulvw/mag-recomp";
@@ -91,7 +94,7 @@ std::string archive_name(const std::string &tag, const std::string &platform);
 
 // ---- URLs ----
 // Where release metadata and assets may come from: https on github.com and GitHub's asset hosts;
-// with a test channel, also the API base's own origin.
+// A test channel allows only the loopback API base's exact origin, with no production fallback.
 bool url_allowed(const std::string &url, const Config &config);
 // GET `url`, following at most three redirects, each to an allowed URL; a body larger than
 // `limit` fails. The platform transports refuse redirects themselves, so every hop is checked here.
@@ -177,6 +180,8 @@ public:
     View current(bool *changed = nullptr);
     bool has_updates() const { return config_.has_value(); }
     bool busy() const;
+    // Snapshot the consented setup offer for a download; in-game checkers cannot download.
+    bool download_offer(Config& config, State& offer) const;
 
 private:
     struct Shared;

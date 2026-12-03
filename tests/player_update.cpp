@@ -213,6 +213,8 @@ static void configuration() {
     Config test;
     CHECK(parse_config(config_json(k, ",\"api\":\"http://127.0.0.1:8080\",\"channel\":\"test\""), test, error));
     CHECK(url_allowed("http://127.0.0.1:8080/assets/x", test) && !url_allowed("http://127.0.0.1:8081/x", test));
+    CHECK(!url_allowed("https://github.com/tekulvw/mag-recomp/releases/download/v1.0.0/SHA256SUMS.txt", test));
+    CHECK(!url_allowed("https://api.github.com/repos/tekulvw/mag-recomp/releases/latest", test));
 }
 
 // ---- A fake GitHub ----
@@ -662,6 +664,37 @@ static void later_during_refresh(const fs::path &scratch) {
     }
 }
 
+void update_notices(const fs::path &scratch) {
+    const auto root = scratch / "notice-install", player = root / "home/player";
+    fs::create_directories(player);
+    const auto path = player / "update-result.json";
+    const std::string valid = R"({"schema_version":1,"outcome":"failed","message":"The build failed; previous MAG restored.","version":"1.2.0","source_revision":"0123456789abcdef0123456789abcdef01234567"})";
+    std::ofstream(path) << valid;
+    CHECK(take_update_notice(root) == "The build failed; previous MAG restored.");
+    CHECK(!fs::exists(path) && take_update_notice(root).empty());
+    std::ofstream(path) << valid;
+    CHECK(take_update_notice(root / "") == "The build failed; previous MAG restored.");
+    std::ofstream(path) << R"({"schema_version":1,"outcome":"updated","message":"\u96ea","version":"1.3.0","source_revision":""})";
+    CHECK(take_update_notice(root) == "\xe9\x9b\xaa");
+    for (const auto &bad : {std::string("\xff"), std::string("\xc0\xaf"), std::string("\xed\xa0\x80"), std::string("\xf4\x90\x80\x80")}) {
+        std::ofstream(path, std::ios::binary) << R"({"schema_version":1,"outcome":"failed","message":")" << bad << R"(","version":"","source_revision":""})";
+        CHECK(take_update_notice(root).empty() && fs::exists(path));
+    }
+    for (const auto &invalid : {std::string("unrelated file"), std::string(17000, 'x'),
+            std::string(R"({"schema_version":1,"outcome":"unknown","message":"x","version":"","source_revision":""})"),
+            std::string(R"({"schema_version":1,"outcome":"failed","message":"x","version":"","source_revision":"","extra":1})")}) {
+        std::ofstream(path) << invalid;
+        CHECK(take_update_notice(root).empty() && fs::exists(path));
+    }
+    fs::remove(path);
+    std::ofstream(scratch / "private-notice") << valid;
+    std::error_code ec;
+    fs::create_symlink(scratch / "private-notice", path, ec);
+    if (!ec) { CHECK(take_update_notice(root).empty() && fs::is_symlink(path)); fs::remove(path); }
+    fs::create_hard_link(scratch / "private-notice", path, ec);
+    if (!ec) { CHECK(take_update_notice(root).empty() && fs::exists(path)); fs::remove(path); }
+}
+
 int main(int argc, char **argv) {
     if (argc == 4 && std::string(argv[1]) == "pubkey") { std::cout << TestKey(argv[2], hex_bytes(argv[3])).line() << "\n"; return 0; }
     if ((argc == 6 || argc == 7) && std::string(argv[1]) == "sign") {
@@ -702,6 +735,7 @@ int main(int argc, char **argv) {
     the_check(scratch);
     the_checker(scratch);
     later_during_refresh(scratch);
+    update_notices(scratch);
     if (failures) { std::fprintf(stderr, "%d update check(s) failed\n", failures); return 1; }
     std::printf("update checks passed\n");
     return 0;

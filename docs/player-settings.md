@@ -411,12 +411,22 @@ MAG Settings → General → **Updates** says whether a newer MAG is out. The de
   signature with a key built into this MAG. The signature's trusted comment must also name
   exactly that release's tag. An unsigned or badly signed release is never shown.
 - **The banner:** "MAG X is available" at the top of General, with **Update now** and
-  **Later**. For now, **Update now** opens the release page, and the installer there updates
-  your MAG folder in place (its **Update MAG** button). **Later** hides the banner for a day.
+  **Later**. **Update now** downloads that verified release's installer in the background and
+  shows progress. **Cancel download** keeps the partial download; choose **Update now** again
+  to resume. **Later** cancels an active download and hides that release's banner for a day.
   Offline, rate-limited or failed checks show no banner and no dialog. The Updates row says
   "Couldn't check for updates", and `settings.log` gets one `[update]` line.
+- **After downloading:** MAG independently verifies the signed checksums, archive, source revision
+  and installer contents before closing its settings process and starting the installer. The
+  installer's update window shows progress, **Cancel**, **Retry** after failure, and **Start MAG
+  when done**. It updates the same MAG folder using the usual update locks, remembered inputs,
+  cache and rollback. If the previous launcher does not exit within a minute, the update stops
+  without replacing the app. A failed or cancelled update leaves a result message for the next
+  setup window; a completed update normally restarts MAG. The message is shown once.
 - **State:** `update-state.json`, beside `settings.json`. It holds the ETag, the times of the
   last and next check, and the verified offer. A damaged file is ignored and replaced.
+  Installer downloads are cached per user separately from the game files. The ready request
+  belongs to one launch; it cannot supply a new signing key, repository or installation path.
 
 ## Kill Self
 
