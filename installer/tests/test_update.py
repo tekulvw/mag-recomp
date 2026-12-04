@@ -212,6 +212,10 @@ class UpdateTests(UpdateFixture, unittest.TestCase):
                 journal = json.loads((build / 'build.json').read_text())
                 self.assertEqual((journal['state'], journal['swap']['phase']), ('incomplete', 'rolled-back'))
                 self.assertIn(step, journal['swap']['error'])
+                diagnostic = json.loads((build / 'logs/update-failure.json').read_text())
+                self.assertEqual(diagnostic['phase'], 'rolled-back')
+                self.assertTrue(diagnostic['rollback'])
+                self.assertEqual((diagnostic['from_version'], diagnostic['to_version']), ('0.15.0', '0.16.0'))
                 # Updating again reuses the attempt's journal (a retry) and finishes.
                 player_build.update(root, output, cache)
                 self.assertEqual(updating.app_version(output / 'MAG.app', 'macos-arm64'), '0.16.0')

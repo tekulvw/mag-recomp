@@ -4,6 +4,10 @@ import unittest
 import platform
 import subprocess
 import sys
+import os
+import json
+import hashlib
+import shutil
 from pathlib import Path
 from mag_installer import native_package as mac, native_package_linux as linux, native_package_windows as windows
 class NativeUpdateHandoffTests(unittest.TestCase):
@@ -22,6 +26,24 @@ class NativeUpdateHandoffTests(unittest.TestCase):
    self.assertTrue(all((scratch/n).is_file() for n in names))
  def test_default_source_lists_do_not_link_update_crypto(self):
   for names in (mac.SUPERVISOR_SOURCES,linux.SUPERVISOR_SOURCES,windows.SUPERVISOR_SOURCES):self.assertNotIn('player_update_install.cpp',names)
+
+ @unittest.skipUnless(os.name=='nt','native Windows supervisor compile')
+ def test_real_windows_update_supervisor_compiles_with_private_launch_directory(self):
+  from mag_installer.safety import Cancellation
+  compiler=shutil.which('clang-cl')
+  if not compiler:self.skipTest('cached clang-cl toolchain')
+  root=Path(__file__).resolve().parents[2]
+  with tempfile.TemporaryDirectory(prefix='mag-win-supervisor-') as tmp:
+   folder=Path(tmp);windows.copy_supervisor_sources(root,folder);mac.copy_update_sources(root,folder,windows=True)
+   digest='"'+'0'*64+'"'
+   config='#define MAG_GAME_ROOT L"..\\\\game"\n'+''.join(f'#define {name} {digest}\n' for name in
+    ('MAG_LAUNCHER_SHA256','MAG_ENGINE_SHA256','MAG_LAUNCHER_ELF_SHA256','MAG_ENGINE_ELF_SHA256','MAG_ENGINE_SELF_SHA256'))
+   config+='#define MAG_UPDATE_CONFIG L"{}"\n'
+   (folder/'supervisor_config.h').write_text(config,encoding='utf-8');(folder/'supervisor.c').write_text(windows._SUPERVISOR,encoding='utf-8')
+   self.assertIn('if (!mag_update_create_private_directory(logs))',windows._SUPERVISOR)
+   output=folder/'MAG.exe';windows._compile(compiler,dict(os.environ),folder,output,Cancellation())
+   self.assertEqual(output.read_bytes()[:2],b'MZ')
+   print('WINDOWS_SYNTHETIC_SUPERVISOR',json.dumps(dict(sha256=hashlib.sha256(output.read_bytes()).hexdigest(),size=output.stat().st_size)))
 
  @unittest.skipUnless(platform.system()=='Darwin','real macOS synthetic supervisor build')
  def test_real_macos_supervisor_compiles_with_updates_and_c_crypto(self):

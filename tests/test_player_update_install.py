@@ -31,7 +31,7 @@ class InstallHandoffTests(unittest.TestCase):
    out=cls.build/(name+'.o');subprocess.run([CC,'-O1','-c',str(ROOT/f'src/third_party/monocypher/{name}.c'),'-o',str(out)],check=True,timeout=60);obj.append(str(out))
   cls.binary=cls.build/'install-handoff'
   transport=['src/player_portal_macos.mm','-fobjc-arc','-framework','Foundation','-framework','AppKit'] if sys.platform=='darwin' else ['src/player_portal_openssl.cpp','-lssl','-lcrypto']
-  sources=['tests/player_update_install.cpp','src/player_update_install.cpp','src/player_update.cpp','src/player_sha256.cpp','src/player_portal.cpp']
+  sources=['tests/player_update_install.cpp','src/player_update_install.cpp','src/player_update_restore.cpp','src/player_update.cpp','src/player_sha256.cpp','src/player_portal.cpp']
   command=[CXX,'-std=c++17','-O1','-Wall','-Wextra','-Werror','-Isrc',*sources,*obj,*transport,'-pthread','-o',str(cls.binary)]
   result=subprocess.run(command,cwd=ROOT,capture_output=True,text=True,timeout=120)
   if result.returncode:raise AssertionError(result.stderr)
@@ -78,6 +78,63 @@ class InstallHandoffTests(unittest.TestCase):
   return result
  def test_archive_paths(self):
   subprocess.run([str(self.binary),'paths'],check=True,timeout=10)
+ def previous(self, version='1.2.0'):
+  previous=self.install.with_name(self.install.name+'-build')/'previous';previous.mkdir(parents=True)
+  (previous/'previous.json').write_text(json.dumps(dict(schema_version=1,version=version,kept='synthetic',swap='fixture',game=False)))
+  for app,ver in [(self.install/'MAG','1.3.0'),(previous/'MAG',version)]:
+   (app/'resources').mkdir(parents=True)
+   runtime=dict(schema_version=2,version=ver,launcher='bin/MagRecomp',engine='bin/MagEngine')
+   (app/'resources/runtime.json').write_text(json.dumps(runtime))
+   (app/'resources/package-receipts').mkdir();(app/'bin').mkdir()
+   for role in ('launcher','engine'):
+    data=('synthetic '+role+ver).encode();(app/runtime[role]).write_bytes(data)
+    (app/'resources/package-receipts'/f'{role}.json').write_text(json.dumps(dict(binary_sha256=hashlib.sha256(data).hexdigest())))
+   (app/'MAG').write_bytes(b'synthetic supervisor');(app/'MAG').chmod(0o755)
+  return previous
+ def offer(self,ok=True,clear=True,command='restore-offer'):
+  environment=dict(os.environ,MAG_UPDATE_CONFIG=json.dumps(self.config),MAG_UPDATE_CACHE=str(self.cache),MAG_UPDATE_INSTALL_ROOT=str(self.install),MAG_UPDATE_REQUEST=str(self.request))
+  if clear:self.request.unlink(missing_ok=True)
+  result=subprocess.run([str(self.binary),command],env=environment,capture_output=True,text=True,timeout=30)
+  self.assertEqual(result.returncode==0,ok,result.stderr)
+  return result
+ def test_restore_uses_trusted_newer_installer_and_exact_previous_receipt(self):
+  self.fixture();self.run_handoff(ok=True);self.previous();self.config['version']='1.3.0'
+  self.offer();request=json.loads(self.request.read_text())
+  self.assertEqual((request['schema_version'],request['action'],request['previous_version']),(2,'restore','1.2.0'))
+  self.run_handoff(ok=True)
+  deadline=time.monotonic()+5
+  while time.monotonic()<deadline:
+   if self.marker.exists() and '--restore-previous' in self.marker.read_text():break
+   time.sleep(.02)
+  args=json.loads(self.marker.read_text());self.assertIn('--restore-previous',args)
+  self.assertIn('--expect-previous-receipt',args);self.assertIn('--expect-previous-version',args)
+ def test_restore_cache_and_receipt_changes_refuse_offer_or_launch(self):
+  self.fixture();self.run_handoff(ok=True);previous=self.previous();self.config['version']='1.3.0'
+  self.offer();self.marker.unlink(missing_ok=True)
+  receipt=(previous/'previous.json').read_bytes()
+  (previous/'previous.json').write_text('{"schema_version":1,"version":"1.1.0"}')
+  self.run_handoff();self.offer(ok=False)
+  (previous/'previous.json').write_bytes(receipt)
+  self.fixture();(self.tagdir/self.archive).write_bytes(b'changed');self.offer(ok=False)
+ def test_restore_damaged_previous_is_not_offered(self):
+  self.fixture();self.run_handoff(ok=True);previous=self.previous();self.config['version']='1.3.0'
+  (previous/'MAG/bin/MagEngine').write_bytes(b'tampered');self.offer(ok=False)
+ def test_restore_reference_cannot_move_to_another_installation(self):
+  self.fixture();self.run_handoff(ok=True);self.previous();self.config['version']='1.3.0'
+  old=self.install;self.install=self.root/'Other MAG';old.rename(self.install)
+  old.with_name(old.name+'-build').rename(self.install.with_name(self.install.name+'-build'))
+  self.offer(ok=False)
+ def test_restore_requires_a_previous_receipt_and_retained_cache(self):
+  self.fixture();self.run_handoff(ok=True);previous=self.previous();self.config['version']='1.3.0'
+  receipt=previous/'previous.json';data=receipt.read_bytes();receipt.unlink();self.offer(ok=False)
+  receipt.write_bytes(data);next(self.cache.glob('restore-*.json')).unlink();self.offer(ok=False)
+ def test_restore_unknown_reference_and_unknown_request_are_preserved(self):
+  self.fixture();self.run_handoff(ok=True);self.previous();self.config['version']='1.3.0'
+  self.request.write_bytes(b'unknown request preserve');self.offer(ok=False,clear=False)
+  self.assertEqual(self.request.read_bytes(),b'unknown request preserve')
+  self.offer(ok=False,command='restore-stale');self.assertFalse(self.request.exists())
+  reference=next(self.cache.glob('restore-*.json'));reference.write_bytes(b'{"unknown":"preserve"}')
+  self.offer(ok=False);self.assertEqual(reference.read_bytes(),b'{"unknown":"preserve"}')
  def test_detached_installer_receives_separate_arguments_and_survives_supervisor_exit(self):
   self.fixture();self.run_handoff(ok=True,private_umask=True)
   deadline=time.monotonic()+5

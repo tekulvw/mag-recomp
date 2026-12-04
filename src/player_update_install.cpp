@@ -1,4 +1,5 @@
 #include "player_update_install.h"
+#include "player_update_restore.h"
 #include "player_sha256.h"
 #include "player_update_json.h"
 #include "player_update_storage.h"
@@ -7,6 +8,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <map>
+#include <random>
 #include <set>
 #include <stdexcept>
 #include <thread>
@@ -663,6 +665,151 @@ void verify_tree(const fs::path &stage, const std::string &prefix,
              path_text(base / "MAG Installer.app")});
 #endif
 }
+fs::path reference_path(const fs::path &root, const fs::path &cache) {
+  return cache / ("restore-" + digest(path_text(root.lexically_normal())) + ".json");
+}
+std::string metadata(const JsonValue &req, const fs::path &root,
+                     const std::string &from, const std::string &extra = {}) {
+  std::string out = "{\"schema_version\":" + std::string(extra.empty() ? "1" : "2");
+  for (auto key : {"tag", "archive", "archive_sha256", "sums_sha256", "source_revision"})
+    out += "," + portal::json_string(key) + ":" + portal::json_string(text(req, key));
+  out += ",\"archive_size\":" + std::to_string(number(req, "archive_size"));
+  return out + ",\"output\":" + portal::json_string(path_text(root)) +
+         ",\"from_version\":" + portal::json_string(from) + extra + "}";
+}
+void verify_cached(const Config &c, const JsonValue &req, const fs::path &cache) {
+  auto tag = text(req, "tag"), archive = text(req, "archive"), source = text(req, "source_revision");
+  Version v;
+  if (c.keys.empty() || !parse_version(tag, v, true) || archive != archive_name(tag, c.platform) || !hex(source, 40))
+    reject("Invalid retained installer metadata");
+  private_directory(cache / utf8_path(tag));
+  auto sums = read(cache / utf8_path(tag) / "SHA256SUMS.txt", sums_limit);
+  auto signature = read(cache / utf8_path(tag) / "SHA256SUMS.txt.minisig", signature_limit);
+  std::string comment, why, signedtag, signedsource, sha;
+  if (!verify_minisign(sums, signature, c.keys, comment, why) ||
+      !parse_release_comment(comment, signedtag, signedsource) || signedtag != tag || signedsource != source ||
+      digest(sums) != text(req, "sums_sha256") || !archive_sum(sums, tag, archive, sha, why) ||
+      sha != text(req, "archive_sha256")) reject("Retained installer signature/metadata changed");
+  auto bytes = read(cache / utf8_path(tag) / utf8_path(archive), archive_limit);
+  if (bytes.empty() || bytes.size() != number(req, "archive_size") || digest(bytes) != sha)
+    reject("Retained installer archive changed");
+}
+JsonValue reference(const fs::path &root, const fs::path &cache) {
+  auto record = json(read(reference_path(root, cache), 32768), 32768);
+  const auto *installer = record.get("installer");
+  if (record.keys.size() != 3 || number(record, "schema_version") != 1 ||
+      text(record, "output") != path_text(root) || !installer || installer->kind != JsonValue::Kind::Object ||
+      installer->keys.size() != 9 || number(*installer, "schema_version") != 1 ||
+      text(*installer, "output") != path_text(root)) reject("Unknown retained installer reference; preserved");
+  Version v;
+  if (!parse_version(text(*installer, "from_version"), v)) reject("Invalid retained installer version");
+  // Read every field, including types, before recognizing an existing reference as ours.
+  (void)metadata(*installer, root, text(*installer, "from_version"));
+  return *installer;
+}
+std::string runtime_version(const fs::path &app, const Config &c) {
+  ancestry(app);
+  const auto resources = app / (c.platform == "macos-arm64" ? "Contents/Resources" : "resources");
+  ancestry(resources);
+  auto runtime = json(read(resources / "runtime.json", 2u * 1024 * 1024), 2u * 1024 * 1024);
+  if (number(runtime, "schema_version") != 2) reject("Invalid installed runtime");
+  auto version = text(runtime, "version"); Version parsed;
+  if (!parse_version(version, parsed)) reject("Invalid installed runtime version");
+  return version;
+}
+std::string file_sha256(const fs::path &path) {
+  ancestry(path.parent_path()); ordinary(path);
+  if (fs::hard_link_count(path) != 1) reject("Previous app file has hard-link aliases");
+  mag::Sha256 hash;
+  std::ifstream stream(path, std::ios::binary); char bytes[65536];
+  while (stream) { stream.read(bytes, sizeof bytes); hash.update(reinterpret_cast<const uint8_t *>(bytes), (size_t)stream.gcount()); }
+  if (!stream.eof()) reject("Cannot verify previous app file");
+  return hash.finish();
+}
+void verify_previous_app(const fs::path &app, const Config &c) {
+  const auto resources = app / (c.platform == "macos-arm64" ? "Contents/Resources" : "resources");
+  auto runtime = json(read(resources / "runtime.json", 2u * 1024 * 1024), 2u * 1024 * 1024);
+  ancestry(resources / "package-receipts");
+  for (auto role : {"launcher", "engine"}) {
+    auto relative = text(runtime, role);
+    if (!safe_archive_path(relative)) reject("Unsafe previous app binary path");
+    auto receipt = json(read(resources / "package-receipts" / (std::string(role) + ".json"), 2u * 1024 * 1024), 2u * 1024 * 1024);
+    const auto sha = text(receipt, "binary_sha256");
+    if (!hex(sha, 64) || file_sha256(app / utf8_path(relative)) != sha) reject("Previous app binary does not match its receipt");
+  }
+  auto supervisor = app / (c.platform == "macos-arm64" ? "Contents/MacOS/MAG" : c.platform == "windows-x86_64" ? "MAG.exe" : "MAG");
+  ancestry(supervisor.parent_path()); ordinary(supervisor);
+#ifndef _WIN32
+  if (access(supervisor.c_str(), X_OK)) reject("Previous app supervisor is not executable");
+#endif
+}
+std::pair<std::string, std::string> previous_snapshot(const Config &c, const fs::path &root) {
+  if (root != root.lexically_normal()) reject("Installation path is not normalized");
+  ancestry(root);
+  const auto appname = c.platform == "macos-arm64" ? "MAG.app" : "MAG";
+  if (runtime_version(root / appname, c) != c.version) reject("Installed version changed");
+  auto build = root.parent_path() / (root.filename().native() + fs::path("-build").native());
+  auto kept = build / "previous";
+  ancestry(kept);
+  auto bytes = read(kept / "previous.json", 16384);
+  auto record = json(bytes, 16384);
+  auto game = record.get("game");
+  if (record.keys.size() != 5 || number(record, "schema_version") != 1 || !game ||
+      game->kind != JsonValue::Kind::Bool || text(record, "kept").empty() || text(record, "swap").empty())
+    reject("Invalid previous-version receipt");
+  const auto version = text(record, "version");
+  if (runtime_version(kept / appname, c) != version || version == c.version) reject("Previous version changed");
+  verify_previous_app(kept / appname, c);
+  return {version, digest(bytes)};
+}
+// Same-user cache metadata is not authority: all referenced signed bytes are verified again.
+// Publish only over recognized records; a new request is published without replacement.
+void atomic_record(const fs::path &path, const std::string &bytes, const std::string *before) {
+  private_directory(path.parent_path());
+  std::random_device random;
+  fs::path temp;
+  bool made = false;
+  for (unsigned i = 0; i < 32 && !made; ++i) {
+    temp = path; temp += "." + std::to_string(random()) + ".pending";
+#ifdef _WIN32
+    HANDLE handle = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) continue;
+    made = true; DWORD written = 0;
+    bool ok = WriteFile(handle, bytes.data(), (DWORD)bytes.size(), &written, nullptr) && written == bytes.size() && FlushFileBuffers(handle);
+    CloseHandle(handle);
+#else
+    int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) continue;
+    made = true;
+    bool ok = ::write(fd, bytes.data(), bytes.size()) == (ssize_t)bytes.size() && fsync(fd) == 0;
+    close(fd);
+#endif
+    if (!ok) { fs::remove(temp); reject("Cannot write restore metadata"); }
+  }
+  if (!made) reject("Cannot create restore metadata");
+  try {
+    private_directory(path.parent_path());
+    if (before && read(path, 32768) != *before) reject("Restore reference changed; preserved");
+#ifdef _WIN32
+    if (!MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH | (before ? MOVEFILE_REPLACE_EXISTING : 0)))
+      reject("Cannot publish restore metadata; existing file preserved");
+#else
+    if (before) fs::rename(temp, path);
+    else if (::link(temp.c_str(), path.c_str())) reject("Cannot publish restore metadata; existing file preserved");
+#endif
+    std::error_code ignored; fs::remove(temp, ignored);
+  } catch (...) { std::error_code ignored; fs::remove(temp, ignored); throw; }
+}
+void retain_installer(const JsonValue &req, const fs::path &root, const fs::path &cache) {
+  const auto path = reference_path(root, cache);
+  std::string before;
+  const bool exists = fs::symlink_status(path).type() != fs::file_type::not_found;
+  if (exists) { (void)reference(root, cache); before = read(path, 32768); }
+  const auto bytes = "{\"schema_version\":1,\"output\":" + portal::json_string(path_text(root)) +
+                     ",\"installer\":" + metadata(req, root, text(req, "from_version")) + "}";
+  atomic_record(path, bytes, exists ? &before : nullptr);
+}
+
 } // namespace
 std::filesystem::path default_update_cache(const std::string &platform) {
 #ifdef _WIN32
@@ -720,7 +867,9 @@ bool launch_update(const Config &c, const fs::path &request,
     ancestry(root);
     private_directory(cache);
     auto req = json(read(request, 16384), 16384);
-    if (req.keys.size() != 9 || number(req, "schema_version") != 1 ||
+    const bool restore = number(req, "schema_version") == 2;
+    if ((restore ? req.keys.size() != 13 || text(req, "action") != "restore" :
+                   req.keys.size() != 9 || number(req, "schema_version") != 1) ||
         text(req, "from_version") != c.version ||
         utf8_path(text(req, "output")).lexically_normal() !=
             root.lexically_normal())
@@ -728,9 +877,18 @@ bool launch_update(const Config &c, const fs::path &request,
     auto tag = text(req, "tag"), archive = text(req, "archive"),
          source = text(req, "source_revision");
     Version next;
-    if (!parse_version(tag, next, true) || compare(next, current) <= 0 ||
+    if (!parse_version(tag, next, true) || (!restore && compare(next, current) <= 0) ||
         archive != archive_name(tag, c.platform) || !hex(source, 40))
       reject("Update tag/archive/source mismatch");
+    if (restore) {
+      const auto saved = reference(root, cache);
+      if (digest(read(reference_path(root, cache), 32768)) != text(req, "installer_reference_sha256") ||
+          metadata(saved, root, c.version) != metadata(req, root, c.version))
+        reject("Restore installer reference changed");
+      const auto previous = previous_snapshot(c, root);
+      if (previous.first != text(req, "previous_version") || previous.second != text(req, "previous_receipt_sha256"))
+        reject("Consented previous version changed");
+    }
     auto tagdir = cache / utf8_path(tag);
     private_directory(tagdir);
     auto sums = read(tagdir / "SHA256SUMS.txt", sums_limit),
@@ -831,11 +989,20 @@ bool launch_update(const Config &c, const fs::path &request,
     verify_tree(payload, prefix, members, c, tag, source);
     auto binary =
         payload / utf8_path(prefix) / utf8_path(binary_path(c.platform));
-    process({path_text(binary), "update", "--output", path_text(root),
+    std::vector<std::string> arguments{path_text(binary), "update", "--output", path_text(root),
              "--from-version", c.version, "--expect-version", tag,
              "--expect-source", source, "--wait-pid", std::to_string(pid),
-             "--relaunch", "--handoff-window"},
-            nullptr, true);
+             "--relaunch", "--handoff-window"};
+    if (restore) {
+      const auto previous = previous_snapshot(c, root);
+      if (previous.first != text(req, "previous_version") || previous.second != text(req, "previous_receipt_sha256") ||
+          digest(read(reference_path(root, cache), 32768)) != text(req, "installer_reference_sha256") ||
+          metadata(reference(root, cache), root, c.version) != metadata(req, root, c.version))
+        reject("Restore consent or installer reference changed before launch");
+      arguments.insert(arguments.end(), {"--restore-previous", "--expect-previous-version", previous.first,
+                                        "--expect-previous-receipt", previous.second});
+    } else retain_installer(req, root, cache);
+    process(arguments, nullptr, true);
     return true;
   } catch (const std::exception &e) {
     error = e.what();
@@ -845,6 +1012,36 @@ bool launch_update(const Config &c, const fs::path &request,
     }
     return false;
   }
+}
+RestoreOffer restore_offer(const Config &c, const fs::path &root, const fs::path &cache) {
+  RestoreOffer offer;
+  try {
+    private_directory(cache);
+    const auto previous = previous_snapshot(c, root);
+    const auto saved = reference(root, cache);
+    verify_cached(c, saved, cache);
+    offer.version = previous.first;
+    offer.previous_receipt_sha256 = previous.second;
+    offer.request_json = metadata(saved, root, c.version,
+        ",\"action\":\"restore\",\"previous_version\":" + portal::json_string(previous.first) +
+        ",\"previous_receipt_sha256\":" + portal::json_string(previous.second) +
+        ",\"installer_reference_sha256\":" + portal::json_string(digest(read(reference_path(root, cache), 32768))));
+    offer.available = true;
+  } catch (const std::exception &e) { offer.error = e.what(); }
+  return offer;
+}
+bool prepare_restore(const Config &c, const fs::path &root, const fs::path &cache,
+                     const fs::path &request, const RestoreOffer &consented, std::string &error) {
+  try {
+    const auto fresh = restore_offer(c, root, cache);
+    if (!consented.available || !fresh.available || consented.version != fresh.version ||
+        consented.previous_receipt_sha256 != fresh.previous_receipt_sha256 || consented.request_json != fresh.request_json)
+      reject("The previous version or verified installer changed. Open Settings and confirm again.");
+    if (!request.is_absolute()) reject("Restore request path must be absolute");
+    ancestry(request.parent_path());
+    atomic_record(request, fresh.request_json, nullptr);
+    return true;
+  } catch (const std::exception &e) { error = e.what(); return false; }
 }
 } // namespace mag::update
 

@@ -4,6 +4,7 @@ No game files, real keys, network requests, existing installs or interactive win
 import ctypes
 from ctypes import wintypes
 import csv
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -37,7 +38,7 @@ class WindowsInstallHandoffTests(unittest.TestCase):
             objects.append(str(target))
         cls.binary=cls.build/'supervisor-fixture.exe';cls.recorder=cls.build/'mag-installer.exe'
         common=[CXX,'-std=c++17','-O1','-Wall','-Wextra','-Werror','-D_CRT_SECURE_NO_WARNINGS','-I'+str(ROOT/'src')]
-        sources=['tests/player_update_install_windows.cpp','src/player_update_install.cpp','src/player_update_install_win32.cpp','src/player_update_download.cpp','src/player_update.cpp','src/player_portal.cpp','src/player_portal_winhttp.cpp','src/player_sha256.cpp']
+        sources=['tests/player_update_install_windows.cpp','src/player_update_install.cpp','src/player_update_restore.cpp','src/player_update_install_win32.cpp','src/player_update_download.cpp','src/player_update.cpp','src/player_portal.cpp','src/player_portal_winhttp.cpp','src/player_sha256.cpp']
         builds=[[*common,*[str(ROOT/s) for s in sources],*objects,'-ladvapi32','-lwinhttp','-o',str(cls.binary)],
                 [*common,'-DMAG_WINDOWS_INSTALLER_RECORDER',str(ROOT/'tests/player_update_install_windows.cpp'),'-o',str(cls.recorder)]]
         for command in builds:
@@ -106,7 +107,12 @@ class WindowsInstallHandoffTests(unittest.TestCase):
             finally:kernel.CloseHandle(child)
         else:self.assertEqual(ctypes.get_last_error(),87)
         parent=json.loads(result.stdout)['parent_pid'];self.assertTrue(record['parent_exited']);self.assertEqual(record['parent_pid'],parent)
-        self.assertEqual(record['argv'],['update','--output',str(self.install),'--from-version','1.2.0','--expect-version',self.tag,'--expect-source',REV,'--wait-pid',str(parent),'--relaunch','--handoff-window'])
+        expected=['update','--output',str(self.install),'--from-version',self.config['version'],'--expect-version',self.tag,'--expect-source',REV,'--wait-pid',str(parent),'--relaunch','--handoff-window']
+        request=json.loads(self.request.read_text())
+        if request.get('action')=='restore':
+            expected+=['--restore-previous','--expect-previous-version',request['previous_version'],
+                       '--expect-previous-receipt',request['previous_receipt_sha256']]
+        self.assertEqual(record['argv'],expected)
         for key in ('HOME','PATH','USERPROFILE','MAG_SYNTHETIC_DESKTOP'):
             self.assertEqual(record['environment'][key],self.environment.get(key,''),key)
         self.assertEqual(record['environment']['MAG_GAME_SYNTHETIC'],'');self.assertEqual(record['environment']['MAG_UPDATE_REQUEST'],'')
@@ -114,6 +120,42 @@ class WindowsInstallHandoffTests(unittest.TestCase):
 
     def test_detached_bridge_preserves_unicode_arguments_and_desktop_environment(self):
         self.fixture();self.handoff(success=True)
+
+    def python_previous(self):
+        from test_update import UpdateFixture
+        from mag_installer import player_build
+        synthetic=self.root/'Python transaction 雪';synthetic.mkdir()
+        fixture=UpdateFixture()
+        root,source,self.install,cache=fixture.installed(synthetic,host=self.platform,version='1.2.0')
+        self.fixture();self.handoff(success=True)
+        self.marker.unlink();self.request.unlink()
+        with ExitStack() as stack:
+            fixture.setup_host(stack,self.platform,'1.3.0')
+            player_build.update(root,self.install,cache)
+        self.config['version']='1.3.0'
+        self.private_directory(self.root)
+        return player_build.build_folder(self.install)/'previous/previous.json'
+
+    def test_restore_offer_uses_real_python_previous_receipt_and_exact_detached_arguments(self):
+        previous=self.python_previous();before=previous.read_bytes()
+        private=self.root/'supervisor-created private 雪'
+        command=[str(self.binary),json.dumps(self.config),str(private),str(self.install),str(self.cache),'private-parent']
+        self.assertEqual(subprocess.run(command,env=self.environment,capture_output=True,timeout=15).returncode,0)
+        before_stat=private.stat()
+        self.assertEqual(subprocess.run(command,env=self.environment,capture_output=True,timeout=15).returncode,1)
+        self.assertEqual(private.stat().st_ino,before_stat.st_ino)
+        self.request=private/'ready 雪.json'
+        self.handoff(mode='restore',success=True)
+        request=json.loads(self.request.read_text())
+        self.assertEqual(request['previous_receipt_sha256'],hashlib.sha256(before).hexdigest())
+        self.assertEqual(request['previous_version'],'1.2.0')
+
+    def test_stale_real_python_previous_receipt_never_executes(self):
+        previous=self.python_previous()
+        result=subprocess.run([str(self.binary),json.dumps(self.config),str(self.request),str(self.install),str(self.cache),'restore-prepare'],env=self.environment,capture_output=True,encoding='utf-8',timeout=30)
+        self.assertEqual(result.returncode,0,result.stderr)
+        previous.write_bytes(previous.read_bytes()+b' ')
+        result=self.handoff();self.assertIn('previous version changed',result.stderr)
 
     def test_detached_installer_survives_kill_on_job_close(self):
         self.fixture();record=self.handoff(mode='job',success=True);self.assertFalse(record['in_job'])

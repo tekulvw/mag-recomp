@@ -147,3 +147,29 @@ window and the `guide` command show. The specification:
   by `scripts/prepare_player_kit.py`), and a source checkout reads the repository's. Build MAG
   checks the kit's own identities again before anything is downloaded, so the immediate check is
   advice, never a gate.
+
+
+### Update failure diagnostics
+
+An update that starts owned build/swap work may publish one metadata-only failure at
+`<installation folder>-build/logs/update-failure.json`. Preflight and cancellation leave no
+new diagnostic; missing or linked log directories and unknown existing files are preserved.
+Publication is atomic and exclusive, at most 4096 bytes, with owner-only file permissions on
+POSIX and inherited installation permissions on Windows. No exception text, paths, player file
+names, logs, credentials, account information or game data enter this record.
+
+The schema-1 record contains `created_at` (Unix seconds), `platform`, `from_version`,
+`to_version`, `phase`, `error_class`, `rollback` and `stage_durations_ms`. Versions are bounded
+numeric release versions or `unknown`; phases/error classes and stage names use fixed
+allowlists. Each duration is an integer from 0 through 86400000 ms. The next ordinary supervisor
+validates the complete record, consumes it at most once under the report queue lock, and applies
+`send_reports`, the linked account, `MAG_REPORTS=0`, the ordinary daily error-report limit, the
+five-report queue limit and seven-day age limit. Valid disabled, unlinked, expired or limited
+records are consumed without sending; malformed/unknown files stay untouched. Consumption
+precedes enqueueing, so a crash at that boundary can discard a diagnostic but cannot duplicate it.
+
+The installer never contacts the portal. The normal report sender sends `update_failed` with
+only `client.platform`, `client.version` and `session.update` (the six update fields
+`from_version`, `to_version`, `phase`, `error_class`, `stage_durations_ms`, `rollback`), plus
+empty `logs` and `metrics` objects. It never attaches ordinary supervisor/game logs, hardware,
+settings, account details or user comments to this trigger.

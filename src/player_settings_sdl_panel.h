@@ -102,11 +102,12 @@ public:
     // The Updates row and the banner (src/player_update.h). The panel makes its checker from the
     // environment; tests hand it one.
     void set_updates(std::unique_ptr<update::Checker> updates);
+    void set_restore(std::unique_ptr<update::RestoreController> restore) { restore_ = std::move(restore); }
     const update::View& update_view() const { return update_view_; }
 
 private:
     enum class Kind { Segment, Text, Choice, Button, Link, Slot, Clear, Slider, Check, Note };
-    enum class Question { None, Replace, Reset, Recover };
+    enum class Question { None, Replace, Reset, Recover, Restore };
     struct Item {
         std::string name;
         Kind kind;
@@ -216,6 +217,7 @@ private:
     std::unique_ptr<update::Checker> updates_;
     update::View update_view_;
     update::DownloadController download_;
+    std::unique_ptr<update::RestoreController> restore_;
     void refresh_updates();
 };
 

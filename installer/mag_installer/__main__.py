@@ -86,6 +86,8 @@ def main(argv=None):
     upgrade.add_argument('--from-version', help='Installed stable version bound to a supervisor update handoff')
     upgrade.add_argument('--expect-version', help='Exact release tag this frozen installer must provide')
     upgrade.add_argument('--expect-source', help='Exact release source revision this frozen installer must provide')
+    upgrade.add_argument('--expect-previous-version', help='Exact previous app version confirmed for a bound restore')
+    upgrade.add_argument('--expect-previous-receipt', help='SHA-256 of the exact confirmed previous.json receipt')
     upgrade.add_argument('--wait-pid', type=int, help='Departing installed supervisor PID; wait at most 60 seconds')
     upgrade.add_argument('--relaunch', action='store_true', help='Restart the normal launcher after the bound update or safe rollback')
     upgrade.add_argument('--handoff-window', action='store_true', help='Show progress and Cancel/Retry for a supervisor-bound automatic update')
@@ -187,23 +189,28 @@ def main(argv=None):
                 handlers[signum] = signal.signal(signum, lambda number, frame: token.cancel())
             output = args.output if args.output is not None else destination(args.parent)
             handoff = any(value is not None for value in (args.from_version, args.expect_version,
-                                                           args.expect_source, args.wait_pid)) or args.relaunch or args.handoff_window
+                                                           args.expect_source, args.wait_pid, args.expect_previous_version,
+                                                           args.expect_previous_receipt)) or args.relaunch or args.handoff_window
             if handoff:
                 if not all((args.from_version, args.expect_version, args.expect_source)):
                     raise InstallerError('An update handoff requires --from-version, --expect-version and --expect-source together.')
-                if args.restore_previous:
-                    raise InstallerError('An update handoff cannot use --restore-previous.')
+                if args.restore_previous and not all((args.expect_previous_version, args.expect_previous_receipt)):
+                    raise InstallerError('A restore handoff requires --expect-previous-version and --expect-previous-receipt.')
+                if not args.restore_previous and any((args.expect_previous_version, args.expect_previous_receipt)):
+                    raise InstallerError('Previous-version consent arguments require --restore-previous.')
+                restore = dict(restore_previous=True, expect_previous_version=args.expect_previous_version,
+                               expect_previous_receipt=args.expect_previous_receipt) if args.restore_previous else {}
                 from .update_handoff import run
                 if args.handoff_window:
                     from .update_window import launch
                     return launch(ROOT, output, args.cache or default_cache(), from_version=args.from_version,
                         expect_version=args.expect_version, expect_source=args.expect_source, wait_pid=args.wait_pid,
                         relaunch=args.relaunch, source=args.source, firmware=args.firmware,
-                        token=token, events=report, jobs=args.jobs, voice=args.voice)
+                        token=token, events=report, jobs=args.jobs, voice=args.voice, **restore)
                 run(ROOT, output, args.cache or default_cache(), from_version=args.from_version,
                     expect_version=args.expect_version, expect_source=args.expect_source, wait_pid=args.wait_pid,
                     relaunch=args.relaunch, source=args.source, firmware=args.firmware, token=token,
-                    events=report, jobs=args.jobs, voice=args.voice)
+                    events=report, jobs=args.jobs, voice=args.voice, **restore)
                 return 0
             player_build.update(ROOT, output, args.cache or default_cache(), source=args.source, firmware=args.firmware,
                                 token=token, events=report, jobs=args.jobs, voice=args.voice,
