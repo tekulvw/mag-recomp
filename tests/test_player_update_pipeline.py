@@ -143,7 +143,20 @@ class PipelineTests(unittest.TestCase):
         deadline=time.monotonic()+15
         while not self.terminal.exists() and time.monotonic()<deadline:time.sleep(.02)
         self.assertTrue(self.terminal.exists(),'detached installer did not reach terminal state')
-        return json.loads(self.terminal.read_text())
+        terminal=json.loads(self.terminal.read_text())
+        # A terminal receipt precedes Python shutdown and the onefile parent's extraction
+        # cleanup. Wait for these exact creation identities before removing the test tree;
+        # never signal a process or wait on a reused PID.
+        from mag_installer.update_handoff import _process_identity
+        self.assertTrue(terminal.get('processes'),'installer omitted its owned-process receipt')
+        exit_deadline=time.monotonic()+5
+        for process in terminal['processes']:
+            while True:
+                identity=_process_identity(process['pid'])
+                if identity is None or json.loads(json.dumps(identity))!=process['identity']:break
+                self.assertLess(time.monotonic(),exit_deadline,'owned installer did not exit within its cleanup bound')
+                time.sleep(.02)
+        return terminal
 
     def await_marker(self):
         deadline=time.monotonic()+5
@@ -167,6 +180,26 @@ class PipelineTests(unittest.TestCase):
         notice=json.loads((self.output/'home/player/update-result.json').read_text())
         self.assertEqual((notice['outcome'],notice['version']),('updated',self.new))
         self.assertTrue(updating.read_runtime(self.output/updating.app_name(self.host),self.host)['build_options']['voice'])
+
+    def test_frozen_withdrawn_gui_runs_real_transaction(self):
+        if os.name != 'nt' or not os.environ.get('MAG_SYNTHETIC_FROZEN_INSTALLER'):
+            self.skipTest('Windows frozen bundled-Tk acceptance')
+        with self.archive() as server:
+            self.assertEqual(self.download_ready(server).returncode,0)
+            terminal=self.handoff('gui-success')
+        self.assertEqual((terminal['code'],terminal['version'],terminal['loader']),
+                         (0,self.new,'pyinstaller'),terminal)
+        gui=terminal['gui']
+        self.assertTrue(gui['created'])
+        self.assertTrue(gui['initially_withdrawn'])
+        self.assertFalse(gui['mapped'])
+        self.assertFalse(gui['expired'])
+        self.assertTrue(gui['tk_module_in_bundle'])
+        self.assertTrue(gui['tcl_library_in_bundle'])
+        self.assertTrue(gui['tk_version'])
+        self.assertTrue(gui['tcl_version'])
+        self.assertIn('--handoff-window',terminal['argv'])
+        self.await_marker()
 
     def test_connected_failure_rolls_back_and_relaunches_safe_previous(self):
         with self.archive() as server:

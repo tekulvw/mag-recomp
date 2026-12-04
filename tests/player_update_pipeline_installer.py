@@ -42,6 +42,33 @@ def _main():
             wait = update_handoff.wait_for_parent
             stack.enter_context(patch.object(update_handoff, 'wait_for_parent',
                 side_effect=lambda pid, supervisor, token=None: wait(pid, supervisor, token, timeout=.15)))
+        gui_state = None
+        if config['mode'] == 'gui-success':
+            # Only this trusted test mode pre-creates a withdrawn window. Initialization
+            # happens before production launch(), so a missing bundled Tcl/Tk runtime is
+            # captured as a test failure instead of opening the production error dialog.
+            import tkinter as tk
+            import _tkinter
+            window = tk.Tk()
+            window.withdraw()
+            bundle = Path(sys._MEIPASS).resolve()
+            library = Path(window.tk.call('info', 'library')).resolve()
+            gui_state = dict(created=True, initially_withdrawn=window.state() == 'withdrawn',
+                mapped=bool(window.winfo_ismapped()), expired=False,
+                tk_version=window.tk.call('package', 'provide', 'Tk'),
+                tcl_version=window.tk.call('info', 'patchlevel'),
+                tk_module_in_bundle=Path(_tkinter.__file__).resolve().is_relative_to(bundle),
+                tcl_library_in_bundle=library.is_relative_to(bundle))
+            def mapped(event):
+                if event.widget == window: gui_state['mapped'] = True
+            window.bind('<Map>', mapped, add='+')
+            def deadline():
+                gui_state['expired'] = True
+                close = window.protocol('WM_DELETE_WINDOW')
+                if close: window.tk.call(close)
+                else: window.destroy()
+            window.after(8000, deadline)
+            stack.enter_context(patch.object(tk, 'Tk', return_value=window))
         import mag_installer.__main__ as cli
         # Keep resource lookup and event serialization real, retaining all events for assertions.
         original = cli.write_line
@@ -52,12 +79,26 @@ def _main():
         stack.enter_context(patch.object(cli, 'write_line', side_effect=record))
         # Production supervisors always request the visible window. This test entry alone
         # removes it to exercise the same CLI transaction without opening a desktop window.
-        code = cli.main([arg for arg in sys.argv[1:] if arg != '--handoff-window'] + ['--json'])
+        arguments = sys.argv[1:] if config['mode'] == 'gui-success' else [
+            arg for arg in sys.argv[1:] if arg != '--handoff-window']
+        code = cli.main(arguments + ['--json'])
     output = Path(config['output'])
     app = output / updating.app_name(config['host'])
+    processes = [dict(pid=os.getpid(), identity=update_handoff._process_identity(os.getpid()))]
+    expected_parent = sys.executable if frozen else bootstrap
+    if expected_parent:
+        # The onefile bootloader may retain the staged EXE after the Python worker writes
+        # its terminal result. Record only a parent whose image is this exact owned payload.
+        try:
+            parent_identity = update_handoff._process_identity(os.getppid())
+        except InstallerError:
+            parent_identity = None
+        if parent_identity and os.path.normcase(os.path.realpath(parent_identity[1])) == \
+                os.path.normcase(os.path.realpath(expected_parent)):
+            processes.append(dict(pid=os.getppid(), identity=parent_identity))
     terminal = dict(code=code, events=events, version=updating.app_version(app, config['host']),
                     loader='pyinstaller' if frozen else ('native-bootstrap/source-fixture' if bootstrap else 'synthetic-frozen-shape'),
-                    argv=sys.argv[1:])
+                    argv=sys.argv[1:], gui=gui_state, processes=processes)
     pending = Path(config['terminal']+'.pending')
     pending.write_text(json.dumps(terminal))
     pending.replace(config['terminal'])

@@ -8,7 +8,7 @@
 
 ## Constraints
 - Production keys stay empty until the human supplies public keys; no real private keys or releases.
-- Tests use loopback fake metadata and locally signed synthetic release-shaped installer archives. No production endpoint fallback or public dependency downloads; use cached/local tools. No cloud CI acceptance runs. Windows access is explicitly allowed; cluster changes require existing-owner coordination.
+- Tests use loopback fake metadata and locally signed synthetic release-shaped installer archives. Updater traffic must stay on the loopback fixture origin, without production endpoint fallback. The user subsequently authorized Python dependency downloads; use the exact hash-pinned PyPI wheels in an isolated environment. GitHub reads, fetches, pushes, PRs and hosted CI are now prohibited pending a new instruction. Windows access is explicitly allowed; cluster changes require existing-owner coordination.
 - Preserve installations, game sessions, accounts and services. All actual client packages must be installer-built; synthetic fixture executables are not gameplay qualification.
 - Production validation remains strict: stable tag and source binding, signed sums, hash/size limits, private staging, exact inventory, no links/path escapes, re-verification immediately before executing.
 - Supervisor and Settings exchange a single per-launch request path via MAG_UPDATE_REQUEST, plus MAG_UPDATE_INSTALL_ROOT and MAG_UPDATE_CACHE from the trusted parent. Request JSON schema_version1: tag, archive, archive_sha256, archive_size, sums_sha256, source_revision, output, from_version. Keys/config are never trusted from this request.
@@ -47,8 +47,11 @@ production signing keys, public release endpoints or hosted CI test runs:
   cases on macOS. That fixture uses the Linux archive layout; the actual signed macOS ZIP app
   layout and codesign refusal are tested separately in the 11 core extraction checks.
 - Native Windows checks passed: checker 8, downloader 3, supervisor bridge/extraction 5,
-  connected source-bootstrap transaction 5, and a withdrawn real Tk window 1. The native
-  tests preserve Unicode paths, desktop environment, job survival and strict cache ACLs.
+  connected source-bootstrap transaction 5, and a withdrawn real Tk window 1. After the user
+  authorized Python dependency downloads, a real Windows PyInstaller onefile payload passed
+  all six connected cases in 25.526 seconds, including the bundled-Tk update window kept
+  withdrawn throughout. The native tests preserve Unicode paths, desktop environment, job
+  survival and strict cache ACLs. Final checks found no owned fixture process remaining.
 - The cached Linux container ran 34 updater tests successfully (7 platform skips), with
   `--network=none`, a read-only source mount, and bounded CPU/memory.
 - The affected installer suite ran 429 tests successfully (25 platform skips). The subsequent
@@ -61,8 +64,16 @@ production signing keys, public release endpoints or hosted CI test runs:
   `tests/player_settings_window.m:97` in this host context. An untouched archive of main at
   `7716043411061ea5ce0e1eecac270a7e5e53d80a` reproduces the same failure.
 
-Windows source-bootstrap acceptance is explicitly not frozen-installer acceptance. Both local
-Windows interpreters have Tk but no cached PyInstaller; no packaging tools were downloaded.
+The initial Windows source-bootstrap qualification is now complemented by actual frozen-payload
+acceptance. On December 3 the user authorized Python dependency downloads and clarified that
+GitHub interaction remains prohibited. Seven Windows wheels were downloaded from PyPI with
+exact requirement hashes, then installed offline into an isolated fixture environment using
+Python 3.12.10 and PyInstaller 6.22.3. All six frozen-payload cases passed. The GUI case verified
+that both `_tkinter` and the Tcl library came from the extracted frozen bundle, with no window
+mapping. A test-only process-lifetime race found in the first run was fixed by waiting for the
+recorded child and matching onefile-parent creation identities before temporary-tree cleanup;
+production updater code was unchanged. The portable pipeline also passes (six tests, one
+Windows-only GUI skip). This follow-up is committed locally without further GitHub interaction.
 The preserved installer-built 2.12 packages were not used or changed. This main-based work does
 not add 2.12 retail-target adaptation or qualify any real MAG client. Production keys remain empty,
 releases remain manual, and the wider phase-D Skip/Go-back/report UI is outside this bounded
