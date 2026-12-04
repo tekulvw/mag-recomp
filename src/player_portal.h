@@ -6,6 +6,7 @@
 //
 // The device token is a secret: it is stored owner-only next to the settings file, sent only to
 // the portal it came from, and never logged or put in a message.
+#include <algorithm>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -29,6 +30,8 @@ struct Response {
 };
 // A Retry-After value: whole seconds (at most a day); -1 for anything else.
 int parse_retry_after(const std::string &value);
+using StreamHeaders = std::function<bool(const Response &)>;
+using StreamData = std::function<bool(const char *, std::size_t)>;
 class Transport {
 public:
     virtual ~Transport() = default;
@@ -46,6 +49,21 @@ public:
         Response refused;
         refused.error = "this transport sends only POST";
         return refused;
+    }
+    // No automatic redirects. Headers arrive before data; false from either callback aborts.
+    // The returned body is empty. Production transports stream bounded chunks; this compatibility
+    // default permits existing small fake transports, and checks the bound before callbacks.
+    virtual Response get_stream(const std::string &url, const Headers &headers, std::size_t limit,
+                                const StreamHeaders &on_headers, const StreamData &on_data) {
+        Response r = send("GET", url, "", headers);
+        std::string body = std::move(r.body); r.body.clear();
+        if (body.size() > limit) { r.status = 0; r.error = "the reply was too large"; return r; }
+        if (on_headers && !on_headers(r)) { r.error = "the stream was stopped"; return r; }
+        for (size_t at = 0; at < body.size(); at += 16384) {
+            const size_t n = std::min<size_t>(16384, body.size() - at);
+            if (on_data && !on_data(body.data() + at, n)) { r.error = "the stream was stopped"; break; }
+        }
+        return r;
     }
 };
 // The platform's HTTPS transport, where one is built in; nullptr otherwise.

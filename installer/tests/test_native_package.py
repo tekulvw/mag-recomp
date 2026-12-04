@@ -34,10 +34,11 @@ class NativePackageTests(unittest.TestCase):
         (workspace/'profiles/framework.json').write_text(json.dumps(dict(strict_runtime_revisions=['a'*40],strict_hle_runtime_revisions=['a'*40])))
         (workspace/'.release-please-manifest.json').write_text('{".": "9.8.7"}')
         # The supervisor compiles the reports and their transport from the workspace's source.
-        from mag_installer.native_package import SUPERVISOR_SOURCES
+        from mag_installer.native_package import SUPERVISOR_SOURCES, copy_update_sources
         (workspace/'src').mkdir(exist_ok=True)
         repository=Path(__file__).resolve().parents[2]
         for name in SUPERVISOR_SOURCES:(workspace/'src'/name).write_bytes((repository/'src'/name).read_bytes())
+        copy_update_sources(repository, workspace/'src')
         return workspace
 
     def tool(self, argv, token):

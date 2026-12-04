@@ -20,6 +20,7 @@
 #include "player_settings_text.h"
 #include "player_settings_window.h"
 #include "player_update.h"
+#include "player_update_ui.h"
 #include "player_input_win32_map.h"
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -62,7 +63,7 @@ enum : int {
     IdPage = 320,  // the scrolling page: every control of General, Controls and Debug
     IdDebugPage = 120, IdDebugNote,
     IdVoiceChat = 130, IdVoiceVolume,
-    IdUpdateNow = 140, IdUpdateLater, IdCheckUpdates, IdCheckNow, IdUpdateStatus, IdUpdateTitle, IdUpdateDetail,
+    IdUpdateNow = 140, IdUpdateLater, IdCheckUpdates, IdCheckNow, IdUpdateStatus, IdUpdateTitle, IdUpdateDetail, IdUpdateSkip, IdUpdateRow, IdRestorePrevious,
     IdDebugItem = 400,  // + its index in mag_settings_debug_items; its hint is IdDebugHint + index
     IdDebugHint = 450,
     IdBinding = 1000,  // + row * 4 + slot * 2, and + 1 for its clear button
@@ -228,7 +229,11 @@ struct Window {
     // release verified), and the Updates group at its end.
     std::unique_ptr<update::Checker> updates;
     update::View update_view;
+    update::DownloadController download;
+    std::unique_ptr<update::RestoreController> restore;
     HWND update_title = nullptr, update_detail = nullptr, update_now = nullptr, update_later = nullptr;
+    HWND update_row = nullptr, restore_previous = nullptr;
+    std::vector<Row> update_action_rows, restore_rows;
     HWND heading_updates = nullptr, check_updates = nullptr, check_now = nullptr, update_status = nullptr;
     std::vector<Row> banner_rows, updates_rows;
     std::vector<HWND> banner;
@@ -454,15 +459,18 @@ void refresh_updates() {
     set_text(s->update_detail, v.detail);
     set_text(s->update_now, v.update_label.empty() ? std::string(MAG_SETTINGS_CHECK_NOW) : v.update_label);
     set_text(s->update_status, v.status);
-    EnableWindow(s->check_now, v.can_check_now && !s->pending);
+    set_text(s->update_row, v.update_label);
+    if (s->restore) set_text(s->restore_previous, std::string(MAG_UPDATE_RESTORE) + s->restore->offer().version);
+    const auto download = s->download.current();
+    if (download.phase != update::DownloadPhase::Idle) {
+        set_text(s->update_status, download.message());
+        set_text(s->update_detail, download.message());
+        if (download.active) { set_text(s->update_now, "Cancel download"); set_text(s->update_row, "Cancel download"); }
+    }
+    EnableWindow(s->check_now, v.can_check_now && !s->pending && !download.active);
+    EnableWindow(s->update_row, s->options.setup && v.available && !s->pending);
+    EnableWindow(s->restore_previous, s->options.setup && s->restore && s->restore->offer().available && !s->pending && !download.active);
 }
-void open_release_page() {
-    const std::string page = s->update_view.page;
-    if (page.empty()) return;
-    if (settings_window_open_page) settings_window_open_page(page);
-    else ShellExecuteW(nullptr, L"open", wide(page).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-}
-
 // After any edit (the macOS panel's changed:): Apply, the status line and the Account row.
 void changed() {
     if (s->pending) return;
@@ -556,6 +564,12 @@ void layout() {
         layout_group(y, s->banner_rows, false);
         y += spacing + 6;
     }
+    const bool update_action = general && s->options.setup && s->update_view.available;
+    const bool restore_action = general && s->options.setup && s->restore && s->restore->offer().available;
+    for (const auto& row : s->update_action_rows)
+        for (HWND h : {row.title, row.hint, row.control}) show(h, update_action);
+    for (const auto& row : s->restore_rows)
+        for (HWND h : {row.title, row.hint, row.control}) show(h, restore_action);
     if (general) {
         place(s->heading_connection, left, y, width, 20);
         y += 20 + spacing;
@@ -595,6 +609,8 @@ void layout() {
         place(s->heading_updates, left, y, width, 20);
         y += 20 + spacing;
         layout_group(y, s->updates_rows, false);
+        if (update_action) { y += spacing; layout_group(y, s->update_action_rows, false); }
+        if (restore_action) { y += spacing; layout_group(y, s->restore_rows, false); }
         y += spacing;
     }
     const bool controls = s->controls_page;
@@ -1286,6 +1302,7 @@ void apply() {
 }
 
 void play() {
+    s->download.cancel();
     if (s->pending) return;
     if (s->form->recovery) { show_error(MAG_SETTINGS_RECOVERY_PLAY); return; }
     read_general();
@@ -1303,6 +1320,7 @@ void play() {
 }
 
 void cancel() {
+    s->download.cancel();
     end_capture(nullptr);
     s->account->cancel_link();
     if (s->pending) revert_display();
@@ -1410,8 +1428,28 @@ void command(int id, int code) {
     case IdCheckNow:
         if (s->updates) { s->updates->check_now(); refresh_updates(); layout(); }
         return;
-    case IdUpdateNow: open_release_page(); return;
+    case IdUpdateNow: case IdUpdateRow:
+        if (s->download.current().active) s->download.cancel();
+        else if (s->updates && s->options.setup) s->download.start_from_environment(*s->updates);
+        refresh_updates(); layout(); return;
+    case IdUpdateSkip:
+        if (!s->options.setup) return;
+        s->download.cancel();
+        if (s->updates) s->updates->skip_version(s->update_view.offer_tag);
+        refresh_updates(); layout(); return;
+    case IdRestorePrevious: {
+        if (!s->options.setup || s->pending || !s->restore || !s->restore->offer().available || s->download.current().active) return;
+        const std::string title = std::string(MAG_UPDATE_RESTORE) + s->restore->offer().version + "?";
+        if (!ask(title, MAG_UPDATE_RESTORE_WARNING, MAG_UPDATE_RESTORE_CONFIRM)) return;
+        std::string error;
+        if (s->restore->confirm(s->download, error)) {
+            s->result = SettingsWindowResult::UpdateRequested;
+            DestroyWindow(s->hwnd);
+        } else { set_text(s->error, error); refresh_updates(); layout(); }
+        return;
+    }
     case IdUpdateLater:
+        s->download.cancel();
         if (s->updates) { s->updates->later(); refresh_updates(); layout(); }
         return;
     case IdReportNow: request_report_now(); return;
@@ -1610,7 +1648,11 @@ LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
         if (w == UpdateTimer && s->updates) {
             bool fresh = false;
             s->updates->current(&fresh);
-            if (fresh) { refresh_updates(); layout(); }
+            if (fresh || s->download.current().phase != update::DownloadPhase::Idle) { refresh_updates(); layout(); }
+            if (s->options.setup && s->download.current().phase == update::DownloadPhase::Ready) {
+                s->result = SettingsWindowResult::UpdateRequested;
+                DestroyWindow(s->hwnd);
+            }
         }
         return 0;
     case WM_ACTIVATE:
@@ -1708,7 +1750,10 @@ void build() {
     w.update_later = button(MAG_UPDATE_LATER, IdUpdateLater);
     Row later{label(MAG_UPDATE_LATER_TITLE), small_label(MAG_UPDATE_LATER_HINT), w.update_later};
     w.banner_rows.push_back(later);
-    w.banner = {w.update_title, w.update_detail, w.update_now, later.title, later.hint, w.update_later};
+    HWND skip_button = button(MAG_UPDATE_SKIP, IdUpdateSkip);
+    Row skip{label(MAG_UPDATE_SKIP), small_label(MAG_UPDATE_SKIP_HINT), skip_button};
+    w.banner_rows.push_back(skip);
+    w.banner = {w.update_title, w.update_detail, w.update_now, later.title, later.hint, w.update_later, skip.title, skip.hint, skip_button};
     w.server = edit(IdServer, MAG_SETTINGS_SERVER_PLACEHOLDER);
     row(w.connection_rows, MAG_SETTINGS_SERVER, MAG_SETTINGS_SERVER_HINT, w.server);
     w.name = edit(IdName, MAG_SETTINGS_NAME_PLACEHOLDER);
@@ -1774,6 +1819,10 @@ void build() {
     row(w.updates_rows, MAG_SETTINGS_CHECK_UPDATES, MAG_SETTINGS_CHECK_UPDATES_HINT, w.check_updates);
     w.check_now = button(MAG_SETTINGS_CHECK_NOW, IdCheckNow);
     w.update_status = row(w.updates_rows, MAG_SETTINGS_CHECK_NOW, " ", w.check_now, IdUpdateStatus).hint;
+    w.update_row = button("Update now", IdUpdateRow);
+    row(w.update_action_rows, "Update MAG", MAG_UPDATE_NOW_HINT, w.update_row);
+    w.restore_previous = button(MAG_UPDATE_RESTORE_CONFIRM, IdRestorePrevious);
+    row(w.restore_rows, MAG_UPDATE_RESTORE_TITLE, MAG_UPDATE_RESTORE_HINT, w.restore_previous);
     w.general.insert(w.general.end(), {w.heading_connection, w.advanced_link, w.connection_note, w.heading_graphics, w.graphics_note,
                                        w.heading_voice, w.voice_note, w.heading_reports});
     // Controls.
@@ -1846,6 +1895,7 @@ SettingsWindowResult settings_window_run(SettingsForm& form, const std::filesyst
     // Setup checks in the background (MAG_UPDATE_CONFIG from the supervisor); in game the row only
     // reports what setup found.
     window.updates = update::checker_from_environment(settings, options.setup, form.check_updates);
+    window.restore = std::make_unique<update::RestoreController>(options.setup);
     s = &window;
     window.group_brush = CreateSolidBrush(GroupFill);
     window.face_brush = GetSysColorBrush(COLOR_BTNFACE);
@@ -1882,8 +1932,13 @@ SettingsWindowResult settings_window_run(SettingsForm& form, const std::filesyst
     make_fonts();
     build();
     show_page(0);
-    if (!options.notice.empty()) show_error(options.notice);
     changed();
+    std::string notice = options.notice;
+    if (options.setup) {
+        const auto result = update::take_update_notice_from_environment();
+        if (!result.empty()) { if (!notice.empty()) notice += "\n"; notice += result; }
+    }
+    if (!notice.empty()) show_error(notice);
     window.updates->start();
     refresh_updates();
     SetTimer(window.hwnd, UpdateTimer, 250, nullptr);

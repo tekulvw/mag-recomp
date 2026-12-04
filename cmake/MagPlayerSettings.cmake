@@ -21,7 +21,8 @@ function(mag_enable_player_settings target sdk)
         "${player_src}/player_portal.cpp" "${player_src}/player_portal_macos.mm")
     # The panel's Updates row (src/player_update.h): the check, its SHA-256, and the vendored
     # Monocypher for Ed25519 and BLAKE2b (third-party C, built without warnings).
-    target_sources(${target} PRIVATE "${player_src}/player_update.cpp" "${player_src}/player_update_macos.mm" "${player_src}/player_sha256.cpp"
+    target_sources(${target} PRIVATE "${player_src}/player_update.cpp" "${player_src}/player_update_download.cpp"
+        "${player_src}/player_update_install.cpp" "${player_src}/player_update_restore.cpp" "${player_src}/player_update_ui.cpp" "${player_src}/player_update_macos.mm" "${player_src}/player_sha256.cpp"
         "${player_src}/third_party/monocypher/monocypher.c" "${player_src}/third_party/monocypher/monocypher-ed25519.c")
     set_source_files_properties("${player_src}/third_party/monocypher/monocypher.c" "${player_src}/third_party/monocypher/monocypher-ed25519.c"
         TARGET_DIRECTORY ${target} PROPERTIES COMPILE_OPTIONS "-w")

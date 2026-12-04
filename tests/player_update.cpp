@@ -14,6 +14,7 @@
 #include "third_party/monocypher/monocypher-ed25519.h"
 #include "third_party/monocypher/monocypher.h"
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -212,6 +213,8 @@ static void configuration() {
     Config test;
     CHECK(parse_config(config_json(k, ",\"api\":\"http://127.0.0.1:8080\",\"channel\":\"test\""), test, error));
     CHECK(url_allowed("http://127.0.0.1:8080/assets/x", test) && !url_allowed("http://127.0.0.1:8081/x", test));
+    CHECK(!url_allowed("https://github.com/tekulvw/mag-recomp/releases/download/v1.0.0/SHA256SUMS.txt", test));
+    CHECK(!url_allowed("https://api.github.com/repos/tekulvw/mag-recomp/releases/latest", test));
 }
 
 // ---- A fake GitHub ----
@@ -379,6 +382,14 @@ static void the_check(const fs::path &scratch) {
         // Later hides the banner for a day.
         s.later_at = now + 100;
         CHECK(!view(&c, s, now + 200, true, true, false).banner && view(&c, s, now + 100 + later_interval, true, true, false).banner);
+        s.skipped_tag = "v0.16.0";
+        CHECK(view(&c, s, now + later_interval * 2, true, true, false).available);
+        CHECK(!view(&c, s, now + later_interval * 2, true, true, false).banner);
+        s.skipped_tag = "v0.17.0";  // older releases stay hidden too
+        CHECK(!view(&c, s, now + later_interval * 2, true, true, false).banner);
+        s.skipped_tag = "v0.15.9";
+        CHECK(view(&c, s, now + later_interval * 2, true, true, false).banner);
+        s.skipped_tag.clear();
         // After six hours: a conditional request; 304 keeps the offer.
         t.reply(api, 304, "");
         CHECK(check(t, c, s, now + check_interval, false).outcome == Outcome::Available && s.status == "available");
@@ -490,12 +501,21 @@ static void the_check(const fs::path &scratch) {
         s.sums_sha256 = std::string(64, 'd');
         s.source_revision = revision;
         s.archive_size = 5;
+        s.skipped_tag = "v0.16.0";
         s.last_check = now; s.next_check = now + 1; s.later_at = now + 2;
         CHECK(save_state(file, s, error));
         State back = load_state(file);
         CHECK(back.etag == s.etag && back.status == "available" && back.tag == "v0.16.0" && back.later_at == now + 2 &&
-              back.archive_sha256 == s.archive_sha256 && back.archive_size == 5 && back.source_revision == revision);
+              back.archive_sha256 == s.archive_sha256 && back.archive_size == 5 && back.source_revision == revision && back.skipped_tag == "v0.16.0");
         CHECK(state_path(scratch / "MAG" / "settings.json") == file);
+        Config newer = c;newer.version="0.16.0";parse_version(newer.version,newer.current);
+        Checker updated(newer,file,true,true,{},[&]{return now;},[](const std::string&){});
+        CHECK(!updated.current().available && updated.current().can_check_now);
+        updated.later();  // persists the safely reset cache, preserving the skip preference
+        const auto reset=load_state(file);
+        CHECK(reset.etag.empty() && reset.status.empty() && reset.tag.empty() && reset.checked_version.empty());
+        CHECK(reset.skipped_tag=="v0.16.0");
+        s.skipped_tag="v00.16.0";CHECK(save_state(file,s,error));CHECK(load_state(file).skipped_tag.empty());
         for (const std::string &damaged : std::vector<std::string>{"{", "[]", "{\"schema_version\":2}", std::string(70000, ' '),
                                           "{\"schema_version\":1,\"status\":\"available\",\"tag\":\"v0.16.0\"}"}) {
             write(file, damaged);
@@ -584,6 +604,143 @@ static void the_checker(const fs::path &scratch) {
     CHECK(!lines.empty() && lines.back().find("signature verified") != std::string::npos);
 }
 
+static void later_during_refresh(const fs::path &scratch, bool skip = false) {
+    TestKey key("89");
+    Config c;
+    std::string error;
+    CHECK(parse_config(config_json("\"" + key.line() + "\""), c, error));
+    const long long now = 1800000000;
+    for (const auto &[status, tag] : {std::pair<int, std::string>{304, "v0.16.0"},
+                                    {200, "v0.16.0"}, {200, "v0.17.0"}}) {
+        const fs::path file = scratch / ((skip ? "skip-" : "later-") + std::to_string(status) + "-" + tag) / "update-state.json";
+        FakeTransport initial;
+        serve(initial, signed_release(key));
+        State cached;
+        CHECK(check(initial, c, cached, now - check_interval, false).outcome == Outcome::Available);
+        CHECK(save_state(file, cached, error));
+
+        // Hold the response after the worker has copied the cached offer, and finish only
+        // after the UI has persisted Later. Transport destruction signals worker completion.
+        struct Gate {
+            std::mutex lock;
+            std::condition_variable changed;
+            bool entered = false, released = false, finished = false, timed_out = false;
+        };
+        struct BlockedTransport : mag::portal::Transport {
+            std::shared_ptr<Gate> gate;
+            FakeTransport replies;
+            ~BlockedTransport() override {
+                std::lock_guard<std::mutex> hold(gate->lock);
+                gate->finished = true;
+                gate->changed.notify_all();
+            }
+            Response post(const std::string &u, const std::string &b, const Headers &h) override { return send("POST", u, b, h); }
+            Response send(const std::string &m, const std::string &u, const std::string &b, const Headers &h) override {
+                if (u == api) {
+                    std::unique_lock<std::mutex> hold(gate->lock);
+                    gate->entered = true;
+                    gate->changed.notify_all();
+                    if (!gate->changed.wait_for(hold, std::chrono::seconds(10), [&] { return gate->released; }))
+                        gate->timed_out = true;
+                }
+                return replies.send(m, u, b, h);
+            }
+        };
+        auto gate = std::make_shared<Gate>();
+        auto transports = [gate, key, status = status, tag = tag]() -> std::unique_ptr<mag::portal::Transport> {
+            auto transport = std::make_unique<BlockedTransport>();
+            transport->gate = gate;
+            if (status == 304) transport->replies.reply(api, 304, "");
+            else serve(transport->replies, signed_release(key, tag));
+            return transport;
+        };
+        Checker checker(c, file, true, true, transports, [] { return now; }, [](const std::string &) {});
+        CHECK(checker.current().available && checker.current().banner);
+        checker.start();
+        {
+            std::unique_lock<std::mutex> hold(gate->lock);
+            CHECK(gate->changed.wait_for(hold, std::chrono::seconds(5), [&] { return gate->entered; }));
+        }
+        if (skip) checker.skip_version(checker.current().offer_tag); else checker.later();
+        CHECK(!checker.current().banner);
+        CHECK(skip ? load_state(file).skipped_tag == "v0.16.0" : load_state(file).later_at == now);
+        {
+            std::unique_lock<std::mutex> hold(gate->lock);
+            gate->released = true;
+            gate->changed.notify_all();
+            CHECK(gate->changed.wait_for(hold, std::chrono::seconds(5), [&] { return gate->finished; }));
+            CHECK(!gate->timed_out);
+        }
+        CHECK(!checker.busy());
+        const bool same_tag = tag == "v0.16.0";
+        const State saved = load_state(file);
+        CHECK(saved.tag == tag && saved.status == "available" && saved.next_check == now + check_interval);
+        if (skip) CHECK(saved.skipped_tag == "v0.16.0");
+        else CHECK(saved.later_at == (same_tag ? now : 0));
+        CHECK(checker.current().available && checker.current().banner == !same_tag);
+        Checker reopened(c, file, true, true, {}, [] { return now + 60; }, [](const std::string &) {});
+        CHECK(reopened.current().available && reopened.current().banner == !same_tag);
+    }
+}
+
+static void skip_after_refresh(const fs::path &scratch) {
+    TestKey key("90");Config config;std::string error;
+    CHECK(parse_config(config_json("\"" + key.line() + "\""), config, error));
+    const long long now = 1800000000;
+    const auto file = scratch / "skip-after-refresh" / "update-state.json";
+    FakeTransport initial;serve(initial,signed_release(key));State cached;
+    CHECK(check(initial,config,cached,now-check_interval,false).outcome==Outcome::Available);
+    CHECK(save_state(file,cached,error));
+    auto transports=[key]() -> std::unique_ptr<mag::portal::Transport> {
+        auto transport=std::make_unique<FakeTransport>();serve(*transport,signed_release(key,"v0.17.0"));return transport;
+    };
+    Checker checker(config,file,true,true,transports,[]{return now;},[](const std::string&){});
+    const View displayed=checker.current();  // The banner still showing A before its next UI poll.
+    CHECK(displayed.title=="MAG 0.16.0 is available" && displayed.offer_tag=="v0.16.0");
+    checker.start();
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    while(checker.busy() && std::chrono::steady_clock::now()<deadline)std::this_thread::yield();
+    CHECK(!checker.busy() && checker.current().title=="MAG 0.17.0 is available");
+    bool changed=false;checker.current(&changed);  // consume the refresh notification
+    checker.skip_version(displayed.offer_tag);  // the click came from A, after B was committed
+    CHECK(load_state(file).skipped_tag.empty());
+    const auto fresh=checker.current(&changed);
+    CHECK(changed && fresh.banner && fresh.available && fresh.title=="MAG 0.17.0 is available");
+    checker.skip_version("v9.0.0");  // arbitrary unverified future tags are never persisted
+    CHECK(load_state(file).skipped_tag.empty() && checker.current().banner);
+}
+
+void update_notices(const fs::path &scratch) {
+    const auto root = scratch / "notice-install", player = root / "home/player";
+    fs::create_directories(player);
+    const auto path = player / "update-result.json";
+    const std::string valid = R"({"schema_version":1,"outcome":"failed","message":"The build failed; previous MAG restored.","version":"1.2.0","source_revision":"0123456789abcdef0123456789abcdef01234567"})";
+    std::ofstream(path) << valid;
+    CHECK(take_update_notice(root) == "The build failed; previous MAG restored.");
+    CHECK(!fs::exists(path) && take_update_notice(root).empty());
+    std::ofstream(path) << valid;
+    CHECK(take_update_notice(root / "") == "The build failed; previous MAG restored.");
+    std::ofstream(path) << R"({"schema_version":1,"outcome":"updated","message":"\u96ea","version":"1.3.0","source_revision":""})";
+    CHECK(take_update_notice(root) == "\xe9\x9b\xaa");
+    for (const auto &bad : {std::string("\xff"), std::string("\xc0\xaf"), std::string("\xed\xa0\x80"), std::string("\xf4\x90\x80\x80")}) {
+        std::ofstream(path, std::ios::binary) << R"({"schema_version":1,"outcome":"failed","message":")" << bad << R"(","version":"","source_revision":""})";
+        CHECK(take_update_notice(root).empty() && fs::exists(path));
+    }
+    for (const auto &invalid : {std::string("unrelated file"), std::string(17000, 'x'),
+            std::string(R"({"schema_version":1,"outcome":"unknown","message":"x","version":"","source_revision":""})"),
+            std::string(R"({"schema_version":1,"outcome":"failed","message":"x","version":"","source_revision":"","extra":1})")}) {
+        std::ofstream(path) << invalid;
+        CHECK(take_update_notice(root).empty() && fs::exists(path));
+    }
+    fs::remove(path);
+    std::ofstream(scratch / "private-notice") << valid;
+    std::error_code ec;
+    fs::create_symlink(scratch / "private-notice", path, ec);
+    if (!ec) { CHECK(take_update_notice(root).empty() && fs::is_symlink(path)); fs::remove(path); }
+    fs::create_hard_link(scratch / "private-notice", path, ec);
+    if (!ec) { CHECK(take_update_notice(root).empty() && fs::exists(path)); fs::remove(path); }
+}
+
 int main(int argc, char **argv) {
     if (argc == 4 && std::string(argv[1]) == "pubkey") { std::cout << TestKey(argv[2], hex_bytes(argv[3])).line() << "\n"; return 0; }
     if ((argc == 6 || argc == 7) && std::string(argv[1]) == "sign") {
@@ -623,6 +780,10 @@ int main(int argc, char **argv) {
     redirects();
     the_check(scratch);
     the_checker(scratch);
+    later_during_refresh(scratch);
+    later_during_refresh(scratch, true);
+    skip_after_refresh(scratch);
+    update_notices(scratch);
     if (failures) { std::fprintf(stderr, "%d update check(s) failed\n", failures); return 1; }
     std::printf("update checks passed\n");
     return 0;

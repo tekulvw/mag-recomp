@@ -5,6 +5,7 @@
 #include "player_portal.h"
 #include "player_settings_form.h"
 #include "player_settings_window.h"
+#include "player_update.h"
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <commctrl.h>
@@ -44,6 +45,7 @@ std::unique_ptr<Transport> make_platform_transport() { return std::make_unique<F
 enum {
     IdGeneral = 100, IdControls, IdServer, IdName, IdAccount, IdAdvanced, IdTcp, IdUdp, IdDisplay, IdOutput, IdRendering, IdAntiAliasing,
     IdSendReports, IdReportNow, IdReportComment, IdReportCounter,
+    IdUpdateNow = 140, IdUpdateLater, IdCheckUpdates, IdCheckNow, IdUpdateStatus, IdUpdateTitle, IdUpdateDetail, IdUpdateSkip, IdUpdateRow, IdRestorePrevious,
     IdDebugPage = 120, IdDebugNote, IdDebugItem = 400, IdDebugHint = 450, IdVoiceChat = 130, IdVoiceVolume,
     IdKeyboardMouse = 200, IdController, IdMode, IdScope, IdSensitivity, IdInvert, IdReset, IdRows, IdHint,
     IdError = 300, IdRevert, IdKeep, IdCancel, IdApply, IdPlay, IdStatus, IdAccountStatus, IdReportStatus,
@@ -643,8 +645,43 @@ static void small_screens(const fs::path& folder) {
     std::printf("small screens: fits the work area, scrolls, follows Tab, DPI change\n");
 }
 
+static void updates(const fs::path& folder) {
+    fs::create_directories(folder);
+    const auto settings=folder/"settings.json";
+    std::ofstream(settings)<<"{}";
+    update::State offer;offer.checked_version="0.15.1";offer.status="available";offer.tag=offer.latest_tag="v0.16.0";
+    offer.archive_sha256=std::string(64,'a');offer.sums_sha256=std::string(64,'b');
+    offer.last_check=4000000000LL;offer.next_check=4000000000LL;
+    std::string error;
+    CHECK(update::save_state(update::state_path(settings),offer,error));
+    _putenv_s("MAG_UPDATE_CONFIG",R"({"repository":"tekulvw/mag-recomp","api":"https://api.github.com","version":"0.15.1","platform":"windows-x86_64","keys":["RWQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"]})");
+    _putenv_s("MAG_UPDATE_CHECK","0");  // synthetic cached offer only, no network
+    _wputenv_s(L"MAG_UPDATE_INSTALL_ROOT",folder.c_str());
+    _wputenv_s(L"MAG_UPDATE_CACHE",(folder/L"absent-update-cache").c_str());
+    _wputenv_s(L"MAG_UPDATE_REQUEST",(folder/L"restore-ready.json").c_str());
+    SettingsForm form;CHECK(settings_form_load(settings,form,error));
+    SettingsWindowOptions options;options.setup=true;
+    std::thread player([&] {
+        HWND window=wait_window(L"MAGSettingsWindow",L"MAG Settings");CHECK(window!=nullptr);
+        if(!window)return;
+        settle(window);
+        CHECK(shown(control(window,IdUpdateNow))&&shown(control(window,IdUpdateSkip))&&shown(control(window,IdUpdateRow)));
+        CHECK(!shown(control(window,IdRestorePrevious)));
+        click(window,IdUpdateSkip);
+        CHECK(!shown(control(window,IdUpdateNow))&&!shown(control(window,IdUpdateSkip)));
+        CHECK(shown(control(window,IdUpdateRow))&&enabled(window,IdUpdateRow));
+        CHECK(update::load_state(update::state_path(settings)).skipped_tag=="v0.16.0");
+        PostMessageW(window,WM_CLOSE,0,0);
+    });
+    CHECK(settings_window_run(form,settings,options)==SettingsWindowResult::Cancelled);player.join();
+    CHECK(read(settings)=="{}");
+    _putenv_s("MAG_UPDATE_CONFIG","");_putenv_s("MAG_UPDATE_CHECK","");
+    _wputenv_s(L"MAG_UPDATE_INSTALL_ROOT",L"");_wputenv_s(L"MAG_UPDATE_CACHE",L"");_wputenv_s(L"MAG_UPDATE_REQUEST",L"");
+    std::printf("updates: skip persists, Updates action stays available, restore absent without trusted cache\n");
+}
+
 int main(int argc, char** argv) {
-    if (argc != 2) return 2;
+    if (argc != 2 && argc != 3) return 2;
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a hang still shows how far it got
     const fs::path folder = argv[1];
     fs::create_directories(folder);
@@ -658,7 +695,13 @@ int main(int argc, char** argv) {
                                       {{InputSource::Controller, 10}, 2}, {{InputSource::Keyboard, 41}, 3, 17},
                                       {{InputSource::Controller, 6}, 3, 17}};
     mag_controls_settings_register(registration);
+    if(argc==3 && std::string(argv[2])=="--updates-only") {
+        updates(folder/"updates");
+        if(failures) {std::printf("%d failure(s)\n",failures.load());return 1;}
+        std::printf("win32 settings window checks passed (updates only)\n");return 0;
+    }
     in_game(folder);
+    updates(fs::path(argv[1]) / "updates");
     setup(folder / "setup");
     small_screens(folder / "screens");
     if (failures) { std::printf("%d failure(s)\n", failures.load()); return 1; }

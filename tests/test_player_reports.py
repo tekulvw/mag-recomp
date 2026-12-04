@@ -5,6 +5,7 @@ import base64
 import gzip
 import http.server
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -29,6 +30,8 @@ def transport():
         return ['src/player_portal_macos.mm'], ['-fobjc-arc', '-framework', 'AppKit']
     if sys.platform == 'linux' and pathlib.Path('/usr/include/openssl/ssl.h').is_file():
         return ['src/player_portal_openssl.cpp'], ['-lssl', '-lcrypto']
+    if os.name == 'nt':
+        return ['src/player_portal_winhttp.cpp'], ['-lwinhttp', '-ladvapi32']
     return None
 
 
@@ -39,7 +42,7 @@ def check_contract(test, body):
     test.assertLessEqual(set(report), {'schema_version', 'report_id', 'trigger', 'client', 'session', 'metrics', 'logs'})
     test.assertEqual(report['schema_version'], 1)
     test.assertRegex(report['report_id'], UUID)
-    test.assertIn(report['trigger'], {'crash', 'launch_error', 'halt', 'slow_frames', 'network', 'audio', 'manual'})
+    test.assertIn(report['trigger'], {'crash', 'launch_error', 'halt', 'slow_frames', 'network', 'audio', 'manual', 'update_failed'})
     client = report['client']
     test.assertTrue(1 <= len(client['version']) <= 64)
     test.assertIn(client['platform'], {'macos', 'linux', 'windows'})
@@ -76,6 +79,7 @@ class PlayerReportsTests(unittest.TestCase):
         cls.can_send = platform is not None
         main = SOURCES if platform else SOURCES + ['tests/player_reports_no_transport.cpp']
         build = subprocess.run([COMPILER, '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror', '-I' + str(ROOT / 'src'),
+                                *(['-D_CRT_SECURE_NO_WARNINGS'] if os.name == 'nt' else []),
                                 *[str(ROOT / s) for s in main + sources], *flags, '-o', str(cls.binary)],
                                capture_output=True, text=True, timeout=300)
         if build.returncode:
@@ -138,6 +142,45 @@ class PlayerReportsTests(unittest.TestCase):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close); self.addCleanup(server.shutdown)
         return f'http://127.0.0.1:{server.server_address[1]}', seen
+
+    def test_installer_failure_metadata_uploads_without_log_attachments(self):
+        if not self.can_send:
+            self.skipTest('no platform transport builds here')
+        sys.path.insert(0, str(ROOT / 'installer'))
+        from mag_installer.update_reporting import FailureRecorder
+        with tempfile.TemporaryDirectory() as scratch:
+            scratch = pathlib.Path(scratch)
+            output = scratch / 'MAG'
+            output.mkdir()
+            (scratch / 'MAG-build/logs').mkdir(parents=True)
+            recorder = FailureRecorder(output)
+            recorder.platform = 'linux'  # matches the synthetic C++ supervisor fixture
+            recorder.event({'event': 'update-start', 'from_version': '0.8.0', 'to_version': '0.9.0',
+                            'private_path': '/private/token'})
+            recorder.event({'event': 'stage-start', 'stage': 'build'})
+            recorder.failed(OSError('secret file /private/token'))
+            result = self.run_binary('update-build', output)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report_path = pathlib.Path(result.stdout.strip())
+            report, logs = check_contract(self, report_path.read_bytes())
+            self.assertEqual(report['trigger'], 'update_failed')
+            self.assertEqual(report['client'], {'platform': 'linux', 'version': '0.9.0'})
+            self.assertEqual(set(report['session']), {'update'})
+            self.assertEqual(report['session']['update']['error_class'], 'io')
+            self.assertEqual(logs, {})
+            self.assertEqual(report['metrics'], {})
+            portal, seen = self.serve([])
+            config = output / 'config'
+            (config / 'portal-link.json').write_text(json.dumps(
+                {'schema_version': 1, 'portal': portal, 'device_token': TOKEN, 'player_name': 'Synthetic'}))
+            sent = self.run_binary('send', output / 'home/reports', config / 'settings.json')
+            self.assertEqual(sent.returncode, 0, sent.stderr)
+            self.assertIn('sent 1', sent.stdout)
+            self.assertEqual(len(seen), 1)
+            wire = seen[0][3]
+            self.assertEqual(json.loads(wire), report)
+            for private in (b'private', b'secret', b'filename', TOKEN.encode(), b'engine.log'):
+                self.assertNotIn(private, wire)
 
     def test_upload_to_a_fake_portal(self):
         if not self.can_send:

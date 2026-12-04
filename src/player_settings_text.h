@@ -144,8 +144,15 @@
 #define MAG_UPDATE_NOW "Update now (about %s minutes)"                      /* minutes */
 #define MAG_UPDATE_WHATS_NEW "What's new"
 #define MAG_UPDATE_LATER "Later"
-/* Until MAG downloads and applies updates itself, Update now opens the release page. */
-#define MAG_UPDATE_NOW_HINT "Opens the release page, where this computer's installer updates MAG in place."
+#define MAG_UPDATE_SKIP "Skip this version"
+#define MAG_UPDATE_SKIP_HINT "Hide this banner until a newer version is available."
+#define MAG_UPDATE_RESTORE "Go back to MAG "
+#define MAG_UPDATE_RESTORE_TITLE "Go back to the previous version"
+#define MAG_UPDATE_RESTORE_CONFIRM "Go back"
+#define MAG_UPDATE_RESTORE_HINT "Returns to the kept previous app after closing this window."
+#define MAG_UPDATE_RESTORE_WARNING "Your settings stay as they are. The older version may ignore or reset newer options it does not know."
+/* Update now downloads a verified installer; the supervisor checks it again before handoff. */
+#define MAG_UPDATE_NOW_HINT "Downloads the installer and updates MAG after closing this window."
 #define MAG_UPDATE_LATER_TITLE "Not now"
 #define MAG_UPDATE_LATER_HINT "MAG asks again tomorrow."
 

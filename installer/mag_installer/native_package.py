@@ -95,6 +95,9 @@ _LAUNCHER = r'''
 #define MAG_TARGET_ENGINE_ELF "PS3_GAME/USRDIR/bin/mage_g.elf"
 #define MAG_TARGET_ENGINE_SELF "PS3_GAME/USRDIR/bin/mage_g.self"
 #endif
+#ifdef MAG_UPDATE_CONFIG
+#include "player_update_install.h"
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/file.h>
@@ -268,14 +271,30 @@ int main(int argc,char **argv) { @autoreleasepool {
  const char *callerSocial=getenv("MAG_SOCIAL");if(callerSocial&&!strcmp(callerSocial,"0"))env[@"MAG_SOCIAL"]=@"0";
  // The update check (src/player_update.h): a release build's `updates` block, for setup only;
  // MAG_UPDATE_CHECK=0 from the caller turns it off for this launch.
- {id updates=m[@"updates"];
-  if(!skipSetup&&[updates isKindOfClass:NSDictionary.class]){
-   NSData *data=[NSJSONSerialization dataWithJSONObject:updates options:NSJSONWritingSortedKeys error:nil];
-   NSString *text=data?[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]:nil;
-   if(text)env[@"MAG_UPDATE_CONFIG"]=text;
-   const char *check=getenv("MAG_UPDATE_CHECK");if(check&&!strcmp(check,"0"))env[@"MAG_UPDATE_CHECK"]=@"0";}}
+#ifdef MAG_UPDATE_CONFIG
+ mag::update::Config updateConfig;std::string updateError;
+ const auto updateCache=mag::update::default_update_cache("macos-arm64");
+ const auto updateRequest=std::filesystem::path(logs.fileSystemRepresentation)/"update-ready.json";
+ if(!skipSetup&&mag::update::parse_config(MAG_UPDATE_CONFIG,updateConfig,updateError)){
+  env[@"MAG_UPDATE_CONFIG"]=[NSString stringWithUTF8String:MAG_UPDATE_CONFIG];
+  env[@"MAG_UPDATE_REQUEST"]=[NSString stringWithUTF8String:updateRequest.c_str()];
+  env[@"MAG_UPDATE_INSTALL_ROOT"]=root;
+  env[@"MAG_UPDATE_CACHE"]=[NSString stringWithUTF8String:updateCache.c_str()];
+  const char *check=getenv("MAG_UPDATE_CHECK");if(check&&!strcmp(check,"0"))env[@"MAG_UPDATE_CHECK"]=@"0";
+ }
+#endif
  int result=run(launcher,launcherElf,logs,env,[logs stringByAppendingPathComponent:@"launcher.log"]);
  report.session.launcher_exit=result;
+ if(result==4){
+#ifdef MAG_UPDATE_CONFIG
+  if(skipSetup||!mag::update::launch_update(updateConfig,updateRequest,root.fileSystemRepresentation,updateCache,getpid(),updateError))
+   fail([NSString stringWithUTF8String:updateError.c_str()]);
+  report.session.launcher_exit=0;return 0;
+#else
+  fail(@"This build does not support installer handoff");
+#endif
+ }
+
  if(result!=90){signInNotice(ownedOverlay,logs,skipSetup);return result;}
  NSDictionary *expected=@{@"version":@1,@"token":token,@"guest_path":@MAG_TARGET_ENGINE_GUEST,@"kind":@"mage_g"};
  if(![json(request,4096) isEqual:expected])fail(@"Engine handoff request identity mismatch");
@@ -320,6 +339,32 @@ def update_environment(updates):
         raise InstallerError('The update configuration must be plain ASCII')
     return text
 
+
+
+# Only update-enabled supervisors link verification/extraction code and C crypto objects.
+UPDATE_SUPERVISOR_SOURCES = ('player_update.h', 'player_update.cpp', 'player_update_json.h',
+    'player_update_install.h', 'player_update_install.cpp', 'player_update_restore.h', 'player_update_restore.cpp', 'player_update_storage.h', 'player_sha256.h', 'player_sha256.cpp',
+    'third_party/monocypher/monocypher.h', 'third_party/monocypher/monocypher.c',
+    'third_party/monocypher/monocypher-ed25519.h', 'third_party/monocypher/monocypher-ed25519.c')
+
+
+def copy_update_sources(source, scratch, windows=False):
+    names = UPDATE_SUPERVISOR_SOURCES + (('player_update_install_win32.h', 'player_update_install_win32.cpp') if windows else ())
+    for name in names:
+        destination = Path(scratch) / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(_ordinary(contained(source, 'src/' + name)), destination)
+    return names
+
+
+def compile_update_crypto(compiler, scratch, token):
+    objects = []
+    for name in UPDATE_SUPERVISOR_SOURCES:
+        if name.endswith('.c'):
+            output = Path(scratch) / (Path(name).stem + '.o')
+            _run_tool([*compiler, '-O2', '-c', str(Path(scratch) / name), '-o', str(output)], token)
+            objects.append(str(output))
+    return objects
 
 # Why MAG asks for the microphone (Info.plist NSMicrophoneUsageDescription).
 MICROPHONE_USAGE = 'MAG uses the microphone for in-match voice chat while you hold push to talk.'
@@ -503,14 +548,18 @@ def package(config, workspace, destination, token=None, events=None):
         # The supervisor and the report, portal and gzip sources it builds with, from the
         # workspace's own source (removed again: the app carries only the binary).
         scratch=resources/'supervisor-build'; scratch.mkdir()
-        source=scratch/'launcher.mm'; source.write_text(_LAUNCHER,encoding='utf-8')
+        source=scratch/'launcher.mm'
+        source.write_text(('#define MAG_UPDATE_CONFIG ' + json.dumps(update_environment(updates)) + '\n' if updates is not None else '') + _LAUNCHER, encoding='utf-8')
+        update_sources = copy_update_sources(workspace, scratch) if updates is not None else ()
+        crypto_objects = compile_update_crypto(['/usr/bin/xcrun', 'clang'], scratch, token) if updates is not None else []
         (scratch/'supervisor_config.h').write_text(target_supervisor_config(inputs, resources, token), encoding='utf-8')
         for name in SUPERVISOR_SOURCES:
             shutil.copyfile(_ordinary(contained(workspace,'src/'+name)),scratch/name)
         supervisor=macos/'MAG'
         _run_tool(['/usr/bin/xcrun','clang++','-std=c++17','-O2','-fobjc-arc','-I'+str(scratch),
                    '-x','objective-c++',str(source),*[str(scratch/n) for n in SUPERVISOR_SOURCES if n.endswith('.mm')],
-                   '-x','c++',*[str(scratch/n) for n in SUPERVISOR_SOURCES if n.endswith('.cpp')],
+                   '-x','c++',*[str(scratch/n) for n in (*SUPERVISOR_SOURCES, *update_sources) if n.endswith('.cpp')],
+                   '-x','none',*crypto_objects,
                    '-framework','Foundation','-framework','AppKit','-o',str(supervisor)],token)
         _ordinary(supervisor).chmod(0o755); shutil.rmtree(scratch)
         # Voice chat (docs/player-settings.md, "Voice"): macOS shows this when MAG first opens the

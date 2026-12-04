@@ -144,6 +144,11 @@ SettingsPanel::SettingsPanel(SettingsForm& form, std::filesystem::path settings,
       account_(std::make_unique<SettingsAccount>(settings_)), mailbox_(std::make_shared<Mailbox>()) {
     held_controller = [] { return uint64_t(0); };
     error_ = options_.notice;
+    if (options_.setup) {
+        const auto notice = update::take_update_notice_from_environment();
+        if (!notice.empty()) { if (!error_.empty()) error_ += "\n"; error_ += notice; }
+    }
+    restore_ = std::make_unique<update::RestoreController>(options_.setup);
     fill_controls_hint();
     focus_ = "text:server";
     // Setup checks in the background (MAG_UPDATE_CONFIG from the supervisor); in game the row only
@@ -160,6 +165,12 @@ void SettingsPanel::refresh_updates() {
     if (!updates_) return;
     updates_->set_enabled(form_.check_updates);
     update_view_ = updates_->current();
+    const auto download = download_.current();
+    if (download.phase != update::DownloadPhase::Idle) {
+        update_view_.status = update_view_.detail = download.message();
+        if (download.active) update_view_.update_label = "Cancel download";
+        update_view_.can_check_now = update_view_.can_check_now && !download.active;
+    }
 }
 SettingsPanel::~SettingsPanel() { account_->cancel_link(); }
 
@@ -289,9 +300,10 @@ SettingsPanel::Layout SettingsPanel::layout() const {
         out.groups.push_back({Margin, top, Content, y - top});
     };
     if (general && update_view_.banner) {
-        // The update banner: what is offered, Update now (the release page for now) and Later.
+        // The verified offer, its background download/cancel action, and Later.
         group({{update_view_.title.c_str(), update_view_.detail, "button:update_now", Kind::Button, update_view_.update_label, true},
-               {MAG_UPDATE_LATER_TITLE, MAG_UPDATE_LATER_HINT, "button:update_later", Kind::Button, MAG_UPDATE_LATER, true}},
+               {MAG_UPDATE_LATER_TITLE, MAG_UPDATE_LATER_HINT, "button:update_later", Kind::Button, MAG_UPDATE_LATER, true},
+               {MAG_UPDATE_SKIP, MAG_UPDATE_SKIP_HINT, "button:update_skip", Kind::Button, MAG_UPDATE_SKIP, true}},
               false);
         y += 14;
     }
@@ -346,10 +358,16 @@ SettingsPanel::Layout SettingsPanel::layout() const {
               });
         y += 14;
         y += words(Margin, y, MAG_SETTINGS_HEADING_UPDATES, 0, Content, true) + 8;
-        group({{MAG_SETTINGS_CHECK_UPDATES, MAG_SETTINGS_CHECK_UPDATES_HINT, "check:updates", Kind::Check, MAG_SETTINGS_CHECK_UPDATES_ON, true},
-               {MAG_SETTINGS_CHECK_NOW, update_view_.status, "button:check_now", Kind::Button, MAG_SETTINGS_CHECK_NOW,
-                update_view_.can_check_now}},
-              false);
+        std::vector<RowSpec> update_rows = {
+            {MAG_SETTINGS_CHECK_UPDATES, MAG_SETTINGS_CHECK_UPDATES_HINT, "check:updates", Kind::Check, MAG_SETTINGS_CHECK_UPDATES_ON, true},
+            {MAG_SETTINGS_CHECK_NOW, update_view_.status, "button:check_now", Kind::Button, MAG_SETTINGS_CHECK_NOW, update_view_.can_check_now}};
+        if (options_.setup && update_view_.available)
+            update_rows.push_back({update_view_.title.c_str(), MAG_UPDATE_NOW_HINT, "button:update_row", Kind::Button,
+                                   update_view_.update_label, true});
+        if (options_.setup && restore_ && restore_->offer().available)
+            update_rows.push_back({MAG_UPDATE_RESTORE_TITLE, MAG_UPDATE_RESTORE_HINT, "button:restore_previous", Kind::Button,
+                                   std::string(MAG_UPDATE_RESTORE) + restore_->offer().version, !download_.current().active});
+        group(update_rows, false);
         y += 10;
     } else if (debug_page_) {
         // One row per mag_settings_debug_items entry: switches act at once, actions run.
@@ -663,6 +681,7 @@ void SettingsPanel::revert() {
 }
 
 void SettingsPanel::play(uint64_t now_ms) {
+    download_.cancel();
     if (pending_) return;
     if (form_.recovery) { show_error(MAG_SETTINGS_RECOVERY_PLAY); return; }
     std::string error;
@@ -678,6 +697,7 @@ void SettingsPanel::play(uint64_t now_ms) {
 }
 
 void SettingsPanel::cancel() {
+    download_.cancel();
     end_capture(nullptr);
     account_->cancel_link();
     if (pending_) revert();
@@ -809,6 +829,12 @@ void SettingsPanel::answer(bool yes) {
     if (!yes) return;
     std::string conflict, error;
     const auto device = controller_ ? SettingsDevice::Controller : SettingsDevice::KeyboardMouse;
+    if (question == Question::Restore) {
+        if (options_.setup && restore_ && restore_->confirm(download_, error)) state_ = State::UpdateRequested;
+        else show_error(error);
+        refresh_updates();
+        return;
+    }
     if (question == Question::Replace) {
         const Capture& c = asked_capture_;
         if (c.row < rows_.size() &&
@@ -871,8 +897,18 @@ void SettingsPanel::activate(const Item& item, uint64_t now_ms, int x) {
         else if (n == "button:reset") reset_device();
         else if (n == "button:report") request_report_now();
         else if (n == "button:check_now") { if (updates_) updates_->check_now(); refresh_updates(); }
-        else if (n == "button:update_now") { if (open_page && !update_view_.page.empty()) open_page(update_view_.page); }
-        else if (n == "button:update_later") { if (updates_) updates_->later(); refresh_updates(); }
+        else if (n == "button:update_now" || n == "button:update_row") {
+            if (download_.current().active) download_.cancel();
+            else if (updates_ && options_.setup) download_.start_from_environment(*updates_);
+            refresh_updates();
+        }
+        else if (n == "button:restore_previous") {
+            if (options_.setup && restore_ && restore_->offer().available && !download_.current().active)
+                ask(Question::Restore, std::string(MAG_UPDATE_RESTORE) + restore_->offer().version + "?",
+                    MAG_UPDATE_RESTORE_WARNING, MAG_UPDATE_RESTORE_CONFIRM);
+        }
+        else if (n == "button:update_skip") { download_.cancel(); if (updates_) updates_->skip_version(update_view_.offer_tag); refresh_updates(); }
+        else if (n == "button:update_later") { download_.cancel(); if (updates_) updates_->later(); refresh_updates(); }
         else if (n == "button:debug:open_logs") {
             const std::filesystem::path folder = logs_folder();
             std::error_code ignored;
@@ -904,6 +940,11 @@ SettingsPanel::State SettingsPanel::tick(uint64_t now_ms) {
         bool fresh = false;
         updates_->current(&fresh);
         if (fresh) refresh_updates();
+    }
+    if (download_.current().phase != update::DownloadPhase::Idle) {
+        refresh_updates();
+        if (options_.setup && download_.current().phase == update::DownloadPhase::Ready)
+            state_ = State::UpdateRequested;
     }
     // The account link's worker reports here.
     if (account_->linking()) {
@@ -1575,6 +1616,7 @@ SettingsWindowResult settings_window_run(SettingsForm& form, const std::filesyst
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
     SDL_Quit();
+    if (state == SettingsPanel::State::UpdateRequested) return SettingsWindowResult::UpdateRequested;
     return state == SettingsPanel::State::Saved ? SettingsWindowResult::Saved : SettingsWindowResult::Cancelled;
 }
 }  // namespace mag

@@ -20,7 +20,7 @@ FORM = ['src/player_settings_form.cpp', 'src/player_report_request.cpp', 'src/pl
         'src/player_portal.cpp', 'src/player_server_overlay_portable.cpp',
         'src/player_archive.cpp', 'src/player_inflate.cpp', 'src/player_sha256.cpp',
         'src/player_controls_settings.cpp', 'src/player_controls_store.cpp', 'src/player_controls_rust.cpp',
-        'src/player_preferences_file.cpp', 'src/player_update.cpp']
+        'src/player_preferences_file.cpp', 'src/player_update.cpp', 'src/player_update_download.cpp', 'src/player_update_ui.cpp', 'src/player_update_restore.cpp', 'src/player_update_install.cpp']
 # The update check's Ed25519 (vendored Monocypher, C): compiled apart, as CMake does.
 MONOCYPHER = ['src/third_party/monocypher/monocypher.c', 'src/third_party/monocypher/monocypher-ed25519.c']
 
@@ -210,7 +210,9 @@ class Win32SettingsWindowTests(unittest.TestCase):
                             '/Fo' + str(root) + '\\', '/Fe' + str(binary), '/link', '/SUBSYSTEM:CONSOLE', str(root / 'cargo/release/mag_input.lib'),
                             'user32.lib', 'gdi32.lib', 'comctl32.lib', 'xinput.lib', 'shell32.lib', 'userenv.lib', 'ws2_32.lib',
                             'bcrypt.lib', 'ntdll.lib', 'advapi32.lib', 'dbghelp.lib'], check=True, timeout=300)
-            result = subprocess.run([str(binary), str(root / 'work')], capture_output=True, text=True, timeout=60)
+            result = subprocess.run([str(binary), str(root / 'work'),
+                                     *(['--updates-only'] if os.environ.get('MAG_TEST_WIN32_UPDATES_ONLY')=='1' else [])],
+                                    capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('win32 settings window checks passed', result.stdout)
 

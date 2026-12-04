@@ -10,6 +10,7 @@
 #include "player_settings_window.h"
 #include "player_report_request.h"
 #include "player_update.h"
+#include "player_update_ui.h"
 #include <SDL2/SDL.h>
 #include <algorithm>
 #include <cstdint>
@@ -36,7 +37,7 @@ public:
 class SettingsPanel {
 public:
     static constexpr int width = 620;  // MAG_SETTINGS_WIDTH
-    enum class State { Open, Saved, Cancelled };
+    enum class State { Open, Saved, Cancelled, UpdateRequested };
 
     SettingsPanel(SettingsForm& form, std::filesystem::path settings, SettingsWindowOptions options,
                   SettingsDisplay* display = nullptr);
@@ -101,11 +102,12 @@ public:
     // The Updates row and the banner (src/player_update.h). The panel makes its checker from the
     // environment; tests hand it one.
     void set_updates(std::unique_ptr<update::Checker> updates);
+    void set_restore(std::unique_ptr<update::RestoreController> restore) { restore_ = std::move(restore); }
     const update::View& update_view() const { return update_view_; }
 
 private:
     enum class Kind { Segment, Text, Choice, Button, Link, Slot, Clear, Slider, Check, Note };
-    enum class Question { None, Replace, Reset, Recover };
+    enum class Question { None, Replace, Reset, Recover, Restore };
     struct Item {
         std::string name;
         Kind kind;
@@ -214,6 +216,8 @@ private:
     std::string account_status_, account_button_, report_status_, report_comment_;
     std::unique_ptr<update::Checker> updates_;
     update::View update_view_;
+    update::DownloadController download_;
+    std::unique_ptr<update::RestoreController> restore_;
     void refresh_updates();
 };
 

@@ -83,7 +83,8 @@ def main(argv=None):
     upgrade.add_argument('--restore-previous', action='store_true', help='Put back the version the last update replaced '
                          '(no build); the newer one is kept in its place')
     upgrade.add_argument('--cache', type=Path, help='Optional download cache override')
-    upgrade.add_argument('--target', choices=('retail-v1.0', 'retail-v2.12'), default='retail-v1.0')
+    upgrade.add_argument('--target', choices=('retail-v1.0', 'retail-v2.12'), default=None,
+                         help='Keep the installed target unless an explicit migration target is selected')
     upgrade.add_argument('--decrypted-dir', type=Path)
     upgrade.add_argument('--jobs', metavar='N', help='How many compile jobs run at once (1 to 64, or auto)')
     upgrade.add_argument('--voice', action=argparse.BooleanOptionalAction, default=None,
@@ -92,6 +93,14 @@ def main(argv=None):
         packages = command.add_mutually_exclusive_group()
         packages.add_argument('--packages', dest='package_folder', type=Path, help='Local additional PKG folder (2.12 only); applied by filename, later packages replace earlier game data')
         packages.add_argument('--no-packages', dest='package_folder', action='store_const', const='', help='Build without additional PKGs, including on an update')
+    upgrade.add_argument('--from-version', help='Installed stable version bound to a supervisor update handoff')
+    upgrade.add_argument('--expect-version', help='Exact release tag this frozen installer must provide')
+    upgrade.add_argument('--expect-source', help='Exact release source revision this frozen installer must provide')
+    upgrade.add_argument('--expect-previous-version', help='Exact previous app version confirmed for a bound restore')
+    upgrade.add_argument('--expect-previous-receipt', help='SHA-256 of the exact confirmed previous.json receipt')
+    upgrade.add_argument('--wait-pid', type=int, help='Departing installed supervisor PID; wait at most 60 seconds')
+    upgrade.add_argument('--relaunch', action='store_true', help='Restart the normal launcher after the bound update or safe rollback')
+    upgrade.add_argument('--handoff-window', action='store_true', help='Show progress and Cancel/Retry for a supervisor-bound automatic update')
     guide = commands.add_parser('guide', help='Find your RPCS3 files and MAG game folder, check them, and show what is left to prepare')
     presentation(guide, True)
     guide.add_argument('--source', type=Path, help='Check this game folder instead of the one found')
@@ -205,11 +214,36 @@ def main(argv=None):
             for signum in (signal.SIGINT, signal.SIGTERM):
                 handlers[signum] = signal.signal(signum, lambda number, frame: token.cancel())
             output = args.output if args.output is not None else destination(args.parent)
+            handoff = any(value is not None for value in (args.from_version, args.expect_version,
+                                                           args.expect_source, args.wait_pid, args.expect_previous_version,
+                                                           args.expect_previous_receipt)) or args.relaunch or args.handoff_window
+            if handoff:
+                if not all((args.from_version, args.expect_version, args.expect_source)):
+                    raise InstallerError('An update handoff requires --from-version, --expect-version and --expect-source together.')
+                if args.restore_previous and not all((args.expect_previous_version, args.expect_previous_receipt)):
+                    raise InstallerError('A restore handoff requires --expect-previous-version and --expect-previous-receipt.')
+                if not args.restore_previous and any((args.expect_previous_version, args.expect_previous_receipt)):
+                    raise InstallerError('Previous-version consent arguments require --restore-previous.')
+                restore = dict(restore_previous=True, expect_previous_version=args.expect_previous_version,
+                               expect_previous_receipt=args.expect_previous_receipt) if args.restore_previous else {}
+                from .update_handoff import run
+                if args.handoff_window:
+                    from .update_window import launch
+                    return launch(ROOT, output, args.cache or default_cache(), from_version=args.from_version,
+                        expect_version=args.expect_version, expect_source=args.expect_source, wait_pid=args.wait_pid,
+                        relaunch=args.relaunch, source=args.source, firmware=args.firmware,
+                        token=token, events=report, jobs=args.jobs, voice=args.voice, **restore)
+                run(ROOT, output, args.cache or default_cache(), from_version=args.from_version,
+                    expect_version=args.expect_version, expect_source=args.expect_source, wait_pid=args.wait_pid,
+                    relaunch=args.relaunch, source=args.source, firmware=args.firmware, token=token,
+                    events=report, jobs=args.jobs, voice=args.voice, **restore)
+                return 0
             player_build.update(ROOT, output, args.cache or default_cache(), source=args.source, firmware=args.firmware,
                                 token=token, events=report, jobs=args.jobs, voice=args.voice,
                                 restore_previous=args.restore_previous,
                                 **({'package_folder': args.package_folder} if args.package_folder is not None else {}),
-                                **({'retail_target': args.target, 'decrypted_dir': args.decrypted_dir} if args.target != 'retail-v1.0' else {}))
+                                **({'retail_target': args.target} if args.target is not None else {}),
+                                **({'decrypted_dir': args.decrypted_dir} if args.decrypted_dir is not None else {}))
             return 0
         if args.command == 'prepare-v212':
             from .v212_prepare import prepare

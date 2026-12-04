@@ -377,8 +377,11 @@ def _archive_entries(path):
                 for _ in range(MAX_MEMBERS + 1):
                     header = _read_exact(stream, 512)
                     if not any(header):
+                        # The first zero block is already consumed. USTAR needs a second;
+                        # two blocks plus 10KiB record padding can total 10752 bytes.
                         trailer = stream.read(10241)
-                        if len(trailer) > 10240 or any(trailer): raise InstallerError('Unexpected TAR trailer')
+                        if not 512 <= len(trailer) <= 10240 or any(trailer):
+                            raise InstallerError('Unexpected TAR trailer')
                         return
                     if header[156:157] not in (b'0', b'\0') or header[257:263] != b'ustar\0':
                         raise InstallerError('Only plain USTAR regular files are supported')

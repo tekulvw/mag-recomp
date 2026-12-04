@@ -99,6 +99,7 @@ static NSStackView *row(NSString *title,NSString *hint,NSView *control) {
 @interface MAGSettingsController () <NSTextViewDelegate>
 @property(nonatomic,readwrite) NSDictionary *settings;
 @property(nonatomic,readwrite) BOOL editing;
+@property(nonatomic,readwrite) BOOL updateRequested;
 @end
 
 @implementation MAGSettingsController {
@@ -126,7 +127,8 @@ static NSStackView *row(NSString *title,NSString *hint,NSView *control) {
     MAGUpdateChecker *_updates;
     NSBox *_banner;
     NSTextField *_bannerTitle,*_bannerDetail,*_updateStatus;
-    NSButton *_updateNow,*_checkUpdates,*_checkNow;
+    NSButton *_updateNow,*_checkUpdates,*_checkNow,*_updateRowButton,*_restorePrevious;
+    NSStackView *_updateRow,*_restoreRow;
     id<MAGAccountLinking> _linker;
     BOOL _linking;
     NSArray<NSControl*> *_fields;
@@ -208,7 +210,8 @@ static NSStackView *row(NSString *title,NSString *hint,NSView *control) {
         NSStackView *actions=stack(NSUserInterfaceLayoutOrientationHorizontal,8);
         _updateNow=[NSButton buttonWithTitle:@"" target:self action:@selector(updateNow:)];_updateNow.identifier=@"update_now";
         NSButton *later=[NSButton buttonWithTitle:@MAG_UPDATE_LATER target:self action:@selector(updateLater:)];later.identifier=@"update_later";
-        [actions addArrangedSubview:_updateNow];[actions addArrangedSubview:later];[banner addArrangedSubview:actions];
+        NSButton *skip=[NSButton buttonWithTitle:@MAG_UPDATE_SKIP target:self action:@selector(updateSkip:)];skip.identifier=@"update_skip";
+        [actions addArrangedSubview:_updateNow];[actions addArrangedSubview:later];[actions addArrangedSubview:skip];[banner addArrangedSubview:actions];
         _banner=group(banner);_banner.identifier=@"update_banner";_banner.hidden=YES;add(_general,_banner);
     }
     NSTextField *heading=label(@MAG_SETTINGS_HEADING_CONNECTION,14,NO);heading.font=[NSFont boldSystemFontOfSize:14];add(_general,heading);
@@ -295,7 +298,12 @@ static NSStackView *row(NSString *title,NSString *hint,NSView *control) {
     add(updates,row(@MAG_SETTINGS_CHECK_UPDATES,@MAG_SETTINGS_CHECK_UPDATES_HINT,_checkUpdates));add(updates,separator());
     NSStackView *checkRow=row(@MAG_SETTINGS_CHECK_NOW,@"",_checkNow);
     [(NSStackView *)checkRow.arrangedSubviews.firstObject addArrangedSubview:_updateStatus];
-    add(updates,checkRow);add(_general,group(updates));
+    add(updates,checkRow);
+    _updateRowButton=[NSButton buttonWithTitle:@"Update now" target:self action:@selector(updateNow:)];_updateRowButton.identifier=@"update_row_button";
+    _updateRow=row(@"Update MAG",@MAG_UPDATE_NOW_HINT,_updateRowButton);_updateRow.identifier=@"update_row";_updateRow.hidden=YES;add(updates,_updateRow);
+    _restorePrevious=[NSButton buttonWithTitle:@MAG_UPDATE_RESTORE_CONFIRM target:self action:@selector(restorePrevious:)];_restorePrevious.identifier=@"restore_previous_button";
+    _restoreRow=row(@MAG_UPDATE_RESTORE_TITLE,@MAG_UPDATE_RESTORE_HINT,_restorePrevious);_restoreRow.identifier=@"restore_previous";_restoreRow.hidden=YES;add(updates,_restoreRow);
+    add(_general,group(updates));
     add(_root,_errorLabel);
     _confirmation=stack(NSUserInterfaceLayoutOrientationVertical,7);_confirmation.identifier=@"display_confirmation";
     add(_confirmation,label(@MAG_SETTINGS_CONFIRM_QUESTION,13,NO));_countdown=label(@"",11,YES);add(_confirmation,_countdown);
@@ -472,10 +480,16 @@ static NSStackView *row(NSString *title,NSString *hint,NSView *control) {
 // The banner and the Updates row, from the checker.
 - (void)refreshUpdates {
     if(!_updates)return;
+    if(_startup&&_updates.downloadReady){self.updateRequested=YES;if(NSApp.modalWindow==self.window)[NSApp stopModalWithCode:4];return;}
     BOOL banner=_updates.banner;
     _bannerTitle.stringValue=_updates.title;_bannerDetail.stringValue=_updates.detail;_updateNow.title=_updates.updateLabel;
     _updateStatus.stringValue=_updates.status;_checkNow.enabled=_updates.canCheckNow&&!_pending;
-    if(_banner.hidden==banner){_banner.hidden=!banner;[self fit];}
+    BOOL update=_startup&&_updates.available,restore=_startup&&_updates.restoreVersion.length>0;
+    _updateRowButton.title=_updates.updateLabel;_updateRowButton.enabled=_updates.canUpdate&&!_pending;
+    _restorePrevious.title=[@MAG_UPDATE_RESTORE stringByAppendingString:_updates.restoreVersion];_restorePrevious.enabled=_updates.canRestore&&!_pending;
+    BOOL resized=_banner.hidden==banner||_updateRow.hidden==update||_restoreRow.hidden==restore;
+    _banner.hidden=!banner;_updateRow.hidden=!update;_restoreRow.hidden=!restore;
+    if(resized)[self fit];
 }
 - (void)setUpdateChecker:(MAGUpdateChecker *)checker {
     _updates=checker;
@@ -485,13 +499,29 @@ static NSStackView *row(NSString *title,NSString *hint,NSView *control) {
     __weak MAGSettingsController *weak=self;
     [_updates useSetup:setup enabled:_checkUpdates.state==NSControlStateValueOn changed:^{[weak refreshUpdates];}];
     [self refreshUpdates];
+    if(setup){NSString *notice=[_updates takeUpdateNotice];if(notice.length)[self showError:notice];}
 }
 - (void)checkNow:(id)sender {[_updates checkNow];[self refreshUpdates];}
 - (void)updateLater:(id)sender {[_updates later];[self refreshUpdates];}
-// Until MAG applies updates itself, Update now opens the release page (the installer updates in place).
+- (void)updateSkip:(id)sender {if(_startup){[_updates skipVersion];[self refreshUpdates];}}
+- (BOOL)confirmRestore:(NSString *)version {
+    NSAlert *alert=[NSAlert new];
+    alert.messageText=[[@MAG_UPDATE_RESTORE stringByAppendingString:version] stringByAppendingString:@"?"];
+    alert.informativeText=@MAG_UPDATE_RESTORE_WARNING;
+    [alert addButtonWithTitle:@"Cancel"];[alert addButtonWithTitle:@MAG_UPDATE_RESTORE_CONFIRM];
+    return [alert runModal]==NSAlertSecondButtonReturn;
+}
+- (void)restorePrevious:(id)sender {
+    if(!_startup||_pending||!_updates.canRestore)return;
+    NSString *version=[_updates.restoreVersion copy];
+    if(![self confirmRestore:version])return;
+    NSString *error=[_updates prepareRestore];
+    if(error.length){[self showError:error];[self refreshUpdates];return;}
+    self.updateRequested=YES;
+    if(NSApp.modalWindow==self.window)[NSApp stopModalWithCode:4];
+}
 - (void)updateNow:(id)sender {
-    NSURL *page=_updates.page.length?[NSURL URLWithString:_updates.page]:nil;
-    if(page)[NSWorkspace.sharedWorkspace openURL:page];
+    if(_startup){[_updates updateNow];[self refreshUpdates];}
 }
 // The Send report row: a request needs the supervisor's MAG_REPORT_REQUEST and a linked account.
 - (BOOL)linked {
@@ -570,12 +600,14 @@ static NSStackView *row(NSString *title,NSString *hint,NSView *control) {
 - (void)setEditing:(BOOL)editing {_editing=editing;if(self.editingChanged)self.editingChanged(editing);}
 - (void)showSettings:(id)sender {if(!self.editing)[_controlsPane reloadControls];[self changed:nil];self.editing=YES;[self.window makeKeyAndOrderFront:nil];[NSApp activateIgnoringOtherApps:YES];}
 - (BOOL)runSetup {
+    self.updateRequested=NO;
     _startup=YES;_playButton.hidden=NO;_applyButton.keyEquivalent=@"";[self startUpdates:YES];[self fit];[self showSettings:nil];
     NSModalResponse result=[NSApp runModalForWindow:self.window];[self.window orderOut:nil];self.editing=NO;_startup=NO;_playButton.hidden=YES;
     [self startUpdates:NO];  // in game (F10) the row only reports what setup found
     _applyButton.keyEquivalent=@"\r";return result==NSModalResponseOK;
 }
 - (void)play:(id)sender {
+    [_updates cancelDownload];
     if(_pending)return;
     if(_recovery){[self showError:@MAG_SETTINGS_RECOVERY_PLAY];return;}
     NSError *error=nil;NSDictionary *draft=[self draft:&error];
@@ -586,6 +618,7 @@ static NSStackView *row(NSString *title,NSString *hint,NSView *control) {
 }
 - (BOOL)windowShouldClose:(NSWindow *)sender {[self cancel:nil];return NO;}
 - (void)cancel:(id)sender {
+    [_updates cancelDownload];
     [_controlsPane cancelBindingCapture];[_controlsPane discardControls];
     if(_pending)[self revertDisplay:nil];[self fill:self.settings];[self changed:nil];_errorLabel.hidden=YES;
     if(_startup)[NSApp stopModalWithCode:NSModalResponseCancel];

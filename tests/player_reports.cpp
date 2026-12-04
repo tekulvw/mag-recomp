@@ -590,7 +590,7 @@ static void comments(const fs::path &root) {
     // NUL never reaches the portal (its database refuses it, and the 500 would repeat): not from
     // the system description, a log (the GPU line, a halt line), the launch error, a summary or the player.
     CHECK(quote(std::string("a\0b", 3)) == "\"ab\"");
-    Session nul = launch(root / "nul");
+    Session nul = launch(root / "nul-case");
     nul.system["cpu"] = std::string("Synthetic\0CPU", 13);
     nul.launch_error = std::string("stopped\0here", 12);
     write(nul.logs / "engine.log", std::string("[RSX vulkan] using device 0: GPU\0X\n", 36));
@@ -608,6 +608,107 @@ static void comments(const fs::path &root) {
     CHECK(report.get("session")->get("user_comment")->text == "itfroze");
 }
 
+static void update_failures(const fs::path &root) {
+    Session s = launch(root / "updates");
+    s.now = 1800000000;
+    const fs::path output = s.queue.parent_path().parent_path();
+    const fs::path marker = output.parent_path() / (output.filename().string() + "-build") / "logs/update-failure.json";
+    const std::string record = R"({"schema_version":1,"created_at":1800000000,"platform":"linux","from_version":"0.8.0","to_version":"0.9.0","phase":"rolled-back","error_class":"verify","rollback":true,"stage_durations_ms":{"build":1200,"update-swap":10}})";
+    write(marker, record);
+    Decision forbidden; forbidden.trigger = Trigger::UpdateFailed;
+    CHECK(build_report(s, forbidden, new_report_id()).empty());
+    Finished f = consume_update_failure(s);
+    CHECK(f.trigger == Trigger::UpdateFailed && !f.report_id.empty());
+    CHECK(!fs::exists(marker));
+    CHECK(consume_update_failure(s).report_id.empty());
+    const std::string body = read(s.queue / (f.report_id + ".json"));
+    Json report;
+    CHECK(parse_json(body, report));
+    CHECK(report.get("trigger") && report.get("trigger")->text == "update_failed");
+    CHECK(report.get("client") && report.get("client")->members.size() == 2);
+    CHECK(report.get("session") && report.get("session")->get("update"));
+    CHECK(report.get("logs") && report.get("logs")->members.empty());
+    CHECK(body.find(token) == std::string::npos && body.find("Synthetic") == std::string::npos);
+    CHECK(body.find("engine.log") == std::string::npos && body.find("server_address") == std::string::npos);
+    CHECK(queued(s.queue).size() == 1);
+    // Unknown/malformed files are not consumed, altered or copied to a report.
+    write(marker, "{\"private_path\":\"/secret/name\"}");
+    CHECK(consume_update_failure(s).report_id.empty());
+    CHECK(read(marker) == "{\"private_path\":\"/secret/name\"}");
+    write(marker, record.substr(0, record.size() - 1) + ",\"private_path\":\"secret\"}");
+    CHECK(consume_update_failure(s).report_id.empty());
+    CHECK(fs::exists(marker));
+    // Disabled/unlinked failures are consumed without upload, even if reports later turn on.
+    write(s.settings, "{\"schema_version\":1,\"send_reports\":false}");
+    write(marker, record);
+    CHECK(consume_update_failure(s).report_id.empty());
+    CHECK(!fs::exists(marker));
+    write(s.settings, "{\"schema_version\":1}");
+    fs::remove(s.settings.parent_path() / "portal-link.json");
+    write(marker, record);
+    CHECK(consume_update_failure(s).report_id.empty());
+    CHECK(!fs::exists(marker));
+    // Daily error limit and five-report queue limit are the ordinary queue policy.
+    s = launch(root / "limited-update"); s.now = 1800000000;
+    const fs::path limitedoutput = s.queue.parent_path().parent_path();
+    const fs::path limitedmarker = limitedoutput.parent_path() / (limitedoutput.filename().string() + "-build") / "logs/update-failure.json";
+    for (int i = 0; i < daily_error_reports + 1; ++i) {
+        write(limitedmarker, record);
+        const Finished next = consume_update_failure(s);
+        CHECK(next.report_id.empty() == (i == daily_error_reports));
+        CHECK(!fs::exists(limitedmarker));
+    }
+    CHECK(queued(s.queue).size() == queue_max_reports);
+    // A queued update report is dropped if the player disables reports before upload.
+    write(s.settings, "{\"schema_version\":1,\"send_reports\":false}");
+    FakeTransport no_upload;
+    CHECK(send_queued(no_upload, s.queue, s.settings, s.now).dropped == int(queue_max_reports));
+    CHECK(no_upload.requests.empty());
+    // Invalid metadata, including a filename used as a duration key, stays untouched.
+    for (const std::string &bad : {
+        std::string("{\"private_path\":\"secret\"}"),
+        std::string(record).replace(record.find("\"build\":1200"), 12, "\"/secret\":1200"),
+        std::string(record).replace(record.find("\"verify\""), 8, "\"Bearer secret\""),
+        std::string(record).replace(record.find("1200"), 4, "86400001"),
+        std::string(record).replace(record.find("1200"), 4, std::string(400, '9')),
+        std::string(record).replace(record.find("\"0.9.0\""), 7, "\"/secret/token\"")}) {
+        write(limitedmarker, bad);
+        CHECK(consume_update_failure(s).report_id.empty());
+        CHECK(read(limitedmarker) == bad);
+    }
+    fs::remove(limitedmarker);
+    // A linked marker is never read or removed.
+    const fs::path elsewhere = root / "private-update-record.json";
+    write(elsewhere, record);
+    std::error_code link_error;
+    fs::create_symlink(elsewhere, limitedmarker, link_error);
+    if (!link_error) {
+        CHECK(consume_update_failure(s).report_id.empty());
+        CHECK(fs::is_symlink(limitedmarker) && read(elsewhere) == record);
+        fs::remove(limitedmarker);
+    }
+#ifdef _WIN32
+    _putenv_s("MAG_REPORTS", "0");
+#else
+    setenv("MAG_REPORTS", "0", 1);
+#endif
+    write(limitedmarker, record);
+    CHECK(consume_update_failure(s).report_id.empty());
+    CHECK(!fs::exists(limitedmarker));
+#ifdef _WIN32
+    _putenv_s("MAG_REPORTS", "");
+#else
+    unsetenv("MAG_REPORTS");
+#endif
+    // A stale failure cannot be turned into a fresh report at next start.
+    s = launch(root / "old-update"); s.now = 1800000000 + queue_max_age_seconds + 1;
+    const fs::path oldoutput = s.queue.parent_path().parent_path();
+    const fs::path oldmarker = oldoutput.parent_path() / (oldoutput.filename().string() + "-build") / "logs/update-failure.json";
+    write(oldmarker, record);
+    CHECK(consume_update_failure(s).report_id.empty());
+    CHECK(!fs::exists(oldmarker));
+}
+
 int main(int argc, char **argv) {
     if (argc == 3 && std::string(argv[1]) == "selftest") {
         const fs::path root = argv[2];
@@ -619,10 +720,18 @@ int main(int argc, char **argv) {
         drop_freeze_and_loading_reports(root);
         sending(root);
         comments(root);
+        update_failures(root);
         CHECK(gpu_from_log("a\n[RSX vulkan] using device 1: Some GPU (x)\r\nb") == "Some GPU (x)");
         CHECK(!system_info().empty());
         if (failures) { std::fprintf(stderr, "%d failures\n", failures); return 1; }
         std::printf("[player_reports] PASS\n");
+        return 0;
+    }
+    if (argc == 3 && std::string(argv[1]) == "update-build") {
+        Session s = launch(argv[2]);
+        const Finished f = consume_update_failure(s);
+        if (f.report_id.empty()) return 1;
+        std::printf("%s\n", (s.queue / (f.report_id + ".json")).string().c_str());
         return 0;
     }
     if (argc == 3 && std::string(argv[1]) == "build") {

@@ -31,13 +31,20 @@
 - (void)setEnabled:(BOOL)enabled;
 - (void)checkNow;
 - (void)later;
-@property(nonatomic,readonly) BOOL banner, canCheckNow;
-@property(nonatomic,readonly) NSString *title, *detail, *updateLabel, *page, *status;
+- (void)skipVersion;
+- (NSString *)prepareRestore;
+- (void)updateNow;
+- (void)cancelDownload;
+@property(nonatomic,readonly) BOOL downloadReady;
+- (NSString *)takeUpdateNotice;
+@property(nonatomic,readonly) BOOL banner, canCheckNow, available, canUpdate, canRestore;
+@property(nonatomic,readonly) NSString *title, *detail, *updateLabel, *page, *status, *restoreVersion;
 @end
 
 @interface MAGSettingsController : NSWindowController <NSWindowDelegate, NSTextFieldDelegate>
 @property(nonatomic,readonly) NSDictionary *settings;
 @property(nonatomic,readonly) BOOL editing;
+@property(nonatomic,readonly) BOOL updateRequested;
 @property(nonatomic,copy) void (^editingChanged)(BOOL);
 - (instancetype)initWithPath:(NSString *)path settings:(NSDictionary *)settings error:(NSError *)error;
 - (void)setControlsPane:(id<MAGControlsSettingsPane>)pane view:(NSView *)view;

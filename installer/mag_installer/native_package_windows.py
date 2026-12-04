@@ -48,6 +48,9 @@ _SUPERVISOR = r'''
 #endif
 #include "player_portal_win32.h"
 #include "player_reports_win32.h"
+#ifdef MAG_UPDATE_CONFIG
+#include "player_update_install_win32.h"
+#endif
 #ifndef MAG_RUNTIME_DEFAULTS  /* a config written before packaged defaults existed: none */
 #define MAG_RUNTIME_DEFAULTS {{NULL, NULL}}
 #endif
@@ -263,6 +266,9 @@ static void report(const wchar_t *message, int ok, int prompt) {
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int show) {
     (void)instance; (void)previous; (void)arguments; (void)show;
+#ifdef MAG_UPDATE_CONFIG
+    mag_update_capture_environment();
+#endif
     /* First-run choices; the game validates and saves them in the player's settings file. */
     static const wchar_t *usage = L"Usage: MAG.exe [--server <hostname or IPv4>] [--name <player name>] [--no-prompt] [--mute] | MAG.exe --link | MAG.exe --unlink"
                                   L" | MAG.exe [--server <host>] [--portal-url <url>] --link-token < token";
@@ -391,7 +397,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
     CreateDirectoryW(logs_root, NULL);
     swprintf(name, 64, L"launch-%ls", wtoken);
     join(logs, logs_root, name);
+#ifdef MAG_UPDATE_CONFIG
+    if (!mag_update_create_private_directory(logs)) fail(L"Cannot create private launch log directory", logs);
+#else
     if (!CreateDirectoryW(logs, NULL)) fail(L"Cannot create launch log directory", logs);
+#endif
     join(request, logs, L"handoff-request.json");
     join(home, g_root, L"home");
     CreateDirectoryW(home, NULL);
@@ -411,6 +421,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
     if (!CreateDirectoryW(config, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) fail(L"Cannot create the settings folder", config);
     join(settings, config, L"settings.json");
 
+#ifdef MAG_UPDATE_CONFIG
+    wchar_t update_cache[MAX_PATH], update_request[MAX_PATH], localdata[MAX_PATH];
+    DWORD cache_length = GetEnvironmentVariableW(L"LOCALAPPDATA", localdata, MAX_PATH);
+    if (!cache_length || cache_length >= MAX_PATH) fail(L"Cannot find the update cache folder", NULL);
+    join(update_cache, localdata, L"MAG\\updates");join(update_request, logs, L"update-ready.json");
+#endif
     clear_inherited();
     if (mute) set_env(L"PS3_MUTE", L"1");
     set_env(L"HOME", home);
@@ -462,11 +478,21 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
 #ifdef MAG_UPDATE_CONFIG
         /* The update check, for setup only: the settings window checks in the background. */
         set_env(L"MAG_UPDATE_CONFIG", MAG_UPDATE_CONFIG);
+        set_env(L"MAG_UPDATE_REQUEST", update_request);set_env(L"MAG_UPDATE_INSTALL_ROOT", g_root);set_env(L"MAG_UPDATE_CACHE", update_cache);
         if (!wcscmp(update_check, L"0")) set_env(L"MAG_UPDATE_CHECK", L"0");
 #else
         (void)update_check;
 #endif
         DWORD chosen = run_settings(job, engine, logs, NULL);
+        if (chosen == 4) {
+#ifdef MAG_UPDATE_CONFIG
+            wchar_t update_error[2048];
+            if (!mag_update_launch(MAG_UPDATE_CONFIG, update_request, g_root, update_cache, GetCurrentProcessId(), update_error, 2048)) fail(update_error, NULL);
+            mag_reports_end(NULL); return 0;
+#else
+            fail(L"This build does not support installer handoff", NULL);
+#endif
+        }
         if (chosen == 3) { mag_reports_end(NULL); return 0; }  /* Cancel: the player chose not to play */
         if (chosen) notice(logs, L"The settings window could not open; starting with the saved settings.", 0, MB_ICONWARNING);
     }
@@ -583,7 +609,16 @@ def _compile(clang_cl, environment, source_dir, output, token):
         if result.returncode:
             raise InstallerError('MAG supervisor compilation failed: ' + (result.stdout + result.stderr)[-3000:])
     # The C++ sources first (C++20, exceptions), then the C supervisor linked with them.
-    portable = [name for name in SUPERVISOR_SOURCES if name.endswith('.cpp')]
+    updates = '#define MAG_UPDATE_CONFIG ' in (Path(source_dir) / 'supervisor_config.h').read_text(encoding='utf-8')
+    from .native_package import UPDATE_SUPERVISOR_SOURCES
+    extra = (*UPDATE_SUPERVISOR_SOURCES, 'player_update_install_win32.cpp') if updates else ()
+    portable = [name for name in (*SUPERVISOR_SOURCES, *extra) if name.endswith('.cpp')]
+    crypto = []
+    for name in extra:
+        if name.endswith('.c'):
+            output_object = source_dir / (Path(name).stem + '.obj')
+            tool([clang_cl, '/nologo', '/O2', '/MT', '/TC', '/c', str(source_dir / name), f'/Fo{output_object}'])
+            crypto.append(str(output_object))
     tool([clang_cl, '/nologo', '/O2', '/MT', '/W3', '/EHsc', '/std:c++20', '/DUNICODE', '/D_UNICODE', '/c',
           *[str(source_dir / name) for name in portable], f'/Fo{source_dir}\\'])
     # clang-cl refuses a named /Fo when the command line holds more than one input, so the C
@@ -591,7 +626,7 @@ def _compile(clang_cl, environment, source_dir, output, token):
     tool([clang_cl, '/nologo', '/O2', '/MT', '/W3', '/DUNICODE', '/D_UNICODE', '/c', str(source_dir / 'supervisor.c'),
           f'/Fo{source_dir / "supervisor.obj"}'])
     tool([clang_cl, '/nologo', '/MT', str(source_dir / 'supervisor.obj'),
-          *[str(source_dir / name.replace('.cpp', '.obj')) for name in portable],
+          *[str(source_dir / name.replace('.cpp', '.obj')) for name in portable], *crypto,
           f'/Fe{output}', '/link', '/SUBSYSTEM:WINDOWS',
           'bcrypt.lib', 'user32.lib', 'shell32.lib', 'gdi32.lib', 'winhttp.lib', 'advapi32.lib'])
     if not Path(output).is_file():
@@ -668,6 +703,9 @@ def package(config, workspace, destination, token=None, events=None, environment
             encoding='utf-8')
         (scratch / 'supervisor.c').write_text(_SUPERVISOR, encoding='utf-8')
         copy_supervisor_sources(workspace, scratch)
+        if updates is not None:
+            from .native_package import copy_update_sources
+            copy_update_sources(workspace, scratch, windows=True)
         _compile(config['msvc']['clang_cl'], environment, scratch, destination / 'MAG.exe', token)
         shutil.rmtree(scratch)
         events({'event': 'app-packaged', 'output': str(destination), 'launcher': str(destination / 'MAG.exe'),

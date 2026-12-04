@@ -24,6 +24,9 @@
 #include <vector>
 
 namespace mag::update {
+// Consume only a bounded, recognized result written by the installer. Unknown files stay intact.
+std::string take_update_notice(const std::filesystem::path &installation);
+std::string take_update_notice_from_environment();
 
 // The only repository releases are fetched from, and GitHub's API.
 inline constexpr const char *official_repository = "tekulvw/mag-recomp";
@@ -91,7 +94,7 @@ std::string archive_name(const std::string &tag, const std::string &platform);
 
 // ---- URLs ----
 // Where release metadata and assets may come from: https on github.com and GitHub's asset hosts;
-// with a test channel, also the API base's own origin.
+// A test channel allows only the loopback API base's exact origin, with no production fallback.
 bool url_allowed(const std::string &url, const Config &config);
 // GET `url`, following at most three redirects, each to an allowed URL; a body larger than
 // `limit` fails. The platform transports refuse redirects themselves, so every hop is checked here.
@@ -123,6 +126,7 @@ struct State {
     long long last_check = 0, next_check = 0, blocked_until = 0, later_at = 0;
     std::string status;                 // "", "up_to_date", "available" or "failed"
     std::string error;                  // why the last check failed
+    std::string skipped_tag;            // canonical vX.Y.Z; banners for this version or older stay hidden
     std::string latest_tag;             // the latest release seen
     // The verified release on offer ("available").
     std::string tag, page, archive, archive_sha256, sums_sha256, source_revision;
@@ -150,6 +154,7 @@ bool due(const State &state, long long now, bool forced);
 struct View {
     bool available = false;  // the Updates row names an update
     bool banner = false;     // setup shows the banner (not after Later, never in game)
+    std::string offer_tag;  // the canonical verified tag displayed by this view; empty without an offer
     std::string title, detail, update_label, page;  // the banner; page: What's new / Update now
     std::string status;      // the Updates row
     bool checking = false, can_check_now = false;
@@ -171,12 +176,15 @@ public:
     // The window opened: checks in the background when due (setup only, with the setting on).
     void start();
     void check_now();      // the player asked: bypasses the interval (at most once a minute)
+    void skip_version(const std::string& displayed_tag);  // skip only the verified offer the player saw
     void later();          // hides the banner for a day
     void set_enabled(bool enabled);  // the checkbox (before it is saved)
     // The view and whether it changed since the last call.
     View current(bool *changed = nullptr);
     bool has_updates() const { return config_.has_value(); }
     bool busy() const;
+    // Snapshot the consented setup offer for a download; in-game checkers cannot download.
+    bool download_offer(Config& config, State& offer) const;
 
 private:
     struct Shared;

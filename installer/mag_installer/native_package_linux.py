@@ -50,6 +50,9 @@ _SUPERVISOR = r'''
 #define MAG_TARGET_ENGINE_ELF "PS3_GAME/USRDIR/bin/mage_g.elf"
 #define MAG_TARGET_ENGINE_SELF "PS3_GAME/USRDIR/bin/mage_g.self"
 #endif
+#ifdef MAG_UPDATE_CONFIG
+#include "player_update_install.h"
+#endif
 #ifndef MAG_RUNTIME_DEFAULTS  // a config written before packaged defaults existed: none
 #define MAG_RUNTIME_DEFAULTS {}
 #endif
@@ -323,7 +326,7 @@ int main(int argc,char** argv) {
  {int session=open((root/"home/.session-lock").c_str(),O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC,0600);
   if(session>=0&&flock(session,LOCK_SH|LOCK_NB)!=0&&errno==EWOULDBLOCK)fail("MAG is being updated. Start it again when the update has finished.");}
  unsigned char random[16];int rng=open("/dev/urandom",O_RDONLY|O_CLOEXEC);if(rng<0)fail("No system random source");size_t got=0;while(got<16){auto c=read(rng,random+got,16-got);if(c<0&&errno==EINTR)continue;if(c<=0)fail("No system randomness");got+=c;}close(rng);auto token=hex(random,16);
- auto logs=root/"logs"/("launch-"+token);private_directory(logs.parent_path());if(!fs::create_directory(logs))fail("Cannot create private launch directory");auto request=logs/"handoff-request.json";private_directory(root/"home");private_directory(root/"home/gamedata");private_directory(root/"home/player");{std::error_code none;fs::remove(root/"home/player/launch-message.txt",none);}
+ auto logs=root/"logs"/("launch-"+token);private_directory(logs.parent_path());if(mkdir(logs.c_str(),0700))fail("Cannot create private launch directory");auto request=logs/"handoff-request.json";private_directory(root/"home");private_directory(root/"home/gamedata");private_directory(root/"home/player");{std::error_code none;fs::remove(root/"home/player/launch-message.txt",none);}
  std::map<std::string,std::string> env={{"PATH","/usr/bin:/bin"},{"HOME",(root/"home").string()},{"LANG","C.UTF-8"},{"LD_LIBRARY_PATH",(app/"lib").string()},{"PS3_VFS_ROOT",vfs.string()},{"PS3_BOOT_PATH",MAG_TARGET_LAUNCHER_GUEST},{"PS3RECOMP_VK_WINDOW","1"},{"PS3RECOMP_VK_GUEST_PROGRAMS","1"},{"PS3_HLE_UNRESOLVED","halt"},{"PS3_SYSCALL_UNRESOLVED","halt"},{"MAG_HANDOFF_REQUEST",request.string()},{"MAG_HANDOFF_TOKEN",token},{"MAG_ENGINE_BINARY",engine.string()},{"MAG_ENGINE_ELF",ee.string()},{"MAG_ENGINE_SELF",es.string()},{"MAG_ENGINE_BINARY_SHA256",MAG_ENGINE_SHA256},{"MAG_ENGINE_ELF_SHA256",MAG_ENGINE_ELF_SHA256},{"MAG_ENGINE_SELF_SHA256",MAG_ENGINE_SELF_SHA256},{"MAG_ENGINE_KEY_SHA256",key},
   {"PS3_GAMEDATA_ROOT",(root/"home/gamedata").string()},{"MAG_PLAYER_SETTINGS_PATH",settings.string()},{"MAG_PLAYER_OVERLAY_ROOT",(root/"home/player").string()},{"MAG_PLAYER_SETUP","1"},
   {"MAG_PLAYER_LOGS_ROOT",(root/"logs").string()}};  // MAG Settings' Debug page: Open logs folder
@@ -361,9 +364,21 @@ int main(int argc,char** argv) {
 #ifdef MAG_UPDATE_CONFIG
   // The update check, for setup only; MAG_UPDATE_CHECK=0 from the caller turns it off this launch.
   env["MAG_UPDATE_CONFIG"]=MAG_UPDATE_CONFIG;
+  const auto update_request=logs/"update-ready.json";
+  const auto update_cache=mag::update::default_update_cache("linux-x86_64");
+  env["MAG_UPDATE_REQUEST"]=update_request.string();env["MAG_UPDATE_INSTALL_ROOT"]=root.string();env["MAG_UPDATE_CACHE"]=update_cache.string();
   if(const char* check=getenv("MAG_UPDATE_CHECK");check&&std::string(check)=="0")env["MAG_UPDATE_CHECK"]="0";
 #endif
   int chosen=run_settings(engine,logs,env,nullptr);
+  if(chosen==4){
+#ifdef MAG_UPDATE_CONFIG
+   mag::update::Config update_config;std::string error;
+   if(!mag::update::parse_config(MAG_UPDATE_CONFIG,update_config,error)||!mag::update::launch_update(update_config,update_request,root,update_cache,getpid(),error))fail(error);
+   end_report();return 0;
+#else
+   fail("This build does not support installer handoff");
+#endif
+  }
   if(chosen==3){end_report();return 0;}  // Cancel: the player chose not to play
   if(chosen)std::cerr<<"The settings window could not open; starting with the saved settings.\n";
  }
@@ -523,10 +538,12 @@ def package(config, workspace, destination, token=None, events=None):
         # source: the same code the game binaries were built from.
         for name in SUPERVISOR_SOURCES:
             shutil.copyfile(_ordinary(contained(workspace, 'src/' + name)), scratch / name)
-        from .native_package import _run_tool
+        from .native_package import _run_tool, copy_update_sources, compile_update_crypto
+        update_sources = copy_update_sources(workspace, scratch) if updates is not None else ()
+        crypto_objects = compile_update_crypto([config.get('linux_toolchain', {}).get('cc', 'cc')], scratch, token) if updates is not None else []
         compiler = config.get('linux_toolchain', {}).get('cxx', 'c++')
         _run_tool([compiler, '-std=c++20', '-O2', '-I' + str(scratch), str(source),
-                   *[str(scratch / name) for name in SUPERVISOR_SOURCES if name.endswith('.cpp')],
+                   *[str(scratch / name) for name in (*SUPERVISOR_SOURCES, *update_sources) if name.endswith('.cpp')], *crypto_objects,
                    '-o', str(destination / 'MAG'), '-pthread', '-lssl', '-lcrypto', '-Wl,-rpath,$ORIGIN/lib'], token)
         _ordinary(destination / 'MAG').chmod(0o755)
         libraries = destination / 'lib'; libraries.mkdir()
