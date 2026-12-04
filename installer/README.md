@@ -242,6 +242,15 @@ private copy of it in its cache folder (`firmware/libsre.prx`, beside `installs.
 
 ### Updating MAG
 
+Release-built MAG also offers **Update now** in its startup Settings window when a newer installer
+has a valid signature from a key built into that MAG. It downloads and verifies the installer,
+closes the launcher, and opens the installer update window for this same MAG folder. That window
+shows progress, cancellation, retry and the choice to start MAG when finished. It uses the update
+transaction described below, including its locks, remembered local inputs, cache and rollback.
+The update result appears once in the next startup Settings window. Automatic updates remain
+disabled until production public keys are configured in `profiles/update-signing.json`; the
+synthetic test keys are never installed there.
+
 To move to a newer MAG, run the newer installer and choose the same **Install inside** location.
 When it holds a MAG folder, the main button becomes **Update MAG (0.15.0 → 0.16.0)** ("an earlier
 MAG" for a folder that does not record its version). Leave the game folder and firmware fields empty

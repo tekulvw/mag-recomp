@@ -20,7 +20,7 @@ FORM = ['src/player_settings_form.cpp', 'src/player_report_request.cpp', 'src/pl
         'src/player_portal.cpp', 'src/player_server_overlay_portable.cpp',
         'src/player_archive.cpp', 'src/player_inflate.cpp', 'src/player_sha256.cpp',
         'src/player_controls_settings.cpp', 'src/player_controls_store.cpp', 'src/player_controls_rust.cpp',
-        'src/player_preferences_file.cpp', 'src/player_update.cpp']
+        'src/player_preferences_file.cpp', 'src/player_update.cpp', 'src/player_update_download.cpp', 'src/player_update_ui.cpp']
 # The update check's Ed25519 (vendored Monocypher, C): compiled apart, as CMake does.
 MONOCYPHER = ['src/third_party/monocypher/monocypher.c', 'src/third_party/monocypher/monocypher-ed25519.c']
 

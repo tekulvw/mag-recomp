@@ -17,6 +17,47 @@
 }
 @end
 
+// Streaming delegate uses a serial NSURLSession queue: headers are accepted before chunks,
+// and completion signals only after the last callback. The caller owns it until that signal.
+@interface MAGPortalStreamDelegate : MAGPortalSessionDelegate <NSURLSessionDataDelegate> {
+@public
+    mag::portal::Response response;
+    mag::portal::StreamHeaders head;
+    mag::portal::StreamData data;
+    size_t limit, received;
+    dispatch_semaphore_t done;
+}
+@end
+@implementation MAGPortalStreamDelegate
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task
+        didReceiveResponse:(NSURLResponse *)meta completionHandler:(void (^)(NSURLSessionResponseDisposition))completion {
+    if (![meta isKindOfClass:NSHTTPURLResponse.class]) {
+        response.error="the reply was not HTTP"; completion(NSURLSessionResponseCancel); return;
+    }
+    NSHTTPURLResponse *http=(NSHTTPURLResponse *)meta;
+    response.status=int(http.statusCode);
+    for(id name in http.allHeaderFields) {
+        id value=http.allHeaderFields[name];
+        if([name isKindOfClass:NSString.class] && [value isKindOfClass:NSString.class] && response.headers.size()<64)
+            response.headers.emplace_back([name UTF8String] ?: "",[value UTF8String] ?: "");
+    }
+    NSString *retry=[http valueForHTTPHeaderField:@"Retry-After"];
+    if(retry)response.retry_after=mag::portal::parse_retry_after(retry.UTF8String);
+    if(head && !head(response)) {response.error="the stream was stopped";completion(NSURLSessionResponseCancel);}
+    else completion(NSURLSessionResponseAllow);
+}
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)chunk {
+    if(!response.error.empty())return;
+    if(chunk.length>limit-received) {response.error="the reply was too large";[task cancel];return;}
+    received+=chunk.length;
+    if(data && !data((const char *)chunk.bytes,chunk.length)) {response.error="the stream was stopped";[task cancel];}
+}
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
+    if(error && response.error.empty())response.error=error.localizedDescription.UTF8String ?: "the request failed";
+    dispatch_semaphore_signal(done);
+}
+@end
+
 namespace mag::portal {
 namespace {
 // Synchronous requests: the caller is the launch preparation or a background link thread. The
@@ -26,6 +67,29 @@ class SessionTransport final : public Transport {
 public:
     Response post(const std::string &url, const std::string &body, const Headers &headers) override {
         return send("POST", url, body, headers);
+    }
+    Response get_stream(const std::string &url,const Headers &headers,size_t bound,
+                        const StreamHeaders &head,const StreamData &data) override {
+        @autoreleasepool {
+            MAGPortalStreamDelegate *delegate=[MAGPortalStreamDelegate new];
+            delegate->head=head;delegate->data=data;delegate->limit=bound;delegate->received=0;
+            delegate->done=dispatch_semaphore_create(0);
+            NSURL *address=[NSURL URLWithString:[NSString stringWithUTF8String:url.c_str()]];
+            if(!address) {Response r;r.error="invalid update URL";return r;}
+            NSMutableURLRequest *request=[NSMutableURLRequest requestWithURL:address cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:20];
+            [request setValue:@"MAG-launcher" forHTTPHeaderField:@"User-Agent"];
+            for(const auto &[name,value]:headers)
+                [request setValue:[NSString stringWithUTF8String:value.c_str()] forHTTPHeaderField:[NSString stringWithUTF8String:name.c_str()]];
+            NSURLSessionConfiguration *config=NSURLSessionConfiguration.ephemeralSessionConfiguration;
+            config.URLCache=nil;config.HTTPCookieStorage=nil;config.URLCredentialStorage=nil;
+            config.timeoutIntervalForRequest=20;config.timeoutIntervalForResource=600;
+            NSOperationQueue *queue=[NSOperationQueue new];queue.maxConcurrentOperationCount=1;
+            NSURLSession *session=[NSURLSession sessionWithConfiguration:config delegate:delegate delegateQueue:queue];
+            [[session dataTaskWithRequest:request] resume];
+            dispatch_semaphore_wait(delegate->done,DISPATCH_TIME_FOREVER);
+            [session finishTasksAndInvalidate];
+            return delegate->response;
+        }
     }
     Response send(const std::string &method, const std::string &url, const std::string &body, const Headers &headers) override {
         @autoreleasepool {

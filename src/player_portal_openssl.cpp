@@ -16,6 +16,8 @@
 #include <csignal>
 #include <cstring>
 #include <ctime>
+#include <chrono>
+#include <limits>
 #include <fcntl.h>
 #include <netdb.h>
 #include <poll.h>
@@ -91,65 +93,6 @@ int connect_to(const Url &url, std::string &error) {
     return fd;
 }
 
-// The status and body of an HTTP/1.1 reply (Content-Length, chunked, or read to close).
-bool parse_reply(const std::string &raw, Response &out) {
-    auto head_end = raw.find("\r\n\r\n");
-    if (head_end == std::string::npos || raw.compare(0, 5, "HTTP/")) return false;
-    auto space = raw.find(' ');
-    if (space == std::string::npos || space + 4 > head_end) return false;
-    int status = 0;
-    for (size_t i = space + 1; i < space + 4; ++i) {
-        if (!std::isdigit((unsigned char)raw[i])) return false;
-        status = status * 10 + (raw[i] - '0');
-    }
-    bool chunked = false; long long length = -1;
-    size_t line = raw.find("\r\n") + 2;
-    while (line < head_end) {
-        size_t next = raw.find("\r\n", line);
-        std::string header = raw.substr(line, next - line);
-        auto colon = header.find(':');
-        if (colon != std::string::npos) {
-            std::string name = lower(header.substr(0, colon)), value = header.substr(colon + 1);
-            value.erase(0, value.find_first_not_of(" \t"));
-            if (name == "transfer-encoding" && lower(value).find("chunked") != std::string::npos) chunked = true;
-            while (!value.empty() && (value.back() == ' ' || value.back() == '\t')) value.pop_back();
-            if (out.headers.size() < 64) out.headers.emplace_back(header.substr(0, colon), value);
-            if (name == "retry-after") out.retry_after = parse_retry_after(value);
-            if (name == "content-length") {
-                char *end = nullptr; errno = 0;
-                length = std::strtoll(value.c_str(), &end, 10);
-                if (errno || end == value.c_str() || length < 0) return false;
-            }
-        }
-        line = next + 2;
-    }
-    std::string body = raw.substr(head_end + 4);
-    if (chunked) {
-        std::string decoded; size_t at = 0;
-        for (;;) {
-            size_t eol = body.find("\r\n", at);
-            if (eol == std::string::npos) return false;
-            const std::string size_line = body.substr(at, eol - at);  // hex size, maybe ";extensions"
-            char *end = nullptr;
-            const unsigned long long size = std::strtoull(size_line.c_str(), &end, 16);
-            if (end == size_line.c_str()) return false;
-            at = eol + 2;
-            if (size == 0) break;
-            if (size > body.size() - at) return false;
-            decoded += body.substr(at, size);
-            at += size + 2;
-            if (at > body.size()) return false;
-        }
-        body = decoded;
-    } else if (length >= 0) {
-        if (size_t(length) > body.size()) return false;
-        body.resize(size_t(length));
-    }
-    out.status = status;
-    out.body = body;
-    return true;
-}
-
 class OpenSslTransport final : public Transport {
 public:
     Response post(const std::string &url_text, const std::string &body, const Headers &headers) override {
@@ -157,6 +100,15 @@ public:
     }
     Response send(const std::string &method, const std::string &url_text, const std::string &body,
                   const Headers &headers) override {
+        return perform(method,url_text,body,headers,reply_limit,{},{});
+    }
+    Response get_stream(const std::string &url,const Headers &headers,size_t limit,
+                        const StreamHeaders &head,const StreamData &data) override {
+        return perform("GET",url,"",headers,limit,head,data);
+    }
+private:
+    Response perform(const std::string &method,const std::string &url_text,const std::string &body,
+                     const Headers &headers,size_t limit,const StreamHeaders &head,const StreamData &data) {
         Response response;
         Url url;
         if (!split_request_url(url_text, url)) { response.error = "the portal address is not a valid URL"; return response; }
@@ -201,26 +153,107 @@ public:
             if (n < 0 && !ssl && errno == EINTR) continue;
             if (n <= 0) sent = false; else done += size_t(n);
         }
-        std::string raw;
-        if (sent) {
-            char buffer[16384];
-            for (;;) {
-                long n = ssl ? SSL_read(ssl, buffer, sizeof buffer) : recv(fd, buffer, sizeof buffer, 0);
-                if (n < 0 && !ssl && errno == EINTR) continue;
-                if (n <= 0) break;  // the server closes the connection after the reply (Connection: close)
-                raw.append(buffer, size_t(n));
-                if (raw.size() > reply_limit) break;
+        // Incremental HTTP framing: at most a header or one socket chunk is retained.
+        std::string buffer; bool eof=false, framing=true, stopped=false; size_t total=0;
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::minutes(10);
+        auto read_more=[&]() {
+            if(eof || std::chrono::steady_clock::now()>deadline)return false;
+            char bytes[16384]; long n;
+            do {n=ssl?SSL_read(ssl,bytes,sizeof bytes):recv(fd,bytes,sizeof bytes,0);} while(n<0 && !ssl && errno==EINTR);
+            if(n<=0) {eof=true;return false;}
+            buffer.append(bytes,size_t(n));return true;
+        };
+        auto line=[&](std::string &out,size_t max) {
+            size_t end;
+            while((end=buffer.find("\r\n"))==std::string::npos) {
+                if(buffer.size()>max || !read_more())return false;
+            }
+            if(end>max)return false;
+            out=buffer.substr(0,end);buffer.erase(0,end+2);return true;
+        };
+        auto emit=[&](size_t n) {
+            if(n>limit-total) {response.error="the reply was too large";return false;}
+            total+=n;
+            if(data) {if(!data(buffer.data(),n)){response.error="the stream was stopped";stopped=true;return false;}}
+            else response.body.append(buffer.data(),n);
+            buffer.erase(0,n);return true;
+        };
+        if(sent) {
+            std::string status;
+            framing=line(status,8192) && status.compare(0,5,"HTTP/")==0;
+            auto space=status.find(' ');
+            if(!framing || space==std::string::npos || space+4>status.size())framing=false;
+            else {
+                for(size_t i=space+1;i<space+4;++i) {
+                    if(!std::isdigit((unsigned char)status[i])){framing=false;break;}
+                    response.status=response.status*10+status[i]-'0';
+                }
+            }
+            long long length=-1; bool chunked=false; size_t header_size=0; std::string h;
+            while(framing) {
+                if(!line(h,8192) || (header_size+=h.size()+2)>65536){framing=false;break;}
+                if(h.empty())break;
+                auto colon=h.find(':');
+                if(colon==std::string::npos || !colon || response.headers.size()>=64){framing=false;break;}
+                std::string name=lower(h.substr(0,colon)),value=h.substr(colon+1);
+                value.erase(0,value.find_first_not_of(" \t"));
+                while(!value.empty() && (value.back()==' ' || value.back()=='\t'))value.pop_back();
+                response.headers.emplace_back(h.substr(0,colon),value);
+                if(name=="retry-after")response.retry_after=parse_retry_after(value);
+                if(name=="transfer-encoding") {if(lower(value)!="chunked" || chunked)framing=false;chunked=true;}
+                if(name=="content-length") {
+                    long long parsed=0;
+                    if(value.empty() || length!=-1){framing=false;break;}
+                    for(char c:value) {
+                        if(c<'0' || c>'9' || parsed>(std::numeric_limits<long long>::max()-(c-'0'))/10){framing=false;break;}
+                        parsed=parsed*10+c-'0';
+                    }
+                    length=parsed;
+                }
+            }
+            if(chunked && length!=-1)framing=false;
+            if(framing && head && !head(response)) {stopped=true;response.error="the stream was stopped";}
+            if(framing && !stopped && chunked) {
+                for(;;) {
+                    std::string size_line;
+                    if(!line(size_line,8192)){framing=false;break;}
+                    const size_t semicolon=size_line.find(';');
+                    const auto size_text=size_line.substr(0,semicolon); size_t size=0;
+                    if(size_text.empty()){framing=false;break;}
+                    for(char c:size_text) {
+                        const int digit=c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:c>='A'&&c<='F'?c-'A'+10:-1;
+                        if(digit<0 || size>(limit-size_t(digit<0?0:digit))/16){framing=false;break;}
+                        size=size*16+size_t(digit);
+                    }
+                    if(!framing || size>limit-total){framing=false;break;}
+                    if(!size) {
+                        size_t trailers=0;
+                        do {if(!line(h,8192) || (trailers+=h.size()+2)>65536){framing=false;break;}} while(!h.empty());
+                        break;
+                    }
+                    while(size && framing) {
+                        if(buffer.empty() && !read_more()){framing=false;break;}
+                        size_t n=std::min(size,buffer.size());
+                        if(!emit(n)){framing=false;break;}size-=n;
+                    }
+                    if(!framing || !line(h,0) || !h.empty()){framing=false;break;}
+                }
+            } else if(framing && !stopped) {
+                long long left=length;
+                while(left!=0) {
+                    if(buffer.empty() && !read_more()) {if(left>0)framing=false;break;}
+                    const size_t n=left<0?buffer.size():std::min<size_t>(buffer.size(),size_t(left));
+                    if(!emit(n)){framing=false;break;}
+                    if(left>0)left-=n;
+                }
             }
         }
-        if (ssl) { SSL_shutdown(ssl); SSL_free(ssl); }
-        if (context) SSL_CTX_free(context);
-        close(fd);
-        ERR_clear_error();
-        if (!sent) response.error = "the connection to " + url.host + " was lost";
-        else if (raw.size() > reply_limit) response.error = "the reply from " + url.host + " was too large";
-        else if (!parse_reply(raw, response)) response.error = raw.empty() ? "no reply from " + url.host + " (timed out or closed)"
-                                                                           : "an incomplete reply from " + url.host;
-        if (!response.error.empty()) { response.status = 0; response.body.clear(); response.retry_after = -1; response.headers.clear(); }
+        if(ssl){SSL_free(ssl);}
+        if(context)SSL_CTX_free(context);
+        close(fd);ERR_clear_error();
+        if(!sent)response.error="the connection to "+url.host+" was lost";
+        else if(!framing && response.error.empty())response.error="an incomplete or invalid HTTP reply from "+url.host;
+        if(!response.error.empty() && !stopped) {response.status=0;response.body.clear();}
         return response;
     }
 };

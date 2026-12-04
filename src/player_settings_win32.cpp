@@ -20,6 +20,7 @@
 #include "player_settings_text.h"
 #include "player_settings_window.h"
 #include "player_update.h"
+#include "player_update_ui.h"
 #include "player_input_win32_map.h"
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -228,6 +229,7 @@ struct Window {
     // release verified), and the Updates group at its end.
     std::unique_ptr<update::Checker> updates;
     update::View update_view;
+    update::DownloadController download;
     HWND update_title = nullptr, update_detail = nullptr, update_now = nullptr, update_later = nullptr;
     HWND heading_updates = nullptr, check_updates = nullptr, check_now = nullptr, update_status = nullptr;
     std::vector<Row> banner_rows, updates_rows;
@@ -454,15 +456,14 @@ void refresh_updates() {
     set_text(s->update_detail, v.detail);
     set_text(s->update_now, v.update_label.empty() ? std::string(MAG_SETTINGS_CHECK_NOW) : v.update_label);
     set_text(s->update_status, v.status);
-    EnableWindow(s->check_now, v.can_check_now && !s->pending);
+    const auto download = s->download.current();
+    if (download.phase != update::DownloadPhase::Idle) {
+        set_text(s->update_status, download.message());
+        set_text(s->update_detail, download.message());
+        if (download.active) set_text(s->update_now, "Cancel download");
+    }
+    EnableWindow(s->check_now, v.can_check_now && !s->pending && !download.active);
 }
-void open_release_page() {
-    const std::string page = s->update_view.page;
-    if (page.empty()) return;
-    if (settings_window_open_page) settings_window_open_page(page);
-    else ShellExecuteW(nullptr, L"open", wide(page).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-}
-
 // After any edit (the macOS panel's changed:): Apply, the status line and the Account row.
 void changed() {
     if (s->pending) return;
@@ -1286,6 +1287,7 @@ void apply() {
 }
 
 void play() {
+    s->download.cancel();
     if (s->pending) return;
     if (s->form->recovery) { show_error(MAG_SETTINGS_RECOVERY_PLAY); return; }
     read_general();
@@ -1303,6 +1305,7 @@ void play() {
 }
 
 void cancel() {
+    s->download.cancel();
     end_capture(nullptr);
     s->account->cancel_link();
     if (s->pending) revert_display();
@@ -1410,8 +1413,12 @@ void command(int id, int code) {
     case IdCheckNow:
         if (s->updates) { s->updates->check_now(); refresh_updates(); layout(); }
         return;
-    case IdUpdateNow: open_release_page(); return;
+    case IdUpdateNow:
+        if (s->download.current().active) s->download.cancel();
+        else if (s->updates && s->options.setup) s->download.start_from_environment(*s->updates);
+        refresh_updates(); layout(); return;
     case IdUpdateLater:
+        s->download.cancel();
         if (s->updates) { s->updates->later(); refresh_updates(); layout(); }
         return;
     case IdReportNow: request_report_now(); return;
@@ -1610,7 +1617,11 @@ LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
         if (w == UpdateTimer && s->updates) {
             bool fresh = false;
             s->updates->current(&fresh);
-            if (fresh) { refresh_updates(); layout(); }
+            if (fresh || s->download.current().phase != update::DownloadPhase::Idle) { refresh_updates(); layout(); }
+            if (s->options.setup && s->download.current().phase == update::DownloadPhase::Ready) {
+                s->result = SettingsWindowResult::UpdateRequested;
+                DestroyWindow(s->hwnd);
+            }
         }
         return 0;
     case WM_ACTIVATE:
@@ -1882,8 +1893,13 @@ SettingsWindowResult settings_window_run(SettingsForm& form, const std::filesyst
     make_fonts();
     build();
     show_page(0);
-    if (!options.notice.empty()) show_error(options.notice);
     changed();
+    std::string notice = options.notice;
+    if (options.setup) {
+        const auto result = update::take_update_notice_from_environment();
+        if (!result.empty()) { if (!notice.empty()) notice += "\n"; notice += result; }
+    }
+    if (!notice.empty()) show_error(notice);
     window.updates->start();
     refresh_updates();
     SetTimer(window.hwnd, UpdateTimer, 250, nullptr);

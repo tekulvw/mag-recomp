@@ -144,8 +144,8 @@
 #define MAG_UPDATE_NOW "Update now (about %s minutes)"                      /* minutes */
 #define MAG_UPDATE_WHATS_NEW "What's new"
 #define MAG_UPDATE_LATER "Later"
-/* Until MAG downloads and applies updates itself, Update now opens the release page. */
-#define MAG_UPDATE_NOW_HINT "Opens the release page, where this computer's installer updates MAG in place."
+/* Update now downloads a verified installer; the supervisor checks it again before handoff. */
+#define MAG_UPDATE_NOW_HINT "Downloads the installer and updates MAG after closing this window."
 #define MAG_UPDATE_LATER_TITLE "Not now"
 #define MAG_UPDATE_LATER_HINT "MAG asks again tomorrow."
 
