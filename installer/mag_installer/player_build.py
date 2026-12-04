@@ -986,7 +986,26 @@ def _prepare_update_folder(build, output, binding, token, events):
 
 
 def update(root, output, cache, source=None, firmware=None, token=None, events=None, jobs=None, voice=None,
-           restore_previous=False):
+           restore_previous=False, expected_previous_version=None, expected_previous_receipt_sha256=None):
+    """The normal manual and bound update path, with best-effort metadata-only diagnostics."""
+    from .update_reporting import FailureRecorder
+    recorder = FailureRecorder(output)
+    reported = events or (lambda event: None)
+    def observe(event):
+        recorder.event(event)
+        reported(event)
+    try:
+        return _update(root, output, cache, source=source, firmware=firmware, token=token, events=observe,
+                       jobs=jobs, voice=voice, restore_previous=restore_previous,
+                       expected_previous_version=expected_previous_version,
+                       expected_previous_receipt_sha256=expected_previous_receipt_sha256)
+    except BaseException as error:
+        recorder.failed(error)
+        raise
+
+
+def _update(root, output, cache, source=None, firmware=None, token=None, events=None, jobs=None, voice=None,
+            restore_previous=False, expected_previous_version=None, expected_previous_receipt_sha256=None):
     """Update the MAG folder output in place, or (restore_previous) put back the previous app kept
     by the last update. Only the app folder is replaced; game/, home/ and logs/ stay as they are.
 
@@ -995,6 +1014,9 @@ def update(root, output, cache, source=None, firmware=None, token=None, events=N
     player chooses otherwise (voice) or sets MAG_GAME_CONTROLS or MAG_X86_LEVEL."""
     from . import installs
     from . import update as updating
+    consented = expected_previous_version is not None or expected_previous_receipt_sha256 is not None
+    if consented and (not restore_previous or expected_previous_version is None or expected_previous_receipt_sha256 is None):
+        raise InstallerError('A complete previous-version consent is required only for a previous-version restore.')
     token = token or Cancellation()
     events = events or (lambda event: None)
     root, output, cache = (Path(p).expanduser().absolute() for p in (root, output, cache))
@@ -1020,6 +1042,8 @@ def update(root, output, cache, source=None, firmware=None, token=None, events=N
         status = _read_journal(journal) if build.is_dir() and not build.is_symlink() else None
         swap = (status or {}).get('swap')
         if isinstance(swap, dict) and swap.get('phase') in updating.OPEN_PHASES:
+            if expected_previous_version is not None or expected_previous_receipt_sha256 is not None:
+                raise InstallerError('An interrupted update must be recovered before confirming a previous version.')
             # Recovery can rename the app and game files too. Take the same session guard
             # as a fresh update, before even reversing an interrupted swap.
             with _session_guard(output, host, events):
@@ -1037,7 +1061,8 @@ def update(root, output, cache, source=None, firmware=None, token=None, events=N
             _migrate(root, output, build, legacy, token, events)  # the earlier layout first, then the update
         updating.validate_mag_folder(output, host)
         if restore_previous:
-            return _restore_previous(output, build, host, cache, write, token, events)
+            return _restore_previous(output, build, host, cache, write, token, events,
+                                     expected_previous_version, expected_previous_receipt_sha256)
         plan = update_plan(root, output, cache)
         options = plan['options'] or {}
         environ = dict(os.environ)
@@ -1080,7 +1105,8 @@ def update(root, output, cache, source=None, firmware=None, token=None, events=N
                                                                                 updating.workspace_bytes(build))})
 
 
-def _restore_previous(output, build, host, cache, write, token, events):
+def _restore_previous(output, build, host, cache, write, token, events,
+                      expected_previous_version=None, expected_previous_receipt_sha256=None):
     """Put back the app the last update kept in MAG-build/previous; the newer one is kept there instead."""
     from . import installs
     from . import update as updating
@@ -1090,6 +1116,9 @@ def _restore_previous(output, build, host, cache, write, token, events):
         raise InstallerError(f'No previous version of MAG is kept in {build / updating.PREVIOUS}. Nothing was changed.')
     with _session_guard(output, host, events):
         updating.verify_app(kept, host, output, token)
+        if expected_previous_version is not None or expected_previous_receipt_sha256 is not None:
+            from .update_handoff import verify_previous_snapshot
+            verify_previous_snapshot(output, host, expected_previous_version, expected_previous_receipt_sha256, token)
         events({'event': 'stage-start', 'stage': 'update-swap'})
         record = updating.start_swap(output, build, status, host, 'restore')
         app = updating.run_swap(output, build, status, host, write, token, events)

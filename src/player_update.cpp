@@ -691,6 +691,9 @@ State load_state(const fs::path &path) {
     text_of("checked_version", s.checked_version, 32);
     text_of("status", s.status, 32);
     text_of("error", s.error, 512);
+    text_of("skipped_tag", s.skipped_tag, 40);
+    Version skipped;
+    if (!parse_version(s.skipped_tag, skipped, true)) s.skipped_tag.clear();
     text_of("latest_tag", s.latest_tag, 40);
     text_of("tag", s.tag, 40);
     text_of("page", s.page, 512);
@@ -723,6 +726,7 @@ bool save_state(const fs::path &path, const State &s, std::string &error) {
     number("later_at", s.later_at);
     add("status", s.status);
     add("error", s.error);
+    add("skipped_tag", s.skipped_tag);
     add("latest_tag", s.latest_tag);
     add("tag", s.tag);
     add("page", s.page);
@@ -828,6 +832,7 @@ CheckResult check(Transport &transport, const Config &config, State &state, long
         next.next_check = state.next_check;
         next.blocked_until = state.blocked_until;
         next.later_at = state.later_at;
+        next.skipped_tag = state.skipped_tag;
         next.status = "up_to_date";
         next.latest_tag = release.tag;
         state = next;
@@ -863,6 +868,7 @@ CheckResult check(Transport &transport, const Config &config, State &state, long
     next.next_check = state.next_check;
     next.blocked_until = state.blocked_until;
     next.later_at = state.tag == release.tag ? state.later_at : 0;  // Later applies to the release it was chosen for
+    next.skipped_tag = state.skipped_tag;
     next.status = "available";
     next.latest_tag = next.tag = release.tag;
     next.page = release.page;
@@ -894,10 +900,13 @@ View view(const Config *config, const State &state, long long now, bool setup, b
     v.checking = checking;
     v.can_check_now = setup && !checking && due(state, now, true);
     if (v.available) {
+        v.offer_tag = state.tag;
         const std::string version = state.tag.substr(1);
         v.page = state.page;
         v.status = setup ? fill_in(MAG_UPDATE_AVAILABLE_ROW, version, config->version) : fill_in(MAG_UPDATE_IN_GAME, version);
-        v.banner = setup && (now >= state.later_at + later_interval || now < state.later_at);
+        Version skipped;
+        const bool hidden = parse_version(state.skipped_tag, skipped, true) && compare(offered, skipped) <= 0;
+        v.banner = setup && !hidden && (now >= state.later_at + later_interval || now < state.later_at);
         v.title = fill_in(MAG_UPDATE_BANNER_TITLE, version);
         v.detail = fill_in(MAG_UPDATE_BANNER_DETAIL, config->version);
         v.update_label = fill_in(MAG_UPDATE_NOW, std::to_string(config->minutes));
@@ -926,7 +935,18 @@ Checker::Checker(std::optional<Config> config, fs::path state_file, bool setup, 
       })),
       log_(log ? std::move(log) : Log([](const std::string &line) { std::fprintf(stderr, "[update] %s\n", line.c_str()); })),
       shared_(std::make_shared<Shared>()) {
-    if (config_) shared_->state = load_state(state_file_);
+    if (config_) {
+        shared_->state = load_state(state_file_);
+        State& state = shared_->state;
+        // An updated or restored app must check afresh with its own version. Keep the player's
+        // skip preference and GitHub's rate limit, but never reuse an obsolete offer or ETag.
+        if (!state.checked_version.empty() && state.checked_version != config_->version) {
+            State fresh;
+            fresh.skipped_tag = state.skipped_tag;
+            fresh.blocked_until = state.blocked_until;
+            state = fresh;
+        }
+    }
 }
 Checker::~Checker() = default;  // a check still running finishes on its own (it holds the shared state)
 
@@ -970,6 +990,28 @@ void Checker::later() {
     }
     if (!saved) log_(error);
 }
+void Checker::skip_version(const std::string& displayed_tag) {
+    std::string error;
+    bool saved;
+    {
+        std::lock_guard<std::mutex> hold(shared_->lock);
+        if (!config_ || !setup_) return;
+        if (displayed_tag != shared_->state.tag ||
+            !view(&*config_, shared_->state, clock_(), true, enabled_, shared_->checking).available) {
+            // A refresh can publish a new offer between drawing and clicking. Refresh the UI;
+            // never turn a click on the old banner into consent to skip the new release.
+            shared_->changed = true;
+            return;
+        }
+        Version previous, offered;
+        parse_version(shared_->state.tag, offered, true);
+        if (!parse_version(shared_->state.skipped_tag, previous, true) || compare(offered, previous) > 0)
+            shared_->state.skipped_tag = shared_->state.tag;
+        shared_->changed = true;
+        saved = save_state(state_file_, shared_->state, error);
+    }
+    if (!saved) log_(error);
+}
 void Checker::set_enabled(bool enabled) {
     std::lock_guard<std::mutex> hold(shared_->lock);
     if (enabled_ != enabled) shared_->changed = true;
@@ -1006,6 +1048,7 @@ void Checker::run(bool forced) {
         bool saved = true;
         {
             std::lock_guard<std::mutex> hold(shared->lock);
+            state.skipped_tag = shared->state.skipped_tag;  // Skip survives a concurrent refresh, including a newer offer
             if (state.tag == shared->state.tag)
                 state.later_at = std::max(state.later_at, shared->state.later_at);  // Later pressed for this release meanwhile
             if (result.outcome != Outcome::NotDue) saved = save_state(file, state, error);

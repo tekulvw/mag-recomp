@@ -88,6 +88,19 @@ int main(int argc, char **argv) { @autoreleasepool {
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('native panel apply/cancel/keep/revert/timeout passed', result.stdout)
 
+    def test_native_update_skip_and_restore_confirmation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = pathlib.Path(tmp) / 'updates-test'
+            build = subprocess.run(['xcrun', 'clang', '-fobjc-arc', '-Wall', '-Wextra', '-Werror',
+                '-Wno-unused-parameter', '-I' + str(ROOT / 'src'), str(ROOT / 'tests/player_settings_updates.m'),
+                str(ROOT / 'src/player_settings_store.m'), str(ROOT / 'src/player_settings_macos.m'),
+                *self.debug_object(tmp), '-framework', 'AppKit', '-framework', 'QuartzCore', '-o', str(binary)],
+                capture_output=True, text=True, timeout=60)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            result = subprocess.run([str(binary), tmp], capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('native update controls passed', result.stdout)
+
     def test_native_panel_reports_rows(self):
         # Headless: the window is never ordered front and the application may not activate.
         with tempfile.TemporaryDirectory() as tmp:

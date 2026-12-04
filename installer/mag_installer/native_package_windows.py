@@ -365,7 +365,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
     CreateDirectoryW(logs_root, NULL);
     swprintf(name, 64, L"launch-%ls", wtoken);
     join(logs, logs_root, name);
+#ifdef MAG_UPDATE_CONFIG
+    if (!mag_update_create_private_directory(logs)) fail(L"Cannot create private launch log directory", logs);
+#else
     if (!CreateDirectoryW(logs, NULL)) fail(L"Cannot create launch log directory", logs);
+#endif
     join(request, logs, L"handoff-request.json");
     join(home, g_root, L"home");
     CreateDirectoryW(home, NULL);

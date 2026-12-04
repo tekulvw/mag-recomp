@@ -294,7 +294,7 @@ def update_environment(updates):
 
 # Only update-enabled supervisors link verification/extraction code and C crypto objects.
 UPDATE_SUPERVISOR_SOURCES = ('player_update.h', 'player_update.cpp', 'player_update_json.h',
-    'player_update_install.h', 'player_update_install.cpp', 'player_update_storage.h', 'player_sha256.h', 'player_sha256.cpp',
+    'player_update_install.h', 'player_update_install.cpp', 'player_update_restore.h', 'player_update_restore.cpp', 'player_update_storage.h', 'player_sha256.h', 'player_sha256.cpp',
     'third_party/monocypher/monocypher.h', 'third_party/monocypher/monocypher.c',
     'third_party/monocypher/monocypher-ed25519.h', 'third_party/monocypher/monocypher-ed25519.c')
 

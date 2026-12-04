@@ -42,7 +42,7 @@ class PipelineTests(unittest.TestCase):
         sources, flags = transport()
         command = [CXX, '-std=c++17', '-Wall', '-Wextra', '-Werror',
                    *(['-D_CRT_SECURE_NO_WARNINGS'] if os.name=='nt' else []), '-I'+str(ROOT/'src'),
-                   *[str(ROOT/s) for s in ['tests/player_update_pipeline.cpp', 'src/player_update_install.cpp', *CORE[1:], *sources]],
+                   *[str(ROOT/s) for s in ['tests/player_update_pipeline.cpp', 'src/player_update_install.cpp', 'src/player_update_restore.cpp', *CORE[1:], *sources]],
                    *map(str, cls.root.glob('*.obj' if os.name=='nt' else '*.o')), *flags,
                    *([] if os.name=='nt' else ['-pthread']), '-o', str(cls.supervisor)]
         result = subprocess.run(command, capture_output=True, text=True, timeout=120)
@@ -71,7 +71,9 @@ class PipelineTests(unittest.TestCase):
         self.before = digest_tree(self.output)
         self.marker, self.terminal = self.work/'relaunch.json', self.work/'terminal.json'
         self.config_path = self.work/'synthetic-pipeline.json'
-        self.download_cache, self.request = self.work/'update-cache', self.work/'ready.json'
+        # Like a production launch log folder, the updater creates this new parent
+        # privately rather than inheriting an SSH/admin temporary folder's ACL.
+        self.download_cache, self.request = self.work/'update-cache', self.work/'private-handoff/ready.json'
         if os.name!='nt':self.download_cache.mkdir(mode=0o700)
         # Windows production downloader must create its own current-user-owned private
         # cache; Python mkdir(mode=0700) under elevated SSH gives it a different owner.
@@ -211,6 +213,57 @@ class PipelineTests(unittest.TestCase):
         journal=json.loads((player_build.build_folder(self.output)/'build.json').read_text())
         self.assertEqual(journal['swap']['phase'],'rolled-back')
         self.await_marker()
+
+    def restore_ready(self, version):
+        self.marker.unlink(missing_ok=True);self.terminal.unlink(missing_ok=True);self.request.unlink(missing_ok=True)
+        config=json.loads(self.config);config['version']=version;self.config=json.dumps(config)
+        supervisor=updating.supervisor_path(self.output/updating.app_name(self.host),self.host)
+        ready=subprocess.run([str(supervisor),self.config,str(self.request),str(self.output),str(self.download_cache),
+                              'prepare-restore'],capture_output=True,text=True,timeout=20)
+        self.assertEqual(ready.returncode,0,ready.stderr)
+        request=json.loads(self.request.read_text())
+        receipt=player_build.build_folder(self.output)/'previous/previous.json'
+        self.assertEqual(request['previous_receipt_sha256'],hashlib.sha256(receipt.read_bytes()).hexdigest())
+        return request
+
+    def forward_then_restore_ready(self):
+        with self.archive() as server:
+            self.assertEqual(self.download_ready(server).returncode,0)
+            terminal=self.handoff()
+        self.assertEqual((terminal['code'],terminal['version']),(0,self.new),terminal)
+        self.await_marker()
+        return self.restore_ready(self.new)
+
+    def test_connected_restore_backward_and_forward_with_bound_previous_receipt(self):
+        request=self.forward_then_restore_ready()
+        self.assertEqual(request['previous_version'],self.old)
+        terminal=self.handoff('restore')
+        self.assertEqual((terminal['code'],terminal['version']),(0,self.old),terminal)
+        self.assertIn('--restore-previous',terminal['argv']);self.await_marker()
+        request=self.restore_ready(self.old);self.assertEqual(request['previous_version'],self.new)
+        terminal=self.handoff('restore')
+        self.assertEqual((terminal['code'],terminal['version']),(0,self.new),terminal)
+        self.assertIn('--expect-previous-receipt',terminal['argv']);self.await_marker()
+        self.assertEqual((self.output/'home/save.txt').read_text(),'synthetic save preserved')
+
+    def test_connected_restore_stale_consent_never_executes(self):
+        self.forward_then_restore_ready()
+        receipt=player_build.build_folder(self.output)/'previous/previous.json'
+        receipt.write_bytes(receipt.read_bytes()+b' ')
+        supervisor=updating.supervisor_path(self.output/updating.app_name(self.host),self.host)
+        result=subprocess.run([str(supervisor),self.config,str(self.request),str(self.output),str(self.download_cache)],
+                              capture_output=True,text=True,timeout=20)
+        self.assertEqual(result.returncode,1,result.stderr)
+        self.assertIn('previous version changed',result.stderr)
+        self.assertFalse(self.terminal.exists());self.assertFalse(self.marker.exists())
+        self.assertEqual(updating.app_version(self.output/updating.app_name(self.host),self.host),self.new)
+
+    def test_connected_restore_failure_rolls_back_and_relaunches_safe_current(self):
+        self.forward_then_restore_ready()
+        terminal=self.handoff('rollback')
+        self.assertEqual((terminal['code'],terminal['version']),(2,self.new),terminal)
+        journal=json.loads((player_build.build_folder(self.output)/'build.json').read_text())
+        self.assertEqual(journal['swap']['phase'],'rolled-back');self.await_marker()
 
     def test_handoff_timeout_never_changes_installation_or_relaunches(self):
         with self.archive() as server:

@@ -103,7 +103,7 @@ struct Redaction {
 std::string redact(const std::string &text, const Redaction &);
 
 // ---- What happened in the session ----
-enum class Trigger { None, Crash, LaunchError, Halt, SlowFrames, Audio, Manual, Network };
+enum class Trigger { None, Crash, LaunchError, Halt, SlowFrames, Audio, Manual, Network, UpdateFailed };
 const char *trigger_name(Trigger);
 
 struct Session {
@@ -150,6 +150,11 @@ struct Finished {
 // always), the account link (no linked account: no report) and the daily limits, then build the
 // report and add it to the queue.
 Finished finish_session(const Session &);
+// Consume the installer's schema-1 metadata-only failure at
+// <installation-root>-build/logs/update-failure.json once. Unknown files are preserved;
+// disabled, unlinked, expired and daily-limited records are consumed without sending.
+// Installation root is the standard home/reports queue's grandparent. No log attachments.
+Finished consume_update_failure(const Session &);
 
 // The report body (the portal's schema_version 1) for a session and trigger. Exposed for tests.
 std::string build_report(const Session &, const Decision &, const std::string &report_id);
@@ -181,7 +186,8 @@ struct Sent {
 Sent send_queued(portal::Transport &, const fs::path &queue, const fs::path &settings, std::time_t now = 0);
 
 // ---- Supervisor plumbing ----
-// MAG_REPORTS=0 in the supervisor's environment turns everything below off (test automation).
+// MAG_REPORTS=0 disables reporting (test automation). A pending valid update diagnostic
+// is consumed without queueing, so it cannot be sent later when automation ends.
 bool reports_disabled();
 // At launch, once the log folder exists: a detached sender for reports earlier sessions left.
 void start_session(const Session &, const fs::path &self);
