@@ -581,7 +581,7 @@ else()
     # Its Updates row: setup checks GitHub's latest release in the background and offers it only
     # once its signature verifies (src/player_update.h), with the vendored Monocypher's Ed25519.
     # Inert unless the packaged supervisor hands it an update configuration (release builds only).
-    target_sources(${PROJECT_NAME} PRIVATE src/player_update.cpp src/player_update_download.cpp src/player_update_ui.cpp
+    target_sources(${PROJECT_NAME} PRIVATE src/player_update.cpp src/player_update_download.cpp src/player_update_ui.cpp src/player_update_restore.cpp src/player_update_install.cpp
         src/third_party/monocypher/monocypher.c src/third_party/monocypher/monocypher-ed25519.c)
     if(MSVC AND NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
         set_source_files_properties(src/third_party/monocypher/monocypher.c src/third_party/monocypher/monocypher-ed25519.c

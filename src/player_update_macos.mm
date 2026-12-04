@@ -13,6 +13,8 @@ static NSString *text(const std::string &s) { return [NSString stringWithUTF8Str
     std::unique_ptr<mag::update::Checker> _checker;
     std::unique_ptr<mag::update::DownloadController> _download;
     mag::update::View _view;
+    std::unique_ptr<mag::update::RestoreController> _restore;
+    BOOL _setup;
     NSTimer *_timer;
     void (^_changed)(void);
 }
@@ -25,6 +27,8 @@ static NSString *text(const std::string &s) { return [NSString stringWithUTF8Str
 - (void)dealloc { [_timer invalidate]; }
 - (void)useSetup:(BOOL)setup enabled:(BOOL)enabled changed:(void (^)(void))changed {
     _changed = [changed copy];
+    _setup = setup;
+    _restore = std::make_unique<mag::update::RestoreController>(setup);
     _checker = mag::update::checker_from_environment(_settings, setup, enabled);
     _checker->start();
     _view = _checker->current();
@@ -56,8 +60,24 @@ static NSString *text(const std::string &s) { return [NSString stringWithUTF8Str
     _checker->later();
     _view = _checker->current();
 }
+- (void)skipVersion {
+    if (!_checker || !_setup) return;
+    _download->cancel();
+    _checker->skip_version(_view.offer_tag);
+    _view = _checker->current();
+}
+- (NSString *)prepareRestore {
+    if (!_restore || !_setup) return @"The previous MAG version is not available.";
+    std::string error;
+    if (!_restore->confirm(*_download, error)) return text(error);
+    return @"";
+}
+- (BOOL)canRestore { return _setup && _restore && _restore->offer().available && !_download->current().active; }
+- (NSString *)restoreVersion { return _setup && _restore && _restore->offer().available ? text(_restore->offer().version) : @""; }
+- (BOOL)available { return _view.available; }
+- (BOOL)canUpdate { return _setup && _view.available; }
 - (void)updateNow {
-    if (!_checker) return;
+    if (!_checker || !_setup) return;
     if (_download->current().active) _download->cancel();
     else _download->start_from_environment(*_checker);
     [self poll];

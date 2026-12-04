@@ -1,6 +1,7 @@
 #ifdef _WIN32
 #include "player_update_install_win32.h"
 #include "player_update_install.h"
+#include "player_update_storage.h"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -22,6 +23,13 @@ std::string utf8(const wchar_t *s) {
   return out;
 }
 } // namespace
+extern "C" int mag_update_create_private_directory(const wchar_t *path) {
+  try {
+    if (!path || !*path) return 0;
+    std::error_code error;
+    return mag::update::storage::create_private_directory(path, error) && !error ? 1 : 0;
+  } catch (const std::exception &) { return 0; }
+}
 extern "C" int mag_update_launch(const wchar_t *config, const wchar_t *request,
                                  const wchar_t *root, const wchar_t *cache,
                                  unsigned long pid, wchar_t *error,

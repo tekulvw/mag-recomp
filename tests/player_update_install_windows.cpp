@@ -12,6 +12,7 @@
 #ifndef MAG_WINDOWS_INSTALLER_RECORDER
 #include "player_update_install_win32.h"
 #include "player_update_download.h"
+#include "player_update_restore.h"
 #endif
 
 static std::string utf8(const std::wstring &text) {
@@ -65,6 +66,20 @@ int wmain(int argc,wchar_t **argv) {
     std::filesystem::rename(temp,path);return 0;
 #else
     if(argc!=6)return 2;
+    const auto mode = std::wstring(argv[5]);
+    if(mode==L"private-parent") return mag_update_create_private_directory(argv[2]) ? 0 : 1;
+    if(mode==L"restore" || mode==L"restore-prepare") {
+        _putenv_s("MAG_UPDATE_CONFIG",utf8(argv[1]).c_str());
+        _wputenv_s(L"MAG_UPDATE_REQUEST",argv[2]);
+        _wputenv_s(L"MAG_UPDATE_INSTALL_ROOT",argv[3]);
+        _wputenv_s(L"MAG_UPDATE_CACHE",argv[4]);
+        auto offer=mag::update::restore_offer_from_environment();std::string why;
+        if(!offer.available || !mag::update::prepare_restore_from_environment(offer,why)) {
+            std::cerr<<offer.error<<why;return 1;
+        }
+        _wputenv_s(L"MAG_UPDATE_REQUEST",L"");
+        if(mode==L"restore-prepare") {std::cout<<offer.request_json;return 0;}
+    }
     // Explicitly emulate the generated supervisor: capture before game HOME/PATH and MAG vars.
     mag_update_capture_environment();
     SetEnvironmentVariableW(L"HOME",L"C:\\synthetic-game-home");

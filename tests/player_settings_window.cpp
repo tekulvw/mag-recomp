@@ -720,6 +720,28 @@ static void updates(const fs::path& folder) {
         CHECK(panel.update_view().status == "This installation cannot start an automatic update. Run the installer to update MAG.");
         click(panel, "button:update_later");
         CHECK(!panel.shown("button:update_now") && update::load_state(state).later_at > 0);
+        CHECK(panel.shown("button:update_row") && panel.enabled("button:update_row"));
+        // Reset Later, then Skip hides only the automatic banner and persists across reopening.
+        auto fresh=update::load_state(state);fresh.later_at=0;
+        CHECK(update::save_state(state,fresh,error));panel.set_updates(checker(true));
+        CHECK(panel.shown("button:update_skip"));click(panel,"button:update_skip");
+        CHECK(!panel.shown("button:update_now") && panel.shown("button:update_row"));
+        CHECK(update::load_state(state).skipped_tag=="v0.16.0");
+        panel.set_updates(checker(true));
+        CHECK(!panel.shown("button:update_skip") && panel.shown("button:update_row"));
+        int prepared=0;
+        update::RestoreOffer previous;previous.available=true;previous.version="0.14.0";
+        auto restore=[&] {return std::make_unique<update::RestoreController>(true,[&]{return previous;},
+            [&](const update::RestoreOffer& consented,std::string&){++prepared;return consented.version=="0.14.0";});};
+        panel.set_restore(restore());
+        CHECK(panel.shown("button:restore_previous") && panel.enabled("button:restore_previous"));
+        CHECK(panel.label("button:restore_previous")=="Go back to MAG 0.14.0");
+        const auto settings_before=read(settings);
+        click(panel,"button:restore_previous");CHECK(panel.asking() && prepared==0);
+        send(panel,key(SDL_SCANCODE_ESCAPE));CHECK(!panel.asking() && prepared==0);
+        click(panel,"button:restore_previous");CHECK(panel.asking());
+        send(panel,key(SDL_SCANCODE_RETURN));CHECK(prepared==1);
+        CHECK(panel.tick(0)==SettingsPanel::State::UpdateRequested && read(settings)==settings_before);
     }
     {
         SettingsForm form;
@@ -730,6 +752,7 @@ static void updates(const fs::path& folder) {
         SettingsPanel in_game(form, settings, SettingsWindowOptions{});
         in_game.set_updates(checker(false));
         CHECK(!in_game.shown("button:update_now") && !in_game.enabled("button:check_now"));
+        CHECK(!in_game.shown("button:update_row") && !in_game.shown("button:restore_previous"));
         CHECK(in_game.update_view().status == "MAG 0.16.0 is available. It will be offered next time you start MAG.");
     }
 }

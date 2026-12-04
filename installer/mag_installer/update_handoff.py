@@ -6,6 +6,7 @@ builds, locks, input selection and rollback. No request chooses a command to exe
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -23,16 +24,19 @@ _STABLE = r'(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)'
 
 
 def target_update_options(runtime):
-    """Translate this source's supported installed target into normal update arguments.
-
-    Target-aware installer branches must extend this boundary and forward their existing
-    `retail_target` argument; an unknown target must never become the default v1 build.
-    """
-    for field in ('target', 'retail_target'):
-        if runtime.get(field) not in (None, 'v1'):
-            raise InstallerError(f'This installer cannot update the installed {runtime[field]!r} target. '
+    """Keep installed target identity while normal update recovers its remembered inputs."""
+    targets = set()
+    for field in ('target', 'retail_target', 'content_profile'):
+        value = runtime.get(field)
+        if value is None:
+            continue
+        if not isinstance(value, str) or value not in ('v1', 'retail-v1.0', 'retail-v2.12'):
+            raise InstallerError('This installer cannot update the installed target. '
                                  'Use an installer supporting that target. Nothing was changed.')
-    return {}
+        targets.add('retail-v1.0' if value == 'v1' else value)
+    if len(targets) > 1:
+        raise InstallerError('The installed target metadata conflicts. Nothing was changed.')
+    return {'retail_target': 'retail-v2.12'} if targets == {'retail-v2.12'} else {}
 
 
 def _installed(root, output, from_version, expect_version, expect_source):
@@ -57,6 +61,54 @@ def _installed(root, output, from_version, expect_version, expect_source):
     if updating.app_version(app, host) != from_version:
         raise InstallerError('The installed MAG version changed or does not match --from-version. Nothing was changed.')
     return host, target_update_options(runtime)
+
+
+def verify_previous_snapshot(output, host, version, receipt_sha256, token=None):
+    """Recheck the exact consented previous app/receipt; starts no process and writes nothing.
+
+    The normal updater invokes this again inside its session guard immediately before
+    start_swap, so waiting for a supervisor or concurrent installer cannot change consent.
+    """
+    if not isinstance(version, str) or not re.fullmatch(_STABLE, version) or \
+            not isinstance(receipt_sha256, str) or not re.fullmatch('[0-9a-f]{64}', receipt_sha256):
+        raise InstallerError('A bound restore needs the exact previous version and receipt identity.')
+    output = Path(output)
+    def ordinary_parents(path):
+        for parent in (path, *path.parents):
+            if parent.is_symlink() or getattr(parent, 'is_junction', lambda: False)() or not parent.is_dir():
+                raise InstallerError('The previous app path contains a link or non-folder.')
+    ordinary_parents(output)
+    build = player_build.build_folder(output)
+    kept = contained(output.parent, build.name + '/previous')
+    ordinary_parents(kept)
+    path = contained(kept, updating.PREVIOUS_RECORD)
+    if not path.is_file() or path.stat().st_nlink != 1 or path.stat().st_size > 16384:
+        raise InstallerError('The previous receipt is missing or unsafe. Nothing was changed.')
+    with path.open('rb') as stream:
+        data = stream.read(16385)
+    if len(data) > 16384 or hashlib.sha256(data).hexdigest() != receipt_sha256:
+        raise InstallerError('The consented previous receipt changed. Confirm the previous version again.')
+    try:
+        record = json.loads(data, object_pairs_hook=_notice_object)
+    except (ValueError, UnicodeError) as exc:
+        raise InstallerError('The previous receipt is invalid.') from exc
+    if not isinstance(record, dict) or set(record) != {'schema_version', 'version', 'kept', 'swap', 'game'} or \
+            type(record['schema_version']) is not int or record['schema_version'] != 1 or \
+            record['version'] != version or type(record['game']) is not bool or \
+            not all(isinstance(record[key], str) and record[key] for key in ('kept', 'swap')):
+        raise InstallerError('The previous receipt does not name the consented previous version.')
+    app = contained(kept, updating.app_name(host))
+    ordinary_parents(app)
+    runtime = updating.read_runtime(app, host)
+    if updating.app_version(app, host) != version:
+        raise InstallerError('The consented previous app version changed.')
+    for role in ('launcher', 'engine'):
+        ordinary_parents(contained(app, runtime.get(role)).parent)
+    ordinary_parents(updating.runtime_path(app, host).parent)
+    ordinary_parents(updating.receipts_folder(app, host))
+    ordinary_parents(updating.supervisor_path(app, host).parent)
+    updating.verify_app(app, host, kept if record['game'] else output, token)
+    return app
 
 
 def _process_identity(pid):
@@ -280,24 +332,37 @@ def _record_result(root, output, outcome, message, source, events):
 
 
 def run(root, output, cache, *, from_version, expect_version, expect_source, wait_pid=None,
-        relaunch=False, token=None, events=None, source=None, firmware=None, jobs=None, voice=None):
+        relaunch=False, token=None, events=None, source=None, firmware=None, jobs=None, voice=None,
+        restore_previous=False, expect_previous_version=None, expect_previous_receipt=None):
     """Validate, wait, update and optionally restart; relaunch is a bool or live zero-arg choice."""
     token = token or Cancellation()
     events = events or (lambda event: None)
     output = Path(output).expanduser().absolute()
     update_started = False
+    target_version = expect_previous_version if restore_previous else (expect_version[1:] if isinstance(expect_version, str) else None)
     try:
+        if restore_previous:
+            if source is not None or firmware is not None or jobs is not None or voice is not None:
+                raise InstallerError('A bound restore cannot change build inputs or options.')
+        elif expect_previous_version is not None or expect_previous_receipt is not None:
+            raise InstallerError('Previous-version consent arguments require --restore-previous.')
         host, options = _installed(root, output, from_version, expect_version, expect_source)
+        if restore_previous:
+            verify_previous_snapshot(output, host, expect_previous_version, expect_previous_receipt, token)
         if wait_pid is not None:
             wait_for_parent(wait_pid, updating.supervisor_path(output / updating.app_name(host), host), token)
         token.check()
         # Parent exit does not grant a stale request permission to update a different installation.
         host, options = _installed(root, output, from_version, expect_version, expect_source)
+        if restore_previous:
+            verify_previous_snapshot(output, host, expect_previous_version, expect_previous_receipt, token)
+            options = dict(restore_previous=True, expected_previous_version=expect_previous_version,
+                           expected_previous_receipt_sha256=expect_previous_receipt)
         update_started = True
         result = player_build.update(root, output, cache, source=source, firmware=firmware, token=token,
                                      events=events, jobs=jobs, voice=voice, **options)
-        _safe_supervisor(output, host, expect_version[1:], token)
-        if not _record_result(root, output, 'updated', f'MAG was updated to {expect_version[1:]}.', expect_source, events):
+        _safe_supervisor(output, host, target_version, token)
+        if not _record_result(root, output, 'updated', f'MAG was {"restored" if restore_previous else "updated"} to {target_version}.', expect_source, events):
             raise InstallerError('MAG was updated, but its result notice could not be saved. Start MAG manually.')
     except Exception as exc:
         outcome = 'cancelled' if isinstance(exc, Cancelled) else 'failed'
@@ -316,9 +381,9 @@ def run(root, output, cache, *, from_version, expect_version, expect_source, wai
         raise
     if (relaunch() if callable(relaunch) else relaunch):
         try:
-            _relaunch(output, host, expect_version[1:], token)
+            _relaunch(output, host, target_version, token)
         except (InstallerError, OSError) as exc:
-            _record_result(root, output, 'updated', f'MAG was updated to {expect_version[1:]}, but could not restart: {exc}. Start MAG manually.',
+            _record_result(root, output, 'updated', f'MAG was updated to {target_version}, but could not restart: {exc}. Start MAG manually.',
                            expect_source, events)
             raise
         events({'event': 'update-relaunched', 'message': 'The updated MAG launcher was restarted.'})

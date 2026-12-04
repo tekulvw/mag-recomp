@@ -126,6 +126,7 @@ struct State {
     long long last_check = 0, next_check = 0, blocked_until = 0, later_at = 0;
     std::string status;                 // "", "up_to_date", "available" or "failed"
     std::string error;                  // why the last check failed
+    std::string skipped_tag;            // canonical vX.Y.Z; banners for this version or older stay hidden
     std::string latest_tag;             // the latest release seen
     // The verified release on offer ("available").
     std::string tag, page, archive, archive_sha256, sums_sha256, source_revision;
@@ -153,6 +154,7 @@ bool due(const State &state, long long now, bool forced);
 struct View {
     bool available = false;  // the Updates row names an update
     bool banner = false;     // setup shows the banner (not after Later, never in game)
+    std::string offer_tag;  // the canonical verified tag displayed by this view; empty without an offer
     std::string title, detail, update_label, page;  // the banner; page: What's new / Update now
     std::string status;      // the Updates row
     bool checking = false, can_check_now = false;
@@ -174,6 +176,7 @@ public:
     // The window opened: checks in the background when due (setup only, with the setting on).
     void start();
     void check_now();      // the player asked: bypasses the interval (at most once a minute)
+    void skip_version(const std::string& displayed_tag);  // skip only the verified offer the player saw
     void later();          // hides the banner for a day
     void set_enabled(bool enabled);  // the checkbox (before it is saved)
     // The view and whether it changed since the last call.

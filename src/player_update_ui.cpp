@@ -100,8 +100,29 @@ void DownloadController::cancel() {
     if (shared_->view.phase != DownloadPhase::Idle) shared_->view.phase = DownloadPhase::Cancelled;
     remove_request(shared_->request);
 }
+bool DownloadController::relinquish_request() {
+    std::lock_guard<std::mutex> hold(shared_->lock);
+    if (shared_->view.active) return false;
+    remove_request(shared_->request);
+    shared_->request.clear();
+    shared_->view = {};
+    return true;
+}
 DownloadView DownloadController::current() const {
     std::lock_guard<std::mutex> hold(shared_->lock);
     return shared_->view;
+}
+RestoreController::RestoreController(bool setup, Lookup lookup, Prepare prepare)
+    : setup_(setup), offer_(setup && lookup ? lookup() : RestoreOffer{}), prepare_(std::move(prepare)) {}
+bool RestoreController::confirm(DownloadController& download, std::string& error) {
+    if (!setup_ || !offer_.available || !prepare_) {
+        error = "The previous MAG version is not available.";
+        return false;
+    }
+    if (!download.relinquish_request()) {
+        error = "Cancel the download and wait for it to finish before going back.";
+        return false;
+    }
+    return prepare_(offer_, error);
 }
 }

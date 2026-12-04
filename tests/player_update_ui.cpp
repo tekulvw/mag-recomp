@@ -8,6 +8,8 @@ namespace mag::portal {
 std::unique_ptr<Transport> make_platform_transport() { return {}; }
 }
 namespace mag::update {
+RestoreOffer restore_offer_from_environment() { return {}; }
+bool prepare_restore_from_environment(const RestoreOffer&, std::string&) { return false; }
 bool Checker::download_offer(Config&, State&) const { return false; }
 DownloadResult download_update(portal::Transport&, const Config&, const State&, const std::filesystem::path&,
     const std::filesystem::path&, const std::filesystem::path&, std::atomic<bool>&, DownloadProgressCallback, std::string&) {
@@ -42,6 +44,7 @@ int main(int argc,char**argv) {
     }
     if(controller.current().received!=3||!controller.current().active)return 5;
     controller.cancel();
+    if(controller.relinquish_request())return 11;
     if(controller.start(config,offer,request.parent_path(),request.parent_path(),request))return 6;
     {std::lock_guard<std::mutex> hold(mutex);release=true;changed.notify_all();}
     const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
@@ -52,5 +55,51 @@ int main(int argc,char**argv) {
     if(controller.current().phase!=DownloadPhase::Ready||!std::filesystem::is_regular_file(request))return 9;
     controller.cancel();
     if(std::filesystem::exists(request))return 10;
+    if(!controller.relinquish_request())return 12;
+    std::ofstream(request)<<"external restore request";
+    controller.cancel();
+    if(!std::filesystem::exists(request))return 13;
+    {
+        DownloadController old(factory,work);
+        if(!old.start(config,offer,request.parent_path(),request.parent_path(),request))return 14;
+        const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        while(old.current().active&&std::chrono::steady_clock::now()<end)std::this_thread::yield();
+        if(!old.relinquish_request())return 15;
+        std::ofstream(request)<<"external restore request";
+    }
+    if(!std::filesystem::exists(request))return 16;
+    int lookups=0,prepares=0;
+    RestoreOffer previous;previous.available=true;previous.version="0.14.0";
+    previous.previous_receipt_sha256="consented identity";
+    auto lookup=[&] { ++lookups;return previous; };
+    auto prepare=[&](const RestoreOffer& consented,std::string&) {
+        ++prepares;
+        if(consented.previous_receipt_sha256!="consented identity")return false;
+        std::ofstream(request)<<"external confirmed restore request";
+        return true;
+    };
+    std::string error;
+    RestoreController in_game(false,lookup,prepare);
+    if(in_game.offer().available||lookups||in_game.confirm(controller,error)||prepares)return 17;
+    {
+        DownloadController old(factory,work);
+        RestoreController restore(true,lookup,prepare);
+        if(!restore.offer().available||lookups!=1||!restore.confirm(old,error)||prepares!=1)return 18;
+    }
+    if(!std::filesystem::exists(request))return 19;
+    // An active worker can still publish; confirmation must not prepare a restore until it stops.
+    entered=false;release=false;
+    {
+        DownloadController active(factory,work);
+        RestoreController restore(true,lookup,prepare);
+        if(!active.start(config,offer,request.parent_path(),request.parent_path(),request))return 20;
+        if(restore.confirm(active,error)||prepares!=1)return 21;
+        active.cancel();
+        {std::lock_guard<std::mutex> hold(mutex);release=true;changed.notify_all();}
+        const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        while(active.current().active&&std::chrono::steady_clock::now()<end)std::this_thread::yield();
+        if(!restore.confirm(active,error)||prepares!=2)return 22;
+    }
+    if(!std::filesystem::exists(request))return 23;
     std::cout<<"download UI lifecycle checks passed\n";
 }

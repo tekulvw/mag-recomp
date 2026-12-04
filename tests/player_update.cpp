@@ -382,6 +382,14 @@ static void the_check(const fs::path &scratch) {
         // Later hides the banner for a day.
         s.later_at = now + 100;
         CHECK(!view(&c, s, now + 200, true, true, false).banner && view(&c, s, now + 100 + later_interval, true, true, false).banner);
+        s.skipped_tag = "v0.16.0";
+        CHECK(view(&c, s, now + later_interval * 2, true, true, false).available);
+        CHECK(!view(&c, s, now + later_interval * 2, true, true, false).banner);
+        s.skipped_tag = "v0.17.0";  // older releases stay hidden too
+        CHECK(!view(&c, s, now + later_interval * 2, true, true, false).banner);
+        s.skipped_tag = "v0.15.9";
+        CHECK(view(&c, s, now + later_interval * 2, true, true, false).banner);
+        s.skipped_tag.clear();
         // After six hours: a conditional request; 304 keeps the offer.
         t.reply(api, 304, "");
         CHECK(check(t, c, s, now + check_interval, false).outcome == Outcome::Available && s.status == "available");
@@ -493,12 +501,21 @@ static void the_check(const fs::path &scratch) {
         s.sums_sha256 = std::string(64, 'd');
         s.source_revision = revision;
         s.archive_size = 5;
+        s.skipped_tag = "v0.16.0";
         s.last_check = now; s.next_check = now + 1; s.later_at = now + 2;
         CHECK(save_state(file, s, error));
         State back = load_state(file);
         CHECK(back.etag == s.etag && back.status == "available" && back.tag == "v0.16.0" && back.later_at == now + 2 &&
-              back.archive_sha256 == s.archive_sha256 && back.archive_size == 5 && back.source_revision == revision);
+              back.archive_sha256 == s.archive_sha256 && back.archive_size == 5 && back.source_revision == revision && back.skipped_tag == "v0.16.0");
         CHECK(state_path(scratch / "MAG" / "settings.json") == file);
+        Config newer = c;newer.version="0.16.0";parse_version(newer.version,newer.current);
+        Checker updated(newer,file,true,true,{},[&]{return now;},[](const std::string&){});
+        CHECK(!updated.current().available && updated.current().can_check_now);
+        updated.later();  // persists the safely reset cache, preserving the skip preference
+        const auto reset=load_state(file);
+        CHECK(reset.etag.empty() && reset.status.empty() && reset.tag.empty() && reset.checked_version.empty());
+        CHECK(reset.skipped_tag=="v0.16.0");
+        s.skipped_tag="v00.16.0";CHECK(save_state(file,s,error));CHECK(load_state(file).skipped_tag.empty());
         for (const std::string &damaged : std::vector<std::string>{"{", "[]", "{\"schema_version\":2}", std::string(70000, ' '),
                                           "{\"schema_version\":1,\"status\":\"available\",\"tag\":\"v0.16.0\"}"}) {
             write(file, damaged);
@@ -587,7 +604,7 @@ static void the_checker(const fs::path &scratch) {
     CHECK(!lines.empty() && lines.back().find("signature verified") != std::string::npos);
 }
 
-static void later_during_refresh(const fs::path &scratch) {
+static void later_during_refresh(const fs::path &scratch, bool skip = false) {
     TestKey key("89");
     Config c;
     std::string error;
@@ -595,7 +612,7 @@ static void later_during_refresh(const fs::path &scratch) {
     const long long now = 1800000000;
     for (const auto &[status, tag] : {std::pair<int, std::string>{304, "v0.16.0"},
                                     {200, "v0.16.0"}, {200, "v0.17.0"}}) {
-        const fs::path file = scratch / ("later-" + std::to_string(status) + "-" + tag) / "update-state.json";
+        const fs::path file = scratch / ((skip ? "skip-" : "later-") + std::to_string(status) + "-" + tag) / "update-state.json";
         FakeTransport initial;
         serve(initial, signed_release(key));
         State cached;
@@ -644,8 +661,9 @@ static void later_during_refresh(const fs::path &scratch) {
             std::unique_lock<std::mutex> hold(gate->lock);
             CHECK(gate->changed.wait_for(hold, std::chrono::seconds(5), [&] { return gate->entered; }));
         }
-        checker.later();
-        CHECK(!checker.current().banner && load_state(file).later_at == now);
+        if (skip) checker.skip_version(checker.current().offer_tag); else checker.later();
+        CHECK(!checker.current().banner);
+        CHECK(skip ? load_state(file).skipped_tag == "v0.16.0" : load_state(file).later_at == now);
         {
             std::unique_lock<std::mutex> hold(gate->lock);
             gate->released = true;
@@ -657,11 +675,39 @@ static void later_during_refresh(const fs::path &scratch) {
         const bool same_tag = tag == "v0.16.0";
         const State saved = load_state(file);
         CHECK(saved.tag == tag && saved.status == "available" && saved.next_check == now + check_interval);
-        CHECK(saved.later_at == (same_tag ? now : 0));
+        if (skip) CHECK(saved.skipped_tag == "v0.16.0");
+        else CHECK(saved.later_at == (same_tag ? now : 0));
         CHECK(checker.current().available && checker.current().banner == !same_tag);
         Checker reopened(c, file, true, true, {}, [] { return now + 60; }, [](const std::string &) {});
         CHECK(reopened.current().available && reopened.current().banner == !same_tag);
     }
+}
+
+static void skip_after_refresh(const fs::path &scratch) {
+    TestKey key("90");Config config;std::string error;
+    CHECK(parse_config(config_json("\"" + key.line() + "\""), config, error));
+    const long long now = 1800000000;
+    const auto file = scratch / "skip-after-refresh" / "update-state.json";
+    FakeTransport initial;serve(initial,signed_release(key));State cached;
+    CHECK(check(initial,config,cached,now-check_interval,false).outcome==Outcome::Available);
+    CHECK(save_state(file,cached,error));
+    auto transports=[key]() -> std::unique_ptr<mag::portal::Transport> {
+        auto transport=std::make_unique<FakeTransport>();serve(*transport,signed_release(key,"v0.17.0"));return transport;
+    };
+    Checker checker(config,file,true,true,transports,[]{return now;},[](const std::string&){});
+    const View displayed=checker.current();  // The banner still showing A before its next UI poll.
+    CHECK(displayed.title=="MAG 0.16.0 is available" && displayed.offer_tag=="v0.16.0");
+    checker.start();
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    while(checker.busy() && std::chrono::steady_clock::now()<deadline)std::this_thread::yield();
+    CHECK(!checker.busy() && checker.current().title=="MAG 0.17.0 is available");
+    bool changed=false;checker.current(&changed);  // consume the refresh notification
+    checker.skip_version(displayed.offer_tag);  // the click came from A, after B was committed
+    CHECK(load_state(file).skipped_tag.empty());
+    const auto fresh=checker.current(&changed);
+    CHECK(changed && fresh.banner && fresh.available && fresh.title=="MAG 0.17.0 is available");
+    checker.skip_version("v9.0.0");  // arbitrary unverified future tags are never persisted
+    CHECK(load_state(file).skipped_tag.empty() && checker.current().banner);
 }
 
 void update_notices(const fs::path &scratch) {
@@ -735,6 +781,8 @@ int main(int argc, char **argv) {
     the_check(scratch);
     the_checker(scratch);
     later_during_refresh(scratch);
+    later_during_refresh(scratch, true);
+    skip_after_refresh(scratch);
     update_notices(scratch);
     if (failures) { std::fprintf(stderr, "%d update check(s) failed\n", failures); return 1; }
     std::printf("update checks passed\n");

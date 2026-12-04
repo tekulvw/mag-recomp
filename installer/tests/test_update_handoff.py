@@ -1,5 +1,5 @@
 """Bounded handoff tests: disposable synthetic apps, no game/network/tool downloads."""
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import io
 import json
 import os
@@ -43,6 +43,86 @@ class HandoffTests(UpdateFixture, unittest.TestCase):
     def run_handoff(self, root, output, cache, **kw):
         return self.handoff().run(root, output, cache, from_version='0.15.0',
                                   expect_version='v0.16.0', expect_source=REVISION, **kw)
+
+    def prepare_previous(self, stack, root, output, cache):
+        self.setup_host(stack, 'macos-arm64', '0.16.0')
+        self.frozen(stack, root)
+        self.run_handoff(root, output, cache)
+        previous = player_build.build_folder(output) / 'previous/previous.json'
+        import hashlib
+        return previous, hashlib.sha256(previous.read_bytes()).hexdigest()
+
+    def test_bound_restore_toggles_previous_with_installer_source_bound_separately(self):
+        with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+            root, source, output, cache = self.installed(temp)
+            previous, digest = self.prepare_previous(stack, root, output, cache)
+            self.handoff().run(root, output, cache, from_version='0.16.0', expect_version='v0.16.0',
+                               expect_source=REVISION, restore_previous=True,
+                               expect_previous_version='0.15.0', expect_previous_receipt=digest)
+            self.assertEqual(updating.app_version(output / 'MAG.app', 'macos-arm64'), '0.15.0')
+            import hashlib
+            self.handoff().run(root, output, cache, from_version='0.15.0', expect_version='v0.16.0',
+                               expect_source=REVISION, restore_previous=True,
+                               expect_previous_version='0.16.0',
+                               expect_previous_receipt=hashlib.sha256(previous.read_bytes()).hexdigest())
+            self.assertEqual(updating.app_version(output / 'MAG.app', 'macos-arm64'), '0.16.0')
+
+    def test_bound_restore_rechecks_receipt_after_parent_exit_and_inside_session_guard(self):
+        for change_at in ('wait', 'guard'):
+            with self.subTest(change_at=change_at), tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+                root, source, output, cache = self.installed(temp)
+                previous, digest = self.prepare_previous(stack, root, output, cache)
+                def change(*args, **kwargs):
+                    previous.write_text(previous.read_text() + ' ')
+                if change_at == 'wait':
+                    stack.enter_context(patch.object(self.handoff(), 'wait_for_parent', side_effect=change))
+                else:
+                    import contextlib
+                    original = player_build._session_guard
+                    @contextlib.contextmanager
+                    def guard(*args, **kwargs):
+                        with original(*args, **kwargs):
+                            change()
+                            yield
+                    stack.enter_context(patch.object(player_build, '_session_guard', side_effect=guard))
+                with self.assertRaisesRegex(InstallerError, 'previous|receipt|consent'):
+                    self.handoff().run(root, output, cache, from_version='0.16.0', expect_version='v0.16.0',
+                                       expect_source=REVISION, restore_previous=True, wait_pid=12345,
+                                       expect_previous_version='0.15.0', expect_previous_receipt=digest)
+                self.assertEqual(updating.app_version(output / 'MAG.app', 'macos-arm64'), '0.16.0')
+
+    def test_bound_restore_uses_existing_rollback_and_relaunches_only_verified_current_app(self):
+        with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+            root, source, output, cache = self.installed(temp)
+            previous, digest = self.prepare_previous(stack, root, output, cache)
+            launches = []
+            def fail(name):
+                if name == 'verify': raise InstallerError('synthetic restore verification failure')
+            stack.enter_context(patch.object(updating, '_step', side_effect=fail))
+            stack.enter_context(patch('mag_installer.update_handoff.subprocess.Popen', side_effect=lambda *a, **kw: launches.append(a)))
+            with self.assertRaisesRegex(InstallerError, 'restore verification failure'):
+                self.handoff().run(root, output, cache, from_version='0.16.0', expect_version='v0.16.0',
+                                   expect_source=REVISION, restore_previous=True, relaunch=True,
+                                   expect_previous_version='0.15.0', expect_previous_receipt=digest)
+            self.assertEqual(updating.app_version(output / 'MAG.app', 'macos-arm64'), '0.16.0')
+            self.assertEqual(len(launches), 1)
+            journal=json.loads((player_build.build_folder(output)/'build.json').read_text())
+            self.assertEqual(journal['swap']['phase'], 'rolled-back')
+
+    def test_bound_restore_cli_forwards_receipt_consent_and_rejects_incomplete_binding(self):
+        from mag_installer import __main__ as cli
+        with tempfile.TemporaryDirectory() as temp:
+            output=Path(temp)/'MAG'
+            common=['update', '--output', str(output), '--from-version', '0.16.0',
+                    '--expect-version', 'v0.16.0', '--expect-source', REVISION, '--restore-previous', '--json']
+            with patch('mag_installer.update_handoff.run') as run:
+                with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()): self.assertNotEqual(cli.main(common), 0)
+                run.assert_not_called()
+                with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+                    self.assertEqual(cli.main(common+['--expect-previous-version', '0.15.0',
+                                                      '--expect-previous-receipt', 'a'*64, '--wait-pid', '123', '--relaunch']), 0)
+                self.assertTrue(run.call_args.kwargs['restore_previous'])
+                self.assertEqual(run.call_args.kwargs['expect_previous_receipt'], 'a'*64)
 
     def test_mismatched_provenance_and_old_version_leave_all_files_unchanged(self):
         from test_update import digest_tree

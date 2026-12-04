@@ -1,5 +1,6 @@
 // Synthetic acceptance supervisor: production handoff, no game or UI.
 #include "player_update_install.h"
+#include "player_update_restore.h"
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -34,11 +35,26 @@ int main(int argc, char **argv) {
     std::fclose(f);
     return std::rename(pending.c_str(), marker) ? 4 : 0;
   }
-  if (argc != 5) return 2;
+  if (argc != 5 && argc != 6) return 2;
   mag::update::Config config;
   std::string error;
   if (!mag::update::parse_config(argv[1], config, error)) {
     std::cerr << error; return 2;
+  }
+  if (argc == 6 && std::string(argv[5]) == "prepare-restore") {
+    for (int i=1;i<=4;++i) {
+      const char *names[]={"", "MAG_UPDATE_CONFIG", "MAG_UPDATE_REQUEST", "MAG_UPDATE_INSTALL_ROOT", "MAG_UPDATE_CACHE"};
+#ifdef _WIN32
+      _putenv_s(names[i],argv[i]);
+#else
+      setenv(names[i],argv[i],1);
+#endif
+    }
+    auto offer=mag::update::restore_offer_from_environment();
+    if (!offer.available || !mag::update::prepare_restore_from_environment(offer,error)) {
+      std::cerr<<offer.error<<error;return 1;
+    }
+    return 0;
   }
   bool ok = mag::update::launch_update(config, argv[2], argv[3], argv[4], pid(), error);
   if (!ok) std::cerr << error;

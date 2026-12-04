@@ -11,6 +11,9 @@ bool safe_archive_path(const std::string &path);
 // JSON. Verifies signed cache bytes, preflights/extracts, checks exact
 // inventory and provenance, then starts the frozen installer detached. The
 // supervisor must exit immediately on success.
+// Schema 1 remains the forward update protocol. Schema 2 names action=restore
+// and binds the exact previous receipt/version plus per-installation retained
+// installer reference; neither request can supply keys or an executable path.
 bool launch_update(const Config &config, const std::filesystem::path &request,
                    const std::filesystem::path &install_root,
                    const std::filesystem::path &cache_root,

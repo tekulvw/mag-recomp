@@ -31,12 +31,14 @@
 - (void)setEnabled:(BOOL)enabled;
 - (void)checkNow;
 - (void)later;
+- (void)skipVersion;
+- (NSString *)prepareRestore;
 - (void)updateNow;
 - (void)cancelDownload;
 @property(nonatomic,readonly) BOOL downloadReady;
 - (NSString *)takeUpdateNotice;
-@property(nonatomic,readonly) BOOL banner, canCheckNow;
-@property(nonatomic,readonly) NSString *title, *detail, *updateLabel, *page, *status;
+@property(nonatomic,readonly) BOOL banner, canCheckNow, available, canUpdate, canRestore;
+@property(nonatomic,readonly) NSString *title, *detail, *updateLabel, *page, *status, *restoreVersion;
 @end
 
 @interface MAGSettingsController : NSWindowController <NSWindowDelegate, NSTextFieldDelegate>

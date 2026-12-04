@@ -73,6 +73,15 @@ base input. This feature does not import arbitrary ZIP/7z or digital-edition lay
 Without a selected package folder, existing build behavior is unchanged. v1.0 does
 not accept additional PKGs. All package content remains local.
 
+An ordinary `mag-installer update --output /path/to/MAG` keeps the installed retail
+target when `--target` is omitted. An explicit conflicting v1.0 target is refused for
+an installed 2.12 app. The release-bound Settings updater also reads the canonical
+installed target, then uses the same normal update path with the remembered prepared
+source, decryption folder, firmware copy and additional-package selection. Missing
+required inputs or a missing package selection stops before rebuilding. To change a
+PKG selection explicitly, include `--target retail-v2.12` with `--packages` or
+`--no-packages`.
+
 ### Build the prepared 2.12 installation
 
 The wizard prints copyable RPCS3 commands for three independent copies in
@@ -86,6 +95,8 @@ mag-installer build --target retail-v2.12 --source /path/to/MAG-2.12-data \
   --output /path/to/MAG --firmware /path/to/libsre.prx
 # For an already installed MAG, the same command updates its matched app/data.
 # --decrypted-dir selects a different prepared decryption workspace.
+mag-installer update --output /path/to/MAG
+# Restore the kept previous app without rebuilding.
 mag-installer update --output /path/to/MAG --restore-previous
 ```
 

@@ -12,6 +12,7 @@
 #include <cstring>
 #include <fstream>
 #include <random>
+#include <regex>
 #include <sstream>
 #include <system_error>
 #include <thread>
@@ -419,6 +420,7 @@ const char *trigger_name(Trigger t) {
     case Trigger::Audio: return "audio";
     case Trigger::Network: return "network";
     case Trigger::Manual: return "manual";
+    case Trigger::UpdateFailed: return "update_failed";
     case Trigger::None: break;
     }
     return "none";
@@ -796,6 +798,8 @@ std::string log_name(const std::string &file) {
 }  // namespace
 
 std::string build_report(const Session &s, const Decision &d, const std::string &report_id) {
+    // Update failures have a separate strictly validated metadata-only path below.
+    if (d.trigger == Trigger::UpdateFailed) return {};
     const Settings settings = load_settings(s.settings);
     const Redaction &r = s.redaction;
     // client
@@ -1103,6 +1107,94 @@ Finished finish_session(const Session &s) {
     return f;
 }
 
+namespace {
+bool update_member(const Json &object, const char *name, Json::Kind kind) {
+    const Json *value = object.get(name);
+    return value && value->kind == kind;
+}
+bool update_choice(const Json &object, const char *name, const std::vector<std::string> &choices) {
+    const Json *value = object.get(name);
+    return value && value->kind == Json::Kind::String && std::find(choices.begin(), choices.end(), value->text) != choices.end();
+}
+bool update_version(const Json &object, const char *name) {
+    const Json *value = object.get(name);
+    static const std::regex pattern("v?[0-9]{1,6}(\\.[0-9]{1,6}){1,3}(-[A-Za-z0-9.]{1,24})?");
+    return value && value->kind == Json::Kind::String && value->text.size() <= 60 &&
+           (value->text == "unknown" || std::regex_match(value->text, pattern));
+}
+bool update_integer(const Json &value, long long maximum) {
+    return value.kind == Json::Kind::Number && !value.text.empty() &&
+           value.text.find_first_not_of("0123456789") == std::string::npos &&
+           value.number(-1) >= 0 && value.number(-1) <= double(maximum);
+}
+bool update_metadata(const std::string &raw, Json &record) {
+    if (!parse_json(raw, record, 4096) || record.kind != Json::Kind::Object || record.members.size() != 9) return false;
+    const std::vector<std::string> stages = {"validate", "prepare-source", "acquire", "build", "package", "update-swap", "migrate-layout"};
+    if (!update_member(record, "schema_version", Json::Kind::Number) || record.get("schema_version")->text != "1" ||
+        !update_member(record, "created_at", Json::Kind::Number) || !update_integer(*record.get("created_at"), 4102444800LL) ||
+        !update_choice(record, "platform", {"macos", "windows", "linux"}) ||
+        !update_version(record, "from_version") || !update_version(record, "to_version") ||
+        !update_choice(record, "phase", {"validate", "prepare-source", "acquire", "build", "package", "update-swap", "migrate-layout",
+                                        "preflight", "staging", "swapping", "verifying", "keeping", "cleaning", "done", "rolled-back"}) ||
+        !update_choice(record, "error_class", {"acl", "disk-space", "locked", "io", "verify", "build", "installer"}) ||
+        !update_member(record, "rollback", Json::Kind::Bool) || !update_member(record, "stage_durations_ms", Json::Kind::Object)) return false;
+    const Json &durations = *record.get("stage_durations_ms");
+    if (durations.members.size() > stages.size()) return false;
+    for (const auto &[key, value] : durations.members)
+        if (std::find(stages.begin(), stages.end(), key) == stages.end() || !update_integer(value, 86400000)) return false;
+    return true;
+}
+}
+
+Finished consume_update_failure(const Session &s) {
+    Finished result;
+    // All three supervisors put the reports queue inside the installation root, under home.
+    if (s.queue.filename() != "reports" || s.queue.parent_path().filename() != "home") return result;
+    const fs::path output = s.queue.parent_path().parent_path();
+    const fs::path build = output.parent_path() / (output.filename().string() + "-build");
+    const fs::path logs = build / "logs", marker = logs / "update-failure.json";
+    std::error_code code;
+    for (const auto &path : {output.parent_path(), output, build, logs})
+        if (!fs::is_directory(fs::symlink_status(path, code)) || code) return result;
+    const auto home_status = fs::symlink_status(s.queue.parent_path(), code);
+    if (fs::exists(home_status) && !fs::is_directory(home_status)) return result;
+    const std::string raw = read_file(marker, 4096);
+    Json record;
+    if (!update_metadata(raw, record) || record.get("platform")->text != s.platform) return result;
+    const long long now = (long long)current(s.now);
+    if (!private_directory(s.queue) || !lock_queue(s.queue, now)) return result;
+    struct Unlock { fs::path queue; ~Unlock() { unlock_queue(queue); } } unlock{s.queue};
+    // Remove before queueing for at-most-once semantics across supervisors and crashes.
+    // A final reread preserves a file another writer changed while the lock was acquired.
+    if (read_file(marker, 4096) != raw || !fs::remove(marker, code) || code) return result;
+    const long long created = (long long)record.get("created_at")->number();
+    if (reports_disabled() || created > now + 300 || now - created > queue_max_age_seconds) return result;
+    const Settings settings = load_settings(s.settings);
+    if (!settings.usable || !settings.send_reports) return result;
+    portal::Link link;
+    bool linked = false;
+    std::string error;
+    portal::load_link(portal::link_path(s.settings), link, linked, error);
+    if (!linked || link.device_token.empty() || link.portal.empty()) return result;
+    if (created_since(s.queue, "error", now - 86400) >= daily_error_reports) return result;
+    const std::string id = new_report_id();
+    const std::string version = record.get("to_version")->text == "unknown" ? record.get("from_version")->text : record.get("to_version")->text;
+    std::string metadata = "{";
+    for (const char *key : {"from_version", "to_version", "phase", "error_class", "stage_durations_ms", "rollback"}) {
+        if (metadata.size() > 1) metadata += ",";
+        metadata += quote(key) + ":" + to_json(*record.get(key));
+    }
+    metadata += "}";
+    const std::string body = "{\"schema_version\":1,\"report_id\":" + quote(id) + ",\"trigger\":\"update_failed\",\"client\":{\"platform\":" +
+        quote(s.platform) + ",\"version\":" + quote(version) + "},\"session\":{\"update\":" + metadata + "},\"metrics\":{},\"logs\":{}}";
+    if (!enqueue(s.queue, id, Trigger::UpdateFailed, body, error)) return result;
+    note_created(s.queue, "error", now);
+    result.trigger = Trigger::UpdateFailed;
+    result.report_id = id;
+    result.line = "reports: queued an update_failed report " + id;
+    return result;
+}
+
 Sent send_queued(portal::Transport &transport, const fs::path &queue, const fs::path &settings_file, std::time_t when) {
     Sent result;
     const long long now = (long long)current(when);
@@ -1232,6 +1324,8 @@ bool reports_disabled() {
 
 void start_session(const Session &s, const fs::path &self) {
     try {
+        const Finished update = consume_update_failure(s);
+        log_line(s.logs, update.line);
         if (reports_disabled() || !queue_has_work(s.queue)) return;
         if (!spawn_sender(self, s.logs)) log_line(s.logs, "reports: could not start the sender");
     } catch (...) {}
