@@ -88,7 +88,9 @@ class UpdateChannelTests(unittest.TestCase):
     def test_supervisors_pass_it_to_setup_only(self):
         # Each supervisor sets MAG_UPDATE_CONFIG for the settings window when setup opens, and passes
         # MAG_UPDATE_CHECK=0 on; without a block (preview and developer builds) it is never set.
-        self.assertIn('if(!skipSetup&&[updates isKindOfClass:NSDictionary.class])', _LAUNCHER)
+        self.assertIn('if(!skipSetup&&mag::update::parse_config(MAG_UPDATE_CONFIG,updateConfig,updateError))', _LAUNCHER)
+        self.assertIn('env[@"MAG_UPDATE_CONFIG"]=[NSString stringWithUTF8String:MAG_UPDATE_CONFIG]', _LAUNCHER)
+        self.assertNotIn('m[@"updates"]', _LAUNCHER)
         self.assertIn('env[@"MAG_UPDATE_CHECK"]=@"0"', _LAUNCHER)
         self.assertIn('#ifdef MAG_UPDATE_CONFIG\n        /* The update check, for setup only', WINDOWS_SUPERVISOR)
         self.assertIn('set_env(L"MAG_UPDATE_CHECK", L"0")', WINDOWS_SUPERVISOR)

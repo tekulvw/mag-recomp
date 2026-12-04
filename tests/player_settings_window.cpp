@@ -716,7 +716,8 @@ static void updates(const fs::path& folder) {
         CHECK(panel.update_view().title == "MAG 0.16.0 is available" && panel.shown("button:update_later"));
         CHECK(panel.update_view().status == "MAG 0.16.0 is available (you have 0.15.1).");
         click(panel, "button:update_now");
-        CHECK(opened == offer.page);
+        CHECK(opened.empty());
+        CHECK(panel.update_view().status == "This installation cannot start an automatic update. Run the installer to update MAG.");
         click(panel, "button:update_later");
         CHECK(!panel.shown("button:update_now") && update::load_state(state).later_at > 0);
     }

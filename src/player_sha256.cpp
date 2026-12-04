@@ -29,20 +29,27 @@ void block(uint32_t h[8], const uint8_t *p) {
 }
 }
 
-std::string mag::sha256_hex(const uint8_t *data, size_t size) {
-    uint32_t h[8] = {0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
-    size_t full = size / 64 * 64;
-    for (size_t at = 0; at < full; at += 64) block(h, data + at);
+void mag::Sha256::update(const uint8_t *data, size_t size) {
+    size_ += size;
+    while (size) {
+        const size_t n = size < 64 - used_ ? size : 64 - used_;
+        for (size_t i = 0; i < n; ++i) tail_[used_ + i] = data[i];
+        used_ += n; data += n; size -= n;
+        if (used_ == 64) { block(h_, tail_); used_ = 0; }
+    }
+}
+std::string mag::Sha256::finish() {
     uint8_t tail[128] = {};
-    size_t rest = size - full;
-    for (size_t i = 0; i < rest; ++i) tail[i] = data[full + i];
-    tail[rest] = 0x80;
-    size_t blocks = rest < 56 ? 1 : 2;
-    uint64_t bits = uint64_t(size) * 8;
-    for (int i = 0; i < 8; ++i) tail[blocks * 64 - 1 - i] = uint8_t(bits >> (8 * i));
-    for (size_t i = 0; i < blocks; ++i) block(h, tail + 64 * i);
+    for (size_t i = 0; i < used_; ++i) tail[i] = tail_[i];
+    tail[used_] = 0x80;
+    const size_t blocks = used_ < 56 ? 1 : 2;
+    for (int i = 0; i < 8; ++i) tail[blocks * 64 - 1 - i] = uint8_t((size_ * 8) >> (8 * i));
+    for (size_t i = 0; i < blocks; ++i) block(h_, tail + 64 * i);
     static const char digits[] = "0123456789abcdef";
     std::string text;
-    for (uint32_t word : h) for (int shift = 28; shift >= 0; shift -= 4) text += digits[(word >> shift) & 15];
+    for (uint32_t word : h_) for (int shift = 28; shift >= 0; shift -= 4) text += digits[(word >> shift) & 15];
     return text;
+}
+std::string mag::sha256_hex(const uint8_t *data, size_t size) {
+    Sha256 hash; hash.update(data, size); return hash.finish();
 }

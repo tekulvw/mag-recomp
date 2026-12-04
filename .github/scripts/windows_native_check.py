@@ -90,7 +90,7 @@ def main():
     # The installer compiles MAG.exe at package time; build it with synthetic identities.
     sys.path.insert(0, str(ROOT / 'installer'))
     from mag_installer import native_package_windows as supervisor
-    from mag_installer.native_package import update_environment
+    from mag_installer.native_package import copy_update_sources, update_environment
     from mag_installer.safety import Cancellation
     scratch = work / 'supervisor'
     scratch.mkdir(exist_ok=True)
@@ -105,6 +105,7 @@ def main():
              'platform': 'windows-x86_64', 'version': '0.0.0'})) + '\n')
     (scratch / 'supervisor.c').write_text(supervisor._SUPERVISOR)
     supervisor.copy_supervisor_sources(ROOT, scratch)  # the account link and settings rules
+    copy_update_sources(ROOT, scratch, windows=True)  # this fixture enables the update handoff
     try:
         supervisor._compile('clang-cl', dict(os.environ), scratch, scratch / 'MAG.exe', Cancellation())
         print('MAG.exe supervisor compiled and linked')

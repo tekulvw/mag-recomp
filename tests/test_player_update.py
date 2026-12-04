@@ -17,8 +17,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from fake_release_server import FakeReleaseServer  # noqa: E402
 
-CXX = shutil.which('c++') or shutil.which('clang++') or shutil.which('g++')
-CC = shutil.which('cc') or shutil.which('clang') or shutil.which('gcc')
+CXX = os.environ.get('CXX') or shutil.which('c++') or shutil.which('clang++') or shutil.which('g++')
+CC = os.environ.get('CC') or shutil.which('cc') or shutil.which('clang') or shutil.which('gcc')
 MONOCYPHER = ['src/third_party/monocypher/monocypher.c', 'src/third_party/monocypher/monocypher-ed25519.c']
 CORE = ['tests/player_update.cpp', 'src/player_update.cpp', 'src/player_portal.cpp', 'src/player_sha256.cpp']
 REVISION = '0123456789abcdef0123456789abcdef01234567'
@@ -32,7 +32,7 @@ def transport():
     if sys.platform.startswith('linux') and pathlib.Path('/usr/include/openssl/ssl.h').is_file():
         return ['src/player_portal_openssl.cpp'], ['-lssl', '-lcrypto']
     if os.name == 'nt':
-        return ['src/player_portal_winhttp.cpp'], ['-lwinhttp']
+        return ['src/player_portal_winhttp.cpp'], ['-lwinhttp', '-ladvapi32']
     return None
 
 

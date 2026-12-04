@@ -425,4 +425,33 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(cli.resource_root(), root / 'resources')
 
 
+
+
+class CanonicalTarTrailerTests(unittest.TestCase):
+    def test_writer_worst_record_alignment_and_two_zero_block_minimum(self):
+        import gzip
+        import io
+        import tarfile
+        from mag_installer.releasing import _archive_entries
+        data=b'x'*9216
+        buffer=io.BytesIO()
+        with tarfile.open(fileobj=buffer,mode='w',format=tarfile.USTAR_FORMAT) as archive:
+            info=tarfile.TarInfo('root/file');info.size=len(data);info.mode=0o644
+            archive.addfile(info,io.BytesIO(data))
+        raw=buffer.getvalue()
+        self.assertEqual(len(raw),20480)
+        self.assertEqual(raw[9728:],b'\0'*10752)
+        for trailer,accepted in ((b'\0'*10752,True),(b'\0'*1024,True),(b'\0'*512,False),
+                                 (b'\0'*11264,False),(b'\0'*10751+b'x',False)):
+            with self.subTest(length=len(trailer),accepted=accepted), tempfile.TemporaryDirectory() as temp:
+                path=Path(temp)/'fixture.tar.gz'
+                with gzip.open(path,'wb') as compressed:compressed.write(raw[:9728]+trailer)
+                def inspect():
+                    with _archive_entries(path) as members:
+                        return [(name,size,mode,stream.read()) for name,size,mode,stream in members]
+                if accepted:self.assertEqual(inspect(),[('root/file',9216,0o644,data)])
+                else:
+                    with self.assertRaises(InstallerError):inspect()
+
+
 if __name__ == '__main__': unittest.main()

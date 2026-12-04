@@ -1,5 +1,6 @@
 // The launcher's update check (player_update.h).
 #include "player_update.h"
+#include "player_update_json.h"
 #include "player_settings_text.h"
 #include "player_sha256.h"
 #include "third_party/monocypher/monocypher-ed25519.h"
@@ -16,6 +17,15 @@
 #include <sstream>
 #include <system_error>
 #include <thread>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace mag::update {
 namespace fs = std::filesystem;
@@ -44,21 +54,7 @@ std::string fill_in(const char *pattern, const std::string &a, const std::string
 }
 
 // ---- JSON: a bounded reader for GitHub's replies, the configuration and the state file ----
-struct Json {
-    enum class Kind { Null, Bool, Number, String, Array, Object } kind = Kind::Null;
-    bool boolean = false;
-    std::string text;  // a string's value, or a number's literal
-    std::vector<Json> items;
-    // An object's members in file order: keys[i] names values[i]. (Two vectors: a vector of pairs
-    // holding this still-incomplete type is refused by libstdc++ in C++20.)
-    std::vector<std::string> keys;
-    std::vector<Json> values;
-    const Json *get(const std::string &key) const;
-};
-const Json *Json::get(const std::string &key) const {
-    for (size_t i = 0; i < keys.size(); ++i) if (keys[i] == key) return &values[i];
-    return nullptr;
-}
+using Json = JsonValue;
 struct Parser {
     const std::string &s;
     size_t i = 0;
@@ -261,6 +257,87 @@ std::string environment(const char *name) {
 #endif
 }
 }  // namespace
+
+bool parse_json_document(const std::string &text, JsonValue &out, std::size_t limit) {
+    return parse_json(text, out, limit);
+}
+
+std::string take_update_notice(const fs::path &installation) {
+    // This is presentation data, never an instruction or a trust anchor. Preserve unfamiliar
+    // files and refuse links at every component, including Windows directory junctions.
+    try {
+        if (!installation.is_absolute()) return {};
+        auto root = installation.lexically_normal();
+        if (root != root.root_path() && root.filename().empty()) root = root.parent_path();
+        const auto path = root / "home/player/update-result.json";
+        for (auto at = path;; at = at.parent_path()) {
+            const auto status = fs::symlink_status(at);
+            if (at == path ? !fs::is_regular_file(status) : !fs::is_directory(status)) return {};
+#ifdef _WIN32
+            const DWORD attrs = GetFileAttributesW(at.c_str());
+            if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) return {};
+#endif
+            if (at == root) break;
+            if (at == at.parent_path()) return {};
+        }
+        constexpr std::size_t limit = 16 * 1024;
+        const auto size = fs::file_size(path);
+        const auto modified = fs::last_write_time(path);
+        if (!size || size > limit || fs::hard_link_count(path) != 1) return {};
+        std::ifstream input(path, std::ios::binary);
+        std::string bytes(static_cast<std::size_t>(size), '\0');
+        if (!input.read(bytes.data(), static_cast<std::streamsize>(size)) || input.peek() != EOF) return {};
+        input.close();
+        JsonValue record;
+        if (!parse_json(bytes, record, limit) || record.kind != JsonValue::Kind::Object || record.keys.size() != 5) return {};
+        const auto schema = record.get("schema_version"), outcome = record.get("outcome"), message = record.get("message"),
+            version = record.get("version"), source = record.get("source_revision");
+        if (!schema || schema->kind != JsonValue::Kind::Number || schema->text != "1" ||
+            !outcome || outcome->kind != JsonValue::Kind::String ||
+            (outcome->text != "updated" && outcome->text != "failed" && outcome->text != "cancelled") ||
+            !message || message->kind != JsonValue::Kind::String || message->text.empty() || message->text.size() > 12000 ||
+            !version || version->kind != JsonValue::Kind::String || !source || source->kind != JsonValue::Kind::String) return {};
+        Version parsed;
+        if ((!version->text.empty() && !parse_version(version->text, parsed)) ||
+            (!source->text.empty() && !lower_hex(source->text, 40))) return {};
+        if (std::any_of(message->text.begin(), message->text.end(), [](unsigned char c) { return c < 32 && c != '\n' && c != '\t'; })) return {};
+        // The shared JSON reader decodes escapes but retains raw string bytes. Reject malformed
+        // UTF-8 here so an unknown binary file is never consumed as an invisible UI message.
+        const auto &text = message->text;
+        for (std::size_t i = 0; i < text.size();) {
+            const unsigned char first = static_cast<unsigned char>(text[i++]);
+            if (first < 0x80) continue;
+            unsigned count = first >= 0xc2 && first <= 0xdf ? 1 :
+                first >= 0xe0 && first <= 0xef ? 2 : first >= 0xf0 && first <= 0xf4 ? 3 : 0;
+            if (!count || i + count > text.size()) return {};
+            unsigned code = first & ((1u << (6 - count)) - 1);
+            for (unsigned j = 0; j < count; ++j) {
+                const unsigned char next = static_cast<unsigned char>(text[i++]);
+                if ((next & 0xc0) != 0x80) return {};
+                code = (code << 6) | (next & 0x3f);
+            }
+            if ((count == 1 && code < 0x80) || (count == 2 && code < 0x800) ||
+                (count == 3 && code < 0x10000) || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return {};
+        }
+        if (!fs::is_regular_file(fs::symlink_status(path)) || fs::hard_link_count(path) != 1 ||
+            fs::file_size(path) != size || fs::last_write_time(path) != modified) return {};
+        if (!fs::remove(path)) return {};
+        return message->text;
+    } catch (const fs::filesystem_error &) { return {}; }
+}
+
+std::string take_update_notice_from_environment() {
+#ifdef _WIN32
+    wchar_t *value = nullptr;
+    std::size_t size = 0;
+    if (_wdupenv_s(&value, &size, L"MAG_UPDATE_INSTALL_ROOT") != 0 || !value) return {};
+    const fs::path root(value);
+    std::free(value);
+#else
+    const fs::path root(environment("MAG_UPDATE_INSTALL_ROOT"));
+#endif
+    return take_update_notice(root);
+}
 
 // ---- Versions ----
 bool parse_version(const std::string &text, Version &out, bool tag) {
@@ -477,13 +554,15 @@ std::string archive_name(const std::string &tag, const std::string &platform) {
 bool url_allowed(const std::string &url, const Config &config) {
     portal::Url u, api;
     if (!split_origin(url, u)) return false;
+    // A test channel is isolated to its fake server, never a fallback route to production.
+    if (config.test_channel)
+        return portal::split_url(config.api, api) && loopback(api.host) && u.scheme == api.scheme &&
+               u.host == api.host && u.port == api.port;
     if (u.scheme == "https" && u.port == 443 &&
         (u.host == "github.com" || u.host == "api.github.com" || u.host == "objects.githubusercontent.com" ||
          u.host == "release-assets.githubusercontent.com"))
         return true;
-    // A test channel's fake server: exactly the API base's origin.
-    return config.test_channel && portal::split_url(config.api, api) && u.scheme == api.scheme && u.host == api.host &&
-           u.port == api.port;
+    return false;
 }
 std::string header(const Response &response, const std::string &name) {
     const std::string wanted = lower(name);
@@ -854,6 +933,14 @@ Checker::~Checker() = default;  // a check still running finishes on its own (it
 bool Checker::busy() const {
     std::lock_guard<std::mutex> hold(shared_->lock);
     return shared_->checking;
+}
+bool Checker::download_offer(Config& config, State& offer) const {
+    std::lock_guard<std::mutex> hold(shared_->lock);
+    if (!config_ || !setup_ || !view(&*config_, shared_->state, clock_(), true, enabled_, shared_->checking).available)
+        return false;
+    config = *config_;
+    offer = shared_->state;
+    return true;
 }
 void Checker::start() {
     if (!config_ || !setup_ || !enabled_) return;

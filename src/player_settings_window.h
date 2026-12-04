@@ -7,7 +7,7 @@
 #include <string>
 
 namespace mag {
-enum class SettingsWindowResult { Saved, Cancelled, Failed };
+enum class SettingsWindowResult { Saved, Cancelled, Failed, UpdateRequested };
 struct SettingsWindowOptions {
     // The launch's setup window (with Play MAG); otherwise the window F10 opens in game.
     bool setup = false;

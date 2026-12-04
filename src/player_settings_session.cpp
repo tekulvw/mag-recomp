@@ -259,6 +259,7 @@ extern "C" int mag_player_settings_window_command(int argc, char** argv, int* co
     switch (mag::settings_window_run(form, settings, options)) {
     case mag::SettingsWindowResult::Saved: *code = 0; break;
     case mag::SettingsWindowResult::Cancelled: *code = 3; break;
+    case mag::SettingsWindowResult::UpdateRequested: *code = 4; break;
     default: *code = 1; break;
     }
     return 1;

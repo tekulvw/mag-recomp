@@ -83,6 +83,12 @@ def main(argv=None):
     upgrade.add_argument('--jobs', metavar='N', help='How many compile jobs run at once (1 to 64, or auto)')
     upgrade.add_argument('--voice', action=argparse.BooleanOptionalAction, default=None,
                          help='Build with or without voice chat; without either, the option this MAG was built with')
+    upgrade.add_argument('--from-version', help='Installed stable version bound to a supervisor update handoff')
+    upgrade.add_argument('--expect-version', help='Exact release tag this frozen installer must provide')
+    upgrade.add_argument('--expect-source', help='Exact release source revision this frozen installer must provide')
+    upgrade.add_argument('--wait-pid', type=int, help='Departing installed supervisor PID; wait at most 60 seconds')
+    upgrade.add_argument('--relaunch', action='store_true', help='Restart the normal launcher after the bound update or safe rollback')
+    upgrade.add_argument('--handoff-window', action='store_true', help='Show progress and Cancel/Retry for a supervisor-bound automatic update')
     guide = commands.add_parser('guide', help='Find your RPCS3 files and MAG game folder, check them, and show what is left to prepare')
     presentation(guide, True)
     guide.add_argument('--source', type=Path, help='Check this game folder instead of the one found')
@@ -180,6 +186,25 @@ def main(argv=None):
             for signum in (signal.SIGINT, signal.SIGTERM):
                 handlers[signum] = signal.signal(signum, lambda number, frame: token.cancel())
             output = args.output if args.output is not None else destination(args.parent)
+            handoff = any(value is not None for value in (args.from_version, args.expect_version,
+                                                           args.expect_source, args.wait_pid)) or args.relaunch or args.handoff_window
+            if handoff:
+                if not all((args.from_version, args.expect_version, args.expect_source)):
+                    raise InstallerError('An update handoff requires --from-version, --expect-version and --expect-source together.')
+                if args.restore_previous:
+                    raise InstallerError('An update handoff cannot use --restore-previous.')
+                from .update_handoff import run
+                if args.handoff_window:
+                    from .update_window import launch
+                    return launch(ROOT, output, args.cache or default_cache(), from_version=args.from_version,
+                        expect_version=args.expect_version, expect_source=args.expect_source, wait_pid=args.wait_pid,
+                        relaunch=args.relaunch, source=args.source, firmware=args.firmware,
+                        token=token, events=report, jobs=args.jobs, voice=args.voice)
+                run(ROOT, output, args.cache or default_cache(), from_version=args.from_version,
+                    expect_version=args.expect_version, expect_source=args.expect_source, wait_pid=args.wait_pid,
+                    relaunch=args.relaunch, source=args.source, firmware=args.firmware, token=token,
+                    events=report, jobs=args.jobs, voice=args.voice)
+                return 0
             player_build.update(ROOT, output, args.cache or default_cache(), source=args.source, firmware=args.firmware,
                                 token=token, events=report, jobs=args.jobs, voice=args.voice,
                                 restore_previous=args.restore_previous)

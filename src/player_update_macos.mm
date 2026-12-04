@@ -3,6 +3,7 @@
 // loop in every mode, so it also runs while setup is modal.
 #import "player_settings_macos.h"
 #include "player_update.h"
+#include "player_update_ui.h"
 #include <memory>
 
 static NSString *text(const std::string &s) { return [NSString stringWithUTF8String:s.c_str()] ?: @""; }
@@ -10,6 +11,7 @@ static NSString *text(const std::string &s) { return [NSString stringWithUTF8Str
 @implementation MAGUpdateChecker {
     std::filesystem::path _settings;
     std::unique_ptr<mag::update::Checker> _checker;
+    std::unique_ptr<mag::update::DownloadController> _download;
     mag::update::View _view;
     NSTimer *_timer;
     void (^_changed)(void);
@@ -17,6 +19,7 @@ static NSString *text(const std::string &s) { return [NSString stringWithUTF8Str
 - (instancetype)initWithSettingsPath:(NSString *)settingsPath {
     if (!(self = [super init])) return nil;
     _settings = settingsPath.fileSystemRepresentation;
+    _download = std::make_unique<mag::update::DownloadController>();
     return self;
 }
 - (void)dealloc { [_timer invalidate]; }
@@ -35,7 +38,7 @@ static NSString *text(const std::string &s) { return [NSString stringWithUTF8Str
     if (!_checker) return;
     bool fresh = false;
     _view = _checker->current(&fresh);
-    if (fresh && _changed) _changed();
+    if ((fresh || _download->current().phase != mag::update::DownloadPhase::Idle) && _changed) _changed();
 }
 - (void)setEnabled:(BOOL)enabled {
     if (!_checker) return;
@@ -49,14 +52,24 @@ static NSString *text(const std::string &s) { return [NSString stringWithUTF8Str
 }
 - (void)later {
     if (!_checker) return;
+    _download->cancel();
     _checker->later();
     _view = _checker->current();
 }
+- (void)updateNow {
+    if (!_checker) return;
+    if (_download->current().active) _download->cancel();
+    else _download->start_from_environment(*_checker);
+    [self poll];
+}
+- (void)cancelDownload { _download->cancel(); }
+- (BOOL)downloadReady { return _download->current().phase == mag::update::DownloadPhase::Ready; }
+- (NSString *)takeUpdateNotice { return text(mag::update::take_update_notice_from_environment()); }
 - (BOOL)banner { return _view.banner; }
-- (BOOL)canCheckNow { return _view.can_check_now; }
+- (BOOL)canCheckNow { return _view.can_check_now && !_download->current().active; }
 - (NSString *)title { return text(_view.title); }
-- (NSString *)detail { return text(_view.detail); }
-- (NSString *)updateLabel { return text(_view.update_label); }
+- (NSString *)detail { auto d=_download->current();return text(d.phase==mag::update::DownloadPhase::Idle?_view.detail:d.message()); }
+- (NSString *)updateLabel { return _download->current().active?@"Cancel download":text(_view.update_label); }
 - (NSString *)page { return text(_view.page); }
-- (NSString *)status { return text(_view.status); }
+- (NSString *)status { auto d=_download->current();return text(d.phase==mag::update::DownloadPhase::Idle?_view.status:d.message()); }
 @end
