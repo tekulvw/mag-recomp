@@ -330,6 +330,75 @@ class PortablePlayerSettingsTests(unittest.TestCase):
                 marker = (owned / 'server-overlay.txt').read_text()
                 self.assertIn('connection_profile=' + ('portal-ticket-v1' if profile else 'community-no-ticket-v1'), marker)
 
+    def test_linked_restart_refreshes_previously_installed_settings(self):
+        # First launch installs the unlinked settings. Linking must refresh what the engine
+        # opens through /dev_hdd0, not just the disc archive the installer copied earlier.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp); vfs = self.vfs(root, RETAIL_LIKE)
+            settings = root / 'config/MAG/settings.json'; owned = root / 'owned'
+            common = dict(MAG_PLAYER_SETTINGS_PATH=str(settings), MAG_PLAYER_OVERLAY_ROOT=str(owned),
+                          PS3_VFS_ROOT=str(vfs))
+            code, values, err = self.prepare(root, **common, MAG_PLAYER_SETUP='1',
+                                             MAG_PLAYER_SET_SERVER='192.0.2.5', MAG_PLAYER_SET_NAME='Rook_7')
+            self.assertEqual(code, 0, err)
+            self.assertEqual(values['MAG_LOCAL_NO_TICKET'], '1')
+            disc_before = (vfs / ARCHIVE).read_bytes()
+            unlinked = (pathlib.Path(values['PS3_VFS_OVERLAY']) / ARCHIVE).read_bytes()
+            self.assertTrue(psarc.parse(unlinked)[2](1).rstrip().endswith(b'UseNPTicket = false'))
+            installed_path = pathlib.Path('game/BCUS98110/USRDIR/game.psarc.sdat')
+            installed = vfs / installed_path; installed.parent.mkdir(parents=True)
+            # Preserve an installed archive's unrelated content, even if it differs from the disc.
+            unlinked, _ = psarc.replace(unlinked, '/asset.bin', b'installed-only asset')
+            installed.write_bytes(unlinked)
+            saved_settings = settings.read_bytes()
+            ticket = str(root / 'player/portal-ticket.bin')  # supervisor's normal linked phase boundary
+            for phase in ({'MAG_PLAYER_SETUP': '1'}, {}):  # restarted launcher, then fresh engine
+                code, values, err = self.prepare(root, **common, **phase, MAG_PLAYER_PORTAL_TICKET=ticket)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(values['PS3RECOMP_NP_LOCAL_TICKET'], '1')
+                self.assertEqual(values['MAG_LOCAL_NO_TICKET'], '')
+                effective = pathlib.Path(values['PS3_VFS_OVERLAY']) / installed_path
+                self.assertTrue(effective.is_file(), 'installed game-data settings need their own override')
+                _, _, extract, *_ = psarc.parse(effective.read_bytes())
+                text = extract(1)
+                self.assertTrue(text.rstrip().endswith(b'UseNPTicket = true'))
+                self.assertIn(b'MAPSServerAddr = "192.0.2.5"', text)
+                self.assertEqual(extract(2), b'installed-only asset')
+                self.assertEqual(installed.read_bytes(), unlinked)
+                self.assertEqual((vfs / ARCHIVE).read_bytes(), disc_before)
+                self.assertEqual(settings.read_bytes(), saved_settings)
+
+    def test_installed_overlay_revalidates_source_and_private_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp); vfs = self.vfs(root, RETAIL_LIKE); owned = root / 'owned'
+            installed_path = pathlib.Path('game/BCUS98110/USRDIR/game.psarc.sdat')
+            installed = vfs / installed_path; installed.parent.mkdir(parents=True)
+            installed.write_bytes(synthetic_archive(RETAIL_LIKE + b'-- installed copy\n'))
+            source_before = installed.read_bytes(); sha = hashlib.sha256(RETAIL_LIKE).hexdigest()
+            def prepare(host='127.0.0.1'):
+                result = self.run_driver('overlay', vfs, owned, host, sha, 'ticket')
+                self.assertEqual(result.returncode, 0, result.stdout)
+                return owned / 'overlay' / installed_path
+            target = prepare(); expected = target.read_bytes(); inode = target.stat().st_ino
+            self.assertEqual(prepare().stat().st_ino, inode)  # unchanged inputs reuse both private archives
+            for damaged in (b'changed', None):
+                if damaged is None: target.unlink()
+                else: target.write_bytes(damaged)
+                self.assertEqual(prepare().read_bytes(), expected)
+                self.assertEqual(installed.read_bytes(), source_before)
+            changed, _ = psarc.replace(source_before, '/asset.bin', b'new installed asset')
+            installed.write_bytes(changed)
+            _, _, extract, *_ = psarc.parse(prepare().read_bytes())
+            self.assertEqual(extract(2), b'new installed asset')  # same profile, changed installed source
+            _, _, extract, *_ = psarc.parse(prepare('127.0.0.2').read_bytes())
+            self.assertIn(b'MAPSServerAddr = "127.0.0.2"', extract(1))
+            self.assertEqual(installed.read_bytes(), changed)
+            installed.write_bytes(b'not an archive')
+            refused = self.run_driver('overlay', vfs, owned, '127.0.0.2', sha, 'ticket')
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn(b'Installed game settings:', refused.stdout)
+            self.assertEqual(installed.read_bytes(), b'not an archive')
+
     def legacy_view(self, vfs, owned):
         """The whole-folder view earlier versions built: real folders, hard links, the rewritten archive."""
         view = owned / 'vfs'

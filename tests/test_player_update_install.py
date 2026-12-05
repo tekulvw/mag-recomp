@@ -43,9 +43,9 @@ class InstallHandoffTests(unittest.TestCase):
   self.config=dict(repository='tekulvw/mag-recomp',platform=self.platform,version='1.2.0',keys=[self.key])
   self.tagdir=self.cache/self.tag;self.tagdir.mkdir(mode=0o700)
   self.marker=self.root/'arguments.json';self.archive=f'mag-installer-{self.tag}-{self.platform}.tar.gz';self.prefix=self.archive[:-7]
- def fixture(self,mutate=None,tar_mutate=None,request_mutate=None,archive_mutate=None):
+ def fixture(self,mutate=None,tar_mutate=None,request_mutate=None,archive_mutate=None,launch_delay=0):
   # A frozen-launcher-shaped executable that records only its synthetic update arguments.
-  script=('#!'+sys.executable+'\nimport json,sys\nfrom pathlib import Path\nPath('+repr(str(self.marker))+').write_text(json.dumps(sys.argv[1:]))\n').encode()
+  script=('#!'+sys.executable+'\nimport json,sys,time\nfrom pathlib import Path\ntime.sleep('+repr(launch_delay)+')\nPath('+repr(str(self.marker))+').write_text(json.dumps(sys.argv[1:]))\n').encode()
   provenance=dict(schema_version=2,version=self.tag,target=self.platform,kind='release',source_revision=REV,tooling_revision=REV,source_repository='tekulvw/mag-recomp',source_registry_sha256='a'*64,source_encoding='UTF-8-LF',pyinstaller_version='6.0.0',python_version='3.12.0',smoke_verified=True,release_ready=True)
   files={'mag-installer':script,'PROVENANCE.json':json.dumps(provenance).encode(),'NOTICE.txt':b'synthetic'}
   if mutate:mutate(files)
@@ -109,8 +109,19 @@ class InstallHandoffTests(unittest.TestCase):
   args=json.loads(self.marker.read_text());self.assertIn('--restore-previous',args)
   self.assertIn('--expect-previous-receipt',args);self.assertIn('--expect-previous-version',args)
  def test_restore_cache_and_receipt_changes_refuse_offer_or_launch(self):
-  self.fixture();self.run_handoff(ok=True);previous=self.previous();self.config['version']='1.3.0'
-  self.offer();self.marker.unlink(missing_ok=True)
+  self.fixture(launch_delay=0.2);self.run_handoff(ok=True)
+  # The acknowledged launch is detached: observe its complete write before clearing it,
+  # so that earlier success cannot recreate the marker during the refusal check below.
+  deadline=time.monotonic()+5;arguments=None
+  while time.monotonic()<deadline:
+   try:
+    arguments=json.loads(self.marker.read_text())
+    if isinstance(arguments,list):break
+   except (OSError,ValueError):pass
+   time.sleep(.02)
+  self.assertIsInstance(arguments,list,'detached synthetic installer did not record its launch')
+  previous=self.previous();self.config['version']='1.3.0'
+  self.offer();self.marker.unlink()
   receipt=(previous/'previous.json').read_bytes()
   (previous/'previous.json').write_text('{"schema_version":1,"version":"1.1.0"}')
   self.run_handoff();self.offer(ok=False)

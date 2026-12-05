@@ -11,9 +11,10 @@ enum class OverlayStatus { NotNeeded, Ready, ArchiveError, Error };
 struct OverlayResult { OverlayStatus status; std::filesystem::path root; std::string message; };
 
 // The portable counterpart of the macOS server overlay. With a server chosen, builds (or reuses)
-// <owned_root>/overlay: a folder with the game root's layout that holds only the settings archive,
+// <owned_root>/overlay: a folder with the game root's layout that holds the disc settings archive and, when installed, its game-data counterpart,
 // rewritten so the retail settings member (identified by expected_member_sha256) ends with the
-// connection override. The runtime reads that one file from the overlay instead of the game root
+// connection override. Unrelated installed archive members are preserved. Reuse checks both outputs and the installed source.
+// The runtime reads those private files instead of the game root
 // (PS3_VFS_OVERLAY, docs/player-settings.md), so the game files are never mirrored or changed.
 // Ready returns the overlay folder in root; NotNeeded (no server) returns an empty root.
 // ArchiveError means the game's own archive is missing, unreadable or not the retail version.

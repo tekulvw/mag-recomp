@@ -6,6 +6,8 @@
 static const NSInteger MAGServerOverlayArchiveError = 3;
 
 // The caller supplies the exact supported member identity from the retail profile.
+// Existing installed game-data settings receive the same override in the private view;
+// unrelated archive members and the original installation are preserved.
 // Returns the original root when no custom server is selected. npTicket selects the portal
 // ticket profile: the game's NP ticket setting stays on in both phases (the engine requests a
 // ticket as the launcher does) instead of the community no-ticket profile's off.
