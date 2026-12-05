@@ -317,6 +317,17 @@ int main(int argc, char **argv) {
     if (argc != 2) return 61;
     const int launcher = strstr(argv[1], "EBOOT.elf") != NULL;
     const char *boot = getenv("PS3_BOOT_PATH"), *disc = getenv("PS3_VFS_ROOT"), *hdd = getenv("PS3_HDD0_ROOT");
+    const char *cache = getenv("PS3_HDD1_ROOT"), *home = getenv("HOME");
+    char cache_file[4096], expected_cache[4096];
+    if (!cache || !home) return 65;
+    snprintf(expected_cache, sizeof expected_cache, "%s/hdd1", home);
+    if (strcmp(cache, expected_cache)) return 66;
+    snprintf(cache_file, sizeof cache_file, "%s/synthetic-cache", cache);
+    FILE *cached = fopen(cache_file, launcher ? "w" : "r");
+    if (!cached) return 67;
+    if (launcher) fputs("persistent synthetic cache", cached);
+    else if (fgetc(cached) != 'p') return 68;
+    fclose(cached);
     const char *prefix = "/dev_hdd0/game/BCUS98110/USRDIR/";
     const char *engine = "/dev_hdd0/game/BCUS98110/USRDIR/bin/mage_g.self";
     if (!disc || !strstr(disc, "/game/disc") || !hdd || !strstr(hdd, "/game/dev_hdd0") ||
@@ -363,7 +374,8 @@ int main(int argc, char **argv) {
                 app = native_package_linux.package(config, workspace, folder / 'MAG')
                 supervisor = app / 'MAG'
             env = dict(os.environ, MAG_REPORTS='0', MAG_LOCAL_NO_TICKET='1',
-                       PS3_NET_TRACE='1', PS3_HDD0_ROOT='/wrong/root')
+                       PS3_NET_TRACE='1', PS3_HDD0_ROOT='/wrong/root',
+                       PS3_HDD1_ROOT='/wrong/inherited/cache')
             passed = subprocess.run([supervisor, '--mag-verify-install'], env=env, capture_output=True, timeout=30)
             self.assertEqual(passed.returncode, 0, passed.stderr)
             for relative in ('installation-receipt.json', (HDD / 'bin/libpace_g.prx').as_posix()):
@@ -381,6 +393,9 @@ int main(int argc, char **argv) {
                 rebuild_input.write_bytes(original)
             good = subprocess.run([supervisor, '--no-prompt'], env=env, capture_output=True, timeout=30)
             self.assertEqual(good.returncode, 17, good.stderr)
+            self.assertEqual((folder / 'home/hdd1/synthetic-cache').read_bytes(),
+                             b'persistent synthetic cache')
+            self.assertFalse((folder / 'game/disc/cache').exists())
             write(folder / 'home/gamedata/wrong-path', b'synthetic trigger')
             rejected = subprocess.run([supervisor, '--no-prompt'], env=env, capture_output=True, timeout=30)
             self.assertEqual(rejected.returncode, 1, rejected.stderr)

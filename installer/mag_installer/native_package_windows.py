@@ -410,6 +410,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
     wchar_t gamedata[MAX_PATH];
     join(gamedata, home, L"gamedata");
     if (!CreateDirectoryW(gamedata, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) fail(L"Cannot create the save data folder", gamedata);
+    wchar_t hdd1[MAX_PATH];
+    join(hdd1, home, L"hdd1");
+    if (!CreateDirectoryW(hdd1, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) fail(L"Cannot create the game cache folder", hdd1);
+    DWORD cache_attributes = GetFileAttributesW(hdd1);
+    if (cache_attributes == INVALID_FILE_ATTRIBUTES || !(cache_attributes & FILE_ATTRIBUTE_DIRECTORY)) fail(L"Game cache path is not a folder", hdd1);
     wchar_t player_root[MAX_PATH], appdata[MAX_PATH], config[MAX_PATH], settings[MAX_PATH];
     join(player_root, home, L"player");
     CreateDirectoryW(player_root, NULL);
@@ -431,6 +436,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
     if (mute) set_env(L"PS3_MUTE", L"1");
     set_env(L"HOME", home);
     set_env(L"PS3_GAMEDATA_ROOT", gamedata);
+    set_env(L"PS3_HDD1_ROOT", hdd1);
     set_env(L"PS3_VFS_ROOT", vfs);
     set_env(L"PS3_BOOT_PATH", MAG_TARGET_LAUNCHER_GUEST_WIDE);
 #ifdef MAG_TARGET_V212

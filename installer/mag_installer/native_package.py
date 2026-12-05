@@ -236,6 +236,9 @@ int main(int argc,char **argv) { @autoreleasepool {
  NSString *gamedata=[root stringByAppendingPathComponent:@"home/gamedata"];
  if(![NSFileManager.defaultManager createDirectoryAtPath:gamedata withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:nil])fail(@"Cannot create the save data folder");
  env[@"PS3_GAMEDATA_ROOT"]=gamedata;
+ NSString *hdd1=[root stringByAppendingPathComponent:@"home/hdd1"];
+ if(![NSFileManager.defaultManager createDirectoryAtPath:hdd1 withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:nil])fail(@"Cannot create the game cache folder");
+ env[@"PS3_HDD1_ROOT"]=hdd1;
  NSString *tmp=NSTemporaryDirectory();if(tmp)env[@"TMPDIR"]=tmp;
  char *overlayTemplate=strdup([[tmp?:@"/tmp" stringByAppendingPathComponent:@"mag-player-XXXXXX"] fileSystemRepresentation]);
  char *created=mkdtemp(overlayTemplate);
