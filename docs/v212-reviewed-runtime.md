@@ -3,14 +3,17 @@
 Native builds for the explicit `retail-v2.12` target select the optional
 `runtime-v212` role in `profiles/framework.json`:
 
-- Source commit: `38213430b5d55644d0af64ebefe3b3b2b465f5a0`
+- Source commit: `13d8e43ad1bc5cdca33d0270b007709da278c11a`
 - Checkout: `local/ps3recomp-runtime-v212`
 - Fetch explicitly: `python3 tools/fetch_ps3recomp.py --role runtime-v212`
 
-This reviewed SDK main commit includes the command-lifetime semaphore timeout fix
-and optional HDD file overlays used by 2.12 server settings. Both source PRs passed
-Windows and Linux checks. Hosted macOS CI remains unverified; it does not gate
-this integration. Native game acceptance remains separate from those checks.
+This source commit retains the command-lifetime semaphore timeout fix and optional HDD
+file overlays used by 2.12 server settings. It also refuses mutations of the read-only
+`/dev_bdvd` mount before host I/O, including disc archive rename/truncation. The filesystem
+fix is reviewed in [SDK PR212](https://github.com/tekulvw/ps3recomp/pull/212). Synthetic
+file-I/O regressions and the local runtime CTest suite pass; Windows/Linux CI and
+installer-built native relaunch qualification are tracked separately. Hosted macOS
+CI does not gate this Windows qualification. No release is implied by this source pin.
 
 This is a full source commit pin without a tag or release. Fetching it produces
 a clean detached checkout. The default fetch continues to fetch the original
