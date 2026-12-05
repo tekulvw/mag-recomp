@@ -17,6 +17,12 @@ from . import ux
 from .player_build import BUILD_SUFFIX
 
 
+_RETAIL_V1 = 'retail-v1.0'
+_RETAIL_V212 = 'retail-v2.12'
+_V1_LABEL = 'Retail 1.0'
+_V212_LABEL = 'Retail 2.12 (experimental)'
+
+
 class WizardController:
     def __init__(self, profile, synthetic=False, preflight=None, installer=None):
         self.profile, self.synthetic = profile, synthetic
@@ -153,10 +159,11 @@ def open_folder(path):
 
 class PlayerBuildController(WizardController):
     """One player action owns prerequisites through final application output."""
-    def __init__(self, root, readiness=None, installer=None, detector=None, reviewed=None, updater=None):
+    def __init__(self, root, readiness=None, installer=None, detector=None, reviewed=None, updater=None, preparer=None):
         self.root = Path(root)
         self._installer = installer
         self._updater = updater
+        self._preparer = preparer
         self._detector, self._reviewed = detector, reviewed
         self.detection = None
         self.guide_events = queue.Queue()
@@ -300,7 +307,50 @@ class PlayerBuildController(WizardController):
         """The main button while an existing MAG folder is chosen: "Update MAG (0.15.0 → 0.16.0)"."""
         return f'Update MAG ({plan.get("from_version") or "an earlier MAG"} → {plan.get("to_version") or "this version"})'
 
-    def start(self, source, parent, cache, retry=False, jobs=None, voice=None, firmware=None, update=False):
+    def start_prepare(self, disc, output, cache, *, local_dir=None):
+        """Prepare verified game files through the same cancellable worker as builds."""
+        if self.busy:
+            raise InstallerError('An operation is already running')
+        if not str(disc or '').strip() or not str(output or '').strip():
+            raise InstallerError('Choose the original MAG disc folder and a preparation location.')
+        if local_dir is None or not str(local_dir).strip():
+            raise InstallerError('Choose a local update folder containing the original PKG and four PSARCs.')
+        self.error = ''
+        self.token = token = Cancellation()
+        self.state = 'preparing'
+
+        def report(event):
+            if event.get('event') != 'v212-prepared':
+                self.events.put({**event, 'preparation': True})
+
+        def run():
+            try:
+                prepare = self._preparer
+                if prepare is None:
+                    from .v212_prepare import decryption_guide, prepare
+                result = prepare(self.root, Path(disc).expanduser(), Path(output).expanduser(),
+                                 Path(cache).expanduser(), local_dir=Path(local_dir).expanduser(),
+                                 token=token, events=report)
+                token.check()
+                if self._preparer is None and self.detection and self.detection.rpcs3:
+                    result = {**result, 'decryption': decryption_guide(result['installation'], self.detection.rpcs3[0])}
+                self.events.put({'event': '_prepared', 'result': result})
+            except Cancelled as exc:
+                self.events.put({'event': '_cancelled', 'message': str(exc), 'preparation': True})
+            except Exception as exc:
+                self.events.put({'event': '_failed', 'message': str(exc) or type(exc).__name__, 'preparation': True})
+        self.worker = threading.Thread(target=run, name='mag-v212-prepare-worker', daemon=False)
+        self.worker.start()
+
+    def poll(self):
+        events = super().poll()
+        for event in events:
+            if event.get('event') == '_prepared':
+                self.state = 'decryption-required'
+        return events
+
+    def start(self, source, parent, cache, retry=False, jobs=None, voice=None, firmware=None, update=False,
+              *, retail_target=_RETAIL_V1, decrypted_dir=None, package_folder=None):
         """update: update the existing MAG folder in parent in place (player_build.update); source and
         firmware may then be empty, for the remembered ones."""
         if self.blocked:
@@ -314,8 +364,21 @@ class PlayerBuildController(WizardController):
         output = ux.destination(parent).absolute()
         if (output.exists() or output.is_symlink()) and not retry and not update and not self.legacy_install(parent):
             raise InstallerError('Output already exists; choose another installation parent. Existing files are preserved.')
+        if retail_target not in (_RETAIL_V1, _RETAIL_V212):
+            raise InstallerError('Choose a supported retail version.')
+        if retail_target == _RETAIL_V212 and not str(source or '').strip():
+            raise InstallerError('Choose the prepared 2.12 installation folder.')
         if not update and not str(source or '').strip():
             raise InstallerError('Choose your game folder and installation location.')
+        if package_folder is not None and retail_target != _RETAIL_V212:
+            raise InstallerError('Additional PKGs require retail 2.12.')
+        target_options = {}
+        if package_folder is not None:
+            target_options['package_folder'] = Path(package_folder).expanduser() if package_folder else ''
+        if retail_target == _RETAIL_V212:
+            target_options['retail_target'] = retail_target
+            if decrypted_dir:
+                target_options['decrypted_dir'] = Path(decrypted_dir).expanduser()
         self.output, self.logs = output, build_folder(output)/'logs'
         self.updating = update
         self.token = Cancellation()
@@ -332,7 +395,8 @@ class PlayerBuildController(WizardController):
                     result = upgrade(self.root, output, Path(cache).expanduser(), token=self.token, events=self.events.put,
                                      source=Path(source).expanduser() if str(source or '').strip() else None,
                                      firmware=Path(firmware).expanduser() if firmware else None,
-                                     **({'jobs': jobs} if jobs is not None else {}), **({'voice': voice} if voice is not None else {}))
+                                     **({'jobs': jobs} if jobs is not None else {}), **({'voice': voice} if voice is not None else {}),
+                                     **target_options)
                     self.events.put({'event':'_complete','output':str(result or output)})
                     return
                 build = self._installer
@@ -342,7 +406,7 @@ class PlayerBuildController(WizardController):
                 result = build(self.root, Path(source).expanduser(), output, Path(cache).expanduser(), token=self.token, events=self.events.put,
                                **({'retry': True} if retry else {}), **({'jobs': jobs} if jobs is not None else {}),
                                **({'voice': voice} if voice is not None else {}),
-                               **({'firmware': Path(firmware).expanduser()} if firmware else {}))
+                               **({'firmware': Path(firmware).expanduser()} if firmware else {}), **target_options)
                 self.events.put({'event':'_complete','output':str(result or output)})
             except Cancelled as exc:
                 self.events.put({'event':'_cancelled','message':str(exc)})
@@ -378,6 +442,60 @@ def _check_summary(findings, found):
             + (' The guide above shows the command.' if first.commands else ''))
 
 
+def _choose_v212_inputs(window, original_disc, install_parent):
+    import tkinter as tk
+    from tkinter import filedialog, ttk
+
+    dialog = tk.Toplevel(window)
+    dialog.title('Prepare retail 2.12')
+    dialog.transient(window)
+    frame = ttk.Frame(dialog, padding=16)
+    frame.pack(fill='both', expand=True)
+    frame.columnconfigure(1, weight=1)
+    ttk.Label(frame, text='Choose your original MAG disc, the local folder containing the original update PKG '
+              'and four PSARCs, and a location for the prepared files. Game files are never downloaded.',
+              wraplength=520).grid(row=0, column=0, columnspan=3, sticky='w', pady=(0, 12))
+    disc = tk.StringVar(value=original_disc)
+    destination = tk.StringVar(value=install_parent)
+    local = tk.StringVar()
+    result = None
+
+    def browse(variable):
+        chosen = filedialog.askdirectory(parent=dialog, initialdir=variable.get() or str(Path.home()))
+        if chosen:
+            variable.set(chosen)
+
+    for row, (label, variable) in enumerate((
+        ('Original MAG disc', disc), ('Prepare inside', destination), ('Local update folder', local),
+    ), 1):
+        ttk.Label(frame, text=label).grid(row=row, column=0, sticky='w', padx=(0, 8), pady=4)
+        ttk.Entry(frame, textvariable=variable, width=38).grid(row=row, column=1, sticky='ew')
+        ttk.Button(frame, text='Browse…', command=lambda selected=variable: browse(selected)).grid(row=row, column=2, padx=(8, 0))
+    ttk.Label(frame, text='Preparation creates a separate MAG-2.12-data folder. Your current game stays playable.',
+              wraplength=520).grid(row=4, column=0, columnspan=3, sticky='w', pady=(8, 0))
+    validation = tk.StringVar()
+    ttk.Label(frame, textvariable=validation, wraplength=520).grid(row=5, column=0, columnspan=3, sticky='w')
+
+    def submit():
+        nonlocal result
+        if not disc.get().strip() or not destination.get().strip() or not local.get().strip():
+            validation.set('Choose the original disc, local update folder and where to prepare the update.')
+            return
+        result = (disc.get().strip(), Path(destination.get().strip()).expanduser() / 'MAG-2.12-data',
+                  local.get().strip())
+        dialog.destroy()
+
+    actions = ttk.Frame(frame)
+    actions.grid(row=6, column=0, columnspan=3, sticky='e', pady=(12, 0))
+    ttk.Button(actions, text='Cancel', command=dialog.destroy).pack(side='right', padx=(8, 0))
+    ttk.Button(actions, text='Prepare 2.12', command=submit).pack(side='right')
+    dialog.bind('<Escape>', lambda _event: dialog.destroy())
+    dialog.wait_visibility()
+    dialog.grab_set()
+    window.wait_window(dialog)
+    return result
+
+
 def open_window(window, root: Path, synthetic: bool = False, controller=None):
     """Lay out the wizard in window (a tk.Tk) and start its polling; returns the widgets tests inspect.
 
@@ -394,11 +512,22 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
     window.geometry(f'860x{height}');window.minsize(680,600)
     frame=ttk.Frame(window,padding=24);frame.pack(fill='both',expand=True)
     frame.columnconfigure(1,weight=1)
-    ttk.Label(frame,text='Installer demonstration' if synthetic else 'Build MAG',font=('TkDefaultFont',22,'bold')).grid(row=0,column=0,columnspan=3,sticky='w',pady=(0,12))
-    intro=('SYNTHETIC ONLY. Uses sample text; no game is built or playable.' if synthetic else 'Choose your game files and installation location. Build MAG handles the required tools and build steps automatically.')
+    ttk.Label(frame,text='Installer demonstration' if synthetic else ux.TOOL_TITLE,wraplength=760,font=('TkDefaultFont',22,'bold')).grid(row=0,column=0,columnspan=3,sticky='w',pady=(0,12))
+    intro=('SYNTHETIC ONLY. Uses sample text; no game is built or playable.' if synthetic else f'{ux.TOOL_DESCRIPTION}\n\n{ux.LOCAL_FILES_NOTICE}')
     ttk.Label(frame,text=intro,wraplength=760).grid(row=1,column=0,columnspan=3,sticky='w',pady=(0,12))
     source=tk.StringVar();parent=tk.StringVar(value=str(ux.default_parent()));firmware=tk.StringVar()
+    target = tk.StringVar(value=_V1_LABEL)
+    decrypted = tk.StringVar()
+    packages = tk.StringVar()
+    use_packages = tk.BooleanVar(value=True)
+    selected_target = _V1_LABEL
+    chosen_sources = {_V1_LABEL: '', _V212_LABEL: ''}
+    preparation = None
     controls=[]
+    target_picker = prepare_button = None
+
+    def is_v212():
+        return not synthetic and selected_target == _V212_LABEL
     guide_text=guide_status=None
     checks={}
     if synthetic:
@@ -432,9 +561,19 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
         ttk.Button(guide_actions,text='Sony system software page',command=lambda:visit(FIRMWARE_PUP_URL)).pack(side='left',padx=8)
         ttk.Button(guide_actions,text='Copy commands',command=copy_commands).pack(side='left')
         ttk.Button(guide_actions,text='Look again',command=lambda:survey(search=True)).pack(side='left',padx=8)
-    rows=((3,'Game folder' if not synthetic else 'Sample input folder',source,'folder'),
-          *(() if synthetic else ((5,'Firmware file',firmware,'file'),)),
-          (7,'Install inside',parent,'folder'))
+        ttk.Label(frame, text='Game version').grid(row=3, column=0, sticky='w', padx=(0, 12))
+        target_picker = ttk.Combobox(frame, textvariable=target, values=(_V1_LABEL, _V212_LABEL), state='readonly')
+        target_picker.grid(row=3, column=1, sticky='ew')
+        prepare_button = ttk.Button(frame, text='Prepare 2.12…', command=lambda:prepare_input())
+        prepare_button.grid(row=3, column=2, sticky='ew', padx=(8, 0))
+    rows=((4,'Game folder' if not synthetic else 'Sample input folder',source,'folder'),
+          *(() if synthetic else ((6,'Firmware file',firmware,'file'),
+                                 (8,'Decrypted 2.12 folder',decrypted,'folder'),
+                                 (9,'Additional PKG folder',packages,'folder'))),
+          (11,'Install inside',parent,'folder'))
+    source_label = None
+    decrypted_widgets = []
+    package_widgets = []
     def browse(variable,kind):
         if kind=='file':
             current=variable.get().strip()
@@ -445,24 +584,39 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
             chosen=filedialog.askdirectory(parent=window,initialdir=variable.get() or str(Path.home()))
         if chosen:
             variable.set(chosen)
-            if variable is not parent and not synthetic:survey()
+            if variable in (source,firmware) and not synthetic:survey()
     for row,label,variable,kind in rows:
-        ttk.Label(frame,text=label).grid(row=row,column=0,sticky='w',padx=(0,12),pady=(6,0))
+        label_widget = ttk.Label(frame, text=label)
+        label_widget.grid(row=row,column=0,sticky='w',padx=(0,12),pady=(6,0))
+        if variable is source:
+            source_label = label_widget
         entry=ttk.Entry(frame,textvariable=variable);entry.grid(row=row,column=1,sticky='ew',pady=(6,0))
         button=ttk.Button(frame,text='Browse…',command=lambda v=variable,k=kind:browse(v,k));button.grid(row=row,column=2,padx=(8,0),pady=(6,0))
         controls.extend((entry,button))
-        if variable is not parent and not synthetic:
+        if variable is decrypted:
+            decrypted_widgets.extend((label_widget, entry, button))
+        if variable is packages:
+            package_widgets.extend((label_widget, entry, button))
+        if variable in (source, firmware) and not synthetic:
             # The check result for this input, in words; Return or leaving the field checks a typed path.
             checks[label]=tk.StringVar(value='')
             ttk.Label(frame,textvariable=checks[label],wraplength=600).grid(row=row+1,column=1,columnspan=2,sticky='w')
             entry.bind('<Return>',lambda event:survey());entry.bind('<FocusOut>',lambda event:survey(changed_only=True))
+    if not synthetic:
+        package_options = ttk.Frame(frame)
+        package_options.grid(row=10,column=0,columnspan=3,sticky='ew')
+        package_box = ttk.Checkbutton(package_options,text='Use additional packages',variable=use_packages)
+        package_box.pack(side='left'); controls.append(package_box)
+        ttk.Label(package_options,text='Optional. Filename order; later PKGs replace earlier game data.',wraplength=490).pack(side='left',padx=8)
+        package_widgets.append(package_options)
     jobs=jobs_choice=voice=voice_initial=None
+    voice_widgets = []
     if not synthetic:
         # Build option: how many compile jobs run at once (build_jobs.py), remembered between builds.
         jobs_choice=controller.jobs_choice(ux.default_cache())
         jobs=tk.StringVar(value=str(jobs_choice['value']))
-        ttk.Label(frame,text='Compile jobs').grid(row=8,column=0,sticky='nw',padx=(0,12),pady=6)
-        jobs_row=ttk.Frame(frame);jobs_row.grid(row=8,column=1,columnspan=2,sticky='ew',pady=6);jobs_row.columnconfigure(1,weight=1)
+        ttk.Label(frame,text='Compile jobs').grid(row=12,column=0,sticky='nw',padx=(0,12),pady=6)
+        jobs_row=ttk.Frame(frame);jobs_row.grid(row=12,column=1,columnspan=2,sticky='ew',pady=6);jobs_row.columnconfigure(1,weight=1)
         spin=ttk.Spinbox(jobs_row,from_=jobs_choice['minimum'],to=jobs_choice['maximum'],increment=1,width=5,textvariable=jobs)
         spin.grid(row=0,column=0,sticky='nw')
         ttk.Label(jobs_row,text=controller.jobs_hint(jobs_choice),wraplength=600).grid(row=0,column=1,sticky='w',padx=(12,0))
@@ -470,25 +624,87 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
         # Build option: in-match voice chat (voice_option.py), off by default, remembered between builds.
         voice_initial=controller.voice_choice(ux.default_cache())
         voice=tk.BooleanVar(value=voice_initial)
-        ttk.Label(frame,text='Voice chat').grid(row=9,column=0,sticky='nw',padx=(0,12),pady=6)
-        voice_row=ttk.Frame(frame);voice_row.grid(row=9,column=1,columnspan=2,sticky='ew',pady=6);voice_row.columnconfigure(1,weight=1)
+        voice_label = ttk.Label(frame,text='Voice chat')
+        voice_label.grid(row=13,column=0,sticky='nw',padx=(0,12),pady=6)
+        voice_row=ttk.Frame(frame);voice_row.grid(row=13,column=1,columnspan=2,sticky='ew',pady=6);voice_row.columnconfigure(1,weight=1)
         voice_box=ttk.Checkbutton(voice_row,text='Include',variable=voice)
         voice_box.grid(row=0,column=0,sticky='nw')
         ttk.Label(voice_row,text=controller.VOICE_HINT,wraplength=600).grid(row=0,column=1,sticky='w',padx=(12,0))
         controls.append(voice_box)
-    destination_label=ttk.Label(frame,wraplength=760);destination_label.grid(row=10,column=0,columnspan=3,sticky='w',pady=8)
+        voice_widgets.extend((voice_label, voice_row))
+    destination_label=ttk.Label(frame,wraplength=760);destination_label.grid(row=14,column=0,columnspan=3,sticky='w',pady=8)
     status=tk.StringVar(value=controller.blocked or 'Ready when you are.')
-    ttk.Label(frame,textvariable=status,wraplength=760).grid(row=11,column=0,columnspan=3,sticky='w',pady=8)
-    progress=ttk.Progressbar(frame,mode='indeterminate');progress.grid(row=12,column=0,columnspan=3,sticky='ew',pady=(0,10))
-    details=tk.Text(frame,height=9 if synthetic else 5,wrap='word',state='disabled');details.grid(row=13,column=0,columnspan=3,sticky='nsew')
-    frame.rowconfigure(13,weight=1)
+    ttk.Label(frame,textvariable=status,wraplength=760).grid(row=15,column=0,columnspan=3,sticky='w',pady=8)
+    progress=ttk.Progressbar(frame,mode='indeterminate');progress.grid(row=16,column=0,columnspan=3,sticky='ew',pady=(0,10))
+    details=tk.Text(frame,height=9 if synthetic else 5,wrap='word',state='disabled');details.grid(row=17,column=0,columnspan=3,sticky='nsew')
+    frame.rowconfigure(17,weight=1)
     if not synthetic:frame.rowconfigure(2,weight=2)
-    actions=ttk.Frame(frame);actions.grid(row=14,column=0,columnspan=3,sticky='ew',pady=(16,0))
+    actions=ttk.Frame(frame);actions.grid(row=18,column=0,columnspan=3,sticky='ew',pady=(16,0))
     closing=False
     surveyed={'source':None,'firmware':None}
     filled={'source':'','firmware':''}
+    def set_guide(text):
+        guide_text.configure(state='normal')
+        guide_text.delete('1.0', 'end')
+        guide_text.insert('1.0', text)
+        guide_text.configure(state='disabled')
+
+    def show_v212_guide():
+        if preparation is None or source.get().strip() != preparation['installation']:
+            guide_status.set('Retail 2.12 is experimental.')
+            set_guide('Choose Prepare 2.12 to verify your original MAG disc and prepare the update. '
+                      'If you already prepared the update, choose the prepared game folder below.\n\n'
+                      'Select your decrypted firmware module (libsre.prx). Leave the decrypted 2.12 folder blank '
+                      'to use the folder created beside your prepared game.')
+            return
+        guide = preparation['decryption']
+        guide_status.set('2.12 files are ready for RPCS3 decryption.')
+        set_guide((guide.get('message') or 'Decrypt the updated files with your own RPCS3.') + '\n\n'
+                  + '\n'.join(COMMAND_INDENT + command for command in guide['commands'])
+                  + '\n\nAfter decryption, choose Build MAG.')
+
+    def switch_target(*_args):
+        nonlocal selected_target
+        if selected_target == target.get():
+            return
+        chosen_sources[selected_target] = source.get()
+        selected_target = target.get()
+        source.set(chosen_sources[selected_target])
+        source_label.configure(text='Prepared 2.12 folder' if is_v212() else 'Game folder')
+        shown, hidden = (decrypted_widgets + package_widgets, voice_widgets) if is_v212() else (voice_widgets, decrypted_widgets + package_widgets)
+        for widget in shown:
+            widget.grid()
+        for widget in hidden:
+            widget.grid_remove()
+        for check in checks.values():
+            check.set('')
+        plan_cache['shown'] = None
+        survey()
+        refresh()
+
+    def prepare_input():
+        if controller.busy:
+            return
+        selected = _choose_v212_inputs(window, chosen_sources[_V1_LABEL] if is_v212() else source.get(), parent.get())
+        if selected is None:
+            return
+        disc, output, local = selected
+        try:
+            controller.start_prepare(disc, output, ux.default_cache(), local_dir=local)
+            target.set(_V212_LABEL)
+            status.set('Preparing retail 2.12 files…')
+            progress.start(12)
+            refresh()
+        except (InstallerError, OSError) as exc:
+            status.set(str(exc))
+
     def survey(search=False,changed_only=False):
         if synthetic:return
+        if is_v212():
+            show_v212_guide()
+            if search:
+                controller.survey('', firmware.get().strip(), search=True)
+            return
         current=(source.get().strip(),firmware.get().strip())
         if changed_only and (surveyed['source'],surveyed['firmware'])==current:return
         surveyed['source'],surveyed['firmware']=current
@@ -497,8 +713,11 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
         controller.survey(*current,search=search)
     def show_guide(event):
         from .input_guide import DONE
-        guide_text.configure(state='normal');guide_text.delete('1.0','end');guide_text.insert('1.0',event['text'])
-        guide_text.configure(state='disabled')
+        if is_v212():
+            if event['firmware_path'] and not firmware.get().strip():
+                firmware.set(str(event['firmware_path']))
+            return
+        set_guide(event['text'])
         detection=event['detection']
         found=[]
         # Found paths fill only empty fields, and only once: a choice of the player's own is never replaced.
@@ -534,6 +753,11 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
         if plan_cache['shown']==output:return
         plan_cache['shown']=output
         if not plan:return
+        if is_v212():
+            remembered=plan.get('remembered') or {}
+            if not packages.get().strip() and remembered.get('package_folder'):
+                packages.set(remembered['package_folder'])
+            return
         remembered=plan.get('remembered') or {}
         filled=False
         if not source.get().strip() and remembered.get('game_folder') and Path(remembered['game_folder']).is_dir():
@@ -547,12 +771,17 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
     def start():
         try:
             plan=update_plan()
+            options = ({'retail_target': _RETAIL_V212, 'decrypted_dir': decrypted.get().strip() or None,
+                        'package_folder': (packages.get().strip() or None) if use_packages.get() else ''}
+                       if is_v212() else {})
             if plan:
                 controller.start(source.get().strip(),Path(parent.get()).expanduser(),ux.default_cache(),update=True,
                                  jobs=controller.jobs_request(jobs.get(),jobs_choice['default']),
-                                 voice=(voice.get() if voice.get()!=voice_initial else None),
-                                 firmware=firmware.get().strip() or None)
+                                 voice=(voice.get() if not is_v212() and voice.get()!=voice_initial else None),
+                                 firmware=firmware.get().strip() or None, **options)
                 progress.start(12);refresh();return
+            if is_v212() and not source.get().strip():
+                raise InstallerError('Choose the prepared 2.12 installation folder or use Prepare 2.12.')
             if not source.get().strip() or not parent.get().strip():raise InstallerError('Choose your game folder and installation location.')
             if synthetic:
                 resume=controller.has_journal(Path(parent.get()).expanduser())
@@ -561,8 +790,8 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
             else:
                 controller.start(Path(source.get()).expanduser(),Path(parent.get()).expanduser(),ux.default_cache(),retry=controller.has_journal(Path(parent.get()).expanduser()),
                                  jobs=controller.jobs_request(jobs.get(),jobs_choice['default']),
-                                 voice=(voice.get() if voice.get()!=voice_initial else None),
-                                 firmware=firmware.get().strip() or None)
+                                 voice=(voice.get() if not is_v212() and voice.get()!=voice_initial else None),
+                                 firmware=firmware.get().strip() or None, **options)
             progress.start(12);refresh()
         except (InstallerError,OSError) as exc:status.set(str(exc))
     def folder(path):
@@ -598,10 +827,18 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
             build.configure(text=controller.update_label(plan) if plan else
                             ('Retry build' if controller.has_journal(Path(parent.get()).expanduser()) else 'Build MAG'))
             legacy=not controller.busy and not plan and controller.legacy_install(Path(parent.get()).expanduser())
+        if target_picker is not None:
+            target_picker.configure(state='disabled' if controller.busy else 'readonly')
+            prepare_button.configure(state='disabled' if controller.busy else 'normal')
         cancel.configure(state='normal' if controller.busy else 'disabled')
         if clear_cache is not None:clear_cache.configure(state='disabled' if controller.busy else 'normal')
         output=controller.display_output(Path(parent.get()).expanduser())
-        destination_label.configure(text=(f'{output} holds MAG. {controller.update_label(plan)} builds the new version in {output}{BUILD_SUFFIX}, '
+        if is_v212():
+            build.configure(text=('Update MAG to 2.12' if plan else 'Build MAG 2.12'))
+        destination_label.configure(text=(f'{output} holds MAG. The update replaces the app and game data together '
+                                           'and keeps the previous version, saves, settings and logs.'
+                                           if plan and is_v212() else
+                                           f'{output} holds MAG. {controller.update_label(plan)} builds the new version in {output}{BUILD_SUFFIX}, '
                                            'then replaces only the app: the folder, its paths, your saves, settings and logs stay, and the '
                                            f'previous version is kept in {output}{BUILD_SUFFIX}{os.sep}previous. Leave the game folder and '
                                            'firmware file empty to use the ones from last time.'
@@ -610,6 +847,16 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
                                            if legacy else f'New output folder: {output}' + ('' if synthetic else f' (build files: {output}{BUILD_SUFFIX})')))
         open_output.configure(state='normal' if output.is_dir() else 'disabled')
         open_logs.configure(state='normal' if controller.logs and controller.logs.is_dir() else 'disabled')
+    def preparation_result(result):
+        nonlocal preparation
+        preparation = result
+        target.set(_V212_LABEL)
+        source.set(result['installation'])
+        decrypted.set('')
+        show_v212_guide()
+        status.set('2.12 preparation finished. Decrypt the updated files with RPCS3 before building.')
+        append(status.get())
+
     def tick():
         for event in controller.poll():
             name=event.get('event','')
@@ -618,14 +865,20 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
                            'Update finished. Start MAG as before; your saves, settings and logs were kept.' if getattr(controller,'updating',False) else
                            'Build finished. Open output to inspect the application. No game was launched.')
                 append(status.get()+f'\nOutput: {controller.output}\nLogs: {controller.logs}')
+            elif name == '_prepared':
+                preparation_result(event['result'])
             elif name in ('_failed','_cancelled'):
-                status.set(controller.error);append(controller.error+f'\nLogs: {controller.logs}')
+                status.set(controller.error)
+                append(controller.error if event.get('preparation') else controller.error+f'\nLogs: {controller.logs}')
             elif visible_progress_event(event):
-                status.set(ux.format_event(event));append(status.get())
+                preparing = event.get('preparation')
+                status.set((event.get('message') if preparing else None) or ux.format_event(event))
+                if not preparing or name != 'download':
+                    append(status.get())
         if not synthetic:
             for event in controller.poll_guide():
                 if event['event']=='guide':show_guide(event)
-                elif event['event']=='guide-failed':guide_status.set(event['message'])
+                elif event['event']=='guide-failed' and not is_v212():guide_status.set(event['message'])
         if not controller.busy:
             progress.stop()
             if closing:window.destroy();return
@@ -638,11 +891,17 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
         for widget in frame.winfo_children():
             if isinstance(widget,ttk.Label):widget.configure(wraplength=max(240,event.width-48))
     frame.bind('<Configure>',resize);window.protocol('WM_DELETE_WINDOW',close)
+    if not synthetic:
+        for widget in decrypted_widgets + package_widgets:
+            widget.grid_remove()
+        target.trace_add('write', switch_target)
     if controller.blocked:append(controller.blocked)
     refresh();window.after(100,tick)
     if not synthetic:survey()
     return {'controller':controller,'source':source,'firmware':firmware,'parent':parent,'guide':guide_text,
-            'guide_status':guide_status,'checks':checks,'survey':survey,'build':build}
+            'guide_status':guide_status,'checks':checks,'survey':survey,'build':build,
+            'target':target,'decrypted':decrypted,'prepare':prepare_button,
+            'packages':packages,'use_packages':use_packages}
 
 
 class LocalBuildController(WizardController):

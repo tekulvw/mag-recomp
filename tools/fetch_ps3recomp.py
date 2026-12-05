@@ -1,8 +1,8 @@
 """Check out every pinned ps3recomp revision from profiles/framework.json and verify it.
 
 Each role is cloned (or fetched) into its pinned path, checked out detached at the
-pinned commit, and refused unless the role's tag resolves to exactly that commit and
-the checkout is clean. The commit is authoritative; the tag is only a verified name.
+pinned commit, and refused unless the checkout is clean. Tagged roles also verify
+the tag. The optional runtime-v212 role is explicitly source-commit-only.
 """
 import argparse
 import json
@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tools.prepare_inputs import ROOT, WORKSPACE, load_framework
+from tools.prepare_inputs import ROOT, WORKSPACE, load_framework, runtime_pin
 
 
 def git(path, *args):
@@ -21,18 +21,42 @@ def git(path, *args):
 def pins(framework):
     table = framework['ps3recomp']
     for role, pin in table.items():
+        if role == 'runtime-v212':
+            runtime_pin(framework, 'retail-v2.12')
+            continue
         if not all(isinstance(pin.get(k), str) and pin[k] for k in ('tag', 'commit', 'path')):
             raise ValueError(f'Incomplete ps3recomp pin for {role}')
     return table
 
 
 def fetch(root, url, role, pin):
+    commit_only = role == 'runtime-v212'
+    if commit_only:
+        runtime_pin({'ps3recomp': {role: pin}}, 'retail-v2.12')
     path = root / pin['path']
-    if not (path / '.git').exists():
+    if commit_only:
+        # Inspect lexical components before any Git command, mkdir or clone;
+        # resolving them first would hide a redirect into a legacy checkout.
+        metadata = (path / '.git').absolute()
+        if any(component.is_symlink() for component in (metadata, *metadata.parents)):
+            raise ValueError(f'{role}: checkout path must not contain a symlink')
+    existing = (path / '.git').exists()
+    if commit_only and existing and git(path, 'status', '--porcelain', '--untracked-files=all'):
+        raise ValueError(f'{role}: checkout at {path} must be clean before fetching')
+    if not existing:
         path.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(['git', 'clone', '--quiet', '--no-checkout', url, str(path)], check=True)
-    else:
+    elif not commit_only:
         git(path, 'fetch', '--quiet', '--tags', url)
+    if commit_only:
+        try:
+            git(path, 'cat-file', '-e', pin['commit'] + '^{commit}')
+        except subprocess.CalledProcessError:
+            git(path, 'fetch', '--quiet', url, pin['commit'])
+        git(path, 'checkout', '--quiet', '--detach', pin['commit'])
+        if git(path, 'rev-parse', 'HEAD') != pin['commit'] or git(path, 'status', '--porcelain', '--untracked-files=all'):
+            raise ValueError(f'{role}: checkout at {path} is not clean at the pinned commit')
+        return path
     tagged = git(path, 'rev-parse', '--verify', '--quiet', f"refs/tags/{pin['tag']}^{{commit}}")
     if tagged != pin['commit']:
         raise ValueError(f"{role}: tag {pin['tag']} is {tagged}, pinned commit is {pin['commit']}")
@@ -62,11 +86,16 @@ def main():
     framework = load_framework()[0] if own else json.loads((args.root / 'profiles/framework.json').read_text())
     target = WORKSPACE if own else args.root
     url = args.url or framework['fork'] + '.git'
-    for role, pin in pins(framework).items():
+    table = pins(framework)
+    if args.role and set(args.role) - set(table):
+        raise ValueError('Unknown ps3recomp role: ' + ', '.join(sorted(set(args.role) - set(table))))
+    for role, pin in table.items():
         if args.role and role not in args.role:
             continue
+        if not args.role and pin.get('optional', False):
+            continue
         path = fetch(target, url, role, pin)
-        print(f"{role}: {pin['tag']} = {pin['commit'][:12]} at {path.relative_to(target)}")
+        print(f"{role}: {pin.get('tag', 'source commit')} = {pin['commit'][:12]} at {path.relative_to(target)}")
 
 
 if __name__ == '__main__':

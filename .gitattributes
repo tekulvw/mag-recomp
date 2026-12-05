@@ -1,0 +1,2 @@
+# This configuration has a pinned byte digest; keep it identical on every host.
+profiles/retail-v2.12-nonlocal-config.json text eol=lf

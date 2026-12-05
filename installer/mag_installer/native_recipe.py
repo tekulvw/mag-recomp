@@ -15,10 +15,11 @@ import re
 
 from .model import InstallerError
 from .safety import contained
+from . import native_v212
 
 # Roles of the ps3recomp table in profiles/framework.json.
 ROLES = ('runtime', 'lifter-spu', 'lifter-ppu', 'spu-programs')
-_REQUIRED = {'schema_version', 'source_tree', 'disc_root', 'eboot_elf', 'engine_elf',
+_REQUIRED = {'schema_version', 'source_tree', 'eboot_elf', 'engine_elf',
              'firmware', 'python', 'cmake', 'ninja', 'git', 'sdks'}
 # ffmpeg: required on macOS/Linux. msvc/linux_toolchain: host compiler records.
 # sdl2: Windows only, the pinned prebuilt's CMake package, DLL and licence (controller input).
@@ -89,7 +90,15 @@ def load_config(path):
     path = Path(path).absolute()
     try: raw = json.loads(path.read_text(encoding='utf-8'))
     except (OSError, ValueError) as exc: raise InstallerError(f'Cannot read native build configuration: {path}') from exc
-    _object(raw, _REQUIRED, _OPTIONAL, 'Native build configuration (including ffmpeg)')
+    if not isinstance(raw, dict):
+        raise InstallerError('Native build configuration (including ffmpeg) must be a JSON object')
+    target = raw.get('retail_target', native_v212.DEFAULT_TARGET)
+    roles = sdk_roles(target)
+    target_required = {'installation', 'pace_prx', 'retail_target'} if target == native_v212.TARGET else {'disc_root'}
+    _object(raw, _REQUIRED | target_required, _OPTIONAL | {'retail_target'} |
+            ({'dlc', 'package_folder'} if target == native_v212.TARGET else set()), 'Native build configuration (including ffmpeg)')
+    if target == native_v212.TARGET:
+        native_v212.validate_options(raw)
     if type(raw['schema_version']) is not int or raw['schema_version'] != 1:
         raise InstallerError('Native build configuration schema_version must be 1')
     result = dict(raw)
@@ -102,15 +111,23 @@ def load_config(path):
         result['linux_toolchain'] = {key: _path(raw['linux_toolchain'][key], path.parent, 'linux_toolchain.' + key, executable=True, keep_name=True) for key in ('cc', 'cxx')}
     elif 'linux_toolchain' in raw:
         raise InstallerError('linux_toolchain requires host=linux-x86_64')
-    for key in ('source_tree', 'disc_root'):
+    for key in ('source_tree', 'installation' if target == native_v212.TARGET else 'disc_root'):
         result[key] = _path(raw[key], path.parent, key, directory=True)
-    for key in ('eboot_elf', 'engine_elf', 'firmware'):
+    if 'package_folder' in raw:
+        result['package_folder'] = _path(raw['package_folder'], path.parent, 'package_folder', directory=True)
+    if 'dlc' in raw:
+        from .native_dlc import PACKS
+        if not isinstance(raw['dlc'], dict) or not raw['dlc'] or set(raw['dlc']) - PACKS.keys():
+            raise InstallerError('dlc must select local interdiction and/or escalation extracted directories')
+        result['dlc'] = {key: _path(value, path.parent, 'dlc.' + key, directory=True)
+                         for key, value in raw['dlc'].items()}
+    for key in ('eboot_elf', 'engine_elf', 'firmware') + (('pace_prx',) if target == native_v212.TARGET else ()):
         result[key] = _path(raw[key], path.parent, key)
     for key in ('python', 'cmake', 'ninja', 'git'):
         result[key] = _path(raw[key], path.parent, key, executable=True)
-    _object(raw['sdks'], set(ROLES), set(), 'sdks')
+    _object(raw['sdks'], set(roles), set(), 'sdks')
     result['sdks'] = {}
-    for role in ROLES:
+    for role in roles:
         sdk = raw['sdks'][role]
         _object(sdk, {'path', 'revision'}, set(), f'sdks.{role}')
         revision = sdk['revision']
@@ -221,21 +238,54 @@ def splice_pins(pin):
     raise ValueError('splice_after')
 
 
-def framework_pins(workspace):
-    """The pinned ps3recomp table: {role: {tag, commit, path}} (read-only)."""
+def sdk_roles(retail_target):
+    if retail_target == native_v212.DEFAULT_TARGET:
+        return ROLES
+    if retail_target == native_v212.TARGET:
+        return native_v212.ROLES
+    raise InstallerError(f'Unsupported retail_target: {retail_target!r}')
+
+
+def framework_pins(workspace, retail_target=native_v212.DEFAULT_TARGET):
+    """Return the selected framework-pinned SDK roles and checkout metadata."""
+    roles = sdk_roles(retail_target)
     try:
         table = json.loads(contained(Path(workspace), 'profiles/framework.json').read_text(encoding='utf-8'))['ps3recomp']
-        if set(table) != set(ROLES): raise ValueError('roles')
+        # Only these named optional profiles may extend the legacy pin table.
+        # The v1 recipe filters them out. The 2.12 recipe requires both.
+        additional = set(table) - set(ROLES)
+        if (additional - {'lifter-ppu-v212', native_v212.LINK_RUNTIME_ROLE} or any(
+                not isinstance(table[role], dict) or table[role].get('optional') is not True
+                for role in additional)):
+            raise ValueError('roles')
+        if set(roles) - set(table): raise ValueError('roles')
+        table = {role: pin for role, pin in table.items() if role in roles}
         for role, pin in table.items():
-            if (re.fullmatch('[0-9a-f]{40}', str(pin.get('commit', ''))) is None
-                    or not isinstance(pin.get('tag'), str) or not isinstance(pin.get('path'), str)):
+            if not isinstance(pin, dict):
+                raise ValueError(role)
+            if (not isinstance(pin.get('commit'), str)
+                    or re.fullmatch('[0-9a-f]{40}', pin['commit']) is None
+                    or not isinstance(pin.get('path'), str)):
+                raise ValueError(role)
+            contained(Path(workspace), pin['path'])
+            if role == native_v212.LINK_RUNTIME_ROLE:
+                if set(pin) != {'commit', 'path', 'optional'} or pin['optional'] is not True:
+                    raise ValueError(role + ' requires an optional full source commit pin without a tag')
+                if pin['path'] != 'local/ps3recomp-runtime-v212':
+                    raise ValueError(role + ' requires its canonical checkout path')
+                continue
+            if not isinstance(pin.get('tag'), str):
                 raise ValueError(role)
             for extra in splice_pins(pin):
                 if (not isinstance(extra, dict) or set(extra) != {'tag', 'commit'}
                         or re.fullmatch('[0-9a-f]{40}', str(extra.get('commit', ''))) is None
                         or not str(extra.get('tag', '')).startswith('mag-recomp/')):
                     raise ValueError(role)
-            contained(Path(workspace), pin['path'])
+            if retail_target == native_v212.TARGET and 'splice_after' in pin:
+                if role != 'lifter-ppu':
+                    raise ValueError(role)
+                # This checkout only supplies the separately verified firmware lifter.
+                table[role] = {key: value for key, value in pin.items() if key != 'splice_after'}
         return table
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise InstallerError('profiles/framework.json has no complete ps3recomp pin table') from exc
@@ -258,8 +308,12 @@ REQUIRED_SOURCE_FILES = (
 )
 
 
-def validate_source_tree(workspace):
+def validate_source_tree(workspace, retail_target=native_v212.DEFAULT_TARGET):
     """Fail early for missing recipe inputs, without reading private assets."""
+    if retail_target == native_v212.TARGET:
+        pins = framework_pins(workspace, retail_target)
+        native_v212.validate_source_tree(workspace, pins)
+        return pins
     for name in REQUIRED_SOURCE_FILES:
         if not contained(workspace, name).is_file():
             raise InstallerError(f'Native source tree is incomplete: missing {name}')
@@ -276,7 +330,7 @@ def validate_source_tree(workspace):
                 raise InstallerError('Native nonlocal configuration identity mismatch: ' + name)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise InstallerError('Native nonlocal configuration is missing or incompatible: ' + name) from exc
-    return framework_pins(workspace)
+    return framework_pins(workspace, retail_target)
 
 
 def build_plan(config, workspace):
@@ -286,7 +340,8 @@ def build_plan(config, workspace):
     and the copied disc already contains the supplied decrypted ELFs.
     """
     workspace = Path(workspace).absolute()
-    pins = framework_pins(workspace)
+    retail_target = config.get('retail_target', native_v212.DEFAULT_TARGET)
+    pins = framework_pins(workspace, retail_target)
     sdk = {role: workspace / pin['path'] for role, pin in pins.items()}
     python, cmake = config['python'], config['cmake']
     generated = workspace / 'generated/retail-v1.0'
@@ -296,6 +351,9 @@ def build_plan(config, workspace):
     plan = []
     def command(name, *argv): plan.append({'id': name, 'argv': [str(a) for a in argv]})
     def script(name, tool, *args): command(name, python, workspace / 'tools' / tool, *args)
+    if retail_target == native_v212.TARGET:
+        native_v212.build_stages(config, workspace, sdk, script, command, cmake_options)
+        return plan
     disc = workspace / 'local/retail-v1.0/PS3_GAME/USRDIR'
     script('prepare-inputs', 'prepare_inputs.py', '--source-root', disc, '--local-root', disc)
     script('inventory', 'inventory.py', '--sdk', sdk['lifter-spu'])
@@ -346,6 +404,24 @@ def build_plan(config, workspace):
     script('firmware', 'firmware_lift.py', '--output', paths['firmware'])
     script('spu-programs', 'spu_programs_lift.py', '--sdk', sdk['spu-programs'],
            '--sdk-revision', pins['spu-programs']['commit'], '--output', paths['spu-programs'])
+    common, cmake_path = cmake_options(config, sdk['runtime'], paths['firmware'])
+    for name, image, spu, build in [('launcher', 'EBOOT', 'worker-spu', 'build'),
+                                    ('engine', 'mage_g', 'engine-spu', 'build-engine')]:
+        extra = ['-DMAG_SPU_PROGRAMS_DIR=' + cmake_path(paths['spu-programs'])] if name == 'engine' else []
+        if name == 'engine':
+            extra += ['-DMAG_NATIVE_EDGEGEOM=ON']
+        if name == 'engine' and controls:
+            extra += ['-DMAG_GAME_CONTROLS=ON', '-DMAG_INPUT_RUST=ON',
+                      '-DMAG_INPUT_CARGO=' + cmake_path(controls['cargo']), '-DMAG_INPUT_RUSTC=' + cmake_path(controls['rustc'])]
+        command('configure-' + name, cmake, '-S', workspace, '-B', workspace / build, *common,
+                '-DMAG_IMAGE=' + image, '-DRECOMP_DIR=' + cmake_path(paths[name]), '-DSPU_DIR=' + cmake_path(paths[spu]), *extra)
+        command('build-' + name, cmake, '--build', workspace / build, '--target', 'MagRecomp', '--parallel', config.get('jobs', 2))
+    # CMake's POST_BUILD provenance command writes adjacent .receipt.json files;
+    # no standalone fabricated receipt is produced by the installer.
+    return plan
+
+
+def cmake_options(config, runtime, firmware):
     if is_windows(config):
         # CMake reads backslashes in -D values as escapes in later string use.
         def cmake_path(value): return Path(value).as_posix()
@@ -381,8 +457,8 @@ def build_plan(config, workspace):
         common += ['-DPS3RECOMP_RSX_VULKAN=ON', '-DPS3RECOMP_FFMPEG_RUNTIME=ON',
                    '-DCMAKE_C_COMPILER=' + config['linux_toolchain']['cc'],
                    '-DCMAKE_CXX_COMPILER=' + config['linux_toolchain']['cxx']]
-    common += ['-DPS3RECOMP_DIR=' + cmake_path(sdk['runtime']), '-DPython3_EXECUTABLE=' + cmake_path(python),
-               '-DCMAKE_MAKE_PROGRAM=' + cmake_path(config['ninja']), '-DMAG_FIRMWARE_DIR=' + cmake_path(paths['firmware'])]
+    common += ['-DPS3RECOMP_DIR=' + cmake_path(runtime), '-DPython3_EXECUTABLE=' + cmake_path(config['python']),
+               '-DCMAKE_MAKE_PROGRAM=' + cmake_path(config['ninja']), '-DMAG_FIRMWARE_DIR=' + cmake_path(firmware)]
     common += config.get('cmake_args', [])
     from .compile_cache import cmake_arguments
     common += cmake_arguments(config, cmake_path)
@@ -391,17 +467,4 @@ def build_plan(config, workspace):
     if config.get('opus'):
         # The pinned static Opus for MAG_VOICE (only the engine image links it); never a system copy.
         common.append('-DMAG_OPUS_ROOT=' + cmake_path(config['opus']['root']))
-    for name, image, spu, build in [('launcher', 'EBOOT', 'worker-spu', 'build'),
-                                    ('engine', 'mage_g', 'engine-spu', 'build-engine')]:
-        extra = ['-DMAG_SPU_PROGRAMS_DIR=' + cmake_path(paths['spu-programs'])] if name == 'engine' else []
-        if name == 'engine':
-            extra += ['-DMAG_NATIVE_EDGEGEOM=ON']
-        if name == 'engine' and controls:
-            extra += ['-DMAG_GAME_CONTROLS=ON', '-DMAG_INPUT_RUST=ON',
-                      '-DMAG_INPUT_CARGO=' + cmake_path(controls['cargo']), '-DMAG_INPUT_RUSTC=' + cmake_path(controls['rustc'])]
-        command('configure-' + name, cmake, '-S', workspace, '-B', workspace / build, *common,
-                '-DMAG_IMAGE=' + image, '-DRECOMP_DIR=' + cmake_path(paths[name]), '-DSPU_DIR=' + cmake_path(paths[spu]), *extra)
-        command('build-' + name, cmake, '--build', workspace / build, '--target', 'MagRecomp', '--parallel', config.get('jobs', 2))
-    # CMake's POST_BUILD provenance command writes adjacent .receipt.json files;
-    # no standalone fabricated receipt is produced by the installer.
-    return plan
+    return common, cmake_path

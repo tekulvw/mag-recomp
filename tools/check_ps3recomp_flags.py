@@ -56,7 +56,7 @@ CMAKE_GLOBS = ('CMakeLists.txt', 'cmake/*.cmake')
 
 NAME = r'[A-Z][A-Z0-9_]*'
 C_SETTERS = ('setenv', '_putenv_s', '_wputenv_s', 'SetEnvironmentVariableA', 'SetEnvironmentVariableW',
-             'export_variable', 'set_env', 'set_env_utf8')
+             'export_variable', 'export_utf8_variable', 'set_env', 'set_env_utf8')
 _C_STRING = r'(?:L|@)?"((?:\\.|[^"\\\n])*)"'
 C_PATTERNS = (
     # A setter call: setenv("NAME", value, ...)

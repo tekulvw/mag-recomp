@@ -1,0 +1,99 @@
+/* The game controls adapter's guest layout for the retail 2.12 engine image (ELF sha256
+ * 705a6ec6...a2b3), for on-foot gameplay (docs/native-controls.md, section 2.4). Include it only
+ * through mag_game_controls_layout.h. Every value was qualified on the 2.12 image itself: fixed
+ * objects through statement-aligned twins of the v1.0 functions that load them, vtables by their
+ * class identities, offsets by the 2.12 statements that read them. The lifted seams and their pins
+ * are tools/v212_controls_hooks.py.
+ *
+ * Not qualified, so left native on 2.12: the UI manager's packages and elements (no UI routes; the
+ * 2.12 UI keeps its packages in a list and its elements in pointer arrays), aim assist (its record
+ * grew) and button prompts. The adapter's assist and prompt seams are not installed there.
+ *
+ * Two parts, each included once, as in the v1.0 table. */
+#ifndef MAG_GAME_CONTROLS_LAYOUT_V212_SCALARS
+#define MAG_GAME_CONTROLS_LAYOUT_V212_SCALARS
+// UI routes (5.4, 5.5) are not qualified for this image.
+#define MAG_GAME_CONTROLS_UI_ROUTES 0
+#include "mag_game_controls_mouse_aim.h"
+#include <cstdint>
+
+namespace mag_guest {
+// ---- Fixed objects (2.1) ----
+constexpr uint32_t ObjectManager = 0x01784290, ActorPoolPointer = 0x01680370;
+constexpr uint32_t InputManager = 0x01789360;
+constexpr uint32_t PauseState = 0x0171F110, ProcessingState = 0x01705F20;
+// The UI handler is known by its vtable alone (no UI manager address is qualified).
+constexpr uint32_t UiHandler = 0;
+constexpr uint32_t ObjectManagerLocalActor = 0x44;
+constexpr uint32_t ActorPoolSlots = 0x28;
+constexpr uint32_t InputManagerHandlers = 0x2C, InputManagerChannels = 0x7F0;
+constexpr uint32_t PauseStatePaused = 0xBD0;
+constexpr uint32_t ProcessingCurrent = 0x368, ProcessingDeferred = 0x36C;
+
+// ---- Vtables, descriptors and movement states (2.2) ----
+constexpr uint32_t BaseHandlerVtable = 0x0154A5B0;
+// 2.12 handler vtables have one more slot before the update descriptor.
+constexpr uint32_t HandlerUpdateSlot = 0xC, HandlerCallbackSlot = 0x10;
+// The 2.12 state ids are assigned at run time, not qualified here: states are named by vtable.
+constexpr bool StateIdsQualified = false;
+constexpr uint8_t PreSpawnStateId = 0;
+constexpr uint32_t PreSpawnStateVtable = 0x01562DD0;
+constexpr uint8_t AwaitingSpawnStateId = 20;
+constexpr uint32_t AwaitingSpawnStateVtable = 0x01562200;
+constexpr uint8_t DownedStateId = 7;
+constexpr uint32_t DownedStateVtable = 0x015635B0;
+constexpr uint32_t BaseUpdateEntry = 0x00325268, SharedToc = 0x015FC994;
+// Aim assist is not hooked on 2.12. The camera vtable and target are qualified; the assist record
+// offset is only estimated (its friction scale moved from camera +0x1A8 to +0x208).
+constexpr uint32_t CameraVtable = 0x01559B38;
+constexpr uint32_t CameraTarget = 0x2A0, CameraAssistRecord = 0x200;
+constexpr uint64_t BasicYawCaller = 0x00575684, SprintYawCaller = 0x0059CD44, SprintPitchCaller = 0x0059C6CC;
+// No register holds the actor at SprintPitchDamage on 2.12: the observed scope's actor is used.
+constexpr int SprintPitchDamageActor = -1;
+// The UI handler may be registered at most once.
+constexpr bool UiHandlerRegistered = false;
+// Change seats also reads Crouch/prone's keys while seated (2.3, 7.3 step 4): the seat HUD's Change
+// seats prompt is the Triangle picture, which names Crouch's key (12.5), and no prompt text names V here.
+constexpr bool SeatChangeOnStance = true;
+// The mouse drives a weapon seat's stick by its travel, lifted above the press threshold (7.5): a
+// field hospital turret's press threshold dropped every push of a slow mouse sweep, and a fast sweep
+// was clipped at full stick (2.3).
+constexpr bool WeaponSeatMouseTravel = true;
+
+// ---- Record fields (2.2) ----
+constexpr uint32_t ActorYawInput = 0x184, ActorYawRequest = 0x188, ActorPitchInput = 0x18C;
+constexpr uint32_t ActorController = 0x590, ActorLogic = 0x594, ActorState = 0x670, ActorRemote = 0x6B8;
+constexpr uint32_t StateId = 0x10;
+constexpr uint32_t HandlerList = 4, HandlerPriority = 0x38, HandlerSlot = 0x3C, HandlerEnabled = 0x40;
+constexpr uint32_t HandlerFixedMask = 0x44, HandlerMappedMask = 0x48;
+constexpr uint32_t ControllerHandler = 12;
+constexpr uint32_t PadConsumed = 0x80;
+constexpr uint32_t RecordToken = 0, RecordBinding = 4, RecordTuning = 8, RecordTuple = 0x0C;
+constexpr uint32_t TuningCurve = 4, TuningLow = 8, TuningHigh = 0x0C, TuningEpsilon = 0x10, TuningThreshold = 0x14,
+                   TuningPress = 0x18, TuningGap = 0x1C, TuningRepeat = 0x20, TuningInterval = 0x24,
+                   TuningRefocus = 0x28;
+// The v1.0 clean assist record words; unused on 2.12 (no assist seam), kept so the readers compile.
+constexpr uint32_t AssistWordB = 4, AssistScale = 8, AssistVector = 0x30, AssistWeight = 0x3C;
+}  // namespace mag_guest
+#endif  // MAG_GAME_CONTROLS_LAYOUT_V212_SCALARS
+
+#if defined(MAG_GAME_CONTROLS_LAYOUT_TABLES) && !defined(MAG_GAME_CONTROLS_LAYOUT_V212_TABLES)
+#define MAG_GAME_CONTROLS_LAYOUT_V212_TABLES
+namespace {
+constexpr uint32_t ActorVtables[] = {0x01539278, 0x01560CB0};
+constexpr uint32_t ControllerVtables[] = {0x01560948, 0x015609B0};
+constexpr uint32_t LogicVtable = 0x01560B30;
+
+struct MouseState {
+    uint8_t id;
+    uint32_t vtable;
+    MagMouseAimState aim;
+};
+// The v1.0 ids, for the census only: StateIdsQualified is false, so the vtable decides.
+constexpr MouseState MouseStates[] = {
+    {1, 0x01563D68, MagMouseAimState::Basic}, {11, 0x015631C0, MagMouseAimState::Basic},
+    {18, 0x01563B70, MagMouseAimState::Prone}, {23, 0x01561CC0, MagMouseAimState::Sprint}};
+// The UI handler: its vtable and the update descriptor at its HandlerUpdateSlot.
+constexpr uint32_t UiHandlerVtable = 0x0154B758, UiUpdateDescriptor = 0x015AD828, UiUpdateEntry = 0x00CDE9F4;
+}  // namespace
+#endif  // MAG_GAME_CONTROLS_LAYOUT_TABLES

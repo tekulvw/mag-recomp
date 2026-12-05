@@ -1,0 +1,7 @@
+# Bounded overlap for native objective interruption
+
+Continue the independent 2.12 Windows owner with one explicit operation: `overlap FIRST SECOND LEAD_MS OVERLAP_MS`. Insert the first ordinary key, add the distinct second key after the lead, and release every inserted key when the overlap ends or focus is lost. Combined duration is at most five seconds; held keys/modifiers and foreign focus pause before insertion. No navigation loop, game-memory editing, binding/default changes or inherited driver.
+
+Use actual invented-window Raw Input checks for both physical scan codes, lead/total timing, both releases on focus loss, invalid durations/keys, and foreign-target rejection. Verify the standalone owner command route before native adoption. Keep the existing one-key operation and normal owned close/deadline behavior. Nine affected actual-PC checks passed after the missing API regression failed; ordinary CI follows before source integration.
+
+The live Escalation sequence is partial E then overlapping backward movement before three-second activation, fresh position/prompt observation and return, then ordinary E3.2 and twenty-second secured observation. Server journal must attribute the actual interruption reason and rewards to the current human. A prompt change or local key queue count alone is insufficient. Keep original server configuration and both-DLC package unchanged. Server readiness and a fresh bounded lease precede every native run.

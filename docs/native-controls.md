@@ -36,6 +36,12 @@ time; the hooks then cost one null check each.
 
 ## 2. Guest interface facts
 
+The addresses, vtables, descriptors, caller return addresses and record offsets below are kept in
+one layout table per engine image. For retail v1.0 that is
+`src/game_controls/mag_game_controls_layout_v1.h`, and `mag_game_controls_layout.h` selects the
+table of the image being built. Another image gets its own table, qualified with its own evidence,
+and never falls back to the v1.0 values: retail 2.12 has one for on-foot gameplay (2.4).
+
 ### 2.1 Fixed objects
 
 | Name | Address | Fields used |
@@ -319,6 +325,58 @@ player's contract gives Cycle weapons, Cycle equipment, Strafe left and Strafe r
 *drive handler*: a driver's. 7.2 to 7.5 give their rules: keyboard
 and mouse stand in for the pad there, as a controller's buttons and stick reach them.
 
+**Change seats on Crouch's keys (retail 2.12).** A hosted Domination match on retail 2.12
+(Windows, 2026-11-30) spawned a S.V.E.R. player seated in a field hospital, an emplacement. The
+local player had movement state id 14 under the 2.12 seat state's vtable (`0x01562890`), outside
+the mouse look table. A registered handler watched the look channels and one more channel, so it was
+a seat handler, and the poll attached on foot with the mouse locked, as in a v1.0 seat. The player's
+handler watched Change seats on the Triangle's channel beside Crouch/prone, as in v1.0. The seat's
+HUD showed "EXIT" and "CHANGE SEATS" beside the Circle and Triangle pictures, which 12.5 labels with
+Interact's and Crouch's keys (E and C). E (Interact) and a controller's Triangle each sent a seat
+request; C sent none, because Crouch's keys pressed only Crouch there, and Change seats read V.
+So on retail 2.12, while the player is seated, the keys bound to Crouch/prone also press the
+player's own Change seats (`mag_game_controls_seated_alias`, gated by the layout table's
+`SeatChangeOnStance`), as the console's Triangle presses both. Crouch still reads them, as it reads
+the Triangle, and V keeps working. On foot, and once the seat's handler is gone, C presses Crouch
+alone. v1.0 keeps its rule (`SeatChangeOnStance` off): its seat prompts were not checked for this.
+
+**A gunner's seat (retail 2.12).** In the same match the player changed from the field hospital's
+passenger seat to its gunner's seat (seat 0: a minigun and rockets with a gunsight view). The census
+showed the same seat state (id 14, `0x01562890`) and two seat handlers: the passenger seat's free
+look (its own tokens on the four look channels and two on L3) and the turret's (its own tokens on
+the four look channels and one each on R1 and R2). That is the same pair of handlers as a v1.0
+turret seat, and the adapter classes both as seat handlers. The `trace look` lines showed
+`mouse_eligible=0`, `stick_look` and `seated` on every update: mouse look (7.5) stays off in every
+seat, on v1.0 too, because the seat state is outside the mouse look table. Instead, the mouse drives
+each seat handler's right stick (7.5, stick look). A 500-count horizontal move over 13 polls
+turned the gunsight about 2 degrees. Holding the keyboard key for the right stick turned it
+further. The mouse pushed the stick about half way, below the full-stick rate, for about a third of
+a second. A seat turns at its own rate for that deflection, so how far a turret turns for a given
+mouse move depends on that rate. It also depends on whether the turret acts on a deflection below
+its controls' press threshold, which the gesture engine reports as idle (7.3 step 9). `trace seat
+look` (section 4) records both for each seat handler. The server owns the turret's aim on retail
+2.12 and returns it after a turn, a separate issue.
+
+A later run measured them on the same turret (Baku, seat 0). Its look controls' tuning record has a
+press threshold of 0.30 (low 0.10, high 0.90, curve 0). Holding the right stick's key for 2 s turned
+it 10 to 15 degrees, so it seemed to turn about 5 to 7 degrees a second at full stick. A slow sweep of 400
+counts over about 1 s pushed the stick 30 times, at most 0.16, so every push was below the
+threshold. That was 0.094 stick-seconds, and the turret turned 1 or 2 degrees. A fast sweep of 800
+counts in 8 steps pushed fully 6 times but owed more than a full push could give: 0.153
+stick-seconds, 3 or 4 degrees. So on retail 2.12 a weapon seat reads the mouse's travel rather than
+its speed, each push lifted above the press threshold (7.5, `WeaponSeatMouseTravel`). A *weapon
+seat handler* is a seat handler that also watches the button the player's contract gives Fire: the
+turret's does (R1), and a passenger seat's free look does not, so it keeps the speed stick. v1.0
+keeps the speed stick everywhere: its turrets were not measured.
+
+The first tuning of that rule took the key measurement for the turret's rate, and it was wrong
+(the server returning the turret's aim probably held it back). With it, a slow 400-count sweep
+over about 1 s gave about 2.4 stick-seconds, all at full stick. The turret turned about 45 degrees
+by the time the mouse stopped and another 35 to 45 over the next 2 s. A fast sweep of 800 counts in
+8 steps gave about 5.3 stick-seconds and turned it 150 degrees or more, the last of it about 4 s
+after the mouse stopped. That puts its rate at about 40 degrees per second at full stick. The rule was retuned to that rate (7.5), and its carry now
+ends at most 0.25 s after the mouse stops.
+
 **Catalog revision 3** retires the command screen action (`0xC6DCD89F`, commandscreen): the game
 watches it on the Select button, so its token is an alias of Select and Tab presses it, as the
 controller's Select does. Upgrading a revision 2 profile moves Confirm from Return to X and Bleed
@@ -370,6 +428,55 @@ Look tokens (the four look-axis channels): `0xC8A3E21D` (turnleft), `0x941734A2`
 
 The catalog, default bindings and profile validation live in `mag_game_controls_catalog.{h,cpp}`.
 
+### 2.4 Retail 2.12 (on-foot)
+
+The retail 2.12 engine image (ELF SHA-256 `705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3`)
+has its own table, `src/game_controls/mag_game_controls_layout_v212.h`, for on-foot gameplay. Each
+value was qualified on the 2.12 image: fixed objects through the 2.12 statements that load them in
+functions whose statements align with the v1.0 ones, vtables by their class identities, offsets
+by the 2.12 statements that read them. Values not listed here are the v1.0 ones, re-checked.
+
+| Name | 2.12 address or offset | v1.0 |
+| --- | --- | --- |
+| Object manager | `0x01784290` (`+0x44` local actor handle) | `0x01FB3D90` |
+| Actor pool pointer | `0x01680370` (actor `i` at `pool+0x28+4*i`) | `0x01D39078` |
+| Input manager | `0x01789360` (handler list `+0x2C`, channel values `+0x7F0`) | `0x01FB8E60`, `+0x7E0` |
+| Pause state | `0x0171F110`, u32 at `+0xBD0` | `0x01DC8100`, `+0x9C0` |
+| Input processing state | `0x01705F20`, `+0x368` handler, `+0x36C` deferral flag | `0x01DB3B18`, `+0x2F0`, `+0x2F4` |
+| Actor remote flag | actor `+0x6B8` | `+0x6B4` |
+| Base handler vtable | `0x0154A5B0`; update descriptor at vtable `+0xC` (`0x00325268`, TOC `0x015FC994`), control callback at `+0x10` | `0x01A57350`, `+8`, `+12` |
+| Actor vtables | `0x01539278`, `0x01560CB0` | |
+| Controller vtables | `0x01560948`, `0x015609B0` | |
+| Logic vtable | `0x01560B30` | |
+| Basic, jump/fall, prone, sprint states | `0x01563D68`, `0x015631C0`, `0x01563B70`, `0x01561CC0` | |
+| Pre-spawn, awaiting-spawn, downed states | `0x01562DD0`, `0x01562200`, `0x015635B0` | |
+| UI handler | vtable `0x0154B758`, update descriptor `0x015AD828` = (`0x00CDE9F4`, TOC) | |
+
+Differences in behaviour, all of them fail-closed toward the native path:
+
+- **State ids.** The 2.12 states take their ids at run time, so the table does not qualify them:
+  a movement state is named by its vtable alone. The census (section 4) prints the ids.
+- **No UI routes.** The 2.12 UI keeps its packages in a list and its elements in pointer arrays;
+  that layout is not qualified. So 5.4 is only "not paused": gameplay is allowed with no routes,
+  and no HUD element takes host input. 5.5 lists the registered handlers only: the UI handler is
+  known by its vtable and update descriptor, is not listed, and may be registered once at most.
+  In-match menus keep the rules that need no UI reading: a disabled player handler, the spawn
+  screens' states (8.2) and a menu holding look (7.2) leave the keyboard pad live.
+- **Aim assist and button prompts stay native.** The 2.12 assist record grew and the prompt seam
+  is not matched, so neither has a seam (3.1): assist stays on for keyboard and mouse, and text
+  prompts keep the game's button names. The picture prompts of 12.5 read no guest layout (the
+  renderer recognizes the four icon textures), and a 2.12 seat HUD showed them labelled with keys.
+- **Change seats on Crouch's keys** while seated (2.3, `SeatChangeOnStance`): the seat HUD's Change
+  seats prompt is the Triangle picture, which names Crouch's key.
+- **Mouse travel in a weapon seat** (2.3, 7.5, `WeaponSeatMouseTravel`): a measured turret's press
+  threshold dropped every push from a slow sweep, and a fast sweep was clipped at full stick, so a
+  weapon seat reads the mouse's travel (0.9 stick-seconds a radian, at most 0.25 owed), each push
+  lifted above the threshold.
+- **Sprint pitch damage** has no register holding the actor (3.1); the observed sprint pitch rate
+  scope already names it.
+- Builds: Windows and Linux only. The macOS desktop capture comes with MAG Settings, which the 2.12
+  build does not have yet, so configuring `MAG_GAME_CONTROLS` there fails.
+
 ## 3. Seams
 
 The hook stage `controls` of `tools/render_hooks/prepare.py` adds one guarded call per seam to the
@@ -418,6 +525,32 @@ consumer when `lr` is `0x00676D78`.
 The stage also pins, without changing them, three UI functions whose behaviour the eligibility
 rules in section 5 depend on (`002726B8`, `0026F91C`, `0023F108`).
 
+### 3.1 Retail 2.12 seams
+
+`tools/v212_controls_hooks.py` prepares a 2.12 lift (by the `lifter-ppu-v212` lifter) with the same
+events, pinned by the SHA-256 of each 2.12 lifted body. Its record `v212_controls_hooks` is what
+`MAG_GAME_CONTROLS` checks on a 2.12 build. Registers are those of the table above unless stated.
+
+| Event | 2.12 function | Seam |
+| --- | --- | --- |
+| `OuterEnter` / `OuterExit` | `000190D4` | entry/exit |
+| `PollEnter` / `PollExit` | `0032C670` | entry/exit (the poll's body after its prologue, entered once per poll) |
+| `SampleSeal` | `0032C670` | point, after label `0032CAF8`, where every pad-reading path joins |
+| `HandlerEnter` / `HandlerExit`, `ControlLoop`, `ControlRecognize`, `ControlCallback` | `00325268` | entry/exit; after label `00325314`; before the call returning to `00325384` (continuation `0032543C`); before the event-bits store at r29 `+0x18` |
+| `HandlerRemove` | `00322FAC` | entry/exit, entry r4 handler |
+| `HandlerDestroy` | `0032B308`, `0032D51C` | entry/exit |
+| `HandlerConstruct` | `003272F8` | entry/exit |
+| `HandlerAdd` | `00322248` | entry/exit |
+| `HandlerRefresh` | `00325834` | entry/exit (also the base vtable's `+8` slot on 2.12) |
+| `ActorEnter` / `ActorExit`, `Prepare` | `00575DA4` | entry/exit; after the call returning to `00575F68` |
+| `YawRateEnter` / exit, `YawDamage` | `00575320` | entry/exit; before f31 is scaled by the damage multiplier in f1 |
+| `SprintPitchRateEnter` / exit, `SprintPitchDamage` | `00525474` | entry/exit; before f31 is scaled by f1. No register holds the actor |
+| `BasicYaw`, `BasicPitch` | `0056BEF8` | before the first read of the yaw request (f13 from r3 `+0x188`); before the magnitude of the pitch request f31 is taken (r31 actor, f1 damage multiplier) |
+| `SprintPitch`, `SprintYaw` | `0059C684` | before the calls returning to `0059C724` and `0059C744` |
+
+Caller return addresses on 2.12: basic yaw `0x00575684`, sprint yaw `0x0059CD44`, sprint pitch
+`0x0059C6CC`. No assist or prompt seam is installed, and no UI function is pinned.
+
 ## 4. Runtime lifetime
 
 - `prepare` (extension callback, before guest allocation): when enabled and a preferences path is
@@ -458,7 +591,15 @@ natively).
 nothing changes behaviour. About once a second while handlers update, `trace look` counts how far
 mouse look got: handler updates, gameplay eligibility, look held by a menu, mouse eligibility,
 frames with motion and their summed counts, prepared and latched frames, look consumer seams run,
-nonzero displacements consumed, and the mouse-lock requests made (on and off). Every five seconds,
+nonzero displacements consumed, and the mouse-lock requests made (on and off). After each, one
+`trace seat look` line per seat handler (2.3) gives what that handler's own look controls were
+given: the handler, the channels it watches (as a mask), the records left to the game (`native`),
+the records the adapter recognized (`reads`), and the recognitions with a deflection from the mouse
+(`mouse`) and from keys or a controller (`other`). Each count is followed by its stick-seconds, the
+deflection summed over the poll intervals, so a seat turns that many seconds at its own full-stick
+rate. The line also gives the largest deflection (`peak`), how many deflected recognitions were held
+down or stayed below the control's press threshold (`down`, `below_threshold`), and the last look
+control's tuning record (curve, low, high, threshold). Every five seconds,
 `trace cost` gives the owner thread's update ticks, its hook calls per tick, the time spent in the
 hooks per tick, and each event above 2% of that time (by its number in `MagControlsHook`). The
 desktop backends add their own lines (section 8.1).
@@ -631,9 +772,13 @@ Events (each returns false and does not need the update-tick scope):
 - `HandlerAdded`: pop. A pending addition for the same lifetime becomes ready when the returned r3
   is the handler, its registration count is now one and its removal is known not pending;
   otherwise it is dropped.
-- `HandlerRefresh`: if the handler is the owner's handler, not tombstoned, and has no ready pending
-  addition, cancel ("native control map changed; waiting for fresh input"). Push the pending
-  addition (or an empty one).
+- `HandlerRefresh`: when the innermost open addition scope is for this handler on the input manager
+  with the pending addition's lifetime, the pending addition is not yet ready, the handler's
+  registration count is one and its removal is known not pending, the addition becomes ready: the
+  add listed the handler and refreshes it before returning (retail 2.12 does; v1.0 refreshes only
+  after the add returns, so no addition scope is open then). Then, if the handler is the owner's
+  handler, not tombstoned, and has no ready pending addition, cancel ("native control map changed;
+  waiting for fresh input"). Push the pending addition (or an empty one).
 - `HandlerRefreshed`: pop. When the popped scope was ready and the pending addition is still ready
   with the same lifetime: if the registration count is one and removal is known not pending, the
   handler is no longer tombstoned. Drop the pending addition.
@@ -751,7 +896,9 @@ Returns false (the game recognizes the control itself) unless every step below a
 4. While the player is downed (2.2), on the owner's handler, an action with a downed alias (Bleed
    out, whose alias is Confirm, 2.3) that has no offer of its own is recognized as its alias when
    the alias has an offer, or when the recognition entry of `n` last used the alias (so a press
-   finishes on the action it began on). On a seat handler a non-system action with a *seat alias*
+   finishes on the action it began on). Where the layout table sets `SeatChangeOnStance` (retail
+   2.12, 2.3), while the player is seated, the owner's Change seats is treated the same way with
+   the alias Crouch/prone (`mag_game_controls_seated_alias`). On a seat handler a non-system action with a *seat alias*
    is treated the same way: Cycle weapons, on R2 (a turret's secondary weapon), has the alias Aim
    (`mag_game_controls_seat_alias`), so the right mouse button fires it as well as R2's own keys.
    On a drive handler a non-system action with a *drive alias* is treated the same way: Cycle
@@ -890,8 +1037,14 @@ recognition was most of the adapter's per-frame cost, section 10.)
   no longer current cancels. The actor register (r3, or r31 for basic pitch) must be the actor,
   else nothing happens. Consume the latch for the site with f1 as the basic pitch modifier. A
   nonzero result is added to: the actor's yaw request (basic yaw; read then write, failure is an
-  error), f31 (basic pitch) or f1 (sprint yaw and pitch). A result that would leave the finite
-  single-precision range is an error.
+  error), f31 (basic pitch) or f1 (sprint yaw and pitch).
+  **Bounds.** The adapter never writes a value it cannot bound. A damage modifier outside [0, 16]
+  is no modifier (the register did not hold one): that sample is not delivered at the site. One
+  sample's displacement at one site is clamped to plus or minus half a turn (pi radians). When the
+  game's value at the site is not finite or exceeds 10^6 in magnitude, it is no angle or rate the
+  mouse can turn: the adapter leaves it exactly as it is, drops the displacement, does not cancel,
+  and prints once per site and session `[game-controls] mouse look left the <site> value alone:
+  ...` with that value (and counts it as `unusable` in `trace look`).
 - `ActorExit` back to depth zero: when the actor-scope owner exists, the frame is valid and the
   owner still matches, observe every gameplay receipt (`mag_controls_observe`). Then clear gameplay
   receipts, cancel the latch and drop the actor-scope owner.
@@ -914,6 +1067,37 @@ from a controller. Once per poll, when the sample attaches (7.2 step 3):
 The deflection goes to the recognizer (7.3 step 9) as the control's value, so the game sees a
 stick pushed that far. The mouse lock stays on in a seat (7.2 step 5), and the mouse is accepted as
 the look device, so a controller's stick takes over again when it moves.
+
+**Mouse travel in a weapon seat.** Where the layout table sets `WeaponSeatMouseTravel` (retail
+2.12, 2.3), a weapon seat handler's own look controls read the mouse's travel instead:
+
+- Each poll, the frame's motion converted as above is owed to the seat. Each radian of yaw or pitch
+  adds 0.9 stick-seconds to that axis. Each axis's debt is kept within ±0.25 stick-seconds, and
+  travel beyond that is dropped, so the seat stops turning at most 0.25 s after the mouse stops.
+  Moving the mouse sets the axis's direction.
+- Each poll pays the debt at up to full stick: the deflection is the debt divided by the poll
+  interval (above), clamped to [-1, 1], and the deflection times the interval is taken off the debt.
+  A deflection below the *lift* is never given. The lift is just above the press threshold of the
+  seat's look controls, 0.02 above the threshold the seat's look controls last showed (none before
+  they are first read). A smaller debt waits until it is more than half a lifted push, and is then
+  paid as one lifted push. The difference stays owed, against the motion, so slow sweeps pay what
+  they owe on average.
+- A debt against the axis's direction that is no larger than a lifted push over the longest
+  interval is such a remainder: it waits for motion that way instead of pushing back. A larger
+  debt is paid even against the direction, so turning back first pays the turn still owed.
+- When stick look is off, or no weapon seat handler was found in the previous poll, the debts are
+  cleared. A seat change or a dismount leaves nothing owed.
+- In recognition (7.3 step 9) the seat's look controls read the axis's deflection, as above. A
+  nonzero value below the record's own press threshold (before the lift is known) is lifted to 0.02
+  above it.
+
+The rate was chosen from the measured turret (2.3). At about 40 degrees per second, a 1000-count
+sweep at the default sensitivity (1 radian) gives 0.9 stick-seconds, about 36 degrees, and a
+400-count sweep 0.36, about 14. A sweep paid as it is made never reaches the cap: 1000 counts over
+1 s owes 0.9 stick-seconds a second, under full stick. A faster sweep turns the turret at full
+stick while it lasts, and then for at most another 0.25 s. A flick of 1000 counts in 0.1 s turns it
+about 0.35 stick-seconds, about 14 degrees. The player's sensitivity scales the travel, as it
+scales hip mouse look.
 
 ### 7.6 Aim assist (KBM)
 
@@ -1313,7 +1497,12 @@ Evidence for the default (the rule for in-repository code on by default, AGENTS.
 
 Synthetic only: tests build a fake big-endian guest memory with the records of section 2, drive the
 adapter through seam events with a fake PPU register file, and check published tuples, register
-writes and engine calls. No test uses game files or lifted code.
+writes and engine calls. No test uses game files or lifted code. The synthetic world uses the v1.0
+table; the seat scenario also runs in a second build with `MAG_GAME_CONTROLS_TEST_SEAT_STANCE`, which
+turns on the 2.12 rule `SeatChangeOnStance` (2.3) in that table, so both settings of the rule are
+checked. The weapon seat scenario does the same with `MAG_GAME_CONTROLS_TEST_WEAPON_SEAT`, which
+turns on `WeaponSeatMouseTravel` (7.5); it paces its polls 0.1 s apart, the longest interval the
+conversion assumes, so each push is exact.
 
 The desktop capture core runs against a fake window system and a fake engine
 (`tests/test_player_desktop_capture_core.py`). The SDL backend runs against a real SDL event queue

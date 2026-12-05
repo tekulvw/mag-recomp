@@ -4,6 +4,19 @@ import os
 import sys
 
 
+TOOL_TITLE = 'MAG local preparation and research tool'
+TOOL_DESCRIPTION = (
+    'Inspect supported MAG game files, verify update and DLC inputs, and build a '
+    'separate installation for personal use. Preparation preserves your original '
+    'files and records the inputs used. Research references document package '
+    'provenance and version history.'
+)
+LOCAL_FILES_NOTICE = (
+    'Supply game, update and DLC files locally. The installer does not download '
+    'game content. Project source and build tools may be downloaded separately.'
+)
+
+
 def default_cache() -> Path:
     if sys.platform == 'win32':
         return Path(os.environ.get('LOCALAPPDATA', str(Path.home() / 'AppData/Local'))) / 'MAG Installer/Cache'
@@ -43,6 +56,12 @@ def space_summary(summary):
 
 def format_event(event: dict) -> str:
     name = event.get('event', 'progress')
+    if name == 'v212-prepared':
+        guide = event['decryption']
+        return '\n'.join(['2.12 data prepared.',
+                          f"Installation: {event['installation']}",
+                          f"Decryption workspace: {event['decrypted_directory']}",
+                          guide['message'], *guide['commands']])
     if name == 'stage-start':
         return {'validate': 'Checking input version', 'acquire': 'Preparing pinned tools',
                 'generate': 'Generating local files', 'build': 'Building locally',
@@ -70,6 +89,8 @@ def format_event(event: dict) -> str:
         return 'Local build complete. Open the output folder to inspect the result.'
     if name == 'publish-start':
         return 'Finishing output'
+    if name == 'local-copy':
+        return f'Copying local update {event["name"]}: {size_text(event["bytes"])} / {size_text(event["total"])}'
     if 'download' in name:
         received = event.get('bytes', event.get('received', event.get('downloaded', 0)))
         return f'Downloading {event.get("tool", "tools")}: {size_text(received)}' + (f' / {size_text(event["total"])}' if event.get('total') else '')

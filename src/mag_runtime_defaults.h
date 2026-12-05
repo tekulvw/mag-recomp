@@ -102,6 +102,18 @@ inline int mag_apply_runtime_defaults()
              // interleaved rounds (42.99 to 43.98, 42.99 to 43.995, 42.635 to 43.99),
              // every run clean.
              Setting{"PS3RECOMP_MFC_FAST", "1"},
+#if defined(MAG_RETAIL_V212)
+             // Retail 2.12 only: the RSX waits at NV406E SEMAPHORE_ACQUIRE until the
+             // label matches, as the hardware does, with a 100 ms bound per acquire.
+             // 2.12 adds SPU Edge MLAA, and the RSX waits for those jobs through an
+             // acquire; the runtime consumes acquires at once by default, so the final
+             // composite sampled the MLAA buffer mid-flight (misplaced 128x128 tiles in
+             // the top left of gameplay frames). With both set the tiles are gone
+             // (Windows Training). v1.0 has no SPU MLAA and never sets them
+             // (docs/retail-v2.12-branch.md, "RSX semaphore acquires").
+             Setting{"GCM_SEMA_ACQUIRE", "1"},
+             Setting{"GCM_SEMA_ACQUIRE_MS", "100"},
+#endif
 #if defined(_WIN32) || defined(__linux__)
              // The runtime's native WWS job manager (fork #150, clean-room from a
              // behavioural specification) runs MAG's Main-instance SPURS job lists in
@@ -205,6 +217,12 @@ inline int mag_apply_runtime_defaults()
              // Metal records draws on a second thread while the FIFO walker keeps
              // walking (macOS Training +9.8%).
              Setting{"PS3RECOMP_RSX_ENCODE_THREAD", "1"},
+#endif
+#if defined(MAG_RETAIL_V212)
+             // Retail 2.12 only: every entitlement and upgrade license the game asks
+             // about by ID is owned (fork #207; docs/retail-v2.12-branch.md,
+             // "Entitlements"). Not a performance switch; v1.0 builds never set it.
+             Setting{"PS3RECOMP_NP_ENTITLEMENTS", "*"},
 #endif
          }) {
         if (std::getenv(setting.name)) continue;

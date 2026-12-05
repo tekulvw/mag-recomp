@@ -24,16 +24,19 @@ _STABLE = r'(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)'
 
 
 def target_update_options(runtime):
-    """Translate this source's supported installed target into normal update arguments.
-
-    Target-aware installer branches must extend this boundary and forward their existing
-    `retail_target` argument; an unknown target must never become the default v1 build.
-    """
-    for field in ('target', 'retail_target'):
-        if runtime.get(field) not in (None, 'v1'):
-            raise InstallerError(f'This installer cannot update the installed {runtime[field]!r} target. '
+    """Keep installed target identity while normal update recovers its remembered inputs."""
+    targets = set()
+    for field in ('target', 'retail_target', 'content_profile'):
+        value = runtime.get(field)
+        if value is None:
+            continue
+        if not isinstance(value, str) or value not in ('v1', 'retail-v1.0', 'retail-v2.12'):
+            raise InstallerError('This installer cannot update the installed target. '
                                  'Use an installer supporting that target. Nothing was changed.')
-    return {}
+        targets.add('retail-v1.0' if value == 'v1' else value)
+    if len(targets) > 1:
+        raise InstallerError('The installed target metadata conflicts. Nothing was changed.')
+    return {'retail_target': 'retail-v2.12'} if targets == {'retail-v2.12'} else {}
 
 
 def _installed(root, output, from_version, expect_version, expect_source):
@@ -104,7 +107,7 @@ def verify_previous_snapshot(output, host, version, receipt_sha256, token=None):
     ordinary_parents(updating.runtime_path(app, host).parent)
     ordinary_parents(updating.receipts_folder(app, host))
     ordinary_parents(updating.supervisor_path(app, host).parent)
-    updating.verify_app(app, host, output, token)
+    updating.verify_app(app, host, kept if record['game'] else output, token)
     return app
 
 

@@ -34,6 +34,10 @@ in a match. Unchosen, the installer passes neither, and builds, outputs and rece
   The settings window's own process never starts it.
 - With `MAG_VOICE=ON` the launcher image gets no service, only `MAG_PLAYER_VOICE_SUPPORTED` for the
   settings windows (they run in both images), so their Voice rows are live.
+- The experimental retail 2.12 build (`-DMAG_RETAIL_TARGET=retail-v2.12`) accepts `MAG_VOICE=ON` too,
+  because the service binds no title address. With `MAG_GAME_CONTROLS` (2.12 on-foot table, Windows
+  and Linux) push to talk is on K; without it the build is receive-only (and the lab modes). The installer does not offer it for 2.12 until a
+  game run confirms it ([retail-v2.12-branch.md](retail-v2.12-branch.md#ported-extensions)).
 
 ## Push to talk (the player mode)
 

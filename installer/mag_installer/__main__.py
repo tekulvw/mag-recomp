@@ -10,6 +10,7 @@ from .distribution import bundle
 from .model import InstallerError, Profile, host_key
 from .pipeline import install
 from .safety import Cancellation, Cancelled, validate_inputs
+from .ux import TOOL_TITLE, TOOL_DESCRIPTION, LOCAL_FILES_NOTICE
 
 
 def resource_root():
@@ -34,7 +35,7 @@ def main(argv=None):
     if sys.version_info < (3, 11):
         print('MAG installer source requires Python 3.11 or newer. Use a supported Python or a bundled player release.', file=sys.stderr)
         return 2
-    parser = argparse.ArgumentParser(description='MAG player installer. Open the wizard for automatic tool downloads, local compilation and app packaging. Use wizard --synthetic for the labelled demonstration.')
+    parser = argparse.ArgumentParser(description=f'{TOOL_TITLE}. {TOOL_DESCRIPTION} {LOCAL_FILES_NOTICE} Open the wizard for local preparation and compilation; use wizard --synthetic for the labelled demonstration.')
     def presentation(command, suppress=False):
         mode = command.add_mutually_exclusive_group()
         default = argparse.SUPPRESS if suppress else None
@@ -57,6 +58,8 @@ def main(argv=None):
                         'RPCS3\'s --decrypt wrote beside its libsre.sprx; without it, firmware/libsre.prx next to PS3_GAME '
                         '(an update first uses the copy the installer keeps)')
     player.add_argument('--retry', action='store_true', help='Retry a matching failed or cancelled build in the same folder, retaining earlier logs')
+    player.add_argument('--target', choices=('retail-v1.0', 'retail-v2.12'), default='retail-v1.0', help='Explicit experimental 2.12 builds use a prepared installation and updated decrypted files')
+    player.add_argument('--decrypted-dir', type=Path, help='2.12 decryption workspace; defaults to the prepared installation name plus -decrypted')
     player.add_argument('--update', action='store_true', help='Require an existing MAG folder and update it in place '
                         '(the default whenever the folder already holds MAG)')
     player.add_argument('--cache', type=Path, help='Optional download cache override')
@@ -80,9 +83,16 @@ def main(argv=None):
     upgrade.add_argument('--restore-previous', action='store_true', help='Put back the version the last update replaced '
                          '(no build); the newer one is kept in its place')
     upgrade.add_argument('--cache', type=Path, help='Optional download cache override')
+    upgrade.add_argument('--target', choices=('retail-v1.0', 'retail-v2.12'), default=None,
+                         help='Keep the installed target unless an explicit migration target is selected')
+    upgrade.add_argument('--decrypted-dir', type=Path)
     upgrade.add_argument('--jobs', metavar='N', help='How many compile jobs run at once (1 to 64, or auto)')
     upgrade.add_argument('--voice', action=argparse.BooleanOptionalAction, default=None,
                          help='Build with or without voice chat; without either, the option this MAG was built with')
+    for command in (player, upgrade):
+        packages = command.add_mutually_exclusive_group()
+        packages.add_argument('--packages', dest='package_folder', type=Path, help='Local additional PKG folder (2.12 only); applied by filename, later packages replace earlier game data')
+        packages.add_argument('--no-packages', dest='package_folder', action='store_const', const='', help='Build without additional PKGs, including on an update')
     upgrade.add_argument('--from-version', help='Installed stable version bound to a supervisor update handoff')
     upgrade.add_argument('--expect-version', help='Exact release tag this frozen installer must provide')
     upgrade.add_argument('--expect-source', help='Exact release source revision this frozen installer must provide')
@@ -96,6 +106,12 @@ def main(argv=None):
     guide.add_argument('--source', type=Path, help='Check this game folder instead of the one found')
     guide.add_argument('--firmware', type=Path, help='Check this firmware module (libsre.prx) instead of the one found')
     guide.add_argument('--time-limit', type=float, default=None, help='Seconds to spend looking for RPCS3 (default 3)')
+    preparation = commands.add_parser('prepare-v212', help='Verify five local update files and prepare a separate 2.12 installation; no game-content downloads')
+    presentation(preparation, True)
+    preparation.add_argument('--disc', type=Path, required=True, help='Original BCUS98110 disc root containing PS3_DISC.SFB and PS3_GAME')
+    preparation.add_argument('--output', type=Path, required=True, help='New separate installation directory, or the same verified directory to reuse')
+    preparation.add_argument('--updates', type=Path, required=True, help='Local folder containing the original PKG and four PSARCs; game files are never downloaded')
+    preparation.add_argument('--cache', type=Path)
     reuse = commands.add_parser('build-cache', help='Show, limit or clear the build cache that lets later builds reuse earlier work')
     presentation(reuse, True)
     reuse.add_argument('--cache', type=Path, help='Installer cache folder (defaults to your user cache)')
@@ -171,18 +187,28 @@ def main(argv=None):
                 handlers[signum] = signal.signal(signum, lambda number, frame: token.cancel())
             output = args.output if args.output is not None else destination(args.parent)
             cache = args.cache or default_cache()
+            target_options = ({'retail_target': args.target, 'decrypted_dir': args.decrypted_dir}
+                              if args.target != 'retail-v1.0' else {})
+            if args.package_folder is not None:
+                if args.target != 'retail-v2.12':
+                    raise InstallerError('--packages and --no-packages require --target retail-v2.12.')
+                target_options['package_folder'] = args.package_folder
+            if args.decrypted_dir and not target_options:
+                raise InstallerError('--decrypted-dir requires --target retail-v2.12.')
             if args.update or player_build.update_plan(ROOT, output, cache) is not None:
                 # An existing MAG folder: update it in place instead of refusing it.
                 player_build.update(ROOT, output, cache, source=args.source, firmware=args.firmware, token=token,
-                                    events=report, jobs=args.jobs, voice=args.voice)
+                                    events=report, jobs=args.jobs, voice=args.voice, **target_options)
                 return 0
             if args.source is None:
                 raise InstallerError('Choose your game folder with --source to build a new MAG folder.')
             player_build.install(ROOT, args.source, output, cache, token=token, events=report, retry=args.retry,
                                  jobs=args.jobs, **({'voice': args.voice} if args.voice is not None else {}),
-                                 **({'firmware': args.firmware} if args.firmware is not None else {}))
+                                 **({'firmware': args.firmware} if args.firmware is not None else {}), **target_options)
             return 0
         if args.command == 'update':
+            if args.package_folder is not None and args.target != 'retail-v2.12':
+                raise InstallerError('--packages and --no-packages require --target retail-v2.12.')
             from . import player_build
             from .ux import default_cache, destination
             for signum in (signal.SIGINT, signal.SIGTERM):
@@ -214,7 +240,18 @@ def main(argv=None):
                 return 0
             player_build.update(ROOT, output, args.cache or default_cache(), source=args.source, firmware=args.firmware,
                                 token=token, events=report, jobs=args.jobs, voice=args.voice,
-                                restore_previous=args.restore_previous)
+                                restore_previous=args.restore_previous,
+                                **({'package_folder': args.package_folder} if args.package_folder is not None else {}),
+                                **({'retail_target': args.target} if args.target is not None else {}),
+                                **({'decrypted_dir': args.decrypted_dir} if args.decrypted_dir is not None else {}))
+            return 0
+        if args.command == 'prepare-v212':
+            from .v212_prepare import prepare
+            from .ux import default_cache
+            for signum in (signal.SIGINT, signal.SIGTERM):
+                handlers[signum] = signal.signal(signum, lambda number, frame: token.cancel())
+            prepare(ROOT, args.disc, args.output, args.cache or default_cache(), local_dir=args.updates,
+                    token=token, events=report)
             return 0
         if args.command == 'guide':
             from . import input_guide, rpcs3_detect

@@ -1,0 +1,138 @@
+/* The game controls adapter's guest layout for the retail v1.0 engine image: every fixed guest
+ * address, vtable, descriptor, caller return address and record offset the adapter reads
+ * (docs/native-controls.md, section 2). Include it only through mag_game_controls_layout.h, which
+ * selects the table of the image being built; another image gets its own table, qualified with
+ * its own evidence, never these values.
+ *
+ * Two parts, each included once: the scalars below for every unit, and the guest readers' vtable
+ * and element tables for the unit that defines MAG_GAME_CONTROLS_LAYOUT_TABLES (the readers). */
+#ifndef MAG_GAME_CONTROLS_LAYOUT_V1_SCALARS
+#define MAG_GAME_CONTROLS_LAYOUT_V1_SCALARS
+// UI routes (5.4, 5.5): the UI manager's packages and elements are qualified for this image.
+#define MAG_GAME_CONTROLS_UI_ROUTES 1
+#include "mag_game_controls_mouse_aim.h"
+#include <cstdint>
+
+namespace mag_guest {
+// ---- Fixed objects (2.1) ----
+constexpr uint32_t ObjectManager = 0x01FB3D90, ActorPoolPointer = 0x01D39078;
+constexpr uint32_t InputManager = 0x01FB8E60, UiManager = 0x01FB82C0;
+constexpr uint32_t PauseState = 0x01DC8100, ProcessingState = 0x01DB3B18;
+constexpr uint32_t UiHandler = UiManager + 0x28;
+// Object manager +0x44: the local actor handle (u16 index << 16 | u16 generation).
+constexpr uint32_t ObjectManagerLocalActor = 0x44;
+// The actor pool: actor i is the u32 at pool + ActorPoolSlots + 4 * i.
+constexpr uint32_t ActorPoolSlots = 0x28;
+// Input manager: registered handler list head, and the channel value floats.
+constexpr uint32_t InputManagerHandlers = 0x2C, InputManagerChannels = 0x7E0;
+// UI manager: its package vector (begin, end).
+constexpr uint32_t UiManagerPackagesBegin = 0x88, UiManagerPackagesEnd = 0x8C;
+// Pause state: zero when not paused.
+constexpr uint32_t PauseStatePaused = 0x9C0;
+// Input processing state: the handler being processed, and whether its removal is deferred.
+constexpr uint32_t ProcessingCurrent = 0x2F0, ProcessingDeferred = 0x2F4;
+
+// ---- Vtables, descriptors and movement states (2.2) ----
+constexpr uint32_t BaseHandlerVtable = 0x01A57350;
+// A handler vtable's slots holding its update and control-callback descriptors.
+constexpr uint32_t HandlerUpdateSlot = 8, HandlerCallbackSlot = 12;
+// Movement states are named by (id, vtable) pairs.
+constexpr bool StateIdsQualified = true;
+// The movement state a local player has before the first spawn of a match: the pre-battle lobby
+// and the first deploy screen (docs/native-controls.md, 2.2). Never seen once the player spawned.
+constexpr uint8_t PreSpawnStateId = 0;
+constexpr uint32_t PreSpawnStateVtable = 0x01A6CE38;
+// The respawn screens after a death (docs/native-controls.md, 2.2): menus like the pre-spawn screens.
+constexpr uint8_t AwaitingSpawnStateId = 20;
+constexpr uint32_t AwaitingSpawnStateVtable = 0x01A6C2F8;
+// The downed state after a death, until the respawn screens start (docs/native-controls.md, 2.2):
+// the player's handler reads Bleed out there.
+constexpr uint8_t DownedStateId = 7;
+constexpr uint32_t DownedStateVtable = 0x01A6D5B8;
+constexpr uint32_t BaseUpdateEntry = 0x003A2C84, SharedToc = 0x01B35B20;
+constexpr uint32_t CameraVtable = 0x01A644E0;
+constexpr uint32_t CameraTarget = 0x22C, CameraAssistRecord = 0x1A0;
+// Caller return addresses of the two angle-rate helpers (section 3).
+constexpr uint64_t BasicYawCaller = 0x0061E7B4, SprintYawCaller = 0x00675CF0, SprintPitchCaller = 0x00676D78;
+// The register holding the actor at SprintPitchDamage (section 3).
+constexpr int SprintPitchDamageActor = 29;
+// The UI manager's embedded handler is registered exactly once (5.5).
+constexpr bool UiHandlerRegistered = true;
+// Whether Change seats also reads Crouch/prone's keys while seated (2.3, 7.3 step 4). Not on this
+// image: its seat prompts were not checked for it. The adapter's synthetic tests build once more with
+// MAG_GAME_CONTROLS_TEST_SEAT_STANCE to cover the rule (docs/native-controls.md, 11).
+#if defined(MAG_GAME_CONTROLS_TEST_SEAT_STANCE)
+constexpr bool SeatChangeOnStance = true;
+#else
+constexpr bool SeatChangeOnStance = false;
+#endif
+// Whether the mouse drives a weapon seat's stick by its travel, lifted above the press threshold
+// (7.5). Not on this image: its turrets were not measured. The synthetic tests build once more with
+// MAG_GAME_CONTROLS_TEST_WEAPON_SEAT to cover the rule (docs/native-controls.md, 11).
+#if defined(MAG_GAME_CONTROLS_TEST_WEAPON_SEAT)
+constexpr bool WeaponSeatMouseTravel = true;
+#else
+constexpr bool WeaponSeatMouseTravel = false;
+#endif
+
+// ---- Record fields (2.2) ----
+// Actor fields.
+constexpr uint32_t ActorYawInput = 0x184, ActorYawRequest = 0x188, ActorPitchInput = 0x18C;
+constexpr uint32_t ActorController = 0x590, ActorLogic = 0x594, ActorState = 0x670, ActorRemote = 0x6B4;
+// Movement state: its u8 id.
+constexpr uint32_t StateId = 0x10;
+// Handler fields.
+constexpr uint32_t HandlerList = 4, HandlerPriority = 0x38, HandlerSlot = 0x3C, HandlerEnabled = 0x40;
+constexpr uint32_t HandlerFixedMask = 0x44, HandlerMappedMask = 0x48;
+constexpr uint32_t ControllerHandler = 12;
+// Pad record: channels consumed by earlier handlers this poll.
+constexpr uint32_t PadConsumed = 0x80;
+// Control record fields (relative to the record, which is watched node +8).
+constexpr uint32_t RecordToken = 0, RecordBinding = 4, RecordTuning = 8, RecordTuple = 0x0C;
+// Tuning record fields.
+constexpr uint32_t TuningCurve = 4, TuningLow = 8, TuningHigh = 0x0C, TuningEpsilon = 0x10, TuningThreshold = 0x14,
+                   TuningPress = 0x18, TuningGap = 0x1C, TuningRepeat = 0x20, TuningInterval = 0x24,
+                   TuningRefocus = 0x28;
+// UI package: its flags; its element records (stride, element pointer); an element's properties
+// pointer and the properties' active flags.
+constexpr uint32_t PackageFlags = 0x40, ElementRecordStride = 0x28, ElementRecordElement = 0x24;
+constexpr uint32_t ElementProperties = 0x50, PropertiesActive = 0x40;
+// Camera assist record: the words a clean (unused) record holds after its first word (+0, zero).
+constexpr uint32_t AssistWordB = 4, AssistScale = 8, AssistVector = 0x30, AssistWeight = 0x3C;
+}  // namespace mag_guest
+#endif  // MAG_GAME_CONTROLS_LAYOUT_V1_SCALARS
+
+#if defined(MAG_GAME_CONTROLS_LAYOUT_TABLES) && !defined(MAG_GAME_CONTROLS_LAYOUT_V1_TABLES)
+#define MAG_GAME_CONTROLS_LAYOUT_V1_TABLES
+// ---- Vtable sets and element kinds (2.2, 2.4), used by the guest readers ----
+// Kept in the readers' anonymous namespace, as their own tables.
+namespace {
+constexpr uint32_t ActorVtables[] = {0x01A48888, 0x01A6AF98};
+constexpr uint32_t ControllerVtables[] = {0x01A6AC30, 0x01A6AC98};
+constexpr uint32_t LogicVtable = 0x01A6AE18;
+
+struct MouseState {
+    uint8_t id;
+    uint32_t vtable;
+    MagMouseAimState aim;
+};
+constexpr MouseState MouseStates[] = {
+    {1, 0x01A6DD28, MagMouseAimState::Basic}, {11, 0x01A6D1F8, MagMouseAimState::Basic},
+    {18, 0x01A6DB48, MagMouseAimState::Prone}, {23, 0x01A6BDF8, MagMouseAimState::Sprint}};
+
+enum class ElementKind { Plain, Scripted };
+struct ElementType {
+    uint32_t primary, secondary;
+    ElementKind kind;
+};
+constexpr ElementType ElementTypes[] = {
+    {0x01A49828, 0x01A49864, ElementKind::Plain}, {0x01A49CD8, 0x01A49D14, ElementKind::Plain},
+    {0x01A4A218, 0x01A4A254, ElementKind::Plain}, {0x01A4A340, 0x01A4A380, ElementKind::Plain},
+    {0x01A4A520, 0x01A4A55C, ElementKind::Plain}, {0x01A64ED8, 0x01A64F14, ElementKind::Plain},
+    {0x01A64F88, 0x01A64FC4, ElementKind::Plain}, {0x01A650B0, 0x01A650EC, ElementKind::Plain},
+    {0x01A4FCB8, 0x01A4FCF8, ElementKind::Scripted}, {0x01A64E28, 0x01A64E68, ElementKind::Scripted},
+    {0x01A64D38, 0x01A64D78, ElementKind::Scripted}};
+constexpr uint32_t ScriptedCallbackDescriptor = 0x01AE28D8, ScriptedCallbackEntry = 0x00F2AD8C;
+constexpr uint32_t UiHandlerVtable = 0x01A4EAB8, UiUpdateDescriptor = 0x01AE1868, UiUpdateEntry = 0x00F15B14;
+}  // namespace
+#endif  // MAG_GAME_CONTROLS_LAYOUT_TABLES

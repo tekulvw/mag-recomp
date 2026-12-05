@@ -52,7 +52,7 @@ The UI reads available/version/error; the other fields are an opaque, bounded co
 - [ ] Run critical affected checks, a focused independent final review and normal source CI; integrate the shared main PR without any release.
 - [x] Prepare a separate clean 2.12 integration checkout from freshly fetched source. Backport the reviewed updater changes selectively, preserving target-aware packaging and current pins.
 - [x] Extend target_update_options to recognize actual 2.12 runtime metadata and forward retail_target='retail-v2.12'. Reuse remembered source/firmware/decryption/PKG selection and generic additional-package receipts; never silently fall back to v1.
-- [ ] Test synthetic 2.12 normal/automatic update and restore, input-selection preservation, missing-input refusal and target mismatch on macOS and Windows. Keep actual client acceptance separate.
+- [x] Test synthetic 2.12 normal/automatic update and restore, input-selection preservation, missing-input refusal and target mismatch on macOS and Windows. Keep actual client acceptance separate.
 - [ ] Review and integrate the focused 2.12 source PR; record exact source/tool/test identities and remaining qualification limits.
 
 ## Review focus
@@ -69,3 +69,7 @@ The affected installer suite passes 441 tests (25 platform/tool-dependent skips)
 The 2.12 synthetic transaction suite checks canonical target inference, remembered local source/decryption/firmware/package choices, missing-input refusal and previous-app restoration. Its framework profile remains byte-identical to the reviewed 2.12 integration base. These checks do not qualify an actual game installation or a live match. Production signing keys remain empty.
 
 The required portal trigger/schema migration is source-only in mag-recomp-server PR556, reviewed and merged as b36a563984c2bbf74e14a1abdd00e9816e6cd6b0. No migration is applied to a live database by this work.
+
+## 2.12 integration identity
+
+This branch applies the reviewed recovery/Later and download/handoff work to target base f330924938098a52ec6b7a881bf3f73acefc97c2, followed by the shared completion implementation published in PR426 (source 8c925ce0bbea632de4cfa7a4d36a4c06d464b301) and target-specific option/receipt handling. The framework profile SHA-256 remains 15dc215328a87b811724dc916d6afddbde386a38e4c02da9fe140e6e2b905ba0; runtime-v212 remains 38213430b5d55644d0af64ebefe3b3b2b465f5a0. Eight target-specific synthetic tests pass on both macOS and native Windows; the build boundary is mocked and no original game inputs are used.
