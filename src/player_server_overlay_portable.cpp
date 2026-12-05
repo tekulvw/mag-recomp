@@ -24,6 +24,7 @@ namespace fs = std::filesystem;
 
 namespace {
 const char *const archive_path = "PS3_GAME/USRDIR/run/mag/ps3/game.psarc.sdat";
+const char *const installed_archive_path = "game/BCUS98110/USRDIR/game.psarc.sdat";
 const char *const settings_member = "/run/mag/ps3/settings/maglocalsettings.lua";
 const uint64_t archive_limit = 512ull * 1024 * 1024;
 
@@ -52,6 +53,18 @@ void write_new(const fs::path &path, const std::string &bytes) {
 
 std::string sha(const std::vector<uint8_t> &bytes) { return mag::sha256_hex(bytes.data(), bytes.size()); }
 
+std::vector<uint8_t> decoded_archive(std::vector<uint8_t> raw) {
+    if (raw.size() < 4 || std::memcmp(raw.data(), "NPD\0", 4)) return raw;
+    size_t length = 0;
+    uint8_t *plain = sdata_decrypt(raw.data(), raw.size(), &length);
+    const bool valid = plain && length <= archive_limit;
+    std::vector<uint8_t> decoded;
+    if (valid) decoded.assign(plain, plain + length);
+    free(plain);
+    require_archive(valid, "The game settings archive could not be decoded.");
+    return decoded;
+}
+
 std::string ipv4(const std::string &host) {
 #ifdef _WIN32
     WSADATA wsa;
@@ -73,7 +86,7 @@ std::string ipv4(const std::string &host) {
 }
 
 std::string identity(const fs::path &source, const mag::ServerChoice &choice, const std::string &member) {
-    return "layout=runtime-file-overlay-v1\nsource=" + source.generic_string() + "\nserver_address=" + choice.server_address +
+    return "layout=runtime-file-overlay-v2\nsource=" + source.generic_string() + "\nserver_address=" + choice.server_address +
            "\ntcp_port=" + std::to_string(choice.tcp_port) + "\nudp_port=" + std::to_string(choice.udp_port) +
            "\nmember_sha256=" + member + "\nconnection_profile=" +
            (choice.np_ticket ? "portal-ticket-v1" : "community-no-ticket-v1") + "\n";
@@ -162,9 +175,19 @@ mag::OverlayResult mag::create_server_overlay(const fs::path &source_root, const
         require(!source_root.empty() && !owned_root.empty(), "The private server overlay location is unavailable.");
         const auto source = fs::absolute(source_root).lexically_normal();
         const auto destination = owned_root / "overlay", marker = owned_root / "server-overlay.txt";
-        const auto relative_archive = fs::path(archive_path);
-        const auto wanted = identity(source, choice, expected_member_sha256);
+        const auto relative_archive = fs::path(archive_path), installed_relative = fs::path(installed_archive_path);
         std::error_code error;
+        const auto installed_status = fs::symlink_status(source / installed_relative, error);
+        require(!error || error == std::errc::no_such_file_or_directory, "The installed game settings could not be checked.");
+        const bool installed = fs::exists(installed_status);
+        std::vector<uint8_t> installed_raw;
+        if (installed) {
+            try { installed_raw = read_all(source / installed_relative, archive_limit); }
+            catch (const std::exception &failure) { throw ArchiveProblem(failure.what()); }
+        }
+        const auto wanted = identity(source, choice, expected_member_sha256) +
+            "installed_source_sha256=" + (installed ? sha(installed_raw) : "absent") + "\n";
+        error.clear();
         fs::create_directories(owned_root, error);
         require(!error && fs::is_directory(fs::symlink_status(owned_root)), "The private server overlay folder could not be created.");
         // Stages a stopped launch left hold only this overlay's own files.
@@ -176,9 +199,15 @@ mag::OverlayResult mag::create_server_overlay(const fs::path &source_root, const
             require(fs::is_directory(existing), "The private server overlay is not an ordinary folder.");
             const auto text = read_text(marker);
             const auto target = destination / relative_archive;
-            if (text.rfind(wanted, 0) == 0 && fs::is_regular_file(fs::symlink_status(target, error)) &&
-                text.substr(wanted.size()) == "archive_sha256=" + sha(read_all(target, archive_limit)) + "\n")
-                return {OverlayStatus::Ready, destination, {}};
+            if (text.rfind(wanted, 0) == 0 && fs::is_regular_file(fs::symlink_status(target, error))) {
+                std::string manifest = "archive_sha256=" + sha(read_all(target, archive_limit)) + "\n";
+                const auto installed_target = destination / installed_relative;
+                const bool installed_ready = !installed || fs::is_regular_file(fs::symlink_status(installed_target, error));
+                if (installed && installed_ready)
+                    manifest += "installed_archive_sha256=" + sha(read_all(installed_target, archive_limit)) + "\n";
+                if (installed_ready && text.substr(wanted.size()) == manifest)
+                    return {OverlayStatus::Ready, destination, {}};
+            }
             // An overlay for other settings, or a changed one: it holds only its own archive, so drop it.
             fs::remove(marker, error);
             fs::remove_all(destination);
@@ -188,13 +217,7 @@ mag::OverlayResult mag::create_server_overlay(const fs::path &source_root, const
         std::vector<uint8_t> raw;
         try { raw = read_all(archive_file, archive_limit); }
         catch (const std::exception &failure) { throw ArchiveProblem(failure.what()); }
-        std::vector<uint8_t> archive;
-        if (raw.size() >= 4 && !std::memcmp(raw.data(), "NPD\0", 4)) {
-            size_t length = 0;
-            uint8_t *plain = sdata_decrypt(raw.data(), raw.size(), &length);
-            require_archive(plain && length <= archive_limit, "The game settings archive could not be decoded.");
-            archive.assign(plain, plain + length); free(plain);
-        } else archive = std::move(raw);
+        auto archive = decoded_archive(std::move(raw));
         std::vector<uint8_t> original;
         try { original = mag::read_psarc_member(archive, settings_member); }
         catch (const std::exception &failure) { throw ArchiveProblem(failure.what()); }
@@ -204,13 +227,25 @@ mag::OverlayResult mag::create_server_overlay(const fs::path &source_root, const
         auto replacement = original;
         replacement.insert(replacement.end(), text.begin(), text.end());
         auto changed = mag::rewrite_psarc_member(archive, settings_member, replacement);
+        std::vector<uint8_t> installed_changed;
+        if (installed) {
+            try { installed_changed = mag::rewrite_psarc_member(decoded_archive(std::move(installed_raw)),
+                                                               settings_member, replacement).bytes; }
+            catch (const std::exception &failure) { throw ArchiveProblem(std::string("Installed game settings: ") + failure.what()); }
+        }
 
         std::random_device random;
         stage = owned_root / (".overlay-" + std::to_string(random()) + std::to_string(random()));
         require(fs::create_directory(stage), "The private server overlay could not be staged.");
         fs::create_directories(stage / relative_archive.parent_path());
         write_new(stage / relative_archive, std::string(changed.bytes.begin(), changed.bytes.end()));
-        write_new(marker, wanted + "archive_sha256=" + sha(changed.bytes) + "\n");
+        std::string manifest = "archive_sha256=" + sha(changed.bytes) + "\n";
+        if (installed) {
+            fs::create_directories(stage / installed_relative.parent_path());
+            write_new(stage / installed_relative, std::string(installed_changed.begin(), installed_changed.end()));
+            manifest += "installed_archive_sha256=" + sha(installed_changed) + "\n";
+        }
+        write_new(marker, wanted + manifest);
         fs::rename(stage, destination);
         stage.clear();
         return {OverlayStatus::Ready, destination, {}};

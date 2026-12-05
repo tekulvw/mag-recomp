@@ -93,8 +93,27 @@ class PlayerArchiveTests(unittest.TestCase):
             text=psarc.parse((ticket_owned/'vfs'/archive_path).read_bytes())[2](1)
             self.assertIn(b'MAGClientNetConfig.UseNPTicket = true',text);self.assertNotIn(b'UseNPTicket = false',text)
             self.assertIn(b'portal-ticket-v1',(ticket_owned/'server-overlay.json').read_bytes())
+            # Restart after an unlinked launch installed its settings. The macOS supervisor
+            # gives the restarted launch a fresh private view, but the installed data persists.
+            installed_path=pathlib.Path('game/BCUS98110/USRDIR/game.psarc.sdat')
+            installed=vfs/installed_path;installed.parent.mkdir(parents=True)
+            installed_data,_=psarc.replace(output.read_bytes(),'/asset.bin',b'installed-only asset')
+            installed.write_bytes(installed_data)
+            restarted=root/'restarted-linked';restarted.mkdir()
+            linked=subprocess.run([str(binary),str(vfs),str(restarted),sha],capture_output=True,text=True,timeout=10,env=env)
+            self.assertEqual(linked.returncode,0,linked.stderr)
+            effective=pathlib.Path(linked.stdout.strip())/installed_path
+            _,_,installed_extract,*_=psarc.parse(effective.read_bytes())
+            self.assertIn(b'MAGClientNetConfig.UseNPTicket = true',installed_extract(1))
+            self.assertNotIn(b'UseNPTicket = false',installed_extract(1))
+            self.assertEqual(installed_extract(2),b'installed-only asset')
+            self.assertEqual(installed.read_bytes(),installed_data)
+            self.assertEqual(source.read_bytes(),data)
+            # The settings override is a private file, never the installed original via a symlink.
+            self.assertFalse(effective.is_symlink())
             mixed=subprocess.run([str(binary),str(vfs),str(owned),sha],capture_output=True,text=True,timeout=10,env=env)
-            self.assertNotEqual(mixed.returncode,0)  # the existing no-ticket view is refused, not reused
+            self.assertEqual(mixed.returncode,0,mixed.stderr)  # the previous no-ticket view is refreshed
+            self.assertNotIn(b'UseNPTicket = false',psarc.parse((owned/'vfs'/installed_path).read_bytes())[2](1))
             blank=subprocess.run([str(binary),str(vfs),str(owned),'0'*64,'blank'],capture_output=True,text=True,timeout=10)
             self.assertEqual(blank.returncode,0,blank.stderr)
             self.assertEqual(blank.stdout.strip(),str(vfs))
