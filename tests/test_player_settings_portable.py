@@ -388,8 +388,9 @@ class PortablePlayerSettingsTests(unittest.TestCase):
                 self.assertEqual(installed.read_bytes(), source_before)
             changed, _ = psarc.replace(source_before, '/asset.bin', b'new installed asset')
             installed.write_bytes(changed)
+            _, _, extract, *_ = psarc.parse(prepare().read_bytes())
+            self.assertEqual(extract(2), b'new installed asset')  # same profile, changed installed source
             _, _, extract, *_ = psarc.parse(prepare('127.0.0.2').read_bytes())
-            self.assertEqual(extract(2), b'new installed asset')
             self.assertIn(b'MAPSServerAddr = "127.0.0.2"', extract(1))
             self.assertEqual(installed.read_bytes(), changed)
             installed.write_bytes(b'not an archive')
