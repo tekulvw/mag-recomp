@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.16.0](https://github.com/tekulvw/mag-recomp/compare/v0.15.1...v0.16.0) (2026-12-05)
+
+
+### Features
+
+* **installer:** let MAG hold a session lock and verify an updated install ([#363](https://github.com/tekulvw/mag-recomp/issues/363)) ([d9533d2](https://github.com/tekulvw/mag-recomp/commit/d9533d221b2bca4e9b8712e639bd0982d32893cb))
+* **installer:** update an existing MAG folder in place ([#361](https://github.com/tekulvw/mag-recomp/issues/361)) ([36e8a73](https://github.com/tekulvw/mag-recomp/commit/36e8a732464cbc47ea2a0083d3261ab4762dbb9c))
+* **launcher:** add skip, verified restore and update failure reports ([#426](https://github.com/tekulvw/mag-recomp/issues/426)) ([5f6836d](https://github.com/tekulvw/mag-recomp/commit/5f6836d68bc56ce445cd4a5a6f2375b2edd3f6c9))
+* **launcher:** check GitHub for signed MAG releases ([#366](https://github.com/tekulvw/mag-recomp/issues/366)) ([4614f83](https://github.com/tekulvw/mag-recomp/commit/4614f839ec2249cddf03bc87a86e514b5e684a0c))
+* **launcher:** download, verify and hand off installer updates ([9210bc9](https://github.com/tekulvw/mag-recomp/commit/9210bc98e6100517749e2c017af0eb6d6f02a1a1))
+* **launcher:** offer verified MAG releases in MAG Settings ([#389](https://github.com/tekulvw/mag-recomp/issues/389)) ([ec4ccda](https://github.com/tekulvw/mag-recomp/commit/ec4ccda9e4e912fdcd2c38a3742d4323bc0faaaf))
+* **release:** sign the installer set offline ([#388](https://github.com/tekulvw/mag-recomp/issues/388)) ([94ef41b](https://github.com/tekulvw/mag-recomp/commit/94ef41b0e7d183e9e08c102d18c528d152393d4b))
+* **release:** verify minisign signatures against a key list ([#365](https://github.com/tekulvw/mag-recomp/issues/365)) ([062798e](https://github.com/tekulvw/mag-recomp/commit/062798eb0e2267c993b6409b451c999eabe213de))
+
+
+### Bug Fixes
+
+* **auth:** refresh installed settings after account linking ([#428](https://github.com/tekulvw/mag-recomp/issues/428)) ([a19f1ca](https://github.com/tekulvw/mag-recomp/commit/a19f1caad4a1015348c7b2a62e1b4b674c9f0cd8))
+* **installer:** preserve recovery safety and update dismissals ([#424](https://github.com/tekulvw/mag-recomp/issues/424)) ([7716043](https://github.com/tekulvw/mag-recomp/commit/7716043411061ea5ce0e1eecac270a7e5e53d80a))
+* **release:** accept minisign key ids printed without leading zeros ([#394](https://github.com/tekulvw/mag-recomp/issues/394)) ([2d8e398](https://github.com/tekulvw/mag-recomp/commit/2d8e398689dde9a8f5d659c18298965bbccb66f0))
+* **voice:** end the talk indicators when push to talk closes and talkers stop ([#364](https://github.com/tekulvw/mag-recomp/issues/364)) ([be2eb76](https://github.com/tekulvw/mag-recomp/commit/be2eb7669e0a57a3c8426b6031d83062a656ffec))
+
 ## [0.15.1](https://github.com/tekulvw/mag-recomp/compare/v0.15.0...v0.15.1) (2026-11-28)
 
 
