@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.17.0](https://github.com/tekulvw/mag-recomp/compare/v0.16.0...v0.17.0) (2026-12-06)
+
+
+### Features
+
+* **v212:** integrate Windows retail 2.12 support ([#429](https://github.com/tekulvw/mag-recomp/issues/429)) ([7268133](https://github.com/tekulvw/mag-recomp/commit/72681332f6f4de1efb30a1ea1eef89c57bf7ac0f))
+
 ## [0.16.0](https://github.com/tekulvw/mag-recomp/compare/v0.15.1...v0.16.0) (2026-12-05)
 
 
