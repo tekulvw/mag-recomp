@@ -895,6 +895,9 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
         for widget in decrypted_widgets + package_widgets:
             widget.grid_remove()
         target.trace_add('write', switch_target)
+        from .player_build import default_retail_target
+        if default_retail_target(root) == _RETAIL_V212:
+            target.set(_V212_LABEL)
     if controller.blocked:append(controller.blocked)
     refresh();window.after(100,tick)
     if not synthetic:survey()

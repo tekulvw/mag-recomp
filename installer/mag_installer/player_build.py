@@ -52,6 +52,17 @@ def _manifest(root):
         raise InstallerError('This installer is missing its maintained MAG build kit. Obtain a complete installer build.') from exc
 
 
+def default_retail_target(root):
+    """Match the bundled kit; unconfigured source checkouts retain the v1 default."""
+    try:
+        target = _manifest(root).get('retail_target', 'retail-v1.0')
+    except InstallerError:
+        return 'retail-v1.0'  # readiness still reports the missing/invalid kit before a build
+    if target not in ('retail-v1.0', 'retail-v2.12'):
+        raise InstallerError('The installer source kit declares an unsupported retail target.')
+    return target
+
+
 def readiness(root):
     try:
         record = _manifest(root)

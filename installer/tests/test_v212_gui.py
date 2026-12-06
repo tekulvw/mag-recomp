@@ -127,6 +127,28 @@ class Retail212GuiControllerTests(unittest.TestCase):
 @unittest.skipUnless(os.environ.get('MAG_INSTALLER_WINDOW_TESTS') == '1',
                      'opens an installer window; set MAG_INSTALLER_WINDOW_TESTS=1 (CI does)')
 class Retail212WizardWindowTests(unittest.TestCase):
+    def test_212_source_kit_opens_on_212_without_manual_target_switch(self):
+        import json
+        import tkinter as tk
+        from mag_installer import gui
+        from mag_installer.rpcs3_detect import Detection
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'release').mkdir()
+            (root / 'release/player-build.json').write_text(json.dumps({
+                'schema_version': 1, 'host': 'windows-x86_64', 'retail_target': 'retail-v2.12'}))
+            controller = PlayerBuildController(root, readiness=lambda _root: {'ready': True},
+                                               detector=lambda: Detection('linux'))
+            window = tk.Tk()
+            try:
+                with patch.object(gui.ux, 'default_cache', return_value=root / 'cache'):
+                    widgets = gui.open_window(window, root, controller=controller)
+                    self.assertEqual(widgets['target'].get(), 'Retail 2.12 (experimental)')
+                    self.assertEqual(widgets['build'].cget('text'), 'Build MAG 2.12')
+                    self.assertIn('2.12', widgets['guide'].get('1.0', 'end'))
+            finally:
+                window.destroy()
+
     def test_prepare_button_fills_212_source_and_renders_commands(self):
         import tkinter as tk
         from mag_installer import gui

@@ -58,7 +58,7 @@ def main(argv=None):
                         'RPCS3\'s --decrypt wrote beside its libsre.sprx; without it, firmware/libsre.prx next to PS3_GAME '
                         '(an update first uses the copy the installer keeps)')
     player.add_argument('--retry', action='store_true', help='Retry a matching failed or cancelled build in the same folder, retaining earlier logs')
-    player.add_argument('--target', choices=('retail-v1.0', 'retail-v2.12'), default='retail-v1.0', help='Explicit experimental 2.12 builds use a prepared installation and updated decrypted files')
+    player.add_argument('--target', choices=('retail-v1.0', 'retail-v2.12'), default=None, help='Defaults to the bundled source kit; 2.12 builds use a prepared installation and updated decrypted files')
     player.add_argument('--decrypted-dir', type=Path, help='2.12 decryption workspace; defaults to the prepared installation name plus -decrypted')
     player.add_argument('--update', action='store_true', help='Require an existing MAG folder and update it in place '
                         '(the default whenever the folder already holds MAG)')
@@ -183,6 +183,8 @@ def main(argv=None):
         if args.command == 'build':
             from . import player_build
             from .ux import default_cache, destination
+            if args.target is None:
+                args.target = player_build.default_retail_target(ROOT)
             for signum in (signal.SIGINT, signal.SIGTERM):
                 handlers[signum] = signal.signal(signum, lambda number, frame: token.cancel())
             output = args.output if args.output is not None else destination(args.parent)

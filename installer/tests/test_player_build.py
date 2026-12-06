@@ -18,6 +18,37 @@ CCACHE = '/managed/artifacts/ccache/ccache'
 
 
 class PlayerBuildTests(unittest.TestCase):
+    def test_unconfigured_or_legacy_kit_retains_v1_default_but_unknown_target_refuses(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual(player_build.default_retail_target(root), 'retail-v1.0')
+            (root / 'release').mkdir()
+            manifest = root / 'release/player-build.json'
+            manifest.write_text(json.dumps({'schema_version': 1, 'host': 'windows-x86_64'}))
+            self.assertEqual(player_build.default_retail_target(root), 'retail-v1.0')
+            manifest.write_text(json.dumps({'schema_version': 1, 'host': 'windows-x86_64',
+                                            'retail_target': 'unknown'}))
+            with self.assertRaisesRegex(InstallerError, 'unsupported retail target'):
+                player_build.default_retail_target(root)
+
+    def test_cli_defaults_to_the_embedded_kit_target_and_keeps_explicit_selection(self):
+        from mag_installer import __main__ as entry
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'release').mkdir()
+            for target in ('retail-v1.0', 'retail-v2.12'):
+                (root / 'release/player-build.json').write_text(json.dumps({
+                    'schema_version': 1, 'host': 'windows-x86_64', 'retail_target': target}))
+                with patch.object(entry, 'ROOT', root), \
+                     patch.object(player_build, 'install') as build, \
+                     patch.object(player_build, 'update_plan', return_value=None), \
+                     redirect_stdout(io.StringIO()):
+                    args = ['build', '--source', '/input', '--output', '/new/MAG']
+                    self.assertEqual(entry.main(args), 0)
+                    self.assertEqual(build.call_args.kwargs.get('retail_target', 'retail-v1.0'), target)
+                    self.assertEqual(entry.main(args + ['--target', 'retail-v1.0']), 0)
+                    self.assertEqual(build.call_args.kwargs.get('retail_target', 'retail-v1.0'), 'retail-v1.0')
+
     def setUp(self):
         # No test downloads the pinned Rust toolchain; each sees where the build would get it.
         patcher = patch('mag_installer.managed_tools.rust_toolchain', return_value=RUST)
