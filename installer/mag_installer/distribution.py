@@ -33,7 +33,7 @@ SHIPPABLE_FILES = (
     'profiles/retail-v2.12-updates.json',
     'profiles/mag-unconfigured.json', 'profiles/synthetic-demonstration.json',
     'docs/design.md', 'docs/testing.md', 'docs/profile-format.md',
-    'mag_installer/releasing.py', 'mag_installer/release_policy.py', 'scripts/release_installer.py',
+    'mag_installer/releasing.py', 'scripts/release_installer.py',
     'scripts/frozen_installer.py', 'scripts/publish_release.py',
     'requirements-release.txt', 'release/packager-lock.json',
     'release/notices/NOTICE.txt',

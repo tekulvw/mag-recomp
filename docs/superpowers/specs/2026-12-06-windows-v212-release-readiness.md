@@ -1,9 +1,0 @@
-# Windows 2.12 release readiness
-
-The first 2.12 release targets Windows. Existing v1.0 macOS/Linux clients cannot use a production server switched to protocol1793, so release publication must not advertise those legacy installers as part of the new compatible set. All-platform preview builds remain useful for source/toolchain checks. The user retains release publication and LIVE cutover.
-
-Use a versioned source policy at `profiles/installer-release.json` to select the exact publication hosts and game targets. Missing policy in historical source means the legacy three-platform set; malformed policy fails closed. Current policy selects Windows/retail-v2.12. Packaging, artifact verification, exact-set verification, signing-input checks and publication must agree on the selected set. Preserve exact filenames, source/version/host bindings, checksums, signature checks and no-replacement publication. New subset manifests are explicitly versioned; legacy manifests keep their old three-platform meaning. Do not infer a supported subset merely from files present in a directory.
-
-Use the released v0.16.0 Windows installer to establish an owned v1.0 baseline from approved local originals. Upgrade it through the post-merge main Windows installer with approved local2.12/additional-PKG inputs. Preserve linked-account settings, home/logs, original game inputs, previous matched app/data and private evidence. Verify upgrade, normal native login/relaunch and rollback; fix concrete failures with regressions. Every client executable comes through the normal installer.
-
-The server owner prepares a reviewed1793 candidate with intended production policy and checks existing accounts on a private copy. The final connected match uses that isolated candidate when ready. Preserve LIVE, real accounts, human sessions and owned-test deadlines. No release/tag, release-PR merge or LIVE deployment is part of this work.

@@ -356,15 +356,10 @@ class ReleaseTests(unittest.TestCase):
 
         def report(path, root):
             target = next(target for target in ('windows-x86_64', 'macos-arm64', 'linux-x86_64') if target in path.name)
-            return {'target': target, 'version': tag, 'source_revision': REVISION, 'kind': 'release', 'retail_target': 'retail-v1.0'}
+            return {'target': target, 'version': tag, 'source_revision': REVISION, 'kind': 'release'}
 
         with tempfile.TemporaryDirectory() as temp, patch('mag_installer.releasing.verify_artifact', report):
             root = Path(temp)
-            legacy_root = root / 'legacy/installer'
-            legacy_root.mkdir(parents=True)
-            profiles = legacy_root.parent / 'profiles'
-            profiles.mkdir()
-            (profiles / 'update-signing.json').write_bytes((ROOT.parent / 'profiles/update-signing.json').read_bytes())
             directory = root / 'assets'
             directory.mkdir()
             for target in ('windows-x86_64', 'macos-arm64', 'linux-x86_64'):
@@ -372,7 +367,7 @@ class ReleaseTests(unittest.TestCase):
                 (directory / name).write_bytes(b'synthetic ' + name.encode())
                 digest = hashlib.sha256((directory / name).read_bytes()).hexdigest()
                 (directory / (name + '.sha256')).write_bytes(f'{digest}  {name}\n'.encode())
-            self.assertNotIn('signature', verify_set(directory, legacy_root, tag, REVISION))
+            self.assertNotIn('signature', verify_set(directory, ROOT, tag, REVISION))
             release = signer.keypair(b'release key')[0]
             recovery = signer.keypair(b'recovery key')[0]
             keys = root / 'update-signing.json'
@@ -383,23 +378,23 @@ class ReleaseTests(unittest.TestCase):
             for secret in (release, recovery):
                 with self.subTest(key=secret.key_id_hex):
                     self.sign(directory, secret, comment)
-                    result = verify_set(directory, legacy_root, tag, REVISION, trusted_keys=keys)
+                    result = verify_set(directory, ROOT, tag, REVISION, trusted_keys=keys)
                     self.assertEqual(result['signature']['key_id'], secret.key_id_hex)
             if not json.loads((ROOT.parent / 'profiles' / 'update-signing.json').read_text())['keys']:
                 with self.assertRaisesRegex(InstallerError, 'no public keys'):
-                    verify_set(directory, legacy_root, tag, REVISION)
+                    verify_set(directory, ROOT, tag, REVISION)
             with self.assertRaisesRegex(InstallerError, 'committed public keys'):
-                verify_set(directory, legacy_root, tag, REVISION, public_key=root / 'x.pub', trusted_keys=keys)
+                verify_set(directory, ROOT, tag, REVISION, public_key=root / 'x.pub', trusted_keys=keys)
             for bad in (f'mag-recomp release v1.2.4 source {REVISION}',
                         f'mag-recomp preview preview-7 source {REVISION}',
                         f'mag-recomp release {tag} source {"b" * 40}'):
                 with self.subTest(comment=bad):
                     self.sign(directory, release, bad)
                     with self.assertRaisesRegex(InstallerError, 'does not verify'):
-                        verify_set(directory, legacy_root, tag, REVISION, trusted_keys=keys)
+                        verify_set(directory, ROOT, tag, REVISION, trusted_keys=keys)
             self.sign(directory, signer.keypair(b'stranger')[0], comment)
             with self.assertRaisesRegex(InstallerError, 'not a trusted key'):
-                verify_set(directory, legacy_root, tag, REVISION, trusted_keys=keys)
+                verify_set(directory, ROOT, tag, REVISION, trusted_keys=keys)
 
     def test_unsafe_version_and_foreign_target_names_are_refused(self):
         for version in ('../escape', '/absolute', 'x\\y', '.', 'x:y'):

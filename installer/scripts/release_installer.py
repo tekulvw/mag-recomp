@@ -36,7 +36,7 @@ def main(argv=None):
                          help='with --preview: a throwaway .pub that the set signature must verify with')
     args = parser.parse_args(argv)
     try:
-        if args.command == 'check': result = releasing.check(args.version, 'preview' if args.preview else 'release', os.environ.get('GITHUB_REPOSITORY', 'unknown'), ROOT)
+        if args.command == 'check': result = releasing.check(args.version, 'preview' if args.preview else 'release', os.environ.get('GITHUB_REPOSITORY', 'unknown'))
         elif args.command == 'stage': result = {'stage': str(releasing.stage(ROOT, args.output))}
         elif args.command == 'build': result = {'artifact': str(releasing.build(ROOT, args.output, args.version, args.preview))}
         elif args.command == 'verify': result = releasing.verify_artifact(args.artifact, ROOT)
