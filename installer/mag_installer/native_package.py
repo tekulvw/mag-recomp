@@ -264,8 +264,11 @@ int main(int argc,char **argv) { @autoreleasepool {
  env[@"MAG_PLAYER_LOGS_ROOT"]=[root stringByAppendingPathComponent:@"logs"];  // MAG Settings' Debug page: Open logs folder
  // Setup opens at every launch. --no-prompt, or MAG_SKIP_SETUP=1 from the caller, skips it (automation);
  // --settings (or Option, now redundant) still forces it.
- BOOL showSettings=(NSEvent.modifierFlags & NSEventModifierFlagOption)!=0,skipSetup=NO;
- for(int i=1;i<argc;i++){if(!strcmp(argv[i],"--settings"))showSettings=YES;else if(!strcmp(argv[i],"--no-prompt"))skipSetup=YES;}
+ BOOL showSettings=(NSEvent.modifierFlags & NSEventModifierFlagOption)!=0,skipSetup=NO,mute=NO;
+ for(int i=1;i<argc;i++){if(!strcmp(argv[i],"--settings"))showSettings=YES;else if(!strcmp(argv[i],"--no-prompt"))skipSetup=YES;else if(!strcmp(argv[i],"--mute"))mute=YES;}
+ // Explicit unattended functional testing: keep the mixer clock, with no audible device.
+ // Shell audio overrides stay ignored; normal launches retain their ordinary audio backend.
+ if(mute){env[@"SDL_AUDIODRIVER"]=@"dummy";env[@"PS3RECOMP_AUDIO_DUMMY_CLOCK"]=@"1";}
  const char *callerSkip=getenv("MAG_SKIP_SETUP");if(callerSkip&&*callerSkip&&strcmp(callerSkip,"0"))skipSetup=YES;
 #ifndef MAG_TARGET_V212
  if(showSettings)env[@"MAG_PLAYER_SHOW_SETTINGS"]=@"1";else if(skipSetup)env[@"MAG_SKIP_SETUP"]=@"1";

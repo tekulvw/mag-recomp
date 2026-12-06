@@ -209,9 +209,12 @@ int main(int argc,char**argv) {
   FILE *s=fopen(save,"a");if(!s)return 65;fputs("x\n",s);fclose(s);
   s=fopen(save,"r");for(int c;(c=fgetc(s))!=EOF;)saves+=c=='\n';fclose(s);}
  const char *session=getenv("MAG_SESSION_DIR"),*request=getenv("MAG_REPORT_REQUEST");
+ const char *driver=getenv("SDL_AUDIODRIVER"),*clock=getenv("PS3RECOMP_AUDIO_DUMMY_CLOCK");
  fprintf(f,"{\"settings_path\":\"%s\",\"overlay_root\":\"%s\",\"setup\":%s,\"show\":%s,\"skip\":%s,\"logs\":\"%s\",\"movie\":\"%s\",\"gamedata\":\"%s\",\"saves\":%d,\"session_dir\":\"%s\",\"report_request\":\"%s\"}",
   path,overlay,getenv("MAG_PLAYER_SETUP")?"true":"false",getenv("MAG_PLAYER_SHOW_SETTINGS")?"true":"false",getenv("MAG_SKIP_SETUP")?"true":"false",getenv("MAG_PLAYER_LOGS_ROOT")?getenv("MAG_PLAYER_LOGS_ROOT"):"",movie?movie:"",gamedata,saves,
   session?session:"",request?request:"");fclose(f);
+ f=fopen(launcher?"launcher-audio.json":"engine-audio.json","w");if(!f)return 66;
+ fprintf(f,"{\"driver\":\"%s\",\"clock\":\"%s\"}",driver?driver:"",clock?clock:"");fclose(f);
  /* A test asks (through the saves folder) for the note a refused sign-in leaves beside the ticket. */
  if(!launcher){char ask[4096],note[4096];snprintf(ask,sizeof ask,"%s/notice-request.txt",gamedata);
   FILE *in=fopen(ask,"r");if(in){snprintf(note,sizeof note,"%s/sign-in-notice.txt",overlay);FILE *out=fopen(note,"w");
@@ -309,6 +312,23 @@ int main(int argc,char**argv) {
             missing=subprocess.run([str(moved/'MAG.app/Contents/MacOS/MAG')],capture_output=True,text=True,timeout=15)
             self.assertEqual(missing.returncode,1)
             self.assertIn('game files are missing',(moved/'launch-error.log').read_text())
+
+    @unittest.skipUnless(platform.system() == 'Darwin', 'native supervisor fixture')
+    def test_explicit_mute_applies_to_both_phases_without_inheriting_host_audio_flags(self):
+        """Real packaged supervisor; generated native fixtures, no audio device or guest."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve();workspace=self.supervisor_workspace(root);mag=self.mag_folder(root)
+            app=package({},workspace,mag/'MAG.app')
+            for arguments,expected in (([],{'driver':'','clock':''}),
+                                       (['--mute'],{'driver':'dummy','clock':'1'})):
+                seen=set((mag/'logs').glob('launch-*'))
+                result=subprocess.run([str(app/'Contents/MacOS/MAG'),'--no-prompt',*arguments],
+                    env={**os.environ,'SDL_AUDIODRIVER':'untrusted-host','PS3RECOMP_AUDIO_DUMMY_CLOCK':'host'},
+                    capture_output=True,text=True,timeout=15)
+                self.assertEqual(result.returncode,17,result.stderr)
+                launch=next(p for p in (mag/'logs').glob('launch-*') if p not in seen)
+                for phase in ('launcher','engine'):
+                    self.assertEqual(json.loads((launch/(phase+'-audio.json')).read_text()),expected)
 
     @unittest.skipUnless(platform.system() == 'Darwin', 'native supervisor fixture')
     def test_supervisor_verifies_an_install_and_holds_the_session_lock(self):
