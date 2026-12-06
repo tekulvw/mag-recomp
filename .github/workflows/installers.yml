@@ -105,9 +105,12 @@ jobs:
               echo 'All-platform 2.12 remains preview-only. Use platform-defaults for Windows 2.12 and qualified macOS/Linux 1.0 kits.' >&2
               exit 1
             fi
-            python tools/fetch_ps3recomp.py --role runtime --role lifter-spu --role lifter-ppu --role lifter-ppu-v212 --role runtime-v212
-          else
-            python tools/fetch_ps3recomp.py
+          fi
+          # Platform defaults prepare both legacy and 2.12 kits. Fetch the full
+          # ordinary closure (including spu-programs), then the optional 2.12 roles.
+          python tools/fetch_ps3recomp.py
+          if [ "$RETAIL_TARGET" != retail-v1.0 ]; then
+            python tools/fetch_ps3recomp.py --role lifter-ppu-v212 --role runtime-v212
           fi
       - name: Prepare one kit per installer host
         run: |
