@@ -21,6 +21,26 @@ import minisign_signer as signer  # noqa: E402
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_large_pinned_source_kit_packages_and_verifies_with_a_bounded_budget(self):
+        from mag_installer import releasing
+        # The reviewed 2.12 kit is about 68 MiB because it carries both runtime roles.
+        # These invented bytes cross the former 64 MiB boundary without game data.
+        kit = b'synthetic source kit\n' * ((65 * 1024 * 1024) // 21 + 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output = root / 'assets'
+            output.mkdir()
+            source = self.kit_root(root, 'windows-x86_64', kit)
+            artifact = package_payload(self.payload(root, 'windows-x86_64'), output,
+                                       'preview-test', 'windows-x86_64', 'preview', REVISION, source)
+            verify_artifact(artifact, ROOT)
+            manifest = (source / releasing.KIT_MANIFEST).read_bytes()
+            with patch.object(releasing, 'MAX_KIT_BYTES', len(kit) - 1):
+                with self.assertRaisesRegex(InstallerError, 'limit'):
+                    releasing._kit_record(manifest, kit, 'windows-x86_64')
+                with self.assertRaisesRegex(InstallerError, 'limit'):
+                    verify_artifact(artifact, ROOT)
+
     def kit_root(self, root, host, kit_bytes=b'synthetic kit'):
         """A copy of the installer source with a per-host kit, as CI's kit job writes it."""
         stage = root / ('source-' + host)

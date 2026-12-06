@@ -116,6 +116,9 @@ def _source_digest(root):
 
 KIT = 'release/native-kit.tar.gz'
 KIT_MANIFEST = 'release/player-build.json'
+# 2.12 carries both the legacy generation SDK and its reviewed runtime role.
+# The current compressed kit is about 68 MiB; keep a separate bounded budget.
+MAX_KIT_BYTES = 128 * 1024 * 1024
 
 
 def _kit_record(manifest, kit, target=None):
@@ -128,7 +131,9 @@ def _kit_record(manifest, kit, target=None):
         raise InstallerError('Unrecognized embedded native source kit')
     if target is not None and record.get('host') != target:
         raise InstallerError('Embedded source kit is for another host')
-    if len(kit) != entry.get('size') or len(kit) > 64 * 1024 * 1024:
+    if len(kit) > MAX_KIT_BYTES:
+        raise InstallerError('Native source kit exceeds its size limit')
+    if len(kit) != entry.get('size'):
         raise InstallerError('Native source kit size differs from its pinned identity')
     if hashlib.sha256(kit).hexdigest() != entry.get('sha256'):
         raise InstallerError('Native source kit hash differs from its pinned identity')
@@ -426,7 +431,7 @@ def verify_artifact(artifact, root):
                     if count > size: raise InstallerError('Member exceeds its declared size')
                     digest.update(block)
                     if keep:
-                        limit = 64 * 1024 * 1024 if name.endswith('/resources/release/native-kit.tar.gz') else 2 * 1024 * 1024
+                        limit = MAX_KIT_BYTES if name.endswith('/resources/release/native-kit.tar.gz') else 2 * 1024 * 1024
                         if count > limit: raise InstallerError('Release metadata/source member exceeds its limit')
                         retained.extend(block)
                 if count != size: raise InstallerError('Truncated release member')
