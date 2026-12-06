@@ -10,17 +10,21 @@ from pathlib import Path
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.prepare_inputs import ROOT, sha256_file, verify_hash, data_path, load_framework
+from tools import prepare_inputs
 from tools.inventory import check_sdk, SDK_REVISION
+from tools.targets import (DEFAULT_TARGET, TARGET_NAMES, get_target,
+                           validate_target_profile, validate_target_output)
 from tools.movie_picture_hooks import instrument_source, RETAIL_ELF
 from tools.graphics_trace_hooks import instrument_source as instrument_graphics
 
 
-def guard_generated_source(source: str) -> str:
+def guard_generated_source(source: str, retail_entry: bool = True) -> str:
     source = '#include <stdio.h>\n#include <stdlib.h>\n' + source
     source = re.sub(r'(/\* (?:TODO:.*?|unresolved target.*?) \*/);?',
                     lambda m: m[1] + ' do { fprintf(stderr, "[mag] unsupported lifted code in %s\\n", __func__); _Exit(86); } while (0);', source)
     entry = 'void func_00010230(ppu_context* ctx) {'
-    source = source.replace(entry, entry + '\n        fprintf(stderr, "[mag] retail_entry 0x00010230\\n");', 1)
+    if retail_entry:
+        source = source.replace(entry, entry + '\n        fprintf(stderr, "[mag] retail_entry 0x00010230\\n");', 1)
     return source
 
 
@@ -79,18 +83,43 @@ def hook_records(hooks) -> list:
     return [{'module': name, 'path': module.__file__, 'sha256': sha256_file(Path(module.__file__))} for name, module in hooks]
 
 
-def generate_lift(elf_path: Path, functions_path: Path, imports_path: Path, sdk_root: Path, output_dir: Path, nonlocal_profile: Path | None = None, hooks=()) -> dict:
+def generate_lift(elf_path: Path, functions_path: Path, imports_path: Path, sdk_root: Path, output_dir: Path, nonlocal_profile: Path | None = None, hooks=(), target: str = DEFAULT_TARGET, coherent_reads_profile: Path | None = None) -> dict:
+    if coherent_reads_profile is not None and (target != 'retail-v2.12' or elf_path.stem != 'mage_g'):
+        raise ValueError('Coherent-read profile is reviewed only for the2.12 engine')
+    definition = get_target(target)
+    validate_target_output(output_dir, target, workspace=prepare_inputs.WORKSPACE)
+    if target != DEFAULT_TARGET and hooks:
+        raise ValueError('The selected target cannot use v1 lift hooks')
+    if target != DEFAULT_TARGET and nonlocal_profile is not None and elf_path.stem != 'mage_g':
+        raise ValueError('2.12 nonlocal control flow is reviewed only for the exact engine')
     extension_hooks = load_hooks(hooks)
     config=None; control_profile=None; generator_revision=SDK_REVISION
-    if nonlocal_profile is None:
+    if target != DEFAULT_TARGET:
+        generator_role = 'lifter-ppu-v212'
+        pin = load_framework()[0].get('ps3recomp', {}).get(generator_role)
+        if not pin:
+            raise ValueError('The selected target requires its reviewed lifter-ppu-v212 SDK role')
+        generator_revision = pin['commit']
+        check_sdk(sdk_root, expected_revision=generator_revision, role=generator_role)
+        if nonlocal_profile is not None:
+            from tools.v212_nonlocal_profile import validate_profile
+            config,control_profile=validate_profile(nonlocal_profile,sdk_root,elf_path,elf_path.stem)
+    elif nonlocal_profile is None:
         check_sdk(sdk_root)
     else:
         config,control_profile=validate_nonlocal_profile(nonlocal_profile,sdk_root,elf_path,elf_path.stem)
         generator_revision=control_profile['sdk_revision']
-    manifest = json.loads((data_path('profiles/retail-v1.0.json')).read_text())
+    manifest = json.loads(data_path(definition.profile).read_text())
+    validate_target_profile(manifest, target)
     image = manifest['images'][elf_path.stem]
     verify_hash(elf_path, image['elf_sha256'])
+    movie_review=None
+    if target != DEFAULT_TARGET and elf_path.stem == 'mage_g':
+        from tools.v212_movie_picture_hooks import verify_source as verify_movie_source
+        movie_review=verify_movie_source(elf_path.read_bytes())
     summary = json.loads((functions_path.parent/'summary.json').read_text())
+    if target != DEFAULT_TARGET and (summary.get('target') != target or summary.get('image') != elf_path.stem):
+        raise ValueError('Inventory target/image does not match the selected target')
     if summary['elf_sha256'] != image['elf_sha256'] or summary['sdk_revision'] != SDK_REVISION:
         raise ValueError('Inventory identity does not match current image/framework')
     manifests=summary.get('manifests',{})
@@ -98,6 +127,14 @@ def generate_lift(elf_path: Path, functions_path: Path, imports_path: Path, sdk_
         raise ValueError('Inventory is missing function/import manifest hashes; regenerate it')
     verify_hash(functions_path, manifests['functions_sha256'])
     verify_hash(imports_path, manifests['imports_sha256'])
+    coherent_review=None
+    if coherent_reads_profile is not None:
+        from tools.v212_ppu_coherent_reads import review_record
+        coherent_review=review_record(coherent_reads_profile)
+        if (image['elf_sha256'] != coherent_review['elf_sha256'] or
+                generator_revision != coherent_review['lifter_revision'] or
+                sha256_file(sdk_root/'tools/ppu_lifter.py') != coherent_review['lifter_tool_sha256']):
+            raise ValueError('Coherent-read profile must bind the exact engine and e019 generator')
     result = run_generator([sys.executable, str(sdk_root/'tools/ppu_lifter.py'), str(elf_path),
                             '--functions', str(functions_path), '--hle-stubs', str(imports_path),
                             '--code-end', summary['code_end'], '--jobs', '2', '--output', str(output_dir)] +
@@ -105,16 +142,37 @@ def generate_lift(elf_path: Path, functions_path: Path, imports_path: Path, sdk_
     result.update(elf_sha256=sha256_file(elf_path), functions_sha256=sha256_file(functions_path),
                   imports_sha256=sha256_file(imports_path), sdk_revision=generator_revision,
                   analysis_sdk_revision=SDK_REVISION)
+    if target != DEFAULT_TARGET:
+        result['target'] = target
+        result['lifter_role'] = generator_role
     if control_profile is not None:
         result['nonlocal_control_flow']=control_profile
         result['nonlocal_profile_sha256']=sha256_file(nonlocal_profile)
+    movie_census={name:0 for name in movie_review['generated_body_sha256']} if movie_review else {}
     for path in output_dir.glob('ppu_recomp_*.cpp'):
-        source=guard_generated_source(path.read_text())
-        path.write_text(apply_hooks(instrument_graphics(instrument_source(source)), extension_hooks) if image['elf_sha256']==RETAIL_ELF else source)
-    result['postprocessing'] = 'Fail at executed TODO/unresolved code; log verified retail entry function; tools/lift.py'
-    if image['elf_sha256']==RETAIL_ELF:
+        source=guard_generated_source(path.read_text(), retail_entry=target == DEFAULT_TARGET)
+        if movie_review is not None:
+            from tools.v212_movie_picture_hooks import instrument_source as instrument_v212_movie
+            for name in movie_census:
+                movie_census[name] += source.count('void func_'+name+'(ppu_context* ctx) {')
+            source=instrument_v212_movie(source)
+        path.write_text(apply_hooks(instrument_graphics(instrument_source(source)), extension_hooks) if target == DEFAULT_TARGET and image['elf_sha256']==RETAIL_ELF else source)
+    if movie_review is not None:
+        if any(count != 1 for count in movie_census.values()):
+            raise ValueError('2.12 movie capture needs both exact original bodies once')
+        result['v212_movie_picture_hooks']=movie_review
+    if coherent_review is not None:
+        from tools.v212_ppu_coherent_reads import instrument_header, KEY
+        header=output_dir/'ppu_recomp.h'
+        # The generator writes text-mode CRLF on Windows; the reviewed preimage is LF.
+        source=header.read_bytes().decode('utf-8').replace('\r\n','\n')
+        header.write_bytes(instrument_header(source,coherent_reads_profile).encode())
+        result[KEY]=coherent_review
+    result['postprocessing'] = ('Fail at executed TODO/unresolved code; tools/lift.py' if target != DEFAULT_TARGET else
+                                'Fail at executed TODO/unresolved code; log verified retail entry function; tools/lift.py')
+    if target == DEFAULT_TARGET and image['elf_sha256']==RETAIL_ELF:
         result['movie_picture_hooks']=dict(tool_sha256=sha256_file(ROOT/'tools/movie_picture_hooks.py'),elf_sha256=RETAIL_ELF)
-    if extension_hooks and image['elf_sha256']==RETAIL_ELF:
+    if extension_hooks and target == DEFAULT_TARGET and image['elf_sha256']==RETAIL_ELF:
         # Hooks run only on the retail image, so they are recorded only there.
         result['extension_hooks'] = hook_records(extension_hooks)
     result['generator_sha256'] = sha256_file(Path(__file__))
@@ -137,15 +195,18 @@ def generate_lift(elf_path: Path, functions_path: Path, imports_path: Path, sdk_
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--image', choices=['EBOOT','mage_g'], default='EBOOT')
+    parser.add_argument('--target', choices=TARGET_NAMES, default=DEFAULT_TARGET)
     parser.add_argument('--sdk', type=Path, default=os.environ.get('PS3RECOMP_DIR'), required='PS3RECOMP_DIR' not in os.environ,
                         help='ps3recomp checkout (default: $PS3RECOMP_DIR)')
     parser.add_argument('--output', type=Path)
     parser.add_argument('--nonlocal-profile', type=Path, help='Exact-image configuration for reviewed nonlocal control flow')
+    parser.add_argument('--coherent-reads-profile',type=Path,help='Reviewed engine-only e019 header transform for201 marked-line reads')
     parser.add_argument('--hook', action='append', default=[], help='Extension hook module applied after the built-in hooks (repeatable)')
     a=parser.parse_args()
-    image=json.loads((data_path('profiles/retail-v1.0.json')).read_text())['images'][a.image]
-    analysis=data_path('analysis/retail-v1.0')/a.image
-    out=a.output or data_path('generated/retail-v1.0')/a.image
+    definition=get_target(a.target)
+    image=json.loads(data_path(definition.profile).read_text())['images'][a.image]
+    analysis=data_path(definition.analysis)/a.image
+    out=a.output or data_path(definition.generated)/a.image
     hooks = a.hook + [h for h in os.environ.get('MAG_LIFT_HOOKS', '').split(os.pathsep) if h]
-    generate_lift(Path(image['elf']), analysis/'reviewed-functions.json', analysis/f'{a.image}.imports.json', a.sdk, out, a.nonlocal_profile, hooks)
+    generate_lift(Path(image['elf']), analysis/'reviewed-functions.json', analysis/f'{a.image}.imports.json', a.sdk, out, a.nonlocal_profile, hooks, target=a.target, coherent_reads_profile=a.coherent_reads_profile)
     print('Generated and audited', out)

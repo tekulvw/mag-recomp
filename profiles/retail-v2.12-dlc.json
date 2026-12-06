@@ -1,0 +1,412 @@
+{
+  "schema": 1,
+  "target": "retail-v2.12",
+  "title_id": "BCUS98110",
+  "packs": {
+    "interdiction": {
+      "content_id": "UP9000-BCUS98110_00-MAGPOWERPACK0001",
+      "files": [
+        {
+          "path": "ICON0.PNG",
+          "size": 49912,
+          "sha256": "4ce392800a646910de891bf664ba0c2c6fbe1e99126e45afe120dae32eb9809e"
+        },
+        {
+          "path": "PARAM.SFO",
+          "size": 340,
+          "sha256": "3656a3b65db8467cb5d956efe1eb540689067d8628f1bb1393141a9e9d2ad0b7"
+        },
+        {
+          "path": "PIC1.PNG",
+          "size": 2670486,
+          "sha256": "a977565d3e12d13433d1c766a7dad9f29bcf05fedba7342f9b9046496e5b529f"
+        },
+        {
+          "path": "PS3LOGO.DAT",
+          "size": 5120,
+          "sha256": "e08430957ac3f4ee719dc2ed04d3443c395dd3b997d8f34f68a1b5c37d92f425"
+        },
+        {
+          "path": "USRDIR/edat/power_pack_1.edat",
+          "size": 320,
+          "sha256": "2e46fd3b7c208b7da602b49c474ec5e2b7732fd67a3821421487846b5956d522"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/streams/interdiction_vo/english/mag_f1com_interdiction_mission_briefing_01_en.xvag",
+          "size": 750100,
+          "sha256": "d0a622d9ad53b420eccc7b40b8a5923313227eedead69f9ece6726e706eca988"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/streams/interdiction_vo/english/mag_f2com_interdiction_mission_briefing_01_en.xvag",
+          "size": 676148,
+          "sha256": "05fd85ab553c5bf1b68ef1b9296db65d22ca78edebbdfea76a3aa981050a1380"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/streams/interdiction_vo/english/mag_f3com_interdiction_mission_briefing_01_en.xvag",
+          "size": 410628,
+          "sha256": "b1dff9c95a6d2f7a434a7f33118280e821c4f91e3c26e0343d2290965b1e9bb8"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/streams/interdiction_vo/french/mag_f1com_interdiction_mission_briefing_01_fr.xvag",
+          "size": 656788,
+          "sha256": "cdafb2208c2f3954f77d59ec17ad0fe74e233b66075e4a1392818b42ce48c806"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/streams/interdiction_vo/french/mag_f2com_interdiction_mission_briefing_01_fr.xvag",
+          "size": 526084,
+          "sha256": "3f3d03ec806a896f6dcb43d9404b85c5385e0f5c5e8a6765dfd82530b22c033d"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/streams/interdiction_vo/french/mag_f3com_interdiction_mission_briefing_01_fr.xvag",
+          "size": 361716,
+          "sha256": "fff57a63e67b45c29bc0d544a7f6eebaa964852d623d65da6686ab402ada4df5"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/streams/interdiction_vo/german/mag_f1com_interdiction_mission_briefing_01_ge.xvag",
+          "size": 791460,
+          "sha256": "5515fd07d41709790c966494dc9f75a8ba5a103d715f104b365ce05eebb9f320"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/streams/interdiction_vo/german/mag_f2com_interdiction_mission_briefing_01_ge.xvag",
+          "size": 805012,
+          "sha256": "30315270487918d624ddcd2b475507cd7669849cfacc8cc58c83f337f9dd219e"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/streams/interdiction_vo/german/mag_f3com_interdiction_mission_briefing_01_ge.xvag",
+          "size": 459572,
+          "sha256": "744eadf8d825f505964c0d68ad56d5f95039da8fb15a23dd7533fc115afa8b99"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/streams/interdiction_vo/italian/mag_f1com_interdiction_mission_briefing_01_it.xvag",
+          "size": 725076,
+          "sha256": "005e7bcbc20c33bbd33c370db0c6db7941fcc87feb749f972ba48d9c39d436e6"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/streams/interdiction_vo/italian/mag_f2com_interdiction_mission_briefing_01_it.xvag",
+          "size": 637620,
+          "sha256": "066a6efb8ef211ccd5f399d20c66c686f9835002a13e1f21fb97f95edde805a3"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/streams/interdiction_vo/italian/mag_f3com_interdiction_mission_briefing_01_it.xvag",
+          "size": 462260,
+          "sha256": "65824c4d243d0a53d8b3fb1121393b90f3179327e6c4616399e9e24f924ef8d9"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/streams/interdiction_vo/japanese/mag_f1com_interdiction_mission_briefing_01_ja.xvag",
+          "size": 825268,
+          "sha256": "73d791719340078b985b29c5f675272881b0597bda2c3368b6f955c6867ade89"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/streams/interdiction_vo/japanese/mag_f2com_interdiction_mission_briefing_01_ja.xvag",
+          "size": 684468,
+          "sha256": "47d1f66d9a05dbbaaa9833f04cb04577f2f141e0537543a9f45715abe4352b30"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/streams/interdiction_vo/japanese/mag_f3com_interdiction_mission_briefing_01_ja.xvag",
+          "size": 421300,
+          "sha256": "cf0d1fec25ccc9b46808fbc1a07d0bddec0615200980a02e1c4ae38fba009887"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/streams/interdiction_vo/korean/mag_f1com_interdiction_mission_briefing_01_ko.xvag",
+          "size": 788644,
+          "sha256": "4063cb42b05522925f4ee4205ac8a5e7baecc456f4b33529f30140bccfdd0ea7"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/streams/interdiction_vo/korean/mag_f2com_interdiction_mission_briefing_01_ko.xvag",
+          "size": 761012,
+          "sha256": "ec3859edd9ff8ecd4abb18de3d6899c254b42354aca1653bbbc34b5cc23e8058"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/streams/interdiction_vo/korean/mag_f3com_interdiction_mission_briefing_01_ko.xvag",
+          "size": 382660,
+          "sha256": "fde5f42c8759b1c745a2d0b9d28d34278509c1be773bb85e80ec1d050485dfda"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/streams/interdiction_vo/polish/mag_f1com_interdiction_mission_briefing_01_pol.xvag",
+          "size": 747876,
+          "sha256": "778f98856ba305dc1a36b24e1bed97b50489d0558ae520474ab99797f11fda2f"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/streams/interdiction_vo/polish/mag_f2com_interdiction_mission_briefing_01_pol.xvag",
+          "size": 780644,
+          "sha256": "481f317ef185bfb8d226825a1ad7caa2c56f081177c1adf52d8dda7b6cd52ce1"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/streams/interdiction_vo/polish/mag_f3com_interdiction_mission_briefing_01_pol.xvag",
+          "size": 433188,
+          "sha256": "0bb2f28c3d9f8930ae4a886e17df049bc1f492bae3f801ecdc93b8c7da746b09"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/streams/interdiction_vo/potuguese/mag_f1com_interdiction_mission_briefing_01_port.xvag",
+          "size": 797156,
+          "sha256": "fa0db059113db0e7b13adea8c19366f5c6306bff5abc3fb8e229696394c4dce9"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/streams/interdiction_vo/potuguese/mag_f2com_interdiction_mission_briefing_01_port.xvag",
+          "size": 657700,
+          "sha256": "4fdc2fcd03702f2cc234db17cef00fe241ead10addc5948732b42c49a08e176f"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/streams/interdiction_vo/potuguese/mag_f3com_interdiction_mission_briefing_01_port.xvag",
+          "size": 407108,
+          "sha256": "47cff937f839f1a3684d710c9f5f6f6946adb0d751f5947b3afa4d50d5f2fd7b"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/streams/interdiction_vo/russian/mag_f1com_interdiction_mission_briefing_01_ru.xvag",
+          "size": 745652,
+          "sha256": "fbbf02849bdf7c8e5dea86d6450c1a1ec82bb8fd1b40d40526b4e3c215be41a7"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/streams/interdiction_vo/russian/mag_f2com_interdiction_mission_briefing_01_ru.xvag",
+          "size": 673316,
+          "sha256": "dc72d1a6f7eaa1f07e999f207c26783ea08760e34a5c92a8a2bf911ef7730eb0"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/streams/interdiction_vo/russian/mag_f3com_interdiction_mission_briefing_01_ru.xvag",
+          "size": 558084,
+          "sha256": "d547d68c5f7a52db1db52e1270f303774335a3fee15756825430283e2dd304a8"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/streams/interdiction_vo/spanish/mag_f1com_interdiction_mission_briefing_01_sp.xvag",
+          "size": 788292,
+          "sha256": "d4e1b5a7660727f2510fc33d1fa1df00b3fb69b0a16ab2c954b2fe3876829b0d"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/streams/interdiction_vo/spanish/mag_f2com_interdiction_mission_briefing_01_sp.xvag",
+          "size": 680180,
+          "sha256": "eb1f529c913713bfb0ccc6cc25cc7ccae6255a9c92794d996248fc1bd5bbc70a"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/streams/interdiction_vo/spanish/mag_f3com_interdiction_mission_briefing_01_sp.xvag",
+          "size": 475796,
+          "sha256": "ee85490434aea39adb7011193fba27de79466a5ef08c0ed7930eb0530db5efc6"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/levels/mag_interdiction_raven_final.psarc",
+          "size": 138507960,
+          "sha256": "4a9e7e2d13e29fd95030ecb1cba75e81262ef563064b5bd41b1f1ac20cca587e"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/levels/mag_interdiction_sver_final.psarc",
+          "size": 141569014,
+          "sha256": "f8e0282501238dbe5ddc63e5f6605256c065a3642db5b94358f341dc50d4339e"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/levels/mag_interdiction_valor_final.psarc",
+          "size": 149335557,
+          "sha256": "c272f4dcf6c5008cc655f242219eee8f0d70d4c7f83b51318a22f27009b35382"
+        }
+      ]
+    },
+    "escalation": {
+      "content_id": "UP9000-BCUS98110_00-MAGPOWERPACK0002",
+      "files": [
+        {
+          "path": "ICON0.PNG",
+          "size": 49912,
+          "sha256": "4ce392800a646910de891bf664ba0c2c6fbe1e99126e45afe120dae32eb9809e"
+        },
+        {
+          "path": "PARAM.SFO",
+          "size": 340,
+          "sha256": "3656a3b65db8467cb5d956efe1eb540689067d8628f1bb1393141a9e9d2ad0b7"
+        },
+        {
+          "path": "PIC1.PNG",
+          "size": 2670486,
+          "sha256": "a977565d3e12d13433d1c766a7dad9f29bcf05fedba7342f9b9046496e5b529f"
+        },
+        {
+          "path": "PS3LOGO.DAT",
+          "size": 5120,
+          "sha256": "e08430957ac3f4ee719dc2ed04d3443c395dd3b997d8f34f68a1b5c37d92f425"
+        },
+        {
+          "path": "USRDIR/edat/power_pack_2.edat",
+          "size": 320,
+          "sha256": "f2754cca393fb9b7ade08baf9e134f8572cb0ec345a91a46bb7c6cb569634580"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo.ctl",
+          "size": 98680,
+          "sha256": "b8dd4bced394f8703dd6afa002181bdee97d00cb89209757893545d5464e574e"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo.skx.2",
+          "size": 5801200,
+          "sha256": "a280c9e3b589af1828ed7f938842b6cc120ac3664b0fbb1e560d2a55f2cb219e"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo.tbl",
+          "size": 41032,
+          "sha256": "dda70f222a52fdd77f63426a506ce561e967adaf645191fff58d2d83223c0204"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo_english.ctl",
+          "size": 98680,
+          "sha256": "b8dd4bced394f8703dd6afa002181bdee97d00cb89209757893545d5464e574e"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo_english.skx.2",
+          "size": 5801200,
+          "sha256": "a280c9e3b589af1828ed7f938842b6cc120ac3664b0fbb1e560d2a55f2cb219e"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo_english.tbl",
+          "size": 41032,
+          "sha256": "dda70f222a52fdd77f63426a506ce561e967adaf645191fff58d2d83223c0204"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo_french.ctl",
+          "size": 98652,
+          "sha256": "d4e661b2737610610835faeed6a42aa6be6e04d3359a54bdd97632be3c415f0f"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo_french.skx.2",
+          "size": 4749440,
+          "sha256": "4b9ee6f5b74f38d4000726384551660bd4748416f5d3385e2ecdbb9bb07626d7"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo_french.tbl",
+          "size": 41032,
+          "sha256": "f4cac1b71f6626ba5537be73794e56ea023d87d8639e41fc4ae31dd4ff67ad5d"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo_german.ctl",
+          "size": 98652,
+          "sha256": "d4e661b2737610610835faeed6a42aa6be6e04d3359a54bdd97632be3c415f0f"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo_german.skx.2",
+          "size": 5904592,
+          "sha256": "ab24bf715f21f506a8e83bd5ebb6dd5d6ac7afc38e3681164dd85d42c5464f73"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo_german.tbl",
+          "size": 41032,
+          "sha256": "0b350401f2a118bd45587c380dd287b27c2ffd9e96050527268ff04493519834"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo_italian.ctl",
+          "size": 98652,
+          "sha256": "d4e661b2737610610835faeed6a42aa6be6e04d3359a54bdd97632be3c415f0f"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo_italian.skx.2",
+          "size": 5118192,
+          "sha256": "6db93494fc74986a1f7387e23413d8883305ec965b45fc2eac66281ac9e54da3"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo_italian.tbl",
+          "size": 41032,
+          "sha256": "74b12cd65f6356b7f04b20c4b4b1e7c246a72fa61f1cfad9ee70b76fa21a2c05"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo_japanese.ctl",
+          "size": 98652,
+          "sha256": "d4e661b2737610610835faeed6a42aa6be6e04d3359a54bdd97632be3c415f0f"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo_japanese.skx.2",
+          "size": 5895360,
+          "sha256": "d3744c4a6fd9f797454ec3555b2c03e8281919066f78d2a500d4327ff8b65939"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo_japanese.tbl",
+          "size": 41032,
+          "sha256": "d686ba1fb998102bc0be90b846ef35394da0cbe21b76937c62d9bda8b344ee01"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo_korean.ctl",
+          "size": 98652,
+          "sha256": "d4e661b2737610610835faeed6a42aa6be6e04d3359a54bdd97632be3c415f0f"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo_korean.skx.2",
+          "size": 5896640,
+          "sha256": "42d3670dc9cf9767e7bb7610a8428ae11bd75c64104b6ca4c912eee557c597d0"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo_korean.tbl",
+          "size": 41032,
+          "sha256": "a7b8720234be5a2abda31315cdfacb3be94ea04e2bfbad6f9425238f6901db50"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo_polish.ctl",
+          "size": 98652,
+          "sha256": "d4e661b2737610610835faeed6a42aa6be6e04d3359a54bdd97632be3c415f0f"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo_polish.skx.2",
+          "size": 6083264,
+          "sha256": "af41db015c25130f92eb8b49c644f7ab24cc317d8412726f62e968ef000d4cff"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo_polish.tbl",
+          "size": 41032,
+          "sha256": "446bbb37c1f8029ef977d0eb17419e9cb75526a332fdab4990babf07f88ed12c"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo_portuguese.ctl",
+          "size": 98652,
+          "sha256": "d4e661b2737610610835faeed6a42aa6be6e04d3359a54bdd97632be3c415f0f"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo_portuguese.skx.2",
+          "size": 5936400,
+          "sha256": "cc325b808a75f813766ba3e631bae710159585c77bfe72d573c940e43db46d5b"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo_portuguese.tbl",
+          "size": 41032,
+          "sha256": "2f778c63ee382aa4857386111ed978735549f189d9ce02622da08fb9d86e18a0"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo_russian.ctl",
+          "size": 98652,
+          "sha256": "d4e661b2737610610835faeed6a42aa6be6e04d3359a54bdd97632be3c415f0f"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo_russian.skx.2",
+          "size": 5502784,
+          "sha256": "b72d7fdf3aa519aa84c16a21ee8287b99a8ba2e8776be1419ae0dc05d1b4481d"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo_russian.tbl",
+          "size": 41032,
+          "sha256": "0d471cb8c0bee4a140bfb3ea824f4be7a2d922e756ac0234edab971eb4c1aed2"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo_spanish.ctl",
+          "size": 98652,
+          "sha256": "d4e661b2737610610835faeed6a42aa6be6e04d3359a54bdd97632be3c415f0f"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo_spanish.skx.2",
+          "size": 5831072,
+          "sha256": "bfb8f74b772abcf579e49d6f4dfa96803b551e48a115305631f11f8de3fde2b9"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/audio/skat/vo_spanish.tbl",
+          "size": 41032,
+          "sha256": "00015b6747157e18fb3c2e9799e46ae27622945d31902d74e0605413cac5b398"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/levels/mag_3f_sabotage_sver_final.psarc",
+          "size": 136659124,
+          "sha256": "9cf1d717dadb8f8162f0d4ff43c30ec7265fc165801507a2ee5a14fea8e96dda"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/levels/mag_3fsabotage_raven_final.psarc",
+          "size": 107809699,
+          "sha256": "37cc7bb20b834fe771788ebcd42bc9f90f34272a2e820d5a895b9e732405408c"
+        },
+        {
+          "path": "USRDIR/run/mag/ps3/levels/mag_3fsabotage_valor_final.psarc",
+          "size": 151473361,
+          "sha256": "f7bb8ebfd1e31e3a94f37c1de71e0a00f706347fb966c53c923619c540da2390"
+        }
+      ]
+    }
+  }
+}

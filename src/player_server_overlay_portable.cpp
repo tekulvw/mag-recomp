@@ -23,8 +23,15 @@
 namespace fs = std::filesystem;
 
 namespace {
+#ifdef MAG_RETAIL_V212
+const char *const archive_path = "game/BCUS98110/USRDIR/tpps.psarc.sdat";
+// This is already the authoritative installed archive; v1's additional
+// installed copy is a separate cache and must not be applied to this target.
+const char *const installed_archive_path = nullptr;
+#else
 const char *const archive_path = "PS3_GAME/USRDIR/run/mag/ps3/game.psarc.sdat";
 const char *const installed_archive_path = "game/BCUS98110/USRDIR/game.psarc.sdat";
+#endif
 const char *const settings_member = "/run/mag/ps3/settings/maglocalsettings.lua";
 const uint64_t archive_limit = 512ull * 1024 * 1024;
 
@@ -86,10 +93,14 @@ std::string ipv4(const std::string &host) {
 }
 
 std::string identity(const fs::path &source, const mag::ServerChoice &choice, const std::string &member) {
-    return "layout=runtime-file-overlay-v2\nsource=" + source.generic_string() + "\nserver_address=" + choice.server_address +
+    std::string result = "layout=runtime-file-overlay-v2\nsource=" + source.generic_string() + "\nserver_address=" + choice.server_address +
            "\ntcp_port=" + std::to_string(choice.tcp_port) + "\nudp_port=" + std::to_string(choice.udp_port) +
            "\nmember_sha256=" + member + "\nconnection_profile=" +
            (choice.np_ticket ? "portal-ticket-v1" : "community-no-ticket-v1") + "\n";
+#if defined(MAG_RETAIL_V212)
+    result += "entitlement_policy=retail-v212-all-owned-v1\n";
+#endif
+    return result;
 }
 
 std::string read_text(const fs::path &path) {
@@ -164,6 +175,10 @@ std::string mag::server_override_text(const std::string &host, int tcp_port, int
                        "MAGClientNetConfig.UseNPTicket = " + std::string(np_ticket ? "true" : "false") + "\n";
     if (tcp_port) text += "MAGClientNetConfig.MAPSServerTCPPort = " + std::to_string(tcp_port) + "\n";
     if (udp_port) text += "MAGClientNetConfig.MAPSServerUDPPort = " + std::to_string(udp_port) + "\n";
+#if defined(MAG_RETAIL_V212)
+    // Engine unlock checks use this policy independently of the NP provider.
+    text += "MAGClientNetConfig.CheckEntitlements = false\n";
+#endif
     return text;
 }
 
@@ -175,9 +190,11 @@ mag::OverlayResult mag::create_server_overlay(const fs::path &source_root, const
         require(!source_root.empty() && !owned_root.empty(), "The private server overlay location is unavailable.");
         const auto source = fs::absolute(source_root).lexically_normal();
         const auto destination = owned_root / "overlay", marker = owned_root / "server-overlay.txt";
-        const auto relative_archive = fs::path(archive_path), installed_relative = fs::path(installed_archive_path);
+        const auto relative_archive = fs::path(archive_path);
+        const auto installed_relative = installed_archive_path ? fs::path(installed_archive_path) : fs::path();
         std::error_code error;
-        const auto installed_status = fs::symlink_status(source / installed_relative, error);
+        const auto installed_status = installed_relative.empty() ? fs::file_status(fs::file_type::not_found)
+            : fs::symlink_status(source / installed_relative, error);
         require(!error || error == std::errc::no_such_file_or_directory, "The installed game settings could not be checked.");
         const bool installed = fs::exists(installed_status);
         std::vector<uint8_t> installed_raw;

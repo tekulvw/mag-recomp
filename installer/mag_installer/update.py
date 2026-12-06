@@ -232,11 +232,29 @@ def verify_app(app, host, output, token=None):
     runtime = read_runtime(app, host)
     if runtime is None:
         raise InstallerError(f'The new app has no readable runtime record ({runtime_path(app, host)}).')
+    target = runtime.get('retail_target', 'retail-v1.0')
+    if target not in ('retail-v1.0', 'retail-v2.12'):
+        raise InstallerError('The new app names an unsupported retail target.')
+    v212 = target == 'retail-v2.12'
+    if v212 and (runtime.get('content_profile') != target or not isinstance(runtime.get('content_profile_sha256'), str)
+                 or len(runtime['content_profile_sha256']) != 64):
+        raise InstallerError('The new app has no bound 2.12 content profile.')
     game = runtime.get('game')
     if (not isinstance(game, str) or not game or os.path.isabs(game)
             or os.path.normpath(output / app.name / game) != os.path.normpath(output / GAME)
-            or not (output / GAME / 'PS3_GAME').is_dir()):
+            or not (output / GAME / ('disc/PS3_GAME' if v212 else 'PS3_GAME')).is_dir()):
         raise InstallerError('The new app does not find the game files in the MAG folder.')
+    if v212:
+        from .native_package_target import HDD_USRDIR, INSTALLATION_RECEIPT, PACE_PRX
+        for role, relative, field in (
+                ('installation receipt', INSTALLATION_RECEIPT, 'installation_receipt_sha256'),
+                ('primary PACE module', f'{HDD_USRDIR}/{PACE_PRX}', 'pace_prx_sha256')):
+            try:
+                item = contained(output / GAME, relative)
+                if not item.is_file() or runtime.get(field) != file_digest(item, token)[1]:
+                    raise InstallerError(f'The 2.12 {role} in the MAG folder does not match the new app.')
+            except OSError as exc:
+                raise InstallerError(f'Cannot read the 2.12 {role} in the MAG folder: {exc}') from exc
     supervisor = supervisor_path(app, host)
     if supervisor.is_symlink() or not supervisor.is_file() or (os.name != 'nt' and not os.access(supervisor, os.X_OK)):
         raise InstallerError(f'The new app has no usable launcher: {supervisor}')
@@ -251,10 +269,19 @@ def verify_app(app, host, output, token=None):
         if binary.is_symlink() or not binary.is_file() or not isinstance(receipt, dict) \
                 or receipt.get('binary_sha256') != file_digest(binary, token)[1]:
             raise InstallerError(f'The new app\'s {role} does not match its receipt.')
+        if v212 and (receipt.get('target') != target
+                      or receipt.get('content_profile_sha256') != runtime['content_profile_sha256']):
+            raise InstallerError('The new app and its receipts name different retail targets or content profiles.')
         # The game executable that image was built from, as MAG checks it at every start.
-        elf = output / GAME / 'PS3_GAME/USRDIR' / ('EBOOT.elf' if role == 'launcher' else 'bin/mage_g.elf')
+        usrdir = output / GAME / ('dev_hdd0/game/BCUS98110/USRDIR' if v212 else 'PS3_GAME/USRDIR')
+        elf = usrdir / ('EBOOT.elf' if role == 'launcher' else 'bin/mage_g.elf')
         if 'elf_sha256' in receipt and (not elf.is_file() or file_digest(elf, token)[1] != receipt['elf_sha256']):
             raise InstallerError(f'The game files in the MAG folder are not the ones the new app\'s {role} was built from.')
+        if v212:
+            original = usrdir / ('EBOOT.BIN' if role == 'launcher' else 'bin/mage_g.self')
+            expected = runtime.get(role + '_self_sha256')
+            if not expected or original.is_symlink() or not original.is_file() or file_digest(original, token)[1] != expected:
+                raise InstallerError(f'The updated {role} original does not match the new app.')
 
 
 def supervisor_check(app, host, timeout=300):

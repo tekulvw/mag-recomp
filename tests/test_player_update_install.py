@@ -71,10 +71,24 @@ class InstallHandoffTests(unittest.TestCase):
   if request_mutate:request_mutate(req)
   self.request=self.root/'ready.json';self.request.write_text(json.dumps(req))
  def run_handoff(self,ok=False,private_umask=False):
+  if ok:self.marker.unlink(missing_ok=True)
   child_options={"umask":0o077} if private_umask and os.name=="posix" else {}
   result=subprocess.run([str(self.binary),json.dumps(self.config),str(self.request),str(self.install),str(self.cache),str(os.getpid())],capture_output=True,text=True,timeout=90,**child_options)
   self.assertEqual(result.returncode==0,ok,result.stderr)
   if not ok:self.assertFalse(self.marker.exists())
+  else:
+   # The supervisor acknowledges a detached launch before the child writes.
+   # Observe that child's complete output before another case or temp cleanup.
+   deadline=time.monotonic()+5;arguments=None
+   while time.monotonic()<deadline:
+    try:
+     text=self.marker.read_text()
+     value=text.splitlines() if self.platform=='macos-arm64' else json.loads(text)
+     if isinstance(value,list) and value and (self.platform!='macos-arm64' or text.endswith('--handoff-window\n')):
+      arguments=value;break
+    except (OSError,ValueError):pass
+    time.sleep(.02)
+   self.assertIsInstance(arguments,list,'detached synthetic installer did not finish its argument write')
   return result
  def test_archive_paths(self):
   subprocess.run([str(self.binary),'paths'],check=True,timeout=10)
@@ -110,16 +124,6 @@ class InstallHandoffTests(unittest.TestCase):
   self.assertIn('--expect-previous-receipt',args);self.assertIn('--expect-previous-version',args)
  def test_restore_cache_and_receipt_changes_refuse_offer_or_launch(self):
   self.fixture(launch_delay=0.2);self.run_handoff(ok=True)
-  # The acknowledged launch is detached: observe its complete write before clearing it,
-  # so that earlier success cannot recreate the marker during the refusal check below.
-  deadline=time.monotonic()+5;arguments=None
-  while time.monotonic()<deadline:
-   try:
-    arguments=json.loads(self.marker.read_text())
-    if isinstance(arguments,list):break
-   except (OSError,ValueError):pass
-   time.sleep(.02)
-  self.assertIsInstance(arguments,list,'detached synthetic installer did not record its launch')
   previous=self.previous();self.config['version']='1.3.0'
   self.offer();self.marker.unlink()
   receipt=(previous/'previous.json').read_bytes()
@@ -147,9 +151,7 @@ class InstallHandoffTests(unittest.TestCase):
   reference=next(self.cache.glob('restore-*.json'));reference.write_bytes(b'{"unknown":"preserve"}')
   self.offer(ok=False);self.assertEqual(reference.read_bytes(),b'{"unknown":"preserve"}')
  def test_detached_installer_receives_separate_arguments_and_survives_supervisor_exit(self):
-  self.fixture();self.run_handoff(ok=True,private_umask=True)
-  deadline=time.monotonic()+5
-  while not self.marker.exists() and time.monotonic()<deadline:time.sleep(.02)
+  self.fixture(launch_delay=0.2);self.run_handoff(ok=True,private_umask=True)
   args=json.loads(self.marker.read_text());self.assertEqual(args,['update','--output',str(self.install),'--from-version','1.2.0','--expect-version','v1.3.0','--expect-source',REV,'--wait-pid',str(os.getpid()),'--relaunch','--handoff-window'])
  def test_request_cannot_change_installation_or_version(self):
   for field,value in [('output',str(self.root/'other')),('from_version','0.0.1'),('source_revision','b'*40),('archive_size',3),('sums_sha256','0'*64)]:

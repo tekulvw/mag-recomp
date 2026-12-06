@@ -1,6 +1,6 @@
 # mag-recomp
 
-A native static recompilation of *MAG* (BCUS98110, retail v1.0) for the PlayStation 3, built on the
+A native static recompilation of *MAG* (BCUS98110, retail v1.0 and 2.12) for the PlayStation 3, built on the
 [ps3recomp](https://github.com/sp00nznet/ps3recomp) SDK. macOS on Apple Silicon (Metal) is the primary
 target; Windows x86_64 and Linux x86_64 builds use Vulkan.
 
@@ -9,6 +9,21 @@ target; Windows x86_64 and Linux x86_64 builds use Vulkan.
 > firmware**, and no code generated from them. You must supply files from your own legitimately owned
 > copy, and everything generated from them stays on your machine. Read the full [legal notice](NOTICE.md)
 > before using this project.
+
+> **MAG local preparation and research tool**
+>
+> Inspect supported MAG game files, verify update and DLC inputs, and build a
+> separate installation for personal use. Preparation preserves your original
+> files and records the inputs used. Research references document package
+> provenance and version history.
+>
+> **Local game files only.** Supply game, update and DLC files locally. The
+> installer does not download game content. Project source and build tools may
+> be downloaded separately.
+
+The [2.12 research reference](docs/retail-v2.12-research-sources.md) records Sony-hosted
+packages, third-party preservation evidence, and the scope of each checksum.
+Installer game inputs remain local.
 
 ## Support
 
@@ -26,7 +41,7 @@ Report reproducible bugs as [GitHub issues](https://github.com/tekulvw/mag-recom
 | `docs/` | SPU batch preparation, the clean-room reimplementation method, and [development notes](docs/development/README.md) on workflow, the SDK fork, run verification and performance |
 | `installer/` | One-button installer that runs the whole build on your machine from your own copy |
 
-Only the v1.0 retail release is supported; any other release or modified file is refused.
+This source line prepares Windows installers with the retail 2.12 kit by default. macOS and Linux installers retain retail v1.0 while their 2.12 native acceptance remains incomplete. Each installer selects the target recorded in its bundled kit; existing published installers keep their own target. Unrecognized or modified game inputs are refused. See the [2.12 qualification notes](docs/retail-v2.12-branch.md) and [local preparation guide](docs/retail-v2.12-preparation.md).
 
 ## Status
 
@@ -61,7 +76,9 @@ Metal renderer. Settings survive updates and rebuilds.
 
 ## For players
 
-You build MAG on your own computer from your own copy; nothing game-derived is ever downloaded.
+You build MAG on your own computer from your own local game files. The installer
+does not download game content; automatic downloads are limited to project source
+and build tools.
 
 1. **Get the installer** for your system (macOS on Apple Silicon, Windows 10/11 x86_64, or Ubuntu
    24.04+ x86_64) from a release, or from the build you were given.

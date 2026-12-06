@@ -1,6 +1,7 @@
 import os
 import hashlib
 import json
+import shutil
 from pathlib import Path
 import subprocess
 import tarfile
@@ -20,6 +21,8 @@ class NativeKitTests(unittest.TestCase):
         (source/'CMakeLists.txt').write_text('project(sample)\n')
         (source/'src/main.cpp').write_text('int main() {}\n')
         (source/'profiles/account-secret.json').write_text('PRIVATE')
+        (source/'profiles/network-settings.json').write_text('PRIVATE NETWORK SETTINGS')
+        (source/'profiles/retail-v2.12-engine-network.json').write_text('{"public_source_profile": true}')
         (source/'local').mkdir();(source/'local/game.bin').write_text('PRIVATE GAME')
         (source/'runs').mkdir();(source/'runs/raw.png').write_text('PRIVATE CAPTURE')
         sdk=root/'sdk';sdk.mkdir()
@@ -28,10 +31,78 @@ class NativeKitTests(unittest.TestCase):
         self.git('-C',str(sdk),'add','runtime.txt')
         self.git('-C',str(sdk),'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','fixture')
         revision=self.git('-C',str(sdk),'rev-parse','HEAD').strip()
+        self.git('-C',str(sdk),'tag','fixture',revision)
         return source,{role:{'path':str(sdk),'revision':revision} for role in ROLES}
 
     def git(self,*args):
         return subprocess.check_output(['/usr/bin/git',*args],text=True,stderr=subprocess.PIPE)
+
+    def test_copied_source_kit_passes_retail_212_source_preflight(self):
+        from mag_installer import native_recipe
+        source = Path(__file__).resolve().parents[2]
+        roles = json.loads((source / 'profiles/framework.json').read_text())['ps3recomp']
+        if 'runtime-v212' not in roles:
+            self.skipTest('Source checkout predates the reviewed 2.12 runtime role')
+        with tempfile.TemporaryDirectory() as temporary:
+            snapshot = Path(temporary).resolve() / 'source'
+            for path in native_kit._source_files(source, Cancellation()):
+                copied = snapshot / path.relative_to(source)
+                copied.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, copied)
+            pins = native_recipe.validate_source_tree(snapshot, 'retail-v2.12')
+            self.assertIn('runtime-v212', pins)
+            # The optional201 engine postpass must travel with its exact review.
+            for relative in ('tools/v212_ppu_coherent_reads.py','profiles/retail-v2.12-ppu-coherent-reads.json',
+                             'tools/v212_gcm_ref_profile.py','profiles/retail-v2.12-gcm-ref.json'):
+                self.assertEqual((snapshot/relative).read_bytes(),(source/relative).read_bytes())
+
+    def test_target_kit_keeps_commit_only_link_runtime_separate_from_generators(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve(); source, original = self.fixture(root)
+            sdk = root / 'sdk'
+            (sdk / 'runtime.txt').write_text('reviewed link runtime\n')
+            self.git('-C', str(sdk), '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                     'commit', '-qam', 'reviewed runtime')
+            revision = self.git('-C', str(sdk), 'rev-parse', 'HEAD').strip()
+            sdks = {r: original[r] for r in ('runtime', 'lifter-spu', 'lifter-ppu')}
+            sdks['lifter-ppu-v212'] = original['runtime']
+            sdks['runtime-v212'] = {'path': str(sdk), 'revision': revision}
+            pins = {r: {'commit': s['revision'], 'tag': 'fixture'} for r, s in sdks.items()}
+            pins['runtime-v212'] = {'commit': revision, 'path': 'local/ps3recomp-runtime-v212', 'optional': True}
+            with patch('mag_installer.native_kit.validate_source_tree', return_value=pins):
+                result = native_kit.prepare(source, sdks, root / 'kit.tar.gz', retail_target='retail-v2.12')
+            self.assertEqual(result['kit']['retail_target'], 'retail-v2.12')
+            self.assertNotIn('tag', result['kit']['sdks']['runtime-v212'])
+            extracted = root / 'extracted'; extracted.mkdir()
+            with tarfile.open(root / 'kit.tar.gz') as archive:
+                archive.extractall(extracted, filter='data')
+            for role, record in sdks.items():
+                self.assertEqual(self.git('-C', str(extracted / 'sdks' / role), 'rev-parse', 'HEAD').strip(),
+                                 record['revision'])
+                if role != 'runtime-v212':
+                    # The 2.12 generator checks the declared tag again after the
+                    # installer clones the embedded SDK into its build workspace.
+                    cloned = root / ('workspace-' + role)
+                    self.git('clone', '--quiet', '--no-hardlinks', '--no-checkout',
+                             str(extracted / 'sdks' / role), str(cloned))
+                    self.assertEqual(self.git('-C', str(cloned), 'rev-parse',
+                                              'refs/tags/fixture^{commit}').strip(), record['revision'])
+            self.assertNotEqual(sdks['runtime']['revision'], revision)
+
+    def test_refuses_primary_tag_that_names_a_different_commit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve(); source, sdks = self.fixture(root)
+            sdk = root / 'sdk'
+            (sdk / 'runtime.txt').write_text('another commit\n')
+            self.git('-C', str(sdk), '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                     'commit', '-qam', 'another commit')
+            wrong = self.git('-C', str(sdk), 'rev-parse', 'HEAD').strip()
+            self.git('-C', str(sdk), 'tag', '-f', 'fixture', wrong)
+            pins = {r: {'commit': s['revision'], 'tag': 'fixture'} for r, s in sdks.items()}
+            with patch('mag_installer.native_kit.validate_source_tree', return_value=pins):
+                with self.assertRaisesRegex(InstallerError, 'tag fixture'):
+                    native_kit.prepare(source, sdks, root / 'kit.tar.gz')
+            self.assertFalse((root / 'kit.tar.gz').exists())
 
     def test_prepares_only_curated_source_and_shallow_pinned_sdks(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -44,8 +115,9 @@ class NativeKitTests(unittest.TestCase):
             self.assertEqual(descriptor['size'],output.stat().st_size)
             with tarfile.open(output) as archive:
                 names=archive.getnames()
-                self.assertFalse(any('account-secret' in n or 'game.bin' in n or 'raw.png' in n for n in names))
+                self.assertFalse(any('account-secret' in n or 'network-settings' in n or 'game.bin' in n or 'raw.png' in n for n in names))
                 self.assertIn('source/src/main.cpp',names)
+                self.assertIn('source/profiles/retail-v2.12-engine-network.json', names)
                 manifest=json.load(archive.extractfile('KIT.json'))
                 self.assertEqual(manifest['jobs'],2)
                 self.assertEqual(manifest['source_bytes'],sum((source/item['path']).stat().st_size for item in manifest['source_inventory']))
@@ -78,6 +150,7 @@ class NativeKitTests(unittest.TestCase):
             self.assertEqual(self.git('-C',str(lifter),'rev-parse','HEAD').strip(),sdks['lifter-ppu']['revision'])
             self.assertEqual(self.git('-C',str(lifter),'rev-parse','refs/tags/mag-recomp/lifter-fixture^{commit}').strip(),fixed)
             self.assertEqual(self.git('-C',str(lifter),'show',fixed+':runtime.txt'),'fixed\n')
+
             # Roles without a splice commit stay single-commit.
             with self.assertRaises(subprocess.CalledProcessError):
                 self.git('-C',str(extracted/'sdks/runtime'),'rev-parse','--verify','refs/tags/mag-recomp/lifter-fixture')
@@ -100,15 +173,38 @@ class NativeKitTests(unittest.TestCase):
             pins['lifter-ppu']['splice_after']={'tag':'mag-recomp/lifter-fixture','commit':fixed}
             pins['lifter-ppu']['splice_after']['commit']=sdks['lifter-ppu']['revision']
             with patch('mag_installer.native_kit.validate_source_tree',return_value=pins):
-                with self.assertRaisesRegex(InstallerError,'does not name its pinned splice commit'):
+                with self.assertRaisesRegex(InstallerError,'does not name its pinned commit'):
                     native_kit.prepare(source,sdks,root/'refused.tar.gz')
+
+    def test_owned_git_operations_disable_background_maintenance_before_archiving(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            source, sdks = self.fixture(root)
+            original = native_kit._git
+            observed = []
+            def audited(argv, cwd, env, token):
+                # Query Git itself, since its process-local configuration must
+                # keep background tasks from changing .git during the archive.
+                values = []
+                for setting in ('maintenance.auto', 'gc.auto'):
+                    result = subprocess.run(['/usr/bin/git', 'config', '--get', setting],
+                                            cwd=cwd, env=env, capture_output=True, text=True)
+                    values.append(result.stdout.strip())
+                self.assertEqual(values, ['false', '0'])
+                observed.append(argv)
+                return original(argv, cwd, env, token)
+            pins = {r: {'commit': s['revision'], 'tag': 'fixture'} for r, s in sdks.items()}
+            with patch('mag_installer.native_kit.validate_source_tree', return_value=pins), \
+                 patch('mag_installer.native_kit._git', side_effect=audited):
+                native_kit.prepare(source, sdks, root/'kit.tar.gz')
+            self.assertTrue(observed)
 
     def test_git_checkout_source_refuses_untracked_files_in_allowlisted_directories(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp).resolve();source,sdks=self.fixture(root)
             identity=['-c','user.name=Fixture','-c','user.email=fixture@example.invalid']
             self.git('init','-q',str(source))
-            self.git('-C',str(source),'add','CMakeLists.txt','src/main.cpp')
+            self.git('-C',str(source),'add','CMakeLists.txt','src/main.cpp','profiles/retail-v2.12-engine-network.json')
             self.git('-C',str(source),*identity,'commit','-qm','fixture')
             (source/'src/scratch-capture.txt').write_text('UNTRACKED')
             pins={r:{'commit':s['revision'],'tag':'fixture'} for r,s in sdks.items()}

@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "target": "retail-v2.12",
+  "image": "mage_g",
+  "elf_sha256": "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3",
+  "lifter_role": "lifter-ppu-v212",
+  "lifter_revision": "e01945ed11bb63989066e0be9e711b4d33621013",
+  "descriptor_binder": "0x00B459A8",
+  "texture_command_copier": "0x0077E6B4",
+  "descriptor_offset": 24,
+  "descriptor_bytes": 32,
+  "frame_format_offset": 1872,
+  "frame_bytes": 3686400,
+  "guard_spans": [
+    {
+      "name": "descriptor_binder",
+      "address": "0x00B459A8",
+      "length": 608,
+      "sha256": "811d6ca20ab1c6c052f62b417b3c6f6bd91c27dfb2a1a52d9784213036fa43f2"
+    },
+    {
+      "name": "texture_command_copier",
+      "address": "0x0077E6B4",
+      "length": 252,
+      "sha256": "567a6861656acee84562cec7ed59c8eef85a733cf573fd529fe58c5d04b50716"
+    },
+    {
+      "name": "frame_thunk",
+      "address": "0x00B8B944",
+      "length": 16,
+      "sha256": "76637b933d3966039e53ecdb0abc0b7fd14177d19aacdb6aff0da4ca7b564450"
+    },
+    {
+      "name": "frame_entry",
+      "address": "0x00335394",
+      "length": 48,
+      "sha256": "0ca08bee6b561678c111cbd4d10535d63237a7631bb51663949fae6669a0ea07"
+    },
+    {
+      "name": "frame_continuation",
+      "address": "0x003353C4",
+      "length": 344,
+      "sha256": "05ee2d9c07673daa9a8231c5af7bd7223d40099f7f329dd025f6cc307ea8f908"
+    }
+  ],
+  "generated_body_sha256": {
+    "00B459A8": "2fd638413f8377dbd2d64624c03f49215c4a89a7d3d5ecfff8f4ff923e4a8f15",
+    "0077E6B4": "a54a5f4ad64097dc556299d8382bbe79a021d48904ff29991969750f3f5b8fcf"
+  },
+  "semantics": "Preserve original instructions; bracket original frame selection and bind immutable picture identity to the completed original descriptor; retain it in the original FIFO texture-offset word before pointer exposure.",
+  "source_chain": {
+    "binder_frame_call": "0x00B459E8",
+    "frame_thunk": "0x00B8B944",
+    "frame_entry": "0x00335394",
+    "frame_poll_call": "0x003353D8",
+    "frame_poll_import": "0x01160B2C",
+    "frame_poll_nid": "0x0247C69E"
+  },
+  "acceptance": "Source-qualified capture plumbing only; no native movie playback acceptance claimed."
+}

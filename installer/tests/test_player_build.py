@@ -18,6 +18,37 @@ CCACHE = '/managed/artifacts/ccache/ccache'
 
 
 class PlayerBuildTests(unittest.TestCase):
+    def test_unconfigured_or_legacy_kit_retains_v1_default_but_unknown_target_refuses(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual(player_build.default_retail_target(root), 'retail-v1.0')
+            (root / 'release').mkdir()
+            manifest = root / 'release/player-build.json'
+            manifest.write_text(json.dumps({'schema_version': 1, 'host': 'windows-x86_64'}))
+            self.assertEqual(player_build.default_retail_target(root), 'retail-v1.0')
+            manifest.write_text(json.dumps({'schema_version': 1, 'host': 'windows-x86_64',
+                                            'retail_target': 'unknown'}))
+            with self.assertRaisesRegex(InstallerError, 'unsupported retail target'):
+                player_build.default_retail_target(root)
+
+    def test_cli_defaults_to_the_embedded_kit_target_and_keeps_explicit_selection(self):
+        from mag_installer import __main__ as entry
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'release').mkdir()
+            for target in ('retail-v1.0', 'retail-v2.12'):
+                (root / 'release/player-build.json').write_text(json.dumps({
+                    'schema_version': 1, 'host': 'windows-x86_64', 'retail_target': target}))
+                with patch.object(entry, 'ROOT', root), \
+                     patch.object(player_build, 'install') as build, \
+                     patch.object(player_build, 'update_plan', return_value=None), \
+                     redirect_stdout(io.StringIO()):
+                    args = ['build', '--source', '/input', '--output', '/new/MAG']
+                    self.assertEqual(entry.main(args), 0)
+                    self.assertEqual(build.call_args.kwargs.get('retail_target', 'retail-v1.0'), target)
+                    self.assertEqual(entry.main(args + ['--target', 'retail-v1.0']), 0)
+                    self.assertEqual(build.call_args.kwargs.get('retail_target', 'retail-v1.0'), 'retail-v1.0')
+
     def setUp(self):
         # No test downloads the pinned Rust toolchain; each sees where the build would get it.
         patcher = patch('mag_installer.managed_tools.rust_toolchain', return_value=RUST)
@@ -351,6 +382,59 @@ class PlayerBuildTests(unittest.TestCase):
 
     def test_x86_level_override_reaches_the_build_settings(self):
         self.assertEqual(self.linux_route({'MAG_X86_LEVEL': 'baseline'})['cmake_args'], ['-DMAG_X86_LEVEL=baseline'])
+
+    def test_v212_windows_and_linux_default_to_managed_controls(self):
+        for host in ('windows-x86_64', 'linux-x86_64'):
+            with self.subTest(host=host):
+                settings = self.v212_route({}, host)
+                self.assertEqual(settings['game_controls'], RUST)
+                self.assertEqual(settings['build_options'], {'voice': False, 'game_controls': True, 'x86_level': None})
+                self.assertNotIn('opus', settings)
+                self.rust.reset_mock()
+                settings = self.v212_route({'MAG_GAME_CONTROLS': '0'}, host)
+                self.assertNotIn('game_controls', settings)
+                self.assertFalse(settings['build_options']['game_controls'])
+                self.rust.assert_not_called()
+
+    def test_v212_macos_keeps_controls_off_and_validates_overrides(self):
+        self.assertNotIn('game_controls', self.v212_route({}, 'macos-arm64'))
+        for host in ('macos-arm64', 'windows-x86_64', 'linux-x86_64'):
+            with self.subTest(host=host), self.assertRaisesRegex(InstallerError, 'MAG_GAME_CONTROLS must be 0 or 1'):
+                self.v212_route({'MAG_GAME_CONTROLS': 'invalid'}, host)
+        with self.assertRaisesRegex(InstallerError, 'Windows or Linux'):
+            self.v212_route({'MAG_GAME_CONTROLS': '1'}, 'macos-arm64')
+
+    def v212_route(self, environ, host):
+        from contextlib import ExitStack
+        settings = {}
+        with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+            stack.enter_context(patch.dict('os.environ', environ))
+            os.environ.pop('MAG_X86_LEVEL', None)
+            root = Path(temp).resolve(); source = root / 'inputs'; source.mkdir()
+            paths = {'retail_target': 'retail-v2.12', 'installation': str(source)}
+            for key in ('eboot_elf', 'engine_elf', 'firmware', 'pace_prx'):
+                path = source / key; path.write_bytes(b'synthetic input'); paths[key] = str(path)
+            (source / 'installation-receipt.json').write_text('{}')
+            stack.enter_context(patch.object(player_build, 'readiness', return_value={'ready': True}))
+            stack.enter_context(patch.object(player_build, 'locate_v212_inputs', return_value=paths))
+            stack.enter_context(patch.object(player_build, '_manifest', return_value={
+                'host': host, 'retail_target': 'retail-v2.12', 'kit': {}}))
+            stack.enter_context(patch.object(player_build, '_load_kit', return_value={'source_tree': 'source', 'sdks': {}}))
+            stack.enter_context(patch.object(player_build, 'validate_target_kit'))
+            stack.enter_context(patch('mag_installer.native_v212.verify_inputs'))
+            stack.enter_context(patch('mag_installer.managed_tools.ensure_apple_sdk'))
+            stack.enter_context(patch('mag_installer.managed_tools.ensure_windows_build_tools', return_value={
+                'vcvars': '/vcvars', 'clang_cl': '/clang-cl', 'installation': '/msvc', 'version': '1', 'product': 'test'}))
+            stack.enter_context(patch('mag_installer.managed_tools.ensure_linux_build_tools', return_value={
+                'cc': '/cc', 'cxx': '/cxx'}))
+            stack.enter_context(patch('mag_installer.managed_tools.bootstrap', return_value={
+                'root': 'managed', 'python': 'python', 'cmake': 'cmake', 'ninja': 'ninja', 'git': 'git', 'ffmpeg': {'include': '/ffmpeg'}}))
+            def native(config, work, **kwargs):
+                settings.update(json.loads(config.read_text()))
+            stack.enter_context(patch('mag_installer.native_build.install', side_effect=native))
+            stack.enter_context(patch('mag_installer.native_package.package', side_effect=lambda config, work, target, **kwargs: target))
+            player_build.install(root, source, root / 'MAG', root / 'cache', retail_target='retail-v2.12')
+        return settings
 
     def linux_route(self, environ):
         from contextlib import ExitStack

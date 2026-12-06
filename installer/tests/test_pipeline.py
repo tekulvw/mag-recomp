@@ -435,19 +435,36 @@ class PipelineTests(unittest.TestCase):
 
     @unittest.skipIf(os.name == 'nt', 'POSIX process group boundary; Windows needs native certification')
     def test_cancellation_kills_nested_child_even_if_it_ignores_term(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            token = Cancellation()
-            child = "import signal,time,pathlib; signal.signal(signal.SIGTERM,signal.SIG_IGN); time.sleep(1); pathlib.Path('BAD-CHILD').touch(); time.sleep(30)"
-            parent = f"import subprocess,sys,time,pathlib; p=subprocess.Popen([sys.executable,'-c',{child!r}]); pathlib.Path('child-started').touch(); time.sleep(30)"
-            timer = threading.Timer(0.4, token.cancel)
-            timer.start()
-            try:
-                with self.assertRaises(Cancelled): run_command([sys.executable, '-c', parent], root, root / 'log', token, {})
-            finally: timer.join()
-            time.sleep(1.1)
-            self.assertTrue((root / 'child-started').exists())
-            self.assertFalse((root / 'BAD-CHILD').exists())
+        # Include startup slower than the former 0.4-second cancellation timer.
+        for startup_delay in (0, 0.6):
+            with self.subTest(startup_delay=startup_delay), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                token = Cancellation()
+                ready = root / 'child-started'
+                child = "import signal,time,pathlib; signal.signal(signal.SIGTERM,signal.SIG_IGN); pathlib.Path('child-started').touch(); time.sleep(1); pathlib.Path('BAD-CHILD').touch(); time.sleep(30)"
+                parent = f"import subprocess,sys,time; time.sleep({startup_delay}); p=subprocess.Popen([sys.executable,'-c',{child!r}]); time.sleep(30)"
+
+                def cancel_when_ready():
+                    try:
+                        deadline = time.monotonic() + 5
+                        while not ready.exists() and time.monotonic() < deadline:
+                            time.sleep(0.01)
+                    finally:
+                        # Always bound the owned command, including failed startup.
+                        token.cancel()
+
+                timer = threading.Thread(target=cancel_when_ready, daemon=True)
+                timer.start()
+                try:
+                    with self.assertRaises(Cancelled):
+                        run_command([sys.executable, '-c', parent], root, root / 'log', token, {})
+                finally:
+                    token.cancel()
+                    timer.join(timeout=6)
+                self.assertFalse(timer.is_alive(), 'Cancellation readiness thread did not finish')
+                self.assertTrue(ready.exists(), 'Child did not install its SIGTERM handler within five seconds')
+                time.sleep(1.1)
+                self.assertFalse((root / 'BAD-CHILD').exists())
 
     def test_atomic_publish_never_replaces_even_empty_existing_directory(self):
         with tempfile.TemporaryDirectory() as temp:

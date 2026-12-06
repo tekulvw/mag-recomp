@@ -1,5 +1,129 @@
 # MAG installer
 
+> **MAG local preparation and research tool**
+>
+> Inspect supported MAG game files, verify update and DLC inputs, and build a
+> separate installation for personal use. Preparation preserves your original
+> files and records the inputs used. Research references document package
+> provenance and version history.
+>
+> **Local game files only.** Supply game, update and DLC files locally. The
+> installer does not download game content. Project source and build tools may
+> be downloaded separately.
+
+See the [2.12 research sources and file identities](../docs/retail-v2.12-research-sources.md)
+for package provenance, edition differences and checksums. These references do not
+configure game-content downloads; preparation uses the local files you select.
+
+The Windows source kit selects **Retail 2.12 (experimental)** initially; v1.0 kits
+keep Retail 1.0 selected. **Prepare 2.12…** is also available. Select a local folder containing the
+original update PKG and four patch PSARCs. Each file is checked against shipped
+sizes and SHA-256 values before preparation. Missing files are reported by name;
+there is no download fallback. The catalog records file identities and patch
+relationships, with no game-content download location.
+
+Preparation retains the original disc and HDD update separately. Choose the
+original disc root containing both `PS3_GAME` and `PS3_DISC.SFB`; an older MAG
+folder holding only `PS3_GAME` needs the missing original disc metadata supplied
+from the user's copy. The installer does not invent it or modify the original.
+A previously verified local cache can avoid copying the update files again, but
+an explicitly selected folder with matching originals is still required.
+Interdiction and Escalation DLC use the existing [local DLC recipe](../docs/retail-v2.12-preparation.md#include-the-interdiction-and-escalation-mission-packs);
+complete local DLC inputs are verified separately and are never fetched.
+
+```sh
+mag-installer prepare-v212 --disc /path/to/original-disc \
+  --updates /path/to/five-update-files --output /path/to/MAG-2.12-data
+```
+
+### Additional local PKGs
+
+For an explicit 2.12 build, choose an optional **Additional PKG folder** in the
+wizard, or pass `--packages /path/to/packages`. No package-specific selections
+are required. Every immediate `.pkg` file (including `.PKG`) is inspected and
+imported; other files and subdirectories are not scanned. Packages must target
+BCUS98110 and contain supported PS3 game data.
+
+```sh
+mag-installer build --target retail-v2.12 --source /path/to/MAG-2.12-data \
+  --firmware /path/to/libsre.prx --output /path/to/MAG \
+  --packages /path/to/packages
+```
+
+Packages apply in case-insensitive filename order. Later packages replace earlier
+game data, so names such as `10-base.pkg` and `20-custom.pkg` express precedence.
+The importer reports the detected titles and files added or replaced. It preserves
+the original base installation and PKGs, and applies independent copies only to
+new package staging. Replacements are limited to game data under the title's
+`USRDIR`; executable inputs, base package metadata and unrelated paths are rejected.
+Invalid or incompatible PKGs stop the build rather than being silently skipped.
+
+The final `game/additional-packages.json` records package hashes, content IDs,
+application order, final file identities and replacement history. It contains no
+source-machine paths. The ordinary installation receipt continues to describe the
+original base subset; the additional receipt describes its game-data overrides.
+A hash records which local bytes were used; it does not establish package authorship
+or compatibility with every game behavior.
+
+Updates keep the remembered PKG folder and verify its current files. Use
+`--packages /another/folder` to change it, or `--no-packages` (uncheck **Use additional
+packages** in the wizard) to remove it from the next build. Retain the original
+base installation and PKGs for rebuilding; an overlaid game folder is not a pristine
+base input. This feature does not import arbitrary ZIP/7z or digital-edition layouts.
+Without a selected package folder, existing build behavior is unchanged. v1.0 does
+not accept additional PKGs. All package content remains local.
+
+An ordinary `mag-installer update --output /path/to/MAG` keeps the installed retail
+target when `--target` is omitted. An explicit conflicting v1.0 target is refused for
+an installed 2.12 app. The release-bound Settings updater also reads the canonical
+installed target, then uses the same normal update path with the remembered prepared
+source, decryption folder, firmware copy and additional-package selection. Missing
+required inputs or a missing package selection stops before rebuilding. To change a
+PKG selection explicitly, include `--target retail-v2.12` with `--packages` or
+`--no-packages`.
+
+### Build the prepared 2.12 installation
+
+The wizard prints copyable RPCS3 commands for three independent copies in
+`MAG-2.12-data-decrypted/USRDIR`: `EBOOT.BIN`, `bin/mage_g.self`, and
+`bin/libpace_g.sprx`. Run those commands yourself to create `EBOOT.elf`,
+`bin/mage_g.elf`, and `bin/libpace_g.prx`. This leaves the verified installation
+unchanged. The alternative `libpacePrx_g` module is not interchangeable.
+
+```sh
+mag-installer build --target retail-v2.12 --source /path/to/MAG-2.12-data \
+  --output /path/to/MAG --firmware /path/to/libsre.prx
+# For an already installed MAG, the same command updates its matched app/data.
+# --decrypted-dir selects a different prepared decryption workspace.
+mag-installer update --output /path/to/MAG
+# Restore the kept previous app without rebuilding.
+mag-installer update --output /path/to/MAG --restore-previous
+```
+
+This build needs an updated 2.12 source kit with the reviewed, commit-only
+`runtime-v212` framework role. It links that runtime while preserving the
+existing SPU, PPU/PACE and firmware generation pins. The installer checks the
+typed PACE API before native tool compilation and rejects older kits without
+the separate role. No local experimental SDK is silently accepted. Data
+preparation is usable separately. The installer-built Windows candidate has passed
+required-ticket launcher/engine authentication, native character creation/login and
+saved-character relogin without changing any original game file. Final Windows
+cache-placement and gameplay checks are tracked in the [2.12 notes](../docs/retail-v2.12-branch.md).
+macOS/Linux native 2.12 acceptance and voice remain unqualified.
+
+A 2.12 package keeps both updated executable ELFs, the primary PACE PRX and the
+original-subset installation receipt locally for later rebuilds. Updates stage
+and verify the new app and data together, retaining the matched previous pair
+for rollback while preserving `home/` and `logs/`. Game-derived inputs stay on
+the player's computer and are never included in installer artifacts.
+
+Maintainers can create target-specific source kits with
+`prepare_player_kit.py --target retail-v2.12`. The manual Installers workflow
+accepts `retail_target=retail-v2.12` with no release tag for preview artifacts;
+the platform defaults prepare Windows 2.12 and macOS/Linux 1.0 kits. The
+initial wizard/CLI selection follows that kit. `retail_target=retail-v1.0` retains
+legacy artifact support. Releases remain manual.
+
 A one-button wizard that builds mag-recomp on the player's own computer from the player's own
 BCUS98110 v1.0 copy: **choose your game folder and an installation folder → Build MAG**. It runs the
 same steps as [BUILDING.md](../BUILDING.md) (prepare inputs, inventory, lift, compile) and packages the

@@ -15,6 +15,7 @@ from .model import InstallerError, host_key
 from .pipeline import _exclusive_lock, _write_json, run_command
 from .platforms import private_directory
 from .safety import Cancellation
+from . import native_v212
 
 SOURCE_DIRS = ('src', 'tools', 'cmake')
 SOURCE_FILES = ('CMakeLists.txt', 'LICENSE', 'LICENSE.ps3recomp', 'NOTICE.md', 'rust-toolchain.toml',
@@ -59,7 +60,9 @@ def _source_files(root, token=None):
     for name in ('profiles',):
         for path in (root / name).glob('*.json'):
             # Written per machine from the player's files (prepare_inputs, inventory).
-            if 'network' in path.name or 'account' in path.name or path.name in ('retail-v1.0.json', 'retail-v1.0-inventory.json'):
+            # The engine hooks require this reviewed public source profile.
+            if (('network' in path.name and path.name != 'retail-v2.12-engine-network.json') or 'account' in path.name
+                    or re.fullmatch(r'retail-v[0-9]+\.[0-9]+(?:-inventory)?\.json', path.name)):
                 continue
             yield _ordinary(path, False)
 
@@ -304,17 +307,39 @@ def preflight(config_path, output, token=None):
     if output.exists() or output.is_symlink():
         raise InstallerError('Native build destination already exists; choose a new destination')
     source = _ordinary(config['source_tree'], True)
-    validate_source_tree(source)
-    disc = _ordinary(config['disc_root'], True)
-    if (disc / 'PS3_GAME').is_dir(): disc = _ordinary(disc / 'PS3_GAME', True)
-    for name in ('USRDIR/EBOOT.BIN', 'USRDIR/bin/mage_g.self', 'PARAM.SFO', 'USRDIR/run/mag/ps3/game.psarc.sdat'):
-        _ordinary(disc / name, False)
-    inputs = [source, disc, _ordinary(config_path, False)]
-    for key in ('eboot_elf', 'engine_elf', 'firmware', 'python', 'cmake', 'ninja', 'git'):
+    target = config.get('retail_target', native_v212.DEFAULT_TARGET)
+    is_v212 = target == native_v212.TARGET
+    pins = validate_source_tree(source, target)
+    private_keys = ('eboot_elf', 'engine_elf', 'firmware')
+    if is_v212:
+        data_root = _ordinary(config['installation'], True)
+        private_keys += ('pace_prx',)
+    else:
+        data_root = _ordinary(config['disc_root'], True)
+        if (data_root / 'PS3_GAME').is_dir(): data_root = _ordinary(data_root / 'PS3_GAME', True)
+        for name in ('USRDIR/EBOOT.BIN', 'USRDIR/bin/mage_g.self', 'PARAM.SFO', 'USRDIR/run/mag/ps3/game.psarc.sdat'):
+            _ordinary(data_root / name, False)
+    inputs = [source, data_root, _ordinary(config_path, False)]
+    if config.get('package_folder'):
+        from .pkg_import import scan
+        scan(config['package_folder'], token)
+        inputs.append(_ordinary(config['package_folder'], True))
+    for key in private_keys + ('python', 'cmake', 'ninja', 'git'):
         inputs.append(_ordinary(config[key], False))
     for key, value in config.get('ffmpeg', {}).items():
         inputs.append(_ordinary(value, key == 'include'))
-    _verify_identities(source, disc, config, token)
+    if is_v212:
+        runtime_role = native_v212.LINK_RUNTIME_ROLE
+        runtime = config['sdks'][runtime_role]
+        if runtime['revision'] != pins[runtime_role]['commit']:
+            raise InstallerError(f'SDK {runtime_role} must be the 2.12 commit pinned in profiles/framework.json')
+        env = _environment(config, Path(tempfile.gettempdir()))
+        native_v212.validate_runtime_pin(config['git'], runtime, env, _probe)
+        receipt = native_v212.verify_inputs(source, data_root, config, token)
+        data_bytes = sum(record['size'] for record in receipt['files'].values())
+        data_bytes += (data_root / native_v212.INSTALL_RECEIPT).stat().st_size
+    else:
+        _verify_identities(source, data_root, config, token)
     if config.get('build_cache'):
         base = Path(config['build_cache']['base_dir'])
         if base != output.parent:
@@ -325,8 +350,10 @@ def preflight(config_path, output, token=None):
     if config.get('native_graphics', False):
         raise InstallerError('Experimental local build supports only the legacy renderer; current private native graphics registrations are not configured')
     files = list(_source_files(source, token))
-    disc_files = list(_files(disc, token))
-    known_bytes = sum(p.stat().st_size for p in files + disc_files) + sum(Path(config[k]).stat().st_size for k in ('eboot_elf', 'engine_elf', 'firmware'))
+    if not is_v212:
+        data_bytes = sum(path.stat().st_size for path in _files(data_root, token))
+    known_bytes = (sum(p.stat().st_size for p in files) + data_bytes
+                   + sum(Path(config[k]).stat().st_size for k in private_keys))
     free_bytes = shutil.disk_usage(output.parent).free
     if free_bytes < known_bytes:
         raise InstallerError('Insufficient free space even for known native source/disc copies; generated/build space is additional')
@@ -353,11 +380,10 @@ def preflight(config_path, output, token=None):
             version = _probe([config['game_controls'][tool], '--version'], env)
             if not channel or not version.startswith(f'{tool} {channel[1]} '):
                 raise InstallerError(f'game_controls.{tool} must be Rust {channel[1] if channel else "of rust-toolchain.toml"}, not: {version}')
-    from .native_recipe import framework_pins
-    pins = framework_pins(source)
     for role, sdk in config['sdks'].items():
         if sdk['revision'] != pins[role]['commit']:
-            raise InstallerError(f'SDK {role} must be the commit pinned in profiles/framework.json ({pins[role]["tag"]})')
+            identity = pins[role].get('tag', pins[role]['commit'])
+            raise InstallerError(f'SDK {role} must be the commit pinned in profiles/framework.json ({identity})')
         tree = _ordinary(sdk['path'], True); inputs.append(tree)
         revision = _probe([config['git'], '-C', tree, 'rev-parse', sdk['revision'] + '^{commit}'], env)
         if revision != sdk['revision']:
@@ -365,13 +391,17 @@ def preflight(config_path, output, token=None):
         # Kit repositories are created on POSIX; Windows extraction has no
         # executable bits, so compare content there, not file modes.
         mode = ['-c', 'core.filemode=false'] if 'msvc' in config else []
-        if _probe([config['git'], '-C', tree, *mode, 'status', '--porcelain', '--untracked-files=no'], env):
-            raise InstallerError(f'SDK {role} has tracked changes; provide a clean local checkout')
+        strict = role == native_v212.LINK_RUNTIME_ROLE
+        untracked = '--untracked-files=all' if strict else '--untracked-files=no'
+        status = [config['git'], '-C', tree, *mode, 'status', '--porcelain', untracked]
+        if _probe(status, env):
+            changes = 'changes' if strict else 'tracked changes'
+            raise InstallerError(f'SDK {role} has {changes}; provide a clean local checkout')
     for path in inputs:
         if output == path or output.is_relative_to(path) or path.is_relative_to(output):
             raise InstallerError(f'Native destination overlaps source input: {path}')
     return {'event': 'native-preflight', 'experimental': True, 'config': config,
-            'disc_root': str(disc), 'required_bytes': known_bytes, 'free_bytes': free_bytes,
+            ('installation' if is_v212 else 'disc_root'): str(data_root), 'required_bytes': known_bytes, 'free_bytes': free_bytes,
             'estimate_complete': False, 'message': 'Known copy size only; SDK clones, generated sources and build scratch are additional. Existing platform compiler toolchain required.'}
 
 
@@ -438,7 +468,9 @@ def _validate_receipts(workspace, runtime_revision, token=None):
         elf = _ordinary(expected['elf'], False)
         if not elf.is_relative_to(workspace): raise InstallerError('Receipt ELF must remain in the owned workspace')
         _verify_hash(elf, expected['elf_sha256'], token)
-        if record.get('image_name') != image or record.get('binary_sha256') != digest or record.get('sdk_revision') != runtime_revision or record.get('elf_sha256') != expected['elf_sha256']:
+        if (record.get('target', native_v212.DEFAULT_TARGET) != native_v212.DEFAULT_TARGET
+                or record.get('image_name') != image or record.get('binary_sha256') != digest
+                or record.get('sdk_revision') != runtime_revision or record.get('elf_sha256') != expected['elf_sha256']):
             raise InstallerError(f'Native output receipt is missing or mismatched: {receipt}')
         results.append(str(binary))
     return results
@@ -452,11 +484,15 @@ def install(config_path, output, resume=False, token=None, events=None, retry_lo
     events = events or (lambda event: None)
     report = preflight(config_path, output, token=token)
     config = report['config']; output = Path(output).absolute()
+    target = config.get('retail_target', native_v212.DEFAULT_TARGET)
+    is_v212 = target == native_v212.TARGET
     lock = output.with_name('.' + output.name + '.native-lock')
     with _exclusive_lock(lock, retry_lock, events):
         private_directory(output)
         journal = output / 'native-build.json'
         state = {'schema_version': 1, 'kind': 'experimental-private-native-build', 'status': 'incomplete', 'output': str(output)}
+        if is_v212:
+            state['retail_target'] = target
         _write_json(journal, state)
         logs = output / 'logs'; logs.mkdir()
         home = output / 'home'; home.mkdir()
@@ -467,26 +503,32 @@ def install(config_path, output, resume=False, token=None, events=None, retry_lo
             events({'event': 'stage-start', 'stage': 'copy-source'})
             for path in _source_files(source, token):
                 _copy_file(path, workspace / path.relative_to(source), token)
-            disc = Path(report['disc_root'])
             events({'event': 'stage-start', 'stage': 'copy-inputs'})
-            # The player layout keeps the decrypted ELFs inside PS3_GAME; they are
-            # copied once, explicitly, to their fixed workspace names below.
-            # Hard links where the volume allows: the build only reads these files.
-            prepared = {Path(config[key]).resolve() for key in ('eboot_elf', 'engine_elf')}
-            counts = link_tree(disc, workspace / 'local/retail-v1.0/PS3_GAME', token, skip=prepared)
-            for key, relative in (('eboot_elf', 'EBOOT.elf'), ('engine_elf', 'bin/mage_g.elf')):
-                counts['linked' if link_or_copy(Path(config[key]), workspace / 'local/retail-v1.0/PS3_GAME/USRDIR' / relative, token) else 'copied'] += 1
-            counts['linked' if link_or_copy(Path(config['firmware']), workspace / 'local/firmware/libsre.prx', token) else 'copied'] += 1
+            if is_v212:
+                counts = native_v212.stage_inputs(config, Path(report['installation']), workspace, token)
+            else:
+                disc = Path(report['disc_root'])
+                # The player layout keeps the decrypted ELFs inside PS3_GAME; they are
+                # copied once, explicitly, to their fixed workspace names below.
+                # Hard links where the volume allows: the build only reads these files.
+                prepared = {Path(config[key]).resolve() for key in ('eboot_elf', 'engine_elf')}
+                counts = link_tree(disc, workspace / 'local/retail-v1.0/PS3_GAME', token, skip=prepared)
+                for key, relative in (('eboot_elf', 'EBOOT.elf'), ('engine_elf', 'bin/mage_g.elf')):
+                    counts['linked' if link_or_copy(Path(config[key]), workspace / 'local/retail-v1.0/PS3_GAME/USRDIR' / relative, token) else 'copied'] += 1
+                counts['linked' if link_or_copy(Path(config['firmware']), workspace / 'local/firmware/libsre.prx', token) else 'copied'] += 1
             events({'event': 'inputs-staged', **counts,
                     'message': f'Game files in the build workspace: {counts["linked"]} linked, {counts["copied"]} copied'})
             # Each checkout goes to its pinned repository-relative path, where the
             # profiles and tools look for it (as tools/fetch_ps3recomp.py lays it out).
-            for role, pin in framework_pins(workspace).items():
+            for role, pin in framework_pins(workspace, target).items():
                 if not role.replace('-', '').replace('_', '').isalnum(): raise InstallerError('Invalid SDK role')
                 sdk = config['sdks'][role]; destination = workspace / pin['path']
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 run_command([config['git'], 'clone', '--no-hardlinks', '--no-checkout', '--', sdk['path'], str(destination)], output, logs / f'clone-{role}.log', token, env, events, 'clone-' + role)
                 run_command([config['git'], '-C', str(destination), 'checkout', '--detach', sdk['revision']], output, logs / f'checkout-{role}.log', token, env, events, 'checkout-' + role)
+            if config.get('package_folder'):
+                from .pkg_import import prepare as import_packages
+                import_packages(config, workspace, token, events)
             plan = build_plan(config, workspace)
             if any(not stage['id'].replace('-', '').replace('_', '').isalnum() for stage in plan):
                 raise InstallerError('Invalid native stage identifier')
@@ -496,7 +538,7 @@ def install(config_path, output, resume=False, token=None, events=None, retry_lo
                 run_command(stage['argv'], workspace, logs / (stage['id'] + '.log'), token, stage_env or env, events, stage['id'])
             # Generation (prepare, inventory, lift, splices) runs before the first configure step.
             first_configure = next((i for i, stage in enumerate(plan) if stage['id'].startswith('configure-')), len(plan))
-            if config.get('build_cache'):
+            if config.get('build_cache') and not is_v212:
                 from .lift_cache import run_generation
                 run_generation(config, workspace, plan[:first_configure], run_stage, env, token, events)
             else:
@@ -514,16 +556,24 @@ def install(config_path, output, resume=False, token=None, events=None, retry_lo
                 building = stage['id'].startswith('build-') and '--build' in stage['argv']
                 build_dir = Path(stage['argv'][stage['argv'].index('--build') + 1]) if building else None
                 started = time.monotonic()
-                run_stage(stage, {**env, **compile_cache.environment(config, compiler, stats)})
+                compile_env = compile_cache.environment(config, compiler, stats)
+                if is_v212:
+                    compile_env['CCACHE_NAMESPACE'] = native_v212.cache_namespace(workspace)
+                run_stage(stage, {**env, **compile_env})
                 if building:
                     summary = compile_cache.summarize(stage['id'], build_dir, stats, config['ninja'], env,
                                                       compile_cache.timings_path(config), time.monotonic() - started)
                     events({**summary, 'message': compile_cache.message(summary)})
-            binaries = _validate_receipts(workspace, config['sdks']['runtime']['revision'], token)
-            token.check()
-            # Translate the game's shaders into the player's cache (Windows); never fails the build.
-            from .shader_warm import warm
-            shader_warm = warm(config, workspace, logs, env, token, events)
+            if is_v212:
+                revision = config['sdks'][native_v212.LINK_RUNTIME_ROLE]['revision']
+                binaries = native_v212.validate_receipts(workspace, revision, binary_name(), token, config=config)
+                shader_warm = {'status': 'skipped', 'reason': 'retail-v2.12'}
+            else:
+                binaries = _validate_receipts(workspace, config['sdks']['runtime']['revision'], token)
+                token.check()
+                # Translate the game's shaders into the player's cache (Windows); never fails the build.
+                from .shader_warm import warm
+                shader_warm = warm(config, workspace, logs, env, token, events)
             token.check()
             state.update(status='complete', binaries=binaries, shader_warm=shader_warm)
             _write_json(journal, state)

@@ -10,40 +10,12 @@
 #include <optional>
 #include <vector>
 
-// Fixed guest addresses and game-chosen values (section 2).
+// Fixed guest addresses, record offsets and game-chosen values (section 2), for the image being built.
+#include "mag_game_controls_layout.h"
+
 namespace mag_guest {
-constexpr uint32_t ObjectManager = 0x01FB3D90, ActorPoolPointer = 0x01D39078;
-constexpr uint32_t InputManager = 0x01FB8E60, UiManager = 0x01FB82C0;
-constexpr uint32_t PauseState = 0x01DC8100, ProcessingState = 0x01DB3B18;
-constexpr uint32_t UiHandler = UiManager + 0x28;
-constexpr uint32_t BaseHandlerVtable = 0x01A57350;
-// The movement state a local player has before the first spawn of a match: the pre-battle lobby
-// and the first deploy screen (docs/native-controls.md, 2.2). Never seen once the player spawned.
-constexpr uint8_t PreSpawnStateId = 0;
-constexpr uint32_t PreSpawnStateVtable = 0x01A6CE38;
-// The respawn screens after a death (docs/native-controls.md, 2.2): menus like the pre-spawn screens.
-constexpr uint8_t AwaitingSpawnStateId = 20;
-constexpr uint32_t AwaitingSpawnStateVtable = 0x01A6C2F8;
-// The downed state after a death, until the respawn screens start (docs/native-controls.md, 2.2):
-// the player's handler reads Bleed out there.
-constexpr uint8_t DownedStateId = 7;
-constexpr uint32_t DownedStateVtable = 0x01A6D5B8;
-constexpr uint32_t BaseUpdateEntry = 0x003A2C84, SharedToc = 0x01B35B20;
-constexpr uint32_t CameraVtable = 0x01A644E0;
-constexpr uint32_t CameraTarget = 0x22C, CameraAssistRecord = 0x1A0;
-// Actor fields.
-constexpr uint32_t ActorYawInput = 0x184, ActorYawRequest = 0x188, ActorPitchInput = 0x18C;
 // 7.5: the yaw look-rate input (a fraction of full stick deflection) written while the mouse moves.
 constexpr float MouseWakeYawInput = 0.001f;
-constexpr uint32_t ActorController = 0x590, ActorLogic = 0x594, ActorState = 0x670, ActorRemote = 0x6B4;
-// Handler fields.
-constexpr uint32_t HandlerList = 4, HandlerPriority = 0x38, HandlerSlot = 0x3C, HandlerEnabled = 0x40;
-constexpr uint32_t HandlerFixedMask = 0x44, HandlerMappedMask = 0x48;
-constexpr uint32_t ControllerHandler = 12;
-// Pad record: channels consumed by earlier handlers this poll.
-constexpr uint32_t PadConsumed = 0x80;
-// Control record fields (relative to the record, which is watched node +8).
-constexpr uint32_t RecordToken = 0, RecordBinding = 4, RecordTuning = 8, RecordTuple = 0x0C;
 }  // namespace mag_guest
 
 // A 32-bit value usable as a guest object address.

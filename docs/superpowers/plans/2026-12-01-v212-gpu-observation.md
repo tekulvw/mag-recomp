@@ -1,0 +1,9 @@
+# Explicit owned GPU observation
+
+The both-DLC package verifies450 files but its latest bounded run produced uniform white GDI client-area captures while intro/menu logs advanced. Fresh exact-window evidence reports active Default input desktop, foreground owned ps3recomp_vulkan window, visible/enabled and not hung/cloaked. This does not establish a game or server fault.
+
+Add an explicit `capture-gpu` operation beside the retained GDI capture. Use a separate D3D11 Desktop Duplication device, crop only the exact unobscured owned client rectangle, require a fresh desktop-present timestamp and matching input desktop, and retain before/after process/focus/occlusion checks. Bound frame acquisition and CPU-read waits. No game rendering flag, SDK, input binding or lifecycle change.
+
+Verify actual pixels first against the invented native fixture on the Windows GPU, plus foreign foreground/overlap rejection and existing affected UI checks. Preserve source and raw captures privately. Only after qualification use the new observation with a fresh owned game/server window. A white GPU result remains a concrete unqualified-display boundary; no blind inputs.
+
+Fresh native power diagnostics established session1=activeconsole1 with displayOFF0. Temporary display requirements and a normal physical key delivered only to the invented fixture established displayON1 and fresh GPU pixels. Twelve affected actual-PC checks pass: GPU pixels, GPU foreign/overlap rejection, existing pixels/modal/input/raw/3.2s hold/focus-loss and read-only diagnostic rejection; exact fixture lease released, no game process. Do not claim an awake request alone woke the display; the fixture included normal input. Next owner supports explicit --display-awake on for its bounded lifetime and explicit capture-gpu. Saved power policy, credentials, game/SDK/rendering defaults remain unchanged. Verify the standalone owner command route before adopting a new bounded game run.
