@@ -15,7 +15,7 @@ See the [2.12 research sources and file identities](../docs/retail-v2.12-researc
 for package provenance, edition differences and checksums. These references do not
 configure game-content downloads; preparation uses the local files you select.
 
-The Windows source kit selects **Retail 2.12 (experimental)** initially; v1.0 kits
+The maintained Windows, macOS and Linux source kits select **Retail 2.12 (experimental)** initially; v1.0 kits
 keep Retail 1.0 selected. **Prepare 2.12…** is also available. Select a local folder containing the
 original update PKG and four patch PSARCs. Each file is checked against shipped
 sizes and SHA-256 values before preparation. Missing files are reported by name;
@@ -126,8 +126,8 @@ for Windows, macOS and Linux. All three installers remain in the release set. Th
 initial wizard/CLI selection follows that kit. `retail_target=retail-v1.0` retains
 legacy artifact support. Releases remain manual.
 
-A one-button wizard that builds mag-recomp on the player's own computer from the player's own
-BCUS98110 v1.0 copy: **choose your game folder and an installation folder → Build MAG**. It runs the
+A one-button wizard that builds mag-recomp on the player's own computer from supported local
+BCUS98110 files for the kit's selected version: **choose your game folder and an installation folder → Build MAG**. It runs the
 same steps as [BUILDING.md](../BUILDING.md) (prepare inputs, inventory, lift, compile) and packages the
 result in a self-contained `MAG` folder: `MAG.app` on macOS, `MAG\MAG.exe` on Windows, or `MAG/MAG` on
 Linux, beside the game files it reads.
