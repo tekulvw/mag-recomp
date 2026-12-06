@@ -15,7 +15,7 @@ See the [2.12 research sources and file identities](../docs/retail-v2.12-researc
 for package provenance, edition differences and checksums. These references do not
 configure game-content downloads; preparation uses the local files you select.
 
-The Windows source kit selects **Retail 2.12 (experimental)** initially; v1.0 kits
+The maintained Windows, macOS and Linux source kits select **Retail 2.12 (experimental)** initially; v1.0 kits
 keep Retail 1.0 selected. **Prepare 2.12…** is also available. Select a local folder containing the
 original update PKG and four patch PSARCs. Each file is checked against shipped
 sizes and SHA-256 values before preparation. Missing files are reported by name;
@@ -109,7 +109,9 @@ preparation is usable separately. The installer-built Windows candidate has pass
 required-ticket launcher/engine authentication, native character creation/login and
 saved-character relogin without changing any original game file. Final Windows
 cache-placement and gameplay checks are tracked in the [2.12 notes](../docs/retail-v2.12-branch.md).
-macOS/Linux native 2.12 acceptance and voice remain unqualified.
+macOS native 2.12 verification is in progress. Linux native verification is pending
+the test machine returning online; continuing Linux installer builds does not qualify
+its native behavior. Voice remains unqualified.
 
 A 2.12 package keeps both updated executable ELFs, the primary PACE PRX and the
 original-subset installation receipt locally for later rebuilds. Updates stage
@@ -119,13 +121,13 @@ the player's computer and are never included in installer artifacts.
 
 Maintainers can create target-specific source kits with
 `prepare_player_kit.py --target retail-v2.12`. The manual Installers workflow
-accepts `retail_target=retail-v2.12` with no release tag for preview artifacts;
-the platform defaults prepare Windows 2.12 and macOS/Linux 1.0 kits. The
+accepts `retail_target=retail-v2.12`; the platform defaults prepare 2.12 kits
+for Windows, macOS and Linux. All three installers remain in the release set. The
 initial wizard/CLI selection follows that kit. `retail_target=retail-v1.0` retains
 legacy artifact support. Releases remain manual.
 
-A one-button wizard that builds mag-recomp on the player's own computer from the player's own
-BCUS98110 v1.0 copy: **choose your game folder and an installation folder → Build MAG**. It runs the
+A one-button wizard that builds mag-recomp on the player's own computer from supported local
+BCUS98110 files for the kit's selected version: **choose your game folder and an installation folder → Build MAG**. It runs the
 same steps as [BUILDING.md](../BUILDING.md) (prepare inputs, inventory, lift, compile) and packages the
 result in a self-contained `MAG` folder: `MAG.app` on macOS, `MAG\MAG.exe` on Windows, or `MAG/MAG` on
 Linux, beside the game files it reads.

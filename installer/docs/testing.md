@@ -44,6 +44,13 @@ dynamic loader and the graphics driver's OpenGL, EGL and Vulkan dispatch come fr
 the desktop libraries SDL loads at run time (X11 or Wayland, ALSA or PulseAudio, udev). The game
 reads its files from `MAG/game`, so move the whole `MAG` folder, not just its `MAG` subfolder.
 
+For an unattended functional check on macOS, launch the packaged supervisor with
+`MAG.app/Contents/MacOS/MAG --no-prompt --mute`. The explicit `--mute` option uses SDL's dummy
+audio device while retaining the runtime's mixer clock for both launcher and engine. It changes
+only that launch, never the system volume or saved player settings. Normal starts keep their
+ordinary audio backend, and inherited shell audio overrides remain ignored. This quiet mode is
+for functional checks; it does not establish normal-device audio behavior or performance.
+
 To sign in with a magtest.online account, run `./MAG --link` once (and `./MAG --unlink` to undo it);
 on Windows, `MAG.exe --link` or **Link Account…** in the name window; on macOS, the Account row in
 MAG Settings. On Linux and Windows the supervisor itself talks to the portal over HTTPS before each

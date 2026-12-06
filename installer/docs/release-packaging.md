@@ -4,12 +4,14 @@ CI builds one frozen installer per supported host, natively on that host: Window
 Windows, macOS arm64 on macOS, and Linux x86_64 on Ubuntu 24.04. Each installer is a PyInstaller one-file executable that embeds CPython, Tcl/Tk, this
 directory's fixed source registry and the source kit; players need no Python.
 
-The platform defaults are retail 2.12 for Windows and retail 1.0 for macOS/Linux.
-The kit manifest drives the initial wizard and CLI target. A manual workflow can
-choose `retail-v1.0` for legacy kits, including rebuilding an old v1 release tag,
-or `retail-v2.12` for an all-platform preview. All-platform 2.12 publication is
-blocked while macOS/Linux native acceptance remains incomplete. This policy
-prepares artifacts; the human reviews live behavior and cuts every release.
+The platform defaults are retail 2.12 on Windows, macOS and Linux. The kit manifest
+drives the initial wizard and CLI target. The workflow continues to build all three
+platform installers; complete release sets still require all three archives.
+A manual workflow can choose `retail-v1.0` for legacy kits, including rebuilding an old
+v1 release tag, or `retail-v2.12` explicitly. Building an installer is separate from
+native game acceptance: macOS is being verified locally, and Linux native verification
+is pending the test machine's return online. The human reviews live behavior and cuts
+every release.
 
 ## What an installer contains
 
