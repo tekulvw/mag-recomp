@@ -22,6 +22,7 @@
     "docs/testing.md",
     "docs/profile-format.md",
     "mag_installer/releasing.py",
+    "mag_installer/release_policy.py",
     "scripts/release_installer.py",
     "scripts/frozen_installer.py",
     "scripts/publish_release.py",

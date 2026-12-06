@@ -73,13 +73,14 @@ Releases, release tags and merging release PRs are manual human actions. A passi
 an open release candidate PR does not authorize an agent to publish or cut a release.
 
 Release assets are only the installers CI builds from the release's own source
-(`.github/workflows/installers.yml`) and their metadata: the three platform installers, their
+(`.github/workflows/installers.yml`) and their metadata: exactly the installers selected by `profiles/installer-release.json`, their
 `.sha256` files, `SHA256SUMS.txt` and `RELEASE-ASSETS.json`. The one later addition is
 `SHA256SUMS.txt.minisig`, which the user makes offline with `tools/sign_release.py` and their own
 key. An installer may contain this repository's tooling and source and the pinned ps3recomp source;
 never a built launcher or engine (`MagRecomp`), generated or lifted sources, firmware, or anything
 else derived from game files. Never attach anything else to a release, and never commit installer
-builds.
+builds. The current `windows-v212` release policy permits only Windows x86_64 with a 2.12 kit.
+Previews retain all three hosts; historical tags without a policy retain the original three-host release set.
 
 Release signing keys belong to the user alone. Agents never create, read, copy, ask for or handle
 them or their passwords, and never run `minisign -G` or `-S` with a real key. Tests and CI preview

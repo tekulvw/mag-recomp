@@ -5,11 +5,15 @@ Windows, macOS arm64 on macOS, and Linux x86_64 on Ubuntu 24.04. Each installer 
 directory's fixed source registry and the source kit; players need no Python.
 
 The platform defaults are retail 2.12 for Windows and retail 1.0 for macOS/Linux.
-The kit manifest drives the initial wizard and CLI target. A manual workflow can
-choose `retail-v1.0` for legacy kits, including rebuilding an old v1 release tag,
-or `retail-v2.12` for an all-platform preview. All-platform 2.12 publication is
-blocked while macOS/Linux native acceptance remains incomplete. This policy
-prepares artifacts; the human reviews live behavior and cuts every release.
+The kit manifest drives the initial wizard and CLI target. `profiles/installer-release.json`
+selects the exact release scope. The current `windows-v212` policy publishes only the Windows
+x86_64 installer, and requires its kit to target retail 2.12. macOS/Linux remain preview builds
+until their 2.12 native acceptance is complete. Previews still build and verify all three hosts.
+
+A historical source tag without this policy retains the complete three-platform legacy release
+set and its 1.0 kits. The workflow reads the policy from the selected source tag, even when newer
+installer tooling is used. A manual preview can select `retail-v1.0` or `retail-v2.12` for all hosts.
+These rules prepare artifacts; the human reviews live behavior and cuts every release.
 
 ## What an installer contains
 
@@ -36,11 +40,17 @@ machine.
 
 Linux archives use `.tar.gz` instead of `.zip` to preserve executable permissions.
 
-Each archive has an exact `.sha256` companion. `verify-set` checks the complete per-target set,
+Each archive has an exact `.sha256` companion. `verify-set` checks the exact source-selected per-target set,
 writes `SHA256SUMS.txt` and `RELEASE-ASSETS.json`, and `scripts/publish_release.py` re-verifies
 the set and attaches it to the existing release without replacing or deleting any asset. The user
 later adds one more asset, `SHA256SUMS.txt.minisig`, offline ([Signing a release](#signing-a-release)).
 `RELEASE-ASSETS.json` does not list it, because it is made after the manifest.
+
+Schema 1 retains its original exact three-platform meaning. Schema 2 explicitly names
+`platform_policy: windows-v212` and `targets: [windows-x86_64]`. The verifier, publisher and
+signing helper accept only these known scopes; directory contents cannot choose a subset.
+The publication boundary also rechecks the source policy and the Windows kit's game target.
+Missing/extra hosts, a 1.0 Windows release kit, and unknown policies fail closed.
 
 ## CI flow
 
@@ -119,7 +129,7 @@ default since minisign 0.11); the legacy `Ed` algorithm is refused.
 ## Signing a release
 
 One signature covers a release: `SHA256SUMS.txt.minisig`, a minisign signature of
-`SHA256SUMS.txt` (which holds the three archives' SHA-256 hashes). Its trusted comment is exactly
+`SHA256SUMS.txt` (which holds the selected archives' SHA-256 hashes). Its trusted comment is exactly
 `mag-recomp release vX.Y.Z source <40-hex commit>`, so it cannot be replayed under another tag or
 mistaken for a preview signature (`mag-recomp preview preview-N source <commit>`). Players can
 check it by hand with `minisign -V -p mag-release.pub -m SHA256SUMS.txt`.
@@ -138,7 +148,7 @@ python3 tools/sign_release.py --tag vX.Y.Z --key "$HOME/mag-release-signing/mag-
    `gh release download vX.Y.Z --pattern SHA256SUMS.txt --pattern RELEASE-ASSETS.json` into a new
    temporary folder (the repository is the one `profiles/update-signing.json` names).
 3. It checks that `RELEASE-ASSETS.json` names exactly this tag and `kind: release`, that its hash
-   and size for `SHA256SUMS.txt` match, and that `SHA256SUMS.txt` holds exactly the three platform
+   and size for `SHA256SUMS.txt` match, and that `SHA256SUMS.txt` holds exactly the selected platform
    archives of this tag with the manifest's hashes. The source commit comes from
    `RELEASE-ASSETS.json`'s `source_revision`.
 4. It prints the lines to be signed and the trusted comment. Compare them with the CI run if in

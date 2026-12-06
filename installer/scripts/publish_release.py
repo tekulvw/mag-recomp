@@ -24,7 +24,7 @@ INSTALLER_ROOT = Path(__file__).resolve().parents[1]
 if str(INSTALLER_ROOT) not in sys.path:
     sys.path.insert(0, str(INSTALLER_ROOT))
 
-from mag_installer import minisign  # noqa: E402
+from mag_installer import minisign, release_policy  # noqa: E402
 
 SUMS = 'SHA256SUMS.txt'
 MANIFEST = 'RELEASE-ASSETS.json'
@@ -52,27 +52,31 @@ def _ordinary(path):
         raise PublicationError('Release attachments must be ordinary files, without links')
 
 
-def archive_names(version, preview=False):
+def archive_names(version, preview=False, policy=release_policy.LEGACY):
     """The exact per-platform archive names of one set."""
     suffix = '-preview' if preview else ''
-    return {
-        f'mag-installer-{version}-windows-x86_64{suffix}.zip',
-        f'mag-installer-{version}-macos-arm64{suffix}.zip',
-        f'mag-installer-{version}-linux-x86_64{suffix}.tar.gz',
-    }
+    return {f'mag-installer-{version}-{host}{suffix}' + ('.tar.gz' if host.startswith('linux-') else '.zip')
+            for host in release_policy.targets(policy)}
 
 
-def set_names(version, preview=False):
+def set_names(version, preview=False, policy=release_policy.LEGACY):
     """The archives, their `.sha256` companions and SHA256SUMS.txt (not RELEASE-ASSETS.json)."""
-    archives = archive_names(version, preview)
+    archives = archive_names(version, preview, policy)
     return archives | {name + '.sha256' for name in archives} | {SUMS}
+
+
+def _manifest_policy(manifest):
+    try:
+        return release_policy.manifest_policy(manifest)
+    except release_policy.PolicyError as exc:
+        raise PublicationError(str(exc)) from exc
 
 
 def check_signing_inputs(sums, manifest_data, version, kind):
     """Check SHA256SUMS.txt against RELEASE-ASSETS.json for one set; return its source commit.
 
     The manifest must name exactly this version and kind, its record of SHA256SUMS.txt must match
-    the bytes, and the sums must hold exactly one `<sha256>  <name>` line for each of the three
+    the bytes, and the sums must hold exactly one `<sha256>  <name>` line for each of the source-selected
     platform archives, agreeing with the manifest's hashes.
     """
     if kind not in ('release', 'preview'):
@@ -86,13 +90,13 @@ def check_signing_inputs(sums, manifest_data, version, kind):
         text = sums.decode('ascii')
     except (UnicodeError, ValueError) as exc:
         raise PublicationError('Invalid release attachment manifest or checksum list') from exc
-    if (not isinstance(manifest, dict) or manifest.get('schema_version') != 1
-            or manifest.get('version') != version or manifest.get('kind') != kind
+    if (not isinstance(manifest, dict) or manifest.get('version') != version or manifest.get('kind') != kind
             or not isinstance(manifest.get('source_revision'), str)
             or not re.fullmatch(r'[0-9a-f]{40}', manifest['source_revision'])):
         raise PublicationError(f'{MANIFEST} does not name this {kind} {version} and a full source commit')
+    policy = _manifest_policy(manifest)
     records = manifest.get('files')
-    names = set_names(version, kind == 'preview')
+    names = set_names(version, kind == 'preview', policy)
     if (not isinstance(records, list) or len(records) != len(names)
             or any(not isinstance(record, dict) or not isinstance(record.get('name'), str)
                    or not isinstance(record.get('sha256'), str) or type(record.get('size')) is not int
@@ -111,8 +115,8 @@ def check_signing_inputs(sums, manifest_data, version, kind):
         if not match or match.group(2) in seen:
             raise PublicationError(f'Unexpected line in {SUMS}')
         seen[match.group(2)] = match.group(1)
-    if set(seen) != archive_names(version, kind == 'preview') or any(version not in name for name in seen):
-        raise PublicationError(f'{SUMS} must hold exactly the three platform archives of {version}')
+    if set(seen) != archive_names(version, kind == 'preview', policy) or any(version not in name for name in seen):
+        raise PublicationError(f'{SUMS} must hold exactly the source-selected platform archives of {version}')
     if any(by_name[name]['sha256'] != digest for name, digest in seen.items()):
         raise PublicationError(f'{SUMS} and {MANIFEST} disagree on an archive hash')
     return manifest['source_revision']
@@ -212,12 +216,12 @@ def publish_signature(signature, tag, repository, run=subprocess.run, trusted_ke
     names = {item['name'] for item in release['assets']}
     if SIGNATURE in names:
         raise PublicationError(f'The release already has {SIGNATURE}; refusing to replace it')
-    if names != set_names(tag) | {MANIFEST}:
-        raise PublicationError('The release must carry exactly the verified installer set before it is signed')
     work = Path(tempfile.mkdtemp(prefix='mag-signature-check-'))
     try:
         sums, manifest_data = download_signing_inputs(tag, repository, work, run)
         source_revision = check_signing_inputs(sums, manifest_data, tag, 'release')
+        if names != set_names(tag, policy=_manifest_policy(json.loads(manifest_data))) | {MANIFEST}:
+            raise PublicationError('The release must carry exactly the verified installer set before it is signed')
         records = {record['name']: record for record in json.loads(manifest_data)['files']}
         for item in release['assets']:
             record = records.get(item['name'])
@@ -254,12 +258,11 @@ def publish(directory, tag, repository, source_revision, run=subprocess.run):
         manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
     except (OSError, ValueError) as exc:
         raise PublicationError('Invalid release attachment manifest') from exc
-    if (not isinstance(manifest, dict) or manifest.get('schema_version') != 1
-            or manifest.get('version') != tag
+    if (not isinstance(manifest, dict) or manifest.get('version') != tag
             or manifest.get('source_revision') != source_revision
             or manifest.get('kind') != 'release'):
         raise PublicationError('Only release assets bound to this tag and commit may be uploaded')
-    expected = set_names(tag)
+    expected = set_names(tag, policy=_manifest_policy(manifest))
     records = manifest.get('files')
     if (not isinstance(records, list) or len(records) != len(expected)
             or any(not isinstance(record, dict) for record in records)

@@ -59,6 +59,18 @@ class ReleasePublicationTests(unittest.TestCase):
         self.assertEqual({Path(value).name for value in self.calls[2][6:]}, set(names))
         self.assertNotIn('--clobber', self.calls[2])
 
+    def test_explicit_windows_set_still_revalidates_before_upload(self):
+        keep = publisher.set_names(self.tag, policy='windows-v212')
+        for name in self.files:
+            if name not in keep: (self.root / name).unlink()
+        self.files = sorted(keep)
+        self.manifest.update(schema_version=2, platform_policy='windows-v212', targets=['windows-x86_64'])
+        self.manifest['files'] = [row for row in self.manifest['files'] if row['name'] in keep]
+        self.save_manifest()
+        self.assertEqual(set(self.publish()), keep | {'RELEASE-ASSETS.json'})
+        self.assertEqual(self.calls[0][2], 'verify-set')
+        self.assertNotIn('--clobber', self.calls[-1])
+
     def test_changed_bytes_refuse_before_any_command(self):
         (self.root / self.files[0]).write_bytes(b'changed')
         with self.assertRaises(publisher.PublicationError): self.publish()
@@ -159,6 +171,25 @@ class SignaturePublicationTests(unittest.TestCase):
         self.assertEqual([argv[:3] for argv in self.calls],
                          [['gh', 'api', '--method'], ['gh', 'release', 'download'], ['gh', 'release', 'upload']])
         self.assertEqual(self.calls[-1], ['gh', 'release', 'upload', self.tag, '--repo', 'example/mag', str(self.signature)])
+
+    def test_windows_set_signature_and_remote_scope_are_checked(self):
+        keep = publisher.set_names(self.tag, policy='windows-v212')
+        self.files = {name: data for name, data in self.files.items() if name in keep}
+        archive = next(name for name in keep if name.endswith('.zip'))
+        self.files['SHA256SUMS.txt'] = self.files[archive + '.sha256']
+        records = [{'name': name, 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
+                   for name, data in sorted(self.files.items())]
+        self.files['RELEASE-ASSETS.json'] = json.dumps(dict(schema_version=2, version=self.tag,
+            kind='release', source_revision=self.revision, platform_policy='windows-v212',
+            targets=['windows-x86_64'], files=records)).encode()
+        self.remote['assets'] = [{'name': name, 'size': len(data)} for name, data in self.files.items()]
+        self.signature.write_text(signer.sign(self.secret, self.files['SHA256SUMS.txt'],
+            f'mag-recomp release {self.tag} source {self.revision}'))
+        self.assertEqual(self.publish()['source_revision'], self.revision)
+        self.calls.clear()
+        self.remote['assets'].append({'name': 'extra-linux.tar.gz', 'size': 1})
+        with self.assertRaisesRegex(publisher.PublicationError, 'exactly'): self.publish()
+        self.assertFalse([call for call in self.calls if call[:3] == ['gh', 'release', 'upload']])
 
     def test_existing_signature_wrong_tag_and_bad_signature_never_upload(self):
         self.remote['assets'].append({'name': 'SHA256SUMS.txt.minisig', 'size': 1})

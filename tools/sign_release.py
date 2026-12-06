@@ -3,7 +3,7 @@
     python3 tools/sign_release.py --tag vX.Y.Z --key PATH/TO/mag-release.key [--upload]
 
 The script downloads SHA256SUMS.txt and RELEASE-ASSETS.json from the published release with `gh`,
-checks that they describe exactly this tag's three platform archives, prints what will be signed,
+checks that they describe exactly this tag's source-selected platform archives, prints what will be signed,
 and runs `minisign -S` with the trusted comment `mag-recomp release <tag> source <commit>`. minisign
 itself asks for the key's password: this script never opens, reads, copies or logs the key file
 and never reads a password. It then verifies the signature with the committed public keys

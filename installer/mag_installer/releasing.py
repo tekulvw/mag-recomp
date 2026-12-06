@@ -27,12 +27,13 @@ import unicodedata
 import zipfile
 
 from . import minisign
+from . import release_policy
 from .distribution import SHIPPABLE_FILES, bundle
 from .model import InstallerError, Profile, host_key, relative_path
 from .platforms import publish_directory
 from .safety import contained
 
-TARGETS = ('windows-x86_64', 'macos-arm64', 'linux-x86_64')
+TARGETS = release_policy.ALL_TARGETS
 REPOSITORY = 'tekulvw/mag-recomp'
 KINDS = ('preview', 'release')
 MAX_ARCHIVE = 256 * 1024 * 1024
@@ -161,7 +162,24 @@ def _extra_resources(root, target=None):
     return {KIT_MANIFEST: manifest.read_bytes(), KIT: data}
 
 
-def check(version, kind, repository):
+def _policy(root, preview=False):
+    try:
+        return release_policy.source_policy(root, preview)
+    except release_policy.PolicyError as exc:
+        raise InstallerError(str(exc)) from exc
+
+
+def _policy_target(root, target, preview, kit=None):
+    policy = _policy(root, preview)
+    try:
+        expected = release_policy.retail_target(policy, target, preview)
+    except release_policy.PolicyError as exc:
+        raise InstallerError(str(exc)) from exc
+    if expected and kit is not None and kit.get('retail_target', 'retail-v1.0') != expected:
+        raise InstallerError('Source release policy requires retail target ' + expected)
+
+
+def check(version, kind, repository, root=None):
     """Release policy: CI builds from this repository's source, at a release-please tag.
 
     Installers carry only this repository's tooling and source kit plus the
@@ -173,7 +191,8 @@ def check(version, kind, repository):
             raise InstallerError('Release installers need a release-please version tag such as v0.2.0')
         if repository != REPOSITORY:
             raise InstallerError('Release installers are built only by ' + REPOSITORY + ' CI')
-    return {'schema_version': 2, 'kind': kind, 'targets': list(TARGETS)}
+    policy = _policy(root, kind == 'preview') if root is not None else release_policy.LEGACY
+    return {'schema_version': 2, 'kind': kind, 'platform_policy': policy, 'targets': list(release_policy.targets(policy))}
 
 
 def stage(root, output):
@@ -271,6 +290,7 @@ def package_payload(payload, output, version, target, kind, source_revision, roo
     executing the packaged launcher; synthetic archive tests leave it false.
     """
     preview = kind == 'preview'
+    _policy_target(root, target, preview)
     check(version, kind, os.environ.get('GITHUB_REPOSITORY', 'unknown') if not preview else REPOSITORY)
     _revision(source_revision, preview)
     name = artifact_name(version, target, preview)
@@ -305,7 +325,10 @@ def package_payload(payload, output, version, target, kind, source_revision, roo
         if required not in files or not files[required]: raise InstallerError('Required Python/PyInstaller redistribution notice is absent')
     registry = _registry(root)
     files.update({'resources/' + key: data for key, data in registry.items()})
-    files.update({'resources/' + key: data for key, data in _extra_resources(root, target).items()})
+    extra = _extra_resources(root, target)
+    if KIT_MANIFEST in extra:
+        _policy_target(root, target, preview, json.loads(extra[KIT_MANIFEST]))
+    files.update({'resources/' + key: data for key, data in extra.items()})
     files['NOTICE.txt'] = registry['release/notices/NOTICE.txt']
     lock = _load(root / 'release/packager-lock.json')
     # The tooling revision differs from the source revision only when installers
@@ -480,9 +503,10 @@ def verify_artifact(artifact, root):
         raise InstallerError('Release members, hashes or modes differ from inventory')
     allowed = {binary, 'NOTICE.txt', 'PROVENANCE.json'} | {'resources/' + name for name in SHIPPABLE_FILES}
     kit_names = {'resources/' + KIT, 'resources/' + KIT_MANIFEST}
+    kit_record = None
     if kit_names & set(actual):
         if not kit_names <= set(actual): raise InstallerError('Source kit and its manifest must travel together')
-        _kit_record(data[prefix + '/resources/' + KIT_MANIFEST], data[prefix + '/resources/' + KIT], provenance['target'])
+        kit_record = _kit_record(data[prefix + '/resources/' + KIT_MANIFEST], data[prefix + '/resources/' + KIT], provenance['target'])
         allowed |= kit_names
     elif not preview:
         raise InstallerError('A release installer must carry its source kit')
@@ -505,7 +529,8 @@ def verify_artifact(artifact, root):
         if data.get(prefix + '/resources/' + name) != expected: raise InstallerError('Bundled source resource differs from the fixed registry')
     if data[prefix + '/NOTICE.txt'] != _registry(root)['release/notices/NOTICE.txt']:
         raise InstallerError('Release notice differs from source')
-    return provenance
+    _policy_target(root, provenance['target'], preview, kit_record)
+    return provenance | ({'retail_target': kit_record.get('retail_target', 'retail-v1.0')} if kit_record else {})
 
 
 SIGNATURE = 'SHA256SUMS.txt.minisig'
@@ -560,10 +585,12 @@ def verify_set(directory, root, version=None, source_revision=None, preview=Fals
         _version(version)
         _revision(source_revision)
         check(version, 'release', REPOSITORY)
+    policy = _policy(root, preview)
+    selected = release_policy.targets(policy)
     children = list(directory.iterdir())
     for path in children: _ordinary(path)
     archives = [path for path in children if path.name.endswith(('.zip', '.tar.gz'))]
-    if len(archives) != len(TARGETS): raise InstallerError('Release set must contain exactly one archive per supported target')
+    if len(archives) != len(selected): raise InstallerError('Release set must contain exactly one archive per source-selected target')
     reports = [verify_artifact(path, root) for path in archives]
     inferred_version, inferred_revision = reports[0]['version'], reports[0]['source_revision']
     version = version if version is not None else inferred_version
@@ -571,10 +598,14 @@ def verify_set(directory, root, version=None, source_revision=None, preview=Fals
     _version(version)
     _revision(source_revision, preview)
     kind = 'preview' if preview else 'release'
-    if ({record['target'] for record in reports} != set(TARGETS)
+    if ({record['target'] for record in reports} != set(selected)
             or any(record['version'] != version or record['source_revision'] != source_revision or record['kind'] != kind for record in reports)):
         raise InstallerError('Release set target/version/source/kind binding differs')
-    names = {artifact_name(version, target, preview) for target in TARGETS}
+    for record in reports:
+        expected = release_policy.retail_target(policy, record['target'], preview)
+        if expected and record.get('retail_target') != expected:
+            raise InstallerError('Source release policy requires retail target ' + expected)
+    names = {artifact_name(version, target, preview) for target in selected}
     base = names | {name + '.sha256' for name in names}
     optional = {'SHA256SUMS.txt', 'RELEASE-ASSETS.json', SIGNATURE}
     present = {path.name for path in children}
@@ -600,6 +631,8 @@ def verify_set(directory, root, version=None, source_revision=None, preview=Fals
     records.append({'name': 'SHA256SUMS.txt', 'size': len(sums_data), 'sha256': hashlib.sha256(sums_data).hexdigest()})
     manifest = {'schema_version': 1, 'version': version, 'source_revision': source_revision, 'kind': kind,
                 'files': sorted(records, key=lambda record: record['name'])}
+    if policy != release_policy.LEGACY:
+        manifest.update(schema_version=2, platform_policy=policy, targets=list(selected))
     manifest_path = directory / 'RELEASE-ASSETS.json'
     if manifest_path.exists() and manifest_path.read_bytes() != _json(manifest):
         raise InstallerError('Existing release attachment manifest differs')
@@ -720,6 +753,8 @@ def build(root, output, version, preview=False):
     """Explicit native build operation. Never downloads or installs dependencies."""
     root, output = Path(root).absolute(), Path(output).absolute()
     target = host_key()
+    extra = _extra_resources(root, target)
+    _policy_target(root, target, preview, json.loads(extra[KIT_MANIFEST]) if KIT_MANIFEST in extra else None)
     artifact_name(version, target, preview)
     if os.environ.get('EXPECTED_TARGET', target) != target:
         raise InstallerError('EXPECTED_TARGET differs from the native host; cross-compiling is forbidden')
@@ -734,6 +769,11 @@ def build(root, output, version, preview=False):
     with tempfile.TemporaryDirectory(prefix='.installer-build-', dir=output.parent) as temporary:
         scratch = Path(temporary)
         clean = stage(root, scratch / 'source')
+        # Policy is build context, outside the allowlisted installer resources.
+        # Preserve it alongside the clean source so packaging cannot fall back to legacy.
+        policy_path = scratch / 'profiles/installer-release.json'
+        policy_path.parent.mkdir()
+        policy_path.write_bytes(_json({'schema_version': 1, 'policy': _policy(root, preview)}))
         for name in ('home', 'tmp', 'spec', 'work', 'dist', 'smoke'): (scratch / name).mkdir()
         environment = _packager_environment(scratch)
         command = [sys.executable, '-m', 'PyInstaller', '--onefile', '--console', '--noupx', '--clean', '--noconfirm',
@@ -749,5 +789,5 @@ def build(root, output, version, preview=False):
         _licenses(payload, lock, target)
         _smoke(binary, scratch / 'smoke')
         artifact = package_payload(payload, output, version, target, 'preview' if preview else 'release', revision, clean, smoke_verified=True)
-        verify_artifact(artifact, clean)
+        verify_artifact(artifact, root)
         return artifact
