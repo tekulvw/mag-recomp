@@ -1,6 +1,6 @@
 # mag-recomp
 
-A native static recompilation of *MAG* (BCUS98110, retail v1.0) for the PlayStation 3, built on the
+A native static recompilation of *MAG* (BCUS98110, retail v1.0 and 2.12) for the PlayStation 3, built on the
 [ps3recomp](https://github.com/sp00nznet/ps3recomp) SDK. macOS on Apple Silicon (Metal) is the primary
 target; Windows x86_64 and Linux x86_64 builds use Vulkan.
 
@@ -41,7 +41,7 @@ Report reproducible bugs as [GitHub issues](https://github.com/tekulvw/mag-recom
 | `docs/` | SPU batch preparation, the clean-room reimplementation method, and [development notes](docs/development/README.md) on workflow, the SDK fork, run verification and performance |
 | `installer/` | One-button installer that runs the whole build on your machine from your own copy |
 
-Only the v1.0 retail release is supported; any other release or modified file is refused.
+This source line prepares Windows installers with the retail 2.12 kit by default. macOS and Linux installers retain retail v1.0 while their 2.12 native acceptance remains incomplete. Each installer selects the target recorded in its bundled kit; existing published installers keep their own target. Unrecognized or modified game inputs are refused. See the [2.12 qualification notes](docs/retail-v2.12-branch.md) and [local preparation guide](docs/retail-v2.12-preparation.md).
 
 ## Status
 

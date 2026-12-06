@@ -4,12 +4,19 @@ CI builds one frozen installer per supported host, natively on that host: Window
 Windows, macOS arm64 on macOS, and Linux x86_64 on Ubuntu 24.04. Each installer is a PyInstaller one-file executable that embeds CPython, Tcl/Tk, this
 directory's fixed source registry and the source kit; players need no Python.
 
+The platform defaults are retail 2.12 for Windows and retail 1.0 for macOS/Linux.
+The kit manifest drives the initial wizard and CLI target. A manual workflow can
+choose `retail-v1.0` for legacy kits, including rebuilding an old v1 release tag,
+or `retail-v2.12` for an all-platform preview. All-platform 2.12 publication is
+blocked while macOS/Linux native acceptance remains incomplete. This policy
+prepares artifacts; the human reviews live behavior and cuts every release.
+
 ## What an installer contains
 
 - The files listed in `SHIPPABLE_FILES` (`mag_installer/distribution.py`), staged from a clean copy;
   nothing else in the repository is scanned into the stage.
 - `release/native-kit.tar.gz`: this repository's `src/`, `tools/`, `cmake/`, `profiles/*.json` and
-  top-level build files, plus the four ps3recomp checkouts at the commits pinned in
+  top-level build files, plus the target-specific ps3recomp checkouts at the commits pinned in
   `profiles/framework.json`. `release/player-build.json` binds it by size and SHA-256 and names the
   one host the installer is for.
 - Python, PyInstaller and packager license notices, `PROVENANCE.json` and a per-member

@@ -15,8 +15,8 @@ See the [2.12 research sources and file identities](../docs/retail-v2.12-researc
 for package provenance, edition differences and checksums. These references do not
 configure game-content downloads; preparation uses the local files you select.
 
-The 2.12 integration branch also offers **Prepare 2.12…** and an explicit
-**Retail 2.12 (experimental)** selection. Select a local folder containing the
+The Windows source kit selects **Retail 2.12 (experimental)** initially; v1.0 kits
+keep Retail 1.0 selected. **Prepare 2.12…** is also available. Select a local folder containing the
 original update PKG and four patch PSARCs. Each file is checked against shipped
 sizes and SHA-256 values before preparation. Missing files are reported by name;
 there is no download fallback. The catalog records file identities and patch
@@ -105,9 +105,11 @@ This build needs an updated 2.12 source kit with the reviewed, commit-only
 existing SPU, PPU/PACE and firmware generation pins. The installer checks the
 typed PACE API before native tool compilation and rejects older kits without
 the separate role. No local experimental SDK is silently accepted. Data
-preparation is usable separately; full native 2.12 acceptance is still pending
-in the recomp work. The 2.12
-package does not reuse v1 controls, voice, portal hooks or server settings UI.
+preparation is usable separately. The installer-built Windows candidate has passed
+required-ticket launcher/engine authentication, native character creation/login and
+saved-character relogin without changing any original game file. Final Windows
+cache-placement and gameplay checks are tracked in the [2.12 notes](../docs/retail-v2.12-branch.md).
+macOS/Linux native 2.12 acceptance and voice remain unqualified.
 
 A 2.12 package keeps both updated executable ELFs, the primary PACE PRX and the
 original-subset installation receipt locally for later rebuilds. Updates stage
@@ -118,7 +120,9 @@ the player's computer and are never included in installer artifacts.
 Maintainers can create target-specific source kits with
 `prepare_player_kit.py --target retail-v2.12`. The manual Installers workflow
 accepts `retail_target=retail-v2.12` with no release tag for preview artifacts;
-its normal release path and default remain v1.0. Releases remain manual.
+the platform defaults prepare Windows 2.12 and macOS/Linux 1.0 kits. The
+initial wizard/CLI selection follows that kit. `retail_target=retail-v1.0` retains
+legacy artifact support. Releases remain manual.
 
 A one-button wizard that builds mag-recomp on the player's own computer from the player's own
 BCUS98110 v1.0 copy: **choose your game folder and an installation folder → Build MAG**. It runs the

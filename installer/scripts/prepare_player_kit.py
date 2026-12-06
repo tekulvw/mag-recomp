@@ -28,8 +28,11 @@ def main(argv=None):
     parser.add_argument('--root', type=Path, default=ROOT)
     parser.add_argument('--source', type=Path, required=True)
     parser.add_argument('--host', choices=sorted(PLAYER_HOSTS), required=True)
-    parser.add_argument('--target', choices=('retail-v1.0', 'retail-v2.12'), default='retail-v1.0')
+    parser.add_argument('--target', choices=('retail-v1.0', 'retail-v2.12'), default=None,
+                        help='Default: 2.12 on Windows; 1.0 on macOS/Linux pending native acceptance')
     args = parser.parse_args(argv)
+    if args.target is None:
+        args.target = 'retail-v2.12' if args.host == 'windows-x86_64' else 'retail-v1.0'
     root = args.root.resolve()
     archive = root / 'release/native-kit.tar.gz'
     manifest = root / 'release/player-build.json'

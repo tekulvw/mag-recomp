@@ -34,10 +34,10 @@ on:
         type: string
         required: false
       retail_target:
-        description: Game data target (2.12 is an experimental preview only)
+        description: Game data target (platform defaults use 2.12 on Windows, 1.0 on macOS/Linux)
         type: choice
-        options: [retail-v1.0, retail-v2.12]
-        default: retail-v1.0
+        options: [platform-defaults, retail-v1.0, retail-v2.12]
+        default: platform-defaults
 
 permissions:
   contents: read
@@ -53,7 +53,7 @@ env:
   RELEASE_TAG: ${{ inputs.tag }}
   # Installer tooling and CI scripts come from the commit that runs this workflow.
   TOOLING_REF: ${{ github.sha }}
-  RETAIL_TARGET: ${{ inputs.retail_target || 'retail-v1.0' }}
+  RETAIL_TARGET: ${{ inputs.retail_target || 'platform-defaults' }}
 
 jobs:
   changes:
@@ -100,9 +100,9 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Check out the pinned ps3recomp revisions
         run: |
-          if [ "$RETAIL_TARGET" = retail-v2.12 ]; then
-            if [ -n "$RELEASE_TAG" ]; then
-              echo 'Experimental 2.12 installers are preview artifacts only; release publication is manual.' >&2
+          if [ "$RETAIL_TARGET" != retail-v1.0 ]; then
+            if [ "$RETAIL_TARGET" = retail-v2.12 ] && [ -n "$RELEASE_TAG" ]; then
+              echo 'All-platform 2.12 remains preview-only. Use platform-defaults for Windows 2.12 and qualified macOS/Linux 1.0 kits.' >&2
               exit 1
             fi
             python tools/fetch_ps3recomp.py --role runtime --role lifter-spu --role lifter-ppu --role lifter-ppu-v212 --role runtime-v212
@@ -114,19 +114,22 @@ jobs:
           for host in windows-x86_64 macos-arm64 linux-x86_64; do
             cp -R installer "$RUNNER_TEMP/installer-$host"
             rm "$RUNNER_TEMP/installer-$host/release/player-build.json"
+            target_args=()
+            if [ "$RETAIL_TARGET" != platform-defaults ]; then target_args=(--target "$RETAIL_TARGET"); fi
             python "$RUNNER_TEMP/installer-$host/scripts/prepare_player_kit.py" \
-              --root "$RUNNER_TEMP/installer-$host" --source . --host "$host" --target "$RETAIL_TARGET"
+              --root "$RUNNER_TEMP/installer-$host" --source . --host "$host" "${target_args[@]}"
             mkdir -p "kit-$host"
             cp "$RUNNER_TEMP/installer-$host/release/native-kit.tar.gz" "$RUNNER_TEMP/installer-$host/release/player-build.json" "kit-$host/"
           done
       - name: Every kit holds the PPU splices' pinned lifters
-        if: env.RETAIL_TARGET == 'retail-v1.0'
+        if: env.RETAIL_TARGET != 'retail-v2.12'
         # Build MAG reads each splice's two lifters from the kit's PPU lifter checkout
         # by revision; a kit without a tagged after commit fails only on a player's
         # machine. Check each kit as the installer lays it out (a clone of the
         # packed checkout), with no game input.
         run: |
           for host in windows-x86_64 macos-arm64 linux-x86_64; do
+            if [ "$RETAIL_TARGET" = platform-defaults ] && [ "$host" = windows-x86_64 ]; then continue; fi
             dir="$RUNNER_TEMP/kit-check-$host"; mkdir -p "$dir"
             tar -xzf "kit-$host/native-kit.tar.gz" -C "$dir"
             git clone --quiet --no-hardlinks --no-checkout "$dir/sdks/lifter-ppu" "$dir/lifter-ppu"

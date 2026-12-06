@@ -1,5 +1,18 @@
 # Retail 2.12 branch foundation
 
+The combined main-integration candidate is PR429. Its installer artifact policy
+selects 2.12 on Windows and retains v1.0 on macOS/Linux pending their native
+acceptance. The following historical foundation describes how the branch was
+isolated; current runtime authority is [the reviewed runtime record](v212-reviewed-runtime.md).
+The reviewed disc-protection runtime is `13d8e43ad1bc5cdca33d0270b007709da278c11a`
+(merged SDK PR212). Installer-built Windows tests passed required-ticket protocol1793
+unlinked refusal → normal link with the same installation → native creation/login →
+separate saved-character relogin. All450 original base/additional-package files
+remained unchanged, with no restaging. Writable HDD1 cache placement was then
+corrected to `home/hdd1`; its final native recheck and a current-package gameplay
+regression remain pending. No release or production-server cutover is implied.
+
+
 Development of BCUS98110 2.12 takes place on `codex/retail-v2.12`. The intended
 outcome is a full switch once the new build works. Permanent player-facing
 dual-version support is not the goal. Temporary target selection keeps the
