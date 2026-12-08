@@ -3,6 +3,13 @@
 #include <cassert>
 #include <iostream>
 int main(int argc, char **argv) {
+  if (argc == 2 && std::string(argv[1]) == "restore-offer-only") {
+    // The startup lookup alone, which may reuse memoized digests.
+    auto offer = mag::update::restore_offer_from_environment();
+    if (!offer.available) { std::cerr << offer.error; return 1; }
+    std::cout << offer.version << "\n";
+    return 0;
+  }
   if (argc == 2 && std::string(argv[1]).rfind("restore-", 0) == 0) {
     auto offer = mag::update::restore_offer_from_environment();
     if (!offer.available) { std::cerr << offer.error; return 1; }
@@ -10,6 +17,22 @@ int main(int argc, char **argv) {
     std::cout << offer.version << "\n" << offer.request_json;
     std::string error;
     if (!mag::update::prepare_restore_from_environment(offer, error)) {
+      std::cerr << error; return 1;
+    }
+    return 0;
+  }
+  if (argc == 4 && std::string(argv[1]) == "sweep") {
+    mag::update::Config c;
+    std::string error;
+    if (!mag::update::parse_config(argv[2], c, error)) { std::cerr << error; return 2; }
+    const auto result = mag::update::sweep_update_cache(c, argv[3]);
+    for (const auto &name : result.removed) std::cout << "removed " << name << "\n";
+    for (const auto &name : result.kept) std::cout << "kept " << name << "\n";
+    return 0;
+  }
+  if (argc == 4 && std::string(argv[1]) == "own") {
+    std::string error;
+    if (!mag::update::record_staging_owner(argv[2], std::stoull(argv[3]), error)) {
       std::cerr << error; return 1;
     }
     return 0;

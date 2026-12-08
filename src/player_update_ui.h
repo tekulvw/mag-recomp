@@ -37,12 +37,15 @@ private:
 };
 // Captures the local previous-version offer when startup Settings opens. The exact snapshot
 // stays fixed while its confirmation is displayed; the restore engine independently rechecks it.
+// Startup Settings also starts the background sweep of stale update staging.
 class RestoreController {
 public:
     using Lookup = std::function<RestoreOffer()>;
     using Prepare = std::function<bool(const RestoreOffer&, std::string&)>;
+    using Sweep = std::function<void()>;
     explicit RestoreController(bool setup, Lookup lookup = restore_offer_from_environment,
-                               Prepare prepare = prepare_restore_from_environment);
+                               Prepare prepare = prepare_restore_from_environment,
+                               Sweep sweep = start_update_cache_sweep_from_environment);
     const RestoreOffer& offer() const { return offer_; }
     bool confirm(DownloadController& download, std::string& error);
 private:
