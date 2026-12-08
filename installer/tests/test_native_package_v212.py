@@ -328,6 +328,17 @@ int main(int argc, char **argv) {
     if (launcher) fputs("persistent synthetic cache", cached);
     else if (fgetc(cached) != 'p') return 68;
     fclose(cached);
+    /* 2.12's own settings folder, beside the v1.0 player's; on Linux the launcher saves into it. */
+    const char *settings = getenv("MAG_PLAYER_SETTINGS_PATH"), *own = "/MAG/retail-v2.12/settings.json";
+    if (!settings || strlen(settings) < strlen(own) || strcmp(settings + strlen(settings) - strlen(own), own)) return 69;
+#ifndef __APPLE__
+    if (launcher) {
+        FILE *saved = fopen(settings, "w");
+        if (!saved) return 70;
+        fputs("{\"server_address\":\"v212.example.org\",\"player_name\":\"Rook_7\"}\n", saved);
+        fclose(saved);
+    }
+#endif
     const char *prefix = "/dev_hdd0/game/BCUS98110/USRDIR/";
     const char *engine = "/dev_hdd0/game/BCUS98110/USRDIR/bin/mage_g.self";
     if (!disc || !strstr(disc, "/game/disc") || !hdd || !strstr(hdd, "/game/dev_hdd0") ||
@@ -373,9 +384,19 @@ int main(int argc, char **argv) {
             else:
                 app = native_package_linux.package(config, workspace, folder / 'MAG')
                 supervisor = app / 'MAG'
+            # A private home: the player's settings folders are found from HOME and XDG_CONFIG_HOME.
+            user = root / 'user'
+            config_home = user / '.config'
             env = dict(os.environ, MAG_REPORTS='0', MAG_LOCAL_NO_TICKET='1',
                        PS3_NET_TRACE='1', PS3_HDD0_ROOT='/wrong/root',
-                       PS3_HDD1_ROOT='/wrong/inherited/cache')
+                       PS3_HDD1_ROOT='/wrong/inherited/cache', HOME=str(user), XDG_CONFIG_HOME=str(config_home))
+            env.pop('MAG_PLAYER_SETTINGS_PATH', None)
+            # The v1.0 player's own settings, account link and controls, which 2.12 must never change.
+            v1_state = {name: write(config_home / 'MAG' / name, data) for name, data in (
+                ('settings.json', b'{"server_address":"v1.example.org","player_name":"Old_Name"}\n'),
+                ('portal-link.json', b'{"synthetic":"v1 link"}\n'),
+                ('controls.json', b'{"synthetic":"v1 controls"}\n'))}
+            v1_bytes = {name: path.read_bytes() for name, path in v1_state.items()}
             passed = subprocess.run([supervisor, '--mag-verify-install'], env=env, capture_output=True, timeout=30)
             self.assertEqual(passed.returncode, 0, passed.stderr)
             for relative in ('installation-receipt.json', (HDD / 'bin/libpace_g.prx').as_posix()):
@@ -396,6 +417,17 @@ int main(int argc, char **argv) {
             self.assertEqual((folder / 'home/hdd1/synthetic-cache').read_bytes(),
                              b'persistent synthetic cache')
             self.assertFalse((folder / 'game/disc/cache').exists())
+            if not mac:
+                # The launcher saved into 2.12's own folder; the v1.0 files are untouched.
+                own = config_home / 'MAG' / TARGET
+                self.assertIn(b'v212.example.org', (own / 'settings.json').read_bytes())
+                self.assertEqual(own.stat().st_mode & 0o777, 0o700)
+                # Unlinking 2.12 forgets only 2.12's account link.
+                write(own / 'portal-link.json', b'{"synthetic":"2.12 link"}\n')
+                unlinked = subprocess.run([supervisor, '--unlink'], env=env, capture_output=True, timeout=30)
+                self.assertEqual(unlinked.returncode, 0, unlinked.stderr)
+                self.assertFalse((own / 'portal-link.json').exists())
+            self.assertEqual({name: path.read_bytes() for name, path in v1_state.items()}, v1_bytes)
             write(folder / 'home/gamedata/wrong-path', b'synthetic trigger')
             rejected = subprocess.run([supervisor, '--no-prompt'], env=env, capture_output=True, timeout=30)
             self.assertEqual(rejected.returncode, 1, rejected.stderr)

@@ -145,11 +145,17 @@ static int run(NSString *binary,NSString *elf,NSString *cwd,NSDictionary *env,NS
  NSError *e=nil;if(![t launchAndReturnError:&e])fail(e.localizedDescription);[t waitUntilExit];[f closeFile];return t.terminationReason==NSTaskTerminationReasonExit?t.terminationStatus:128+t.terminationStatus;
 }
 // The player's settings file. A caller's absolute MAG_PLAYER_SETTINGS_PATH (automation, tests)
-// replaces the one in the player's Library, as XDG_CONFIG_HOME and APPDATA do elsewhere.
+// replaces the one in the player's Library, as XDG_CONFIG_HOME and APPDATA do elsewhere. A retail
+// 2.12 package keeps its own folder (MAG/retail-v2.12), so its settings, account link and controls
+// never change the v1.0 player's.
 static NSString *settingsFile(void) {
  const char *chosen=getenv("MAG_PLAYER_SETTINGS_PATH");
  if(chosen&&*chosen=='/')return [NSString stringWithUTF8String:chosen];
- return [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/MAG/settings.json"];
+ NSString *folder=[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/MAG"];
+#ifdef MAG_TARGET_V212
+ folder=[folder stringByAppendingPathComponent:@MAG_TARGET_SETTINGS_FOLDER];
+#endif
+ return [folder stringByAppendingPathComponent:@"settings.json"];
 }
 // This launch's performance and error report session, ended when main returns (src/player_reports.h).
 struct ReportSession {
@@ -236,9 +242,13 @@ int main(int argc,char **argv) { @autoreleasepool {
  NSString *gamedata=[root stringByAppendingPathComponent:@"home/gamedata"];
  if(![NSFileManager.defaultManager createDirectoryAtPath:gamedata withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:nil])fail(@"Cannot create the save data folder");
  env[@"PS3_GAMEDATA_ROOT"]=gamedata;
+#ifdef MAG_TARGET_V212
+ // 2.12 only: its system cache (/dev_hdd1) goes to the MAG folder, off the read-only disc. The
+ // v1.0 player keeps the runtime's default, the cache folder under PS3_VFS_ROOT.
  NSString *hdd1=[root stringByAppendingPathComponent:@"home/hdd1"];
  if(![NSFileManager.defaultManager createDirectoryAtPath:hdd1 withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:nil])fail(@"Cannot create the game cache folder");
  env[@"PS3_HDD1_ROOT"]=hdd1;
+#endif
  NSString *tmp=NSTemporaryDirectory();if(tmp)env[@"TMPDIR"]=tmp;
  char *overlayTemplate=strdup([[tmp?:@"/tmp" stringByAppendingPathComponent:@"mag-player-XXXXXX"] fileSystemRepresentation]);
  char *created=mkdtemp(overlayTemplate);

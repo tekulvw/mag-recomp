@@ -119,6 +119,7 @@ int main(void) {
  const char* request=getenv("MAG_HANDOFF_REQUEST");
  const char* settings=getenv("MAG_PLAYER_SETTINGS_PATH");const char* owned=getenv("MAG_PLAYER_OVERLAY_ROOT");
  if(!settings||!strstr(settings,"/config/MAG/settings.json")||!owned||!strstr(owned,"player"))return 49;
+ if(getenv("PS3_HDD1_ROOT"))return 55;  /* v1.0 keeps the runtime's own system cache folder */
  if(request&&(!getenv("MAG_PLAYER_SETUP")||strcmp(getenv("MAG_PLAYER_SET_SERVER"),"example.org")||getenv("MAG_PLAYER_SET_NAME")))return 50;
  if(!request&&(getenv("MAG_PLAYER_SETUP")||getenv("MAG_PLAYER_SET_SERVER")))return 51;
  const char* gamedata=getenv("PS3_GAMEDATA_ROOT");
@@ -146,6 +147,7 @@ int main(void) {
             self.assertEqual(run.returncode,23,run.stderr)
             self.assertEqual((root/'config/MAG').stat().st_mode&0o777,0o700)
             save=moved/'home/gamedata/save.txt';self.assertEqual(save.read_text(),'x\n')  # saves stay in the installation
+            self.assertFalse((moved/'home/hdd1').exists());self.assertFalse((root/'config/MAG/retail-v2.12').exists())
             bad=subprocess.run([str(moved/'MAG/MAG'),'--sever','example.org'],env=env,capture_output=True,text=True,timeout=15)
             self.assertEqual(bad.returncode,1);self.assertIn('Usage: MAG',bad.stderr)
             logs=list((moved/'logs').glob('launch-*'));self.assertEqual(len(logs),1)

@@ -264,6 +264,24 @@ static void report(const wchar_t *message, int ok, int prompt) {
     else if (prompt) MessageBoxW(NULL, message, L"MAG account", MB_OK | (ok ? MB_ICONINFORMATION : MB_ICONERROR));
 }
 
+/* The player's settings file, outside the installation: %APPDATA%\MAG\settings.json. A retail 2.12
+ * package keeps its own folder (%APPDATA%\MAG\retail-v2.12), so its settings, account link
+ * (portal-link.json beside them) and controls never change the v1.0 player's. Returns 0 without
+ * APPDATA; create makes the folders. */
+static int settings_file(wchar_t *settings, int create) {
+    wchar_t appdata[MAX_PATH], config[MAX_PATH];
+    DWORD length = GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH);
+    if (!length || length >= MAX_PATH) return 0;
+    join(config, appdata, L"MAG");
+    if (create && !CreateDirectoryW(config, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) fail(L"Cannot create the settings folder", config);
+#ifdef MAG_TARGET_V212
+    join(config, config, MAG_TARGET_SETTINGS_FOLDER_WIDE);
+    if (create && !CreateDirectoryW(config, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) fail(L"Cannot create the settings folder", config);
+#endif
+    join(settings, config, L"settings.json");
+    return 1;
+}
+
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int show) {
     (void)instance; (void)previous; (void)arguments; (void)show;
 #ifdef MAG_UPDATE_CONFIG
@@ -310,12 +328,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
     if ((portal_url && account != 3) || (account == 3 && player)) fail(usage, NULL);
     if (account) {
         /* The link lives next to the settings file, outside the installation. */
-        wchar_t appdata[MAX_PATH], config[MAX_PATH], settings[MAX_PATH], message[1024];
-        DWORD length = GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH);
-        if (!length || length >= MAX_PATH) fail(L"Cannot find your application data folder (APPDATA)", NULL);
-        join(config, appdata, L"MAG");
-        if (!CreateDirectoryW(config, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) fail(L"Cannot create the settings folder", config);
-        join(settings, config, L"settings.json");
+        wchar_t settings[MAX_PATH], message[1024];
+        if (!settings_file(settings, 1)) fail(L"Cannot find your application data folder (APPDATA)", NULL);
         if (account == 1) return mag_portal_link_dialog(settings, server) ? 0 : 1;
         if (account == 3) {
             int ok = mag_portal_link_token(settings, server, portal_url, message, 1024);
@@ -332,10 +346,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
     lstrcpyW(app, self); *wcsrchr(app, L'\\') = 0;
     join(g_root, app, L"..");
     if (send_logs) {
-        wchar_t appdata[MAX_PATH], config[MAX_PATH], settings[MAX_PATH];
-        DWORD length = GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH);
-        if (!length || length >= MAX_PATH) return 1;
-        join(config, appdata, L"MAG"); join(settings, config, L"settings.json");
+        wchar_t settings[MAX_PATH];
+        if (!settings_file(settings, 0)) return 1;
         return mag_reports_send(g_root, send_logs, settings);
     }
     wchar_t vfs[MAX_PATH], launcher[MAX_PATH], engine[MAX_PATH];
@@ -410,21 +422,21 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
     wchar_t gamedata[MAX_PATH];
     join(gamedata, home, L"gamedata");
     if (!CreateDirectoryW(gamedata, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) fail(L"Cannot create the save data folder", gamedata);
+#ifdef MAG_TARGET_V212
+    /* 2.12 only: its system cache (/dev_hdd1) goes to the MAG folder, off the read-only disc. The
+     * v1.0 player keeps the runtime's default, the cache folder under PS3_VFS_ROOT. */
     wchar_t hdd1[MAX_PATH];
     join(hdd1, home, L"hdd1");
     if (!CreateDirectoryW(hdd1, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) fail(L"Cannot create the game cache folder", hdd1);
     DWORD cache_attributes = GetFileAttributesW(hdd1);
     if (cache_attributes == INVALID_FILE_ATTRIBUTES || !(cache_attributes & FILE_ATTRIBUTE_DIRECTORY)) fail(L"Game cache path is not a folder", hdd1);
-    wchar_t player_root[MAX_PATH], appdata[MAX_PATH], config[MAX_PATH], settings[MAX_PATH];
+#endif
+    wchar_t player_root[MAX_PATH], settings[MAX_PATH];
     join(player_root, home, L"player");
     CreateDirectoryW(player_root, NULL);
     { wchar_t stale[MAX_PATH]; join(stale, player_root, L"launch-message.txt"); DeleteFileW(stale);
       join(stale, player_root, L"needs-player-name"); DeleteFileW(stale); }
-    DWORD length = GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH);
-    if (!length || length >= MAX_PATH) fail(L"Cannot find your application data folder (APPDATA)", NULL);
-    join(config, appdata, L"MAG");
-    if (!CreateDirectoryW(config, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) fail(L"Cannot create the settings folder", config);
-    join(settings, config, L"settings.json");
+    if (!settings_file(settings, 1)) fail(L"Cannot find your application data folder (APPDATA)", NULL);
 
 #ifdef MAG_UPDATE_CONFIG
     wchar_t update_cache[MAX_PATH], update_request[MAX_PATH], localdata[MAX_PATH];
@@ -436,11 +448,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
     if (mute) set_env(L"PS3_MUTE", L"1");
     set_env(L"HOME", home);
     set_env(L"PS3_GAMEDATA_ROOT", gamedata);
-    set_env(L"PS3_HDD1_ROOT", hdd1);
     set_env(L"PS3_VFS_ROOT", vfs);
     set_env(L"PS3_BOOT_PATH", MAG_TARGET_LAUNCHER_GUEST_WIDE);
 #ifdef MAG_TARGET_V212
     set_env(L"PS3_HDD0_ROOT", hdd);
+    set_env(L"PS3_HDD1_ROOT", hdd1);
 #endif
     set_env(L"PS3_HLE_UNRESOLVED", L"halt");
     set_env(L"PS3_SYSCALL_UNRESOLVED", L"halt");
