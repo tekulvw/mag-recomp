@@ -31,6 +31,9 @@ DEVICE_TOKEN=re.compile(r'mgd_[A-Za-z0-9_-]{4,252}')
 HOST_NAME=re.compile(r'[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*')
 PLAYER_NAME=re.compile(r'[A-Za-z][A-Za-z0-9_-]{2,14}')
 PORTAL_TICKET='portal-ticket.bin'
+# The User-Agent the native clients send (src/player_portal_*.cpp/.mm). The portal's edge refuses
+# Python's default urllib agent before the portal sees the request.
+PORTAL_USER_AGENT='MAG-launcher'
 
 
 class PortalError(ValueError):
@@ -134,7 +137,7 @@ def fetch_portal_ticket(portal: dict, destination: Path, timeout: float = 20) ->
     token=read_token(Path(portal['token_file']))
     request=urllib.request.Request(url+'/api/v1/ticket', data=json.dumps({'audience':audience}).encode(), method='POST',
                                    headers={'Authorization':'Bearer '+token,'Content-Type':'application/json',
-                                            'Accept':'application/json'})
+                                            'Accept':'application/json','User-Agent':PORTAL_USER_AGENT})
     opener=urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect(),
                                        urllib.request.HTTPSHandler(context=ssl.create_default_context()))
     try:
