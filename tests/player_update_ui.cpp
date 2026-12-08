@@ -10,6 +10,7 @@ std::unique_ptr<Transport> make_platform_transport() { return {}; }
 namespace mag::update {
 RestoreOffer restore_offer_from_environment() { return {}; }
 bool prepare_restore_from_environment(const RestoreOffer&, std::string&) { return false; }
+void start_update_cache_sweep_from_environment() {}
 bool Checker::download_offer(Config&, State&) const { return false; }
 DownloadResult download_update(portal::Transport&, const Config&, const State&, const std::filesystem::path&,
     const std::filesystem::path&, const std::filesystem::path&, std::atomic<bool>&, DownloadProgressCallback, std::string&) {
@@ -79,12 +80,15 @@ int main(int argc,char**argv) {
         return true;
     };
     std::string error;
-    RestoreController in_game(false,lookup,prepare);
-    if(in_game.offer().available||lookups||in_game.confirm(controller,error)||prepares)return 17;
+    int sweeps=0;
+    auto sweep=[&] { ++sweeps; };
+    RestoreController in_game(false,lookup,prepare,sweep);
+    if(in_game.offer().available||lookups||in_game.confirm(controller,error)||prepares||sweeps)return 17;
     {
         DownloadController old(factory,work);
-        RestoreController restore(true,lookup,prepare);
-        if(!restore.offer().available||lookups!=1||!restore.confirm(old,error)||prepares!=1)return 18;
+        // Only startup Settings sweeps stale update staging.
+        RestoreController restore(true,lookup,prepare,sweep);
+        if(!restore.offer().available||lookups!=1||sweeps!=1||!restore.confirm(old,error)||prepares!=1)return 18;
     }
     if(!std::filesystem::exists(request))return 19;
     // An active worker can still publish; confirmation must not prepare a restore until it stops.

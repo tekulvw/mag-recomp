@@ -112,8 +112,10 @@ DownloadView DownloadController::current() const {
     std::lock_guard<std::mutex> hold(shared_->lock);
     return shared_->view;
 }
-RestoreController::RestoreController(bool setup, Lookup lookup, Prepare prepare)
-    : setup_(setup), offer_(setup && lookup ? lookup() : RestoreOffer{}), prepare_(std::move(prepare)) {}
+RestoreController::RestoreController(bool setup, Lookup lookup, Prepare prepare, Sweep sweep)
+    : setup_(setup), offer_(setup && lookup ? lookup() : RestoreOffer{}), prepare_(std::move(prepare)) {
+    if (setup && sweep) sweep();
+}
 bool RestoreController::confirm(DownloadController& download, std::string& error) {
     if (!setup_ || !offer_.available || !prepare_) {
         error = "The previous MAG version is not available.";

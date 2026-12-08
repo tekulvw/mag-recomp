@@ -11,6 +11,7 @@
 #include <vector>
 #ifndef MAG_WINDOWS_INSTALLER_RECORDER
 #include "player_update_install_win32.h"
+#include "player_update_install.h"
 #include "player_update_download.h"
 #include "player_update_restore.h"
 #endif
@@ -68,6 +69,19 @@ int wmain(int argc,wchar_t **argv) {
     if(argc!=6)return 2;
     const auto mode = std::wstring(argv[5]);
     if(mode==L"private-parent") return mag_update_create_private_directory(argv[2]) ? 0 : 1;
+    if(mode==L"own" || mode==L"sweep") {
+        // own: argv[2] is a staging folder, argv[3] its owner PID. sweep: argv[4] is the cache.
+        mag::update::Config config;std::string why;
+        if(!mag::update::parse_config(utf8(argv[1]),config,why)) {std::cerr<<why;return 4;}
+        if(mode==L"own") {
+            if(!mag::update::record_staging_owner(argv[2],std::stoull(std::wstring(argv[3])),why)) {std::cerr<<why;return 1;}
+            return 0;
+        }
+        const auto result=mag::update::sweep_update_cache(config,argv[4]);
+        for(const auto &name:result.removed)std::cout<<"removed "<<name<<"\n";
+        for(const auto &name:result.kept)std::cout<<"kept "<<name<<"\n";
+        return 0;
+    }
     if(mode==L"restore" || mode==L"restore-prepare") {
         _putenv_s("MAG_UPDATE_CONFIG",utf8(argv[1]).c_str());
         _wputenv_s(L"MAG_UPDATE_REQUEST",argv[2]);

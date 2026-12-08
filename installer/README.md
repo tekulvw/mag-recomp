@@ -264,7 +264,13 @@ has a valid signature from a key built into that MAG. It downloads and verifies 
 closes the launcher, and opens the installer update window for this same MAG folder. That window
 shows progress, cancellation, retry and the choice to start MAG when finished. It uses the update
 transaction described below, including its locks, remembered local inputs, cache and rollback.
-The update result appears once in the next startup Settings window. Automatic updates remain
+The update result appears once in the next startup Settings window. Downloads and the unpacked
+installer stay in a private update cache of the desktop user (`~/Library/Caches/MAG/updates`,
+`%LOCALAPPDATA%\MAG\updates` or `~/.cache/MAG/updates`). A later startup removes, in the background,
+an unpacked installer once it has exited and is an hour old (a day old when its process was not
+recorded), and a downloaded release that is not newer than the installed MAG, is not the one a
+**Go back** restore needs and has not changed for a day. Links and anything not private to the user
+are left alone. Automatic updates remain
 disabled until production public keys are configured in `profiles/update-signing.json`; the
 synthetic test keys are never installed there.
 

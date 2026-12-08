@@ -4,12 +4,15 @@
 #include "player_update_json.h"
 #include "player_update_storage.h"
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <random>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <thread>
 #ifdef _WIN32
@@ -24,6 +27,10 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <libproc.h>
+#include <sys/proc_info.h>
+#endif
 #endif
 namespace mag::update {
 #ifdef _WIN32
@@ -209,8 +216,10 @@ fs::path system_tool(const wchar_t *name) {
 // No shell; every argument is a separate value. Output is capped while running
 // and wall time bounded. The detached installer inherits the supervisor's
 // normal desktop environment.
+// A detached launch reports the started process ID through spawned.
 void process(const std::vector<std::string> &args, std::string *out = nullptr,
-             bool detached = false, const fs::path &working_directory = {}) {
+             bool detached = false, const fs::path &working_directory = {},
+             std::uint64_t *spawned = nullptr) {
 #ifdef _WIN32
   std::wstring cmd;
   for (const auto &a : args) {
@@ -262,6 +271,8 @@ void process(const std::vector<std::string> &args, std::string *out = nullptr,
     CloseHandle(wr);
   CloseHandle(pi.hThread);
   if (detached) {
+    if (spawned)
+      *spawned = pi.dwProcessId;
     CloseHandle(pi.hProcess);
     return;
   }
@@ -306,7 +317,7 @@ void process(const std::vector<std::string> &args, std::string *out = nullptr,
   if (bad || status)
     reject("Extractor failed, exceeded size limit or timed out");
 #else
-  int pipefd[2] = {-1, -1}, execfd[2];
+  int pipefd[2] = {-1, -1}, execfd[2], pidfd[2] = {-1, -1};
   if (pipe(execfd))
     reject("Cannot create update status pipe");
   fcntl(execfd[1], F_SETFD, FD_CLOEXEC);
@@ -314,6 +325,12 @@ void process(const std::vector<std::string> &args, std::string *out = nullptr,
     close(execfd[0]);
     close(execfd[1]);
     reject("Cannot create extractor pipe");
+  }
+  // The intermediate child of a detached launch reports its child's PID here.
+  if (detached && pipe(pidfd)) {
+    close(execfd[0]);
+    close(execfd[1]);
+    reject("Cannot create update process pipe");
   }
   pid_t pid = fork();
   if (pid < 0)
@@ -326,8 +343,10 @@ void process(const std::vector<std::string> &args, std::string *out = nullptr,
       pid_t child = fork();
       if (child < 0)
         _exit(126);
-      if (child)
+      if (child) {
+        (void)!write(pidfd[1], &child, sizeof child);
         _exit(0);
+      }
       int nullfd = open("/dev/null", O_RDWR);
       if (nullfd >= 0) {
         dup2(nullfd, 0);
@@ -370,6 +389,10 @@ void process(const std::vector<std::string> &args, std::string *out = nullptr,
   if (out) {
     close(pipefd[1]);
     fcntl(pipefd[0], F_SETFL, O_NONBLOCK);
+  }
+  if (detached) {
+    close(pidfd[1]);
+    fcntl(pidfd[0], F_SETFL, O_NONBLOCK);
   }
   fcntl(execfd[0], F_SETFL, O_NONBLOCK);
   auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
@@ -427,6 +450,13 @@ void process(const std::vector<std::string> &args, std::string *out = nullptr,
   char flag;
   auto failed = ::read(execfd[0], &flag, 1);
   close(execfd[0]);
+  if (detached) {
+    pid_t child = 0;
+    if (::read(pidfd[0], &child, sizeof child) == (ssize_t)sizeof child &&
+        child > 0 && spawned)
+      *spawned = (std::uint64_t)child;
+    close(pidfd[0]);
+  }
   if (bad || failed > 0 || !WIFEXITED(status) || WEXITSTATUS(status))
     reject("Extractor/update process failed, exceeded limit or timed out");
 #endif
@@ -677,7 +707,142 @@ std::string metadata(const JsonValue &req, const fs::path &root,
   return out + ",\"output\":" + portal::json_string(path_text(root)) +
          ",\"from_version\":" + portal::json_string(from) + extra + "}";
 }
-void verify_cached(const Config &c, const JsonValue &req, const fs::path &cache) {
+// A memo of file digests this user's updater computed, keyed by path, size and
+// modification time. It only spares the startup restore offer from re-reading
+// unchanged files. It is never authority: preparing a restore and launching
+// the installer hash every byte again without it.
+constexpr const char *memo_name = "verified-files.json";
+constexpr std::size_t memo_limit = 32768, memo_rows = 32;
+struct Stamp {
+  std::uint64_t size = 0;
+  std::string modified;
+  bool operator==(const Stamp &other) const {
+    return size == other.size && modified == other.modified;
+  }
+};
+Stamp stamp(const fs::path &p) {
+  ordinary(p);
+  if (fs::hard_link_count(p) != 1)
+    reject("Update files must not have hard-link aliases");
+  const auto since = fs::last_write_time(p).time_since_epoch();
+  return {fs::file_size(p),
+          std::to_string(
+              std::chrono::duration_cast<std::chrono::nanoseconds>(since).count())};
+}
+struct Memo {
+  struct Row {
+    std::string path, modified, sha256;
+    std::uint64_t size = 0;
+  };
+  fs::path file;
+  std::string loaded;
+  bool present = false, changed = false;
+  std::vector<Row> rows;
+};
+Memo load_memo(const fs::path &cache) {
+  Memo m;
+  m.file = cache / memo_name;
+  try {
+    if (fs::symlink_status(m.file).type() == fs::file_type::not_found)
+      return m;
+    m.present = true;
+    m.loaded = read(m.file, memo_limit);
+    auto j = json(m.loaded, memo_limit);
+    const auto *entries = j.get("entries");
+    if (j.keys.size() != 2 || number(j, "schema_version") != 1 || !entries ||
+        entries->kind != JsonValue::Kind::Array || entries->items.size() > memo_rows)
+      reject("Unknown verified-file memo");
+    for (const auto &e : entries->items) {
+      if (e.kind != JsonValue::Kind::Object || e.keys.size() != 4)
+        reject("Unknown verified-file memo row");
+      Memo::Row row{text(e, "path"), text(e, "modified"), text(e, "sha256"),
+                    number(e, "size")};
+      if (!hex(row.sha256, 64))
+        reject("Unknown verified-file memo digest");
+      m.rows.push_back(row);
+    }
+  } catch (const std::exception &) {
+    // An unreadable memo only costs a full hash; it is rewritten when possible.
+    m.rows.clear();
+  }
+  return m;
+}
+void remember(Memo &m, const std::string &path, const Stamp &s,
+              const std::string &sha256) {
+  m.rows.erase(std::remove_if(m.rows.begin(), m.rows.end(),
+                              [&](const Memo::Row &r) { return r.path == path; }),
+               m.rows.end());
+  m.rows.insert(m.rows.begin(), Memo::Row{path, s.modified, sha256, s.size});
+  if (m.rows.size() > memo_rows)
+    m.rows.resize(memo_rows);
+  m.changed = true;
+}
+void atomic_record(const fs::path &path, const std::string &bytes,
+                   const std::string *before, std::size_t limit = 32768);
+void save_memo(Memo &m) {
+  if (!m.changed)
+    return;
+  try {
+    std::string body;
+    for (;;) {
+      body = "{\"schema_version\":1,\"entries\":[";
+      for (std::size_t i = 0; i < m.rows.size(); ++i)
+        body += std::string(i ? "," : "") + "{\"path\":" + portal::json_string(m.rows[i].path) +
+                ",\"size\":" + std::to_string(m.rows[i].size) +
+                ",\"modified\":" + portal::json_string(m.rows[i].modified) +
+                ",\"sha256\":" + portal::json_string(m.rows[i].sha256) + "}";
+      body += "]}";
+      if (body.size() <= memo_limit || m.rows.empty())
+        break;
+      m.rows.pop_back();
+    }
+    if (body.size() > memo_limit)
+      return;
+    atomic_record(m.file, body, m.present ? &m.loaded : nullptr, memo_limit);
+    m.present = true;
+    m.loaded = body;
+    m.changed = false;
+  } catch (const std::exception &) {
+    // Advisory only: another launcher may have replaced it concurrently.
+  }
+}
+struct Hashed {
+  std::string sha256;
+  std::uint64_t size = 0;
+};
+// Streams the file in bounded chunks. With a memo, an unchanged path, size and
+// modification time reuses the earlier digest instead of reading the bytes.
+Hashed hash_file(const fs::path &path, std::uint64_t limit, Memo *memo) {
+  const auto before = stamp(path);
+  if (before.size > limit)
+    reject("Update file exceeds limit");
+  const auto key = path_text(path);
+  if (memo)
+    for (const auto &row : memo->rows)
+      if (row.path == key && row.size == before.size && row.modified == before.modified)
+        return {row.sha256, row.size};
+  mag::Sha256 hash;
+  std::ifstream stream(path, std::ios::binary);
+  if (!stream)
+    reject("Update file could not be read");
+  std::vector<char> bytes(1u << 20);
+  std::uint64_t total = 0;
+  while (stream) {
+    stream.read(bytes.data(), (std::streamsize)bytes.size());
+    const auto n = (std::size_t)stream.gcount();
+    total += n;
+    if (total > limit)
+      reject("Update file exceeds limit");
+    hash.update(reinterpret_cast<const uint8_t *>(bytes.data()), n);
+  }
+  if (!stream.eof() || total != before.size)
+    reject("Update file changed or could not be read");
+  Hashed result{hash.finish(), total};
+  if (memo && stamp(path) == before)
+    remember(*memo, key, before, result.sha256);
+  return result;
+}
+void verify_cached(const Config &c, const JsonValue &req, const fs::path &cache, Memo *memo) {
   auto tag = text(req, "tag"), archive = text(req, "archive"), source = text(req, "source_revision");
   Version v;
   if (c.keys.empty() || !parse_version(tag, v, true) || archive != archive_name(tag, c.platform) || !hex(source, 40))
@@ -690,8 +855,9 @@ void verify_cached(const Config &c, const JsonValue &req, const fs::path &cache)
       !parse_release_comment(comment, signedtag, signedsource) || signedtag != tag || signedsource != source ||
       digest(sums) != text(req, "sums_sha256") || !archive_sum(sums, tag, archive, sha, why) ||
       sha != text(req, "archive_sha256")) reject("Retained installer signature/metadata changed");
-  auto bytes = read(cache / utf8_path(tag) / utf8_path(archive), archive_limit);
-  if (bytes.empty() || bytes.size() != number(req, "archive_size") || digest(bytes) != sha)
+  const auto retained = hash_file(cache / utf8_path(tag) / utf8_path(archive),
+                                  (std::uint64_t)archive_limit, memo);
+  if (!retained.size || retained.size != number(req, "archive_size") || retained.sha256 != sha)
     reject("Retained installer archive changed");
 }
 JsonValue reference(const fs::path &root, const fs::path &cache) {
@@ -717,16 +883,11 @@ std::string runtime_version(const fs::path &app, const Config &c) {
   if (!parse_version(version, parsed)) reject("Invalid installed runtime version");
   return version;
 }
-std::string file_sha256(const fs::path &path) {
-  ancestry(path.parent_path()); ordinary(path);
-  if (fs::hard_link_count(path) != 1) reject("Previous app file has hard-link aliases");
-  mag::Sha256 hash;
-  std::ifstream stream(path, std::ios::binary); char bytes[65536];
-  while (stream) { stream.read(bytes, sizeof bytes); hash.update(reinterpret_cast<const uint8_t *>(bytes), (size_t)stream.gcount()); }
-  if (!stream.eof()) reject("Cannot verify previous app file");
-  return hash.finish();
+std::string file_sha256(const fs::path &path, Memo *memo) {
+  ancestry(path.parent_path());
+  return hash_file(path, std::numeric_limits<std::uint64_t>::max(), memo).sha256;
 }
-void verify_previous_app(const fs::path &app, const Config &c) {
+void verify_previous_app(const fs::path &app, const Config &c, Memo *memo) {
   const auto resources = app / (c.platform == "macos-arm64" ? "Contents/Resources" : "resources");
   auto runtime = json(read(resources / "runtime.json", 2u * 1024 * 1024), 2u * 1024 * 1024);
   ancestry(resources / "package-receipts");
@@ -735,7 +896,7 @@ void verify_previous_app(const fs::path &app, const Config &c) {
     if (!safe_archive_path(relative)) reject("Unsafe previous app binary path");
     auto receipt = json(read(resources / "package-receipts" / (std::string(role) + ".json"), 2u * 1024 * 1024), 2u * 1024 * 1024);
     const auto sha = text(receipt, "binary_sha256");
-    if (!hex(sha, 64) || file_sha256(app / utf8_path(relative)) != sha) reject("Previous app binary does not match its receipt");
+    if (!hex(sha, 64) || file_sha256(app / utf8_path(relative), memo) != sha) reject("Previous app binary does not match its receipt");
   }
   auto supervisor = app / (c.platform == "macos-arm64" ? "Contents/MacOS/MAG" : c.platform == "windows-x86_64" ? "MAG.exe" : "MAG");
   ancestry(supervisor.parent_path()); ordinary(supervisor);
@@ -743,7 +904,8 @@ void verify_previous_app(const fs::path &app, const Config &c) {
   if (access(supervisor.c_str(), X_OK)) reject("Previous app supervisor is not executable");
 #endif
 }
-std::pair<std::string, std::string> previous_snapshot(const Config &c, const fs::path &root) {
+std::pair<std::string, std::string> previous_snapshot(const Config &c, const fs::path &root,
+                                                      Memo *memo = nullptr) {
   if (root != root.lexically_normal()) reject("Installation path is not normalized");
   ancestry(root);
   const auto appname = c.platform == "macos-arm64" ? "MAG.app" : "MAG";
@@ -759,12 +921,13 @@ std::pair<std::string, std::string> previous_snapshot(const Config &c, const fs:
     reject("Invalid previous-version receipt");
   const auto version = text(record, "version");
   if (runtime_version(kept / appname, c) != version || version == c.version) reject("Previous version changed");
-  verify_previous_app(kept / appname, c);
+  verify_previous_app(kept / appname, c, memo);
   return {version, digest(bytes)};
 }
 // Same-user cache metadata is not authority: all referenced signed bytes are verified again.
 // Publish only over recognized records; a new request is published without replacement.
-void atomic_record(const fs::path &path, const std::string &bytes, const std::string *before) {
+void atomic_record(const fs::path &path, const std::string &bytes, const std::string *before,
+                   std::size_t limit) {
   private_directory(path.parent_path());
   std::random_device random;
   fs::path temp;
@@ -789,7 +952,7 @@ void atomic_record(const fs::path &path, const std::string &bytes, const std::st
   if (!made) reject("Cannot create restore metadata");
   try {
     private_directory(path.parent_path());
-    if (before && read(path, 32768) != *before) reject("Restore reference changed; preserved");
+    if (before && read(path, limit) != *before) reject("Restore reference changed; preserved");
 #ifdef _WIN32
     if (!MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH | (before ? MOVEFILE_REPLACE_EXISTING : 0)))
       reject("Cannot publish restore metadata; existing file preserved");
@@ -809,6 +972,194 @@ void retain_installer(const JsonValue &req, const fs::path &root, const fs::path
                      ",\"installer\":" + metadata(req, root, text(req, "from_version")) + "}";
   atomic_record(path, bytes, exists ? &before : nullptr);
 }
+// Records a digest launch_update just verified from these exact bytes, so the
+// next startup offer need not read the retained archive again.
+void remember_verified(const fs::path &cache, const fs::path &path, const Stamp &before,
+                       const std::string &sha256) {
+  try {
+    if (!(stamp(path) == before))
+      return;
+    auto memo = load_memo(cache);
+    remember(memo, path_text(path), before, sha256);
+    save_memo(memo);
+  } catch (const std::exception &) {
+  }
+}
+
+// A process named by PID, start time and executable, as the installer's own
+// parent wait identifies it. Unknown means it could not be inspected safely.
+enum class Presence { Gone, Running, Unknown };
+struct Identity {
+  std::string start, executable;
+  bool operator==(const Identity &other) const {
+    return start == other.start && executable == other.executable;
+  }
+};
+Presence process_identity(std::uint64_t pid, Identity &out) {
+  if (!pid || pid > 0x7fffffffu)
+    return Presence::Unknown;
+#ifdef _WIN32
+  HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+  if (!h)
+    return GetLastError() == ERROR_INVALID_PARAMETER ? Presence::Gone : Presence::Unknown;
+  Presence presence = Presence::Unknown;
+  DWORD code = 0;
+  FILETIME created{}, exited{}, kernel{}, user{};
+  std::wstring name(32768, L'\0');
+  DWORD size = (DWORD)name.size();
+  if (GetExitCodeProcess(h, &code)) {
+    if (code != STILL_ACTIVE)
+      presence = Presence::Gone;
+    else if (GetProcessTimes(h, &created, &exited, &kernel, &user) &&
+             QueryFullProcessImageNameW(h, 0, name.data(), &size)) {
+      name.resize(size);
+      out.start = std::to_string((std::uint64_t(created.dwHighDateTime) << 32) |
+                                 created.dwLowDateTime);
+      out.executable = path_text(fs::path(name));
+      presence = Presence::Running;
+    }
+  }
+  CloseHandle(h);
+  return presence;
+#elif defined(__APPLE__)
+  proc_bsdinfo info{};
+  errno = 0;
+  const int n = proc_pidinfo((int)pid, PROC_PIDTBSDINFO, 0, &info, sizeof info);
+  if (n <= 0)
+    return errno == ESRCH || errno == ENOENT ? Presence::Gone : Presence::Unknown;
+  if (n != (int)sizeof info)
+    return Presence::Unknown;
+  if (info.pbi_status == 5) // SZOMB: exited, not yet reaped
+    return Presence::Gone;
+  char path[PROC_PIDPATHINFO_MAXSIZE] = {};
+  errno = 0;
+  if (proc_pidpath((int)pid, path, sizeof path) <= 0)
+    return errno == ESRCH || errno == ENOENT ? Presence::Gone : Presence::Unknown;
+  out.start = std::to_string((std::uint64_t)info.pbi_start_tvsec) + "." +
+              std::to_string((std::uint64_t)info.pbi_start_tvusec);
+  out.executable = path;
+  return Presence::Running;
+#elif defined(__linux__)
+  const auto base = "/proc/" + std::to_string(pid);
+  const int fd = ::open((base + "/stat").c_str(), O_RDONLY | O_CLOEXEC);
+  if (fd < 0)
+    return errno == ENOENT || errno == ESRCH ? Presence::Gone : Presence::Unknown;
+  char buffer[4096];
+  const auto n = ::read(fd, buffer, sizeof buffer);
+  const int read_error = errno;
+  close(fd);
+  if (n <= 0)
+    return n < 0 && read_error == ESRCH ? Presence::Gone : Presence::Unknown;
+  const std::string record(buffer, (std::size_t)n);
+  const auto name_end = record.rfind(')');
+  if (name_end == std::string::npos)
+    return Presence::Unknown;
+  std::istringstream fields(record.substr(name_end + 1));
+  std::vector<std::string> field;
+  for (std::string word; field.size() < 20 && fields >> word;)
+    field.push_back(word);
+  if (field.size() < 20)
+    return Presence::Unknown;
+  if (field[0] == "Z" || field[0] == "X")
+    return Presence::Gone;
+  char path[4096];
+  const auto length = readlink((base + "/exe").c_str(), path, sizeof path);
+  if (length < 0)
+    return errno == ENOENT || errno == ESRCH ? Presence::Gone : Presence::Unknown;
+  if ((std::size_t)length >= sizeof path)
+    return Presence::Unknown;
+  out.start = field[19];
+  out.executable.assign(path, (std::size_t)length);
+  return Presence::Running;
+#else
+  (void)out;
+  return Presence::Unknown;
+#endif
+}
+
+// Staging and retained-installer removal. Only plain directories and regular
+// files are removed; a link, reparse point or special file anywhere preserves
+// the whole tree, and removal never descends through one.
+bool plain(const fs::path &p, const fs::file_status &s) {
+  if (fs::is_symlink(s) || !(fs::is_directory(s) || fs::is_regular_file(s)))
+    return false;
+#ifdef _WIN32
+  const auto a = GetFileAttributesW(p.c_str());
+  if (a == INVALID_FILE_ATTRIBUTES || (a & FILE_ATTRIBUTE_REPARSE_POINT))
+    return false;
+#else
+  (void)p;
+#endif
+  return true;
+}
+bool plain_tree(const fs::path &dir, std::size_t &budget, unsigned depth) {
+  if (depth > 32)
+    return false;
+  std::error_code e;
+  for (fs::directory_iterator it(dir, e), end; !e && it != end; it.increment(e)) {
+    if (!budget)
+      return false;
+    --budget;
+    const auto s = fs::symlink_status(it->path(), e);
+    if (e || !plain(it->path(), s))
+      return false;
+    if (fs::is_directory(s) && !plain_tree(it->path(), budget, depth + 1))
+      return false;
+  }
+  return !e;
+}
+bool remove_plain_tree(const fs::path &dir) {
+  std::vector<fs::path> children;
+  std::error_code e;
+  for (fs::directory_iterator it(dir, e), end; !e && it != end; it.increment(e))
+    children.push_back(it->path());
+  if (e)
+    return false;
+  bool complete = true;
+  for (const auto &child : children) {
+    const auto s = fs::symlink_status(child, e);
+    if (e || !plain(child, s))
+      complete = false;
+    else if (fs::is_directory(s))
+      complete = remove_plain_tree(child) && complete;
+    else if (!fs::remove(child, e))
+      complete = false;
+  }
+  return complete && fs::remove(dir, e);
+}
+bool remove_owned_tree(const fs::path &dir, std::string &why) {
+  std::size_t budget = 200000;
+  if (!plain_tree(dir, budget, 0)) {
+    why = "holds a link, reparse point or special file; preserved";
+    return false;
+  }
+  if (!remove_plain_tree(dir)) {
+    why = "could not be removed completely";
+    return false;
+  }
+  return true;
+}
+fs::file_time_type::duration age(const fs::path &p) {
+  const auto elapsed = fs::file_time_type::clock::now() - fs::last_write_time(p);
+  return elapsed < fs::file_time_type::duration::zero() ? fs::file_time_type::duration::zero()
+                                                        : elapsed;
+}
+bool digits(const std::string &s, std::size_t from, std::size_t to) {
+  return to > from && std::all_of(s.begin() + from, s.begin() + to,
+                                  [](char c) { return c >= '0' && c <= '9'; });
+}
+// install-<supervisor pid>-<clock>-<attempt>, as launch_update names staging.
+bool staging_name(const std::string &name) {
+  if (name.rfind("install-", 0) != 0)
+    return false;
+  const auto a = name.find('-', 8), b = a == std::string::npos ? a : name.find('-', a + 1);
+  return b != std::string::npos && digits(name, 8, a) && digits(name, a + 1, b) &&
+         digits(name, b + 1, name.size());
+}
+constexpr auto ended_owner_age = std::chrono::hours(1);
+constexpr auto unrecorded_owner_age = std::chrono::hours(24);
+constexpr auto unused_release_age = std::chrono::hours(24);
+constexpr const char *owner_name = "owner.json";
 
 } // namespace
 std::filesystem::path default_update_cache(const std::string &platform) {
@@ -856,10 +1207,130 @@ bool safe_archive_path(const std::string &path) {
   }
   return true;
 }
+bool record_staging_owner(const fs::path &stage, std::uint64_t pid, std::string &error) {
+  try {
+    Identity owner;
+    if (process_identity(pid, owner) != Presence::Running)
+      reject("The update installer is not running");
+    atomic_record(stage / owner_name,
+                  "{\"schema_version\":1,\"pid\":" + std::to_string(pid) +
+                      ",\"start\":" + portal::json_string(owner.start) +
+                      ",\"executable\":" + portal::json_string(owner.executable) + "}",
+                  nullptr);
+    return true;
+  } catch (const std::exception &e) {
+    error = e.what();
+    return false;
+  }
+}
+CacheSweep sweep_update_cache(const Config &c, const fs::path &cache) {
+  CacheSweep result;
+  const auto keep = [&](const fs::path &p, const std::string &why) {
+    result.kept.push_back(path_text(p.filename()) + ": " + why);
+  };
+  const auto discard = [&](const fs::path &p) {
+    std::string why;
+    if (remove_owned_tree(p, why))
+      result.removed.push_back(path_text(p.filename()));
+    else
+      keep(p, why);
+  };
+  Version current;
+  std::vector<fs::path> entries;
+  try {
+    if (!parse_version(c.version, current))
+      reject("no installed version");
+    private_directory(cache);
+    std::error_code e;
+    for (fs::directory_iterator it(cache, e), end; !e && it != end; it.increment(e))
+      entries.push_back(it->path());
+    if (e)
+      reject("cannot list the update cache");
+  } catch (const std::exception &e) {
+    result.kept.push_back(std::string("update cache: ") + e.what());
+    return result;
+  }
+  // Every installation sharing this cache keeps its retained restore installer.
+  std::set<std::string> retained;
+  bool references_known = true;
+  for (const auto &p : entries) {
+    const auto name = path_text(p.filename());
+    if (name.rfind("restore-", 0) != 0 || name.size() < 13 ||
+        name.compare(name.size() - 5, 5, ".json"))
+      continue;
+    try {
+      const auto root = utf8_path(text(json(read(p, 32768), 32768), "output"));
+      if (reference_path(root, cache) != p)
+        reject("Restore reference does not name its installation");
+      retained.insert(text(reference(root, cache), "tag"));
+    } catch (const std::exception &) {
+      references_known = false;
+    }
+  }
+  for (const auto &p : entries) {
+    const auto name = path_text(p.filename());
+    Version release;
+    try {
+      if (staging_name(name)) {
+        private_directory(p);
+        auto minimum = std::chrono::duration_cast<fs::file_time_type::duration>(
+            unrecorded_owner_age);
+        const auto owner_path = p / owner_name;
+        if (fs::symlink_status(owner_path).type() != fs::file_type::not_found) {
+          const auto owner = json(read(owner_path, 16384), 16384);
+          const auto pid = number(owner, "pid");
+          const Identity recorded{text(owner, "start"), text(owner, "executable")};
+          if (owner.keys.size() != 4 || number(owner, "schema_version") != 1 || !pid)
+            reject("Unknown staging owner record");
+          Identity now;
+          const auto presence = process_identity(pid, now);
+          if (presence == Presence::Unknown) {
+            keep(p, "its installer cannot be inspected");
+            continue;
+          }
+          if (presence == Presence::Running && now == recorded) {
+            keep(p, "its installer is still running");
+            continue;
+          }
+          minimum = std::chrono::duration_cast<fs::file_time_type::duration>(ended_owner_age);
+        }
+        if (age(p) < minimum)
+          keep(p, "recent");
+        else
+          discard(p);
+      } else if (parse_version(name, release, true)) {
+        if (!references_known)
+          keep(p, "a restore reference could not be read");
+        else if (retained.count(name))
+          keep(p, "retained for restore");
+        else if (compare(release, current) > 0)
+          keep(p, "newer than this installation");
+        else {
+          private_directory(p);
+          auto newest = age(p);
+          std::error_code e;
+          for (fs::directory_iterator it(p, e), end; !e && it != end; it.increment(e))
+            if (plain(it->path(), fs::symlink_status(it->path())))
+              newest = std::min(newest, age(it->path()));
+          if (e)
+            reject("cannot list release cache");
+          if (newest < std::chrono::duration_cast<fs::file_time_type::duration>(unused_release_age))
+            keep(p, "recent");
+          else
+            discard(p);
+        }
+      }
+    } catch (const std::exception &e) {
+      keep(p, std::string(e.what()) + "; preserved");
+    }
+  }
+  return result;
+}
 bool launch_update(const Config &c, const fs::path &request,
                    const fs::path &root, const fs::path &cache, uint64_t pid,
                    std::string &error) {
   fs::path stage;
+  bool launched = false;
   try {
     Version current;
     if (c.keys.empty() || !parse_version(c.version, current) || !pid)
@@ -901,10 +1372,15 @@ bool launch_update(const Config &c, const fs::path &request,
         !archive_sum(sums, tag, archive, sha, why) ||
         sha != text(req, "archive_sha256"))
       reject("Update signed metadata mismatch: " + why);
-    auto bytes = read(tagdir / utf8_path(archive), archive_limit);
+    const auto archive_path = tagdir / utf8_path(archive);
+    const auto archive_stamp = stamp(archive_path);
+    auto bytes = read(archive_path, archive_limit);
     if (bytes.empty() || bytes.size() != number(req, "archive_size") ||
         digest(bytes) != sha)
       reject("Update archive hash/size mismatch");
+    // This archive becomes the retained restore installer.
+    if (!restore)
+      remember_verified(cache, archive_path, archive_stamp, sha);
     // Fresh private extraction directory. Copy verified bytes there so cache
     // replacement cannot race the system extractor. Never reuse or extract over
     // an existing directory.
@@ -1002,24 +1478,38 @@ bool launch_update(const Config &c, const fs::path &request,
       arguments.insert(arguments.end(), {"--restore-previous", "--expect-previous-version", previous.first,
                                         "--expect-previous-receipt", previous.second});
     } else retain_installer(req, root, cache);
-    process(arguments, nullptr, true);
+    std::uint64_t installer = 0;
+    process(arguments, nullptr, true, {}, &installer);
+    // The installer now runs from this staging, so it is never removed here. A
+    // later launch sweeps it once this recorded owner has exited.
+    launched = true;
+    std::string unrecorded;
+    if (installer)
+      (void)record_staging_owner(stage, installer, unrecorded);
     return true;
   } catch (const std::exception &e) {
     error = e.what();
-    if (!stage.empty()) {
+    if (!stage.empty() && !launched) {
       std::error_code ignored;
       fs::remove_all(stage, ignored);
     }
     return false;
   }
 }
-RestoreOffer restore_offer(const Config &c, const fs::path &root, const fs::path &cache) {
+RestoreOffer restore_offer(const Config &c, const fs::path &root, const fs::path &cache,
+                           bool memoized) {
   RestoreOffer offer;
+  Memo memo;
+  Memo *use = nullptr;
   try {
     private_directory(cache);
-    const auto previous = previous_snapshot(c, root);
+    if (memoized) {
+      memo = load_memo(cache);
+      use = &memo;
+    }
+    const auto previous = previous_snapshot(c, root, use);
     const auto saved = reference(root, cache);
-    verify_cached(c, saved, cache);
+    verify_cached(c, saved, cache, use);
     offer.version = previous.first;
     offer.previous_receipt_sha256 = previous.second;
     offer.request_json = metadata(saved, root, c.version,
@@ -1028,12 +1518,16 @@ RestoreOffer restore_offer(const Config &c, const fs::path &root, const fs::path
         ",\"installer_reference_sha256\":" + portal::json_string(digest(read(reference_path(root, cache), 32768))));
     offer.available = true;
   } catch (const std::exception &e) { offer.error = e.what(); }
+  // The memo holds only digests of bytes actually read, never a verdict.
+  if (use)
+    save_memo(memo);
   return offer;
 }
 bool prepare_restore(const Config &c, const fs::path &root, const fs::path &cache,
                      const fs::path &request, const RestoreOffer &consented, std::string &error) {
   try {
-    const auto fresh = restore_offer(c, root, cache);
+    // Strict: every byte is hashed again; the startup memo is not consulted.
+    const auto fresh = restore_offer(c, root, cache, false);
     if (!consented.available || !fresh.available || consented.version != fresh.version ||
         consented.previous_receipt_sha256 != fresh.previous_receipt_sha256 || consented.request_json != fresh.request_json)
       reject("The previous version or verified installer changed. Open Settings and confirm again.");

@@ -180,6 +180,104 @@ class InstallHandoffTests(unittest.TestCase):
   self.fixture();self.cache.chmod(0o777);self.run_handoff();self.cache.chmod(0o700)
   archive=self.tagdir/self.archive;other=self.root/'outside';archive.rename(other);archive.symlink_to(other);self.run_handoff()
 
+ def old(self,path,days=2):
+  # Age a folder and its direct entries without touching any link target.
+  moment=time.time()-days*86400
+  for entry in [*(path.iterdir() if path.is_dir() and not path.is_symlink() else []),path]:
+   os.utime(entry,(moment,moment),follow_symlinks=False)
+  return path
+ def staging(self,name,age=True):
+  path=self.cache/name;path.mkdir(mode=0o700);(path/'payload').mkdir(mode=0o700)
+  (path/'payload/installer.bin').write_bytes(b'synthetic staged installer')
+  return self.old(path) if age else path
+ def release(self,tag,age=True):
+  path=self.cache/tag;path.mkdir(mode=0o700);(path/'archive.part').write_bytes(b'synthetic partial download')
+  return self.old(path) if age else path
+ def own(self,stage,pid):
+  result=subprocess.run([str(self.binary),'own',str(stage),str(pid)],capture_output=True,text=True,timeout=30)
+  self.assertEqual(result.returncode,0,result.stderr)
+ def sweep(self):
+  result=subprocess.run([str(self.binary),'sweep',json.dumps(self.config),str(self.cache)],capture_output=True,text=True,timeout=60)
+  self.assertEqual(result.returncode,0,result.stderr)
+  return {line.split(' ',1)[1] for line in result.stdout.splitlines() if line.startswith('removed ')},result.stdout
+ def wait_gone(self,pid):
+  deadline=time.monotonic()+10
+  while time.monotonic()<deadline:
+   try:os.kill(pid,0)
+   except ProcessLookupError:return
+   # A container without a reaping init leaves the exited installer a zombie; it is still gone.
+   try:
+    if Path(f'/proc/{pid}/stat').read_text().rsplit(')',1)[1].split()[0] in ('Z','X'):return
+   except (OSError,IndexError):pass
+   time.sleep(.05)
+  self.fail(f'synthetic installer {pid} did not exit')
+ def test_sweep_removes_only_stale_unowned_staging_and_unused_releases(self):
+  self.fixture(launch_delay=0.2);self.run_handoff(ok=True);self.previous();self.config['version']='1.3.0'
+  [handoff]=self.cache.glob('install-*')
+  owner=json.loads((handoff/'owner.json').read_text())
+  # launch_update records the detached installer itself, never the departing supervisor.
+  self.assertEqual(set(owner),{'schema_version','pid','start','executable'});self.assertNotEqual(owner['pid'],os.getpid())
+  self.wait_gone(owner['pid'])
+  removed,report=self.sweep();self.assertEqual(removed,set(),report);self.assertIn(f'kept {handoff.name}: recent',report)
+  self.old(handoff)
+  unrecorded=self.staging('install-1-1-0');young=self.staging('install-2-1-0',age=False)
+  live=self.staging('install-3-1-0',age=False);self.own(live,os.getpid());self.old(live)
+  ended=self.staging('install-4-1-0',age=False);sleeper=subprocess.Popen(['sleep','30'])
+  try:self.own(ended,sleeper.pid)
+  finally:sleeper.kill();sleeper.wait()
+  self.old(ended)
+  outside=self.root/'outside';outside.mkdir();(outside/'keep.txt').write_text('keep')
+  linked=self.staging('install-5-1-0',age=False);(linked/'payload/escape').symlink_to(outside);self.old(linked/'payload');self.old(linked)
+  aliased=self.cache/'install-6-1-0';aliased.symlink_to(outside,target_is_directory=True)
+  shared=self.staging('install-7-1-0');shared.chmod(0o755)
+  unknown=self.staging('install-8-1-0',age=False);(unknown/'owner.json').write_text('{"unknown":"preserve"}');self.old(unknown)
+  self.old(self.tagdir)
+  unused=self.release('v1.1.0');recent=self.release('v1.2.5',age=False);newer=self.release('v1.4.0');other=self.release('not-a-release')
+  release_link=self.cache/'v1.0.0';release_link.symlink_to(outside,target_is_directory=True)
+  removed,report=self.sweep()
+  self.assertEqual(removed,{handoff.name,'install-1-1-0','install-4-1-0','v1.1.0'},report)
+  for path in (unrecorded,ended,unused,handoff):self.assertFalse(path.exists(),path)
+  for path in (young,live,linked,shared,unknown,self.tagdir,recent,newer,other):self.assertTrue(path.is_dir(),path)
+  self.assertIn('kept install-3-1-0: its installer is still running',report)
+  self.assertIn(f'kept {self.tag}: retained for restore',report)
+  # Links are never followed or removed, inside staging or in place of it.
+  self.assertTrue((linked/'payload/escape').is_symlink());self.assertTrue(aliased.is_symlink());self.assertTrue(release_link.is_symlink())
+  self.assertEqual((outside/'keep.txt').read_text(),'keep');self.assertEqual([p.name for p in outside.iterdir()],['keep.txt'])
+  # The retained installer still backs the restore offer.
+  self.assertEqual(self.offer(command='restore-offer-only').stdout.strip(),'1.2.0')
+ def test_sweep_keeps_releases_when_any_restore_reference_is_unknown(self):
+  self.fixture();self.run_handoff(ok=True);self.config['version']='1.3.0'
+  unused=self.release('v1.1.0');(self.cache/('restore-'+'0'*64+'.json')).write_text('{"unknown":"preserve"}')
+  removed,report=self.sweep();self.assertNotIn('v1.1.0',removed);self.assertTrue(unused.is_dir())
+  self.assertIn('kept v1.1.0: a restore reference could not be read',report)
+ def test_startup_offer_memo_rehashes_on_size_or_mtime_change_and_restore_stays_strict(self):
+  self.fixture();self.run_handoff(ok=True);previous=self.previous();self.config['version']='1.3.0'
+  memo=self.cache/'verified-files.json'
+  # The forward update recorded the archive it verified; the offer adds the kept binaries.
+  self.assertIn(str(self.tagdir/self.archive),[row['path'] for row in json.loads(memo.read_text())['entries']])
+  self.offer(command='restore-offer-only')
+  paths=[row['path'] for row in json.loads(memo.read_text())['entries']]
+  engine=previous/'MAG/bin/MagEngine';self.assertIn(str(engine),paths)
+  original=engine.read_bytes();before=engine.stat()
+  def tamper(path,data,stat):
+   path.write_bytes(data);os.utime(path,ns=(stat.st_atime_ns,stat.st_mtime_ns))
+  # Same size and mtime: the display offer trusts its memo, but preparing a restore re-hashes.
+  tamper(engine,bytes([original[0]^1])+original[1:],before)
+  self.offer(command='restore-offer-only')
+  self.assertIn('Open Settings and confirm again',self.offer(ok=False).stderr)
+  # A newer mtime invalidates the memo row, so the startup offer re-hashes and refuses.
+  os.utime(engine,ns=(before.st_atime_ns,before.st_mtime_ns+2_000_000_000));self.offer(ok=False,command='restore-offer-only')
+  engine.write_bytes(original);self.offer(command='restore-offer-only')
+  # A size change at the remembered mtime also re-hashes.
+  current=engine.stat();tamper(engine,original+b'!',current);self.offer(ok=False,command='restore-offer-only')
+  tamper(engine,original,current);self.offer(command='restore-offer-only')
+  # The archive: a valid consent request written first, then same-size same-mtime tampering.
+  self.offer();archive=self.tagdir/self.archive;data=archive.read_bytes();stat=archive.stat()
+  tamper(archive,data[:-1]+bytes([data[-1]^1]),stat)
+  self.offer(command='restore-offer-only',clear=False)
+  self.marker.unlink();self.assertIn('archive hash/size mismatch',self.run_handoff().stderr)
+  self.assertIn('Open Settings and confirm again',self.offer(ok=False).stderr)
+
  @unittest.skipUnless(sys.platform=='darwin','macOS signed ZIP app fixture')
  def test_macos_zip_app_codesign_and_detached_launch(self):
   import plistlib

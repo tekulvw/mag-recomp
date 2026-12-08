@@ -157,6 +157,34 @@ class WindowsInstallHandoffTests(unittest.TestCase):
         previous.write_bytes(previous.read_bytes()+b' ')
         result=self.handoff();self.assertIn('previous version changed',result.stderr)
 
+    def stale(self,path):
+        moment=time.time()-2*86400;os.utime(path,(moment,moment));return path
+
+    def sweep(self):
+        result=subprocess.run([str(self.binary),json.dumps(self.config),'unused','unused',str(self.cache),'sweep'],env=self.environment,capture_output=True,encoding='utf-8',timeout=60)
+        self.assertEqual(result.returncode,0,result.stderr)
+        return {line.split(' ',1)[1] for line in result.stdout.splitlines() if line.startswith('removed ')},result.stdout
+
+    def test_sweep_removes_exited_staging_keeps_live_and_never_follows_junctions(self):
+        import _winapi
+        self.fixture();record=self.handoff(success=True)
+        [stage]=self.cache.glob('install-*')
+        # The owner is the detached installer, which handoff() saw exit.
+        self.assertEqual(json.loads((stage/'owner.json').read_text(encoding='utf-8'))['pid'],record['pid'])
+        removed,report=self.sweep();self.assertEqual(removed,set(),report);self.assertIn('recent',report)
+        live=self.cache/'install-3-1-0';live.mkdir();self.private_directory(live);(live/'payload.bin').write_bytes(b'synthetic')
+        command=[str(self.binary),json.dumps(self.config),str(live),str(os.getpid()),str(self.cache),'own']
+        result=subprocess.run(command,env=self.environment,capture_output=True,encoding='utf-8',timeout=30);self.assertEqual(result.returncode,0,result.stderr)
+        outside=self.root/'outside 雪';outside.mkdir();(outside/'keep.txt').write_text('keep')
+        linked=self.cache/'install-5-1-0';linked.mkdir();self.private_directory(linked)
+        junction=linked/'escape';_winapi.CreateJunction(str(outside),str(junction));self.addCleanup(lambda:os.path.lexists(junction) and os.rmdir(junction))
+        for path in (stage,live,linked):self.stale(path)
+        removed,report=self.sweep()
+        self.assertEqual(removed,{stage.name},report);self.assertFalse(stage.exists())
+        self.assertIn('kept install-3-1-0: its installer is still running',report);self.assertTrue(live.is_dir())
+        self.assertIn('kept install-5-1-0: holds a link',report);self.assertTrue(os.path.lexists(junction))
+        self.assertEqual([p.name for p in outside.iterdir()],['keep.txt'])
+
     def test_detached_installer_survives_kill_on_job_close(self):
         self.fixture();record=self.handoff(mode='job',success=True);self.assertFalse(record['in_job'])
 
