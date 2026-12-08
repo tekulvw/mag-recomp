@@ -72,26 +72,6 @@
       "source_check": "current_remote_package_header_content_id_and_size_match"
     },
     {
-      "id": "jumpsuit-digital-212-zip",
-      "label": "JumpSuit preserved digital 2.12 ZIP",
-      "filename": "NPUA70126_JumpSuit_Dump_MAG_2.12.zip",
-      "title_id": "NPUA70126",
-      "size": 4770031379,
-      "source_url": "https://archive.org/download/MAG-Recovered-PKGs-For-Archiving/MAG%20Archives/MAG%20JumpSuit%202.12%20Dump/NPUA70126_JumpSuit_Dump_MAG_2.12.zip",
-      "landing_url": "https://archive.org/details/MAG-Recovered-PKGs-For-Archiving",
-      "metadata_url": "https://archive.org/metadata/MAG-Recovered-PKGs-For-Archiving",
-      "source_kind": "third_party_preservation",
-      "checksums": {
-        "sha1": "7bc6e47a8093c0191661807a2024342e08523ca7"
-      },
-      "verification": "archive_reported_container_sha1_not_independently_computed",
-      "scope": "Complete ZIP not downloaded or validated as an installer input. Final two patch members independently verified below.",
-      "license_metadata": {
-        "url": "http://creativecommons.org/publicdomain/zero/1.0/",
-        "scope": "Uploader-supplied label; authority for proprietary game content not verified"
-      }
-    },
-    {
       "id": "patch_r000000_445230.psarc",
       "label": "patch_r000000_445230.psarc",
       "size": 1397283797,
@@ -125,12 +105,7 @@
         "sha256": "2ab2276a7c0376d908f1233b5a867dabcfc6a2b18621970fc1b9a659582216eb"
       },
       "verification": "complete_preserved_local_file_sha256",
-      "scope": "Disc-profile patch identity; no verified original Sony delivery URL recovered",
-      "source_url": "https://archive.org/download/MAG-Recovered-PKGs-For-Archiving/MAG%20Archives/MAG%20JumpSuit%202.12%20Dump/NPUA70126_JumpSuit_Dump_MAG_2.12.zip",
-      "source_kind": "third_party_preservation",
-      "zip_member": "NPUA70126_JumpSuit_Dump_MAG_2.12/USRDIR/patches/patch_r465304_467225.psarc",
-      "zip_crc32": "f4cd4e15",
-      "additional_verification": "complete_remote_zip_member_sha256_and_crc32_match"
+      "scope": "Disc-profile patch identity; no verified original Sony delivery URL recovered"
     },
     {
       "id": "patch_r467225_489979.psarc",
@@ -142,12 +117,7 @@
         "sha256": "b5aa3361c57ba1c021b4caf705ba549b223a9503d77b282c7562c85237964b4d"
       },
       "verification": "complete_preserved_local_file_sha256",
-      "scope": "Disc-profile patch identity; no verified original Sony delivery URL recovered",
-      "source_url": "https://archive.org/download/MAG-Recovered-PKGs-For-Archiving/MAG%20Archives/MAG%20JumpSuit%202.12%20Dump/NPUA70126_JumpSuit_Dump_MAG_2.12.zip",
-      "source_kind": "third_party_preservation",
-      "zip_member": "NPUA70126_JumpSuit_Dump_MAG_2.12/USRDIR/patches/patch_r467225_489979.psarc",
-      "zip_crc32": "18aa6232",
-      "additional_verification": "complete_remote_zip_member_sha256_and_crc32_match"
+      "scope": "Disc-profile patch identity; no verified original Sony delivery URL recovered"
     },
     {
       "id": "sony-us-digital-update-212-provisional",

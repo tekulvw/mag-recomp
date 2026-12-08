@@ -1,17 +1,18 @@
 # Retail 2.12 installer support
 
 The user approved implementing the outlined installer changes on the 2.12
-integration branch with direct AWS S3 downloads. Main remains the v1.0 baseline;
-releases and the final runtime acceptance/cutover remain manual.
+integration branch; the hosted-download part was later dropped (see Distribution).
+Main remains the v1.0 baseline; releases and the final runtime acceptance/cutover
+remain manual.
 
 ## Distribution
 
-Download the original PKG and four installed PSARCs from the bucket root at
-`https://action-update-pkgs-035326208058-us-west-2-an.s3.us-west-2.amazonaws.com/`.
-The bucket is in us-west-2 and anonymous reads are not yet enabled. Do not change
-bucket policy, ask for credentials, package game content or require CloudFront.
-Ship trusted sizes/SHA-256/dependencies from retail-v2.12-inputs.json in a small
-installer catalog. Support a local folder with the same five verified inputs.
+Superseded: an earlier draft downloaded the original PKG and four installed PSARCs
+from a hosted copy. That path was dropped and its location is no longer recorded.
+The installer does not download game content; players select a local folder with
+the same five verified inputs. Ship trusted sizes/SHA-256/dependencies from
+retail-v2.12-inputs.json in a small installer catalog that cannot configure a
+download provider.
 
 Use a content-addressed verified cache and resumable partial downloads. Validate
 Content-Range/length on resume; restart safely when Range is ignored; reject
@@ -62,7 +63,7 @@ preparation and platform/game acceptance stay private and are reported separatel
 
 ## Alternatives
 
-Direct S3 was selected by the user over a CDN/private-origin distribution. Local
-files remain an equivalent input path. Flattening patches into the original disc
-and distributing prepared/decrypted game files were excluded. RPCS3 decryption
-guidance preserves the current policy rather than introducing automatic decryption.
+Hosted game-content downloads (direct object storage or a CDN) were considered
+and dropped; local files are the only input path. Flattening patches into the
+original disc and distributing prepared/decrypted game files were excluded. RPCS3
+decryption guidance preserves the current policy rather than introducing automatic decryption.

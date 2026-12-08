@@ -43,27 +43,6 @@ The mission-pack content IDs are `UP9000-BCUS98110_00-MAGPOWERPACK0001` and
 below. These package identities document inputs; they are not a claim that every
 listed edition or combination is supported by the installer.
 
-## Third-party preserved installation
-
-The Internet Archive [MAG Recovered PKGs for Archiving collection](https://archive.org/details/MAG-Recovered-PKGs-For-Archiving)
-contains JumpSuit's preserved digital-edition installation labelled 2.12:
-
-- [NPUA70126_JumpSuit_Dump_MAG_2.12.zip](https://archive.org/download/MAG-Recovered-PKGs-For-Archiving/MAG%20Archives/MAG%20JumpSuit%202.12%20Dump/NPUA70126_JumpSuit_Dump_MAG_2.12.zip), **4,770,031,379 bytes**.
-- [Archive metadata API](https://archive.org/metadata/MAG-Recovered-PKGs-For-Archiving).
-- **Archive-reported full-ZIP SHA-1:** `7bc6e47a8093c0191661807a2024342e08523ca7`.
-
-The complete ZIP was not downloaded or independently hashed. Its SHA-1 above is
-reported by the archive, not a locally verified SHA-256. The remote ZIP directory
-was inspected, and the complete bytes of its final two patch members were fetched
-through bounded byte ranges. Their SHA-256 and ZIP CRC32 values matched the
-preserved local files. The exact member paths are recorded in the JSON reference.
-This does not validate every ZIP member or qualify the digital dump as a supported
-installer input.
-
-This is a **third-party preservation reference**, distinct from Sony-hosted
-packages. The item's metadata carries a CC0 label; the uploader's authority to
-apply that label to the proprietary game content has not been verified.
-
 ## Patch archive identities
 
 The disc preparation profile requires this ordered chain. All SHA-256 values below
@@ -77,11 +56,6 @@ were recomputed from complete preserved local files and agree with the
 | `patch_r465304_467225.psarc` | 684,130 | `2ab2276a7c0376d908f1233b5a867dabcfc6a2b18621970fc1b9a659582216eb` |
 | `patch_r467225_489979.psarc` | 40,166,221 | `b5aa3361c57ba1c021b4caf705ba549b223a9503d77b282c7562c85237964b4d` |
 
-The final two members independently verified inside the JumpSuit ZIP are:
-
-- `USRDIR/patches/patch_r465304_467225.psarc`, ZIP CRC32 `f4cd4e15`.
-- `USRDIR/patches/patch_r467225_489979.psarc`, ZIP CRC32 `18aa6232`.
-
 The digital 2.10 package also contains archives with the **first two filenames**,
 but their bytes differ from the disc variants: their sizes are 1,356,861,654 and
 161,377,260 bytes. They must not be substituted for the disc-profile inputs merely
@@ -92,7 +66,7 @@ This investigation has not recovered a verified original Sony delivery URL for
 the final two asset archives. That is a bounded research result, not proof that
 every official copy or endpoint has disappeared. See the
 [local preparation guide](retail-v2.12-preparation.md) for the supported disc
-layout; this reference does not add a digital-edition or arbitrary ZIP importer.
+layout; this reference does not add a digital-edition or archive importer.
 
 ## Additional digital-update endpoint research
 
@@ -125,6 +99,5 @@ On Windows PowerShell:
 Get-FileHash -Algorithm SHA256 "C:\path\to\local-file.pkg"
 ```
 
-Use SHA-1 only when comparing the archive-reported ZIP SHA-1 above. A local match
-identifies the recorded bytes; it does not establish package entitlement,
-redistribution permission or compatibility with every build target.
+A local match identifies the recorded bytes; it does not establish package
+entitlement, redistribution permission or compatibility with every build target.
