@@ -22,8 +22,7 @@ target; Windows x86_64 and Linux x86_64 builds use Vulkan.
 > be downloaded separately.
 
 The [2.12 research reference](docs/retail-v2.12-research-sources.md) records Sony-hosted
-packages, third-party preservation evidence, and the scope of each checksum.
-Installer game inputs remain local.
+packages and the scope of each checksum. Installer game inputs remain local.
 
 ## Support
 
