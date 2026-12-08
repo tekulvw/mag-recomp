@@ -570,6 +570,9 @@ std::string header(const Response &response, const std::string &name) {
         if (lower(key) == wanted) return value;
     return {};
 }
+portal::Headers api_headers() { return {{"Accept", "application/vnd.github+json"}, {"X-GitHub-Api-Version", "2022-11-28"}}; }
+portal::Headers asset_headers() { return {{"Accept", "application/octet-stream"}}; }
+
 Response get(Transport &transport, const std::string &url, const portal::Headers &headers, const Config &config, size_t limit) {
     std::string next = url;
     for (int hop = 0; hop <= 3; ++hop) {
@@ -781,7 +784,7 @@ CheckResult failed(State &state, const std::string &reason) {
 }
 // The small files: through the download address, or once more through the API.
 Response fetch_asset(Transport &transport, const Asset &a, const Config &config, size_t limit) {
-    const portal::Headers headers{{"Accept", "application/octet-stream"}};
+    const portal::Headers headers = asset_headers();
     Response r = get(transport, a.download, headers, config, limit);
     if (r.status != 200 && !a.api_url.empty()) r = get(transport, a.api_url, headers, config, limit);
     return r;
@@ -792,7 +795,7 @@ CheckResult check(Transport &transport, const Config &config, State &state, long
     if (!due(state, now, forced)) return {Outcome::NotDue, "not due"};
     state.last_check = now;
     state.next_check = now + check_interval;
-    portal::Headers headers{{"Accept", "application/vnd.github+json"}, {"X-GitHub-Api-Version", "2022-11-28"}};
+    portal::Headers headers = api_headers();
     // The ETag stands for what this version concluded; another version (an update, or going
     // back) asks afresh.
     if (!state.etag.empty() && state.checked_version == config.version) headers.emplace_back("If-None-Match", state.etag);

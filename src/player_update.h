@@ -100,6 +100,13 @@ bool url_allowed(const std::string &url, const Config &config);
 // `limit` fails. The platform transports refuse redirects themselves, so every hop is checked here.
 portal::Response get(portal::Transport &transport, const std::string &url, const portal::Headers &headers,
                      const Config &config, std::size_t limit);
+// Request headers, shared by the check and the download so they cannot diverge. GitHub's REST
+// API serves release metadata only as JSON (an octet-stream Accept gets 415 Unsupported Media
+// Type), and release assets as bytes only with an octet-stream Accept (the API asset address
+// otherwise answers with JSON metadata). Every releases/... metadata request uses api_headers()
+// and every asset request asset_headers(); callers may append headers (If-None-Match, Range).
+portal::Headers api_headers();
+portal::Headers asset_headers();
 // A reply header by name (any case); empty when absent.
 std::string header(const portal::Response &response, const std::string &name);
 

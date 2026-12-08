@@ -53,9 +53,11 @@ Response stream(portal::Transport &t,std::string url,const portal::Headers &h,co
     }
     Response r; r.error="too many update redirects"; return r;
 }
-Response fetch(portal::Transport &t,const std::string &url,const Config &c,size_t limit) {
+// Asset bytes must arrive unencoded so their size and digest are those that were signed.
+portal::Headers download_headers() { auto h=asset_headers(); h.emplace_back("Accept-Encoding","identity"); return h; }
+Response fetch(portal::Transport &t,const std::string &url,const portal::Headers &h,const Config &c,size_t limit) {
     std::string body;
-    auto r=stream(t,url,{{"Accept","application/octet-stream"},{"Accept-Encoding","identity"}},c,limit,
+    auto r=stream(t,url,h,c,limit,
                   [](const Response &r){return !redirect(r.status);},[&](const char *p,size_t n){body.append(p,n);return true;});
     r.body=std::move(body); return r;
 }
@@ -179,15 +181,15 @@ DownloadResult download_update(portal::Transport &transport,const Config &config
     if(cancel) return cancelled();
     if(offer.status!="available" || config.keys.empty()) return failed("no verified update was selected");
     // The API is unconditional: a cached offer, ETag or cached signature is never authority here.
-    auto meta=fetch(transport,config.api+"/repos/"+config.repository+"/releases/latest",config,release_limit);
+    auto meta=fetch(transport,config.api+"/repos/"+config.repository+"/releases/latest",api_headers(),config,release_limit);
     if(cancel) return cancelled();
-    if(meta.status!=200 || !meta.error.empty()) return failed("cannot refresh the selected release: "+meta.error);
+    if(meta.status!=200 || !meta.error.empty()) return failed("cannot refresh the selected release: "+(meta.error.empty()?"GitHub answered "+std::to_string(meta.status):meta.error));
     Release release;
     if(accept_release(meta.body,config,release,error)!=Acceptance::Newer) return DownloadResult::Failed;
     if(release.tag!=offer.tag || release.archive.name!=offer.archive || release.archive.size!=offer.archive_size)
         return failed("the selected release changed; check for updates again");
-    auto sums=fetch(transport,release.sums.download,config,sums_limit);
-    auto sig=fetch(transport,release.signature.download,config,signature_limit);
+    auto sums=fetch(transport,release.sums.download,download_headers(),config,sums_limit);
+    auto sig=fetch(transport,release.signature.download,download_headers(),config,signature_limit);
     if(cancel) return cancelled();
     if(sums.status!=200 || sig.status!=200 || !sums.error.empty() || !sig.error.empty() ||
        (long long)sums.body.size()!=release.sums.size || (long long)sig.body.size()!=release.signature.size)
@@ -216,7 +218,7 @@ DownloadResult download_update(portal::Transport &transport,const Config &config
         long long received=offset;
         if(progress)progress({received,release.archive.size});
         if(offset<release.archive.size && !cancel) {
-            portal::Headers headers={{"Accept","application/octet-stream"},{"Accept-Encoding","identity"}};
+            portal::Headers headers=download_headers();
             if(offset)headers.emplace_back("Range","bytes="+std::to_string(offset)+"-");
             bool accepted=false; std::string write_error;
             auto r=stream(transport,release.archive.download,headers,config,(size_t)release.archive.size,
