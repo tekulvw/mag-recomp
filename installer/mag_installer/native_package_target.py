@@ -83,11 +83,14 @@ class PackageInputs:
                         MAG_TARGET_INSTALLATION_RECEIPT_SHA256=json.dumps(self.installation_receipt_sha256),
                         MAG_TARGET_PACE_PRX_SHA256=json.dumps(self.pace_sha256),
                         MAG_TARGET_NAME=json.dumps(self.target),
+                        # The player's settings folder under the v1.0 one (docs/player-settings.md).
+                        MAG_TARGET_SETTINGS_FOLDER=json.dumps(self.target),
                         MAG_TARGET_LAUNCHER_SELF_SHA256=json.dumps(self.manifest['images']['EBOOT']['source_sha256']),
                         MAG_TARGET_LAUNCHER_GUEST=json.dumps(guest_launcher),
                         MAG_TARGET_ENGINE_GUEST=json.dumps(guest_engine))
         if wide_literal is not None:
-            literals.update(MAG_TARGET_LAUNCHER_GUEST_WIDE=wide_literal(guest_launcher),
+            literals.update(MAG_TARGET_SETTINGS_FOLDER_WIDE=wide_literal(self.target),
+                            MAG_TARGET_LAUNCHER_GUEST_WIDE=wide_literal(guest_launcher),
                             MAG_TARGET_ENGINE_GUEST_WIDE=wide_literal(guest_engine))
         return ''.join(f'#define {name} {literal}\n' for name, literal in literals.items())
 

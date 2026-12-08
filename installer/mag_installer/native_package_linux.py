@@ -291,7 +291,13 @@ int main(int argc,char** argv) {
  const char* config=getenv("XDG_CONFIG_HOME");fs::path settings;
  if(config&&*config=='/')settings=fs::path(config)/"MAG";else if(const char* h=getenv("HOME");h&&*h=='/')settings=fs::path(h)/".config/MAG";
  else fail("Cannot find your configuration folder (set HOME or XDG_CONFIG_HOME)");
- fs::create_directories(settings.parent_path());private_directory(settings);settings/="settings.json";
+ fs::create_directories(settings.parent_path());private_directory(settings);
+#ifdef MAG_TARGET_V212
+ // A retail 2.12 package keeps its own folder (MAG/retail-v2.12): its settings, account link and
+ // controls never change the v1.0 player's.
+ settings/=MAG_TARGET_SETTINGS_FOLDER;private_directory(settings);
+#endif
+ settings/="settings.json";
  const fs::path link_file=mag::portal::link_path(settings);bool settings_usable=true;
  if(account=="--unlink")return unlink_account(link_file);
  if(account=="--link"){auto chosen=player_settings(settings,choices,settings_usable);
@@ -326,12 +332,15 @@ int main(int argc,char** argv) {
  {int session=open((root/"home/.session-lock").c_str(),O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC,0600);
   if(session>=0&&flock(session,LOCK_SH|LOCK_NB)!=0&&errno==EWOULDBLOCK)fail("MAG is being updated. Start it again when the update has finished.");}
  unsigned char random[16];int rng=open("/dev/urandom",O_RDONLY|O_CLOEXEC);if(rng<0)fail("No system random source");size_t got=0;while(got<16){auto c=read(rng,random+got,16-got);if(c<0&&errno==EINTR)continue;if(c<=0)fail("No system randomness");got+=c;}close(rng);auto token=hex(random,16);
- auto logs=root/"logs"/("launch-"+token);private_directory(logs.parent_path());if(mkdir(logs.c_str(),0700))fail("Cannot create private launch directory");auto request=logs/"handoff-request.json";private_directory(root/"home");private_directory(root/"home/gamedata");private_directory(root/"home/hdd1");private_directory(root/"home/player");{std::error_code none;fs::remove(root/"home/player/launch-message.txt",none);}
+ auto logs=root/"logs"/("launch-"+token);private_directory(logs.parent_path());if(mkdir(logs.c_str(),0700))fail("Cannot create private launch directory");auto request=logs/"handoff-request.json";private_directory(root/"home");private_directory(root/"home/gamedata");private_directory(root/"home/player");{std::error_code none;fs::remove(root/"home/player/launch-message.txt",none);}
  std::map<std::string,std::string> env={{"PATH","/usr/bin:/bin"},{"HOME",(root/"home").string()},{"LANG","C.UTF-8"},{"LD_LIBRARY_PATH",(app/"lib").string()},{"PS3_VFS_ROOT",vfs.string()},{"PS3_BOOT_PATH",MAG_TARGET_LAUNCHER_GUEST},{"PS3RECOMP_VK_WINDOW","1"},{"PS3RECOMP_VK_GUEST_PROGRAMS","1"},{"PS3_HLE_UNRESOLVED","halt"},{"PS3_SYSCALL_UNRESOLVED","halt"},{"MAG_HANDOFF_REQUEST",request.string()},{"MAG_HANDOFF_TOKEN",token},{"MAG_ENGINE_BINARY",engine.string()},{"MAG_ENGINE_ELF",ee.string()},{"MAG_ENGINE_SELF",es.string()},{"MAG_ENGINE_BINARY_SHA256",MAG_ENGINE_SHA256},{"MAG_ENGINE_ELF_SHA256",MAG_ENGINE_ELF_SHA256},{"MAG_ENGINE_SELF_SHA256",MAG_ENGINE_SELF_SHA256},{"MAG_ENGINE_KEY_SHA256",key},
-  {"PS3_GAMEDATA_ROOT",(root/"home/gamedata").string()},{"PS3_HDD1_ROOT",(root/"home/hdd1").string()},{"MAG_PLAYER_SETTINGS_PATH",settings.string()},{"MAG_PLAYER_OVERLAY_ROOT",(root/"home/player").string()},{"MAG_PLAYER_SETUP","1"},
+  {"PS3_GAMEDATA_ROOT",(root/"home/gamedata").string()},{"MAG_PLAYER_SETTINGS_PATH",settings.string()},{"MAG_PLAYER_OVERLAY_ROOT",(root/"home/player").string()},{"MAG_PLAYER_SETUP","1"},
   {"MAG_PLAYER_LOGS_ROOT",(root/"logs").string()}};  // MAG Settings' Debug page: Open logs folder
 #ifdef MAG_TARGET_V212
  env["PS3_HDD0_ROOT"]=(data/MAG_TARGET_HDD).string();
+ // 2.12 only: its system cache (/dev_hdd1) goes to the MAG folder, off the read-only disc. The
+ // v1.0 player keeps the runtime's default, the cache folder under PS3_VFS_ROOT.
+ private_directory(root/"home/hdd1");env["PS3_HDD1_ROOT"]=(root/"home/hdd1").string();
 #endif
  for(auto& c:choices)env[c.first]=c.second;
  // This supervisor opens setup itself, below; the launcher never does.
