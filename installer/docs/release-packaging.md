@@ -4,12 +4,21 @@ CI builds one frozen installer per supported host, natively on that host: Window
 Windows, macOS arm64 on macOS, and Linux x86_64 on Ubuntu 24.04. Each installer is a PyInstaller one-file executable that embeds CPython, Tcl/Tk, this
 directory's fixed source registry and the source kit; players need no Python.
 
-The platform defaults are retail 2.12 for Windows and retail 1.0 for macOS/Linux.
-The kit manifest drives the initial wizard and CLI target. A manual workflow can
-choose `retail-v1.0` for legacy kits, including rebuilding an old v1 release tag,
-or `retail-v2.12` for an all-platform preview. All-platform 2.12 publication is
-blocked while macOS/Linux native acceptance remains incomplete. This policy
-prepares artifacts; the human reviews live behavior and cuts every release.
+The platform defaults are retail 1.0 on every host (`platform-defaults` and
+`retail-v1.0` produce the same kits), and release-please's call passes no target,
+so a release ships retail 1.0. The live service speaks retail 1.0's online
+protocol; a 2.12 client cannot play there. A manual run can choose
+`retail_target=retail-v2.12` for untagged preview kits. Whatever kit an installer
+carries, the wizard and CLI start new installs on retail 1.0 and keep an existing
+install's target; 2.12 is only ever an explicit choice.
+
+The kit job's **Tagged builds ship retail v1.0 kits only** step
+(`.github/scripts/check_release_kit_targets.py`) reads the target each prepared
+kit recorded and fails a tagged build if any is not `retail-v1.0`. The manual
+workflow's `allow_preview_release_target` input (off by default; release-please
+never sets it) overrides that check, and only a maintainer deliberately shipping a
+2.12 release should set it. This policy prepares artifacts; the human reviews live
+behavior and cuts every release.
 
 ## What an installer contains
 

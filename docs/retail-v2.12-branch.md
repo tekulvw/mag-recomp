@@ -1,8 +1,9 @@
 # Retail 2.12 branch foundation
 
-The combined main-integration candidate is PR429. Its installer artifact policy
-selects 2.12 on Windows and retains v1.0 on macOS/Linux pending their native
-acceptance. The following historical foundation describes how the branch was
+The combined main-integration candidate is PR429. Installer kits default to
+retail v1.0 on every platform, releases included (the live service speaks v1.0's
+protocol, 1740; 2.12 speaks 1793); 2.12 kits are explicit previews
+(`retail_target=retail-v2.12`) and the player chooses 2.12 explicitly. The following historical foundation describes how the branch was
 isolated; current runtime authority is [the reviewed runtime record](v212-reviewed-runtime.md).
 The reviewed disc-protection runtime is `13d8e43ad1bc5cdca33d0270b007709da278c11a`
 (merged SDK PR212). Installer-built Windows tests passed required-ticket protocol1793

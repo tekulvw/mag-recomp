@@ -52,15 +52,39 @@ def _manifest(root):
         raise InstallerError('This installer is missing its maintained MAG build kit. Obtain a complete installer build.') from exc
 
 
-def default_retail_target(root):
-    """Match the bundled kit; unconfigured source checkouts retain the v1 default."""
+# The proven target. Every platform's kit, a new install and the update of an existing v1.0
+# install default to it; retail 2.12 is only ever an explicit choice (it speaks a different
+# online protocol from the live service).
+DEFAULT_RETAIL_TARGET = 'retail-v1.0'
+RETAIL_TARGETS = ('retail-v1.0', 'retail-v2.12')
+
+
+def platform_default_retail_target(host):
+    """The kit target a player host gets when no target is chosen: retail v1.0 on every host."""
+    if host not in PLAYER_HOSTS:
+        raise InstallerError(f'Unsupported player host: {host}')
+    return DEFAULT_RETAIL_TARGET
+
+
+def bundled_retail_target(root):
+    """The target recorded in the bundled kit; unconfigured source checkouts report v1.0."""
     try:
-        target = _manifest(root).get('retail_target', 'retail-v1.0')
+        target = _manifest(root).get('retail_target', DEFAULT_RETAIL_TARGET)
     except InstallerError:
-        return 'retail-v1.0'  # readiness still reports the missing/invalid kit before a build
-    if target not in ('retail-v1.0', 'retail-v2.12'):
+        return DEFAULT_RETAIL_TARGET  # readiness still reports the missing/invalid kit before a build
+    if target not in RETAIL_TARGETS:
         raise InstallerError('The installer source kit declares an unsupported retail target.')
     return target
+
+
+def default_retail_target(root):
+    """The target a new install uses when none is chosen: always retail v1.0.
+
+    An existing MAG folder keeps its installed target (update()). A kit built for the experimental
+    2.12 target does not change this default: 2.12 needs an explicit choice (--target retail-v2.12
+    or Retail 2.12 in the window), so nothing steers a player onto it unasked."""
+    bundled_retail_target(root)  # an unsupported kit target still refuses
+    return DEFAULT_RETAIL_TARGET
 
 
 def readiness(root):
@@ -461,6 +485,11 @@ def _publish(output, build, status, name):
     _write_json(build / 'build.json', status)
 
 
+_V212_KIT_NEEDS_CHOICE = ('This installer carries the experimental retail-v2.12 source kit, and MAG stays on retail 1.0 '
+                          'unless 2.12 is chosen explicitly (--target retail-v2.12, or Retail 2.12 in the window). '
+                          'Use a retail 1.0 installer for a retail 1.0 MAG. Nothing was changed.')
+
+
 def install(root, source, output, cache, token=None, events=None, retry=False, jobs=None, voice=None, firmware=None,
             _update=None, retail_target='retail-v1.0', decrypted_dir=None, package_folder=None):
     """firmware: the decrypted firmware module the player chose, else firmware/libsre.prx next to PS3_GAME.
@@ -497,6 +526,8 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
     state = readiness(root)
     if not state['ready']:
         raise InstallerError(state['reason'])
+    if not v212 and bundled_retail_target(root) != retail_target:
+        raise InstallerError(_V212_KIT_NEEDS_CHOICE)
     if not output.parent.is_dir() or output.parent.is_symlink():
         raise InstallerError('Choose an installation location inside an existing ordinary folder')
     lock = output.with_name('.' + output.name + '.player-lock')
@@ -1161,6 +1192,8 @@ def _update(root, output, cache, source=None, firmware=None, token=None, events=
         if installed_options.get('retail_target') == 'retail-v2.12' and retail_target != 'retail-v2.12':
             raise InstallerError('This MAG uses retail-v2.12. Select --target retail-v2.12 to update it; '
                                  'an explicit v1.0 target cannot replace it. Nothing was changed.')
+        if retail_target != 'retail-v2.12' and bundled_retail_target(root) != retail_target:
+            raise InstallerError(_V212_KIT_NEEDS_CHOICE)
         plan = update_plan(root, output, cache)
         options = plan['options'] or {}
         environ = dict(os.environ)

@@ -15,8 +15,9 @@ See the [2.12 research sources and file identities](../docs/retail-v2.12-researc
 for package provenance, edition differences and checksums. These references do not
 configure game-content downloads; preparation uses the local files you select.
 
-The Windows source kit selects **Retail 2.12 (experimental)** initially; v1.0 kits
-keep Retail 1.0 selected. **Prepare 2.12…** is also available. Select a local folder containing the
+Every installer starts on **Retail 1.0**, and an existing MAG keeps its installed
+target; choose **Retail 2.12 (experimental)** explicitly, with an experimental 2.12
+installer, to build 2.12. **Prepare 2.12…** is also available. Select a local folder containing the
 original update PKG and four patch PSARCs. Each file is checked against shipped
 sizes and SHA-256 values before preparation. Missing files are reported by name;
 there is no download fallback. The catalog records file identities and patch
@@ -120,9 +121,10 @@ the player's computer and are never included in installer artifacts.
 Maintainers can create target-specific source kits with
 `prepare_player_kit.py --target retail-v2.12`. The manual Installers workflow
 accepts `retail_target=retail-v2.12` with no release tag for preview artifacts;
-the platform defaults prepare Windows 2.12 and macOS/Linux 1.0 kits. The
-initial wizard/CLI selection follows that kit. `retail_target=retail-v1.0` retains
-legacy artifact support. Releases remain manual.
+the platform defaults prepare retail 1.0 kits on every host, and a tagged build
+fails if any kit is not retail 1.0 (see [release packaging](docs/release-packaging.md)).
+The wizard and CLI start new installs on retail 1.0 whatever the kit; 2.12 needs
+`--target retail-v2.12` or the Retail 2.12 choice. Releases remain manual.
 
 A one-button wizard that builds mag-recomp on the player's own computer from the player's own
 BCUS98110 v1.0 copy: **choose your game folder and an installation folder → Build MAG**. It runs the

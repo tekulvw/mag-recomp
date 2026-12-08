@@ -31,7 +31,7 @@ class PlayerBuildTests(unittest.TestCase):
             with self.assertRaisesRegex(InstallerError, 'unsupported retail target'):
                 player_build.default_retail_target(root)
 
-    def test_cli_defaults_to_the_embedded_kit_target_and_keeps_explicit_selection(self):
+    def test_new_install_defaults_to_v1_whatever_the_kit_and_keeps_explicit_selection(self):
         from mag_installer import __main__ as entry
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -39,15 +39,49 @@ class PlayerBuildTests(unittest.TestCase):
             for target in ('retail-v1.0', 'retail-v2.12'):
                 (root / 'release/player-build.json').write_text(json.dumps({
                     'schema_version': 1, 'host': 'windows-x86_64', 'retail_target': target}))
-                with patch.object(entry, 'ROOT', root), \
+                with self.subTest(kit=target), patch.object(entry, 'ROOT', root), \
                      patch.object(player_build, 'install') as build, \
                      patch.object(player_build, 'update_plan', return_value=None), \
                      redirect_stdout(io.StringIO()):
+                    self.assertEqual(player_build.default_retail_target(root), 'retail-v1.0')
+                    self.assertEqual(player_build.bundled_retail_target(root), target)
                     args = ['build', '--source', '/input', '--output', '/new/MAG']
                     self.assertEqual(entry.main(args), 0)
-                    self.assertEqual(build.call_args.kwargs.get('retail_target', 'retail-v1.0'), target)
-                    self.assertEqual(entry.main(args + ['--target', 'retail-v1.0']), 0)
                     self.assertEqual(build.call_args.kwargs.get('retail_target', 'retail-v1.0'), 'retail-v1.0')
+                    self.assertEqual(entry.main(args + ['--target', 'retail-v2.12']), 0)
+                    self.assertEqual(build.call_args.kwargs.get('retail_target'), 'retail-v2.12')
+
+    def test_cli_build_on_existing_folder_never_steers_it_to_212(self):
+        from mag_installer import __main__ as entry
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'release').mkdir()
+            (root / 'release/player-build.json').write_text(json.dumps({
+                'schema_version': 1, 'host': 'windows-x86_64', 'retail_target': 'retail-v2.12'}))
+            with patch.object(entry, 'ROOT', root), \
+                 patch.object(player_build, 'install') as build, \
+                 patch.object(player_build, 'update') as update, \
+                 patch.object(player_build, 'update_plan', return_value={'options': {}}), \
+                 redirect_stdout(io.StringIO()):
+                self.assertEqual(entry.main(['build', '--output', '/existing/MAG']), 0)
+                build.assert_not_called()
+                # No target is passed, so update() keeps the installed one (v1.0 for a v1.0 MAG).
+                self.assertNotIn('retail_target', update.call_args.kwargs)
+
+    def test_v1_kit_refuses_nothing_and_212_kit_needs_an_explicit_choice(self):
+        player_build.validate_target_kit({}, Path('/unused'), 'retail-v1.0')
+        player_build.validate_target_kit({'retail_target': 'retail-v1.0'}, Path('/unused'), 'retail-v1.0')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'release').mkdir()
+            (root / 'release/player-build.json').write_text(json.dumps({
+                'schema_version': 1, 'host': 'windows-x86_64', 'retail_target': 'retail-v2.12'}))
+            with patch.object(player_build, 'readiness', return_value={'ready': True}), \
+                 patch.object(player_build, 'locate_inputs') as locate:
+                with self.assertRaisesRegex(InstallerError, 'unless 2.12 is chosen explicitly'):
+                    player_build.install(root, root / 'game', root / 'MAG', root / 'cache')
+                locate.assert_not_called()
+            self.assertFalse((root / 'MAG').exists())
 
     def setUp(self):
         # No test downloads the pinned Rust toolchain; each sees where the build would get it.
