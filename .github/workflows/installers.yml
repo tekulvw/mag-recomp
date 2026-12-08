@@ -34,10 +34,16 @@ on:
         type: string
         required: false
       retail_target:
-        description: Game data target (platform defaults use 2.12 on Windows, 1.0 on macOS/Linux)
+        description: Game data target (platform defaults are retail-v1.0 on every host; retail-v2.12 is an explicit preview)
         type: choice
         options: [platform-defaults, retail-v1.0, retail-v2.12]
         default: platform-defaults
+      allow_preview_release_target:
+        description: >-
+          Let a tagged build ship kits that are not retail-v1.0. Off by default; a deliberate
+          maintainer choice only (installer/docs/release-packaging.md)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -53,7 +59,10 @@ env:
   RELEASE_TAG: ${{ inputs.tag }}
   # Installer tooling and CI scripts come from the commit that runs this workflow.
   TOOLING_REF: ${{ github.sha }}
+  # release-please's workflow_call passes neither input: platform defaults (retail-v1.0 on
+  # every host) and no opt-in, so a release can only ship retail v1.0 kits.
   RETAIL_TARGET: ${{ inputs.retail_target || 'platform-defaults' }}
+  ALLOW_PREVIEW_RELEASE_TARGET: ${{ inputs.allow_preview_release_target && '1' || '' }}
 
 jobs:
   changes:
@@ -100,16 +109,10 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Check out the pinned ps3recomp revisions
         run: |
-          if [ "$RETAIL_TARGET" != retail-v1.0 ]; then
-            if [ "$RETAIL_TARGET" = retail-v2.12 ] && [ -n "$RELEASE_TAG" ]; then
-              echo 'All-platform 2.12 remains preview-only. Use platform-defaults for Windows 2.12 and qualified macOS/Linux 1.0 kits.' >&2
-              exit 1
-            fi
-          fi
-          # Platform defaults prepare both legacy and 2.12 kits. Fetch the full
-          # ordinary closure (including spu-programs), then the optional 2.12 roles.
+          # The full ordinary closure (including spu-programs); the 2.12 roles only
+          # for an explicit retail-v2.12 preview.
           python tools/fetch_ps3recomp.py
-          if [ "$RETAIL_TARGET" != retail-v1.0 ]; then
+          if [ "$RETAIL_TARGET" = retail-v2.12 ]; then
             python tools/fetch_ps3recomp.py --role lifter-ppu-v212 --role runtime-v212
           fi
       - name: Prepare one kit per installer host
@@ -124,15 +127,26 @@ jobs:
             mkdir -p "kit-$host"
             cp "$RUNNER_TEMP/installer-$host/release/native-kit.tar.gz" "$RUNNER_TEMP/installer-$host/release/player-build.json" "kit-$host/"
           done
+      - name: Tagged builds ship retail v1.0 kits only
+        # Checks the target each prepared kit recorded, not the requested input, so any
+        # default that resolves elsewhere is caught too. Retail 2.12 speaks a different
+        # online protocol from the live service: a tagged build fails on any other target
+        # unless the allow_preview_release_target input was set deliberately.
+        run: |
+          allow=()
+          if [ -n "$ALLOW_PREVIEW_RELEASE_TARGET" ]; then allow=(--allow-preview-target); fi
+          python .github/scripts/check_release_kit_targets.py --tag "$RELEASE_TAG" "${allow[@]}" \
+            kit-windows-x86_64 kit-macos-arm64 kit-linux-x86_64
       - name: Every kit holds the PPU splices' pinned lifters
-        if: env.RETAIL_TARGET != 'retail-v2.12'
         # Build MAG reads each splice's two lifters from the kit's PPU lifter checkout
         # by revision; a kit without a tagged after commit fails only on a player's
         # machine. Check each kit as the installer lays it out (a clone of the
         # packed checkout), with no game input.
         run: |
           for host in windows-x86_64 macos-arm64 linux-x86_64; do
-            if [ "$RETAIL_TARGET" = platform-defaults ] && [ "$host" = windows-x86_64 ]; then continue; fi
+            # The splice profiles are retail v1.0's; an explicit 2.12 preview kit has none.
+            target=$(python .github/scripts/check_release_kit_targets.py --print-target "kit-$host")
+            if [ "$target" != retail-v1.0 ]; then continue; fi
             dir="$RUNNER_TEMP/kit-check-$host"; mkdir -p "$dir"
             tar -xzf "kit-$host/native-kit.tar.gz" -C "$dir"
             git clone --quiet --no-hardlinks --no-checkout "$dir/sdks/lifter-ppu" "$dir/lifter-ppu"

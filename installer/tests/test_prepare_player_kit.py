@@ -15,12 +15,12 @@ SPEC.loader.exec_module(ENTRY)
 
 
 class PreparedPlayerKitTargetTests(unittest.TestCase):
-    def test_platform_defaults_and_explicit_legacy_override_reach_kit_and_manifest(self):
+    def test_v1_platform_defaults_and_explicit_212_override_reach_kit_and_manifest(self):
         for host, override, expected in (
-            ('windows-x86_64', None, 'retail-v2.12'),
+            ('windows-x86_64', None, 'retail-v1.0'),
             ('macos-arm64', None, 'retail-v1.0'),
             ('linux-x86_64', None, 'retail-v1.0'),
-            ('windows-x86_64', 'retail-v1.0', 'retail-v1.0'),
+            ('windows-x86_64', 'retail-v2.12', 'retail-v2.12'),
             ('linux-x86_64', 'retail-v2.12', 'retail-v2.12'),
         ):
             with self.subTest(host=host, override=override), tempfile.TemporaryDirectory() as tmp:

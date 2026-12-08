@@ -127,7 +127,7 @@ class Retail212GuiControllerTests(unittest.TestCase):
 @unittest.skipUnless(os.environ.get('MAG_INSTALLER_WINDOW_TESTS') == '1',
                      'opens an installer window; set MAG_INSTALLER_WINDOW_TESTS=1 (CI does)')
 class Retail212WizardWindowTests(unittest.TestCase):
-    def test_212_source_kit_opens_on_212_without_manual_target_switch(self):
+    def test_212_source_kit_opens_on_retail_1_0_and_212_stays_an_explicit_choice(self):
         import json
         import tkinter as tk
         from mag_installer import gui
@@ -143,7 +143,10 @@ class Retail212WizardWindowTests(unittest.TestCase):
             try:
                 with patch.object(gui.ux, 'default_cache', return_value=root / 'cache'):
                     widgets = gui.open_window(window, root, controller=controller)
-                    self.assertEqual(widgets['target'].get(), 'Retail 2.12 (experimental)')
+                    # The bundled kit never steers a new or existing install onto 2.12.
+                    self.assertEqual(widgets['target'].get(), 'Retail 1.0')
+                    self.assertNotIn('2.12', widgets['build'].cget('text'))
+                    widgets['target'].set('Retail 2.12 (experimental)')
                     self.assertEqual(widgets['build'].cget('text'), 'Build MAG 2.12')
                     self.assertIn('2.12', widgets['guide'].get('1.0', 'end'))
             finally:

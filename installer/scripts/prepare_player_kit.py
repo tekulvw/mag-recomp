@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT))
 from mag_installer.model import InstallerError
 from mag_installer.native_build import reviewed_identities
 from mag_installer.native_kit import pinned_sdks, prepare
-from mag_installer.player_build import PLAYER_HOSTS
+from mag_installer.player_build import PLAYER_HOSTS, RETAIL_TARGETS, platform_default_retail_target
 
 
 def main(argv=None):
@@ -28,11 +28,11 @@ def main(argv=None):
     parser.add_argument('--root', type=Path, default=ROOT)
     parser.add_argument('--source', type=Path, required=True)
     parser.add_argument('--host', choices=sorted(PLAYER_HOSTS), required=True)
-    parser.add_argument('--target', choices=('retail-v1.0', 'retail-v2.12'), default=None,
-                        help='Default: 2.12 on Windows; 1.0 on macOS/Linux pending native acceptance')
+    parser.add_argument('--target', choices=RETAIL_TARGETS, default=None,
+                        help='Default: retail-v1.0 on every host; retail-v2.12 only as an explicit preview choice')
     args = parser.parse_args(argv)
     if args.target is None:
-        args.target = 'retail-v2.12' if args.host == 'windows-x86_64' else 'retail-v1.0'
+        args.target = platform_default_retail_target(args.host)
     root = args.root.resolve()
     archive = root / 'release/native-kit.tar.gz'
     manifest = root / 'release/player-build.json'

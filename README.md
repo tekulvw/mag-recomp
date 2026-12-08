@@ -40,7 +40,7 @@ Report reproducible bugs as [GitHub issues](https://github.com/tekulvw/mag-recom
 | `docs/` | SPU batch preparation, the clean-room reimplementation method, and [development notes](docs/development/README.md) on workflow, the SDK fork, run verification and performance |
 | `installer/` | One-button installer that runs the whole build on your machine from your own copy |
 
-This source line prepares Windows installers with the retail 2.12 kit by default. macOS and Linux installers retain retail v1.0 while their 2.12 native acceptance remains incomplete. Each installer selects the target recorded in its bundled kit; existing published installers keep their own target. Unrecognized or modified game inputs are refused. See the [2.12 qualification notes](docs/retail-v2.12-branch.md) and [local preparation guide](docs/retail-v2.12-preparation.md).
+Installers default to retail v1.0 on every platform, including every release: the live service speaks v1.0's online protocol. Retail 2.12 is an explicit, experimental opt-in (a maintainer-built preview kit, then **Retail 2.12** in the installer or `--target retail-v2.12`); nothing moves an existing v1.0 install to it unasked. Unrecognized or modified game inputs are refused. See the [2.12 qualification notes](docs/retail-v2.12-branch.md) and [local preparation guide](docs/retail-v2.12-preparation.md).
 
 ## Status
 
