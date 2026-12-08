@@ -49,6 +49,13 @@ class DownloadTests(unittest.TestCase):
             self.assertEqual(archive.read_bytes(),server.archive)
             self.assertEqual(record['archive_sha256'],hashlib.sha256(server.archive).hexdigest())
             self.assertEqual(record['source_revision'],REVISION)
+            # The download refreshes the release through the API as JSON (GitHub answers 415 to
+            # an octet-stream Accept there) and asks for every asset as bytes.
+            latest=server.latest_requests()[-1][2]
+            self.assertEqual((latest.get('Accept'),latest.get('X-GitHub-Api-Version')),('application/vnd.github+json','2022-11-28'))
+            assets=[h for _,p,h in server.requests if p.startswith('/assets/')]
+            self.assertTrue(assets)
+            self.assertTrue(all(h.get('Accept')=='application/octet-stream' for h in assets))
 
     def test_native_stream_cancel_resume_restart_and_framing(self):
         archive=b'x'*(2*1024*1024+123);tag='v0.16.0'
@@ -72,5 +79,24 @@ class DownloadTests(unittest.TestCase):
                 result=run(folder,check=False)
                 self.assertEqual(result.returncode,0 if mode in ('restart','chunked') else 1,(mode,result.stderr))
                 if result.returncode:self.assertFalse((cache/'request.json').exists())
+
+class FakeNegotiationTests(unittest.TestCase):
+    """The fakes negotiate content as strictly as GitHub, so a wrong Accept cannot pass unseen."""
+    def test_api_requires_json_and_assets_require_octet_stream(self):
+        import urllib.error, urllib.request
+        for server_type in (checker.FakeReleaseServer, DownloadServer):
+            with self.subTest(server=server_type.__name__), server_type('v0.16.0',b'sums',b'sig',b'archive') as server:
+                latest=server.api+'/repos/tekulvw/mag-recomp/releases/latest'
+                asset=server.origin+'/assets/SHA256SUMS.txt'
+                def status(url,accept):
+                    try:
+                        with urllib.request.urlopen(urllib.request.Request(url,headers={'Accept':accept}),timeout=10) as r:return r.status
+                    except urllib.error.HTTPError as e:
+                        with e:return e.code
+                self.assertEqual(status(latest,'application/octet-stream'),415)
+                self.assertEqual(status(latest,'application/vnd.github+json'),200)
+                self.assertEqual(status(latest,'application/json'),200)
+                self.assertEqual(status(asset,'application/vnd.github+json'),415)
+                self.assertEqual(status(asset,'application/octet-stream'),200)
 
 if __name__=='__main__': unittest.main()

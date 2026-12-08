@@ -21,16 +21,29 @@ static int download_tests(const fs::path &scratch) {
     const std::string bytes(90000,'x'), archive=archive_name("v0.16.0", c.platform);
     const std::string sums=digest(bytes)+"  "+archive+"\n", sig=key.sign(sums,"mag-recomp release v0.16.0 source "+revision);
     State s=offer(sums,bytes); FakeTransport t;
-    const std::string base=c.api;
+    const std::string base=c.api, latest=base+"/repos/"+c.repository+"/releases/latest";
+    // Negotiate like GitHub: the API answers JSON only (415 otherwise), assets bytes only.
+    auto negotiated=[&](const std::string &url,const std::string &type,const std::string &body) {
+        t.routes[url]=[=](const Headers &h) { Response r; const bool ok=sent(h,"Accept")==type; r.status=ok?200:415;
+            r.body=ok?body:"{\"message\":\"Unsupported 'Accept' header\"}"; return r; };
+    };
     auto metadata=[&](const std::string &tag="v0.16.0") {
         auto asset=[&](const std::string &name, long long size) { return "{\"name\":\""+name+"\",\"size\":"+std::to_string(size)+",\"browser_download_url\":\""+base+"/"+name+"\"}"; };
-        t.reply(base+"/repos/"+c.repository+"/releases/latest",200,"{\"tag_name\":\""+tag+"\",\"draft\":false,\"prerelease\":false,\"html_url\":\"https://github.com/tekulvw/mag-recomp/releases/tag/"+tag+"\",\"assets\":["+asset(archive,bytes.size())+","+asset("SHA256SUMS.txt",sums.size())+","+asset("SHA256SUMS.txt.minisig",sig.size())+"]}");
-        t.reply(base+"/SHA256SUMS.txt",200,sums); t.reply(base+"/SHA256SUMS.txt.minisig",200,sig);
-        t.reply(base+"/"+archive,200,bytes);
+        negotiated(latest,"application/vnd.github+json","{\"tag_name\":\""+tag+"\",\"draft\":false,\"prerelease\":false,\"html_url\":\"https://github.com/tekulvw/mag-recomp/releases/tag/"+tag+"\",\"assets\":["+asset(archive,bytes.size())+","+asset("SHA256SUMS.txt",sums.size())+","+asset("SHA256SUMS.txt.minisig",sig.size())+"]}");
+        negotiated(base+"/SHA256SUMS.txt","application/octet-stream",sums); negotiated(base+"/SHA256SUMS.txt.minisig","application/octet-stream",sig);
+        negotiated(base+"/"+archive,"application/octet-stream",bytes);
     };
     metadata(); fs::create_directories(scratch/"install"); std::atomic<bool> cancel{false};
     auto run=[&](const std::string &folder, DownloadProgressCallback progress={}) { error.clear(); return download_update(t,c,s,scratch/folder,scratch/"install",scratch/folder/"request.json",cancel,progress,error); };
     CHECK(run("ok")==DownloadResult::Ready);
+    // Release metadata is asked for as API JSON, every asset as bytes.
+    for(const auto &[what,h]:t.requests) {
+        if(what=="GET "+latest) CHECK(sent(h,"Accept")=="application/vnd.github+json" && sent(h,"X-GitHub-Api-Version")=="2022-11-28");
+        else CHECK(sent(h,"Accept")=="application/octet-stream" && sent(h,"Accept-Encoding")=="identity");
+    }
+    CHECK(t.count(latest)==1);
+    // A refused metadata request fails visibly with GitHub's status.
+    t.reply(latest,415,"{}"); CHECK(run("unsupported")==DownloadResult::Failed && error.find("415")!=std::string::npos); metadata();
     CHECK(read(scratch/"ok"/s.tag/archive)==bytes);
     mag::portal::JsonObject request; CHECK(mag::portal::parse_json_object(read(scratch/"ok"/"request.json"),request));
     CHECK(request["archive_sha256"].text==s.archive_sha256 && request["schema_version"].integer==1);

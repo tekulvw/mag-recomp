@@ -19,6 +19,10 @@ Modes (`server.mode`):
     truncated      the signature download ends early
     redirect-away  the download address redirects outside GitHub (and outside this server)
     malformed      the API answers with broken JSON
+
+Content negotiation is as strict as GitHub's: the releases API answers 415 unless the request
+accepts JSON (`application/vnd.github+json` or `application/json`), and asset bytes are served
+only to a request that accepts `application/octet-stream`.
 """
 from __future__ import annotations
 
@@ -27,6 +31,22 @@ import http.server
 import json
 import threading
 import time
+
+
+API_TYPES = ('application/vnd.github+json', 'application/json')
+ASSET_TYPES = ('application/octet-stream',)
+
+
+def accepts(headers, types):
+    """Whether the request's Accept header names one of `types` (parameters ignored)."""
+    value = headers.get('Accept') or ''
+    return any(part.split(';', 1)[0].strip().lower() in types for part in value.split(','))
+
+
+def unsupported(headers):
+    """A 415 reply body like GitHub's for an Accept it cannot serve."""
+    return json.dumps({'message': f"Unsupported 'Accept' header: {headers.get('Accept')!r}",
+                       'status': '415'}).encode()
 
 
 class FakeReleaseServer:
@@ -105,6 +125,8 @@ class FakeReleaseServer:
                 path = self.path.split('?', 1)[0]
                 latest = f'/repos/{fake.repository}/releases/latest'
                 if path == latest:
+                    if not accepts(self.headers, API_TYPES):
+                        return self.reply(415, unsupported(self.headers), [('Content-Type', 'application/json')])
                     if mode == 'none':
                         return self.reply(404, b'{"message":"Not Found"}')
                     if mode == 'rate-limited':
@@ -130,6 +152,8 @@ class FakeReleaseServer:
                     data = fake.assets().get(name)
                     if data is None:
                         return self.reply(404)
+                    if not accepts(self.headers, ASSET_TYPES):
+                        return self.reply(415, unsupported(self.headers), [('Content-Type', 'application/json')])
                     if mode == 'truncated' and name.endswith('.minisig'):
                         data = data[: len(data) // 2]
                     return self.reply(200, data, [('Content-Type', 'application/octet-stream')])

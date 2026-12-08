@@ -2,7 +2,7 @@
 import http.server
 import json
 import threading
-from fake_release_server import FakeReleaseServer
+from fake_release_server import API_TYPES, ASSET_TYPES, FakeReleaseServer, accepts, unsupported
 
 class DownloadServer(FakeReleaseServer):
     mode = 'range'
@@ -14,6 +14,12 @@ class DownloadServer(FakeReleaseServer):
             def do_GET(self):
                 fake.requests.append(('GET',self.path,dict(self.headers.items())))
                 path=self.path.split('?',1)[0]
+                # GitHub's content negotiation, strictly: JSON for the API, bytes for assets.
+                wanted=API_TYPES if path.endswith('/releases/latest') else ASSET_TYPES if path.startswith('/assets/') else None
+                if wanted and not accepts(self.headers,wanted):
+                    body=unsupported(self.headers)
+                    self.send_response(415);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(body)))
+                    self.send_header('Connection','close');self.end_headers();self.wfile.write(body);self.close_connection=True;return
                 if path.endswith('/releases/latest'):
                     payload=json.dumps(fake.release()).encode(); status=200; extra=[]
                 elif '/releases/download/' in path:
