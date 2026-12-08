@@ -86,7 +86,7 @@ def ticket_bytes(audience,name):
 class FakePortal:
     """A local HTTP portal: /api/v1/ticket for the audiences it serves; `requests` records each call."""
     def __init__(self,test,audiences=('test.example.org',),name='Svc_Bot'):
-        self.audiences=set(audiences);self.name=name;self.requests=[];self.revoked=False;self.reply_audience=None;self.redirect=False
+        self.audiences=set(audiences);self.name=name;self.requests=[];self.user_agents=[];self.revoked=False;self.reply_audience=None;self.redirect=False
         portal=self
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self,*args): pass
@@ -96,6 +96,7 @@ class FakePortal:
             def do_POST(self):
                 body=json.loads(self.rfile.read(int(self.headers['Content-Length'])) or b'{}')
                 portal.requests.append((self.path,self.headers.get('Authorization'),self.headers.get('Content-Type'),body))
+                portal.user_agents.append(self.headers.get('User-Agent'))
                 if portal.redirect:
                     self.send_response(307);self.send_header('Location','/elsewhere');self.send_header('Content-Length','0');self.end_headers();return
                 if self.path!='/api/v1/ticket':return self.reply(404,{'error':'not_found'})
@@ -199,6 +200,8 @@ class PortalTicketTests(unittest.TestCase):
             self.assertEqual(destination.read_bytes(),ticket_bytes('test.example.org','Svc_Bot'))
             if os.name=='posix':self.assertEqual(destination.stat().st_mode&0o777,0o600)
             self.assertEqual(portal.requests,[('/api/v1/ticket','Bearer '+TOKEN,'application/json',{'audience':'test.example.org'})])
+            # The native clients' agent, not Python's default (which the portal's edge refuses).
+            self.assertEqual(portal.user_agents,['MAG-launcher'])
             self.assertEqual(sorted(p.name for p in destination.parent.iterdir()),['portal-ticket.bin'])
             self.assertNotIn(TOKEN,json.dumps(result))
 
