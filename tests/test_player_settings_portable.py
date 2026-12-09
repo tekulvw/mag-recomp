@@ -482,7 +482,14 @@ class PortablePlayerSettingsTests(unittest.TestCase):
             settings.write_text(json.dumps({'server_address': '127.0.0.2', 'player_name': 'Rook_7'}))
             code, values, err = self.prepare(root, **common, MAG_PLAYER_SETUP='1')
             self.assertEqual(code, 0, err)
-            self.assertIn(b'"127.0.0.2"', psarc.parse((overlay / ARCHIVE).read_bytes())[2](1))
+            member = psarc.parse((overlay / ARCHIVE).read_bytes())[2](1)
+            self.assertIn(b'"127.0.0.2"', member)
+            # A v1.0 build keeps the game's MAPS port unless the player sets one.
+            self.assertNotIn(b'MAPSServerTCPPort', member)
+            settings.write_text(json.dumps({'server_address': '127.0.0.2', 'tcp_port': 12345, 'player_name': 'Rook_7'}))
+            code, values, err = self.prepare(root, **common, MAG_PLAYER_SETUP='1')
+            self.assertEqual(code, 0, err)
+            self.assertIn(b'MAGClientNetConfig.MAPSServerTCPPort = 12345\n', psarc.parse((overlay / ARCHIVE).read_bytes())[2](1))
             settings.write_text(json.dumps({'server_address': '', 'player_name': 'Rook_7'}))
             code, values, err = self.prepare(root, **common, MAG_PLAYER_SETUP='1', PS3_VFS_OVERLAY=str(overlay))
             self.assertEqual((code, values['PS3_VFS_ROOT'], values['PS3_VFS_OVERLAY'], values['PS3_NET_ONLINE']),

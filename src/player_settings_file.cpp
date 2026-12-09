@@ -192,6 +192,15 @@ bool mag::check_voice_input(const std::string &name, std::string &error) {
     return ok;
 }
 
+int mag::maps_tcp_port(const std::string &server_address, int tcp_port) {
+    if (tcp_port) return tcp_port;  // the player's own port always wins
+    std::string host = server_address, ignored;
+    check_server_address(host, ignored);  // compare as the settings store it: trimmed, lowercase
+    if (host == MAG_DEFAULT_SERVER_HOST && MAG_DEFAULT_SERVER_MAPS_PORT != MAG_SERVER_MAPS_PORT_V1)
+        return MAG_DEFAULT_SERVER_MAPS_PORT;
+    return 0;  // any other server, or the v1.0 world: the game's own default
+}
+
 std::vector<std::pair<std::string, std::string>> mag::voice_environment(const PortableSettings &settings) {
     std::vector<std::pair<std::string, std::string>> out;
     if (settings.voice_chat != "ptt") return out;

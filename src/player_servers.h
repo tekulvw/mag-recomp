@@ -15,3 +15,17 @@
 #else
 #define MAG_DEFAULT_SERVER_HOST MAG_SERVER_HOST_V1
 #endif
+
+/* The public worlds' MAPS (lobby) TCP ports; the server advertises every other port. Both worlds
+ * share one public address, so the 2.12 world listens on a shifted port. The v1.0 world uses the
+ * game's own default, which its settings archive already holds, so a v1.0 build writes no port. */
+#define MAG_SERVER_MAPS_PORT_V1 10073
+#define MAG_SERVER_MAPS_PORT_V212 11073
+
+/* This build's public server's MAPS TCP port: what a blank TCP port means on that server
+ * (mag::maps_tcp_port in player_settings_portable.h). */
+#ifdef MAG_RETAIL_V212
+#define MAG_DEFAULT_SERVER_MAPS_PORT MAG_SERVER_MAPS_PORT_V212
+#else
+#define MAG_DEFAULT_SERVER_MAPS_PORT MAG_SERVER_MAPS_PORT_V1
+#endif

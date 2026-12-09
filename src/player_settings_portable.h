@@ -49,6 +49,11 @@ bool check_anti_aliasing(const std::string &mode, std::string &error);
 bool check_voice_chat(const std::string &mode, std::string &error);
 bool check_voice_volume(int percent, std::string &error);
 bool check_voice_input(const std::string &name, std::string &error);
+// The MAPS TCP port a launch connects to: the setting when one is given; on this build's public
+// server (player_servers.h), that server's port when it is not the game's own default
+// (MAG_SERVER_MAPS_PORT_V1); otherwise 0, the game's default. A retail 2.12 build therefore
+// connects to its public world on MAG_SERVER_MAPS_PORT_V212, and a v1.0 build is unchanged.
+int maps_tcp_port(const std::string &server_address, int tcp_port);
 // The engine environment the voice settings ask for: nothing with voice chat off; with push to
 // talk MAG_VOICE_MODE=ptt, MAG_VOICE_VOLUME=<percent> and, only when a device is named,
 // MAG_VOICE_INPUT=<name> (UTF-8).
