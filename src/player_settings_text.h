@@ -78,6 +78,8 @@
  * Vulkan adapter, MAG_PLAYER_RENDER_SCALE_SUPPORTED, has none). */
 #define MAG_SETTINGS_METAL_ONLY_HINT "macOS (Metal) only for now"
 #define MAG_SETTINGS_SCALE_UNSUPPORTED_HINT "Needs the Metal or Vulkan renderer"
+/* A retail 2.12 build has no rendering-scale adapter on any renderer (the macOS window says so). */
+#define MAG_SETTINGS_SCALE_V212_HINT "Not available for retail 2.12 yet"
 #define MAG_SETTINGS_GRAPHICS_NOTE \
     "Rendering percentages scale the game's 720p-height targets. Output resolution sets the window size."
 #define MAG_SETTINGS_GRAPHICS_NOTE_NO_SCALE "Output resolution sets the window size."

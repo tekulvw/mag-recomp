@@ -1,10 +1,15 @@
 """Exercise native settings without game files or a guest process."""
+import hashlib
+import os
 import pathlib
 import platform
 import shutil
 import subprocess
 import tempfile
 import unittest
+
+from tests.test_player_settings_portable import RETAIL_LIKE, synthetic_archive
+from tools import psarc
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -134,7 +139,23 @@ int main(int argc, char **argv) { @autoreleasepool {
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn('native panel voice rows passed', result.stdout)
 
-    def _build_runtime_fixture(self,root):
+    def test_native_panel_render_scale_row_without_the_adapter(self):
+        # Headless, as a retail 2.12 build compiles the panel: the window is never ordered front.
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = pathlib.Path(tmp) / 'render-scale-test'
+            result = subprocess.run([
+                'xcrun', 'clang', '-fobjc-arc', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
+                '-DMAG_RETAIL_V212=1', '-DMAG_PLAYER_RENDER_SCALE_SUPPORTED=0', '-I' + str(ROOT / 'src'),
+                str(ROOT / 'tests/player_settings_render_scale.m'),
+                str(ROOT / 'src/player_settings_store.m'), str(ROOT / 'src/player_settings_macos.m'),
+                *self.debug_object(tmp), '-framework', 'AppKit', '-framework', 'QuartzCore', '-o', str(binary)],
+                capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            result = subprocess.run([str(binary), tmp], capture_output=True, text=True, timeout=25)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('native panel render scale row passed', result.stdout)
+
+    def _build_runtime_fixture(self,root,v212=False):
         (root/'libs/input').mkdir(parents=True);(root/'SDL2').mkdir()
         (root/'libs/input/pad_macos.h').write_text('''#include <stdint.h>
 #ifdef __cplusplus
@@ -192,13 +213,23 @@ uint16_t ps3recomp_pad_macos_buttons(void) { return fixture_pad_held ? 7 : 0; }
         (sdk/'CMakeLists.txt').write_text('''add_library(ps3recomp_runtime STATIC libs/input/cellPad.c libs/input/pad_macos.m libs/video/rsx_metal_backend.m libs/video/rsx_draw_engine.c)
 target_include_directories(ps3recomp_runtime PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 ''')
+        # Retail 2.12: the target's own build switches, the SDK's HDD file overlay capability, the
+        # 2.12 driver and the made-up settings member's identity.
+        target, test, definitions = '', 'player_settings_runtime.mm', 'MAG_CMAKE_INPUT_FIXTURE=1'
+        if v212:
+            (sdk/'include/ps3emu').mkdir(parents=True)
+            (sdk/'include/ps3emu/vfs_overlay.h').write_text('#define PS3RECOMP_HDD0_OVERLAY_VERSION 1\n')
+            target = (f'set(MAG_RETAIL_TARGET retail-v2.12 CACHE STRING "")\nset(MAG_V212_EXPERIMENTAL_BUILD ON CACHE BOOL "")\n'
+                      f'include("{ROOT}/cmake/MagRetailTarget.cmake")\n')
+            test = 'player_settings_runtime_v212.mm'
+            definitions = f'MAG_RETAIL_V212=1 MAG_PLAYER_SETTINGS_MEMBER_SHA256="{hashlib.sha256(RETAIL_LIKE).hexdigest()}"'
         (root/'CMakeLists.txt').write_text(f'''cmake_minimum_required(VERSION 3.20)
-project(MAGSettingsFixture LANGUAGES C CXX OBJC OBJCXX)
+{target}project(MAGSettingsFixture LANGUAGES C CXX OBJC OBJCXX)
 set(CMAKE_CXX_STANDARD 20)
 add_subdirectory(sdk)
-add_executable(runtime-test "{ROOT}/tests/player_settings_runtime.mm")
+add_executable(runtime-test "{ROOT}/tests/{test}")
 target_include_directories(runtime-test PRIVATE "{ROOT}/src")
-target_compile_definitions(runtime-test PRIVATE MAG_CMAKE_INPUT_FIXTURE=1)
+target_compile_definitions(runtime-test PRIVATE {definitions})
 target_compile_options(runtime-test PRIVATE -Wall -Wextra -Werror -Wno-unused-parameter)
 target_link_libraries(runtime-test PRIVATE ps3recomp_runtime)
 include("{ROOT}/cmake/MagPlayerSettings.cmake")
@@ -213,6 +244,43 @@ mag_enable_player_settings(runtime-test "${{CMAKE_CURRENT_SOURCE_DIR}}/sdk")
     def test_packaged_controls_fixture_builds_without_a_window(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertTrue(self._build_runtime_fixture(pathlib.Path(tmp)).is_file())
+
+    def test_v212_fixture_builds_with_the_hdd_overlay_and_no_render_scale(self):
+        """A retail 2.12 build links MAG Settings with the HDD settings overlay and no Metal render-scale adapter."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self.assertTrue(self._build_runtime_fixture(root, v212=True).is_file())
+            names = {path.name for path in (root / 'build/CMakeFiles/runtime-test.dir').rglob('*.o')}
+            self.assertIn('player_server_overlay_portable.cpp.o', names)
+            self.assertNotIn('player_server_overlay.mm.o', names)
+            self.assertNotIn('player_render_scale.cpp.o', names)
+            # The Metal backend keeps its own registration: no adapter renames it.
+            flags = (root / 'build/sdk/CMakeFiles/ps3recomp_runtime.dir/flags.make').read_text()
+            self.assertNotIn('mag_player_set_render_backend', flags)
+
+    def test_v212_runtime_snapshot_and_hdd_overlay(self):
+        """Headless: setup skipped, no window. The server choice becomes PS3_HDD0_OVERLAY."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / 'fixture').mkdir()
+            binary = self._build_runtime_fixture(root / 'fixture', v212=True)
+            hdd, disc = root / 'hdd0', root / 'disc'
+            archive = hdd / 'game/BCUS98110/USRDIR/tpps.psarc.sdat'
+            archive.parent.mkdir(parents=True)
+            archive.write_bytes(synthetic_archive(RETAIL_LIKE))
+            (disc / 'PS3_GAME').mkdir(parents=True)
+            work = root / 'work'
+            work.mkdir()
+            env = {k: v for k, v in os.environ.items() if not k.startswith(('MAG_', 'PS3'))}
+            result = subprocess.run([str(binary), str(work), str(hdd), str(disc)], env=env,
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('2.12 runtime snapshot and HDD settings overlay passed', result.stdout)
+            self.assertIn('Rendering resolution 200%', result.stderr)
+            payload = psarc.parse((work / 'owned/server-v212/overlay' / archive.relative_to(hdd)).read_bytes())[2](1)
+            self.assertTrue(payload.startswith(RETAIL_LIKE))
+            self.assertIn(b'MAPSServerAddr = "127.0.0.1"', payload)
+            self.assertTrue(payload.rstrip().endswith(b'MAGClientNetConfig.CheckEntitlements = false'))
 
     def test_packaged_opt_in_snapshot_menu_and_input_ownership(self):
         with tempfile.TemporaryDirectory() as tmp:

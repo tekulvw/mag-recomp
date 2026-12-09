@@ -545,14 +545,13 @@ endif()
 # Cached getenv for every statically linked caller (src/mag_env_cache.cpp).
 if(APPLE)
     target_sources(${PROJECT_NAME} PRIVATE src/mag_env_cache.cpp)
-    if(NOT MAG_RETAIL_V212)
-        enable_language(OBJC OBJCXX)
-        include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MagPlayerSettings.cmake")
-        mag_enable_player_settings(${PROJECT_NAME} "${PS3RECOMP_DIR}")
-    elseif(MAG_VOICE)
-        # The voice service's microphone permission request is Objective-C++ (cmake/MagVoice.cmake).
-        enable_language(OBJCXX)
-    endif()
+    # MAG Settings (setup at every launch, the game's Settings menu and F10), the account link and
+    # the keyboard and mouse capture, in both retail targets. Inert unless the packaged supervisor
+    # supplies MAG_PLAYER_SETTINGS_PATH. Retail 2.12 applies its server choice to the installed HDD
+    # settings archive and has no rendering-resolution adapter (cmake/MagPlayerSettings.cmake).
+    enable_language(OBJC OBJCXX)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MagPlayerSettings.cmake")
+    mag_enable_player_settings(${PROJECT_NAME} "${PS3RECOMP_DIR}")
 else()
     set(MAG_PLAYER_PORTABLE_SETTINGS_ENABLED ON)
     mag_v212_require_hdd_overlay("${PS3RECOMP_DIR}")
