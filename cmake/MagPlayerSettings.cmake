@@ -19,13 +19,14 @@ function(mag_enable_player_settings target sdk)
         # a private copy of that archive that the runtime reads in its place (PS3_HDD0_OVERLAY), made
         # by the same code as on Windows and Linux. The disc view of retail v1.0 is not used.
         mag_v212_require_hdd_overlay("${sdk}")
-        set(_overlay_source "${player_src}/player_server_overlay_portable.cpp")
+        # player_settings_file.cpp: the 2.12 world's MAPS port for a blank port (mag::maps_tcp_port).
+        set(_overlay_source "${player_src}/player_server_overlay_portable.cpp" "${player_src}/player_settings_file.cpp")
     else()
         set(_overlay_source "${player_src}/player_server_overlay.mm")
     endif()
     target_sources(${target} PRIVATE
         "${player_src}/player_settings_debug.cpp" "${player_src}/player_settings_store.m" "${player_src}/player_settings_macos.m"
-        "${player_src}/player_settings_runtime.mm" "${_overlay_source}" "${player_src}/player_input_desktop_macos.mm"
+        "${player_src}/player_settings_runtime.mm" ${_overlay_source} "${player_src}/player_input_desktop_macos.mm"
         "${player_src}/player_archive.cpp"
         "${player_src}/player_portal.cpp" "${player_src}/player_portal_macos.mm")
     # The panel's Updates row (src/player_update.h): the check, its SHA-256, and the vendored
@@ -41,7 +42,7 @@ function(mag_enable_player_settings target sdk)
         "${player_src}/player_settings_runtime.mm" "${player_src}/player_server_overlay.mm" "${player_src}/player_input_desktop_macos.mm"
         "${player_src}/player_portal_macos.mm" "${player_src}/player_update_macos.mm"
         TARGET_DIRECTORY ${target} PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-    set_source_files_properties("${_overlay_source}" TARGET_DIRECTORY ${target}
+    set_source_files_properties(${_overlay_source} TARGET_DIRECTORY ${target}
         PROPERTIES INCLUDE_DIRECTORIES "${sdk}/runtime/ppu")
     set_property(TARGET ${target} PROPERTY OBJCXX_STANDARD 20)
     target_link_libraries(${target} PRIVATE ZLIB::ZLIB "-framework AppKit" "-framework QuartzCore" "-framework GameController" "-framework CoreGraphics")
