@@ -3,14 +3,14 @@
 Each desktop supervisor is one source compiled per target, with MAG_TARGET_V212 defined only for a
 2.12 package. These tests keep what each target compiles to: the system-cache mount (PS3_HDD1_ROOT)
 only for 2.12, and a 2.12 settings folder (with its own account link and controls) beside, never in
-place of, the v1.0 player's.
+place of, the v1.0 player's, filled once from the v1.0 player's at the first 2.12 launch.
 """
 import json
 import re
 import unittest
 
 from mag_installer import native_package, native_package_linux, native_package_windows
-from mag_installer.native_package_target import DEFAULT_TARGET, UPDATE_TARGET, PackageInputs
+from mag_installer.native_package_target import DEFAULT_TARGET, UPDATE_TARGET, PackageInputs, supervisor_definitions
 
 
 SOURCES = {
@@ -124,26 +124,67 @@ class SettingsFolderTests(unittest.TestCase):
         helper = windows[windows.index('static int settings_file('):windows.index('int WINAPI wWinMain(')]
         self.assertLess(helper.index('join(config, appdata, L"MAG");'),
                         helper.index('join(config, config, MAG_TARGET_SETTINGS_FOLDER_WIDE);'))
-        self.assertLess(helper.index('MAG_TARGET_SETTINGS_FOLDER_WIDE);'), helper.index('L"settings.json"'))
+        self.assertLess(helper.index('MAG_TARGET_SETTINGS_FOLDER_WIDE);'), helper.index('join(settings, config, L"settings.json");'))
 
     def test_windows_finds_settings_in_one_place(self):
         # Account commands, the report sender and a launch all use the same settings file, so none of
-        # them can reach the other target's settings or account link.
-        for build in (v1('windows'), v212('windows')):
+        # them can reach the other target's settings or account link. A 2.12 build names the v1.0
+        # file only to seed from it (below).
+        for build, files in ((v1('windows'), 1), (v212('windows'), 2)):
             self.assertEqual(build.count('GetEnvironmentVariableW(L"APPDATA"'), 1)
-            self.assertEqual(build.count('L"settings.json"'), 1)
+            self.assertEqual(build.count('L"settings.json"'), files)
             main = build[build.index('int WINAPI wWinMain('):]
             self.assertEqual(main.count('settings_file(settings, '), 3)
 
-    def test_212_never_seeds_from_or_writes_to_v1_settings(self):
-        # 2.12 starts from its own (possibly missing) settings file: no v1.0 server, name or link is
-        # copied, and nothing in a 2.12 supervisor names the v1.0 file itself.
+    def test_v1_never_seeds(self):
         for platform in SOURCES:
             with self.subTest(platform=platform):
+                build = v1(platform)
+                for name in ('#include "player_settings_seed.h"', 'seed_settings_from_v1', 'mag_settings_seed_from_v1', 'seedSettings'):
+                    self.assertNotIn(name, build)
+
+    def test_212_seeds_only_through_the_shared_helper(self):
+        # The first 2.12 launch fills its own folder from the v1.0 one through
+        # src/player_settings_seed.cpp, which only reads the v1.0 files and never replaces a 2.12 one
+        # (tests/test_player_settings_seed.py). No supervisor copies a file itself.
+        calls = {'macos': 'mag::seed_settings_from_v1(settingsFile().fileSystemRepresentation,v1.fileSystemRepresentation,'
+                          'mag::portal::official_server);',
+                 'linux': 'mag::seed_settings_from_v1(settings,v1_settings,mag::portal::official_server);',
+                 'windows': 'mag_settings_seed_from_v1(settings, v1_settings);'}
+        for platform, call in calls.items():
+            with self.subTest(platform=platform):
                 build = v212(platform)
-                self.assertNotIn('copy_file', build)
-                self.assertNotIn('CopyFileW', build)
-                self.assertNotIn('copyItemAtPath', build)
+                self.assertEqual(build.count(call), 1)
+                self.assertIn('#include "player_settings_seed.h"', build)
+                for copy in ('copy_file', 'CopyFileW', 'copyItemAtPath', 'update-state'):
+                    self.assertNotIn(copy, build)
+        # The v1.0 file is the one in the v1.0 folder, named before the 2.12 folder is appended.
+        linux = v212('linux')
+        self.assertLess(linux.index('const fs::path v1_settings=settings/"settings.json";'),
+                        linux.index('settings/=MAG_TARGET_SETTINGS_FOLDER;'))
+        self.assertLess(linux.index('settings/="settings.json";'), linux.index('seed_settings_from_v1('))
+        self.assertLess(linux.index('seed_settings_from_v1('), linux.index('if(account=="--unlink")'))
+        self.assertIn('if(account!="--send-reports"&&account!="--mag-verify-install"){', linux)
+        windows = v212('windows')
+        helper = windows[windows.index('static int settings_file('):windows.index('int WINAPI wWinMain(')]
+        self.assertLess(helper.index('join(v1_settings, config, L"settings.json");'),
+                        helper.index('join(config, config, MAG_TARGET_SETTINGS_FOLDER_WIDE);'))
+        self.assertLess(helper.index('join(settings, config, L"settings.json");'),
+                        helper.index('if (create) mag_settings_seed_from_v1('))
+        mac = v212('macos')
+        seed = mac[mac.index('static void seedSettings(void) {'):]
+        self.assertLess(seed.index("if(chosen&&*chosen=='/')return;"), seed.index('seed_settings_from_v1('))
+        main = mac[mac.index('int main('):]
+        self.assertLess(main.index('seedSettings();'), main.index('env[@"MAG_PLAYER_SETTINGS_PATH"]=settingsFile();'))
+        self.assertLess(main.index('if(verifying)'), main.index('seedSettings();'))
+
+    def test_212_supervisor_sources_build_for_the_212_server(self):
+        # Every source of a 2.12 supervisor builds with MAG_RETAIL_V212, as the 2.12 engine does, so
+        # the shared settings, portal and report code name the 2.12 world's server (src/player_servers.h).
+        self.assertEqual(supervisor_definitions(target(DEFAULT_TARGET).supervisor_config()), ())
+        self.assertEqual(supervisor_definitions(target(UPDATE_TARGET).supervisor_config()), ('MAG_RETAIL_V212=1',))
+        self.assertEqual(supervisor_definitions(target(UPDATE_TARGET).supervisor_config(native_package_windows._c_wide)),
+                         ('MAG_RETAIL_V212=1',))
 
 
 if __name__ == '__main__':

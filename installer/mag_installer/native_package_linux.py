@@ -42,6 +42,9 @@ _SUPERVISOR = r'''
 #include "player_settings_portable.h"
 #include "player_social.h"
 #include "supervisor_config.h"
+#ifdef MAG_TARGET_V212
+#include "player_settings_seed.h"
+#endif
 #ifndef MAG_TARGET_V212
 #define MAG_TARGET_LAUNCHER_GUEST "/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN"
 #define MAG_TARGET_ENGINE_GUEST "/dev_bdvd/PS3_GAME/USRDIR/bin/mage_g.self"
@@ -157,7 +160,7 @@ static void show_sign_in_notice(const fs::path& ticket,const fs::path& logs,bool
 }
 // MAG --link: an account link through the portal's device-code page; the token is stored owner-only.
 static int link_account(const fs::path& link_file,const std::string& portal,const fs::path& settings) {
- if(portal.empty())fail("No account portal applies to this server. Linking works with play.magtest.online, or with portal_url in "+settings.string()+".");
+ if(portal.empty())fail("No account portal applies to this server. Linking works with "+std::string(mag::portal::official_server)+", or with portal_url in "+settings.string()+".");
  auto transport=mag::portal::make_platform_transport();mag::portal::Link link;
  auto outcome=mag::portal::run_link(*transport,portal,"MAG launcher (Linux)",{
   [](const mag::portal::LinkStart& start){
@@ -295,9 +298,18 @@ int main(int argc,char** argv) {
 #ifdef MAG_TARGET_V212
  // A retail 2.12 package keeps its own folder (MAG/retail-v2.12): its settings, account link and
  // controls never change the v1.0 player's.
+ const fs::path v1_settings=settings/"settings.json";
  settings/=MAG_TARGET_SETTINGS_FOLDER;private_directory(settings);
 #endif
  settings/="settings.json";
+#ifdef MAG_TARGET_V212
+ // The first 2.12 launch (no 2.12 settings.json yet) keeps the player's identity: the v1.0 account
+ // link, settings with the 2.12 server, and controls (src/player_settings_seed.h). The v1.0 files
+ // are only read. Not for the report sender or the installer's check, which write nothing here.
+ if(account!="--send-reports"&&account!="--mag-verify-install"){
+  auto seed=mag::seed_settings_from_v1(settings,v1_settings,mag::portal::official_server);
+  if(!seed.note.empty())std::cerr<<"[mag settings] "<<seed.note<<"\n";}
+#endif
  const fs::path link_file=mag::portal::link_path(settings);bool settings_usable=true;
  if(account=="--unlink")return unlink_account(link_file);
  if(account=="--link"){auto chosen=player_settings(settings,choices,settings_usable);
@@ -438,7 +450,8 @@ int main(int argc,char** argv) {
 
 # Portable sources the supervisor compiles with it (HTTPS through OpenSSL's libssl).
 SUPERVISOR_SOURCES = ('player_portal.h', 'player_portal.cpp', 'player_portal_openssl.cpp', 'player_settings_portable.h',
-                      'player_settings_file.cpp', 'player_settings_text.h', 'player_sign_in.h',
+                      'player_settings_file.cpp', 'player_settings_text.h', 'player_sign_in.h', 'player_servers.h',
+                      'player_settings_seed.h', 'player_settings_seed.cpp',
                       'player_reports.h', 'player_reports.cpp', 'player_gzip.h', 'player_gzip.cpp', 'player_sign_in_refusal.h',
                       'player_report_request.h', 'player_report_request.cpp',
                       'player_social.h', 'player_social.cpp')
@@ -536,7 +549,8 @@ def package(config, workspace, destination, token=None, events=None):
         from .native_package import playback_environment
         defaults = playback_environment(records)
         runtime['environment'] = defaults
-        (scratch / 'supervisor_config.h').write_text(target_supervisor_config(inputs, resources, token) + ''.join(
+        supervisor_config = target_supervisor_config(inputs, resources, token)
+        (scratch / 'supervisor_config.h').write_text(supervisor_config + ''.join(
             '#define ' + key + ' ' + json.dumps(value, ensure_ascii=False) + '\n'
             for key, value in definitions.items()) + '#define MAG_RUNTIME_DEFAULTS {' + ','.join(
             '{' + json.dumps(key) + ',' + json.dumps(value) + '}' for key, value in sorted(defaults.items())) + '}\n',
@@ -551,7 +565,9 @@ def package(config, workspace, destination, token=None, events=None):
         update_sources = copy_update_sources(workspace, scratch) if updates is not None else ()
         crypto_objects = compile_update_crypto([config.get('linux_toolchain', {}).get('cc', 'cc')], scratch, token) if updates is not None else []
         compiler = config.get('linux_toolchain', {}).get('cxx', 'c++')
-        _run_tool([compiler, '-std=c++20', '-O2', '-I' + str(scratch), str(source),
+        from .native_package_target import supervisor_definitions
+        _run_tool([compiler, '-std=c++20', '-O2', *['-D' + d for d in supervisor_definitions(supervisor_config)],
+                   '-I' + str(scratch), str(source),
                    *[str(scratch / name) for name in (*SUPERVISOR_SOURCES, *update_sources) if name.endswith('.cpp')], *crypto_objects,
                    '-o', str(destination / 'MAG'), '-pthread', '-lssl', '-lcrypto', '-Wl,-rpath,$ORIGIN/lib'], token)
         _ordinary(destination / 'MAG').chmod(0o755)

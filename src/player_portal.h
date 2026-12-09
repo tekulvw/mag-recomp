@@ -6,6 +6,7 @@
 //
 // The device token is a secret: it is stored owner-only next to the settings file, sent only to
 // the portal it came from, and never logged or put in a message.
+#include "player_servers.h"
 #include <algorithm>
 #include <filesystem>
 #include <functional>
@@ -70,7 +71,9 @@ public:
 std::unique_ptr<Transport> make_platform_transport();
 
 // ---- Portal address ----
-inline constexpr const char *official_server = "play.magtest.online";
+// This build's public server (player_servers.h): the v1.0 world's for retail v1.0, the 2.12
+// world's for retail 2.12. The official portal serves it, for that server's audience.
+inline constexpr const char *official_server = MAG_DEFAULT_SERVER_HOST;
 inline constexpr const char *official_portal = "https://magtest.online";
 
 struct Url { std::string scheme, host, path; int port = 0; };
