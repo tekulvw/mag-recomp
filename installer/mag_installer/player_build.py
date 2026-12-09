@@ -514,9 +514,10 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
     from . import build_jobs, voice_option
     jobs, jobs_source = build_jobs.resolve(cache, jobs)
     environ = _update['environ'] if _update else os.environ
-    if v212:
+    if v212 and host_key() != 'windows-x86_64':
+        # Voice chat on 2.12 is qualified on Windows only (docs/voice-chat-v212.md).
         if voice is True or environ.get('MAG_VOICE') == '1':
-            raise InstallerError('Voice chat is not qualified for the experimental 2.12 build; choose --no-voice.')
+            raise InstallerError('Voice chat for the 2.12 build is qualified on Windows only; choose --no-voice.')
         voice = False
     if _update and voice is None and voice_option.from_environment(environ) is None and _update.get('voice') is not None:
         voice, voice_source = _update['voice'], 'kept'  # the option the app being updated was built with
