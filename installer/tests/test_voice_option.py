@@ -178,8 +178,8 @@ class PlayerBuildTests(unittest.TestCase):
             tools.assert_not_called(); opus.assert_not_called()
             self.assertFalse((root / 'MAG-build').exists())
 
-    def test_212_voice_is_offered_on_windows_only(self):
-        # docs/voice-chat-v212.md: checked before anything else; elsewhere 2.12 stays without voice.
+    def test_212_voice_is_offered_on_windows_and_macos_only(self):
+        # docs/voice-chat-v212.md: checked before anything else; on Linux 2.12 stays without voice.
         with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
             root = Path(temp).resolve(); cache = root / 'cache'
             stack.enter_context(patch.dict('os.environ', {'MAG_BUILD_CACHE': '0'}))
@@ -188,18 +188,19 @@ class PlayerBuildTests(unittest.TestCase):
             def install(host, **kwargs):
                 with patch.object(player_build, 'host_key', return_value=host):
                     player_build.install(root, root / 'inputs', root / 'MAG', cache, retail_target='retail-v2.12', **kwargs)
-            for host in ('macos-arm64', 'linux-x86_64'):
-                with self.subTest(host=host):
-                    with self.assertRaisesRegex(InstallerError, 'Windows only'):
-                        install(host, voice=True)
-                    with patch.dict('os.environ', {'MAG_VOICE': '1'}), self.assertRaisesRegex(InstallerError, 'Windows only'):
-                        install(host)
-                    with self.assertRaisesRegex(InstallerError, 'gate passed'):
-                        install(host, voice=False)
-            self.assertFalse(voice_option.remembered(cache))
+            with self.assertRaisesRegex(InstallerError, 'Windows and macOS only'):
+                install('linux-x86_64', voice=True)
+            with patch.dict('os.environ', {'MAG_VOICE': '1'}), self.assertRaisesRegex(InstallerError, 'Windows and macOS only'):
+                install('linux-x86_64')
             with self.assertRaisesRegex(InstallerError, 'gate passed'):
-                install('windows-x86_64', voice=True)
-            self.assertTrue(voice_option.remembered(cache))
+                install('linux-x86_64', voice=False)
+            self.assertFalse(voice_option.remembered(cache))
+            for host in ('windows-x86_64', 'macos-arm64'):
+                with self.subTest(host=host):
+                    voice_option.remember(cache, False)
+                    with self.assertRaisesRegex(InstallerError, 'gate passed'):
+                        install(host, voice=True)
+                    self.assertTrue(voice_option.remembered(cache))
 
     def test_earlier_layout_is_not_moved_without_the_voice_rebuild(self):
         with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:

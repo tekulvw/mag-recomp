@@ -37,13 +37,14 @@ def validate_options(config):
     if not config.get('ffmpeg'):
         raise InstallerError('Retail 2.12 requires managed FFmpeg for the original engine intro')
     options = config.get('build_options')
-    # Voice chat (docs/voice-chat-v212.md) is qualified on Windows only: the pinned Opus, the
-    # -DMAG_VOICE=ON argument and the recorded build option come together or not at all.
+    # Voice chat (docs/voice-chat-v212.md) is offered on Windows and macOS (no host key, or
+    # macos-arm64), not Linux: the pinned Opus, the -DMAG_VOICE=ON argument and the recorded build
+    # option come together or not at all.
     voice_option = isinstance(options, dict) and options.get('voice') is True
     voice_cmake = isinstance(config.get('cmake_args'), list) and '-DMAG_VOICE=ON' in config['cmake_args']
     if 'opus' in config or voice_option or voice_cmake:
-        if 'msvc' not in config:
-            raise InstallerError('Voice chat for retail-v2.12 is qualified on Windows only')
+        if 'msvc' not in config and config.get('host', 'macos-arm64') != 'macos-arm64':
+            raise InstallerError('Voice chat for retail-v2.12 is offered on Windows and macOS only')
         if not ('opus' in config and voice_option and voice_cmake):
             raise InstallerError('A 2.12 voice build needs the pinned Opus, -DMAG_VOICE=ON and the voice build option together')
     # Keyboard and mouse controls: every player host has a desktop capture (macOS: with MAG Settings).

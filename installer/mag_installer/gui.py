@@ -14,7 +14,7 @@ from .console import write_line
 from .model import InstallerError, Profile, host_key
 from .safety import Cancellation, Cancelled
 from . import ux
-from .player_build import BUILD_SUFFIX
+from .player_build import BUILD_SUFFIX, V212_VOICE_HOSTS
 
 
 _RETAIL_V1 = 'retail-v1.0'
@@ -183,9 +183,9 @@ class WizardController:
 
 
 def _v212_voice_host():
-    """Whether this computer may build 2.12 with voice chat (Windows only, docs/voice-chat-v212.md)."""
+    """Whether this computer may build 2.12 with voice chat (Windows and macOS, docs/voice-chat-v212.md)."""
     try:
-        return host_key() == 'windows-x86_64'
+        return host_key() in V212_VOICE_HOSTS
     except InstallerError:
         return False
 
@@ -632,7 +632,7 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
     def is_v212():
         return not synthetic and selected_target == _V212_LABEL
     def voice_offered():
-        # Voice chat for 2.12 is qualified on Windows only (docs/voice-chat-v212.md).
+        # Voice chat for 2.12 is offered on Windows and macOS (docs/voice-chat-v212.md).
         return not is_v212() or _v212_voice_host()
     guide_text=guide_status=None
     checks={}

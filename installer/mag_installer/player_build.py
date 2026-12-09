@@ -59,6 +59,9 @@ RETAIL_TARGETS = (DEFAULT_RETAIL_TARGET, V212_TARGET)
 # The target each host's release kit holds when none is chosen: Windows ships retail 2.12 (its
 # players use the separate 2.12 server world); macOS and Linux stay on retail 1.0 (the v1 live
 # service). .github/scripts/check_release_kit_targets.py holds the same table for tagged builds.
+# Hosts whose retail 2.12 build may include voice chat (docs/voice-chat-v212.md): the same service,
+# capture and talker playback as their v1.0 builds. Linux 2.12 stays without it.
+V212_VOICE_HOSTS = ('windows-x86_64', 'macos-arm64')
 PLATFORM_RETAIL_TARGETS = {'windows-x86_64': V212_TARGET, 'macos-arm64': DEFAULT_RETAIL_TARGET,
                            'linux-x86_64': DEFAULT_RETAIL_TARGET}
 TARGET_NAMES = {DEFAULT_RETAIL_TARGET: 'retail 1.0', V212_TARGET: 'retail 2.12'}
@@ -545,10 +548,10 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
     from . import build_jobs, voice_option
     jobs, jobs_source = build_jobs.resolve(cache, jobs)
     environ = _update['environ'] if _update else os.environ
-    if v212 and host_key() != 'windows-x86_64':
-        # Voice chat on 2.12 is qualified on Windows only (docs/voice-chat-v212.md).
+    if v212 and host_key() not in V212_VOICE_HOSTS:
+        # Voice chat on 2.12 is offered on Windows and macOS (docs/voice-chat-v212.md).
         if voice is True or environ.get('MAG_VOICE') == '1':
-            raise InstallerError('Voice chat for the 2.12 build is qualified on Windows only; choose --no-voice.')
+            raise InstallerError('Voice chat for the 2.12 build is offered on Windows and macOS only; choose --no-voice.')
         voice = False
     if _update and voice is None and voice_option.from_environment(environ) is None and _update.get('voice') is not None:
         voice, voice_source = _update['voice'], 'kept'  # the option the app being updated was built with
