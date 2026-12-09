@@ -2,15 +2,17 @@
 
 macOS, Windows and Linux player builds include a compact native **MAG Settings** window. It opens before the game starts at every launch, filled with the saved settings, so **Play MAG** is one click; change anything first if you like. **Cancel** quits without playing.
 
-Experimental retail 2.12 Windows/Linux builds use the same setup and account
-workflow. Their authoritative settings member is in the installed HDD TPPS
+Retail 2.12 is the Windows release build (the Windows installer builds it; macOS
+and Linux releases stay on retail v1.0). Retail 2.12 builds on Windows (and
+Linux builds from a 2.12 kit) use the same setup and account workflow. Their
+players use the separate public 2.12 server world, not the v1.0 live server.
+Their authoritative settings member is in the installed HDD TPPS
 archive. A private `server-v212/overlay` holds the selected server override, and
 `PS3_HDD0_OVERLAY` routes reads to it while retaining the original installation.
 These builds require SDK HDD file-overlay capability version 1; configuration
 fails visibly with an older runtime. The launcher saves the selected settings
-for the engine phase, and each phase obtains its own portal ticket. Native
-acceptance of setup, news, portal tickets and character persistence remains
-outstanding. The macOS 2.12 settings and controls port remains outstanding.
+for the engine phase, and each phase obtains its own portal ticket. The macOS
+2.12 settings and controls port remains outstanding.
 
 A 2.12 build keeps its own settings in a `retail-v2.12` folder inside the v1.0
 settings folder (see [Where settings live](#where-settings-live)). Its account
@@ -27,7 +29,7 @@ For scripts and test lanes, `--no-prompt` skips setup (`MAG.exe --no-prompt`, `.
 
 ## Connection
 
-New installations default to `play.magtest.online`. Existing saved settings are preserved. Enter a server hostname or IPv4 address to change it, or leave it blank to keep the game's existing server configuration. Hostnames must resolve to IPv4 because the guest client uses IPv4 sockets. Advanced connection settings accept optional TCP and UDP ports; blank fields keep the game's defaults.
+New retail v1.0 installations default to `play.magtest.online`; retail 2.12 builds default to the separate 2.12 server world instead. Existing saved settings are preserved. Enter a server hostname or IPv4 address to change it, or leave it blank to keep the game's existing server configuration. Hostnames must resolve to IPv4 because the guest client uses IPv4 sockets. Advanced connection settings accept optional TCP and UDP ports; blank fields keep the game's defaults.
 
 Server changes made while playing apply on the **next launch**. They do not move an active session to another server. A selected server uses the community-server connection profile: networking enabled, local/test-client modes disabled, and PSN tickets disabled. The existing retail compatibility hook honors that no-ticket choice. The portal ticket profile (a ticket file, or a linked account) keeps tickets on instead, in the launcher and the engine alike. Account setup, credentials and server compatibility remain separate; account settings are preserved. Leaving the address blank preserves the game's original connection policy.
 
@@ -421,7 +423,10 @@ MAG Settings → General → **Updates** says whether a newer MAG is out. The de
   - in builds without updates. These are developer builds, preview installers and installers run
     from source. Their Updates row says "Updates are not available in this build". This is also
     true of every build until the project's signing keys are listed in
-    `profiles/update-signing.json`.
+    `profiles/update-signing.json`. None are listed yet, so the in-app updater is inactive in
+    every release so far: download each new installer from the release page by hand. Run on an
+    existing MAG folder, it updates that folder in place the same way (and keeps the previous
+    version for **Go back**).
 - **What it sends:** one unauthenticated request to `api.github.com` for the latest stable release
   of `tekulvw/mag-recomp`. The request uses the generic User-Agent `MAG-launcher` and carries no
   identifiers. GitHub sees your IP address, as it does for any download. MAG also fetches the

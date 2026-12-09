@@ -52,18 +52,23 @@ def _manifest(root):
         raise InstallerError('This installer is missing its maintained MAG build kit. Obtain a complete installer build.') from exc
 
 
-# The proven target. Every platform's kit, a new install and the update of an existing v1.0
-# install default to it; retail 2.12 is only ever an explicit choice (it speaks a different
-# online protocol from the live service).
+# The original target, and the one a kit manifest without retail_target was written for.
 DEFAULT_RETAIL_TARGET = 'retail-v1.0'
-RETAIL_TARGETS = ('retail-v1.0', 'retail-v2.12')
+V212_TARGET = 'retail-v2.12'
+RETAIL_TARGETS = (DEFAULT_RETAIL_TARGET, V212_TARGET)
+# The target each host's release kit holds when none is chosen: Windows ships retail 2.12 (its
+# players use the separate 2.12 server world); macOS and Linux stay on retail 1.0 (the v1 live
+# service). .github/scripts/check_release_kit_targets.py holds the same table for tagged builds.
+PLATFORM_RETAIL_TARGETS = {'windows-x86_64': V212_TARGET, 'macos-arm64': DEFAULT_RETAIL_TARGET,
+                           'linux-x86_64': DEFAULT_RETAIL_TARGET}
+TARGET_NAMES = {DEFAULT_RETAIL_TARGET: 'retail 1.0', V212_TARGET: 'retail 2.12'}
 
 
 def platform_default_retail_target(host):
-    """The kit target a player host gets when no target is chosen: retail v1.0 on every host."""
+    """The kit target a player host gets when no target is chosen (PLATFORM_RETAIL_TARGETS)."""
     if host not in PLAYER_HOSTS:
         raise InstallerError(f'Unsupported player host: {host}')
-    return DEFAULT_RETAIL_TARGET
+    return PLATFORM_RETAIL_TARGETS[host]
 
 
 def bundled_retail_target(root):
@@ -77,14 +82,45 @@ def bundled_retail_target(root):
     return target
 
 
-def default_retail_target(root):
-    """The target a new install uses when none is chosen: always retail v1.0.
+def supported_retail_targets(root):
+    """The targets this installer can build: exactly the one its kit holds.
 
-    An existing MAG folder keeps its installed target (update()). A kit built for the experimental
-    2.12 target does not change this default: 2.12 needs an explicit choice (--target retail-v2.12
-    or Retail 2.12 in the window), so nothing steers a player onto it unasked."""
-    bundled_retail_target(root)  # an unsupported kit target still refuses
-    return DEFAULT_RETAIL_TARGET
+    A kit carries only the SDK checkouts its own target needs (native_recipe.sdk_roles), so the
+    Windows release kit builds retail 2.12 and the macOS and Linux kits build retail 1.0. A source
+    checkout without a kit offers both; readiness still refuses to build there."""
+    try:
+        _manifest(root)
+    except InstallerError:
+        return RETAIL_TARGETS
+    return (bundled_retail_target(root),)
+
+
+def default_retail_target(root):
+    """The target a new install uses when none is chosen: the one the bundled kit holds.
+
+    An existing MAG folder keeps its installed target when the kit holds it; an existing retail 1.0
+    MAG meeting a 2.12 kit moves to 2.12 through a guided update (update())."""
+    return bundled_retail_target(root)
+
+
+def kit_target_message(kit_target, requested):
+    """Why this installer cannot build `requested`, naming what its kit holds. Nothing is changed."""
+    if kit_target == V212_TARGET:
+        return ('This installer builds retail 2.12 only: its source kit holds the retail 2.12 tools, not the retail 1.0 '
+                'ones. Choose retail 2.12 (Prepare 2.12 in the window, or --target retail-v2.12), or use a retail 1.0 '
+                'installer (macOS, Linux, or an earlier Windows release) for a retail 1.0 MAG. Nothing was changed.')
+    return (f'This installer builds {TARGET_NAMES.get(kit_target, kit_target)} only, not '
+            f'{TARGET_NAMES.get(requested, requested)}. '
+            + ('Retail 2.12 is built by the Windows installer. ' if requested == V212_TARGET else '')
+            + 'Nothing was changed.')
+
+
+V212_MIGRATION_NEEDS_INPUTS = (
+    'This installer moves your retail 1.0 MAG to retail 2.12, which needs the 2.12 game files first. Choose Prepare 2.12 '
+    '(or run prepare-v212) with your original BCUS98110 disc and the folder holding the 2.12 update PKG and its four patch '
+    'PSARCs, decrypt the updated files with your own RPCS3, then choose the prepared folder (--source) and update again. '
+    'Your current MAG, its saves and settings (home/), logs and previous version (Go back) stay unchanged until the update '
+    'finishes. Nothing was changed.')
 
 
 def readiness(root):
@@ -105,7 +141,7 @@ def readiness(root):
         tools = tools_ready(root)
         if not tools.get('ready'):
             raise InstallerError(tools.get('reason', 'Managed build tools are unavailable.'))
-        return {'ready': True, 'reason': '', 'experimental': True}
+        return {'ready': True, 'reason': ''}
     except InstallerError as exc:
         return {'ready': False, 'reason': str(exc)}
 
@@ -220,7 +256,7 @@ def validate_target_kit(kit, root, target):
     if target == 'retail-v2.12':
         runtime = kit.get('sdks', {}).get('runtime-v212')
         if not isinstance(runtime, dict):
-            raise InstallerError('The source kit lacks the reviewed runtime-v212 role. Obtain an updated experimental 2.12 installer.')
+            raise InstallerError('The source kit lacks the reviewed runtime-v212 role. Obtain an updated retail 2.12 installer.')
         path = contained(contained(root, runtime['path']), 'runtime/prx/prx_loader.h')
         if not path.is_file() or b'#define PRX_LOADED_EXPORT_LIMIT ' not in path.read_bytes():
             raise InstallerError('The source kit runtime lacks the typed loaded-library API required by original '
@@ -485,11 +521,6 @@ def _publish(output, build, status, name):
     _write_json(build / 'build.json', status)
 
 
-_V212_KIT_NEEDS_CHOICE = ('This installer carries the experimental retail-v2.12 source kit, and MAG stays on retail 1.0 '
-                          'unless 2.12 is chosen explicitly (--target retail-v2.12, or Retail 2.12 in the window). '
-                          'Use a retail 1.0 installer for a retail 1.0 MAG. Nothing was changed.')
-
-
 def install(root, source, output, cache, token=None, events=None, retry=False, jobs=None, voice=None, firmware=None,
             _update=None, retail_target='retail-v1.0', decrypted_dir=None, package_folder=None):
     """firmware: the decrypted firmware module the player chose, else firmware/libsre.prx next to PS3_GAME.
@@ -509,7 +540,7 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
         reported(event)
     root, source, output, cache = (Path(p).expanduser().absolute() for p in (root, source, output, cache))
     if retail_target not in ('retail-v1.0', 'retail-v2.12'):
-        raise InstallerError('Choose retail-v1.0 or the explicit experimental retail-v2.12 target.')
+        raise InstallerError('Choose retail-v1.0 or retail-v2.12.')
     v212 = retail_target == 'retail-v2.12'
     from . import build_jobs, voice_option
     jobs, jobs_source = build_jobs.resolve(cache, jobs)
@@ -527,8 +558,8 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
     state = readiness(root)
     if not state['ready']:
         raise InstallerError(state['reason'])
-    if not v212 and bundled_retail_target(root) != retail_target:
-        raise InstallerError(_V212_KIT_NEEDS_CHOICE)
+    if bundled_retail_target(root) != retail_target:
+        raise InstallerError(kit_target_message(bundled_retail_target(root), retail_target))
     if not output.parent.is_dir() or output.parent.is_symlink():
         raise InstallerError('Choose an installation location inside an existing ordinary folder')
     lock = output.with_name('.' + output.name + '.player-lock')
@@ -591,7 +622,7 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
         inputs['package_folder'] = str(package_folder)
     record = _manifest(root)
     if v212 and record.get('retail_target') != retail_target:
-        raise InstallerError('This installer carries the v1.0 source kit. Obtain the experimental 2.12 integration installer.')
+        raise InstallerError(kit_target_message(record.get('retail_target', DEFAULT_RETAIL_TARGET), retail_target))
     host = record.get('host', host_key())
     windows = host == 'windows-x86_64'
     linux = host == 'linux-x86_64'
@@ -943,7 +974,12 @@ def update_plan(root, output, cache=None):
         return None
     app = output / app_name(host)
     remembered = installs.entry(cache, output) if cache is not None else None
-    return {'output': output, 'app': app, 'host': host,
+    from .update_handoff import target_update_options
+    try:
+        installed = target_update_options(updating.read_runtime(app, host) or {}).get('retail_target', DEFAULT_RETAIL_TARGET)
+    except InstallerError:
+        installed = None  # the update itself reports an unreadable app
+    return {'output': output, 'app': app, 'host': host, 'retail_target': installed,
             'from_version': updating.app_version(app, host) or (remembered or {}).get('version'),
             'to_version': installer_version(root), 'remembered': remembered or {},
             'options': updating.app_options(app, host)}
@@ -1188,13 +1224,19 @@ def _update(root, output, cache, source=None, firmware=None, token=None, events=
                                      expected_previous_version, expected_previous_receipt_sha256)
         from .update_handoff import target_update_options
         installed_options = target_update_options(updating.read_runtime(output / app_name(host), host))
+        installed_target = installed_options.get('retail_target', DEFAULT_RETAIL_TARGET)
+        kit_target = bundled_retail_target(root)
+        # A retail 1.0 MAG meeting a 2.12 kit (the Windows release) moves to 2.12: the guided
+        # migration below asks for the prepared 2.12 files, and like any update it keeps home/,
+        # logs/ and the previous app (Go back).
+        migrating = retail_target is None and installed_target == DEFAULT_RETAIL_TARGET and kit_target == V212_TARGET
         if retail_target is None:
-            retail_target = installed_options.get('retail_target', 'retail-v1.0')
-        if installed_options.get('retail_target') == 'retail-v2.12' and retail_target != 'retail-v2.12':
+            retail_target = kit_target if migrating else installed_target
+        if installed_target == V212_TARGET and retail_target != V212_TARGET:
             raise InstallerError('This MAG uses retail-v2.12. Select --target retail-v2.12 to update it; '
                                  'an explicit v1.0 target cannot replace it. Nothing was changed.')
-        if retail_target != 'retail-v2.12' and bundled_retail_target(root) != retail_target:
-            raise InstallerError(_V212_KIT_NEEDS_CHOICE)
+        if kit_target != retail_target:
+            raise InstallerError(kit_target_message(kit_target, retail_target))
         plan = update_plan(root, output, cache)
         options = plan['options'] or {}
         environ = dict(os.environ)
@@ -1217,6 +1259,8 @@ def _update(root, output, cache, source=None, firmware=None, token=None, events=
                         source = Path(remembered['game_folder'])
                     elif (output / 'game/installation-receipt.json').is_file():
                         source = output / 'game'
+                    elif installed_target == DEFAULT_RETAIL_TARGET:
+                        raise InstallerError(V212_MIGRATION_NEEDS_INPUTS)
                     else:
                         raise InstallerError('Prepare the 2.12 update first, then choose its installation folder with --source. The current MAG was not changed.')
                 if firmware is None:

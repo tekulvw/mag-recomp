@@ -64,7 +64,8 @@ class TargetMigrationTests(unittest.TestCase):
             with self.subTest(request=request), tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
                 root = Path(temp); output = root / 'MAG'; output.mkdir()
                 app = make_pair(output, 'macos-arm64', 'old', 'retail-v2.12')
-                stack.enter_context(patch.object(player_build, '_manifest', return_value={'host': 'macos-arm64'}))
+                stack.enter_context(patch.object(player_build, '_manifest', return_value={
+                    'host': 'macos-arm64', 'retail_target': 'retail-v2.12'}))
                 stack.enter_context(patch.object(player_build, 'host_key', return_value='macos-arm64'))
                 stack.enter_context(patch.object(player_build, 'readiness', return_value={'ready': True}))
                 stack.enter_context(patch.object(player_build, 'locate_v212_inputs', return_value={}))

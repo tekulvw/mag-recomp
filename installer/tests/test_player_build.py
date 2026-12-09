@@ -31,7 +31,7 @@ class PlayerBuildTests(unittest.TestCase):
             with self.assertRaisesRegex(InstallerError, 'unsupported retail target'):
                 player_build.default_retail_target(root)
 
-    def test_new_install_defaults_to_v1_whatever_the_kit_and_keeps_explicit_selection(self):
+    def test_new_install_defaults_to_the_kit_target_and_keeps_explicit_selection(self):
         from mag_installer import __main__ as entry
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -43,15 +43,28 @@ class PlayerBuildTests(unittest.TestCase):
                      patch.object(player_build, 'install') as build, \
                      patch.object(player_build, 'update_plan', return_value=None), \
                      redirect_stdout(io.StringIO()):
-                    self.assertEqual(player_build.default_retail_target(root), 'retail-v1.0')
+                    self.assertEqual(player_build.default_retail_target(root), target)
                     self.assertEqual(player_build.bundled_retail_target(root), target)
+                    self.assertEqual(player_build.supported_retail_targets(root), (target,))
                     args = ['build', '--source', '/input', '--output', '/new/MAG']
                     self.assertEqual(entry.main(args), 0)
-                    self.assertEqual(build.call_args.kwargs.get('retail_target', 'retail-v1.0'), 'retail-v1.0')
-                    self.assertEqual(entry.main(args + ['--target', 'retail-v2.12']), 0)
-                    self.assertEqual(build.call_args.kwargs.get('retail_target'), 'retail-v2.12')
+                    self.assertEqual(build.call_args.kwargs.get('retail_target', 'retail-v1.0'), target)
+                    for explicit in ('retail-v1.0', 'retail-v2.12'):
+                        self.assertEqual(entry.main(args + ['--target', explicit]), 0)
+                        self.assertEqual(build.call_args.kwargs.get('retail_target', 'retail-v1.0'), explicit)
 
-    def test_cli_build_on_existing_folder_never_steers_it_to_212(self):
+    def test_source_checkout_without_a_kit_offers_both_targets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(player_build.supported_retail_targets(Path(tmp)), ('retail-v1.0', 'retail-v2.12'))
+
+    def test_platform_release_targets(self):
+        self.assertEqual(player_build.platform_default_retail_target('windows-x86_64'), 'retail-v2.12')
+        self.assertEqual(player_build.platform_default_retail_target('macos-arm64'), 'retail-v1.0')
+        self.assertEqual(player_build.platform_default_retail_target('linux-x86_64'), 'retail-v1.0')
+        with self.assertRaisesRegex(InstallerError, 'Unsupported player host'):
+            player_build.platform_default_retail_target('freebsd-x86_64')
+
+    def test_cli_build_on_existing_folder_lets_update_choose_the_target(self):
         from mag_installer import __main__ as entry
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -65,23 +78,29 @@ class PlayerBuildTests(unittest.TestCase):
                  redirect_stdout(io.StringIO()):
                 self.assertEqual(entry.main(['build', '--output', '/existing/MAG']), 0)
                 build.assert_not_called()
-                # No target is passed, so update() keeps the installed one (v1.0 for a v1.0 MAG).
+                # No target is passed: update() keeps an installed 2.12 MAG on 2.12 and moves a
+                # retail 1.0 MAG to this kit's 2.12 through the guided migration.
                 self.assertNotIn('retail_target', update.call_args.kwargs)
+                self.assertEqual(entry.main(['build', '--output', '/existing/MAG', '--target', 'retail-v2.12']), 0)
+                self.assertEqual(update.call_args.kwargs['retail_target'], 'retail-v2.12')
 
-    def test_v1_kit_refuses_nothing_and_212_kit_needs_an_explicit_choice(self):
+    def test_each_kit_builds_only_its_own_target_before_any_work(self):
         player_build.validate_target_kit({}, Path('/unused'), 'retail-v1.0')
         player_build.validate_target_kit({'retail_target': 'retail-v1.0'}, Path('/unused'), 'retail-v1.0')
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / 'release').mkdir()
-            (root / 'release/player-build.json').write_text(json.dumps({
-                'schema_version': 1, 'host': 'windows-x86_64', 'retail_target': 'retail-v2.12'}))
-            with patch.object(player_build, 'readiness', return_value={'ready': True}), \
-                 patch.object(player_build, 'locate_inputs') as locate:
-                with self.assertRaisesRegex(InstallerError, 'unless 2.12 is chosen explicitly'):
-                    player_build.install(root, root / 'game', root / 'MAG', root / 'cache')
-                locate.assert_not_called()
-            self.assertFalse((root / 'MAG').exists())
+        for kit, requested, message in (('retail-v2.12', 'retail-v1.0', 'builds retail 2.12 only'),
+                                        ('retail-v1.0', 'retail-v2.12', 'built by the Windows installer')):
+            with self.subTest(kit=kit), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / 'release').mkdir()
+                (root / 'release/player-build.json').write_text(json.dumps({
+                    'schema_version': 1, 'host': 'windows-x86_64', 'retail_target': kit}))
+                with patch.object(player_build, 'readiness', return_value={'ready': True}), \
+                     patch.object(player_build, 'locate_inputs') as locate, \
+                     patch.object(player_build, 'locate_v212_inputs') as locate_v212:
+                    with self.assertRaisesRegex(InstallerError, message):
+                        player_build.install(root, root / 'game', root / 'MAG', root / 'cache', retail_target=requested)
+                    locate.assert_not_called(); locate_v212.assert_not_called()
+                self.assertFalse((root / 'MAG').exists())
 
     def setUp(self):
         # No test downloads the pinned Rust toolchain; each sees where the build would get it.

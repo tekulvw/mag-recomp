@@ -1,17 +1,26 @@
 # Retail 2.12 branch foundation
 
-The combined main-integration candidate is PR429. Installer kits default to
-retail v1.0 on every platform, releases included (the live service speaks v1.0's
-protocol, 1740; 2.12 speaks 1793); 2.12 kits are explicit previews
-(`retail_target=retail-v2.12`) and the player chooses 2.12 explicitly. The following historical foundation describes how the branch was
-isolated; current runtime authority is [the reviewed runtime record](v212-reviewed-runtime.md).
+**Windows retail 2.12 is a supported release target.** Release kits follow a
+per-platform table (`.github/scripts/check_release_kit_targets.py`): Windows ships
+retail 2.12, and macOS and Linux ship retail v1.0. A tagged build must match it
+exactly, unless the maintainer sets `allow_preview_release_target`. The two versions
+speak different online protocols: v1.0 speaks 1740, and 2.12 speaks 1793. Windows 2.12
+players therefore use a separate public 2.12 server world, and v1 live stays on
+`play.magtest.online`. The Windows installer starts on retail 2.12. It moves an
+existing retail v1.0 MAG to 2.12 through a guided update, which keeps `home/`, logs and
+the previous version (Go back). The player supplies the 2.12 inputs: the disc edition
+base and the official update PKG and four PSARCs
+([preparation guide](retail-v2.12-preparation.md#inputs)). macOS and Linux 2.12 stay
+unqualified and are not release targets. The combined main-integration candidate was
+PR429. The following historical foundation describes how the branch was isolated;
+current runtime authority is [the reviewed runtime record](v212-reviewed-runtime.md).
 The reviewed disc-protection runtime is `13d8e43ad1bc5cdca33d0270b007709da278c11a`
 (merged SDK PR212). Installer-built Windows tests passed required-ticket protocol1793
 unlinked refusal → normal link with the same installation → native creation/login →
 separate saved-character relogin. All450 original base/additional-package files
 remained unchanged, with no restaging. Writable HDD1 cache placement was then
-corrected to `home/hdd1`; its final native recheck and a current-package gameplay
-regression remain pending. No release or production-server cutover is implied.
+corrected to `home/hdd1`. The v1 live server is not cut over: 2.12 uses its own
+server world.
 
 
 Development of BCUS98110 2.12 takes place on `codex/retail-v2.12`. The intended
@@ -19,8 +28,9 @@ outcome is a full switch once the new build works. Permanent player-facing
 dual-version support is not the goal. Temporary target selection keeps the
 working v1.0 baseline separate while the new port is prepared and audited.
 
-The supported default remains retail v1.0. The 2.12 branch now has an explicit
-experimental native build, with separate original-code modules and source-bound
+Retail v1.0 remains the default on macOS and Linux and for the source build
+(CMake). The 2.12 build, the Windows release target, has separate original-code
+modules and source-bound
 launcher adapters. Its launcher and engine compile and link. The original launcher has completed
 authentication, all four patch-level checks and its engine-spawn request against
 an isolated protocol-1793 server. Private native lab runs have since exercised
@@ -842,8 +852,11 @@ Build completion and direct packaging check the receipt against the selected
 engine lift, its generated output hashes, coherent review and, with controls,
 the exact controls hook/tool/base-lift identities and linked native/Rust source
 capabilities. A baseline engine receipt cannot advertise controls in the packaged
-build options. Receipts continue to identify the target as experimental and
-unverified; these checks do not grant runtime acceptance.
+build options. The generated lift receipts (and `runtime.json`) still carry
+`experimental: true` and `not_runtime_verified: true` as their scope markers, because the
+launcher handoff and the packaged supervisors check those exact fields. The player-facing
+kit manifest (`player-build.json`) and the installer's labels no longer mark Windows 2.12
+experimental.
 
 The recipe alone does not establish a working packaged account/settings path.
 2.12 reads its authoritative settings from the HDD TPPS archive rather than the

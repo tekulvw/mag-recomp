@@ -40,7 +40,14 @@ Report reproducible bugs as [GitHub issues](https://github.com/tekulvw/mag-recom
 | `docs/` | SPU batch preparation, the clean-room reimplementation method, and [development notes](docs/development/README.md) on workflow, the SDK fork, run verification and performance |
 | `installer/` | One-button installer that runs the whole build on your machine from your own copy |
 
-Installers default to retail v1.0 on every platform, including every release: the live service speaks v1.0's online protocol. Retail 2.12 is an explicit, experimental opt-in (a maintainer-built preview kit, then **Retail 2.12** in the installer or `--target retail-v2.12`); nothing moves an existing v1.0 install to it unasked. Unrecognized or modified game inputs are refused. See the [2.12 qualification notes](docs/retail-v2.12-branch.md) and [local preparation guide](docs/retail-v2.12-preparation.md).
+Release installers build **retail 2.12 on Windows** and **retail v1.0 on macOS and Linux**. Each installer holds the build kit for its one version. Windows 2.12 players play on a separate public 2.12 server world; v1.0 players stay on `play.magtest.online`. Run on a folder that holds a retail v1.0 MAG, the Windows installer moves it to 2.12 through a guided update. That update keeps your saves, settings, logs and the previous version (**Go back**).
+
+Retail 2.12 needs these files of your own, beyond the v1.0 disc and firmware:
+
+- the official update PKG `UP9000-BCUS98110_00-MAGPATCH00000001-A0212-V0100-PE.pkg`;
+- the four patch PSARCs.
+
+**Prepare 2.12** in the installer checks them and builds a separate data folder. You then decrypt three updated executables with your own RPCS3. The [local preparation guide](docs/retail-v2.12-preparation.md) lists every file with its size and hash. Unrecognized or modified game inputs are refused. See also the [2.12 qualification notes](docs/retail-v2.12-branch.md).
 
 ## Status
 
@@ -52,8 +59,9 @@ Installer-built MAG has been tested on three systems:
 - **Linux** (x86_64, Vulkan; tested on Ubuntu 24.04): signs in, plays the Training mission and has
   joined online matches on a community server.
 
-Online play needs a compatible community server, which is not part of this repository. MAG connects
-to `play.magtest.online` by default. The game is not complete: rendering has known gaps, audio
+Online play needs a compatible community server, which is not part of this repository. Retail v1.0
+MAG connects to `play.magtest.online` by default; Windows retail 2.12 connects to the separate 2.12
+server world. The game is not complete: rendering has known gaps, audio
 stutters, performance work is ongoing, and frame rates vary by system.
 
 ## Building
@@ -64,7 +72,9 @@ then build the launcher and engine with CMake.
 
 The [installer](installer/README.md) does all of that for you: choose your game folder and an
 installation folder, click **Build MAG**, and it downloads pinned build tools, runs every step on
-your computer and packages the result. Download it from a release.
+your computer and packages the result. Download it from a release. MAG's in-app updater stays
+inactive until the project's signing keys are published, so download each new installer by hand.
+Run it on your existing MAG folder to update that folder in place.
 
 MAG has a [settings window](docs/player-settings.md) for the game server, player name, account,
 display and controls on every system: press **F10** while playing. It also
@@ -86,6 +96,10 @@ and build tools.
    `PS3_GAME/USRDIR/run/mag/ps3/game.psarc.sdat` must be the unmodified disc file: copies that were
    modded, patched for a server, or taken from an emulator's installed game are refused, because
    MAG itself applies your server choice to it.
+   **On Windows** (retail 2.12), click **Prepare 2.12…** and choose that disc folder and the folder
+   holding the 2.12 update PKG and four patch PSARCs. Then decrypt the three files the installer
+   names with RPCS3 and choose the prepared folder; see
+   [Retail 2.12](installer/README.md#retail-212-windows).
 3. **Click Build MAG.** It takes a while (most of an hour or more) and needs about 20 GB of free space. If it stops, **Retry build**
    continues where it left off.
 4. **First launch.** The installer's output is not signed, so the system asks once:
@@ -104,7 +118,8 @@ and build tools.
      can play online.
    - **macOS, once MAG starts:** if macOS asks for a permission for MAG, choose **Allow**.
 5. **Choose your player name.** You need one to play online. The server is already set
-   (`play.magtest.online`); change it only if you were given another.
+   (`play.magtest.online` for v1.0, the 2.12 server world for Windows retail 2.12); change it only
+   if you were given another.
    - Start `MAG.app` (macOS), `MAG.exe` (Windows) or `./MAG` from the MAG folder (Linux). The
      **MAG Settings** window opens before the game, at every launch: fill in **Player name** (and
      **Game server** if needed), or click **Link Account…** to play with your magtest.online
@@ -176,8 +191,8 @@ Versions follow [Semantic Versioning](https://semver.org/) and are managed by
 [release-please](https://github.com/googleapis/release-please) from Conventional Commit messages; see
 [CHANGELOG.md](CHANGELOG.md) once the first release is cut. There are no prebuilt game binaries,
 because any build of the game contains code generated from it. Each release carries only the source
-and the installers for macOS (Apple Silicon) and Windows (x86_64), which CI builds from that release's
-source. An installer contains tooling and source only (this repository's and the pinned ps3recomp
+and the installers for macOS (Apple Silicon, retail v1.0), Windows (x86_64, retail 2.12) and Linux
+(x86_64, retail v1.0), which CI builds from that release's source. An installer contains tooling and source only (this repository's and the pinned ps3recomp
 SDK's); it builds the game on your machine from your own copy.
 
 ## Contributing
