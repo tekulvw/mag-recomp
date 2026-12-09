@@ -110,7 +110,8 @@ preparation is usable separately. The installer-built Windows candidate has pass
 required-ticket launcher/engine authentication, native character creation/login and
 saved-character relogin without changing any original game file. Final Windows
 cache-placement and gameplay checks are tracked in the [2.12 notes](../docs/retail-v2.12-branch.md).
-macOS/Linux native 2.12 acceptance and voice remain unqualified.
+macOS/Linux native 2.12 acceptance remains unqualified. [Voice chat](#voice-chat) on 2.12 is
+offered on Windows only ([voice-chat-v212.md](../docs/voice-chat-v212.md)).
 
 A 2.12 package keeps both updated executable ELFs, the primary PACE PRX and the
 original-subset installation receipt locally for later rebuilds. Updates stage
@@ -415,7 +416,9 @@ Your choice is remembered for later builds on this computer (in `preferences.jso
 installer's cache folder, beside the [compile job count](#compile-jobs)), so building again for a
 new MAG version keeps voice chat until you untick the box. Once MAG is built, turn voice chat on in
 MAG Settings → General → **Voice** ([player-settings.md](../docs/player-settings.md#voice)) and hold
-**K** in a match to talk.
+**K** in a match to talk. For the retail 2.12 target the box (and `--voice`) is offered on Windows
+only; on macOS and Linux a 2.12 build stays without voice chat and refuses `--voice` or
+`MAG_VOICE=1` ([voice-chat-v212.md](../docs/voice-chat-v212.md)).
 
 From a terminal, `build --voice` (or `--no-voice`) does the same and is remembered too. Setting
 `MAG_VOICE=1` in the installer's environment also turns it on (and `MAG_VOICE=0` off) for that build

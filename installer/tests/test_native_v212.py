@@ -182,6 +182,38 @@ class NativeV212Tests(unittest.TestCase):
             with self.subTest(config=config), self.assertRaises(InstallerError):
                 native_v212.validate_options(config)
 
+    def test_voice_builds_only_on_windows_with_opus_argument_and_option_together(self):
+        # docs/voice-chat-v212.md: 2.12 voice chat is qualified on Windows only.
+        voice = {'opus': {'root': '/managed/prefix-opus'}, 'cmake_args': ['-DMAG_VOICE=ON'],
+                 'build_options': {'voice': True}}
+        windows = {'ffmpeg': {'include': '/headers'}, 'msvc': {'clang_cl': 'clang-cl'}}
+        native_v212.validate_options({**windows, **voice})
+        native_v212.validate_options({**windows, 'build_options': {'voice': False}})
+        for host in ({'host': 'linux-x86_64'}, {'host': 'macos-arm64'}, {}):
+            with self.subTest(host=host), self.assertRaisesRegex(InstallerError, 'Windows only'):
+                native_v212.validate_options({'ffmpeg': {'include': '/headers'}, **host, **voice})
+        for missing in ('opus', 'cmake_args', 'build_options'):
+            partial = {key: value for key, value in voice.items() if key != missing}
+            with self.subTest(missing=missing), self.assertRaisesRegex(InstallerError, 'together'):
+                native_v212.validate_options({**windows, **partial})
+
+    def test_windows_voice_plan_passes_voice_and_opus_to_both_images(self):
+        config = {'retail_target': TARGET, 'python': 'python', 'cmake': 'cmake', 'ninja': 'ninja',
+                  'msvc': {'clang_cl': 'clang-cl'}, 'managed_prefix': '/deps',
+                  'opus': {'root': '/managed/prefix-opus'}, 'cmake_args': ['-DMAG_VOICE=ON'],
+                  'build_options': {'voice': True, 'game_controls': False},
+                  'ffmpeg': {'include': '/headers', **{k: f'/{k}' for k in ('avcodec', 'avformat', 'avutil', 'swscale')}}}
+        plan = {step['id']: step['argv'] for step in native_recipe.build_plan(config, ROOT)}
+        for name in ('launcher', 'engine'):
+            # The launcher image's settings window shows the Voice rows; only the engine links Opus.
+            self.assertIn('-DMAG_VOICE=ON', plan['configure-' + name])
+            self.assertIn('-DMAG_OPUS_ROOT=/managed/prefix-opus', plan['configure-' + name])
+        without = {key: value for key, value in config.items() if key not in ('opus', 'cmake_args')}
+        plan = {step['id']: step['argv'] for step in native_recipe.build_plan(
+            {**without, 'build_options': {'voice': False, 'game_controls': False}}, ROOT)}
+        for name in ('launcher', 'engine'):
+            self.assertFalse(any('MAG_VOICE' in arg or 'MAG_OPUS' in arg for arg in plan['configure-' + name]))
+
     def test_recipe_receipt_binds_prepared_controls_and_current_source(self):
         from tools.v212_controls_hooks import ELF_SHA256, LIFTER_REVISION
         with tempfile.TemporaryDirectory() as tmp:

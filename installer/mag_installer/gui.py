@@ -11,7 +11,7 @@ import threading
 import time
 
 from .console import write_line
-from .model import InstallerError, Profile
+from .model import InstallerError, Profile, host_key
 from .safety import Cancellation, Cancelled
 from . import ux
 from .player_build import BUILD_SUFFIX
@@ -139,6 +139,14 @@ class WizardController:
             self.cancel()
             return False
         return True
+
+
+def _v212_voice_host():
+    """Whether this computer may build 2.12 with voice chat (Windows only, docs/voice-chat-v212.md)."""
+    try:
+        return host_key() == 'windows-x86_64'
+    except InstallerError:
+        return False
 
 
 def visible_progress_event(event):
@@ -528,6 +536,9 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
 
     def is_v212():
         return not synthetic and selected_target == _V212_LABEL
+    def voice_offered():
+        # Voice chat for 2.12 is qualified on Windows only (docs/voice-chat-v212.md).
+        return not is_v212() or _v212_voice_host()
     guide_text=guide_status=None
     checks={}
     if synthetic:
@@ -672,6 +683,8 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
         source.set(chosen_sources[selected_target])
         source_label.configure(text='Prepared 2.12 folder' if is_v212() else 'Game folder')
         shown, hidden = (decrypted_widgets + package_widgets, voice_widgets) if is_v212() else (voice_widgets, decrypted_widgets + package_widgets)
+        if is_v212() and voice_offered():
+            shown, hidden = shown + voice_widgets, [widget for widget in hidden if widget not in voice_widgets]
         for widget in shown:
             widget.grid()
         for widget in hidden:
@@ -757,6 +770,9 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
             remembered=plan.get('remembered') or {}
             if not packages.get().strip() and remembered.get('package_folder'):
                 packages.set(remembered['package_folder'])
+            options=plan.get('options') or {}
+            if voice is not None and voice_offered() and isinstance(options.get('voice'),bool):
+                voice.set(options['voice']);voice_initial=options['voice']
             return
         remembered=plan.get('remembered') or {}
         filled=False
@@ -777,7 +793,7 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
             if plan:
                 controller.start(source.get().strip(),Path(parent.get()).expanduser(),ux.default_cache(),update=True,
                                  jobs=controller.jobs_request(jobs.get(),jobs_choice['default']),
-                                 voice=(voice.get() if not is_v212() and voice.get()!=voice_initial else None),
+                                 voice=(voice.get() if voice_offered() and voice.get()!=voice_initial else None),
                                  firmware=firmware.get().strip() or None, **options)
                 progress.start(12);refresh();return
             if is_v212() and not source.get().strip():
@@ -790,7 +806,7 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
             else:
                 controller.start(Path(source.get()).expanduser(),Path(parent.get()).expanduser(),ux.default_cache(),retry=controller.has_journal(Path(parent.get()).expanduser()),
                                  jobs=controller.jobs_request(jobs.get(),jobs_choice['default']),
-                                 voice=(voice.get() if not is_v212() and voice.get()!=voice_initial else None),
+                                 voice=(voice.get() if voice_offered() and voice.get()!=voice_initial else None),
                                  firmware=firmware.get().strip() or None, **options)
             progress.start(12);refresh()
         except (InstallerError,OSError) as exc:status.set(str(exc))
