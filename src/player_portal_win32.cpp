@@ -173,7 +173,7 @@ extern "C" int mag_portal_link_dialog(const wchar_t *settings_file, const wchar_
     }
     const std::string portal = portal_of(settings);
     if (portal.empty()) {
-        MessageBoxW(nullptr, L"No account portal applies to this server. Linking works with play.magtest.online, or with portal_url in the settings file.",
+        MessageBoxW(nullptr, L"No account portal applies to this server. Linking works with " MAG_DEFAULT_SERVER_HOST L", or with portal_url in the settings file.",
                     L"MAG", MB_OK | MB_ICONINFORMATION);
         return 0;
     }

@@ -18,7 +18,7 @@ static id invalid(NSError **error, NSString *message) {
 }
 
 NSDictionary *MAGSettingsDefaults(void) {
-    return @{@"schema_version":@1, @"server_address":@"play.magtest.online", @"tcp_port":@0, @"udp_port":@0,
+    return @{@"schema_version":@1, @"server_address":@MAG_DEFAULT_SERVER_HOST, @"tcp_port":@0, @"udp_port":@0,
              @"display_mode":@"windowed", @"output_width":@1280, @"output_height":@720,
              @"render_scale":@100, @"anti_aliasing":@"off", @"player_name":@""};
 }

@@ -95,6 +95,14 @@ class PackageInputs:
         return ''.join(f'#define {name} {literal}\n' for name, literal in literals.items())
 
 
+def supervisor_definitions(config_text):
+    """Preprocessor definitions for every source a supervisor compiles, from its rendered
+    supervisor_config.h. A 2.12 supervisor's shared sources (the settings, portal and report code)
+    build as the 2.12 engine's do, with MAG_RETAIL_V212, so they name the 2.12 world's server
+    (src/player_servers.h); a v1.0 supervisor gets none, as before."""
+    return ('MAG_RETAIL_V212=1',) if '#define MAG_TARGET_V212 ' in config_text else ()
+
+
 def _installation(inputs, workspace, token):
     from .native_package import _ordinary, _digest
     from .native_v212 import validate_installation_receipt
