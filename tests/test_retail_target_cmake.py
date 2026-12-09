@@ -1,7 +1,6 @@
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -45,19 +44,11 @@ class RetailTargetCmakeTests(unittest.TestCase):
                 self.assertIn('not ported', result.stderr)
 
     def test_v212_accepts_the_input_engine_and_qualified_controls(self):
-        cases = [['-DMAG_INPUT_RUST=ON']]
-        if sys.platform != 'darwin':
-            cases.append(['-DMAG_INPUT_RUST=ON', '-DMAG_GAME_CONTROLS=ON'])
-        for extra in cases:
+        # Every host, macOS included: its desktop capture comes with MAG Settings.
+        for extra in (['-DMAG_INPUT_RUST=ON'], ['-DMAG_INPUT_RUST=ON', '-DMAG_GAME_CONTROLS=ON']):
             with self.subTest(extra=extra):
                 result = self.configure_guard('retail-v2.12', experimental=True, extra=extra)
                 self.assertEqual(result.returncode, 0, result.stderr)
-
-    @unittest.skipUnless(sys.platform == 'darwin', 'macOS host check')
-    def test_v212_controls_refuse_the_macos_capture(self):
-        result = self.configure_guard('retail-v2.12', experimental=True, extra=['-DMAG_GAME_CONTROLS=ON'])
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('Windows or Linux desktop', result.stderr)
 
     def test_v212_accepts_image_agnostic_voice(self):
         result = self.configure_guard('retail-v2.12', experimental=True, extra=['-DMAG_VOICE=ON'])

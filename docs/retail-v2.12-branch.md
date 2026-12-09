@@ -830,7 +830,7 @@ before a player build may select it.
 | Extension | 2.12 status |
 | --- | --- |
 | Voice (`MAG_VOICE`, [voice-chat.md](voice-chat.md)) | Accepted. It is the same HLE cellVoice service, and 2.12 imports the same thirteen voice functions. Push to talk needs the controls adapter: with `MAG_GAME_CONTROLS` it is on K as on v1.0, otherwise a 2.12 voice build is receive-only (and the lab modes). Off by default. The installer offers it for 2.12 on Windows only; macOS and Linux 2.12 builds refuse it. 2.12 changed the relay group numbers and the talk-channel message number, so the server's relay needs its 2.12 numbering ([voice-chat-v212.md](voice-chat-v212.md)). A two-client 2.12 game run is still to come. |
-| Game controls, Rust input (`MAG_GAME_CONTROLS`, `MAG_INPUT_RUST`) | The explicit experimental installer target enables the qualified Windows/Linux adapter with managed Rust and a separate `mage_g-controls` lift prepared by `tools/v212_controls_hooks.py`. `MAG_GAME_CONTROLS=0` at installer build time omits the adapter and Rust toolchain. macOS 2.12 controls remain unavailable and an explicit request fails before tool acquisition. The [2.12 controls table and seams](native-controls.md) retain their documented platform/gameplay limits; HUD routes, aim assist and button prompts stay native. CMake's option remains off by default. Offline recipe checks do not establish live gameplay, authentication or performance acceptance. |
+| Game controls, Rust input (`MAG_GAME_CONTROLS`, `MAG_INPUT_RUST`) | The explicit experimental installer target enables the adapter with managed Rust and a separate `mage_g-controls` lift prepared by `tools/v212_controls_hooks.py`, on Windows, Linux and macOS (whose desktop capture comes with MAG Settings, as on v1.0). `MAG_GAME_CONTROLS=0` at installer build time omits the adapter and Rust toolchain. macOS 2.12 controls are built from the same seams and table; they still need a live Mac game run. The [2.12 controls table and seams](native-controls.md) retain their documented platform/gameplay limits; HUD routes, aim assist and button prompts stay native. CMake's option remains off by default. Offline recipe checks do not establish live gameplay, authentication or performance acceptance. |
 | Native Edge geometry, render adapter and frontend | Rejected: address-bound. |
 | `MAG_EXTENSIONS`, v1 lift hooks | Rejected. |
 | `MAG_TRACE_FRONTEND` | Ported with its own 2.12 seam table (below). |
@@ -862,7 +862,7 @@ The recipe alone does not establish a working packaged account/settings path.
 2.12 reads its authoritative settings from the HDD TPPS archive rather than the
 v1 disc archive. Target-specific settings, ticket application and an effective
 HDD overlay need their own source and live verification before claiming normal
-online-player readiness. macOS capture support and sustained real-match
+online-player readiness. A live macOS run of its settings and capture, and sustained real-match
 performance acceptance remain separate work.
 
 ## Frontend screen and event trace

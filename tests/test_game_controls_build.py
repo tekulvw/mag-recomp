@@ -143,6 +143,19 @@ class GameControlsBuild(unittest.TestCase):
         names = {Path(entry).name for entry in self.report()['sources'].split(';')}
         self.assertNotIn('mag_game_controls_settings_none.cpp', names, 'v1.0 has its settings window')
 
+    def test_v212_macos_capture_comes_with_its_player_settings(self):
+        # macOS 2.12: MAG Settings (cmake/MagPlayerSettings.cmake) brings the desktop backend, its
+        # SDK seams and the settings seams, as on v1.0; this module adds only the key-name source.
+        self.record_v212()
+        self.configure('-DMAG_GAME_CONTROLS=ON', '-DMAG_INPUT_RUST=ON', '-DMAG_RETAIL_V212=TRUE',
+                       '-DMAG_GAME_CONTROLS_DESKTOP=macos')
+        report = self.report()
+        names = {Path(entry).name for entry in report['sources'].split(';')}
+        self.assertIn('mag_game_controls_adapter.cpp', names)
+        self.assertIn('player_prompt_labels_macos.mm', names)
+        self.assertFalse(names & (self.DESKTOP_BACKENDS | {'mag_game_controls_settings_none.cpp'}))
+        self.assert_sdk_untouched(report)
+
     def test_v1_build_ignores_a_v212_record(self):
         self.record_v212()
         self.assertIn('--stage controls',

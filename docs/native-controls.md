@@ -474,8 +474,9 @@ Differences in behaviour, all of them fail-closed toward the native path:
   lifted above the threshold.
 - **Sprint pitch damage** has no register holding the actor (3.1); the observed sprint pitch rate
   scope already names it.
-- Builds: Windows and Linux only. The macOS desktop capture comes with MAG Settings, which the 2.12
-  build does not have yet, so configuring `MAG_GAME_CONTROLS` there fails.
+- Builds: Windows, Linux and macOS. The macOS desktop capture comes with MAG Settings, which the
+  macOS 2.12 build has, as v1.0 does (`cmake/MagPlayerSettings.cmake`); the seams and the 2.12 table
+  above are the same on every host.
 
 ## 3. Seams
 

@@ -46,9 +46,8 @@ def validate_options(config):
             raise InstallerError('Voice chat for retail-v2.12 is qualified on Windows only')
         if not ('opus' in config and voice_option and voice_cmake):
             raise InstallerError('A 2.12 voice build needs the pinned Opus, -DMAG_VOICE=ON and the voice build option together')
+    # Keyboard and mouse controls: every player host has a desktop capture (macOS: with MAG Settings).
     controls = bool(config.get('game_controls'))
-    if controls and not ('msvc' in config or config.get('host') in ('windows-x86_64', 'linux-x86_64')):
-        raise InstallerError('Retail 2.12 game controls require the Windows or Linux desktop capture')
     if isinstance(options, dict) and 'game_controls' in options and options['game_controls'] != controls:
         raise InstallerError('The 2.12 game_controls build option must match its managed controls toolchain')
 
