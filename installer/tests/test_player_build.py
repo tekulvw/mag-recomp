@@ -436,8 +436,8 @@ class PlayerBuildTests(unittest.TestCase):
     def test_x86_level_override_reaches_the_build_settings(self):
         self.assertEqual(self.linux_route({'MAG_X86_LEVEL': 'baseline'})['cmake_args'], ['-DMAG_X86_LEVEL=baseline'])
 
-    def test_v212_windows_and_linux_default_to_managed_controls(self):
-        for host in ('windows-x86_64', 'linux-x86_64'):
+    def test_v212_every_host_defaults_to_managed_controls(self):
+        for host in ('windows-x86_64', 'linux-x86_64', 'macos-arm64'):
             with self.subTest(host=host):
                 settings = self.v212_route({}, host)
                 self.assertEqual(settings['game_controls'], RUST)
@@ -449,13 +449,11 @@ class PlayerBuildTests(unittest.TestCase):
                 self.assertFalse(settings['build_options']['game_controls'])
                 self.rust.assert_not_called()
 
-    def test_v212_macos_keeps_controls_off_and_validates_overrides(self):
-        self.assertNotIn('game_controls', self.v212_route({}, 'macos-arm64'))
+    def test_v212_controls_switch_is_validated_on_every_host(self):
         for host in ('macos-arm64', 'windows-x86_64', 'linux-x86_64'):
             with self.subTest(host=host), self.assertRaisesRegex(InstallerError, 'MAG_GAME_CONTROLS must be 0 or 1'):
                 self.v212_route({'MAG_GAME_CONTROLS': 'invalid'}, host)
-        with self.assertRaisesRegex(InstallerError, 'Windows or Linux'):
-            self.v212_route({'MAG_GAME_CONTROLS': '1'}, 'macos-arm64')
+        self.assertEqual(self.v212_route({'MAG_GAME_CONTROLS': '1'}, 'macos-arm64')['game_controls'], RUST)
 
     def v212_route(self, environ, host):
         from contextlib import ExitStack

@@ -150,7 +150,7 @@ class NativeV212Tests(unittest.TestCase):
                   'build_options': {'game_controls': True, 'voice': False},
                   'ffmpeg': {'include': '/headers', **{k: f'/{k}' for k in ('avcodec', 'avformat', 'avutil', 'swscale')}}}
         for host in ({'host': 'linux-x86_64', 'linux_toolchain': {'cc': '/cc', 'cxx': '/cxx'}},
-                     {'msvc': {'clang_cl': 'clang-cl'}, 'managed_prefix': '/deps'}):
+                     {'msvc': {'clang_cl': 'clang-cl'}, 'managed_prefix': '/deps'}, {'host': 'macos-arm64'}):
             with self.subTest(host=host):
                 native_v212.validate_options({**config, **host})
                 plan = {step['id']: step['argv'] for step in native_recipe.build_plan({**config, **host}, ROOT)}
@@ -169,12 +169,17 @@ class NativeV212Tests(unittest.TestCase):
                 self.assertIn('-DRECOMP_DIR=' + cmake_path(ROOT / 'generated/retail-v2.12/EBOOT'),
                               plan['configure-launcher'])
 
-    def test_controls_options_require_managed_tools_and_a_supported_host(self):
+    def test_controls_options_require_managed_tools_on_every_host(self):
         base = {'ffmpeg': {'include': '/headers'}}
         tools = {'cargo': '/managed/cargo', 'rustc': '/managed/rustc'}
+        # macOS (no host key, or macos-arm64), Linux and Windows all have a desktop capture.
+        for host in ({}, {'host': 'macos-arm64'}, {'host': 'linux-x86_64'}, {'msvc': {'clang_cl': 'clang-cl'}}):
+            with self.subTest(host=host):
+                native_v212.validate_options({**base, **host, 'game_controls': tools,
+                                              'build_options': {'game_controls': True}})
         for config in ({**base, 'host': 'linux-x86_64', 'build_options': {'game_controls': True}},
-                       {**base, 'game_controls': tools},
-                       {**base, 'host': 'macos-arm64', 'game_controls': tools},
+                       {**base, 'build_options': {'game_controls': True}},
+                       {**base, 'game_controls': tools, 'build_options': {'game_controls': False}},
                        {**base, 'host': 'linux-x86_64', 'game_controls': tools,
                         'build_options': {'game_controls': False}},
                        {**base, 'host': 'linux-x86_64', 'game_controls': tools,
