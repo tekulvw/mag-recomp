@@ -252,7 +252,9 @@ extern "C" int mag_player_settings_prepare(void) {
     }
     if (!settings.server_address.empty()) {
         auto result = mag::create_server_overlay(path_variable(game_root_variable), owned / server_folder,
-                                                 {settings.server_address, settings.tcp_port, settings.udp_port,
+                                                 {settings.server_address,
+                                                  mag::maps_tcp_port(settings.server_address, settings.tcp_port),
+                                                  settings.udp_port,
                                                   !settings.ticket_file.empty()}, member_sha256);
         if (result.status == mag::OverlayStatus::Ready) {
             // Keep the installed files intact; only this target's settings archive is replaced.

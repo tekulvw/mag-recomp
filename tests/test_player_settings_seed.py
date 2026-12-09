@@ -119,6 +119,50 @@ class PlayerSettingsSeedTests(unittest.TestCase):
         # The v1.0 server is not the 2.12 build's.
         self.assertEqual(values['portal_v1'], '')
 
+    def maps_port(self, build, server, port=0):
+        return int(self.run_driver(build, 'maps-port', server, port)['tcp_port'])
+
+    def test_maps_ports_are_named_once(self):
+        text = (ROOT / 'src/player_servers.h').read_text()
+        ports = dict(re.findall(r'#define (MAG_SERVER_MAPS_PORT_V\w+) (\d+)', text))
+        self.assertEqual(ports, {'MAG_SERVER_MAPS_PORT_V1': '10073', 'MAG_SERVER_MAPS_PORT_V212': '11073'})
+        self.assertEqual(self.run_driver('v1', 'defaults')['default_maps_port'], '10073')
+        self.assertEqual(self.run_driver('v212', 'defaults')['default_maps_port'], '11073')
+
+    def test_v1_build_connects_on_the_game_default_port(self):
+        # 0 is the game's own default (10073): a v1.0 launch writes no port, as before.
+        for server in (V1_HOST, V212_HOST, 'test.magtest.online', '127.0.0.1', ''):
+            self.assertEqual(self.maps_port('v1', server), 0, server)
+        self.assertEqual(self.maps_port('v1', V1_HOST, 10075), 10075)
+
+    def test_212_build_connects_to_its_world_on_the_shifted_port(self):
+        self.assertEqual(self.maps_port('v212', V212_HOST), 11073)
+        self.assertEqual(self.maps_port('v212', ' PLAY212.MagTest.Online '), 11073)
+        # The player's own port always wins, on the public world too.
+        self.assertEqual(self.maps_port('v212', V212_HOST, 10073), 10073)
+        self.assertEqual(self.maps_port('v212', V212_HOST, 12345), 12345)
+        # Any other server (a test server, the v1.0 world, an address) keeps its own port or the game's.
+        for server in ('test.magtest.online', V1_HOST, '127.0.0.1', ''):
+            self.assertEqual(self.maps_port('v212', server), 0, server)
+        self.assertEqual(self.maps_port('v212', 'test.magtest.online', 10075), 10075)
+        # The ticket audience stays the bare host.
+        self.assertEqual(self.run_driver('v212', 'defaults')['ticket_audience'], V212_HOST)
+
+    def test_212_settings_with_a_port_keep_it(self):
+        self.own.mkdir()
+        for saved, port in ((0, '11073'), (12345, '12345')):
+            (self.own / 'settings.json').write_text(json.dumps({'server_address': V212_HOST, 'tcp_port': saved,
+                                                                'player_name': 'Rook_7'}))
+            self.assertEqual(self.run_driver('v212', 'launch-port', self.own / 'settings.json')['tcp_port'], port)
+        (self.own / 'settings.json').write_text(json.dumps({'server_address': 'test.magtest.online', 'tcp_port': 0,
+                                                            'player_name': 'Rook_7'}))
+        self.assertEqual(self.run_driver('v212', 'launch-port', self.own / 'settings.json')['tcp_port'], '0')
+
+    def test_launch_connects_on_the_resolved_port(self):
+        # The launch hands the overlay the resolved port, never the raw setting.
+        source = (ROOT / 'src/player_settings_portable.cpp').read_text()
+        self.assertIn('mag::maps_tcp_port(settings.server_address, settings.tcp_port)', source)
+
     def test_controls_catalog_revision_matches_the_controls_code(self):
         catalog = (ROOT / 'src/game_controls/mag_game_controls_catalog.h').read_text()
         revision = int(re.search(r'MagGameControlsCatalogRevision = (\d+);', catalog).group(1))
@@ -149,6 +193,8 @@ class PlayerSettingsSeedTests(unittest.TestCase):
         # The 2.12 world's server, never the v1.0 one; nothing that belonged to the v1.0 server or renderer.
         self.assertEqual(seeded['server_address'], V212_HOST)
         self.assertEqual((seeded['tcp_port'], seeded['udp_port']), (0, 0))
+        # With no port of its own, the launch connects to the 2.12 world's MAPS port.
+        self.assertEqual(self.run_driver('v212', 'launch-port', self.own / 'settings.json')['tcp_port'], '11073')
         for dropped in ('ticket_file', 'portal_url', 'render_scale', 'anti_aliasing'):
             self.assertNotIn(dropped, seeded)
         # The player's identity and own choices stay.
