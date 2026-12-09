@@ -40,7 +40,7 @@ Report reproducible bugs as [GitHub issues](https://github.com/tekulvw/mag-recom
 | `docs/` | SPU batch preparation, the clean-room reimplementation method, and [development notes](docs/development/README.md) on workflow, the SDK fork, run verification and performance |
 | `installer/` | One-button installer that runs the whole build on your machine from your own copy |
 
-Release installers build **retail 2.12 on Windows** and **retail v1.0 on macOS and Linux**. Each installer holds the build kit for its one version. Windows 2.12 players play on a separate public 2.12 server world; v1.0 players stay on `play.magtest.online`. Run on a folder that holds a retail v1.0 MAG, the Windows installer moves it to 2.12 through a guided update. That update keeps your saves, settings, logs and the previous version (**Go back**).
+Release installers build **retail 2.12 on Windows** and **retail v1.0 on macOS and Linux**. Each installer holds the build kit for its one version. Windows 2.12 players play on a separate public 2.12 server world, `play212.magtest.online`; v1.0 players stay on `play.magtest.online`. Run on a folder that holds a retail v1.0 MAG, the Windows installer moves it to 2.12 through a guided update. That update keeps your saves, settings, logs and the previous version (**Go back**).
 
 Retail 2.12 needs these files of your own, beyond the v1.0 disc and firmware:
 
@@ -60,8 +60,8 @@ Installer-built MAG has been tested on three systems:
   joined online matches on a community server.
 
 Online play needs a compatible community server, which is not part of this repository. Retail v1.0
-MAG connects to `play.magtest.online` by default; Windows retail 2.12 connects to the separate 2.12
-server world. The game is not complete: rendering has known gaps, audio
+MAG connects to `play.magtest.online` by default; Windows retail 2.12 connects to its own world,
+`play212.magtest.online`. The game is not complete: rendering has known gaps, audio
 stutters, performance work is ongoing, and frame rates vary by system.
 
 ## Building
@@ -118,7 +118,7 @@ and build tools.
      can play online.
    - **macOS, once MAG starts:** if macOS asks for a permission for MAG, choose **Allow**.
 5. **Choose your player name.** You need one to play online. The server is already set
-   (`play.magtest.online` for v1.0, the 2.12 server world for Windows retail 2.12); change it only
+   (`play.magtest.online` for v1.0, `play212.magtest.online` for Windows retail 2.12); change it only
    if you were given another.
    - Start `MAG.app` (macOS), `MAG.exe` (Windows) or `./MAG` from the MAG folder (Linux). The
      **MAG Settings** window opens before the game, at every launch: fill in **Player name** (and

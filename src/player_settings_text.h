@@ -18,6 +18,7 @@
  *   error line, display confirmation (15 s), separator, footer: status, Cancel, Apply, Play MAG
  * The segments and everything from the error line down stay in place; when the window would be
  * taller than its screen's work area, the page between them scrolls. */
+#include "player_servers.h"
 
 #define MAG_SETTINGS_TITLE "MAG Settings"
 #define MAG_SETTINGS_PREVIEW_TITLE "MAG Display Preview"
@@ -55,7 +56,7 @@
 #define MAG_SETTINGS_ACCOUNT_LINK "Link Account…"
 #define MAG_SETTINGS_ACCOUNT_UNLINK "Unlink"
 #define MAG_SETTINGS_ACCOUNT_CANCEL "Cancel"
-#define MAG_SETTINGS_ACCOUNT_NO_PORTAL "Accounts are for play.magtest.online"
+#define MAG_SETTINGS_ACCOUNT_NO_PORTAL "Accounts are for " MAG_DEFAULT_SERVER_HOST
 #define MAG_SETTINGS_ACCOUNT_SIGN_IN "Sign in with your account at "  /* + the portal */
 #define MAG_SETTINGS_ACCOUNT_NO_NAME "Linked · claim a player name on the account page"
 #define MAG_SETTINGS_ACCOUNT_LINKED "Linked as "  /* + the account's name */

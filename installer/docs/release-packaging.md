@@ -9,7 +9,7 @@ The platform defaults are the release target table, `RELEASE_TARGETS` in
 
 | Host | Kit target | Server world |
 | --- | --- | --- |
-| `windows-x86_64` | `retail-v2.12` | the separate public 2.12 world |
+| `windows-x86_64` | `retail-v2.12` | `play212.magtest.online` (separate 2.12 world) |
 | `macos-arm64` | `retail-v1.0` | `play.magtest.online` (v1 live) |
 | `linux-x86_64` | `retail-v1.0` | `play.magtest.online` (v1 live) |
 

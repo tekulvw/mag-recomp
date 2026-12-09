@@ -5,7 +5,7 @@ per-platform table (`.github/scripts/check_release_kit_targets.py`): Windows shi
 retail 2.12, and macOS and Linux ship retail v1.0. A tagged build must match it
 exactly, unless the maintainer sets `allow_preview_release_target`. The two versions
 speak different online protocols: v1.0 speaks 1740, and 2.12 speaks 1793. Windows 2.12
-players therefore use a separate public 2.12 server world, and v1 live stays on
+players therefore use a separate public 2.12 server world (`play212.magtest.online`), and v1 live stays on
 `play.magtest.online`. The Windows installer starts on retail 2.12. It moves an
 existing retail v1.0 MAG to 2.12 through a guided update, which keeps `home/`, logs and
 the previous version (Go back). The player supplies the 2.12 inputs: the disc edition

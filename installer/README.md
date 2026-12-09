@@ -18,7 +18,7 @@ configure game-content downloads; preparation uses the local files you select.
 ## Retail 2.12 (Windows)
 
 Each installer builds the version its kit holds. The Windows release installer builds
-**Retail 2.12**, for the separate public 2.12 server world. The macOS and Linux release
+**Retail 2.12**, for the separate public 2.12 server world (`play212.magtest.online`). The macOS and Linux release
 installers build **Retail 1.0**, for `play.magtest.online`. The window starts on that
 version. When the kit holds only one version, the version list offers only that one, and
 a note under it says so. A Windows installer holds no retail 1.0 build kit. Build retail

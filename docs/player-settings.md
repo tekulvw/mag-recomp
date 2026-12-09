@@ -5,7 +5,7 @@ macOS, Windows and Linux player builds include a compact native **MAG Settings**
 Retail 2.12 is the Windows release build (the Windows installer builds it; macOS
 and Linux releases stay on retail v1.0). Retail 2.12 builds on Windows (and
 Linux builds from a 2.12 kit) use the same setup and account workflow. Their
-players use the separate public 2.12 server world, not the v1.0 live server.
+players use the separate public 2.12 server world (`play212.magtest.online`), not the v1.0 live server.
 Their authoritative settings member is in the installed HDD TPPS
 archive. A private `server-v212/overlay` holds the selected server override, and
 `PS3_HDD0_OVERLAY` routes reads to it while retaining the original installation.
@@ -18,10 +18,12 @@ A 2.12 build keeps its own settings in a `retail-v2.12` folder inside the v1.0
 settings folder (see [Where settings live](#where-settings-live)). Its account
 link (`portal-link.json`), controls (`controls.json`) and update state
 (`update-state.json`) are stored beside that file, so they are separate too.
-The 2.12 and v1.0 games use different servers, so choosing a server, linking an
-account or saving in one build never changes the other. A 2.12 build does not
-copy anything from the v1.0 settings: its first launch starts with the defaults,
-and it never reads or writes the v1.0 files.
+The 2.12 and v1.0 games play in separate public worlds (`play212.magtest.online`
+and `play.magtest.online`), so choosing a server, linking an account or saving
+in one build never changes the other. Its first launch carries over the v1.0
+player's account link, name and other choices (with the 2.12 server), and
+controls, once; it never writes the v1.0 files
+([Where settings live](#where-settings-live)).
 
 Open it while playing with **F10** (Fn-F10 where the function keys control media), and on macOS also with **MAG → Settings…** or **Command-comma**.
 
@@ -29,7 +31,7 @@ For scripts and test lanes, `--no-prompt` skips setup (`MAG.exe --no-prompt`, `.
 
 ## Connection
 
-New retail v1.0 installations default to `play.magtest.online`; retail 2.12 builds default to the separate 2.12 server world instead. Existing saved settings are preserved. Enter a server hostname or IPv4 address to change it, or leave it blank to keep the game's existing server configuration. Hostnames must resolve to IPv4 because the guest client uses IPv4 sockets. Advanced connection settings accept optional TCP and UDP ports; blank fields keep the game's defaults.
+New installations default to `play.magtest.online`; a retail 2.12 build defaults to its own public world, `play212.magtest.online`. Existing saved settings are preserved. Enter a server hostname or IPv4 address to change it, or leave it blank to keep the game's existing server configuration. Hostnames must resolve to IPv4 because the guest client uses IPv4 sockets. Advanced connection settings accept optional TCP and UDP ports; blank fields keep the game's defaults.
 
 Server changes made while playing apply on the **next launch**. They do not move an active session to another server. A selected server uses the community-server connection profile: networking enabled, local/test-client modes disabled, and PSN tickets disabled. The existing retail compatibility hook honors that no-ticket choice. The portal ticket profile (a ticket file, or a linked account) keeps tickets on instead, in the launcher and the engine alike. Account setup, credentials and server compatibility remain separate; account settings are preserved. Leaving the address blank preserves the game's original connection policy.
 
@@ -55,7 +57,7 @@ Unlinking only forgets the link on this computer; remove the device on the porta
 
 What happens:
 
-- **Which portal.** The `portal_url` setting (optional, `https://` only; plain `http://` is accepted for `localhost` and `127.0.0.1`, for tests). Without it, the official server `play.magtest.online` uses `https://magtest.online`, and any other server has no portal: the link is not used there, and linking is refused.
+- **Which portal.** The `portal_url` setting (optional, `https://` only; plain `http://` is accepted for `localhost` and `127.0.0.1`, for tests). Without it, the official server uses `https://magtest.online`: `play.magtest.online` for a v1.0 build, `play212.magtest.online` for a retail 2.12 build. Any other server has no portal: the link is not used there, and linking is refused. The two official servers share the portal and its accounts; each ticket is for the server it is asked for (below).
 - **The device token** the portal issues is stored in `portal-link.json`, next to `settings.json`, with the portal it belongs to. It is sent only to that portal and never logged. On Linux and macOS the file is owner-only (0600) in an owner-only folder; on Windows it is in your profile's `%APPDATA%\MAG`, whose access is limited to you. A retail 2.12 build keeps its own link beside its own settings ([Where settings live](#where-settings-live)).
 - **Which server the ticket is for.** Each ticket request (`POST <portal>/api/v1/ticket` with the device token as `Authorization: Bearer`) sends the game server as its audience, `{"audience": "<server_address, lowercased>"}`, so one portal can issue tickets for several servers (the public server and a test server, for example). MAG checks that the reply's `audience`, and the ticket's own audience field, are the server it asked for. A portal that does not serve that server answers `unknown_audience`, and MAG says "This account portal (…) doesn't issue tickets for <server>": set `portal_url` to that server's portal.
 - **Before each phase** (the launcher, then the engine, which signs in again), MAG asks the portal for a fresh ticket and writes it atomically, owner-only, to `portal-ticket.bin` in the installation's private `home/player` folder (on macOS, the launch's private temporary folder). The ticket is valid for minutes; the game server accepts it a few times per service.
@@ -533,9 +535,20 @@ An experimental retail 2.12 build uses a `retail-v2.12` folder inside that one, 
 - **Linux:** `$XDG_CONFIG_HOME/MAG/retail-v2.12/settings.json`, or `~/.config/MAG/retail-v2.12/settings.json`
 - **macOS:** `~/Library/Application Support/MAG/retail-v2.12/settings.json`
 
-The account link (`portal-link.json`), controls (`controls.json`) and update state (`update-state.json`) sit beside each `settings.json`, so a 2.12 build has its own of each. `--link`, `--link-token` and `--unlink` in a 2.12 build act on its own link only. The supervisor of each build chooses its folder (`installer/mag_installer/native_package*.py`, with `MAG_TARGET_SETTINGS_FOLDER` from `native_package_target.py`); a 2.12 build does not copy the v1.0 settings when its own file is missing, and never writes to them.
+The account link (`portal-link.json`), controls (`controls.json`) and update state (`update-state.json`) sit beside each `settings.json`, so a 2.12 build has its own of each. `--link`, `--link-token` and `--unlink` in a 2.12 build act on its own link only. The supervisor of each build chooses its folder (`installer/mag_installer/native_package*.py`, with `MAG_TARGET_SETTINGS_FOLDER` from `native_package_target.py`).
 
-Without a settings window (for example over SSH, where none can open), the first launch creates the file with the same defaults as macOS (`play.magtest.online`, no player name). Choose a server and name once from the command line, and later launches reuse them; the command line also skips the setup window:
+**The first 2.12 launch.** When the `retail-v2.12` folder holds no `settings.json` yet, the 2.12 supervisor fills it once from the v1.0 folder, so a player who already played v1.0 keeps their account and choices (`src/player_settings_seed.cpp`, shared by the three supervisors):
+
+- **`portal-link.json`** is copied when it is a valid link to the official portal. The portal and its accounts are the same for both worlds and the device token is not tied to a server, so the link fetches tickets for the 2.12 server as it did for v1.0. A link to another portal (a test server's) stays behind.
+- **`settings.json`** is copied with the 2.12 server, `play212.magtest.online`, in place of whatever the v1.0 file named (the v1.0 public server or a test server), and without the choices that belong to the v1.0 server or renderer: the TCP and UDP ports, `ticket_file`, `portal_url`, the rendering resolution and anti-aliasing. The player name, display, voice, report and update choices stay.
+- **`controls.json`** is copied when the 2.12 build can read it. Both builds read controls with the same catalog and store (`src/game_controls/mag_game_controls_catalog.cpp`, `src/player_controls_store.cpp`, neither of which differs between targets); the 2.12 controls are on foot only, so bindings for vehicles and menus wait unused. A file from a newer build (a schema after 3, or a catalog revision after this build's) or one that is not a controls file stays behind, since the 2.12 game would refuse it at start.
+- **`update-state.json`** and every other file stay behind.
+
+The v1.0 files are only read, never changed, so the v1.0 build (or a return to it) finds them as they were. A file the 2.12 folder already holds is never replaced, and `settings.json` is written last: once it exists, later launches never seed again, even when the v1.0 files change. The seeded files are written as the account link is, atomically and owner-only (0600 in an owner-only folder on Linux and macOS; on Windows, in `%APPDATA%`, whose access is limited to you). On Linux and macOS, standard error says what was carried over (`[mag settings] carried over from the v1.0 settings: ...`) and what stayed behind and why. The report sender and the installer's install check never seed, and on macOS neither does a launch given its own `MAG_PLAYER_SETTINGS_PATH`.
+
+The public hostnames are named once, in `src/player_servers.h`. A 2.12 package's supervisor builds its shared settings, portal and report code with `MAG_RETAIL_V212`, as the 2.12 game does, so both use the 2.12 server (`supervisor_definitions` in `native_package_target.py`).
+
+Without a settings window (for example over SSH, where none can open), the first launch creates the file with the same defaults as macOS (`play.magtest.online`, or `play212.magtest.online` for a retail 2.12 build; no player name). Choose a server and name once from the command line, and later launches reuse them; the command line also skips the setup window:
 
 ```sh
 MAG --server play.example.org --name Rook_7        # Linux, from the MAG folder

@@ -87,6 +87,10 @@ _LAUNCHER = r'''
 #import <CommonCrypto/CommonDigest.h>
 #include "player_reports.h"
 #include "supervisor_config.h"
+#ifdef MAG_TARGET_V212
+#include "player_portal.h"
+#include "player_settings_seed.h"
+#endif
 #ifndef MAG_TARGET_V212
 #define MAG_TARGET_LAUNCHER_GUEST "/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN"
 #define MAG_TARGET_ENGINE_GUEST "/dev_bdvd/PS3_GAME/USRDIR/bin/mage_g.self"
@@ -157,6 +161,18 @@ static NSString *settingsFile(void) {
 #endif
  return [folder stringByAppendingPathComponent:@"settings.json"];
 }
+#ifdef MAG_TARGET_V212
+// The first 2.12 launch (no 2.12 settings.json yet) keeps the player's identity: the v1.0 account
+// link, settings with the 2.12 server, and controls (src/player_settings_seed.h). The v1.0 files are
+// only read. A caller's own MAG_PLAYER_SETTINGS_PATH has no v1.0 folder beside it: nothing is seeded.
+static void seedSettings(void) {
+ const char *chosen=getenv("MAG_PLAYER_SETTINGS_PATH");
+ if(chosen&&*chosen=='/')return;
+ NSString *v1=[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/MAG/settings.json"];
+ auto seed=mag::seed_settings_from_v1(settingsFile().fileSystemRepresentation,v1.fileSystemRepresentation,mag::portal::official_server);
+ if(!seed.note.empty())fprintf(stderr,"[mag settings] %s\n",seed.note.c_str());
+}
+#endif
 // This launch's performance and error report session, ended when main returns (src/player_reports.h).
 struct ReportSession {
  mag::reports::Session session;std::filesystem::path self;bool active=false;
@@ -254,6 +270,9 @@ int main(int argc,char **argv) { @autoreleasepool {
  char *created=mkdtemp(overlayTemplate);
  if(!created){free(overlayTemplate);fail(@"Cannot create the private launch settings folder");}
  ownedOverlay=[NSString stringWithUTF8String:created];free(overlayTemplate);
+#ifdef MAG_TARGET_V212
+ seedSettings();
+#endif
  env[@"MAG_PLAYER_SETTINGS_PATH"]=settingsFile();
  // The session summary (src/mag_session_monitor.h) and the settings panel's Send report request go
  // to this launch's log folder; the report is decided when the session ends.
@@ -388,7 +407,11 @@ MICROPHONE_USAGE = 'MAG uses the microphone for in-match voice chat while you ho
 SUPERVISOR_SOURCES = ('player_reports.h', 'player_reports.cpp', 'player_gzip.h', 'player_gzip.cpp', 'player_portal.h',
                       'player_report_request.h', 'player_report_request.cpp', 'player_settings_text.h',
                       'player_portal.cpp', 'player_portal_macos.h', 'player_portal_macos.mm', 'player_settings_macos.h',
-                      'player_settings_store.h', 'player_sign_in_refusal.h')
+                      'player_settings_store.h', 'player_sign_in_refusal.h', 'player_servers.h')
+# A 2.12 supervisor also carries over the v1.0 settings at its first launch (src/player_settings_seed.h),
+# with the portable settings file code, which is C++20 as on Windows and Linux.
+V212_SUPERVISOR_SOURCES = ('player_settings_seed.h', 'player_settings_seed.cpp', 'player_settings_portable.h',
+                           'player_settings_file.cpp', 'player_sign_in.h')
 
 
 # The runtime's movie playback switches, as tools/boot.py applies them (MOVIE_PLAYBACK_ENV there).
@@ -565,13 +588,18 @@ def package(config, workspace, destination, token=None, events=None):
         source.write_text(('#define MAG_UPDATE_CONFIG ' + json.dumps(update_environment(updates)) + '\n' if updates is not None else '') + _LAUNCHER, encoding='utf-8')
         update_sources = copy_update_sources(workspace, scratch) if updates is not None else ()
         crypto_objects = compile_update_crypto(['/usr/bin/xcrun', 'clang'], scratch, token) if updates is not None else []
-        (scratch/'supervisor_config.h').write_text(target_supervisor_config(inputs, resources, token), encoding='utf-8')
-        for name in SUPERVISOR_SOURCES:
+        supervisor_config = target_supervisor_config(inputs, resources, token)
+        (scratch/'supervisor_config.h').write_text(supervisor_config, encoding='utf-8')
+        from .native_package_target import supervisor_definitions
+        definitions = supervisor_definitions(supervisor_config)
+        sources = (*SUPERVISOR_SOURCES, *(V212_SUPERVISOR_SOURCES if definitions else ()))
+        for name in sources:
             shutil.copyfile(_ordinary(contained(workspace,'src/'+name)),scratch/name)
         supervisor=macos/'MAG'
-        _run_tool(['/usr/bin/xcrun','clang++','-std=c++17','-O2','-fobjc-arc','-I'+str(scratch),
-                   '-x','objective-c++',str(source),*[str(scratch/n) for n in SUPERVISOR_SOURCES if n.endswith('.mm')],
-                   '-x','c++',*[str(scratch/n) for n in (*SUPERVISOR_SOURCES, *update_sources) if n.endswith('.cpp')],
+        _run_tool(['/usr/bin/xcrun','clang++','-std=c++20' if definitions else '-std=c++17','-O2','-fobjc-arc',
+                   *['-D'+d for d in definitions],'-I'+str(scratch),
+                   '-x','objective-c++',str(source),*[str(scratch/n) for n in sources if n.endswith('.mm')],
+                   '-x','c++',*[str(scratch/n) for n in (*sources, *update_sources) if n.endswith('.cpp')],
                    '-x','none',*crypto_objects,
                    '-framework','Foundation','-framework','AppKit','-o',str(supervisor)],token)
         _ordinary(supervisor).chmod(0o755); shutil.rmtree(scratch)

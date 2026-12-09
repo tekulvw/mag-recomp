@@ -48,6 +48,9 @@ _SUPERVISOR = r'''
 #endif
 #include "player_portal_win32.h"
 #include "player_reports_win32.h"
+#ifdef MAG_TARGET_V212
+#include "player_settings_seed.h"
+#endif
 #ifdef MAG_UPDATE_CONFIG
 #include "player_update_install_win32.h"
 #endif
@@ -267,7 +270,8 @@ static void report(const wchar_t *message, int ok, int prompt) {
 /* The player's settings file, outside the installation: %APPDATA%\MAG\settings.json. A retail 2.12
  * package keeps its own folder (%APPDATA%\MAG\retail-v2.12), so its settings, account link
  * (portal-link.json beside them) and controls never change the v1.0 player's. Returns 0 without
- * APPDATA; create makes the folders. */
+ * APPDATA; create makes the folders, and on a 2.12 package's first launch fills its folder once
+ * from the v1.0 player's (src/player_settings_seed.h), which it only reads. */
 static int settings_file(wchar_t *settings, int create) {
     wchar_t appdata[MAX_PATH], config[MAX_PATH];
     DWORD length = GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH);
@@ -275,10 +279,17 @@ static int settings_file(wchar_t *settings, int create) {
     join(config, appdata, L"MAG");
     if (create && !CreateDirectoryW(config, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) fail(L"Cannot create the settings folder", config);
 #ifdef MAG_TARGET_V212
+    wchar_t v1_settings[MAX_PATH];
+    join(v1_settings, config, L"settings.json");
     join(config, config, MAG_TARGET_SETTINGS_FOLDER_WIDE);
     if (create && !CreateDirectoryW(config, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) fail(L"Cannot create the settings folder", config);
 #endif
     join(settings, config, L"settings.json");
+#ifdef MAG_TARGET_V212
+    /* The first 2.12 launch (no 2.12 settings.json yet) keeps the player's identity: the v1.0
+     * account link, settings with the 2.12 server, and controls. Never the report sender's (create 0). */
+    if (create) mag_settings_seed_from_v1(settings, v1_settings);
+#endif
     return 1;
 }
 
@@ -603,7 +614,7 @@ def _c_hex(value):
 # Portable sources the supervisor compiles with it: the account link (HTTPS through WinHTTP) and
 # the settings rules, from the workspace's own source.
 SUPERVISOR_SOURCES = ('player_portal.h', 'player_portal.cpp', 'player_portal_winhttp.cpp', 'player_portal_win32.h',
-                      'player_social.h', 'player_social.cpp',
+                      'player_social.h', 'player_social.cpp', 'player_servers.h', 'player_settings_seed.h', 'player_settings_seed.cpp',
                       'player_portal_win32.cpp', 'player_settings_portable.h', 'player_settings_file.cpp', 'player_settings_text.h', 'player_sign_in.h',
                       'player_reports.h', 'player_reports.cpp', 'player_reports_win32.h', 'player_reports_win32.cpp',
                       'player_gzip.h', 'player_gzip.cpp', 'player_sign_in_refusal.h', 'player_report_request.h', 'player_report_request.cpp')
@@ -627,7 +638,10 @@ def _compile(clang_cl, environment, source_dir, output, token):
         if result.returncode:
             raise InstallerError('MAG supervisor compilation failed: ' + (result.stdout + result.stderr)[-3000:])
     # The C++ sources first (C++20, exceptions), then the C supervisor linked with them.
-    updates = '#define MAG_UPDATE_CONFIG ' in (Path(source_dir) / 'supervisor_config.h').read_text(encoding='utf-8')
+    config = (Path(source_dir) / 'supervisor_config.h').read_text(encoding='utf-8')
+    updates = '#define MAG_UPDATE_CONFIG ' in config
+    from .native_package_target import supervisor_definitions
+    defines = ['/D' + definition for definition in supervisor_definitions(config)]
     from .native_package import UPDATE_SUPERVISOR_SOURCES
     extra = (*UPDATE_SUPERVISOR_SOURCES, 'player_update_install_win32.cpp') if updates else ()
     portable = [name for name in (*SUPERVISOR_SOURCES, *extra) if name.endswith('.cpp')]
@@ -637,11 +651,11 @@ def _compile(clang_cl, environment, source_dir, output, token):
             output_object = source_dir / (Path(name).stem + '.obj')
             tool([clang_cl, '/nologo', '/O2', '/MT', '/TC', '/c', str(source_dir / name), f'/Fo{output_object}'])
             crypto.append(str(output_object))
-    tool([clang_cl, '/nologo', '/O2', '/MT', '/W3', '/EHsc', '/std:c++20', '/DUNICODE', '/D_UNICODE', '/c',
+    tool([clang_cl, '/nologo', '/O2', '/MT', '/W3', '/EHsc', '/std:c++20', '/DUNICODE', '/D_UNICODE', *defines, '/c',
           *[str(source_dir / name) for name in portable], f'/Fo{source_dir}\\'])
     # clang-cl refuses a named /Fo when the command line holds more than one input, so the C
     # supervisor compiles on its own and a separate step links every object.
-    tool([clang_cl, '/nologo', '/O2', '/MT', '/W3', '/DUNICODE', '/D_UNICODE', '/c', str(source_dir / 'supervisor.c'),
+    tool([clang_cl, '/nologo', '/O2', '/MT', '/W3', '/DUNICODE', '/D_UNICODE', *defines, '/c', str(source_dir / 'supervisor.c'),
           f'/Fo{source_dir / "supervisor.obj"}'])
     tool([clang_cl, '/nologo', '/MT', str(source_dir / 'supervisor.obj'),
           *[str(source_dir / name.replace('.cpp', '.obj')) for name in portable], *crypto,
