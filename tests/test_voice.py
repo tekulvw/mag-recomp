@@ -288,8 +288,13 @@ class VoiceBuildSwitch(unittest.TestCase):
         # 2.12 also includes the controls adapter, whose push to talk voice reads (its own 2.12 table).
         self.assertIn('MagControls', v212)
         self.assertNotIn('MagRender', v212)
-        # The Apple engine without the settings module still compiles the permission request.
-        self.assertIn('elseif(MAG_VOICE)\n        # The voice service', lists)
+        # Every Apple engine (both targets) builds the settings module, so Objective-C++ is on for
+        # the permission request too.
+        apple = lists[lists.index('if(APPLE)\n    target_sources(${PROJECT_NAME} PRIVATE src/mag_env_cache.cpp)'):]
+        apple = apple[:apple.index('else()')]
+        self.assertIn('enable_language(OBJC OBJCXX)', apple)
+        self.assertIn('mag_enable_player_settings(${PROJECT_NAME} "${PS3RECOMP_DIR}")', apple)
+        self.assertNotIn('MAG_RETAIL_V212', apple)
         guard = (ROOT / 'cmake/MagRetailTarget.cmake').read_text()
         rejected = guard[guard.index('foreach(_unported'):guard.index(')', guard.index('foreach(_unported'))]
         self.assertNotIn('MAG_VOICE', rejected)

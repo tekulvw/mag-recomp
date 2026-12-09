@@ -345,10 +345,10 @@ int main(int argc, char **argv) {
         !boot || strncmp(boot, prefix, strlen(prefix)) ||
         strcmp(boot + strlen(prefix), launcher ? "EBOOT.BIN" : "bin/mage_g.self") ||
         getenv("MAG_LOCAL_NO_TICKET") || getenv("PS3_NET_TRACE")) return 62;
-#ifdef __APPLE__
-    if (getenv("MAG_PLAYER_SETUP")) return 62;
-#else
+    /* MAG Settings runs in the launcher phase on every platform; --no-prompt skips its window. */
     if ((getenv("MAG_PLAYER_SETUP") != NULL) != launcher) return 62;
+#ifdef __APPLE__
+    if ((getenv("MAG_SKIP_SETUP") != NULL) != launcher || getenv("MAG_PLAYER_OVERLAY_ROOT") == NULL) return 62;
 #endif
     if (!launcher) return getenv("MAG_HANDOFF_TOKEN") ? 63 : 17;
     char bad_request[4096];
@@ -384,12 +384,15 @@ int main(int argc, char **argv) {
             else:
                 app = native_package_linux.package(config, workspace, folder / 'MAG')
                 supervisor = app / 'MAG'
-            # A private home: the player's settings folders are found from HOME and XDG_CONFIG_HOME.
+            # A private home: the player's settings folders are found from HOME and XDG_CONFIG_HOME,
+            # and on macOS from CFFIXED_USER_HOME (Foundation's home folder does not follow HOME), so
+            # the test never writes into the real ~/Library/Application Support/MAG.
             user = root / 'user'
             config_home = user / '.config'
             env = dict(os.environ, MAG_REPORTS='0', MAG_LOCAL_NO_TICKET='1',
                        PS3_NET_TRACE='1', PS3_HDD0_ROOT='/wrong/root',
-                       PS3_HDD1_ROOT='/wrong/inherited/cache', HOME=str(user), XDG_CONFIG_HOME=str(config_home))
+                       PS3_HDD1_ROOT='/wrong/inherited/cache', HOME=str(user), XDG_CONFIG_HOME=str(config_home),
+                       CFFIXED_USER_HOME=str(user))
             env.pop('MAG_PLAYER_SETTINGS_PATH', None)
             # The v1.0 player's own settings, account link and controls, which 2.12 must never change.
             v1_state = {name: write(config_home / 'MAG' / name, data) for name, data in (

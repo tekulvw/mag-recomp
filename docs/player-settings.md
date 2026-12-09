@@ -4,15 +4,20 @@ macOS, Windows and Linux player builds include a compact native **MAG Settings**
 
 Retail 2.12 is the Windows release build (the Windows installer builds it; macOS
 and Linux releases stay on retail v1.0). Retail 2.12 builds on Windows (and
-Linux builds from a 2.12 kit) use the same setup and account workflow. Their
+Linux and macOS builds from a 2.12 kit) use the same setup and account workflow. Their
 players use the separate public 2.12 server world (`play212.magtest.online`), not the v1.0 live server.
 Their authoritative settings member is in the installed HDD TPPS
 archive. A private `server-v212/overlay` holds the selected server override, and
 `PS3_HDD0_OVERLAY` routes reads to it while retaining the original installation.
 These builds require SDK HDD file-overlay capability version 1; configuration
 fails visibly with an older runtime. The launcher saves the selected settings
-for the engine phase, and each phase obtains its own portal ticket. The macOS
-2.12 settings and controls port remains outstanding.
+for the engine phase, and each phase obtains its own portal ticket. On macOS the
+2.12 game makes the same overlay in its launch's private settings folder
+(`src/player_settings_runtime.mm`, with `src/player_server_overlay_portable.cpp`) and
+leaves `PS3_VFS_ROOT` on the game files; the v1.0 build keeps its per-launch disc view.
+A 2.12 build has no rendering-resolution adapter on any platform: the Rendering
+resolution row is shown disabled ("Not available for retail 2.12 yet" on macOS),
+the saved value is kept, and the game renders at 100%.
 
 A 2.12 build keeps its own settings in a `retail-v2.12` folder inside the v1.0
 settings folder (see [Where settings live](#where-settings-live)). Its account

@@ -9,19 +9,50 @@
 #include "player_controls_settings.h"
 static MAGControlsSettingsController *controlsController;
 #endif
+#ifdef MAG_RETAIL_V212
+#include "player_server_overlay_portable.h"
+#endif
 #import <QuartzCore/CAMetalLayer.h>
 #include <cstring>
 #include <cstdlib>
+// The rendering-resolution adapter comes with the Metal player settings (cmake/MagPlayerSettings.cmake);
+// a retail 2.12 build has none, as on Windows and Linux.
+#ifndef MAG_PLAYER_RENDER_SCALE_SUPPORTED
+#define MAG_PLAYER_RENDER_SCALE_SUPPORTED 1
+#endif
 
 static MAGSettingsController *controller;
 static BOOL attached;
+#ifndef MAG_RETAIL_V212
 // Retail v1.0 identity, not game content. Preserve the original script and
 // append the selected community-server profile; account settings are unchanged.
 static NSString *const memberSHA256=@"220ea0f1cfff8dfac86d4ea72fb68200a092304cbf51a1a3046fcf4783af8cfe";
+#endif
 
 static NSString *environment(const char *key) {
     const char *value=getenv(key);return value&&*value?[NSString stringWithUTF8String:value]:nil;
 }
+#ifdef MAG_RETAIL_V212
+// Retail 2.12 reads its settings from the installed HDD archive, not the disc. The connection
+// override goes into a private copy of that one archive, which the runtime reads in its place
+// (PS3_HDD0_OVERLAY), as on Windows and Linux (src/player_settings_portable.cpp); the disc and HDD
+// roots never change. The identity of the 2.12 settings member, not game content; the synthetic
+// tests build with their own made-up member's identity.
+#ifndef MAG_PLAYER_SETTINGS_MEMBER_SHA256
+#define MAG_PLAYER_SETTINGS_MEMBER_SHA256 "825e035b898970abebcfb161b621fda6dec889ad9a82fe93782ef84058245e0c"
+#endif
+static NSString *serverOverlay(NSDictionary *settings,BOOL npTicket,NSError **error) {
+    NSString *root=environment("PS3_HDD0_ROOT"),*owned=environment("MAG_PLAYER_OVERLAY_ROOT");
+    mag::ServerChoice choice{[settings[@"server_address"] UTF8String],[settings[@"tcp_port"] intValue],
+                             [settings[@"udp_port"] intValue],npTicket?true:false};
+    const auto result=mag::create_server_overlay(root?root.fileSystemRepresentation:"",
+        owned?[owned stringByAppendingPathComponent:@"server-v212"].fileSystemRepresentation:"",choice,MAG_PLAYER_SETTINGS_MEMBER_SHA256);
+    if(result.status==mag::OverlayStatus::Ready)return [NSString stringWithUTF8String:result.root.c_str()];
+    if(error)*error=[NSError errorWithDomain:@"MAGSettings" code:result.status==mag::OverlayStatus::ArchiveError?MAGServerOverlayArchiveError:2
+                                    userInfo:@{NSLocalizedDescriptionKey:[NSString stringWithUTF8String:result.message.c_str()]}];
+    return nil;
+}
+#endif
 static void showError(NSString *message) {
     NSAlert *alert=[NSAlert new];alert.messageText=@"MAG could not apply settings";alert.informativeText=message;
     [alert addButtonWithTitle:@"OK"];[NSApp activateIgnoringOtherApps:YES];[alert runModal];
@@ -35,13 +66,20 @@ static void showNotice(NSString *message) {
 static BOOL offerOffline(NSString *message) {
     NSAlert *alert=[NSAlert new];alert.messageText=@"MAG cannot connect to the selected server";
     alert.informativeText=[message stringByAppendingString:@"\n\nThe game files in this installation are not the unmodified retail copy. "
+#ifdef MAG_RETAIL_V212
+        "Rebuild MAG from unmodified copies of your disc and the 2.12 update to play online. You can still play offline now."];
+#else
         "Rebuild MAG from an unmodified copy of your disc to play online. You can still play offline now."];
+#endif
     [alert addButtonWithTitle:@"Play Offline"];[alert addButtonWithTitle:@"Quit"];
     [NSApp activateIgnoringOtherApps:YES];return [alert runModal]==NSAlertFirstButtonReturn;
 }
 
 int mag_player_settings_prepare(void) { @autoreleasepool {
     NSString *path=environment("MAG_PLAYER_SETTINGS_PATH");if(!path)return 1;
+#ifdef MAG_RETAIL_V212
+    unsetenv("PS3_HDD0_OVERLAY");  // only this launch's server choice decides the overlay (set below)
+#endif
     [NSApplication sharedApplication];[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     BOOL exists=NO;NSError *error=nil;
     NSDictionary *settings=MAGSettingsLoad(path,&exists,&error);
@@ -96,11 +134,17 @@ int mag_player_settings_prepare(void) { @autoreleasepool {
             setenv("PS3_NP_ONLINE_ID",[settings[@"player_name"] UTF8String],1);
             setenv("PS3RECOMP_OSK_INITIAL_TEXT",[settings[@"player_name"] UTF8String],1);
         }
+#ifndef MAG_RETAIL_V212
         NSString *root=environment("PS3_VFS_ROOT");
+#endif
         if([settings[@"server_address"] length]){
             // The ticket profile when a ticket file is set or the linked account supplied one.
             NSString *ticket=[settings[@"ticket_file"] length]?settings[@"ticket_file"]:portalTicket;
+#ifdef MAG_RETAIL_V212
+            NSString *overlay=serverOverlay(settings,ticket.length>0,&error);
+#else
             NSString *overlay=MAGCreateServerOverlay(root,environment("MAG_PLAYER_OVERLAY_ROOT"),settings,ticket.length>0,memberSHA256,&error);
+#endif
             if(!overlay&&launcherPhase&&[error.domain isEqual:@"MAGSettings"]&&error.code==MAGServerOverlayArchiveError){
                 // No setting can fix the game's own archive, so never loop back into
                 // setup for it: offer this launch offline, or quit.
@@ -111,7 +155,11 @@ int mag_player_settings_prepare(void) { @autoreleasepool {
             }else if(!overlay){
                 showError(error.localizedDescription);if(!launcherPhase)return -1;setup=YES;continue;
             }else{
+#ifdef MAG_RETAIL_V212
+                setenv("PS3_HDD0_OVERLAY",overlay.fileSystemRepresentation,1);
+#else
                 setenv("PS3_VFS_ROOT",overlay.fileSystemRepresentation,1);
+#endif
                 setenv("PS3_NET_ONLINE","1",1);
                 if(ticket.length){
                     // Opt-in portal ticket profile (player_sign_in.h): the game keeps the NP
@@ -141,7 +189,13 @@ int mag_player_settings_prepare(void) { @autoreleasepool {
         // In the community no-ticket profile the launcher signs in to the server with this name.
         if(environment("MAG_LOCAL_NO_TICKET")&&[settings[@"player_name"] length])
             setenv("MAG_LOCAL_ACCOUNT_NAME",[settings[@"player_name"] UTF8String],1);
+#if MAG_PLAYER_RENDER_SCALE_SUPPORTED
         setenv("MAG_PLAYER_RENDER_SCALE",[settings[@"render_scale"] stringValue].UTF8String,1);
+#else
+        if([settings[@"render_scale"] intValue]!=100)
+            fprintf(stderr,"[mag settings] Rendering resolution %d%% is not available in this build; it renders at 100%%.\n",
+                    [settings[@"render_scale"] intValue]);
+#endif
 #if MAG_PLAYER_VOICE_SUPPORTED
         // The voice service (docs/player-settings.md, "Voice"): nothing at all with voice chat off.
         NSDictionary<NSString*,NSString*> *voice=MAGSettingsVoiceEnvironment(settings);

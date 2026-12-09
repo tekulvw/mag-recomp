@@ -287,18 +287,14 @@ int main(int argc,char **argv) { @autoreleasepool {
   report.self=NSBundle.mainBundle.executablePath.fileSystemRepresentation;report.active=true;
   mag::reports::start_session(s,report.self);}
  env[@"MAG_PLAYER_OVERLAY_ROOT"]=ownedOverlay;
-#ifndef MAG_TARGET_V212
  env[@"MAG_PLAYER_SETUP"]=@"1";
-#endif
  env[@"MAG_PLAYER_LOGS_ROOT"]=[root stringByAppendingPathComponent:@"logs"];  // MAG Settings' Debug page: Open logs folder
  // Setup opens at every launch. --no-prompt, or MAG_SKIP_SETUP=1 from the caller, skips it (automation);
  // --settings (or Option, now redundant) still forces it.
  BOOL showSettings=(NSEvent.modifierFlags & NSEventModifierFlagOption)!=0,skipSetup=NO;
  for(int i=1;i<argc;i++){if(!strcmp(argv[i],"--settings"))showSettings=YES;else if(!strcmp(argv[i],"--no-prompt"))skipSetup=YES;}
  const char *callerSkip=getenv("MAG_SKIP_SETUP");if(callerSkip&&*callerSkip&&strcmp(callerSkip,"0"))skipSetup=YES;
-#ifndef MAG_TARGET_V212
  if(showSettings)env[@"MAG_PLAYER_SHOW_SETTINGS"]=@"1";else if(skipSetup)env[@"MAG_SKIP_SETUP"]=@"1";
-#endif
  // MAG_SOCIAL=0 from the caller: no friends or presence (docs/player-social.md).
  const char *callerSocial=getenv("MAG_SOCIAL");if(callerSocial&&!strcmp(callerSocial,"0"))env[@"MAG_SOCIAL"]=@"0";
  // The update check (src/player_update.h): a release build's `updates` block, for setup only;
