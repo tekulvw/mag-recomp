@@ -253,7 +253,8 @@ jobs:
       - name: The frozen installer finds its kit and reports Build MAG ready
         run: |
           mkdir "$RUNNER_TEMP/unpacked" && cd "$RUNNER_TEMP/unpacked"
-          unzip -q "$GITHUB_WORKSPACE"/installer-out/*.zip
+          # Python's zipfile: the windows-2022 image from 2026-12-07 has no unzip in Git Bash.
+          python -m zipfile -e "$GITHUB_WORKSPACE"/installer-out/*.zip .
           ./*/mag-installer.exe status > status.json
           python -c "import json,sys; s=json.load(open('status.json')); print(json.dumps(s['player_build'])); sys.exit(0 if s['player_build'].get('ready') else 1)"
           # The kit manifest carries the reviewed identities the wizard checks chosen files against.
