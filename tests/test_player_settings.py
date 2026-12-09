@@ -280,6 +280,8 @@ mag_enable_player_settings(runtime-test "${{CMAKE_CURRENT_SOURCE_DIR}}/sdk")
             payload = psarc.parse((work / 'owned/server-v212/overlay' / archive.relative_to(hdd)).read_bytes())[2](1)
             self.assertTrue(payload.startswith(RETAIL_LIKE))
             self.assertIn(b'MAPSServerAddr = "127.0.0.1"', payload)
+            # Not the 2.12 public world: a blank port keeps the game's own (mag::maps_tcp_port).
+            self.assertNotIn(b'MAPSServerTCPPort', payload)
             self.assertTrue(payload.rstrip().endswith(b'MAGClientNetConfig.CheckEntitlements = false'))
 
     def test_packaged_opt_in_snapshot_menu_and_input_ownership(self):

@@ -162,6 +162,11 @@ class PlayerSettingsSeedTests(unittest.TestCase):
         # The launch hands the overlay the resolved port, never the raw setting.
         source = (ROOT / 'src/player_settings_portable.cpp').read_text()
         self.assertIn('mag::maps_tcp_port(settings.server_address, settings.tcp_port)', source)
+        # The macOS 2.12 game's settings hook resolves it the same way (only a 2.12 build calls it).
+        macos = (ROOT / 'src/player_settings_runtime.mm').read_text()
+        self.assertIn('mag::maps_tcp_port(server,[settings[@"tcp_port"] intValue])', macos)
+        build = (ROOT / 'cmake/MagPlayerSettings.cmake').read_text()
+        self.assertIn('"${player_src}/player_settings_file.cpp"', build)
 
     def test_controls_catalog_revision_matches_the_controls_code(self):
         catalog = (ROOT / 'src/game_controls/mag_game_controls_catalog.h').read_text()

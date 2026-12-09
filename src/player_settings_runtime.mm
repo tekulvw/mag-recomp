@@ -11,6 +11,7 @@ static MAGControlsSettingsController *controlsController;
 #endif
 #ifdef MAG_RETAIL_V212
 #include "player_server_overlay_portable.h"
+#include "player_settings_portable.h"
 #endif
 #import <QuartzCore/CAMetalLayer.h>
 #include <cstring>
@@ -43,7 +44,10 @@ static NSString *environment(const char *key) {
 #endif
 static NSString *serverOverlay(NSDictionary *settings,BOOL npTicket,NSError **error) {
     NSString *root=environment("PS3_HDD0_ROOT"),*owned=environment("MAG_PLAYER_OVERLAY_ROOT");
-    mag::ServerChoice choice{[settings[@"server_address"] UTF8String],[settings[@"tcp_port"] intValue],
+    // A blank TCP port on the 2.12 public server is that world's MAPS port, as on Windows and
+    // Linux (mag::maps_tcp_port, src/player_servers.h).
+    const std::string server=[settings[@"server_address"] UTF8String];
+    mag::ServerChoice choice{server,mag::maps_tcp_port(server,[settings[@"tcp_port"] intValue]),
                              [settings[@"udp_port"] intValue],npTicket?true:false};
     const auto result=mag::create_server_overlay(root?root.fileSystemRepresentation:"",
         owned?[owned stringByAppendingPathComponent:@"server-v212"].fileSystemRepresentation:"",choice,MAG_PLAYER_SETTINGS_MEMBER_SHA256);
