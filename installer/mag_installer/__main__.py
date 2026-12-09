@@ -110,11 +110,15 @@ def main(argv=None):
     guide.add_argument('--firmware', type=Path, help='Check this firmware module (libsre.prx) instead of the one found')
     guide.add_argument('--time-limit', type=float, default=None, help='Seconds to spend looking for RPCS3 (default 3)')
     preparation = commands.add_parser('prepare-v212', help='Verify your original disc and five local 2.12 update files (the update PKG '
-                                      'and four patch PSARCs) and prepare a separate 2.12 installation; no game-content downloads')
+                                      'and four patch PSARCs), or a complete 2.12 installation (folder or .zip), and prepare a '
+                                      'separate 2.12 installation; no game-content downloads')
     presentation(preparation, True)
-    preparation.add_argument('--disc', type=Path, required=True, help='Original BCUS98110 disc root containing PS3_DISC.SFB and PS3_GAME')
+    preparation.add_argument('--disc', type=Path, help='Original BCUS98110 disc root containing PS3_DISC.SFB and PS3_GAME (with --updates)')
     preparation.add_argument('--output', type=Path, required=True, help='New separate installation directory, or the same verified directory to reuse')
-    preparation.add_argument('--updates', type=Path, required=True, help='Local folder containing the original PKG and four PSARCs; game files are never downloaded')
+    preparation.add_argument('--updates', type=Path, help='Local folder containing the original PKG and four PSARCs (with --disc); game files are never downloaded')
+    preparation.add_argument('--complete', type=Path, help='Instead of --disc and --updates: a complete disc-edition 2.12 installation '
+                             'you already have, as a folder or a .zip (the original disc folder plus the installed BCUS98110 '
+                             'game folder and the four patch PSARCs); every file is checked by size and SHA-256')
     preparation.add_argument('--cache', type=Path)
     reuse = commands.add_parser('build-cache', help='Show, limit or clear the build cache that lets later builds reuse earlier work')
     presentation(reuse, True)
@@ -146,6 +150,13 @@ def main(argv=None):
     presentation(distribution, True)
     distribution.add_argument('--output', type=Path, required=True)
     args = parser.parse_args(argv)
+    if args.command == 'prepare-v212':
+        # Two ways to supply 2.12: the original disc plus the update files, or one complete installation.
+        if args.complete is not None and (args.disc is not None or args.updates is not None):
+            preparation.error('use either --complete, or --disc with --updates; not both')
+        if args.complete is None and (args.disc is None or args.updates is None):
+            preparation.error('--disc and --updates are required together (the original disc plus the update PKG and four '
+                              'PSARCs), unless --complete gives a complete 2.12 installation folder or .zip')
     json_mode = args.json_mode if args.json_mode is not None else not sys.stdout.isatty()
     def report(event, error=False):
         stream = sys.stderr if error else sys.stdout
@@ -261,6 +272,10 @@ def main(argv=None):
             from .ux import default_cache
             for signum in (signal.SIGINT, signal.SIGTERM):
                 handlers[signum] = signal.signal(signum, lambda number, frame: token.cancel())
+            if args.complete is not None:
+                prepare(ROOT, None, args.output, args.cache or default_cache(), complete=args.complete,
+                        token=token, events=report)
+                return 0
             prepare(ROOT, args.disc, args.output, args.cache or default_cache(), local_dir=args.updates,
                     token=token, events=report)
             return 0

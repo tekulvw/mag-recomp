@@ -66,7 +66,10 @@ This investigation has not recovered a verified original Sony delivery URL for
 the final two asset archives. That is a bounded research result, not proof that
 every official copy or endpoint has disappeared. See the
 [local preparation guide](retail-v2.12-preparation.md) for the supported disc
-layout; this reference does not add a digital-edition or archive importer.
+layout. The installer also accepts a complete disc-edition installation as a folder or a
+`.zip`. It recognizes the digital edition (`NPUA70126`, and the two archive sizes above) only
+to refuse it as not yet supported: this reference records no per-file identities for that
+edition.
 
 ## Additional digital-update endpoint research
 

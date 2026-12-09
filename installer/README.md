@@ -60,10 +60,35 @@ content, and the former update servers are gone.
    `EBOOT.BIN`, `bin/mage_g.self` and `bin/libpace_g.sprx`. The installer shows the commands;
    it never decrypts files itself.
 
-**Prepare 2.12…** asks for the disc folder, the update folder and where to prepare. It checks
-each file against the shipped sizes and SHA-256 values before preparation. Missing files are
-reported by name; there is no download fallback. The catalog records file identities and patch
-relationships, with no game-content download location.
+**Prepare 2.12…** offers two ways to supply items 1 and 3:
+
+1. **Original disc + update files.** Choose the disc folder and the folder holding the PKG and
+   four PSARCs (`prepare-v212 --disc … --updates …`).
+2. **A complete disc-edition 2.12 installation you already have, as a folder or a `.zip`**
+   (`prepare-v212 --complete …`). It must hold the original disc folder (`PS3_DISC.SFB` and
+   `PS3_GAME`), the installed 2.12 game folder `BCUS98110` (`PARAM.SFO` and `USRDIR` with the
+   2.12 executables) and the four PSARCs, anywhere in the tree. Two examples qualify:
+   - a disc dump beside an emulator's `dev_hdd0/game/BCUS98110`;
+   - a `MAG-2.12-data` folder this installer prepared earlier.
+
+   The installer finds each needed file by its path or name and checks it against the same
+   sizes and SHA-256 values. It ignores everything else and copies only the needed files.
+   - **Archives:** a `.zip` is read member by member. Names that are absolute or climb out of
+     the archive are refused, and so are links, encrypted members and names that differ only by
+     case. Nothing else is unpacked.
+   - **Folders:** a link anywhere in a chosen folder is refused.
+   - **Edition:** only the disc edition is supported. A digital-edition installation (title
+     `NPUA70126`, recognized by its game folder, its `PARAM.SFO` or its differently sized first
+     two PSARCs) is refused as not yet supported.
+   - **Decrypted files:** an emulator's PKG install can leave SDAT files decrypted. Those differ
+     from the originals and are refused; use the first way with the original PKG instead.
+
+Either way, the decryption step with your own RPCS3 follows. Missing files are reported by
+name; there is no download fallback. The catalog records file identities and patch
+relationships, with no game-content download location. Editions are data
+(`profiles/retail-v2.12-editions.json`): each names its title ID, its status, the kit
+identity profile and its lift target. Supporting another edition needs only its own identity
+profile and lift target, then one row in that table.
 
 Preparation retains the original disc and HDD update separately. Choose the
 original disc root containing both `PS3_GAME` and `PS3_DISC.SFB`; an older MAG
@@ -77,6 +102,8 @@ complete local DLC inputs are verified separately and are never fetched.
 ```sh
 mag-installer prepare-v212 --disc /path/to/original-disc \
   --updates /path/to/five-update-files --output /path/to/MAG-2.12-data
+# Or from a complete disc-edition 2.12 installation (a folder, or a .zip of one):
+mag-installer prepare-v212 --complete /path/to/MAG-2.12-complete.zip --output /path/to/MAG-2.12-data
 ```
 
 ### Additional local PKGs
@@ -112,7 +139,8 @@ Updates keep the remembered PKG folder and verify its current files. Use
 `--packages /another/folder` to change it, or `--no-packages` (uncheck **Use additional
 packages** in the wizard) to remove it from the next build. Retain the original
 base installation and PKGs for rebuilding; an overlaid game folder is not a pristine
-base input. This feature does not import arbitrary ZIP/7z or digital-edition layouts.
+base input. Additional PKGs are not read from ZIP/7z archives or digital-edition layouts
+(a complete base installation may be a `.zip`; see Prepare 2.12 above).
 Without a selected package folder, existing build behavior is unchanged. v1.0 does
 not accept additional PKGs. All package content remains local.
 

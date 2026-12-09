@@ -206,7 +206,7 @@ class Retail212WizardWindowTests(unittest.TestCase):
             window = tk.Tk()
             try:
                 with patch.object(gui.ux, 'default_cache', return_value=root / 'cache'), \
-                        patch.object(gui, '_choose_v212_inputs', return_value=(disc, prepared, local)):
+                        patch.object(gui, '_choose_v212_inputs', return_value={'disc': disc, 'output': prepared, 'local': local}):
                     widgets = gui.open_window(window, root, controller=controller)
                     self.assertEqual(widgets['target'].get(), 'Retail 1.0')
                     widgets['source'].set(str(disc))
