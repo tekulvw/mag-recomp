@@ -1,0 +1,394 @@
+"""Prepare retail 2.12 from a complete 2.12 installation the player already has.
+
+The second way to Prepare 2.12, beside the original disc plus the update PKG and four PSARCs
+(v212_prepare.prepare). The player supplies one folder, or one .zip of it, that holds:
+
+- the original disc folder (PS3_DISC.SFB and PS3_GAME, unmodified), and
+- the installed 2.12 game folder (for the US disc edition dev_hdd0/game/BCUS98110: PARAM.SFO,
+  USRDIR with the 2.12 executables) and the four patch PSARCs, anywhere in the tree.
+
+A folder this installer prepared earlier (disc/ and dev_hdd0/game/BCUS98110/) qualifies, as does a
+disc dump beside an emulator's installed BCUS98110 game folder. Every file the 2.12 layout needs is
+found by its relative path or basename and checked by size and SHA-256 against the edition's
+identity profile; other files are ignored. Nothing is decrypted, extracted from a game archive,
+executed or downloaded. A .zip is read member by member: names that are absolute, climb out of the
+archive, are links, are encrypted or collide by case are refused, and only the members the layout
+needs are copied, each bounded by its expected size.
+
+Editions are data: profiles/retail-v2.12-editions.json (installer-owned) names each edition's
+title ID, whether it is supported, the kit path of its identity profile and its lift target. A new
+edition needs its own identity profile and lift target, then one row there.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import stat
+import struct
+import tempfile
+import zipfile
+
+from .model import InstallerError, relative_path
+from .safety import Cancellation, contained
+
+EDITIONS = 'profiles/retail-v2.12-editions.json'
+TARGET = 'retail-v2.12'
+STATUSES = ('supported', 'not-yet-supported')
+MAX_ENTRIES = 200000
+MAX_DEPTH = 16
+MAX_SFO = 64 * 1024
+_TITLE = re.compile(r'[A-Z]{4}[0-9]{5}')
+_CHUNK = 1024 * 1024
+
+
+def load_editions(root):
+    """The installer-owned 2.12 edition table, validated: {title_id: edition}."""
+    try:
+        table = json.loads(contained(Path(root), EDITIONS).read_text(encoding='utf-8'))
+    except (OSError, ValueError, InstallerError) as exc:
+        raise InstallerError('Could not read the trusted retail 2.12 edition table') from exc
+    if (not isinstance(table, dict) or set(table) != {'schema', 'target', 'editions'} or table['schema'] != 1
+            or table['target'] != TARGET or not isinstance(table['editions'], list) or not table['editions']):
+        raise InstallerError('Unsupported retail 2.12 edition table')
+    editions = {}
+    fields = {'id', 'name', 'title_id', 'status', 'identities', 'lift_target', 'known_sizes'}
+    for edition in table['editions']:
+        if (not isinstance(edition, dict) or set(edition) != fields or not isinstance(edition['name'], str)
+                or not isinstance(edition['id'], str) or not isinstance(edition['title_id'], str)
+                or not _TITLE.fullmatch(edition['title_id']) or edition['title_id'] in editions
+                or edition['status'] not in STATUSES or not isinstance(edition['known_sizes'], dict)):
+            raise InstallerError('Invalid retail 2.12 edition entry')
+        for name, size in edition['known_sizes'].items():
+            if not isinstance(name, str) or '/' in name or type(size) is not int or size < 1:
+                raise InstallerError('Invalid retail 2.12 edition size identity')
+        if edition['status'] == 'supported':
+            if not isinstance(edition['identities'], str) or not isinstance(edition['lift_target'], str):
+                raise InstallerError('A supported retail 2.12 edition needs an identity profile and a lift target')
+            relative_path(edition['identities'])
+            if not edition['identities'].startswith('profiles/') or not edition['identities'].endswith('.json'):
+                raise InstallerError('Invalid retail 2.12 edition identity profile')
+        editions[edition['title_id']] = edition
+    return editions
+
+
+def _member_name(name):
+    """A .zip member name as a checked relative POSIX path (directories without their slash)."""
+    if name.endswith('/'):
+        name = name[:-1]
+    if (not name or name.startswith('/') or '\\' in name or ':' in name or '\x00' in name
+            or any(part in ('', '.', '..') for part in name.split('/'))):
+        raise InstallerError(f'The archive holds an unsafe member name: {name!r}. Nothing was extracted.')
+    if len(name.split('/')) > MAX_DEPTH:
+        raise InstallerError(f'The archive nests folders too deeply: {name}')
+    return name
+
+
+class _Folder:
+    """The regular files of a folder tree, by relative POSIX path; a link anywhere is refused."""
+    def __init__(self, root, token):
+        self.root = Path(root)
+        if self.root.is_symlink() or not self.root.is_dir():
+            raise InstallerError(f'Choose the folder (or .zip) holding your complete 2.12 installation: {root}')
+        self.files = {}
+        count = 0
+        for current, directories, names in os.walk(self.root, followlinks=False):
+            token.check()
+            here = Path(current)
+            base = here.relative_to(self.root).as_posix()
+            if base != '.' and len(base.split('/')) > MAX_DEPTH:
+                directories[:] = []
+                continue
+            for name in list(directories) + names:
+                count += 1
+                if count > MAX_ENTRIES:
+                    raise InstallerError('The chosen folder holds too many files to search; choose the installation folder itself.')
+                path = here / name
+                relative = name if base == '.' else f'{base}/{name}'
+                if path.is_symlink() or getattr(path, 'is_junction', lambda: False)():
+                    raise InstallerError(f'The chosen folder holds a link ({relative}); links are not accepted. '
+                                         'Nothing was changed.')
+                if name in names and path.is_file():
+                    self.files[relative] = path
+
+    def size(self, name):
+        return self.files[name].stat().st_size
+
+    def open(self, name):
+        path = self.files[name]
+        if path.is_symlink():
+            raise InstallerError(f'Input contains a link: {path}')
+        return open(path, 'rb')
+
+    def close(self):
+        pass
+
+
+class _Zip:
+    """The file members of a .zip, by checked relative path; links and encrypted members are refused."""
+    def __init__(self, path, token):
+        self.path = Path(path)
+        if self.path.is_symlink() or not self.path.is_file():
+            raise InstallerError(f'Choose the .zip holding your complete 2.12 installation: {path}')
+        try:
+            self.archive = zipfile.ZipFile(self.path)
+        except (OSError, zipfile.BadZipFile) as exc:
+            raise InstallerError(f'{self.path.name} is not a readable .zip archive.') from exc
+        self.files = {}
+        folded = {}
+        infos = self.archive.infolist()
+        if len(infos) > MAX_ENTRIES:
+            self.archive.close()
+            raise InstallerError('The archive holds too many members.')
+        try:
+            for info in infos:
+                token.check()
+                name = _member_name(info.filename)
+                key = name.casefold()
+                if key in folded and folded[key] != name:
+                    raise InstallerError(f'The archive holds names that differ only by case: {name}')
+                if name in self.files:
+                    raise InstallerError(f'The archive holds {name} more than once.')
+                folded[key] = name
+                mode = info.external_attr >> 16
+                if stat.S_ISLNK(mode):
+                    raise InstallerError(f'The archive holds a link ({name}); links are not accepted. Nothing was extracted.')
+                if info.is_dir():
+                    continue
+                if info.flag_bits & 0x1:
+                    raise InstallerError(f'The archive member {name} is encrypted; use an unencrypted .zip.')
+                self.files[name] = info
+        except BaseException:
+            self.archive.close()
+            raise
+
+    def size(self, name):
+        return self.files[name].file_size
+
+    def open(self, name):
+        return self.archive.open(self.files[name])
+
+    def close(self):
+        self.archive.close()
+
+
+def open_source(path, token):
+    path = Path(path).expanduser().absolute()
+    if path.is_file() and not path.is_symlink() and path.suffix.lower() == '.zip':
+        return _Zip(path, token)
+    return _Folder(path, token)
+
+
+def sfo_title(data):
+    """TITLE_ID from a PARAM.SFO's bytes, or None (a small read-only parse of its key table)."""
+    if len(data) < 20 or data[:4] != b'\0PSF':
+        return None
+    keys, values, count = struct.unpack_from('<III', data, 8)
+    if count > 256 or 20 + count * 16 > len(data):
+        return None
+    for index in range(count):
+        key_offset, _fmt, length, _maximum, value_offset = struct.unpack_from('<HHIII', data, 20 + index * 16)
+        start = keys + key_offset
+        end = data.find(b'\0', start)
+        if start >= len(data) or end < 0:
+            return None
+        if data[start:end] == b'TITLE_ID':
+            value = data[values + value_offset:values + value_offset + length].split(b'\0', 1)[0]
+            try:
+                return value.decode('ascii')
+            except UnicodeDecodeError:
+                return None
+    return None
+
+
+def _parent(name):
+    return name.rsplit('/', 1)[0] if '/' in name else ''
+
+
+def _join(prefix, name):
+    return f'{prefix}/{name}' if prefix else name
+
+
+def installed_titles(source):
+    """Title IDs of installed game folders (a folder holding USRDIR, named like a title or whose
+    PARAM.SFO says so); disc PS3_GAME folders do not count."""
+    titles = set()
+    for name in source.files:
+        parts = name.split('/')
+        for index, part in enumerate(parts[:-1]):
+            if _TITLE.fullmatch(part) and index + 1 < len(parts) - 1 and parts[index + 1] == 'USRDIR':
+                titles.add(part)
+        if parts[-1] == 'PARAM.SFO' and (len(parts) < 2 or parts[-2] != 'PS3_GAME'):
+            folder = _parent(name)
+            if _join(folder, 'USRDIR/EBOOT.BIN') in source.files and source.size(name) <= MAX_SFO:
+                with source.open(name) as stream:
+                    title = sfo_title(stream.read(MAX_SFO + 1))
+                if title and _TITLE.fullmatch(title):
+                    titles.add(title)
+    return titles
+
+
+def choose_edition(source, editions):
+    """The supported edition whose installed game folder is in source, or a clear refusal."""
+    titles = installed_titles(source)
+    supported = sorted(t for t in titles if t in editions and editions[t]['status'] == 'supported')
+    pending = sorted(t for t in titles if t in editions and editions[t]['status'] != 'supported')
+    # An edition also shows by archives only it has (for example the digital edition's PSARCs).
+    sized = sorted({edition['title_id'] for edition in editions.values() if edition['status'] != 'supported'
+                    for name in source.files
+                    if edition['known_sizes'].get(name.rsplit('/', 1)[-1]) == source.size(name)})
+    if len(supported) == 1 and not pending:
+        return editions[supported[0]]
+    if pending or (sized and not supported):
+        edition = editions[(pending or sized)[0]]
+        raise InstallerError(
+            f'This is the {edition["name"]} of MAG 2.12 ({edition["title_id"]}), which is not yet supported: the '
+            'installer has no verified identities for its files yet. Use the US disc edition (BCUS98110): its '
+            'original disc plus the 2.12 update PKG and four patch PSARCs, or a complete disc-edition 2.12 '
+            'installation. Nothing was changed.')
+    if len(supported) > 1:
+        raise InstallerError('The chosen folder holds more than one installed MAG game folder; choose one installation.')
+    unknown = sorted(titles - set(editions))
+    if unknown:
+        raise InstallerError(f'The installed game folder {unknown[0]} is not a MAG 2.12 edition this installer knows. '
+                             'Nothing was changed.')
+    raise InstallerError('No installed MAG 2.12 game folder was found (for the disc edition, dev_hdd0/game/BCUS98110 '
+                         'holding PARAM.SFO and USRDIR). For the original disc plus the update files, use the other '
+                         'Prepare 2.12 choice. Nothing was changed.')
+
+
+def _roots(source, paths, exclude=None):
+    """Every folder (relative prefix) under which all of paths exist as files, except folders named exclude."""
+    first = paths[0]
+    candidates = {name[:-len(first)].rstrip('/') for name in source.files
+                  if name == first or name.endswith('/' + first)}
+    return sorted(prefix for prefix in candidates if (exclude is None or prefix.rsplit('/', 1)[-1] != exclude)
+                  and all(_join(prefix, path) in source.files for path in paths))
+
+
+def plan(source, profile, other_sizes=None):
+    """{installation path: (source member, identity row)} for the complete 2.12 layout, or a refusal
+    naming what is missing. Sizes are checked here, hashes while copying. other_sizes: {basename: size}
+    of same-named archives from editions that are not supported yet, named in the refusal."""
+    other_sizes = other_sizes or {}
+    title = profile['title_id']
+    disc_paths = [row['path'] for row in profile['disc_files']]
+    update_paths = [row['path'] for row in profile['update_files']]
+    discs = _roots(source, disc_paths)
+    if not discs:
+        near = _roots(source, disc_paths[:1])
+        missing = [path for path in disc_paths if near and _join(near[0], path) not in source.files]
+        raise InstallerError('No complete original disc folder was found (PS3_DISC.SFB and PS3_GAME with all '
+                             f'{len(disc_paths)} original files)' + (f'; missing {missing[0]}' if missing else '')
+                             + '. Nothing was changed.')
+    if len(discs) > 1:
+        raise InstallerError('The chosen folder holds more than one original disc folder; choose one installation.')
+    # A disc's own PS3_GAME holds many same-named files, but it is never the installed update.
+    installed = _roots(source, update_paths, exclude='PS3_GAME')
+    preferred = [prefix for prefix in installed if prefix.rsplit('/', 1)[-1] == title]
+    installed = preferred or installed
+    if not installed:
+        raise InstallerError(f'No complete installed 2.12 game folder ({title}: PARAM.SFO and USRDIR with the 2.12 '
+                             'executables) was found. Nothing was changed.')
+    if len(installed) > 1:
+        raise InstallerError('The chosen folder holds more than one installed 2.12 game folder; choose one installation.')
+    disc, hdd = discs[0], installed[0]
+    prefix = f'dev_hdd0/game/{title}/'
+    layout = {}
+    for row in profile['disc_files']:
+        layout['disc/' + row['path']] = (_join(disc, row['path']), row)
+    for row in profile['update_files']:
+        layout[prefix + row['path']] = (_join(hdd, row['path']), row)
+    settings = next(row for row in profile['disc_files'] if row['path'] == profile['settings_source'])
+    layout[prefix + 'USRDIR/game.psarc.sdat'] = (_join(disc, settings['path']), settings)
+    for row in profile['patches']:
+        named = [name for name in source.files if name.rsplit('/', 1)[-1] == row['name']]
+        matching = [name for name in named if source.size(name) == row['size']]
+        inside = [name for name in matching if name.startswith(_join(hdd, ''))]
+        chosen = inside or matching
+        if not chosen:
+            if row['name'] in other_sizes and any(source.size(name) == other_sizes[row['name']] for name in named):
+                raise InstallerError(f'{row["name"]} is the digital edition\'s copy, which is not yet supported; the disc '
+                                     'edition needs its own copy. Nothing was changed.')
+            raise InstallerError(f'The patch archive {row["name"]} ({row["size"]:,} bytes) was not found in the chosen '
+                                 'installation. Nothing was changed.')
+        layout[prefix + 'USRDIR/patches/' + row['name']] = (chosen[0], row)
+    for target, (name, row) in layout.items():
+        if source.size(name) != row['size']:
+            hint = (' An emulator\'s PKG install may have decrypted it; use the other Prepare 2.12 choice with the '
+                    'original update PKG.' if name.lower().endswith('.sdat') else '')
+            raise InstallerError(f'{name} is not the original file ({source.size(name):,} bytes, expected '
+                                 f'{row["size"]:,}).{hint} Nothing was changed.')
+    return layout
+
+
+def _copy(source, name, row, target, token, events):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    digest, size = hashlib.sha256(), 0
+    with source.open(name) as stream, open(target, 'xb') as output:
+        while True:
+            token.check()
+            block = stream.read(min(_CHUNK, row['size'] - size + 1))
+            if not block:
+                break
+            size += len(block)
+            if size > row['size']:
+                raise InstallerError(f'{name} is larger than the original file. Nothing was changed.')
+            digest.update(block)
+            output.write(block)
+    if size != row['size'] or digest.hexdigest() != row['sha256']:
+        raise InstallerError(f'{name} is not the original file (its SHA-256 differs). Nothing was changed.')
+    events({'event': 'update-file-staged', 'name': target.name, 'preparation': True})
+
+
+def prepare_complete(root, complete, output, cache, *, token=None, events=None):
+    """Prepare the verified 2.12 layout in output from a complete installation (folder or .zip)."""
+    from .pipeline import _exclusive_lock
+    from .v212_prepare import check_separate, finish, load_preparer, source_context
+    token = token or Cancellation(); events = events or (lambda event: None)
+    token.check()
+    complete, output, cache = [Path(p).expanduser().absolute() for p in (complete, output, cache)]
+    if not complete.exists():
+        raise InstallerError(f'Choose the folder or .zip holding your complete 2.12 installation: {complete} does not exist.')
+    check_separate([complete], output, cache)
+    editions = load_editions(root)
+    other_sizes = {name: size for edition in editions.values() if edition['status'] != 'supported'
+                   for name, size in edition['known_sizes'].items()}
+    events({'event': 'stage-start', 'stage': 'scan-v212', 'preparation': True,
+            'message': 'Looking through the complete 2.12 installation'})
+    source = open_source(complete, token)
+    try:
+        edition = choose_edition(source, editions)
+        with source_context(root, cache, token, events) as (kit, _extractor):
+            module, profile = load_preparer(kit, token, events, cache, identities=edition['identities'])
+            if profile.get('title_id') != edition['title_id']:
+                raise InstallerError('The edition table and its identity profile disagree; obtain a complete installer.')
+            try:
+                with _exclusive_lock(output.with_name('.' + output.name + '.v212-lock'), True, events):
+                    reused = output.exists() or output.is_symlink()
+                    if reused:
+                        module.verify(output, profile)
+                    else:
+                        layout = plan(source, profile, other_sizes)
+                        expected = module.output_files(profile)
+                        if set(layout) != set(expected):
+                            raise InstallerError('The 2.12 layout plan differs from the identity profile.')
+                        events({'event': 'stage-start', 'stage': 'assemble-v212', 'preparation': True,
+                                'message': 'Copying and checking the 2.12 installation files'})
+                        with tempfile.TemporaryDirectory(prefix=f'.{output.name}.staging-', dir=output.parent) as scratch:
+                            stage = Path(scratch) / 'install'
+                            for target, (name, row) in sorted(layout.items()):
+                                _copy(source, name, row, stage / PurePosixPath(target), token, events)
+                            (stage / module.RECEIPT).write_text(json.dumps(module.receipt_for(profile), indent=2) + '\n')
+                            module.verify(stage, profile)
+                            token.check()
+                            if output.exists() or output.is_symlink():
+                                raise InstallerError('The preparation folder appeared during preparation; existing files preserved.')
+                            stage.rename(output)
+                    return finish(module, profile, output, reused, token, events, retail_target=edition['lift_target'])
+            except (ValueError, OSError, KeyError) as exc:
+                raise InstallerError(str(exc)) from exc
+    finally:
+        source.close()

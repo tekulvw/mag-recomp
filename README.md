@@ -47,6 +47,10 @@ Retail 2.12 needs these files of your own, beyond the v1.0 disc and firmware:
 - the official update PKG `UP9000-BCUS98110_00-MAGPATCH00000001-A0212-V0100-PE.pkg`;
 - the four patch PSARCs.
 
+Instead of the disc and the update files, you can give it a complete disc-edition 2.12
+installation you already have, as a folder or a `.zip`. The digital edition (`NPUA70126`) is not
+yet supported.
+
 **Prepare 2.12** in the installer checks them and builds a separate data folder. You then decrypt three updated executables with your own RPCS3. The [local preparation guide](docs/retail-v2.12-preparation.md) lists every file with its size and hash. Unrecognized or modified game inputs are refused. See also the [2.12 qualification notes](docs/retail-v2.12-branch.md).
 
 ## Status

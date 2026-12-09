@@ -12,7 +12,7 @@ import time
 
 from .model import InstallerError
 from .pipeline import _exclusive_lock
-from .safety import Cancellation, file_digest
+from .safety import Cancellation, contained, file_digest
 
 TARGET = 'retail-v2.12'
 DECRYPT = ('EBOOT.BIN', 'bin/mage_g.self', 'bin/libpace_g.sprx')
@@ -63,11 +63,15 @@ def extraction_python(cache, token, events, workspace=None):
     return private_python / selected['python']['executable']
 
 
-def load_preparer(source, token, events, cache=None):
+INPUT_PROFILE = 'profiles/retail-v2.12-inputs.json'
+
+
+def load_preparer(source, token, events, cache=None, identities=INPUT_PROFILE):
+    """The kit's assembly tool and one edition's identity profile (identities: its kit path)."""
     path = Path(source) / 'tools/prepare_v212_install.py'
     spec = importlib.util.spec_from_file_location('_mag_installer_v212_assembly', path)
     module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
-    profile = json.loads((Path(source) / 'profiles/retail-v2.12-inputs.json').read_text())
+    profile = json.loads(contained(Path(source), identities).read_text())
     module.validate_profile(profile)
     original_copy = module.copy_file
     def copy(source, destination):
@@ -145,19 +149,12 @@ def _stage_decryption(module, profile, installation, token):
     return destination
 
 
-def prepare(root, disc, output, cache, *, local_dir=None, pkg_extractor=None, token=None, events=None):
-    from .game_updates import acquire_updates, local_update_directory
-    token = token or Cancellation(); events = events or (lambda event: None)
-    token.check()
-    local_dir = local_update_directory(local_dir)
-    disc, output, cache = [Path(p).expanduser().absolute() for p in (disc, output, cache)]
-    if disc.name == 'PS3_GAME': disc = disc.parent
-    # Resolve aliases for overlap checks before the source-kit loader or cache
-    # can create anything. Each writable tree stays separate from user inputs.
-    inputs = [disc, local_dir]
+def check_separate(inputs, output, cache):
+    """Refuse overlapping trees before the source-kit loader or cache can create anything: each
+    writable tree (the output, its decryption workspace and the cache) stays apart from the inputs."""
     writable = [output, decrypted_directory(output), cache]
     for index, destination in enumerate(writable):
-        for other in inputs + writable[index + 1:]:
+        for other in list(inputs) + writable[index + 1:]:
             left, right = destination.resolve(), other.resolve()
             if left == right or left.is_relative_to(right) or right.is_relative_to(left):
                 raise InstallerError('Preparation output, decryption workspace, cache and original inputs must be separate; paths overlap.')
@@ -165,6 +162,33 @@ def prepare(root, disc, output, cache, *, local_dir=None, pkg_extractor=None, to
         raise InstallerError('The preparation cache must not be a symlink.')
     if not output.parent.is_dir() or output.parent.is_symlink():
         raise InstallerError('Choose a preparation folder inside an existing ordinary directory.')
+
+
+def finish(module, profile, output, reused, token, events, retail_target=TARGET):
+    """Stage the files to decrypt and report the prepared installation (both preparation paths)."""
+    token.check()
+    prepared = _stage_decryption(module, profile, output, token)
+    result = {'event': 'v212-prepared', 'state': 'decryption-required', 'retail_target': retail_target,
+              'installation': str(output), 'decrypted_directory': str(prepared), 'reused': reused,
+              'native_accepted': False, 'decryption': decryption_guide(output)}
+    events(result)
+    return result
+
+
+def prepare(root, disc, output, cache, *, local_dir=None, complete=None, pkg_extractor=None, token=None, events=None):
+    """Prepare 2.12 from the original disc plus the local update PKG and four PSARCs (local_dir), or
+    from a complete 2.12 installation the player already has, as a folder or a .zip (complete;
+    v212_complete.py). Both verify every file by its identity and never download game content."""
+    if complete is not None and str(complete).strip():
+        from .v212_complete import prepare_complete
+        return prepare_complete(root, complete, output, cache, token=token, events=events)
+    from .game_updates import acquire_updates, local_update_directory
+    token = token or Cancellation(); events = events or (lambda event: None)
+    token.check()
+    local_dir = local_update_directory(local_dir)
+    disc, output, cache = [Path(p).expanduser().absolute() for p in (disc, output, cache)]
+    if disc.name == 'PS3_GAME': disc = disc.parent
+    check_separate([disc, local_dir], output, cache)
     with source_context(root, cache, token, events) as (source, default_extractor):
         module, profile = load_preparer(source, token, events, cache)
         try:
@@ -191,12 +215,6 @@ def prepare(root, disc, output, cache, *, local_dir=None, pkg_extractor=None, to
                             except OSError: shutil.copyfile(path, inputs / name)
                         events({'event': 'stage-start', 'stage': 'assemble-v212', 'message': 'Preparing the separate 2.12 update layout'})
                         module.assemble(disc, inputs, output, profile, update_pkg=inputs / profile['update_pkg']['name'], pkg_extractor=extractor)
-                token.check()
-                prepared = _stage_decryption(module, profile, output, token)
-                result = {'event': 'v212-prepared', 'state': 'decryption-required', 'retail_target': TARGET,
-                          'installation': str(output), 'decrypted_directory': str(prepared), 'reused': reused,
-                          'native_accepted': False, 'decryption': decryption_guide(output)}
-                events(result)
-                return result
+                return finish(module, profile, output, reused, token, events)
         except (ValueError, OSError, KeyError) as exc:
             raise InstallerError(str(exc)) from exc

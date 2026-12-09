@@ -33,9 +33,24 @@ V212_INPUTS_TEXT = (
     'patch_r000000_445230.psarc, patch_r445230_465304.psarc, patch_r465304_467225.psarc and '
     'patch_r467225_489979.psarc. They carry the 2.12 game and its content; each must match its '
     'published size and SHA-256.\n'
+    '  Or, instead of 1 and 2: a complete disc-edition 2.12 installation you already have, as a folder or a '
+    '.zip (the original disc folder with the installed BCUS98110 game folder and the four PSARCs). The digital '
+    'edition (NPUA70126) is not yet supported.\n'
     'Prepare 2.12 checks these and builds a separate MAG-2.12-data folder. Then decrypt its three '
     'updated executables (EBOOT.BIN, mage_g.self, libpace_g.sprx) with your own RPCS3, which the '
     'guide shows, and choose your decrypted firmware module (libsre.prx).')
+# The two ways Prepare 2.12 accepts the game files (v212_prepare.prepare, v212_complete.py).
+V212_PREPARE_CHOICES_TEXT = (
+    'Choose how you supply retail 2.12. Both are checked file by file against published sizes and SHA-256 '
+    'values; nothing is downloaded.\n'
+    '  1. Your original US disc (BCUS98110), extracted unmodified, and one folder holding the 2.12 update PKG '
+    'and the four patch PSARCs.\n'
+    '  2. A complete 2.12 installation you already have, as a folder or a .zip: the original disc folder '
+    '(PS3_DISC.SFB and PS3_GAME) together with the installed BCUS98110 game folder (PARAM.SFO and USRDIR) and '
+    'the four patch PSARCs, for example a disc dump beside an emulator\'s dev_hdd0/game/BCUS98110, or a '
+    'MAG-2.12-data folder prepared earlier. Only the disc edition is supported; the digital edition '
+    '(NPUA70126) is not yet supported.\n'
+    'Either way you then decrypt three updated executables with your own RPCS3.')
 
 
 def _kit_note(supported):
@@ -341,14 +356,22 @@ class PlayerBuildController(WizardController):
         """The main button while an existing MAG folder is chosen: "Update MAG (0.15.0 → 0.16.0)"."""
         return f'Update MAG ({plan.get("from_version") or "an earlier MAG"} → {plan.get("to_version") or "this version"})'
 
-    def start_prepare(self, disc, output, cache, *, local_dir=None):
-        """Prepare verified game files through the same cancellable worker as builds."""
+    def start_prepare(self, disc, output, cache, *, local_dir=None, complete=None):
+        """Prepare verified game files through the same cancellable worker as builds: from the original
+        disc plus the local update folder, or (complete) from a complete 2.12 installation folder or .zip."""
         if self.busy:
             raise InstallerError('An operation is already running')
-        if not str(disc or '').strip() or not str(output or '').strip():
-            raise InstallerError('Choose the original MAG disc folder and a preparation location.')
-        if local_dir is None or not str(local_dir).strip():
-            raise InstallerError('Choose the local update folder holding the 2.12 update PKG and its four patch PSARCs.')
+        complete = str(complete or '').strip() or None
+        if complete is not None:
+            if not str(output or '').strip():
+                raise InstallerError('Choose a preparation location.')
+        else:
+            if not str(disc or '').strip() or not str(output or '').strip():
+                raise InstallerError('Choose the original MAG disc folder and a preparation location.')
+            if local_dir is None or not str(local_dir).strip():
+                raise InstallerError('Choose the local update folder holding the 2.12 update PKG and its four patch PSARCs.')
+        inputs = ({'complete': Path(complete).expanduser()} if complete is not None
+                  else {'local_dir': Path(local_dir).expanduser()})
         self.error = ''
         self.token = token = Cancellation()
         self.state = 'preparing'
@@ -362,8 +385,8 @@ class PlayerBuildController(WizardController):
                 prepare = self._preparer
                 if prepare is None:
                     from .v212_prepare import decryption_guide, prepare
-                result = prepare(self.root, Path(disc).expanduser(), Path(output).expanduser(),
-                                 Path(cache).expanduser(), local_dir=Path(local_dir).expanduser(),
+                result = prepare(self.root, Path(disc).expanduser() if complete is None else None,
+                                 Path(output).expanduser(), Path(cache).expanduser(), **inputs,
                                  token=token, events=report)
                 token.check()
                 if self._preparer is None and self.detection and self.detection.rpcs3:
@@ -477,6 +500,8 @@ def _check_summary(findings, found):
 
 
 def _choose_v212_inputs(window, original_disc, install_parent):
+    """The Prepare 2.12 dialog. Returns None (cancelled) or a dict: {'output', 'disc', 'local'} for the
+    original disc plus the update files, or {'output', 'complete'} for a complete 2.12 installation."""
     import tkinter as tk
     from tkinter import filedialog, ttk
 
@@ -486,42 +511,74 @@ def _choose_v212_inputs(window, original_disc, install_parent):
     frame = ttk.Frame(dialog, padding=16)
     frame.pack(fill='both', expand=True)
     frame.columnconfigure(1, weight=1)
-    ttk.Label(frame, text=V212_INPUTS_TEXT, wraplength=520, justify='left').grid(
-        row=0, column=0, columnspan=3, sticky='w', pady=(0, 12))
+    ttk.Label(frame, text=V212_PREPARE_CHOICES_TEXT, wraplength=560, justify='left').grid(
+        row=0, column=0, columnspan=3, sticky='w', pady=(0, 8))
+    choice = tk.StringVar(value='updates')
     disc = tk.StringVar(value=original_disc)
     destination = tk.StringVar(value=install_parent)
     local = tk.StringVar()
+    complete = tk.StringVar()
     result = None
 
-    def browse(variable):
-        chosen = filedialog.askdirectory(parent=dialog, initialdir=variable.get() or str(Path.home()))
+    def browse(variable, archive=False):
+        if archive:
+            chosen = filedialog.askopenfilename(parent=dialog, title='Choose the .zip of your complete 2.12 installation',
+                                                initialdir=str(Path(variable.get()).parent) if variable.get() else str(Path.home()),
+                                                filetypes=[('ZIP archive', '*.zip'), ('All files', '*')])
+        else:
+            chosen = filedialog.askdirectory(parent=dialog, initialdir=variable.get() or str(Path.home()))
         if chosen:
             variable.set(chosen)
 
-    for row, (label, variable) in enumerate((
-        ('Original MAG disc (BCUS98110)', disc), ('Prepare inside', destination),
-        ('Update folder (PKG + 4 PSARCs)', local),
-    ), 1):
-        ttk.Label(frame, text=label).grid(row=row, column=0, sticky='w', padx=(0, 8), pady=4)
-        ttk.Entry(frame, textvariable=variable, width=38).grid(row=row, column=1, sticky='ew')
-        ttk.Button(frame, text='Browse…', command=lambda selected=variable: browse(selected)).grid(row=row, column=2, padx=(8, 0))
+    ttk.Radiobutton(frame, text='1. Original disc + 2.12 update files (PKG and four PSARCs)', variable=choice,
+                    value='updates').grid(row=1, column=0, columnspan=3, sticky='w', pady=(4, 0))
+    rows = {}
+    for row, (label, variable) in ((2, ('Original MAG disc (BCUS98110)', disc)), (3, ('Update folder (PKG + 4 PSARCs)', local))):
+        rows[row] = [ttk.Label(frame, text=label), ttk.Entry(frame, textvariable=variable, width=38),
+                     ttk.Button(frame, text='Browse…', command=lambda selected=variable: browse(selected))]
+    ttk.Radiobutton(frame, text='2. A complete disc-edition 2.12 installation (folder or .zip)', variable=choice,
+                    value='complete').grid(row=4, column=0, columnspan=3, sticky='w', pady=(8, 0))
+    complete_buttons = ttk.Frame(frame)
+    ttk.Button(complete_buttons, text='Folder…', command=lambda: browse(complete)).pack(side='left')
+    ttk.Button(complete_buttons, text='.zip…', command=lambda: browse(complete, archive=True)).pack(side='left', padx=(4, 0))
+    rows[5] = [ttk.Label(frame, text='Complete 2.12 installation'), ttk.Entry(frame, textvariable=complete, width=38),
+               complete_buttons]
+    rows[6] = [ttk.Label(frame, text='Prepare inside'), ttk.Entry(frame, textvariable=destination, width=38),
+               ttk.Button(frame, text='Browse…', command=lambda: browse(destination))]
+    for row, (label, entry, button) in rows.items():
+        label.grid(row=row, column=0, sticky='w', padx=(16, 8), pady=4)
+        entry.grid(row=row, column=1, sticky='ew')
+        button.grid(row=row, column=2, padx=(8, 0))
+
+    def switch(*_args):
+        for row in (2, 3, 5):
+            state = 'normal' if (row == 5) == (choice.get() == 'complete') else 'disabled'
+            rows[row][1].configure(state=state)
+    choice.trace_add('write', switch)
+    switch()
     ttk.Label(frame, text='Preparation creates a separate MAG-2.12-data folder and changes none of your files; '
               'your current game stays playable.',
-              wraplength=520).grid(row=4, column=0, columnspan=3, sticky='w', pady=(8, 0))
+              wraplength=560).grid(row=7, column=0, columnspan=3, sticky='w', pady=(8, 0))
     validation = tk.StringVar()
-    ttk.Label(frame, textvariable=validation, wraplength=520).grid(row=5, column=0, columnspan=3, sticky='w')
+    ttk.Label(frame, textvariable=validation, wraplength=560).grid(row=8, column=0, columnspan=3, sticky='w')
 
     def submit():
         nonlocal result
-        if not disc.get().strip() or not destination.get().strip() or not local.get().strip():
-            validation.set('Choose the original disc, the update folder (PKG and four PSARCs) and where to prepare the update.')
-            return
-        result = (disc.get().strip(), Path(destination.get().strip()).expanduser() / 'MAG-2.12-data',
-                  local.get().strip())
+        output = Path(destination.get().strip()).expanduser() / 'MAG-2.12-data' if destination.get().strip() else None
+        if choice.get() == 'complete':
+            if not complete.get().strip() or output is None:
+                validation.set('Choose your complete 2.12 installation (folder or .zip) and where to prepare the update.')
+                return
+            result = {'output': output, 'complete': complete.get().strip()}
+        else:
+            if not disc.get().strip() or output is None or not local.get().strip():
+                validation.set('Choose the original disc, the update folder (PKG and four PSARCs) and where to prepare the update.')
+                return
+            result = {'output': output, 'disc': disc.get().strip(), 'local': local.get().strip()}
         dialog.destroy()
 
     actions = ttk.Frame(frame)
-    actions.grid(row=6, column=0, columnspan=3, sticky='e', pady=(12, 0))
+    actions.grid(row=9, column=0, columnspan=3, sticky='e', pady=(12, 0))
     ttk.Button(actions, text='Cancel', command=dialog.destroy).pack(side='right', padx=(8, 0))
     ttk.Button(actions, text='Prepare 2.12', command=submit).pack(side='right')
     dialog.bind('<Escape>', lambda _event: dialog.destroy())
@@ -747,9 +804,9 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
         selected = _choose_v212_inputs(window, chosen_sources[_V1_LABEL] if is_v212() else source.get(), parent.get())
         if selected is None:
             return
-        disc, output, local = selected
         try:
-            controller.start_prepare(disc, output, ux.default_cache(), local_dir=local)
+            controller.start_prepare(selected.get('disc'), selected['output'], ux.default_cache(),
+                                     local_dir=selected.get('local'), complete=selected.get('complete'))
             target.set(_V212_LABEL)
             status.set('Preparing retail 2.12 files…')
             progress.start(12)

@@ -47,6 +47,29 @@ A retail 2.12 build needs exactly these files, all from your own copy.
    installer names: `EBOOT.BIN`, `bin/mage_g.self` and `bin/libpace_g.sprx`. They become
    `EBOOT.elf`, `bin/mage_g.elf` and `bin/libpace_g.prx`. The installer never decrypts files.
 
+**Or, instead of items 1 and 3: a complete disc-edition 2.12 installation** you already have,
+as a folder or a `.zip` of one (`mag-installer prepare-v212 --complete PATH`, or the second
+choice in **Prepare 2.12…**). It must hold three things, anywhere in the tree:
+
+- the original disc folder (`PS3_DISC.SFB` and `PS3_GAME`);
+- the installed 2.12 game folder `BCUS98110` (`PARAM.SFO` and `USRDIR` with the 2.12
+  executables);
+- the four PSARCs.
+
+Two examples qualify: a disc dump beside an emulator's `dev_hdd0/game/BCUS98110`, and a
+prepared layout from an earlier run. Every file the layout needs is checked against the same
+identities, and other files are ignored.
+- **Archives:** a `.zip` is read member by member, never unpacked as a whole. Names that are
+  absolute or climb out of the archive are refused, and so are links, encrypted members and
+  names that differ only by case.
+- **Folders:** links in a folder are refused.
+- **Edition:** the digital edition (`NPUA70126`) is refused as not yet supported. It has
+  different executables and two differently sized PSARCs, and no verified per-file identities
+  yet. The edition table `installer/profiles/retail-v2.12-editions.json` names each edition's
+  title ID, status, identity profile and lift target, so another edition is added as data.
+- **Decrypted files:** an emulator's PKG install can leave SDATs decrypted. Such files fail
+  their identity; prepare from the original PKG instead.
+
 Sizes and SHA-256 identities are pinned in `profiles/retail-v2.12-inputs.json` (and, for
 the installer's immediate checks, `installer/profiles/retail-v2.12-updates.json`). Only
 the disc edition is accepted: digital-edition copies of the first two PSARCs have the same
