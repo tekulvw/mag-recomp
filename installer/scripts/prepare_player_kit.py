@@ -29,7 +29,7 @@ def main(argv=None):
     parser.add_argument('--source', type=Path, required=True)
     parser.add_argument('--host', choices=sorted(PLAYER_HOSTS), required=True)
     parser.add_argument('--target', choices=RETAIL_TARGETS, default=None,
-                        help='Default: retail-v1.0 on every host; retail-v2.12 only as an explicit preview choice')
+                        help='Default: the platform release target (retail-v2.12 on Windows, retail-v1.0 on macOS and Linux)')
     args = parser.parse_args(argv)
     if args.target is None:
         args.target = platform_default_retail_target(args.host)
@@ -48,7 +48,8 @@ def main(argv=None):
                   'reviewed_inputs': reviewed_identities(args.source),
                   'native_build_verified': False}
         if args.target != 'retail-v1.0':
-            record.update(retail_target=args.target, experimental=True)
+            # A manifest without retail_target means retail-v1.0 (earlier installers read it so).
+            record['retail_target'] = args.target
         manifest.write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
         print(json.dumps({'kit': archive.name, 'manifest': record}, indent=2))
         return 0

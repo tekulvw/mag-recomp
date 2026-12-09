@@ -127,7 +127,7 @@ class Retail212GuiControllerTests(unittest.TestCase):
 @unittest.skipUnless(os.environ.get('MAG_INSTALLER_WINDOW_TESTS') == '1',
                      'opens an installer window; set MAG_INSTALLER_WINDOW_TESTS=1 (CI does)')
 class Retail212WizardWindowTests(unittest.TestCase):
-    def test_212_source_kit_opens_on_retail_1_0_and_212_stays_an_explicit_choice(self):
+    def test_212_source_kit_opens_on_retail_2_12_only_and_says_so(self):
         import json
         import tkinter as tk
         from mag_installer import gui
@@ -143,12 +143,40 @@ class Retail212WizardWindowTests(unittest.TestCase):
             try:
                 with patch.object(gui.ux, 'default_cache', return_value=root / 'cache'):
                     widgets = gui.open_window(window, root, controller=controller)
-                    # The bundled kit never steers a new or existing install onto 2.12.
-                    self.assertEqual(widgets['target'].get(), 'Retail 1.0')
-                    self.assertNotIn('2.12', widgets['build'].cget('text'))
-                    widgets['target'].set('Retail 2.12 (experimental)')
+                    # The Windows release kit holds retail 2.12 only: it is selected and the only choice.
+                    self.assertEqual(widgets['target'].get(), 'Retail 2.12')
+                    self.assertEqual(tuple(window.tk.splitlist(widgets['target_picker'].cget('values'))), ('Retail 2.12',))
+                    self.assertIn('no retail 1.0 build kit', widgets['kit_note'].cget('text'))
                     self.assertEqual(widgets['build'].cget('text'), 'Build MAG 2.12')
-                    self.assertIn('2.12', widgets['guide'].get('1.0', 'end'))
+                    guide = widgets['guide'].get('1.0', 'end')
+                    for named in ('BCUS98110', 'UP9000-BCUS98110_00-MAGPATCH00000001-A0212-V0100-PE.pkg',
+                                  'patch_r467225_489979.psarc', 'RPCS3', 'libsre.prx'):
+                        self.assertIn(named, guide)
+                    self.assertNotIn('experimental', guide)
+                    self.assertTrue(widgets['prepare'].grid_info())
+            finally:
+                window.destroy()
+
+    def test_v1_source_kit_opens_on_retail_1_0_without_prepare(self):
+        import json
+        import tkinter as tk
+        from mag_installer import gui
+        from mag_installer.rpcs3_detect import Detection
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'release').mkdir()
+            (root / 'release/player-build.json').write_text(json.dumps({'schema_version': 1, 'host': 'linux-x86_64'}))
+            controller = PlayerBuildController(root, readiness=lambda _root: {'ready': True},
+                                               detector=lambda: Detection('linux'))
+            window = tk.Tk()
+            try:
+                with patch.object(gui.ux, 'default_cache', return_value=root / 'cache'):
+                    widgets = gui.open_window(window, root, controller=controller)
+                    self.assertEqual(widgets['target'].get(), 'Retail 1.0')
+                    self.assertEqual(tuple(window.tk.splitlist(widgets['target_picker'].cget('values'))), ('Retail 1.0',))
+                    self.assertIn('Windows installer', widgets['kit_note'].cget('text'))
+                    self.assertNotIn('2.12', widgets['build'].cget('text'))
+                    self.assertEqual(widgets['prepare'].grid_info(), {})
             finally:
                 window.destroy()
 
@@ -184,12 +212,12 @@ class Retail212WizardWindowTests(unittest.TestCase):
                     widgets['source'].set(str(disc))
                     widgets['prepare'].invoke()
                     self.assertTrue(wait_for(lambda: command in widgets['guide'].get('1.0', 'end'), window.update))
-                    self.assertEqual(widgets['target'].get(), 'Retail 2.12 (experimental)')
+                    self.assertEqual(widgets['target'].get(), 'Retail 2.12')
                     self.assertEqual(widgets['source'].get(), str(prepared))
                     self.assertEqual(widgets['decrypted'].get(), '')  # automatic prepared sibling
                     widgets['target'].set('Retail 1.0')
                     self.assertEqual(widgets['source'].get(), str(disc))
-                    widgets['target'].set('Retail 2.12 (experimental)')
+                    widgets['target'].set('Retail 2.12')
                     self.assertEqual(widgets['source'].get(), str(prepared))
                     widgets['packages'].set(str(local))
                     widgets['build'].invoke()

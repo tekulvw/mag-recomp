@@ -34,14 +34,16 @@ on:
         type: string
         required: false
       retail_target:
-        description: Game data target (platform defaults are retail-v1.0 on every host; retail-v2.12 is an explicit preview)
+        description: >-
+          Game data target for every kit (platform defaults: retail-v2.12 on Windows, retail-v1.0 on
+          macOS and Linux, from .github/scripts/check_release_kit_targets.py)
         type: choice
         options: [platform-defaults, retail-v1.0, retail-v2.12]
         default: platform-defaults
       allow_preview_release_target:
         description: >-
-          Let a tagged build ship kits that are not retail-v1.0. Off by default; a deliberate
-          maintainer choice only (installer/docs/release-packaging.md)
+          Let a tagged build ship kits that differ from the release target table. Off by default;
+          a deliberate maintainer choice only (installer/docs/release-packaging.md)
         type: boolean
         default: false
 
@@ -59,8 +61,9 @@ env:
   RELEASE_TAG: ${{ inputs.tag }}
   # Installer tooling and CI scripts come from the commit that runs this workflow.
   TOOLING_REF: ${{ github.sha }}
-  # release-please's workflow_call passes neither input: platform defaults (retail-v1.0 on
-  # every host) and no opt-in, so a release can only ship retail v1.0 kits.
+  # release-please's workflow_call passes neither input: platform defaults (the release target
+  # table: retail-v2.12 on Windows, retail-v1.0 on macOS and Linux) and no opt-in, so a release
+  # ships exactly that table.
   RETAIL_TARGET: ${{ inputs.retail_target || 'platform-defaults' }}
   ALLOW_PREVIEW_RELEASE_TARGET: ${{ inputs.allow_preview_release_target && '1' || '' }}
 
@@ -107,31 +110,42 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
+      - name: Choose each installer host's retail target
+        run: |
+          # The release target table, unless one target was requested for every kit.
+          : > "$RUNNER_TEMP/kit-targets.txt"
+          for host in windows-x86_64 macos-arm64 linux-x86_64; do
+            target="$RETAIL_TARGET"
+            if [ "$target" = platform-defaults ]; then
+              target=$(python .github/scripts/check_release_kit_targets.py --print-release-target "$host")
+            fi
+            echo "$host $target" | tee -a "$RUNNER_TEMP/kit-targets.txt"
+          done
       - name: Check out the pinned ps3recomp revisions
         run: |
-          # The full ordinary closure (including spu-programs); the 2.12 roles only
-          # for an explicit retail-v2.12 preview.
+          # The full ordinary closure (including spu-programs), and the 2.12 roles
+          # whenever a kit holds retail-v2.12 (the Windows release kit does).
           python tools/fetch_ps3recomp.py
-          if [ "$RETAIL_TARGET" = retail-v2.12 ]; then
+          if grep -q ' retail-v2.12$' "$RUNNER_TEMP/kit-targets.txt"; then
             python tools/fetch_ps3recomp.py --role lifter-ppu-v212 --role runtime-v212
           fi
       - name: Prepare one kit per installer host
         run: |
-          for host in windows-x86_64 macos-arm64 linux-x86_64; do
+          while read -r host target; do
             cp -R installer "$RUNNER_TEMP/installer-$host"
             rm "$RUNNER_TEMP/installer-$host/release/player-build.json"
-            target_args=()
-            if [ "$RETAIL_TARGET" != platform-defaults ]; then target_args=(--target "$RETAIL_TARGET"); fi
             python "$RUNNER_TEMP/installer-$host/scripts/prepare_player_kit.py" \
-              --root "$RUNNER_TEMP/installer-$host" --source . --host "$host" "${target_args[@]}"
+              --root "$RUNNER_TEMP/installer-$host" --source . --host "$host" --target "$target" < /dev/null
             mkdir -p "kit-$host"
             cp "$RUNNER_TEMP/installer-$host/release/native-kit.tar.gz" "$RUNNER_TEMP/installer-$host/release/player-build.json" "kit-$host/"
-          done
-      - name: Tagged builds ship retail v1.0 kits only
-        # Checks the target each prepared kit recorded, not the requested input, so any
-        # default that resolves elsewhere is caught too. Retail 2.12 speaks a different
-        # online protocol from the live service: a tagged build fails on any other target
-        # unless the allow_preview_release_target input was set deliberately.
+            echo "kit-$host: $target, $(wc -c < "kit-$host/native-kit.tar.gz") bytes"
+          done < "$RUNNER_TEMP/kit-targets.txt"
+      - name: Tagged builds ship the release target table
+        # Checks the host and target each prepared kit recorded, not the requested input,
+        # so any default that resolves elsewhere is caught too: Windows retail-v2.12 (its
+        # own 2.12 server world), macOS and Linux retail-v1.0 (the v1 live service). A
+        # tagged build fails on anything else unless allow_preview_release_target was set
+        # deliberately.
         run: |
           allow=()
           if [ -n "$ALLOW_PREVIEW_RELEASE_TARGET" ]; then allow=(--allow-preview-target); fi
@@ -144,7 +158,7 @@ jobs:
         # packed checkout), with no game input.
         run: |
           for host in windows-x86_64 macos-arm64 linux-x86_64; do
-            # The splice profiles are retail v1.0's; an explicit 2.12 preview kit has none.
+            # The splice profiles are retail v1.0's; a 2.12 kit (Windows) has none.
             target=$(python .github/scripts/check_release_kit_targets.py --print-target "kit-$host")
             if [ "$target" != retail-v1.0 ]; then continue; fi
             dir="$RUNNER_TEMP/kit-check-$host"; mkdir -p "$dir"

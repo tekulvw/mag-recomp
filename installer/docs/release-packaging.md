@@ -4,21 +4,35 @@ CI builds one frozen installer per supported host, natively on that host: Window
 Windows, macOS arm64 on macOS, and Linux x86_64 on Ubuntu 24.04. Each installer is a PyInstaller one-file executable that embeds CPython, Tcl/Tk, this
 directory's fixed source registry and the source kit; players need no Python.
 
-The platform defaults are retail 1.0 on every host (`platform-defaults` and
-`retail-v1.0` produce the same kits), and release-please's call passes no target,
-so a release ships retail 1.0. The live service speaks retail 1.0's online
-protocol; a 2.12 client cannot play there. A manual run can choose
-`retail_target=retail-v2.12` for untagged preview kits. Whatever kit an installer
-carries, the wizard and CLI start new installs on retail 1.0 and keep an existing
-install's target; 2.12 is only ever an explicit choice.
+The platform defaults are the release target table, `RELEASE_TARGETS` in
+`.github/scripts/check_release_kit_targets.py`:
 
-The kit job's **Tagged builds ship retail v1.0 kits only** step
-(`.github/scripts/check_release_kit_targets.py`) reads the target each prepared
-kit recorded and fails a tagged build if any is not `retail-v1.0`. The manual
-workflow's `allow_preview_release_target` input (off by default; release-please
-never sets it) overrides that check, and only a maintainer deliberately shipping a
-2.12 release should set it. This policy prepares artifacts; the human reviews live
-behavior and cuts every release.
+| Host | Kit target | Server world |
+| --- | --- | --- |
+| `windows-x86_64` | `retail-v2.12` | `play212.magtest.online` (separate 2.12 world) |
+| `macos-arm64` | `retail-v1.0` | `play.magtest.online` (v1 live) |
+| `linux-x86_64` | `retail-v1.0` | `play.magtest.online` (v1 live) |
+
+`player_build.PLATFORM_RETAIL_TARGETS` holds the same table for
+`prepare_player_kit.py` without `--target`, and a test keeps the two equal.
+release-please's call passes no target, so a release ships exactly this table. The
+kit job asks the script for each host's target (`--print-release-target`). It fetches
+the 2.12 SDK roles (`lifter-ppu-v212`, `runtime-v212`) whenever any kit holds retail
+2.12, and prepares every kit with an explicit `--target`. A manual run can choose one
+`retail_target` for every kit, for untagged preview kits. Each kit holds the SDK
+checkouts of its own target only, so an installer builds exactly that target. The wizard
+and CLI start new installs on it. A Windows kit moves an existing retail 1.0 MAG to 2.12
+through a guided update that keeps `home/`, logs and the previous version (Go back).
+
+The kit job's **Tagged builds ship the release target table** step
+(`.github/scripts/check_release_kit_targets.py`) reads the host and target each
+prepared kit recorded. It fails a tagged build unless there is exactly one kit per host
+and each holds its table target. The manual workflow's `allow_preview_release_target`
+input overrides that check. It is off by default and release-please never sets it; only
+a maintainer deliberately shipping some other set should set it. The kit step also logs
+each kit's target and compressed size. A kit must stay within the 128 MiB kit budget
+(`releasing.py`); the Windows 2.12 kit was about 71 MB. This policy prepares artifacts;
+the human reviews live behavior and cuts every release.
 
 ## What an installer contains
 

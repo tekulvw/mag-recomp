@@ -10,32 +10,49 @@ an existing folder containing the original update PKG and all four patch archive
 It does not download game, update or DLC content. Project-source and build-tool
 acquisition is separate; optional DLC continues to use complete local inputs.
 
-**Native execution of 2.12 is not supported yet.** This tool does not change v1.0
-build profiles, decrypt/lift executables, configure an emulator or boot the game.
-No PS3 or access to the former game download servers is needed for this preparation.
-Runtime installation behavior and gameplay acceptance still require separate work.
-The next stage is documented in the [2.12 branch foundation and lift audit](retail-v2.12-branch.md).
+**Windows retail 2.12 is a supported release target.** The Windows release installer
+builds retail 2.12 natively from the prepared installation, for the separate public 2.12
+server world. The macOS and Linux release installers stay on retail v1.0 for
+`play.magtest.online`. Preparation itself does not change v1.0 build profiles,
+decrypt or lift executables, configure an emulator or boot the game. No PS3 is needed,
+and neither are the former game download servers, which no longer serve the update: you
+supply every file. The installer's **Prepare 2.12…** button (or `mag-installer
+prepare-v212`) runs this preparation for you; see the
+[installer guide](../installer/README.md#retail-212-windows). Qualification notes are in
+the [2.12 branch foundation and lift audit](retail-v2.12-branch.md).
 
 ## Inputs
 
-Supply an extracted, original US retail disc root containing `PS3_DISC.SFB` and
-`PS3_GAME/`, plus the following five files. The disc must retain its original encrypted
-SDATs and SELF executables. A modified/decrypted disc tree will fail verification.
-The tool accepts directories, not ISO or 7z containers; extract those beforehand.
+A retail 2.12 build needs exactly these files, all from your own copy.
 
-| File | Bytes | Role |
-| --- | ---: | --- |
-| `UP9000-BCUS98110_00-MAGPATCH00000001-A0212-V0100-PE.pkg` | 36,198,816 | Official application update |
-| `patch_r000000_445230.psarc` | 1,397,283,797 | Content 0 → 445230 |
-| `patch_r445230_465304.psarc` | 163,343,555 | Content 445230 → 465304 |
-| `patch_r465304_467225.psarc` | 684,130 | Content 465304 → 467225 |
-| `patch_r467225_489979.psarc` | 40,166,221 | Content 467225 → 489979 |
+1. **The base disc:** an extracted, original US retail disc root, BCUS98110 (disc edition),
+   containing `PS3_DISC.SFB` and `PS3_GAME/`. It must keep its original encrypted SDATs and
+   SELF executables. All 355 disc files are checked against
+   `profiles/retail-v2.12-inputs.json`, and a modified or decrypted disc tree fails
+   verification. The tool accepts directories, not ISO or 7z containers; extract those
+   beforehand.
+2. **The firmware module:** the decrypted `libsre.prx`, exactly as a retail v1.0 build
+   uses it. RPCS3's `--decrypt` writes it beside its `libsre.sprx`.
+3. **The five update files**, in one folder:
 
-Sizes and SHA-256 identities are pinned in `profiles/retail-v2.12-inputs.json`.
-Digital-edition copies of the first two PSARCs have the same names but different
-contents; they are rejected. These are the installed PSARCs, so the earlier `.dlarc`
-transfer containers are unnecessary. Optional Interdiction and Escalation DLC and
-their entitlements are outside this base update layout.
+| File | Bytes | SHA-256 | Role |
+| --- | ---: | --- | --- |
+| `UP9000-BCUS98110_00-MAGPATCH00000001-A0212-V0100-PE.pkg` | 36,198,816 | `428e422ef55955f8d6de4c9489250788d038c6e56bd9c5f9929358ce734670c3` | Official application update (2.12 executables and metadata) |
+| `patch_r000000_445230.psarc` | 1,397,283,797 | `9039e71359bb253cc64ebcb0350e7ab511b62c3fcb48164d08328cf3be65f61e` | Content 0 → 445230 |
+| `patch_r445230_465304.psarc` | 163,343,555 | `e257098c92b144c20fa8cb216ba48dbfd6d4ba749bb4ce6d28ed2312cbb8a7bc` | Content 445230 → 465304 |
+| `patch_r465304_467225.psarc` | 684,130 | `2ab2276a7c0376d908f1233b5a867dabcfc6a2b18621970fc1b9a659582216eb` | Content 465304 → 467225 |
+| `patch_r467225_489979.psarc` | 40,166,221 | `b5aa3361c57ba1c021b4caf705ba549b223a9503d77b282c7562c85237964b4d` | Content 467225 → 489979 |
+
+4. **Your own RPCS3**, after preparation, to decrypt the three updated executables the
+   installer names: `EBOOT.BIN`, `bin/mage_g.self` and `bin/libpace_g.sprx`. They become
+   `EBOOT.elf`, `bin/mage_g.elf` and `bin/libpace_g.prx`. The installer never decrypts files.
+
+Sizes and SHA-256 identities are pinned in `profiles/retail-v2.12-inputs.json` (and, for
+the installer's immediate checks, `installer/profiles/retail-v2.12-updates.json`). Only
+the disc edition is accepted: digital-edition copies of the first two PSARCs have the same
+names but different contents, and they are rejected. These are the installed PSARCs, so
+the earlier `.dlarc` transfer containers are unnecessary. Optional Interdiction and
+Escalation DLC and their entitlements are outside this base update layout.
 
 ## Assemble
 
@@ -114,8 +131,10 @@ python3 tools/prepare_v212_install.py verify --install 'local/retail-v2.12-insta
 Verification reads all 375 installed files against the shipped profile, checks the
 patch manifests, rejects unexpected files and checks the receipt. It does not trust
 hashes supplied by the receipt. The receipt explicitly records `runtime_verified: false`
-and `native_v212_supported: false`. This verifies the offline data set and layout,
-not a successful boot, original-server availability or native 2.12 compatibility.
+and `native_v212_supported: false`: it describes the offline data set and layout only, not
+a successful boot or server availability. Its fields and identity are unchanged, because
+existing 2.12 builds bind their installation receipt by SHA-256. Native support is a
+property of the build (Windows release kits), not of this data-set receipt.
 
 Keep the installation and original inputs private. Back up the five input files and
 their checksum manifest separately from the original disc.

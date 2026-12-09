@@ -20,7 +20,33 @@ from .player_build import BUILD_SUFFIX
 _RETAIL_V1 = 'retail-v1.0'
 _RETAIL_V212 = 'retail-v2.12'
 _V1_LABEL = 'Retail 1.0'
-_V212_LABEL = 'Retail 2.12 (experimental)'
+_V212_LABEL = 'Retail 2.12'
+_TARGET_LABELS = {_RETAIL_V1: _V1_LABEL, _RETAIL_V212: _V212_LABEL}
+# What Prepare 2.12 needs, in the player's words (installer/profiles/retail-v2.12-updates.json pins
+# each file's size and SHA-256; docs/retail-v2.12-preparation.md lists them).
+V212_INPUTS_TEXT = (
+    'Retail 2.12 is built from files you supply; the installer never downloads game files:\n'
+    '  1. Your original US MAG disc (BCUS98110, disc edition), extracted unmodified: the folder holding '
+    'PS3_DISC.SFB and PS3_GAME. 2.12 updates this base.\n'
+    '  2. One folder holding the official 2.12 update PKG '
+    '(UP9000-BCUS98110_00-MAGPATCH00000001-A0212-V0100-PE.pkg) and the four patch archives '
+    'patch_r000000_445230.psarc, patch_r445230_465304.psarc, patch_r465304_467225.psarc and '
+    'patch_r467225_489979.psarc. They carry the 2.12 game and its content; each must match its '
+    'published size and SHA-256.\n'
+    'Prepare 2.12 checks these and builds a separate MAG-2.12-data folder. Then decrypt its three '
+    'updated executables (EBOOT.BIN, mage_g.self, libpace_g.sprx) with your own RPCS3, which the '
+    'guide shows, and choose your decrypted firmware module (libsre.prx).')
+
+
+def _kit_note(supported):
+    """One line under the version picker when this installer's kit builds a single target."""
+    if supported == (_RETAIL_V212,):
+        return ('This installer builds retail 2.12 for the 2.12 server world; it holds no retail 1.0 build kit. '
+                'Choosing a folder that holds a retail 1.0 MAG updates it to 2.12 and keeps its saves, settings, '
+                'logs and the previous version (Go back in MAG\'s settings).')
+    if supported == (_RETAIL_V1,):
+        return 'This installer builds retail 1.0. Retail 2.12 is built by the Windows installer.'
+    return ''
 
 
 class WizardController:
@@ -322,7 +348,7 @@ class PlayerBuildController(WizardController):
         if not str(disc or '').strip() or not str(output or '').strip():
             raise InstallerError('Choose the original MAG disc folder and a preparation location.')
         if local_dir is None or not str(local_dir).strip():
-            raise InstallerError('Choose a local update folder containing the original PKG and four PSARCs.')
+            raise InstallerError('Choose the local update folder holding the 2.12 update PKG and its four patch PSARCs.')
         self.error = ''
         self.token = token = Cancellation()
         self.state = 'preparing'
@@ -375,7 +401,7 @@ class PlayerBuildController(WizardController):
         if retail_target not in (_RETAIL_V1, _RETAIL_V212):
             raise InstallerError('Choose a supported retail version.')
         if retail_target == _RETAIL_V212 and not str(source or '').strip():
-            raise InstallerError('Choose the prepared 2.12 installation folder.')
+            raise InstallerError('Choose the prepared 2.12 installation folder, or use Prepare 2.12 first.')
         if not update and not str(source or '').strip():
             raise InstallerError('Choose your game folder and installation location.')
         if package_folder is not None and retail_target != _RETAIL_V212:
@@ -460,9 +486,8 @@ def _choose_v212_inputs(window, original_disc, install_parent):
     frame = ttk.Frame(dialog, padding=16)
     frame.pack(fill='both', expand=True)
     frame.columnconfigure(1, weight=1)
-    ttk.Label(frame, text='Choose your original MAG disc, the local folder containing the original update PKG '
-              'and four PSARCs, and a location for the prepared files. Game files are never downloaded.',
-              wraplength=520).grid(row=0, column=0, columnspan=3, sticky='w', pady=(0, 12))
+    ttk.Label(frame, text=V212_INPUTS_TEXT, wraplength=520, justify='left').grid(
+        row=0, column=0, columnspan=3, sticky='w', pady=(0, 12))
     disc = tk.StringVar(value=original_disc)
     destination = tk.StringVar(value=install_parent)
     local = tk.StringVar()
@@ -474,12 +499,14 @@ def _choose_v212_inputs(window, original_disc, install_parent):
             variable.set(chosen)
 
     for row, (label, variable) in enumerate((
-        ('Original MAG disc', disc), ('Prepare inside', destination), ('Local update folder', local),
+        ('Original MAG disc (BCUS98110)', disc), ('Prepare inside', destination),
+        ('Update folder (PKG + 4 PSARCs)', local),
     ), 1):
         ttk.Label(frame, text=label).grid(row=row, column=0, sticky='w', padx=(0, 8), pady=4)
         ttk.Entry(frame, textvariable=variable, width=38).grid(row=row, column=1, sticky='ew')
         ttk.Button(frame, text='Browse…', command=lambda selected=variable: browse(selected)).grid(row=row, column=2, padx=(8, 0))
-    ttk.Label(frame, text='Preparation creates a separate MAG-2.12-data folder. Your current game stays playable.',
+    ttk.Label(frame, text='Preparation creates a separate MAG-2.12-data folder and changes none of your files; '
+              'your current game stays playable.',
               wraplength=520).grid(row=4, column=0, columnspan=3, sticky='w', pady=(8, 0))
     validation = tk.StringVar()
     ttk.Label(frame, textvariable=validation, wraplength=520).grid(row=5, column=0, columnspan=3, sticky='w')
@@ -487,7 +514,7 @@ def _choose_v212_inputs(window, original_disc, install_parent):
     def submit():
         nonlocal result
         if not disc.get().strip() or not destination.get().strip() or not local.get().strip():
-            validation.set('Choose the original disc, local update folder and where to prepare the update.')
+            validation.set('Choose the original disc, the update folder (PKG and four PSARCs) and where to prepare the update.')
             return
         result = (disc.get().strip(), Path(destination.get().strip()).expanduser() / 'MAG-2.12-data',
                   local.get().strip())
@@ -524,6 +551,17 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
     intro=('SYNTHETIC ONLY. Uses sample text; no game is built or playable.' if synthetic else f'{ux.TOOL_DESCRIPTION}\n\n{ux.LOCAL_FILES_NOTICE}')
     ttk.Label(frame,text=intro,wraplength=760).grid(row=1,column=0,columnspan=3,sticky='w',pady=(0,12))
     source=tk.StringVar();parent=tk.StringVar(value=str(ux.default_parent()));firmware=tk.StringVar()
+    # The version this installer's kit holds is selected first (retail 2.12 in the Windows release,
+    # retail 1.0 on macOS and Linux); a kit that builds only one version offers only that one.
+    supported = (_RETAIL_V1,)
+    initial = _RETAIL_V1
+    if not synthetic:
+        try:
+            from .player_build import default_retail_target, supported_retail_targets
+            supported, initial = supported_retail_targets(root), default_retail_target(root)
+        except InstallerError:
+            supported, initial = (_RETAIL_V1, _RETAIL_V212), _RETAIL_V1  # readiness reports the kit problem
+    # Laid out for retail 1.0 first; the end of this function switches to the initial version.
     target = tk.StringVar(value=_V1_LABEL)
     decrypted = tk.StringVar()
     packages = tk.StringVar()
@@ -532,7 +570,7 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
     chosen_sources = {_V1_LABEL: '', _V212_LABEL: ''}
     preparation = None
     controls=[]
-    target_picker = prepare_button = None
+    target_picker = prepare_button = kit_note = None
 
     def is_v212():
         return not synthetic and selected_target == _V212_LABEL
@@ -573,10 +611,19 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
         ttk.Button(guide_actions,text='Copy commands',command=copy_commands).pack(side='left')
         ttk.Button(guide_actions,text='Look again',command=lambda:survey(search=True)).pack(side='left',padx=8)
         ttk.Label(frame, text='Game version').grid(row=3, column=0, sticky='w', padx=(0, 12))
-        target_picker = ttk.Combobox(frame, textvariable=target, values=(_V1_LABEL, _V212_LABEL), state='readonly')
-        target_picker.grid(row=3, column=1, sticky='ew')
+        picker_cell = ttk.Frame(frame)
+        picker_cell.grid(row=3, column=1, sticky='ew')
+        picker_cell.columnconfigure(0, weight=1)
+        target_picker = ttk.Combobox(picker_cell, textvariable=target, values=tuple(_TARGET_LABELS[item] for item in supported),
+                                     state='readonly')
+        target_picker.grid(row=0, column=0, sticky='ew')
+        kit_note = ttk.Label(picker_cell, text=_kit_note(tuple(supported)), wraplength=600)
+        if kit_note.cget('text'):
+            kit_note.grid(row=1, column=0, sticky='w')
         prepare_button = ttk.Button(frame, text='Prepare 2.12…', command=lambda:prepare_input())
-        prepare_button.grid(row=3, column=2, sticky='ew', padx=(8, 0))
+        prepare_button.grid(row=3, column=2, sticky='new', padx=(8, 0))
+        if _RETAIL_V212 not in supported:
+            prepare_button.grid_remove()
     rows=((4,'Game folder' if not synthetic else 'Sample input folder',source,'folder'),
           *(() if synthetic else ((6,'Firmware file',firmware,'file'),
                                  (8,'Decrypted 2.12 folder',decrypted,'folder'),
@@ -662,11 +709,10 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
 
     def show_v212_guide():
         if preparation is None or source.get().strip() != preparation['installation']:
-            guide_status.set('Retail 2.12 is experimental.')
-            set_guide('Choose Prepare 2.12 to verify your original MAG disc and prepare the update. '
-                      'If you already prepared the update, choose the prepared game folder below.\n\n'
-                      'Select your decrypted firmware module (libsre.prx). Leave the decrypted 2.12 folder blank '
-                      'to use the folder created beside your prepared game.')
+            guide_status.set('Retail 2.12: choose Prepare 2.12, or your already prepared 2.12 folder below.')
+            set_guide(V212_INPUTS_TEXT + '\n\n'
+                      'If you already prepared the update, choose the prepared 2.12 folder below. Leave the decrypted '
+                      '2.12 folder blank to use the folder created beside it.')
             return
         guide = preparation['decryption']
         guide_status.set('2.12 files are ready for RPCS3 decryption.')
@@ -851,7 +897,12 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
         output=controller.display_output(Path(parent.get()).expanduser())
         if is_v212():
             build.configure(text=('Update MAG to 2.12' if plan else 'Build MAG 2.12'))
-        destination_label.configure(text=(f'{output} holds MAG. The update replaces the app and game data together '
+        destination_label.configure(text=(f'{output} holds a retail 1.0 MAG. Update MAG to 2.12 moves it to retail 2.12: '
+                                           'choose Prepare 2.12 (or your prepared 2.12 folder) first. The update replaces '
+                                           'the app and game data together and keeps your saves, settings, logs and the '
+                                           'previous version (Go back in MAG\'s settings).'
+                                           if plan and is_v212() and plan.get('retail_target') == _RETAIL_V1 else
+                                           f'{output} holds MAG. The update replaces the app and game data together '
                                            'and keeps the previous version, saves, settings and logs.'
                                            if plan and is_v212() else
                                            f'{output} holds MAG. {controller.update_label(plan)} builds the new version in {output}{BUILD_SUFFIX}, '
@@ -911,15 +962,15 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
         for widget in decrypted_widgets + package_widgets:
             widget.grid_remove()
         target.trace_add('write', switch_target)
-        # Retail 1.0 stays selected whatever the bundled kit holds: 2.12 is only an explicit choice
-        # (the picker or Prepare 2.12), never steered onto a new or existing v1.0 install.
+        # Start on the version the bundled kit holds (retail 2.12 in the Windows release).
+        target.set(_TARGET_LABELS[initial])
     if controller.blocked:append(controller.blocked)
     refresh();window.after(100,tick)
     if not synthetic:survey()
     return {'controller':controller,'source':source,'firmware':firmware,'parent':parent,'guide':guide_text,
             'guide_status':guide_status,'checks':checks,'survey':survey,'build':build,
-            'target':target,'decrypted':decrypted,'prepare':prepare_button,
-            'packages':packages,'use_packages':use_packages}
+            'target':target,'target_picker':target_picker,'kit_note':kit_note,'decrypted':decrypted,
+            'prepare':prepare_button,'packages':packages,'use_packages':use_packages}
 
 
 class LocalBuildController(WizardController):

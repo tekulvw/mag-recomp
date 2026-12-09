@@ -58,8 +58,9 @@ def main(argv=None):
                         'RPCS3\'s --decrypt wrote beside its libsre.sprx; without it, firmware/libsre.prx next to PS3_GAME '
                         '(an update first uses the copy the installer keeps)')
     player.add_argument('--retry', action='store_true', help='Retry a matching failed or cancelled build in the same folder, retaining earlier logs')
-    player.add_argument('--target', choices=('retail-v1.0', 'retail-v2.12'), default=None, help='Defaults to retail-v1.0 for a new MAG folder and to the installed target for an existing one; '
-                        'retail-v2.12 is an explicit experimental choice that uses a prepared installation and updated decrypted files')
+    player.add_argument('--target', choices=('retail-v1.0', 'retail-v2.12'), default=None, help='Defaults to the target this installer\'s kit holds (retail-v2.12 on Windows, retail-v1.0 '
+                        'on macOS and Linux); an existing retail 1.0 MAG folder meeting a 2.12 kit moves to 2.12. Retail 2.12 '
+                        'uses a prepared installation (prepare-v212) and the updated files decrypted with your own RPCS3')
     player.add_argument('--decrypted-dir', type=Path, help='2.12 decryption workspace; defaults to the prepared installation name plus -decrypted')
     player.add_argument('--update', action='store_true', help='Require an existing MAG folder and update it in place '
                         '(the default whenever the folder already holds MAG)')
@@ -85,7 +86,8 @@ def main(argv=None):
                          '(no build); the newer one is kept in its place')
     upgrade.add_argument('--cache', type=Path, help='Optional download cache override')
     upgrade.add_argument('--target', choices=('retail-v1.0', 'retail-v2.12'), default=None,
-                         help='Keep the installed target unless an explicit migration target is selected')
+                         help='Keep the installed target when this installer\'s kit holds it; a retail 1.0 MAG meeting a '
+                              '2.12 kit (Windows) moves to 2.12 and needs the prepared 2.12 folder (--source)')
     upgrade.add_argument('--decrypted-dir', type=Path)
     upgrade.add_argument('--jobs', metavar='N', help='How many compile jobs run at once (1 to 64, or auto)')
     upgrade.add_argument('--voice', action=argparse.BooleanOptionalAction, default=None,
@@ -107,7 +109,8 @@ def main(argv=None):
     guide.add_argument('--source', type=Path, help='Check this game folder instead of the one found')
     guide.add_argument('--firmware', type=Path, help='Check this firmware module (libsre.prx) instead of the one found')
     guide.add_argument('--time-limit', type=float, default=None, help='Seconds to spend looking for RPCS3 (default 3)')
-    preparation = commands.add_parser('prepare-v212', help='Verify five local update files and prepare a separate 2.12 installation; no game-content downloads')
+    preparation = commands.add_parser('prepare-v212', help='Verify your original disc and five local 2.12 update files (the update PKG '
+                                      'and four patch PSARCs) and prepare a separate 2.12 installation; no game-content downloads')
     presentation(preparation, True)
     preparation.add_argument('--disc', type=Path, required=True, help='Original BCUS98110 disc root containing PS3_DISC.SFB and PS3_GAME')
     preparation.add_argument('--output', type=Path, required=True, help='New separate installation directory, or the same verified directory to reuse')
@@ -184,6 +187,9 @@ def main(argv=None):
         if args.command == 'build':
             from . import player_build
             from .ux import default_cache, destination
+            # A new MAG folder defaults to the target the kit holds; an update without --target lets
+            # update() keep the installed one, or move a retail 1.0 MAG to a 2.12 kit's target.
+            explicit_target = args.target
             if args.target is None:
                 args.target = player_build.default_retail_target(ROOT)
             for signum in (signal.SIGINT, signal.SIGTERM):
@@ -200,6 +206,8 @@ def main(argv=None):
                 raise InstallerError('--decrypted-dir requires --target retail-v2.12.')
             if args.update or player_build.update_plan(ROOT, output, cache) is not None:
                 # An existing MAG folder: update it in place instead of refusing it.
+                if explicit_target is None:
+                    target_options.pop('retail_target', None)
                 player_build.update(ROOT, output, cache, source=args.source, firmware=args.firmware, token=token,
                                     events=report, jobs=args.jobs, voice=args.voice, **target_options)
                 return 0

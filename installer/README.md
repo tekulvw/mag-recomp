@@ -15,12 +15,54 @@ See the [2.12 research sources and file identities](../docs/retail-v2.12-researc
 for package provenance, edition differences and checksums. These references do not
 configure game-content downloads; preparation uses the local files you select.
 
-Every installer starts on **Retail 1.0**, and an existing MAG keeps its installed
-target; choose **Retail 2.12 (experimental)** explicitly, with an experimental 2.12
-installer, to build 2.12. **Prepare 2.12…** is also available. Select a local folder containing the
-original update PKG and four patch PSARCs. Each file is checked against shipped
-sizes and SHA-256 values before preparation. Missing files are reported by name;
-there is no download fallback. The catalog records file identities and patch
+## Retail 2.12 (Windows)
+
+Each installer builds the version its kit holds. The Windows release installer builds
+**Retail 2.12**, for the separate public 2.12 server world (`play212.magtest.online`). The macOS and Linux release
+installers build **Retail 1.0**, for `play.magtest.online`. The window starts on that
+version. When the kit holds only one version, the version list offers only that one, and
+a note under it says so. A Windows installer holds no retail 1.0 build kit. Build retail
+1.0 with the macOS or Linux installer, or with an earlier Windows release.
+
+**Moving an existing retail 1.0 MAG to 2.12.** Choose the folder that holds your retail 1.0
+MAG in the Windows installer. **Update MAG to 2.12** first asks for the prepared 2.12 files
+(below). The update then replaces the app and game data together. It keeps `home/` (your
+saves and settings) and `logs/`. It keeps the previous retail 1.0 app and its game data in
+`MAG-build/previous`, so **Go back** (or `update --restore-previous`) returns to it. From the
+command line, `mag-installer update --output /path/to/MAG` with this installer says which
+files it needs. Add `--source /path/to/MAG-2.12-data` once they are prepared.
+
+**What you need for 2.12.** These are your own files. The installer never downloads game
+content, and the former update servers are gone.
+
+1. **Your original US disc, BCUS98110 (disc edition), extracted unmodified.** Use the
+   folder holding `PS3_DISC.SFB` and `PS3_GAME/`, with its original encrypted SELF and
+   SDAT files. The 2.12 update builds on this base, and preparation verifies all 355 disc
+   files.
+2. **The decrypted firmware module `libsre.prx`**, as for retail 1.0. RPCS3's `--decrypt`
+   writes it beside its `libsre.sprx`.
+3. **One folder holding the official 2.12 update files** (sizes in bytes; the
+   [preparation guide](../docs/retail-v2.12-preparation.md#inputs) lists their SHA-256 values):
+
+   | File | Bytes |
+   | --- | ---: |
+   | `UP9000-BCUS98110_00-MAGPATCH00000001-A0212-V0100-PE.pkg` | 36,198,816 |
+   | `patch_r000000_445230.psarc` | 1,397,283,797 |
+   | `patch_r445230_465304.psarc` | 163,343,555 |
+   | `patch_r465304_467225.psarc` | 684,130 |
+   | `patch_r467225_489979.psarc` | 40,166,221 |
+
+   The PKG carries the 2.12 executables and metadata. The four PSARCs carry the content
+   changes from the disc's level to 2.12 (content level 489979). The installer accepts the
+   disc-edition PSARCs only: digital-edition copies of the first two have the same names but
+   other contents, and are refused.
+4. **Your own RPCS3**, to decrypt three updated executables after preparation:
+   `EBOOT.BIN`, `bin/mage_g.self` and `bin/libpace_g.sprx`. The installer shows the commands;
+   it never decrypts files itself.
+
+**Prepare 2.12…** asks for the disc folder, the update folder and where to prepare. It checks
+each file against the shipped sizes and SHA-256 values before preparation. Missing files are
+reported by name; there is no download fallback. The catalog records file identities and patch
 relationships, with no game-content download location.
 
 Preparation retains the original disc and HDD update separately. Choose the
@@ -39,7 +81,7 @@ mag-installer prepare-v212 --disc /path/to/original-disc \
 
 ### Additional local PKGs
 
-For an explicit 2.12 build, choose an optional **Additional PKG folder** in the
+For a 2.12 build, choose an optional **Additional PKG folder** in the
 wizard, or pass `--packages /path/to/packages`. No package-specific selections
 are required. Every immediate `.pkg` file (including `.PKG`) is inspected and
 imported; other files and subdirectories are not scanned. Packages must target
@@ -75,8 +117,9 @@ Without a selected package folder, existing build behavior is unchanged. v1.0 do
 not accept additional PKGs. All package content remains local.
 
 An ordinary `mag-installer update --output /path/to/MAG` keeps the installed retail
-target when `--target` is omitted. An explicit conflicting v1.0 target is refused for
-an installed 2.12 app. The release-bound Settings updater also reads the canonical
+target when `--target` is omitted and the kit holds it. An installed retail 1.0 app
+meeting a 2.12 kit (the Windows release) becomes the guided migration above. An
+explicit conflicting v1.0 target is refused for an installed 2.12 app. The release-bound Settings updater also reads the canonical
 installed target, then uses the same normal update path with the remembered prepared
 source, decryption folder, firmware copy and additional-package selection. Missing
 required inputs or a missing package selection stops before rebuilding. To change a
@@ -105,13 +148,14 @@ This build needs an updated 2.12 source kit with the reviewed, commit-only
 `runtime-v212` framework role. It links that runtime while preserving the
 existing SPU, PPU/PACE and firmware generation pins. The installer checks the
 typed PACE API before native tool compilation and rejects older kits without
-the separate role. No local experimental SDK is silently accepted. Data
-preparation is usable separately. The installer-built Windows candidate has passed
-required-ticket launcher/engine authentication, native character creation/login and
-saved-character relogin without changing any original game file. Final Windows
-cache-placement and gameplay checks are tracked in the [2.12 notes](../docs/retail-v2.12-branch.md).
-macOS/Linux native 2.12 acceptance remains unqualified. [Voice chat](#voice-chat) on 2.12 is
-offered on Windows only ([voice-chat-v212.md](../docs/voice-chat-v212.md)).
+the separate role. No local unreviewed SDK is silently accepted. Data
+preparation is usable separately. Windows retail 2.12 is a supported release target.
+The installer-built Windows build has passed required-ticket launcher/engine
+authentication, native character creation/login and saved-character relogin without
+changing any original game file; see the [2.12 notes](../docs/retail-v2.12-branch.md).
+macOS/Linux native 2.12 remains unqualified and is not a release target.
+[Voice chat](#voice-chat) on 2.12 is offered on Windows only
+([voice-chat-v212.md](../docs/voice-chat-v212.md)).
 
 A 2.12 package keeps both updated executable ELFs, the primary PACE PRX and the
 original-subset installation receipt locally for later rebuilds. Updates stage
@@ -120,12 +164,12 @@ for rollback while preserving `home/` and `logs/`. Game-derived inputs stay on
 the player's computer and are never included in installer artifacts.
 
 Maintainers can create target-specific source kits with
-`prepare_player_kit.py --target retail-v2.12`. The manual Installers workflow
-accepts `retail_target=retail-v2.12` with no release tag for preview artifacts;
-the platform defaults prepare retail 1.0 kits on every host, and a tagged build
-fails if any kit is not retail 1.0 (see [release packaging](docs/release-packaging.md)).
-The wizard and CLI start new installs on retail 1.0 whatever the kit; 2.12 needs
-`--target retail-v2.12` or the Retail 2.12 choice. Releases remain manual.
+`prepare_player_kit.py --target <target>`. Without `--target` it uses the platform
+release target: retail-v2.12 for Windows, retail-v1.0 for macOS and Linux. The
+Installers workflow prepares that table by default, and a tagged build fails unless every
+kit matches it (see [release packaging](docs/release-packaging.md)). Its manual
+`retail_target` input builds every kit for one target, for untagged preview artifacts.
+The wizard and CLI start new installs on the target the kit holds. Releases remain manual.
 
 A one-button wizard that builds mag-recomp on the player's own computer from the player's own
 BCUS98110 v1.0 copy: **choose your game folder and an installation folder → Build MAG**. It runs the
@@ -273,7 +317,8 @@ recorded), and a downloaded release that is not newer than the installed MAG, is
 **Go back** restore needs and has not changed for a day. Links and anything not private to the user
 are left alone. Automatic updates remain
 disabled until production public keys are configured in `profiles/update-signing.json`; the
-synthetic test keys are never installed there.
+synthetic test keys are never installed there. None are configured yet, so in every release so
+far players download each new installer from the release page by hand and run it as below.
 
 To move to a newer MAG, run the newer installer and choose the same **Install inside** location.
 When it holds a MAG folder, the main button becomes **Update MAG (0.15.0 → 0.16.0)** ("an earlier
