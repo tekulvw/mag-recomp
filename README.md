@@ -1,8 +1,9 @@
 # mag-recomp
 
-A native static recompilation of *MAG* (BCUS98110, retail v1.0 and 2.12) for the PlayStation 3, built on the
-[ps3recomp](https://github.com/sp00nznet/ps3recomp) SDK. macOS on Apple Silicon (Metal) is the primary
-target; Windows x86_64 and Linux x86_64 builds use Vulkan.
+A native static recompilation of *MAG* (BCUS98110) for the PlayStation 3, built on the
+[ps3recomp](https://github.com/sp00nznet/ps3recomp) SDK. It builds MAG as a native program for
+macOS on Apple Silicon (Metal), Windows x86_64 and Linux x86_64 (Vulkan), on your own computer and
+from your own copy of the game.
 
 > **Unofficial fan project — bring your own copy.** Not affiliated with or endorsed by Sony Interactive
 > Entertainment or Zipper Interactive. This repository contains **no game code, assets, keys or
@@ -21,89 +22,79 @@ target; Windows x86_64 and Linux x86_64 builds use Vulkan.
 > installer does not download game content. Project source and build tools may
 > be downloaded separately.
 
+## Which version, which server
+
+Each release installer builds one retail version of MAG, and each version plays in its own public
+server world:
+
+| Your system | The release installer builds | Game server |
+| --- | --- | --- |
+| Windows 10/11, x86_64 | retail **2.12** | `play212.magtest.online` |
+| macOS, Apple Silicon | retail **v1.0** | `play.magtest.online` |
+| Linux x86_64 (Ubuntu 24.04 or later) | retail **v1.0** | `play.magtest.online` |
+
+The two versions speak different online protocols, so the 2.12 world is separate from the v1.0
+world. One [magtest.online](https://magtest.online/account) account works in both. The first time a
+2.12 MAG starts, it carries over your v1.0 account link, player name, other settings and controls,
+once, and points them at the 2.12 server; it never changes your v1.0 settings
+([player settings](docs/player-settings.md)). Windows installers from v0.16.0 and earlier build
+retail v1.0.
+
+Run on a folder that holds a retail v1.0 MAG, the Windows installer moves it to 2.12 through a
+guided update that keeps your saves, settings, logs and the previous version (**Go back**). macOS can
+also build retail 2.12 from a 2.12 source kit, with the settings window, keyboard and mouse controls
+and voice chat, but it is not a release target yet, and neither is Linux 2.12.
+
+## What you need
+
+Every game file comes from your own copy. The installer never downloads game content, firmware or
+RPCS3, and never decrypts anything; it downloads only project source and pinned build tools.
+
+- **For every version:** the complete, unmodified disc edition of MAG (BCUS98110, US), dumped from
+  your disc; the firmware module `libsre.prx` from PS3 system software; and your own
+  [RPCS3](https://rpcs3.net/download) to decrypt the files the installer names. The
+  [installer guide](installer/README.md#using-it) walks through each step.
+- **For retail 2.12, also:** the official update PKG
+  `UP9000-BCUS98110_00-MAGPATCH00000001-A0212-V0100-PE.pkg` and the four patch PSARCs. Instead of
+  the disc and those update files, you can give it a complete disc-edition 2.12 installation you
+  already have, as a folder or a `.zip`. **Prepare 2.12…** in the installer checks them and builds a
+  separate data folder; you then decrypt three updated executables with your own RPCS3. The digital
+  edition (`NPUA70126`) is not supported yet. The
+  [preparation guide](docs/retail-v2.12-preparation.md) lists every file with its size and hash;
+  unrecognized or modified game inputs are refused.
+- **Optional, for retail 2.12:** the Interdiction and Escalation mission packs, from your own local
+  package files ([mission-pack recipe](docs/retail-v2.12-preparation.md#include-the-interdiction-and-escalation-mission-packs)).
+- About 20 GB of free space, and most of an hour or more for the build.
+
 The [2.12 research reference](docs/retail-v2.12-research-sources.md) records Sony-hosted
-packages and the scope of each checksum. Installer game inputs remain local.
+packages and the scope of each checksum. See also the
+[2.12 qualification notes](docs/retail-v2.12-branch.md).
 
 ## Support
 
 Questions, install problems and play sessions: join the [MAG Recomp Discord](https://discord.gg/HBB95hUQ5f).
 Report reproducible bugs as [GitHub issues](https://github.com/tekulvw/mag-recomp/issues).
 
-## What is here
-
-| Path | Contents |
-| --- | --- |
-| `tools/` | Input validation, PPU/SPU/firmware lifting drivers, launcher/engine handoff, opt-in trace hooks |
-| `src/` | Runtime glue for the recompiled launcher and engine, and default-off trace diagnostics |
-| `profiles/` | Pinned identities of the expected inputs, lifter configurations and allowed SDK revisions |
-| `tests/` | Synthetic tests and fixtures; none contain game data |
-| `docs/` | SPU batch preparation, the clean-room reimplementation method, and [development notes](docs/development/README.md) on workflow, the SDK fork, run verification and performance |
-| `installer/` | One-button installer that runs the whole build on your machine from your own copy |
-
-Release installers build **retail 2.12 on Windows** and **retail v1.0 on macOS and Linux**. Each installer holds the build kit for its one version. Windows 2.12 players play on a separate public 2.12 server world, `play212.magtest.online`; v1.0 players stay on `play.magtest.online`. Run on a folder that holds a retail v1.0 MAG, the Windows installer moves it to 2.12 through a guided update. That update keeps your saves, settings, logs and the previous version (**Go back**).
-
-Retail 2.12 needs these files of your own, beyond the v1.0 disc and firmware:
-
-- the official update PKG `UP9000-BCUS98110_00-MAGPATCH00000001-A0212-V0100-PE.pkg`;
-- the four patch PSARCs.
-
-Instead of the disc and the update files, you can give it a complete disc-edition 2.12
-installation you already have, as a folder or a `.zip`. The digital edition (`NPUA70126`) is not
-yet supported.
-
-**Prepare 2.12** in the installer checks them and builds a separate data folder. You then decrypt three updated executables with your own RPCS3. The [local preparation guide](docs/retail-v2.12-preparation.md) lists every file with its size and hash. Unrecognized or modified game inputs are refused. See also the [2.12 qualification notes](docs/retail-v2.12-branch.md).
-
-## Status
-
-Installer-built MAG has been tested on three systems:
-
-- **macOS** (Apple Silicon, Metal): signs in and has joined online matches on a community server.
-- **Windows** (x86_64, Vulkan): signs in, plays the Training mission and has joined online matches
-  on a community server. Movies play through an FFmpeg the installer downloads.
-- **Linux** (x86_64, Vulkan; tested on Ubuntu 24.04): signs in, plays the Training mission and has
-  joined online matches on a community server.
-
-Online play needs a compatible community server, which is not part of this repository. Retail v1.0
-MAG connects to `play.magtest.online` by default; Windows retail 2.12 connects to its own world,
-`play212.magtest.online`. The game is not complete: rendering has known gaps, audio
-stutters, performance work is ongoing, and frame rates vary by system.
-
-## Building
-
-See [BUILDING.md](BUILDING.md). In outline: install the host dependencies, check out the pinned
-ps3recomp revisions, supply and validate your own inputs, generate the recompiled sources locally,
-then build the launcher and engine with CMake.
-
-The [installer](installer/README.md) does all of that for you: choose your game folder and an
-installation folder, click **Build MAG**, and it downloads pinned build tools, runs every step on
-your computer and packages the result. Download it from a release. MAG's in-app updater stays
-inactive until the project's signing keys are published, so download each new installer by hand.
-Run it on your existing MAG folder to update that folder in place.
-
-MAG has a [settings window](docs/player-settings.md) for the game server, player name, account,
-display and controls on every system: press **F10** while playing. It also
-opens before the game at every launch, filled with your saved settings, so **Play MAG** is one
-click (`--no-prompt` skips it, for scripts). Rendering resolution (150%, 200% or 300% of the game's
-720p) works on every system; macOS also has **MAG → Settings…**, Command-comma and FXAA on its
-Metal renderer. Settings survive updates and rebuilds.
-
-## For players
+## Installing and playing
 
 You build MAG on your own computer from your own local game files. The installer
 does not download game content; automatic downloads are limited to project source
 and build tools.
 
 1. **Get the installer** for your system (macOS on Apple Silicon, Windows 10/11 x86_64, or Ubuntu
-   24.04+ x86_64) from a release, or from the build you were given.
+   24.04+ x86_64) from a [release](https://github.com/tekulvw/mag-recomp/releases), or from the build
+   you were given. MAG's in-app updater stays inactive until the project's update signing keys are
+   configured, so download each new installer by hand and run it on your existing MAG folder to
+   update that folder in place.
 2. **Prepare your game folder** as described in the [installer guide](installer/README.md#using-it).
    Use the files from your disc dump exactly as they are. In particular,
    `PS3_GAME/USRDIR/run/mag/ps3/game.psarc.sdat` must be the unmodified disc file: copies that were
    modded, patched for a server, or taken from an emulator's installed game are refused, because
    MAG itself applies your server choice to it.
    **On Windows** (retail 2.12), click **Prepare 2.12…** and choose that disc folder and the folder
-   holding the 2.12 update PKG and four patch PSARCs. Then decrypt the three files the installer
-   names with RPCS3 and choose the prepared folder; see
-   [Retail 2.12](installer/README.md#retail-212-windows).
+   holding the 2.12 update PKG and four patch PSARCs, or a complete disc-edition 2.12 installation
+   (a folder or a `.zip`). Then decrypt the three files the installer names with RPCS3 and choose
+   the prepared folder; see [Retail 2.12](installer/README.md#retail-212-windows).
 3. **Click Build MAG.** It takes a while (most of an hour or more) and needs about 20 GB of free space. If it stops, **Retry build**
    continues where it left off.
 4. **First launch.** The installer's output is not signed, so the system asks once:
@@ -169,6 +160,12 @@ and build tools.
    is Start, Tab is Select and the arrow keys are the D-pad. Press **F10** to change them, or the
    mouse sensitivity, in the settings window. To build without them, set `MAG_GAME_CONTROLS=0`
    before starting the installer.
+7. **Optional: voice chat.** In-match voice chat is push to talk on **K**, and it is off unless you
+   ask for it: tick **Voice chat: Include** in the installer before **Build MAG**, then set
+   **Voice chat** to **Push to talk** in MAG Settings → General → **Voice**. It is offered for
+   retail v1.0 on every system and for retail 2.12 on Windows (and on macOS 2.12 builds); a Linux
+   2.12 build has none. See [Voice chat](installer/README.md#voice-chat) and
+   [player settings](docs/player-settings.md#voice).
 
 **If a download fails** (for example during a GitHub outage), retry later. Or point the installer
 at a folder of previously downloaded tools with `build --cache <folder>`, or at a mirror with
@@ -189,15 +186,66 @@ something from you, such as a player name, also leaves its message in `home/play
 set in the installer's environment, into a new installation folder; see
 [BUILDING.md](BUILDING.md#x86-64-code-generation-windows-and-linux).
 
+### Settings
+
+MAG has a [settings window](docs/player-settings.md) for the game server, player name, account,
+display, controls and voice chat on every system: press **F10** while playing. It also opens before
+the game at every launch, filled with your saved settings, so **Play MAG** is one click
+(`--no-prompt` skips it, for scripts). Rendering resolution (150%, 200% or 300% of the game's 720p)
+works for retail v1.0 on every system; a retail 2.12 build renders at 100% for now. macOS also has
+**MAG → Settings…**, Command-comma and FXAA on its Metal renderer. Settings survive updates and
+rebuilds, and a 2.12 build keeps its own settings beside the v1.0 ones.
+
+## Status
+
+Installer-built retail v1.0 MAG has been tested on three systems:
+
+- **macOS** (Apple Silicon, Metal): signs in and has joined online matches on a community server.
+- **Windows** (x86_64, Vulkan): signs in, plays the Training mission and has joined online matches
+  on a community server. Movies play through an FFmpeg the installer downloads.
+- **Linux** (x86_64, Vulkan; tested on Ubuntu 24.04): signs in, plays the Training mission and has
+  joined online matches on a community server.
+
+Installer-built retail 2.12 on Windows has signed in with a magtest.online ticket, created a
+character, logged in with it and logged in again with the saved character, without changing any
+original game file ([2.12 notes](docs/retail-v2.12-branch.md)).
+
+Online play needs a compatible community server, which is not part of this repository. Retail v1.0
+MAG connects to `play.magtest.online` by default; retail 2.12 connects to its own world,
+`play212.magtest.online`. The game is not complete: rendering has known gaps, audio stutters,
+performance work is ongoing, and frame rates vary by system.
+
+## Building
+
+See [BUILDING.md](BUILDING.md). In outline: install the host dependencies, check out the pinned
+ps3recomp revisions, supply and validate your own inputs, generate the recompiled sources locally,
+then build the launcher and engine with CMake. Retail v1.0 is the default for the source build.
+
+The [installer](installer/README.md) does all of that for you: choose your game folder and an
+installation folder, click **Build MAG**, and it downloads pinned build tools, runs every step on
+your computer and packages the result.
+
+## What is here
+
+| Path | Contents |
+| --- | --- |
+| `tools/` | Input validation, PPU/SPU/firmware lifting drivers, launcher/engine handoff, opt-in trace hooks |
+| `src/` | Runtime glue for the recompiled launcher and engine, and default-off trace diagnostics |
+| `profiles/` | Pinned identities of the expected inputs, lifter configurations and allowed SDK revisions |
+| `tests/` | Synthetic tests and fixtures; none contain game data |
+| `docs/` | SPU batch preparation, the clean-room reimplementation method, and [development notes](docs/development/README.md) on workflow, the SDK fork, run verification and performance |
+| `installer/` | One-button installer that runs the whole build on your machine from your own copy |
+
 ## Releases
 
 Versions follow [Semantic Versioning](https://semver.org/) and are managed by
 [release-please](https://github.com/googleapis/release-please) from Conventional Commit messages; see
-[CHANGELOG.md](CHANGELOG.md) once the first release is cut. There are no prebuilt game binaries,
+[CHANGELOG.md](CHANGELOG.md). Releases are cut by hand by the maintainer. There are no prebuilt game binaries,
 because any build of the game contains code generated from it. Each release carries only the source
 and the installers for macOS (Apple Silicon, retail v1.0), Windows (x86_64, retail 2.12) and Linux
-(x86_64, retail v1.0), which CI builds from that release's source. An installer contains tooling and source only (this repository's and the pinned ps3recomp
-SDK's); it builds the game on your machine from your own copy.
+(x86_64, retail v1.0), which CI builds from that release's source; v0.16.0 and earlier built retail
+v1.0 on Windows too. An installer contains tooling and source only (this repository's and the pinned
+ps3recomp SDK's); it builds the game on your machine from your own copy.
 
 ## Contributing
 
