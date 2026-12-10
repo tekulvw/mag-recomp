@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.17.0](https://github.com/tekulvw/mag-recomp/compare/v0.16.0...v0.17.0) (2026-12-10)
+
+
+### Features
+
+* **controls:** build keyboard and mouse controls for macOS retail 2.12 ([#445](https://github.com/tekulvw/mag-recomp/issues/445)) ([dad49c4](https://github.com/tekulvw/mag-recomp/commit/dad49c41cf1202d18ceadae819af038b392c3128))
+* **installer:** prepare retail 2.12 from a complete disc-edition installation ([#441](https://github.com/tekulvw/mag-recomp/issues/441)) ([0b03dce](https://github.com/tekulvw/mag-recomp/commit/0b03dcef13780623acec8e1764d2dd76a1693ad3))
+* **installer:** ship retail 2.12 as the Windows release default ([#440](https://github.com/tekulvw/mag-recomp/issues/440)) ([02f39cf](https://github.com/tekulvw/mag-recomp/commit/02f39cf51cdef5c377afd7e55f8b9a0c8e08aa1a))
+* **player:** connect retail 2.12 to its public world's MAPS port ([#443](https://github.com/tekulvw/mag-recomp/issues/443)) ([6b43a13](https://github.com/tekulvw/mag-recomp/commit/6b43a13332674f16f5b05a6060f4c6ee548c0f7a))
+* **player:** give macOS retail 2.12 MAG Settings and ticket sign-in ([#442](https://github.com/tekulvw/mag-recomp/issues/442)) ([9742d8c](https://github.com/tekulvw/mag-recomp/commit/9742d8cda413b8914ee8970eecfe978b0b558b51))
+* **player:** point retail 2.12 at its own server and carry over the v1.0 account link ([#439](https://github.com/tekulvw/mag-recomp/issues/439)) ([e411cfa](https://github.com/tekulvw/mag-recomp/commit/e411cfa84315cc6186206c78cf1ebf04315b51e1))
+* **reports:** say which retail version each report came from ([#449](https://github.com/tekulvw/mag-recomp/issues/449)) ([1353380](https://github.com/tekulvw/mag-recomp/commit/13533803bbcc0280e1a1c9b8215d48c213a33a8f))
+* **v212:** enable in-match voice chat for retail 2.12 on Windows ([#438](https://github.com/tekulvw/mag-recomp/issues/438)) ([03a0482](https://github.com/tekulvw/mag-recomp/commit/03a0482d363120d6f98d329de55d7d2249c294da))
+* **v212:** integrate Windows retail 2.12 support ([#429](https://github.com/tekulvw/mag-recomp/issues/429)) ([7268133](https://github.com/tekulvw/mag-recomp/commit/72681332f6f4de1efb30a1ea1eef89c57bf7ac0f))
+* **voice:** offer in-match voice chat for macOS retail 2.12 ([#447](https://github.com/tekulvw/mag-recomp/issues/447)) ([8a018b9](https://github.com/tekulvw/mag-recomp/commit/8a018b9c025793946a2fd427c4a49481317f3a44))
+
+
+### Bug Fixes
+
+* **installer:** keep release kits on retail v1.0 by default ([#434](https://github.com/tekulvw/mag-recomp/issues/434)) ([3ca8387](https://github.com/tekulvw/mag-recomp/commit/3ca8387c417d9109b119189f2fd9e8e292f9e57c))
+* **installer:** keep retail 2.12 cache and settings apart from v1.0 ([#435](https://github.com/tekulvw/mag-recomp/issues/435)) ([2230248](https://github.com/tekulvw/mag-recomp/commit/22302485aeaadd498a5f461c9e692585211e6067))
+* **launcher:** request release metadata as JSON when downloading updates ([#433](https://github.com/tekulvw/mag-recomp/issues/433)) ([6aa6dc1](https://github.com/tekulvw/mag-recomp/commit/6aa6dc190b0a4e47043626d1ba68413140848f4c))
+* **launcher:** sweep stale update staging and avoid hashing archives at startup ([#437](https://github.com/tekulvw/mag-recomp/issues/437)) ([cb8caea](https://github.com/tekulvw/mag-recomp/commit/cb8caea6e4a6101d62376fd3c9d60c8ffb3df105))
+* **player:** connect macOS retail 2.12 to its world's MAPS port ([#444](https://github.com/tekulvw/mag-recomp/issues/444)) ([404d621](https://github.com/tekulvw/mag-recomp/commit/404d6211c3fd3082713e23161fce4d915f39ec8b))
+* **tools:** send the launcher user agent when fetching portal tickets ([#436](https://github.com/tekulvw/mag-recomp/issues/436)) ([d3498e7](https://github.com/tekulvw/mag-recomp/commit/d3498e7b649a30a4bb612416215d01e1786eadf7))
+
+
+### Documentation
+
+* update the README for the retail 2.12 Windows release ([#448](https://github.com/tekulvw/mag-recomp/issues/448)) ([33262fe](https://github.com/tekulvw/mag-recomp/commit/33262fe939d16bd903ce4f8b0678e842eaa442fb))
+* **v212:** remove third-party game dump link from research sources ([#432](https://github.com/tekulvw/mag-recomp/issues/432)) ([6cd50fe](https://github.com/tekulvw/mag-recomp/commit/6cd50fed22662c9248cbf80af3e1eeddf5513572))
+
 ## [0.16.0](https://github.com/tekulvw/mag-recomp/compare/v0.15.1...v0.16.0) (2026-12-05)
 
 
