@@ -197,8 +197,10 @@ MAG can send a performance and error report after a session. A report covers fra
 
   When the summaries would make the report's metrics larger than 64 KiB, the oldest minutes go first, ten at a time (`minutes_trimmed` counts them). Only if that is not enough do the per-minute series and the histograms go.
 - **The session:** how the launcher and the engine exited, why the report was made, and the first line of a halt (an unresolved import or syscall). If the launch stopped with an error, its message is included.
-- **The client:** the MAG version and platform, operating system and version, CPU, thread count, memory, GPU, renderer, the game server's address, the display settings, whether the controls trace was on (`controls_trace`, see [Debug](#debug)), and the build identities from the package receipts (runtime revision and SHA-256 digests).
+- **The client:** the MAG version and platform, the retail version the build plays (`retail_target`: `retail-v1.0`, or `retail-v2.12` for a 2.12 build), operating system and version, CPU, thread count, memory, GPU, renderer, the game server's address, the display settings, whether the controls trace was on (`controls_trace`, see [Debug](#debug)), and the build identities from the package receipts (runtime revision and SHA-256 digests).
 - **Logs:** the ends of this launch's `launcher.log`, `engine.log`, `supervisor.log` and `settings.log`, gzip-compressed, at most 2 MiB compressed in total.
+
+Every report, including the installer's `update_failed` report (which otherwise holds only the update's metadata), names the app version, platform and `retail_target` together in `client`.
 
 Never in a report:
 - a NUL character, in any field (the portal's database refuses it);

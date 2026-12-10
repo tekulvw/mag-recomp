@@ -106,9 +106,14 @@ std::string redact(const std::string &text, const Redaction &);
 enum class Trigger { None, Crash, LaunchError, Halt, SlowFrames, Audio, Manual, Network, UpdateFailed };
 const char *trigger_name(Trigger);
 
+// The retail version this build plays: "retail-v2.12" when built with MAG_RETAIL_V212 (a 2.12
+// supervisor's shared sources are; native_package_target.supervisor_definitions), else "retail-v1.0".
+const char *build_retail_target();
+
 struct Session {
     std::string platform;  // "macos", "linux" or "windows"
     std::string version;   // the product version (1 to 64 characters)
+    std::string retail_target = build_retail_target();  // client.retail_target in every report
     fs::path logs;         // this launch's log folder
     fs::path settings;     // settings.json (send_reports; server, portal and display settings)
     fs::path queue;        // the report queue folder (home/reports in the MAG folder)

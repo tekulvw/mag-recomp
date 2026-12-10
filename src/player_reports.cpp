@@ -797,6 +797,14 @@ std::string log_name(const std::string &file) {
 }
 }  // namespace
 
+const char *build_retail_target() {
+#ifdef MAG_RETAIL_V212
+    return "retail-v2.12";
+#else
+    return "retail-v1.0";
+#endif
+}
+
 std::string build_report(const Session &s, const Decision &d, const std::string &report_id) {
     // Update failures have a separate strictly validated metadata-only path below.
     if (d.trigger == Trigger::UpdateFailed) return {};
@@ -806,7 +814,8 @@ std::string build_report(const Session &s, const Decision &d, const std::string 
     std::string engine_log = read_file(s.logs / "engine.log", 256u << 20);
     std::string gpu = gpu_from_log(engine_log);
     engine_log.clear();
-    std::string client = "{\"version\":" + quote(clip(s.version.empty() ? "unknown" : s.version, 60)) + ",\"platform\":" + quote(s.platform);
+    std::string client = "{\"version\":" + quote(clip(s.version.empty() ? "unknown" : s.version, 60)) + ",\"platform\":" + quote(s.platform) +
+                         ",\"retail_target\":" + quote(s.retail_target);
     // Counts go as numbers (cpu_threads, memory_mb); everything else as text.
     auto whole = [](const std::string &v) { return !v.empty() && v.size() <= 15 && v.find_first_not_of("0123456789") == std::string::npos; };
     for (const auto &[key, value] : s.system)
@@ -824,7 +833,8 @@ std::string build_report(const Session &s, const Decision &d, const std::string 
     client += std::string(",\"controls_trace\":") +
               (!s.settings.empty() && fs::exists(s.settings.parent_path() / "controls-trace", no_trace) ? "true" : "false");
     client += ",\"build\":{\"launcher\":" + receipt(s.receipts / "launcher.json") + ",\"engine\":" + receipt(s.receipts / "engine.json") + "}}";
-    if (client.size() > client_max_bytes) client = "{\"version\":" + quote(clip(s.version, 60)) + ",\"platform\":" + quote(s.platform) + "}";
+    if (client.size() > client_max_bytes)
+        client = "{\"version\":" + quote(clip(s.version, 60)) + ",\"platform\":" + quote(s.platform) + ",\"retail_target\":" + quote(s.retail_target) + "}";
     // session
     std::string session = "{\"launch\":" + quote(log_name(s.logs.filename().string())) +
                           ",\"ended_unix\":" + std::to_string((long long)current(s.now)) +
@@ -1186,7 +1196,8 @@ Finished consume_update_failure(const Session &s) {
     }
     metadata += "}";
     const std::string body = "{\"schema_version\":1,\"report_id\":" + quote(id) + ",\"trigger\":\"update_failed\",\"client\":{\"platform\":" +
-        quote(s.platform) + ",\"version\":" + quote(version) + "},\"session\":{\"update\":" + metadata + "},\"metrics\":{},\"logs\":{}}";
+        quote(s.platform) + ",\"version\":" + quote(version) + ",\"retail_target\":" + quote(s.retail_target) +
+        "},\"session\":{\"update\":" + metadata + "},\"metrics\":{},\"logs\":{}}";
     if (!enqueue(s.queue, id, Trigger::UpdateFailed, body, error)) return result;
     note_created(s.queue, "error", now);
     result.trigger = Trigger::UpdateFailed;

@@ -356,6 +356,15 @@ static void finishing(const fs::path &root) {
     CHECK(report.members.size() == 7);
     CHECK(report.get("trigger") && report.get("trigger")->text == "slow_frames");
     CHECK(report.get("client")->get("gpu")->text == "Synthetic GPU 9000");
+    // The retail version the build plays, next to the app version; a session can name the other one.
+    CHECK(report.get("client")->get("retail_target")->text == build_retail_target());
+    {
+        Session other = s;
+        other.retail_target = std::string(build_retail_target()) == "retail-v1.0" ? "retail-v2.12" : "retail-v1.0";
+        Json named;
+        CHECK(parse_json(build_report(other, decide(other), new_report_id()), named, 8u << 20));
+        CHECK(named.get("client")->get("retail_target")->text == other.retail_target);
+    }
     CHECK(report.get("client")->get("cpu_threads")->kind == Json::Kind::Number);  // counts are numbers
     CHECK(report.get("client")->get("os")->kind == Json::Kind::String);
     CHECK(report.get("client")->get("build")->get("launcher")->get("build_path") == nullptr);
@@ -625,7 +634,8 @@ static void update_failures(const fs::path &root) {
     Json report;
     CHECK(parse_json(body, report));
     CHECK(report.get("trigger") && report.get("trigger")->text == "update_failed");
-    CHECK(report.get("client") && report.get("client")->members.size() == 2);
+    CHECK(report.get("client") && report.get("client")->members.size() == 3);
+    CHECK(report.get("client")->get("retail_target") && report.get("client")->get("retail_target")->text == build_retail_target());
     CHECK(report.get("session") && report.get("session")->get("update"));
     CHECK(report.get("logs") && report.get("logs")->members.empty());
     CHECK(body.find(token) == std::string::npos && body.find("Synthetic") == std::string::npos);
