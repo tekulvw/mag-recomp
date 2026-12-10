@@ -1,4 +1,5 @@
 #include "mag_runtime_defaults.h"
+#include "mag_window_title.h"
 #ifdef MAG_RETAIL_V212
 #include "v212_boot.h"
 #ifdef MAG_V212_GCM_REF_OBSERVER
@@ -250,8 +251,8 @@ static void present_guest_frame(const CellGcmFlipReceipt& receipt)
 static DWORD WINAPI frame_clock(LPVOID)
 {
     const char* title = getenv("PS3_TITLE");
-    /* One default for every backend (Metal, D3D12, Vulkan, null); PS3_TITLE overrides. */
-    if (!title || !*title) title = "MAG v1.0";
+    /* One default per retail target for every backend (src/mag_window_title.h); PS3_TITLE overrides. */
+    if (!title || !*title) title = MAG_WINDOW_TITLE;
 
 #if defined(__APPLE__)
     // Native diagnostics default on; an explicit 0 preserves the plain title.
