@@ -31,6 +31,23 @@ class PortalCoreTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('portal link and ticket checks passed', result.stdout)
 
+    def test_retail_v212_requires_tickets_on_its_own_server(self):
+        # A 2.12 build's official server is the 2.12 world, which also accepts only linked accounts.
+        with tempfile.TemporaryDirectory() as tmp:
+            source = pathlib.Path(tmp) / 'check.cpp'; binary = pathlib.Path(tmp) / 'check'
+            source.write_text('#include "player_portal.h"\n'
+                              'int main() {\n'
+                              '    using namespace mag::portal;\n'
+                              '    return server_requires_ticket("play212.magtest.online") && server_requires_ticket("PLAY212.magtest.online") &&\n'
+                              '           !server_requires_ticket("play.magtest.online") && !falls_back_to_name_sign_in("play212.magtest.online") &&\n'
+                              '           link_required_message("play212.magtest.online", "x").rfind("play212.magtest.online accepts", 0) == 0 ? 0 : 1;\n'
+                              '}\n')
+            build = subprocess.run([COMPILER, '-std=c++17', '-Wall', '-Wextra', '-Werror', '-DMAG_RETAIL_V212=1', '-I' + str(ROOT / 'src'),
+                                    str(source), str(ROOT / 'src/player_portal.cpp'), '-pthread', '-o', str(binary)],
+                                   capture_output=True, text=True, timeout=300)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            self.assertEqual(subprocess.run([str(binary)], timeout=60).returncode, 0)
+
 
 
 def openssl_headers():

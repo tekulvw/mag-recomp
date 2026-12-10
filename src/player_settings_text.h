@@ -221,6 +221,8 @@ static inline int mag_settings_voice_volume_step(int percent) {  /* the nearest 
 #define MAG_SETTINGS_PORT_RANGE "Ports must be between 1 and 65535, or blank."
 #define MAG_SETTINGS_NAME_RULE "A player name has 3 to 15 letters, digits, - or _, and starts with a letter."
 #define MAG_SETTINGS_NAME_NEEDED "Enter a player name to play on a server. It is the name you sign in with."
+/* The official server signs players in only with a linked account (player_portal.h, server_requires_ticket). */
+#define MAG_SETTINGS_LINK_NEEDED "This server accepts only magtest.online accounts. Click Link Account… in the Account row, approve this computer in your browser, then Play MAG."
 #define MAG_SETTINGS_RECOVERY_PLAY "Review these defaults and click Apply to replace the damaged settings file."
 #define MAG_SETTINGS_DAMAGED "The settings file is damaged. Review these defaults and Apply to replace it."
 

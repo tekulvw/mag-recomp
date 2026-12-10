@@ -256,6 +256,10 @@ int main(int argc,char** argv) {
  if(access(path,F_OK)==0){char named[4096];snprintf(named,sizeof named,"%s/named-after",home);
   if(access(named,F_OK)!=0){FILE* n=fopen(named,"w");if(n)fclose(n);
    snprintf(path,sizeof path,"%s/player/needs-player-name",home);FILE* m=fopen(path,"w");if(m)fclose(m);return 9;}}
+ snprintf(path,sizeof path,"%s/needs-link",home);
+ if(access(path,F_OK)==0){char linked[4096];snprintf(linked,sizeof linked,"%s/linked-after",home);
+  if(access(linked,F_OK)!=0){FILE* n=fopen(linked,"w");if(n)fclose(n);
+   snprintf(path,sizeof path,"%s/player/needs-account-link",home);FILE* m=fopen(path,"w");if(m)fclose(m);return 9;}}
  FILE* r=fopen(request,"wx");if(!r)return 46;
  fprintf(r,"{\"version\":1,\"token\":\"%s\",\"guest_path\":\"/dev_bdvd/PS3_GAME/USRDIR/bin/mage_g.self\",\"kind\":\"mage_g\"}\n",getenv("MAG_HANDOFF_TOKEN"));fclose(r);return 90;
 }
@@ -295,6 +299,13 @@ int main(int argc,char** argv) {
             self.assertEqual(run.returncode, 23, run.stderr)
             self.assertEqual(calls, ['setup - skip=1 settings=1', 'launcher skip=1', 'setup --notice=player-name skip=1 settings=1',
                                      'launcher skip=1', 'engine skip=0'])
+            # The official server needs an account link: the window opens again on it.
+            (home / 'needs-name').unlink(); (home / 'needs-link').write_text('')
+            run, calls = launch(DISPLAY=':fixture')
+            self.assertEqual(run.returncode, 23, run.stderr)
+            self.assertEqual(calls, ['setup - skip=1 settings=1', 'launcher skip=1', 'setup --notice=account-link skip=1 settings=1',
+                                     'launcher skip=1', 'engine skip=0'])
+            self.assertFalse((home / 'player/needs-account-link').exists())
 
     @unittest.skipUnless(sys.platform=='linux','requires Linux ELF loader and OpenSSL development headers')
     def test_native_supervisor_hands_setup_the_update_check(self):

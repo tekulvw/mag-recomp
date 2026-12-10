@@ -1,13 +1,17 @@
 #include "v212_launcher_hooks.h"
+#include "player_sign_in_refusal.h"
 #include "ppu_recomp.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <string>
 
 extern "C" {
 extern uint8_t* vm_base;
 extern uint32_t ppu_vm_size;
 void ppu_register_function(uint64_t, void (*)(ppu_context*));
+void mag_session_monitor_finish(const char*);
 }
 void func_000153D0(ppu_context*);
 void func_00011088(ppu_context*);
@@ -86,11 +90,31 @@ void settings(ppu_context* ctx) {
     const unsigned cfg=config();
     std::fprintf(stderr,"[mag-v212-net] settings ticket=%u handled=%u\n",vm_read8(cfg+0xd5),static_cast<unsigned>(ctx->gpr[3]));
 }
+// A sign-in the game server keeps refusing: stop the launch with a note for the player instead of
+// the launcher's endless retry (player_sign_in_refusal.h). The session summary records the ending.
+[[noreturn]] void stop_refused_sign_in(const mag::SignInAttempts& attempts) {
+    const char* ticket=std::getenv("PS3RECOMP_NP_TICKET_FILE");
+    const char* refill=std::getenv("PS3RECOMP_NP_TICKET_REFILL");
+    const char* owned=std::getenv("MAG_PLAYER_OVERLAY_ROOT");
+    const std::string text=mag::sign_in_stopped_notice(ticket&&*ticket,attempts.refused(),attempts.last_error());
+    std::fprintf(stderr,"[mag-v212-net] %s\n",text.c_str());
+    if (owned && *owned)
+        mag::leave_sign_in_stopped_notice(owned,refill&&!std::strcmp(refill,"1")&&ticket&&*ticket?ticket:"",text);
+    mag_session_monitor_finish("sign_in_refused");
+    std::fflush(nullptr);
+    std::_Exit(0);
+}
 void event(ppu_context* ctx) {
     if (!ctx) reject("missing PPU context");
     range(ctx->gpr[3],0x21c);
     const unsigned object=static_cast<unsigned>(ctx->gpr[3]);
     std::fprintf(stderr,"[mag-v212-net] launcher event=%u error=%08X state=%u\n",static_cast<unsigned>(ctx->gpr[4]),static_cast<unsigned>(ctx->gpr[5]),vm_read32(object+0x218));
+    {
+        static std::mutex lock;
+        static mag::SignInAttempts attempts{mag::sign_in_attempt_limit(std::getenv("MAG_SIGN_IN_ATTEMPTS"))};
+        std::lock_guard<std::mutex> hold(lock);
+        if (attempts.result(static_cast<unsigned>(ctx->gpr[4]),static_cast<unsigned>(ctx->gpr[5]))) stop_refused_sign_in(attempts);
+    }
     func_00011088(ctx);
     std::fprintf(stderr,"[mag-v212-net] launcher after event state=%u\n",vm_read32(object+0x218));
 }
@@ -99,7 +123,10 @@ void event(ppu_context* ctx) {
 extern "C" void mag_v212_launcher_register() {
     if (std::getenv("MAG_LOCAL_NO_TICKET") && std::getenv("PS3RECOMP_NP_TICKET_FILE"))
         reject("local no-ticket and NP ticket file select different profiles");
-    if (!std::getenv("MAG_LOCAL_NO_TICKET") && !std::getenv("MAG_TRACE_NETWORK")) return;
+    const bool local_profile=std::getenv("MAG_LOCAL_NO_TICKET") || std::getenv("MAG_TRACE_NETWORK");
+    // Every server sign-in, in either profile, goes through the sign-in result watch.
+    if (local_profile || std::getenv("PS3_NET_ONLINE")) ppu_register_function(0x11088,event);
+    if (!local_profile) return;
     // These are instruction identities, not substitutes for the supervisor's
     // full exact-ELF SHA256 and semantic span verification.
     constexpr unsigned guards[]={0x13780u,0x13784u,0x58bb4u,0x26fe00u,0x594c8u};
@@ -109,5 +136,4 @@ extern "C" void mag_v212_launcher_register() {
         vm_read32(0x594c8)!=0xf821ff51) reject("2.12 launcher instruction identity mismatch");
     ppu_register_function(0x153d0,settings);
     ppu_register_function(0x26fe00,ticket_use);
-    ppu_register_function(0x11088,event);
 }

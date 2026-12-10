@@ -711,8 +711,75 @@ static void handwritten_link(const fs::path &scratch) {
     }
 }
 
+// The official server accepts only a linked account's ticket: an unlinked launch is stopped before
+// the game starts, and a failed ticket fetch no longer falls back to the name sign-in there.
+static void ticket_required_servers() {
+    CHECK(server_requires_ticket("play.magtest.online"));
+    CHECK(server_requires_ticket("PLAY.MAGTEST.ONLINE"));
+    CHECK(!server_requires_ticket("play212.magtest.online"));  // the other build's world (this build is v1.0)
+    CHECK(!server_requires_ticket("127.0.0.1"));
+    CHECK(!server_requires_ticket("play.example.org"));
+    CHECK(!server_requires_ticket(""));
+    CHECK(!falls_back_to_name_sign_in("play.magtest.online"));
+    CHECK(falls_back_to_name_sign_in("192.0.2.5"));
+    const std::string message = link_required_message("Play.MagTest.Online", "Click Link Account.");
+    CHECK(message.rfind("play.magtest.online accepts only players signed in with a magtest.online account", 0) == 0);
+    CHECK(message.find("Click Link Account.") != std::string::npos);
+    CHECK(message.find("https://magtest.online") != std::string::npos);
+}
+
+// The launcher's endless sign-in retry is bounded (player_sign_in_refusal.h).
+static void sign_in_attempts(const fs::path &scratch) {
+    CHECK(mag::sign_in_attempt_limit(nullptr) == 3);
+    CHECK(mag::sign_in_attempt_limit("") == 3);
+    CHECK(mag::sign_in_attempt_limit("5") == 5);
+    CHECK(mag::sign_in_attempt_limit("0") == 0);
+    for (const char *bad : {"-1", "x", "3x", " 3", "99999999999"}) CHECK(mag::sign_in_attempt_limit(bad) == 3);
+    {
+        mag::SignInAttempts attempts(3);
+        CHECK(!attempts.result(1, 0xC) && !attempts.result(1, 0xC));
+        CHECK(!attempts.result(2, 0));  // accepted: the count starts again
+        CHECK(!attempts.result(1, 0xC) && !attempts.result(1, 0xC));
+        CHECK(!attempts.result(0, 0xC) && !attempts.result(1, 0) && !attempts.result(3, 0x5));  // not refusals
+        CHECK(attempts.result(1, 0xD) && attempts.refused() == 3 && attempts.last_error() == 0xD);
+        mag::SignInAttempts endless(0);
+        for (int i = 0; i < 50; ++i) CHECK(!endless.result(1, 0xC));
+    }
+    const std::string name_profile = mag::sign_in_stopped_notice(false, 3, 0xC);
+    CHECK(name_profile.find("refused MAG's sign-in 3 times (error 0000000C)") != std::string::npos);
+    CHECK(name_profile.find("link your magtest.online account in MAG Settings (Account)") != std::string::npos);
+    CHECK(mag::sign_in_stopped_notice(true, 1, 0xC).find("1 time (error") != std::string::npos);
+    CHECK(mag::sign_in_stopped_notice(true, 3, 0xC).find("Restart MAG") != std::string::npos);
+    // No ticket refill: the note goes straight to the player folder, where the supervisors look.
+    const fs::path owned = scratch / "stopped";
+    fs::create_directories(owned);
+    mag::leave_sign_in_stopped_notice(owned, "", "stopped note", 0);
+    CHECK(read(owned / "sign-in-notice.txt") == "stopped note\n");
+    CHECK(!fs::exists(owned / "sign-in-notice.txt.new"));
+    fs::remove(owned / "sign-in-notice.txt");
+    // With the refill: the refused marker goes first, and the refill's own note (it asked the
+    // portal why) is kept.
+    const fs::path ticket = owned / "portal-ticket.bin";
+    std::thread refill([&] {
+        for (int i = 0; i < 200 && !fs::exists(mag::refused_sign_in_marker(ticket)); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        std::ofstream(owned / "sign-in-notice.txt") << "relink note\n";
+        fs::remove(mag::refused_sign_in_marker(ticket));
+    });
+    mag::leave_sign_in_stopped_notice(owned, ticket, "stopped note", 5000);
+    refill.join();
+    CHECK(read(owned / "sign-in-notice.txt") == "relink note\n");
+    // A refill that never answers: the marker stays for it, and this note is written after the wait.
+    fs::remove(owned / "sign-in-notice.txt");
+    mag::leave_sign_in_stopped_notice(owned, ticket, "stopped note", 100);
+    CHECK(fs::exists(mag::refused_sign_in_marker(ticket)));
+    CHECK(read(owned / "sign-in-notice.txt") == "stopped note\n");
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
+    ticket_required_servers();
+    sign_in_attempts(argv[1]);
     urls();
     json();
     base64_decoding();

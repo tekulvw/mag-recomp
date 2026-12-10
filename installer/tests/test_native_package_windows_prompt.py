@@ -42,8 +42,11 @@ class WindowsSetupTests(unittest.TestCase):
         main = self.main()
         loop = main[main.index('for (int attempt = 2;'):main.index('    if (result != 90) {')]
         self.assertIn('result != 90 && prompt', loop)
-        self.assertIn('GetFileAttributesW(marker) != INVALID_FILE_ATTRIBUTES', loop)
-        self.assertIn('DWORD answer = run_settings(job, engine, logs, L"--notice=player-name");', loop)
+        self.assertIn('if (!needs_link && GetFileAttributesW(marker) == INVALID_FILE_ATTRIBUTES) break;', loop)
+        # The official server needs an account link instead: the window opens on it.
+        self.assertIn('int needs_link = GetFileAttributesW(link_marker) != INVALID_FILE_ATTRIBUTES;', loop)
+        self.assertIn('DWORD answer = run_settings(job, engine, logs, needs_link ? L"--notice=account-link" : L"--notice=player-name");', loop)
+        self.assertIn('DeleteFileW(marker); DeleteFileW(link_marker);', loop)
         self.assertIn('if (answer == 3) { mag_reports_end(NULL); return 0; }', loop)
         # A link made in the window supplies the ticket and the account's name for the next try.
         self.assertIn('portal_phase(settings, server, ticket, 1, logs, prompt);', loop)

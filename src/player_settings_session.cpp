@@ -225,13 +225,14 @@ extern "C" int mag_player_settings_window_command(int argc, char** argv, int* co
     mag::SettingsWindowOptions options;
     options.setup = !std::strcmp(argv[1], MAG_PLAYER_SETTINGS_SETUP_SWITCH);
     // Optional switches: the game window, the event that tells the game controls were saved, and
-    // why setup opened again (the launcher needs a player name).
+    // why setup opened again (the launcher needs a player name, or the server an account link).
     for (int i = 2; i < argc; ++i) {
         const std::string option = argv[i];
         const auto value = [&](const char* name) { return option.rfind(name, 0) == 0 ? option.substr(std::strlen(name)) : std::string(); };
         if (!value("--game-window=").empty()) options.game_window = reinterpret_cast<void*>(std::strtoull(value("--game-window=").c_str(), nullptr, 16));
         if (!value("--controls-event=").empty()) options.controls_saved = reinterpret_cast<void*>(std::strtoull(value("--controls-event=").c_str(), nullptr, 16));
         if (option == "--notice=player-name") options.notice = MAG_SETTINGS_NAME_NEEDED;
+        if (option == "--notice=account-link") options.notice = MAG_SETTINGS_LINK_NEEDED;
 #ifndef _WIN32
         if (!value("--events-fd=").empty()) {
             options.game_events = std::atoi(value("--events-fd=").c_str());

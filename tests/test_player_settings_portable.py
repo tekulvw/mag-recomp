@@ -568,6 +568,43 @@ class PortablePlayerSettingsTests(unittest.TestCase):
             self.assertIn('Voice chat needs a build with the voice service', result.stderr)
             self.assertEqual(json.loads(settings.read_text())['voice_chat'], 'ptt')
 
+    def test_official_server_without_an_account_link_stops_before_the_game(self):
+        # The official server refuses the no-ticket profile's name sign-in, and the game would retry
+        # it without end. An unlinked launch there stops before the game starts, says how to link,
+        # and leaves the marker that makes the supervisors open MAG Settings on the account link.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp); vfs = self.vfs(root, RETAIL_LIKE)
+            settings = root / 'config/MAG/settings.json'; settings.parent.mkdir(parents=True); owned = root / 'owned'
+            common = {'MAG_PLAYER_SETTINGS_PATH': str(settings), 'MAG_PLAYER_OVERLAY_ROOT': str(owned), 'PS3_VFS_ROOT': str(vfs)}
+            settings.write_text(json.dumps({'server_address': 'play.magtest.online', 'player_name': 'Rook_7'}))
+            code, values, err = self.prepare(root, **common, MAG_PLAYER_SETUP='1', MAG_SKIP_SETUP='1')
+            self.assertEqual(code, 9, err)
+            self.assertEqual((values['PS3_NET_ONLINE'], values['MAG_LOCAL_NO_TICKET'], values['MAG_LOCAL_ACCOUNT_NAME']), ('', '', ''))
+            note = (owned / 'launch-message.txt').read_text()  # what the supervisor's dialog shows without a window
+            self.assertIn('play.magtest.online accepts only players signed in with a magtest.online account', note)
+            self.assertIn('Link Account', note); self.assertIn(' --link.', note)
+            self.assertTrue((owned / 'needs-account-link').is_file())  # the supervisors' cue to open the account link
+            self.assertFalse((owned / 'needs-player-name').exists())
+            # Linked: the supervisor's fetched ticket selects the ticket profile, and the marker is cleared.
+            ticket = str(owned / 'portal-ticket.bin')
+            for phase in ({'MAG_PLAYER_SETUP': '1', 'MAG_SKIP_SETUP': '1'}, {}):  # the launcher, then the engine
+                code, values, err = self.prepare(root, **common, **phase, MAG_PLAYER_PORTAL_TICKET=ticket)
+                self.assertEqual(code, 0, err)
+                self.assertEqual((values['PS3RECOMP_NP_LOCAL_TICKET'], values['MAG_LOCAL_NO_TICKET']), ('1', ''))
+            self.assertFalse((owned / 'needs-account-link').exists())
+            # The engine phase without a ticket stops too, with no marker (the launch is past setup).
+            code, values, err = self.prepare(root, **common)
+            self.assertEqual(code, 9, err); self.assertIn('accepts only players signed in', err)
+            self.assertFalse((owned / 'needs-account-link').exists())
+            # A ticket_file setting is the ticket profile too, and any other server keeps the name sign-in.
+            settings.write_text(json.dumps({'server_address': 'play.magtest.online', 'player_name': 'Rook_7',
+                                            'ticket_file': str(root / 'fixed-ticket.bin')}))
+            code, values, err = self.prepare(root, **common, MAG_PLAYER_SETUP='1', MAG_SKIP_SETUP='1')
+            self.assertEqual((code, values['PS3RECOMP_NP_LOCAL_TICKET']), (0, '1'), err)
+            settings.write_text(json.dumps({'server_address': '192.0.2.5', 'player_name': 'Rook_7'}))
+            code, values, err = self.prepare(root, **common, MAG_PLAYER_SETUP='1', MAG_SKIP_SETUP='1')
+            self.assertEqual((code, values['MAG_LOCAL_NO_TICKET'], values['MAG_LOCAL_ACCOUNT_NAME']), (0, '1', 'Rook_7'), err)
+
     def test_launch_hook(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp); vfs = self.vfs(root, b'-- not the retail member\n')
@@ -599,7 +636,10 @@ class PortablePlayerSettingsTests(unittest.TestCase):
             # MAG_SKIP_SETUP: the Windows supervisor already ran setup, or the caller wants none.
             code, values, err = self.prepare(root, **common, MAG_PLAYER_SETUP='1', MAG_SKIP_SETUP='1')
             self.assertNotIn('settings window opened', err)
-            self.assertEqual(code, 9, err); self.assertIn('Choose a player name', err)  # defaults: the official server
+            # Defaults: the official server, which asks for the account link (it supplies the name too).
+            self.assertEqual(code, 9, err); self.assertIn('accepts only players signed in', err)
+            self.assertNotIn('Choose a player name', err)
+            self.assertTrue((owned / 'needs-account-link').is_file()); self.assertFalse((owned / 'needs-player-name').exists())
             settings.unlink()
             # First run: options are validated and saved; the name reaches the runtime and the keyboard.
             code, _, err = self.prepare(root, **common, MAG_PLAYER_SETUP='1', MAG_PLAYER_SET_NAME='no')

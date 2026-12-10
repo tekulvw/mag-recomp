@@ -1,3 +1,4 @@
+import os
 import subprocess
 import tempfile
 import unittest
@@ -28,3 +29,19 @@ void ppu_register_function(uint64_t,void(*)(ppu_context*));
             for mode in ('disabled','valid','repeat','ticket-conflict','identity-conflict','locked','guard','out-of-bounds'):
                 result=subprocess.run([str(binary),mode],capture_output=True,text=True)
                 self.assertEqual(result.returncode,0 if mode in ('disabled','valid','repeat') else 89,(mode,result.stderr))
+            # The server refuses the sign-in: after three refusals in a row the launch stops, with a
+            # note for the supervisor to show and the ending in the session summary.
+            owned=tmp/'owned';owned.mkdir()
+            env={k:v for k,v in os.environ.items() if not k.startswith(('MAG_','PS3'))}
+            env['MAG_PLAYER_OVERLAY_ROOT']=str(owned)
+            result=subprocess.run([str(binary),'refused'],capture_output=True,text=True,env=env)
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertEqual(result.stdout,'finish sign_in_refused after 5 events\n')
+            note=(owned/'sign-in-notice.txt').read_text()
+            self.assertIn("refused MAG's sign-in 3 times (error 0000000C)",note)
+            self.assertIn('link your magtest.online account in MAG Settings (Account)',note)
+            # MAG_SIGN_IN_ATTEMPTS=0 keeps the game's own endless retry (a lab waiting for its server).
+            (owned/'sign-in-notice.txt').unlink()
+            result=subprocess.run([str(binary),'unbounded'],capture_output=True,text=True,env={**env,'MAG_SIGN_IN_ATTEMPTS':'0'})
+            self.assertEqual((result.returncode,result.stdout),(0,'kept retrying after 13 events\n'),result.stderr)
+            self.assertFalse((owned/'sign-in-notice.txt').exists())

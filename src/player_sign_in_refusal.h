@@ -1,10 +1,13 @@
 #pragma once
 // A sign-in the game server refused (C++17; shared by the game, the portal core and the tests).
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <utility>
 
 namespace mag {
@@ -87,4 +90,75 @@ private:
     bool completed_ = false;       // a screen after a sign-in was shown
     std::string completed_after_;  // the stamp then: the sign-in it completed
 };
+
+// ---- A sign-in the launcher would retry without end ----
+// When the game server refuses the launcher's sign-in, the launcher gets a sign-in result with an
+// error code, shows its "sign-in failed" message and signs in again, as often as it is refused. The
+// runtime has no dialog to show that message in: it answers it OK at once, so a refused player only
+// saw a launcher that never got anywhere. The launcher hooks (stubs.cpp, v212_launcher_hooks.cpp)
+// count refusals since the last accepted sign-in, and after `limit` in a row they stop the launch
+// with a note for the player instead. MAG_SIGN_IN_ATTEMPTS sets the limit (default 3); 0 keeps the
+// game's own endless retry, for a lab that waits for its server to come back.
+inline constexpr unsigned default_sign_in_attempts = 3;
+inline unsigned sign_in_attempt_limit(const char *value) {
+    if (!value || !*value) return default_sign_in_attempts;
+    unsigned long limit = 0;
+    for (const char *c = value; *c; ++c) {
+        if (*c < '0' || *c > '9' || limit > 1000) return default_sign_in_attempts;
+        limit = limit * 10 + unsigned(*c - '0');
+    }
+    return limit > 1000 ? default_sign_in_attempts : unsigned(limit);
+}
+class SignInAttempts {
+public:
+    explicit SignInAttempts(unsigned limit) : limit_(limit) {}
+    // A sign-in result from the launcher: event 1 with a non-zero error is a refusal, event 2 an
+    // accepted sign-in; anything else changes nothing. True when this refusal is the last one
+    // allowed: stop the launch now.
+    bool result(unsigned event, unsigned error) {
+        if (event == 2) { refused_ = 0; return false; }
+        if (event != 1 || !error) return false;
+        last_error_ = error;
+        ++refused_;
+        return limit_ && refused_ >= limit_;
+    }
+    unsigned refused() const { return refused_; }
+    unsigned last_error() const { return last_error_; }
+private:
+    unsigned limit_, refused_ = 0, last_error_ = 0;
+};
+// What the player is told. `ticket_profile`: the sign-in presented a portal ticket.
+inline std::string sign_in_stopped_notice(bool ticket_profile, unsigned refused, unsigned error) {
+    char code[16];
+    std::snprintf(code, sizeof code, "%08X", error);
+    const std::string head = "The game server refused MAG's sign-in " + std::to_string(refused) + (refused == 1 ? " time" : " times") +
+                             " (error " + code + "), so MAG stopped instead of trying again. ";
+    if (ticket_profile)
+        return head + "Restart MAG to sign in again. If it keeps happening, check your account on the account portal, or link it "
+                      "again in MAG Settings (Account).";
+    return head + "This server may accept only players signed in with an account: link your magtest.online account in MAG "
+                  "Settings (Account), then start MAG again.";
+}
+// Leave the note where the supervisors look after the game exits: sign-in-notice.txt in the
+// launch's private player folder (MAG_PLAYER_OVERLAY_ROOT), as the ticket refill does
+// (player_portal.h). With the single-use ticket refill (`refill_ticket`, the ticket file), this
+// first leaves the refused-sign-in marker so the refill asks the portal why, and waits up to
+// `wait_ms` for it to do so: its note (link again, a ban and its reason) says more than this one,
+// which is written only when no note is there by then.
+inline void leave_sign_in_stopped_notice(const std::filesystem::path &owned, const std::filesystem::path &refill_ticket,
+                                         const std::string &text, int wait_ms = 3000) {
+    std::error_code code;
+    const std::filesystem::path folder = refill_ticket.empty() ? owned : refill_ticket.parent_path();
+    if (folder.empty()) return;
+    const std::filesystem::path notice = folder / "sign-in-notice.txt";
+    if (!refill_ticket.empty()) {
+        mark_refused_sign_in(refill_ticket, "launcher sign-in refused");
+        for (int waited = 0; waited < wait_ms && std::filesystem::exists(refused_sign_in_marker(refill_ticket), code); waited += 50)
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        if (std::filesystem::exists(notice, code)) return;
+    }
+    const std::filesystem::path partial = folder / "sign-in-notice.txt.new";
+    { std::ofstream(partial, std::ios::binary | std::ios::trunc) << text << "\n"; }
+    std::filesystem::rename(partial, notice, code);
+}
 }

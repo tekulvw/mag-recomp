@@ -254,7 +254,7 @@ static void portal_ticket(std::map<std::string,std::string>& env,const fs::path&
   return;
  }
  if(result.state!=State::Failed){if(!result.message.empty()&&launcher)std::cerr<<"MAG account: "<<result.message<<"\n";return;}
- if(!mag::portal::fall_back_to_name_sign_in)fail(result.message);
+ if(!mag::portal::falls_back_to_name_sign_in(settings.server_address))fail(result.message);
  std::cerr<<"MAG account: "<<result.message<<" This time MAG signs in with your player name instead.\n";
 }
 // Friends and presence while the engine runs (docs/player-social.md): this supervisor holds the
@@ -407,14 +407,17 @@ int main(int argc,char** argv) {
  {std::string earlier;mag::portal::take_sign_in_notice(ticket,earlier);}  // an earlier launch's note is done
  portal_ticket(env,link_file,ticket,launch_settings,true);
  int result=run(launcher,le,logs,env,"launcher.log");report.launcher_exit=result;
- // A server needs a player name. When the game reports none, the settings window asks for it (or
- // for the account link, which supplies it), then the launcher starts again.
- {std::error_code none;const auto marker=root/"home/player/needs-player-name";
-  for(int attempt=2;result!=90&&interactive&&attempt<=4&&fs::exists(fs::symlink_status(marker,none));attempt++){
-   int answer=run_settings(engine,logs,env,"--notice=player-name");
+ // A server needs a player name, and the official server an account link. When the game reports
+ // either missing, the settings window asks for it (the account link also supplies the name), then
+ // the launcher starts again.
+ {std::error_code none;const auto marker=root/"home/player/needs-player-name",link_marker=root/"home/player/needs-account-link";
+  for(int attempt=2;result!=90&&interactive&&attempt<=4;attempt++){
+   const bool needs_link=fs::exists(fs::symlink_status(link_marker,none));
+   if(!needs_link&&!fs::exists(fs::symlink_status(marker,none)))break;
+   int answer=run_settings(engine,logs,env,needs_link?"--notice=account-link":"--notice=player-name");
    if(answer==3){end_report();return 0;}
    if(answer)break;  // no window: the launch message below explains
-   fs::remove(marker,none);fs::remove(root/"home/player/launch-message.txt",none);
+   fs::remove(marker,none);fs::remove(link_marker,none);fs::remove(root/"home/player/launch-message.txt",none);
    portal_ticket(env,link_file,ticket,player_settings(settings,choices,settings_usable),true);  // linked meanwhile
    result=run(launcher,le,logs,env,("launcher-"+std::to_string(attempt)+".log").c_str());report.launcher_exit=result;
   }}
