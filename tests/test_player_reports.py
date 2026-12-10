@@ -46,6 +46,9 @@ def check_contract(test, body):
     client = report['client']
     test.assertTrue(1 <= len(client['version']) <= 64)
     test.assertIn(client['platform'], {'macos', 'linux', 'windows'})
+    test.assertIn(client['retail_target'], {'retail-v1.0', 'retail-v2.12'})
+    if report['trigger'] == 'update_failed':  # metadata only
+        test.assertEqual(set(client), {'platform', 'version', 'retail_target'})
     test.assertLessEqual(len(json.dumps(client).encode()), 16 << 10)
     test.assertLessEqual(len(json.dumps(report.get('session', {})).encode()), 12 << 10)
     test.assertLessEqual(len(json.dumps(report.get('metrics', {})).encode()), 64 << 10)
@@ -68,22 +71,45 @@ def check_contract(test, body):
     return report, decoded
 
 
+def compile_reports(binary, definitions=()):
+    """Builds the test program; a 2.12 supervisor's shared sources get MAG_RETAIL_V212
+    (installer/mag_installer/native_package_target.py, supervisor_definitions). Returns whether
+    it can send (a platform transport builds here)."""
+    platform = transport()
+    sources, flags = platform if platform else ([], [])
+    main = SOURCES if platform else SOURCES + ['tests/player_reports_no_transport.cpp']
+    build = subprocess.run([COMPILER, '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror', '-I' + str(ROOT / 'src'),
+                            *(['-D_CRT_SECURE_NO_WARNINGS'] if os.name == 'nt' else []), *['-D' + d for d in definitions],
+                            *[str(ROOT / s) for s in main + sources], *flags, '-o', str(binary)],
+                           capture_output=True, text=True, timeout=300)
+    if build.returncode:
+        raise AssertionError(build.stderr)
+    return platform is not None
+
+
+def update_failure_fixture(scratch):
+    """An installation whose last update failed (installer/mag_installer/update_reporting.py)."""
+    sys.path.insert(0, str(ROOT / 'installer'))
+    from mag_installer.update_reporting import FailureRecorder
+    output = scratch / 'MAG'
+    output.mkdir()
+    (scratch / 'MAG-build/logs').mkdir(parents=True)
+    recorder = FailureRecorder(output)
+    recorder.platform = 'linux'  # matches the synthetic C++ supervisor fixture
+    recorder.event({'event': 'update-start', 'from_version': '0.8.0', 'to_version': '0.9.0',
+                    'private_path': '/private/token'})
+    recorder.event({'event': 'stage-start', 'stage': 'build'})
+    recorder.failed(OSError('secret file /private/token'))
+    return output
+
+
 @unittest.skipUnless(COMPILER, 'C++ compiler')
 class PlayerReportsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory()
         cls.binary = pathlib.Path(cls.temp.name) / 'player_reports'
-        platform = transport()
-        sources, flags = platform if platform else ([], [])
-        cls.can_send = platform is not None
-        main = SOURCES if platform else SOURCES + ['tests/player_reports_no_transport.cpp']
-        build = subprocess.run([COMPILER, '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror', '-I' + str(ROOT / 'src'),
-                                *(['-D_CRT_SECURE_NO_WARNINGS'] if os.name == 'nt' else []),
-                                *[str(ROOT / s) for s in main + sources], *flags, '-o', str(cls.binary)],
-                               capture_output=True, text=True, timeout=300)
-        if build.returncode:
-            raise AssertionError(build.stderr)
+        cls.can_send = compile_reports(cls.binary)
 
     @classmethod
     def tearDownClass(cls):
@@ -146,25 +172,15 @@ class PlayerReportsTests(unittest.TestCase):
     def test_installer_failure_metadata_uploads_without_log_attachments(self):
         if not self.can_send:
             self.skipTest('no platform transport builds here')
-        sys.path.insert(0, str(ROOT / 'installer'))
-        from mag_installer.update_reporting import FailureRecorder
         with tempfile.TemporaryDirectory() as scratch:
             scratch = pathlib.Path(scratch)
-            output = scratch / 'MAG'
-            output.mkdir()
-            (scratch / 'MAG-build/logs').mkdir(parents=True)
-            recorder = FailureRecorder(output)
-            recorder.platform = 'linux'  # matches the synthetic C++ supervisor fixture
-            recorder.event({'event': 'update-start', 'from_version': '0.8.0', 'to_version': '0.9.0',
-                            'private_path': '/private/token'})
-            recorder.event({'event': 'stage-start', 'stage': 'build'})
-            recorder.failed(OSError('secret file /private/token'))
+            output = update_failure_fixture(scratch)
             result = self.run_binary('update-build', output)
             self.assertEqual(result.returncode, 0, result.stderr)
             report_path = pathlib.Path(result.stdout.strip())
             report, logs = check_contract(self, report_path.read_bytes())
             self.assertEqual(report['trigger'], 'update_failed')
-            self.assertEqual(report['client'], {'platform': 'linux', 'version': '0.9.0'})
+            self.assertEqual(report['client'], {'platform': 'linux', 'version': '0.9.0', 'retail_target': 'retail-v1.0'})
             self.assertEqual(set(report['session']), {'update'})
             self.assertEqual(report['session']['update']['error_class'], 'io')
             self.assertEqual(logs, {})
@@ -181,6 +197,29 @@ class PlayerReportsTests(unittest.TestCase):
             self.assertEqual(json.loads(wire), report)
             for private in (b'private', b'secret', b'filename', TOKEN.encode(), b'engine.log'):
                 self.assertNotIn(private, wire)
+
+    def test_each_report_names_its_retail_target(self):
+        """client.retail_target sits next to the app version: retail-v1.0 by default, retail-v2.12
+        from a MAG_RETAIL_V212 build, which otherwise writes the same report."""
+        v212 = pathlib.Path(self.temp.name) / 'player_reports_v212'
+        compile_reports(v212, ('MAG_RETAIL_V212=1',))
+        reports = {}
+        for binary, target in ((self.binary, 'retail-v1.0'), (v212, 'retail-v2.12')):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as scratch:
+                scratch = pathlib.Path(scratch)
+                result = subprocess.run([str(binary), 'build', str(scratch / 'session')], capture_output=True, text=True, timeout=300)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report, _ = check_contract(self, pathlib.Path(result.stdout.strip()).read_bytes())
+                self.assertEqual(list(report['client'])[:3], ['version', 'platform', 'retail_target'])
+                self.assertEqual(report['client']['retail_target'], target)
+                result = subprocess.run([str(binary), 'update-build', str(update_failure_fixture(scratch))],
+                                        capture_output=True, text=True, timeout=300)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                update, _ = check_contract(self, pathlib.Path(result.stdout.strip()).read_bytes())
+                self.assertEqual(update['client'], {'platform': 'linux', 'version': '0.9.0', 'retail_target': target})
+                del report['client']['retail_target'], report['session']['ended_unix']
+                reports[target] = report
+        self.assertEqual(reports['retail-v1.0'], reports['retail-v2.12'])
 
     def test_upload_to_a_fake_portal(self):
         if not self.can_send:

@@ -169,7 +169,8 @@ records are consumed without sending; malformed/unknown files stay untouched. Co
 precedes enqueueing, so a crash at that boundary can discard a diagnostic but cannot duplicate it.
 
 The installer never contacts the portal. The normal report sender sends `update_failed` with
-only `client.platform`, `client.version` and `session.update` (the six update fields
+only `client.platform`, `client.version`, `client.retail_target` (`retail-v1.0` or `retail-v2.12`)
+and `session.update` (the six update fields
 `from_version`, `to_version`, `phase`, `error_class`, `stage_durations_ms`, `rollback`), plus
 empty `logs` and `metrics` objects. It never attaches ordinary supervisor/game logs, hardware,
 settings, account details or user comments to this trigger.
