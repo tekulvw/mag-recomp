@@ -35,9 +35,9 @@ in a match. Unchosen, the installer passes neither, and builds, outputs and rece
 - With `MAG_VOICE=ON` the launcher image gets no service, only `MAG_PLAYER_VOICE_SUPPORTED` for the
   settings windows (they run in both images), so their Voice rows are live.
 - The experimental retail 2.12 build (`-DMAG_RETAIL_TARGET=retail-v2.12`) accepts `MAG_VOICE=ON` too,
-  because the service binds no title address. With `MAG_GAME_CONTROLS` (2.12 on-foot table, Windows
-  and Linux) push to talk is on K; without it the build is receive-only (and the lab modes). The installer offers it for 2.12 on
-  Windows only. 2.12 uses different relay group numbers and talk-channel message number, which the
+  because the service binds no title address. With `MAG_GAME_CONTROLS` (2.12 on-foot table, every
+  host) push to talk is on K; without it the build is receive-only (and the lab modes). The installer offers it for 2.12 on
+  Windows and macOS. 2.12 uses different relay group numbers and talk-channel message number, which the
   server's relay must follow ([voice-chat-v212.md](voice-chat-v212.md)).
 
 ## Push to talk (the player mode)

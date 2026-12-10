@@ -86,17 +86,20 @@ The client needs no other change. On a 2.12 world, the relay drops every 2.12 pa
 ## Client switches on 2.12
 
 The same as v1.0 ([voice-chat.md](voice-chat.md)). On 2.12 the installer offers **Voice chat:
-Include** (`build --voice`, `MAG_VOICE=1`) for **Windows only**. Such a build passes `-DMAG_VOICE=ON`
+Include** (`build --voice`, `MAG_VOICE=1`) on **Windows and macOS**. Such a build passes `-DMAG_VOICE=ON`
 and the pinned Opus (`MAG_OPUS_ROOT`) to both 2.12 images. Only the engine links the service; the
 launcher image gets the settings rows. The player then turns on **Voice chat: Push to talk** in MAG
-Settings and holds K. Push to talk needs the 2.12 controls adapter, which the Windows 2.12 build
-includes unless `MAG_GAME_CONTROLS=0`; without it voice is receive-only. macOS and Linux 2.12
-builds still refuse voice: `install` and the 2.12 recipe stop with "qualified on Windows only".
+Settings and holds K. Push to talk needs the 2.12 controls adapter, which the Windows and macOS
+2.12 builds include unless `MAG_GAME_CONTROLS=0`; without it voice is receive-only. The macOS 2.12
+build uses the v1.0 macOS voice path unchanged: SDL2 capture and playback, the AVFoundation
+microphone request, and the app's microphone usage description (`NSMicrophoneUsageDescription`,
+which every macOS package carries). Linux 2.12 builds still refuse voice: `install` and the 2.12
+recipe stop with "offered on Windows and macOS only".
 With voice not chosen, a 2.12 build, its outputs and its receipts are unchanged.
 
 ## Not yet confirmed
 
-- A two-client game run on 2.12 (Windows) with the server changes above. It should show: a
+- A two-client game run on 2.12 (Windows, and a macOS client) with the server changes above. It should show: a
   talker's packets reaching the DME on 2.12 groups, a listener's `write` events and
   `samples_played` in the voice trace, and the talk indicators.
 - Groups 256 and above (proximity for DME client index 130 and above) carry only their low byte in

@@ -829,7 +829,7 @@ before a player build may select it.
 
 | Extension | 2.12 status |
 | --- | --- |
-| Voice (`MAG_VOICE`, [voice-chat.md](voice-chat.md)) | Accepted. It is the same HLE cellVoice service, and 2.12 imports the same thirteen voice functions. Push to talk needs the controls adapter: with `MAG_GAME_CONTROLS` it is on K as on v1.0, otherwise a 2.12 voice build is receive-only (and the lab modes). Off by default. The installer offers it for 2.12 on Windows only; macOS and Linux 2.12 builds refuse it. 2.12 changed the relay group numbers and the talk-channel message number, so the server's relay needs its 2.12 numbering ([voice-chat-v212.md](voice-chat-v212.md)). A two-client 2.12 game run is still to come. |
+| Voice (`MAG_VOICE`, [voice-chat.md](voice-chat.md)) | Accepted. It is the same HLE cellVoice service, and 2.12 imports the same thirteen voice functions. Push to talk needs the controls adapter: with `MAG_GAME_CONTROLS` it is on K as on v1.0, otherwise a 2.12 voice build is receive-only (and the lab modes). Off by default. The installer offers it for 2.12 on Windows and macOS (the v1.0 macOS voice path, unchanged); Linux 2.12 builds refuse it. 2.12 changed the relay group numbers and the talk-channel message number, so the server's relay needs its 2.12 numbering ([voice-chat-v212.md](voice-chat-v212.md)). A two-client 2.12 game run is still to come. |
 | Game controls, Rust input (`MAG_GAME_CONTROLS`, `MAG_INPUT_RUST`) | The explicit experimental installer target enables the adapter with managed Rust and a separate `mage_g-controls` lift prepared by `tools/v212_controls_hooks.py`, on Windows, Linux and macOS (whose desktop capture comes with MAG Settings, as on v1.0). `MAG_GAME_CONTROLS=0` at installer build time omits the adapter and Rust toolchain. macOS 2.12 controls are built from the same seams and table; they still need a live Mac game run. The [2.12 controls table and seams](native-controls.md) retain their documented platform/gameplay limits; HUD routes, aim assist and button prompts stay native. CMake's option remains off by default. Offline recipe checks do not establish live gameplay, authentication or performance acceptance. |
 | Native Edge geometry, render adapter and frontend | Rejected: address-bound. |
 | `MAG_EXTENSIONS`, v1 lift hooks | Rejected. |
@@ -843,9 +843,9 @@ selected. Only the engine receives the controls/input flags; the launcher keeps
 its own lift and disables the movie decoder. The engine links the exact reviewed
 `runtime-v212` commit from `profiles/framework.json`; original SPU generation and
 the e019 PPU lifter keep their separate pins. Private recipe scripts and candidate
-runtime manifests are unnecessary for this path. On Windows a player who chooses
-voice chat gets `-DMAG_VOICE=ON` and the pinned Opus for both images. Only the
-engine links the service. macOS and Linux 2.12 recipes refuse voice
+runtime manifests are unnecessary for this path. On Windows and macOS a player who
+chooses voice chat gets `-DMAG_VOICE=ON` and the pinned Opus for both images. Only the
+engine links the service. Linux 2.12 recipes refuse voice
 ([voice-chat-v212.md](voice-chat-v212.md)).
 
 Build completion and direct packaging check the receipt against the selected
