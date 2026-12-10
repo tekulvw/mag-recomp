@@ -45,6 +45,7 @@ inline void vm_write32(uint32_t,uint32_t) {}
             (tmp/'ppu_recomp.h').write_text(header)
             (tmp/'check.cpp').write_text("""#include "ppu_recomp.h"
 #include <cstdlib>
+#include <cstring>
 #include <set>
 static std::set<uint64_t> registered;
 static bool loaded;
@@ -73,19 +74,23 @@ void mag_sre_func_210171B8(ppu_context*) {}
 void mag_sre_func_210174F8(ppu_context*) {}
 void mag_sre_func_210178D8(ppu_context*) {}
 extern "C" void mag_register_handoff() {}
+extern "C" void mag_session_monitor_finish(const char*) {}
 extern "C" void ps3_load_prx_modules();
-int main(int argc, char**) {
-    if (argc > 1) setenv("PS3RECOMP_NP_TICKET_FILE","/ticket.bin",1); // conflicts with the no-ticket hook
+int main(int argc, char** argv) {
+    // "online": a server sign-in in the ticket profile, which installs only the sign-in result watch.
+    const bool online = argc > 1 && !strcmp(argv[1], "online");
+    if (argc > 1 && !online) setenv("PS3RECOMP_NP_TICKET_FILE","/ticket.bin",1); // conflicts with the no-ticket hook
     setenv("MAG_TRACE_MOVIE","1",1); // Invalid/unloaded engine pins must prevent registration.
     setenv("MAG_TRACE_STARTUP_UI","1",1);
     setenv("MAG_TRACE_FRONTEND","1",1);
     setenv("MAG_TRACE_VRAM_TRANSFER","1",1);
-    setenv("MAG_TRACE_NETWORK","1",1);
-    setenv("MAG_LOCAL_NO_TICKET","1",1);
+    if (online) setenv("PS3_NET_ONLINE","1",1);
+    else { setenv("MAG_TRACE_NETWORK","1",1); setenv("MAG_LOCAL_NO_TICKET","1",1); }
     ps3_load_prx_modules();
     std::set<uint64_t> expected={0x210174F8,0x210178D8,0x210127CC,0x210171B8};
 #ifdef MAG_LAUNCHER_HOOKS
-    expected.insert({0x14AD0,0x2D6530,0x10EC8,0xD1E48});
+    if (online) expected.insert(0x10EC8);
+    else expected.insert({0x14AD0,0x2D6530,0x10EC8,0xD1E48});
 #endif
     return loaded && registered==expected ? 0 : 1;
 }
@@ -97,6 +102,7 @@ int main(int argc, char**) {
                 capture_output=True,text=True,timeout=30)
             self.assertEqual(result.returncode,0,result.stderr)
             subprocess.run([str(tmp/'check')],check=True,timeout=5)
+            subprocess.run([str(tmp/'check'),'online'],check=True,timeout=5)
             # The launcher refuses a ticket file together with the no-ticket hook; the engine has neither.
             conflict=subprocess.run([str(tmp/'check'),'conflict'],capture_output=True,text=True,timeout=5)
             self.assertEqual(conflict.returncode,89 if launcher else 0,conflict.stderr)

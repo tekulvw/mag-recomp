@@ -3,6 +3,7 @@
 #import "player_server_overlay.h"
 #import "player_portal_macos.h"
 #include "player_portal.h"
+#include "player_settings_text.h"
 #include "player_input_desktop.h"
 #ifdef MAG_INPUT_RUST
 #import "player_controls_macos.h"
@@ -126,9 +127,18 @@ int mag_player_settings_prepare(void) { @autoreleasepool {
             }
             settings=named;
         }else if(accountFailed){
-            if(!mag::portal::fall_back_to_name_sign_in){showError(accountMessage);return -1;}
+            if(!mag::portal::falls_back_to_name_sign_in([settings[@"server_address"] UTF8String]?:"")){showError(accountMessage);return -1;}
             showNotice([accountMessage stringByAppendingString:@" This time MAG signs in with your player name instead."]);
         }else if(accountMessage.length)fprintf(stderr,"[mag settings] %s\n",accountMessage.UTF8String);
+        if(!portalTicket&&![settings[@"ticket_file"] length]&&
+           mag::portal::server_requires_ticket([settings[@"server_address"] UTF8String]?:"")){
+            // The official server refuses the no-ticket profile's name sign-in, and the game would
+            // try it again without end (player_portal.h): ask for the account link instead.
+            NSString *link=[NSString stringWithUTF8String:mag::portal::link_required_message(
+                [settings[@"server_address"] UTF8String],"Click " MAG_SETTINGS_ACCOUNT_LINK " in the Account row of MAG Settings (MAG > Settings…).").c_str()];
+            fprintf(stderr,"[mag settings] %s\n",link.UTF8String);
+            showError(link);if(!launcherPhase)return -1;setup=YES;continue;
+        }
         if(launcherPhase&&[settings[@"server_address"] length]&&![settings[@"player_name"] length]){
             // The server signs players in by this name; without one the launcher can never connect.
             showError(@"Enter a player name to play on a server. It is the name you sign in with.");setup=YES;continue;

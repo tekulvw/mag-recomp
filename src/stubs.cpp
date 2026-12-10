@@ -434,9 +434,30 @@ static void ticket_use_trace(ppu_context* ctx) {
     static unsigned n=0;
     if(n++<12)fprintf(stderr,"[mag-net] ticket check client=%08X enabled=%u\n",obj,(unsigned)ctx->gpr[3]);
 }
+extern "C" void mag_session_monitor_finish(const char*);
+// A sign-in the game server keeps refusing: stop the launch with a note for the player instead of
+// the launcher's endless retry (player_sign_in_refusal.h). The session summary records the ending.
+[[noreturn]] static void stop_refused_sign_in(const mag::SignInAttempts& attempts) {
+    const char* ticket=getenv("PS3RECOMP_NP_TICKET_FILE");
+    const char* refill=getenv("PS3RECOMP_NP_TICKET_REFILL");
+    const char* owned=getenv("MAG_PLAYER_OVERLAY_ROOT");
+    const std::string text=mag::sign_in_stopped_notice(ticket&&*ticket,attempts.refused(),attempts.last_error());
+    fprintf(stderr,"[mag-net] %s\n",text.c_str());
+    if(owned&&*owned)
+        mag::leave_sign_in_stopped_notice(owned,refill&&!strcmp(refill,"1")&&ticket&&*ticket?ticket:"",text);
+    mag_session_monitor_finish("sign_in_refused");
+    fflush(nullptr);
+    _Exit(0);
+}
 static void launcher_event_trace(ppu_context* ctx) {
     unsigned obj=(unsigned)ctx->gpr[3];
     fprintf(stderr,"[mag-net] launcher event=%u error=%08X state=%u\n",(unsigned)ctx->gpr[4],(unsigned)ctx->gpr[5],vm_read32(obj+0x218));
+    {
+        static std::mutex lock;
+        static mag::SignInAttempts attempts{mag::sign_in_attempt_limit(getenv("MAG_SIGN_IN_ATTEMPTS"))};
+        std::lock_guard<std::mutex> hold(lock);
+        if(attempts.result((unsigned)ctx->gpr[4],(unsigned)ctx->gpr[5])) stop_refused_sign_in(attempts);
+    }
     func_00010EC8(ctx);
     fprintf(stderr,"[mag-net] launcher after event state=%u\n",vm_read32(obj+0x218));
 }
@@ -462,9 +483,11 @@ extern "C" void ps3_load_prx_modules(void) {
     if (getenv("MAG_TRACE_NETWORK") || getenv("MAG_LOCAL_NO_TICKET")) {
         ppu_register_function(0x14AD0,ticket_settings_trace);
         ppu_register_function(0x2D6530,ticket_use_trace);
-        ppu_register_function(0x10EC8,launcher_event_trace);
         ppu_register_function(0xD1E48,ticket_stage_trace);
     }
+    // Every server sign-in, in either profile, goes through the sign-in result watch.
+    if (getenv("MAG_TRACE_NETWORK") || getenv("MAG_LOCAL_NO_TICKET") || getenv("PS3_NET_ONLINE"))
+        ppu_register_function(0x10EC8,launcher_event_trace);
 #endif
 #ifndef MAG_LAUNCHER_HOOKS
     if (getenv("MAG_TRACE_MOVIE") && job_marker_range(0x003D5E5C,4) &&

@@ -4,6 +4,7 @@
 #include "player_settings_portable.h"
 #include "player_portal.h"
 #include "player_settings_session.h"
+#include "player_settings_text.h"
 #include "player_settings_runtime.h"
 #include "player_server_overlay_portable.h"
 #include "player_sign_in.h"
@@ -163,7 +164,11 @@ extern "C" int mag_player_settings_prepare(void) {
     mag::PortableSettings settings;
     std::string text, error; bool exists = false;
     if (launcher) {
-        { std::error_code none; fs::remove(owned / "needs-player-name", none); }  // a fresh check each launch
+        {  // a fresh check each launch
+            std::error_code none;
+            fs::remove(owned / "needs-player-name", none);
+            fs::remove(owned / "needs-account-link", none);
+        }
         {
             // First launch (or Shift held on Windows): the settings window, before the game starts.
             // Command-line choices and MAG_SKIP_SETUP skip it (the Windows supervisor opens setup
@@ -190,7 +195,11 @@ extern "C" int mag_player_settings_prepare(void) {
             }
             if (changed && !write_file(file, mag::format_portable_settings(settings), error)) { say(error); return -1; }
         }
-        if (!settings.server_address.empty() && settings.player_name.empty()) {
+        // The official server without a ticket asks for the account link below instead, which also
+        // supplies the name.
+        const bool link_needed = mag::portal::server_requires_ticket(settings.server_address) && settings.ticket_file.empty() &&
+                                 path_variable("MAG_PLAYER_PORTAL_TICKET").empty();
+        if (!settings.server_address.empty() && settings.player_name.empty() && !link_needed) {
             // The server signs players in by this name; without one the launcher can never connect.
             // The Windows supervisor asks for the name when it finds this marker, then starts again.
             std::string ignored;
@@ -213,6 +222,16 @@ extern "C" int mag_player_settings_prepare(void) {
         const std::string ticket(utf8.begin(), utf8.end());
         if (mag::check_ticket_file(ticket, error)) settings.ticket_file = ticket;
         else say("MAG_PLAYER_PORTAL_TICKET: " + error + " Signing in without it.");
+    }
+    if (!settings.server_address.empty() && settings.ticket_file.empty() && mag::portal::server_requires_ticket(settings.server_address)) {
+        // The official server refuses the no-ticket profile's name sign-in, and the game would try
+        // it again without end (player_portal.h). Stop before the game starts instead: the
+        // supervisors open MAG Settings on the account link when they find this marker.
+        std::string ignored;
+        if (launcher) write_file(owned / "needs-account-link", "", ignored);
+        return stop(owned, mag::portal::link_required_message(
+                               settings.server_address, std::string("Click ") + MAG_SETTINGS_ACCOUNT_LINK +
+                                                            " in the Account row of MAG Settings, or run " + program + " --link."));
     }
     say("server " + (settings.server_address.empty() ? std::string("(game default)") : settings.server_address) +
         ", player " + (settings.player_name.empty() ? std::string("(default)") : settings.player_name) +

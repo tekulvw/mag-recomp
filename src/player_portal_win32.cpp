@@ -318,7 +318,7 @@ extern "C" int mag_portal_phase(const wchar_t *settings_file, const wchar_t *ser
         }
         return MAG_PORTAL_READY;
     case LaunchTicket::State::Failed:
-        if (!fall_back_to_name_sign_in) { copy_out(result.message, message, message_capacity); return MAG_PORTAL_STOP; }
+        if (!falls_back_to_name_sign_in(settings.server_address)) { copy_out(result.message, message, message_capacity); return MAG_PORTAL_STOP; }
         copy_out(result.message + " This time MAG signs in with your player name instead.", message, message_capacity);
         return MAG_PORTAL_FALL_BACK;
     default:

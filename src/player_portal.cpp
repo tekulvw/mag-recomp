@@ -176,6 +176,14 @@ std::string portal_for(const std::string &server, const std::string &portal_sett
     return lower(server) == official_server ? official_portal : std::string();
 }
 
+bool server_requires_ticket(const std::string &server) { return !server.empty() && lower(server) == official_server; }
+
+std::string link_required_message(const std::string &server, const std::string &how) {
+    return lower(server) + " accepts only players signed in with a magtest.online account, and MAG is not linked to one on this "
+           "computer. " + how + " Sign in on the page that opens and approve this computer, then start MAG again. No account yet? "
+           "Sign in at " + std::string(official_portal) + " and claim your player name first.";
+}
+
 // ---- JSON ----
 
 bool parse_json_object(const std::string &s, JsonObject &out) {

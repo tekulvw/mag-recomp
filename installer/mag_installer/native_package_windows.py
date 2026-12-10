@@ -446,7 +446,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
     join(player_root, home, L"player");
     CreateDirectoryW(player_root, NULL);
     { wchar_t stale[MAX_PATH]; join(stale, player_root, L"launch-message.txt"); DeleteFileW(stale);
-      join(stale, player_root, L"needs-player-name"); DeleteFileW(stale); }
+      join(stale, player_root, L"needs-player-name"); DeleteFileW(stale);
+      join(stale, player_root, L"needs-account-link"); DeleteFileW(stale); }
     if (!settings_file(settings, 1)) fail(L"Cannot find your application data folder (APPDATA)", NULL);
 
 #ifdef MAG_UPDATE_CONFIG
@@ -532,15 +533,19 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
     join(log, logs, L"launcher.log");
     DWORD result = run(job, launcher, launcher_elf, logs, log);
     mag_reports_launcher_exit(result);
-    /* A server needs a player name. When the game reports none, the settings window asks for it
-     * (or for the account link, which supplies it), then the launcher starts again. */
-    wchar_t marker[MAX_PATH]; join(marker, player_root, L"needs-player-name");
-    for (int attempt = 2; result != 90 && prompt && attempt <= 4 && GetFileAttributesW(marker) != INVALID_FILE_ATTRIBUTES; attempt++) {
+    /* A server needs a player name, and the official server an account link. When the game reports
+     * either missing, the settings window asks for it (the account link also supplies the name), then
+     * the launcher starts again. */
+    wchar_t marker[MAX_PATH], link_marker[MAX_PATH];
+    join(marker, player_root, L"needs-player-name"); join(link_marker, player_root, L"needs-account-link");
+    for (int attempt = 2; result != 90 && prompt && attempt <= 4; attempt++) {
+        int needs_link = GetFileAttributesW(link_marker) != INVALID_FILE_ATTRIBUTES;
+        if (!needs_link && GetFileAttributesW(marker) == INVALID_FILE_ATTRIBUTES) break;
         wchar_t again[64];
-        DWORD answer = run_settings(job, engine, logs, L"--notice=player-name");
+        DWORD answer = run_settings(job, engine, logs, needs_link ? L"--notice=account-link" : L"--notice=player-name");
         if (answer == 3) { mag_reports_end(NULL); return 0; }  /* Cancel: the player chose not to play */
         if (answer) break;  /* no window: the launch message below explains */
-        DeleteFileW(marker);
+        DeleteFileW(marker); DeleteFileW(link_marker);
         { wchar_t note[MAX_PATH]; join(note, player_root, L"launch-message.txt"); DeleteFileW(note); }
         portal_phase(settings, server, ticket, 1, logs, prompt);  /* linked meanwhile: the account's ticket and name */
         swprintf(again, 64, L"launcher-%d.log", attempt);
@@ -548,7 +553,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
         result = run(job, launcher, launcher_elf, logs, log);
         mag_reports_launcher_exit(result);
     }
-    DeleteFileW(marker);
+    DeleteFileW(marker); DeleteFileW(link_marker);
     if (result != 90) {
         /* A sign-in refused or expired during the session: say so once the game is gone. */
         if (mag_portal_take_notice(ticket, sign_in, 1024)) notice(logs, sign_in, prompt, MB_ICONWARNING);

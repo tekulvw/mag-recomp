@@ -165,11 +165,23 @@ bool forget_link(const std::filesystem::path &path, std::string &error);
 // POSIX; on Windows the file inherits the per-user profile folder's access).
 bool write_private_file(const std::filesystem::path &path, const std::string &bytes, std::string &error);
 
+// ---- Servers that sign players in only with a portal ticket ----
+// This build's official server (official_server above: the v1.0 world for retail v1.0, the 2.12
+// world for retail 2.12) refuses the community no-ticket profile's name sign-in: only a ticket from a linked
+// account signs in there. The game cannot tell why it was refused, so it says its sign-in failed and
+// tries again without end. A launch on such a server without a ticket therefore stops before the
+// game starts and asks the player to link (link_required_message). Any other server keeps the
+// no-ticket profile when no account is linked.
+bool server_requires_ticket(const std::string &server);
+// What a player without an account link is told for such a server. `how` says where to link on
+// this platform, as a full sentence ("Click Link Account… in MAG Settings (Account).").
+std::string link_required_message(const std::string &server, const std::string &how);
+
 // ---- Before each launch phase ----
 // While the game server still accepts plain name sign-in, a linked player whose ticket cannot be
-// fetched is told why and signs in by name for that launch. Set this to false when the server
-// requires portal tickets: the launch then stops with the message instead.
-inline constexpr bool fall_back_to_name_sign_in = true;
+// fetched is told why and signs in by name for that launch. On a server that requires portal
+// tickets the launch stops with the message instead.
+inline bool falls_back_to_name_sign_in(const std::string &server) { return !server_requires_ticket(server); }
 
 struct LaunchTicket {
     enum class State { NoPortal, NotLinked, Ready, Failed } state = State::NoPortal;
