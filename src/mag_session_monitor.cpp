@@ -39,6 +39,14 @@ namespace {
 bool game_gap(const net::Gap &g, const net::Snapshot &n) {
     return g.endpoint < 0 || size_t(g.endpoint) >= n.endpoints.size() || n.endpoints[size_t(g.endpoint)].game;
 }
+// A thread's state for the summary: letters, digits and '_', at most 40; "guest" for none.
+std::string state_word(const std::string &state) {
+    std::string out;
+    for (char c : state.substr(0, 40)) out += std::isalnum((unsigned char)c) || c == '_' ? c : '_';
+    return out.empty() ? std::string("guest") : out;
+}
+// Kept looks at slow frames: frames outside loading before loading ones, each group longest first.
+bool state_before(const FrameStates &a, const FrameStates &b) { return a.loading != b.loading ? !a.loading : a.ms > b.ms; }
 }  // namespace
 
 size_t bucket_of(uint64_t us) {
@@ -152,7 +160,10 @@ void Monitor::frame(uint64_t now_ns, const Builds *builds) {
             count_loading(f.us);
             for (Hitch &h : hitches_)
                 if (h.at_s == f.at_s) h.loading = true;
+            for (FrameStates &st : states_)
+                if (st.at_s == f.at_s) st.loading = true;
         }
+        std::sort(states_.begin(), states_.end(), state_before);
         lead_count_ = lead_next_ = 0;
         extend_loading(lead, now_ns + load_join_us * 1000);
     }
@@ -165,6 +176,7 @@ void Monitor::frame(uint64_t now_ns, const Builds *builds) {
         lead_next_ = (lead_next_ + 1) % load_lead_frames;
         lead_count_ = std::min(lead_count_ + 1, load_lead_frames);
     }
+    if (us >= state_frame_us) keep_look(hitch, previous);
     for (size_t i = 0; i < 3 && us >= slow_build_thresholds_us[i]; ++i) {
         SlowBuilds &b = slow_builds_[i];
         ++b.frames;
@@ -272,6 +284,50 @@ void Monitor::walker(int state, uint64_t now_ns) {
     walker_marks_.store(walker_marks_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
 }
 
+bool Monitor::look_due(uint64_t now_ns) const {
+    const uint64_t last = last_ns_.load(std::memory_order_relaxed);
+    return last && now_ns > last && now_ns - last >= state_look_us * 1000 && looked_frame_ns_.load(std::memory_order_relaxed) != last;
+}
+
+void Monitor::look(const std::vector<GuestThread> &guests, uint64_t now_ns) {
+    const uint64_t last = last_ns_.load(std::memory_order_relaxed);
+    if (!last || now_ns <= last) return;
+    std::vector<const GuestThread *> order;
+    for (const GuestThread &g : guests)
+        if (g.tid >= 1 && g.tid <= guest_thread_ids) order.push_back(&g);
+    std::stable_sort(order.begin(), order.end(), [](const GuestThread *a, const GuestThread *b) { return a->tid < b->tid; });
+    std::lock_guard<std::mutex> lock(rare_);
+    FrameStates f;
+    f.look_ms = double(now_ns - last) / 1e6;
+    f.walker = walker_marks_.load(std::memory_order_relaxed) ? walker_state_.load(std::memory_order_relaxed) : -1;
+    f.ppu_total = order.size();
+    for (size_t i = 0; i < order.size() && f.ppu.size() < state_threads; ++i)
+        f.ppu.push_back(ThreadState{thread_name_index(thread_name(order[i]->name.c_str())), state_word(order[i]->state)});
+    look_ = std::move(f);
+    looked_frame_ns_.store(last, std::memory_order_relaxed);
+}
+
+// A frame of state_frame_us or more keeps the watcher's look at it, if there was one (under rare_,
+// from frame()).
+void Monitor::keep_look(const Hitch &hitch, uint64_t frame_start_ns) {
+    ++state_frames_;
+    if (looked_frame_ns_.load(std::memory_order_relaxed) != frame_start_ns) return;
+    ++state_looked_;
+    FrameStates f = look_;
+    f.at_s = hitch.at_s;
+    f.ms = hitch.ms;
+    f.phase = hitch.phase;
+    f.map = hitch.map;
+    f.loading = hitch.loading;
+    states_.insert(std::upper_bound(states_.begin(), states_.end(), f, state_before), std::move(f));
+    if (states_.size() > states_kept) states_.pop_back();
+}
+
+void Monitor::set_states_watched() {
+    std::lock_guard<std::mutex> lock(rare_);
+    states_watched_ = true;
+}
+
 void Monitor::set_display(double refresh_hz, int vsync, int present_thread) {
     std::lock_guard<std::mutex> lock(rare_);
     display_seen_ = true;
@@ -361,8 +417,15 @@ void Monitor::file_opened(const char *path, uint64_t now_ns) {
     }
     // A new load: another map, or the same one again after a while (the next match on it).
     if (index != map_ || !map_opened_ns_ || now_ns - map_opened_ns_ > map_reload_us * 1000) {
-        map_loads_.push_back(Snapshot::MapLoad{seconds(now_ns), index});
+        Snapshot::MapLoad load;
+        load.at_s = seconds(now_ns);
+        load.map = index;
+        map_loads_.push_back(load);
         if (map_loads_.size() > map_loads_kept) map_loads_.erase(map_loads_.begin());
+        // Outside a match, it lasts until the local player is on foot (set_phase).
+        load_open_ = phase_.load(std::memory_order_relaxed) != MAG_SESSION_PHASE_MATCH;
+        load_builds_base_ = build_info_.totals;
+        load_builds_known_ = build_info_.available;
     }
     map_ = index;
     map_opened_ns_ = now_ns;
@@ -409,6 +472,13 @@ void Monitor::set_phase(int phase, uint64_t now_ns) {
     phase_since_ns_ = now_ns;
     ++phase_changes_;
     phase_.store(phase, std::memory_order_relaxed);
+    // The local player is on foot: the map load that was waiting for it ends here.
+    if (phase == MAG_SESSION_PHASE_MATCH && load_open_ && !map_loads_.empty()) {
+        Snapshot::MapLoad &load = map_loads_.back();
+        load.s = std::max(0.0, seconds(now_ns) - load.at_s);
+        if (build_info_.available && load_builds_known_) load.builds = build_info_.totals.since(load_builds_base_);
+        load_open_ = false;
+    }
 }
 
 void Monitor::audio(const uint64_t (&counters)[MAG_SESSION_AUDIO_COUNTER_COUNT], uint64_t clock_frames,
@@ -926,6 +996,10 @@ Snapshot Monitor::snapshot(uint64_t now_ns) {
     s.refresh_hz = refresh_hz_;
     s.vsync = vsync_;
     s.present_thread = present_thread_;
+    s.states_watched = states_watched_;
+    s.state_frames = state_frames_;
+    s.state_looked = state_looked_;
+    s.states = states_;
     const bool dropping = drop_state_ == DropState::Dip || drop_state_ == DropState::Recovering;
     if (drop_cfg_.enabled && (dropping || drop_state_ == DropState::Cooldown || (drop_state_ == DropState::Candidate && resuming_))) {
         Window now_window;
@@ -1297,13 +1371,23 @@ std::string summary_json(const Snapshot &s) {
     j += "  \"match_ends_s\": [";
     for (size_t i = 0; i < s.match_ends.size(); ++i) j += std::string(i ? ", " : "") + number(s.match_ends[i], 1);
     j += "],\n";
-    // Map loads (the runtime's file observer): when each began and the map.
+    // Map loads (the runtime's file observer): when each began, the map, and for a load that
+    // reached the local player on foot, how long it took and what the renderer built meanwhile.
     j += "  \"maps\": {\"available\": " + std::string(s.files_seen ? "true" : "false");
     if (s.files_seen) {
         j += ", \"loads\": [";
-        for (size_t i = 0; i < s.map_loads.size(); ++i)
-            j += std::string(i ? ", " : "") + "{\"at_s\": " + number(s.map_loads[i].at_s, 1) +
-                 (s.map_loads[i].map >= 0 ? map_json(s, s.map_loads[i].map) : std::string(", \"map\": null")) + "}";
+        for (size_t i = 0; i < s.map_loads.size(); ++i) {
+            const Snapshot::MapLoad &load = s.map_loads[i];
+            j += std::string(i ? ", " : "") + "{\"at_s\": " + number(load.at_s, 1) +
+                 (load.map >= 0 ? map_json(s, load.map) : std::string(", \"map\": null"));
+            if (load.s >= 0) {
+                j += ", \"s\": " + number(load.s, 1);
+                if (s.builds.available)
+                    j += ", \"build_ms\": " + number(load.builds.build_ms(), 0) + ", \"shaders\": " + number(load.builds.translations) +
+                         ", \"pipelines\": " + number(load.builds.pipelines);
+            }
+            j += "}";
+        }
         j += "]";
     }
     j += "},\n";
@@ -1314,6 +1398,24 @@ std::string summary_json(const Snapshot &s) {
              (s.hitches[i].loading ? ", \"loading\": true" : "") +
              (s.builds.available ? ", \"builds\": " + builds_json(s.hitches[i].builds, s.builds.version >= 2) : std::string()) + "}";
     j += "],\n";
+    // Frames of state_frame_us or more: what each thread was doing (the watcher's look).
+    j += "  \"slow_frame_states\": {\"available\": " + std::string(s.states_watched ? "true" : "false");
+    if (s.states_watched) {
+        j += ", \"frames\": " + number(s.state_frames) + ", \"looked\": " + number(s.state_looked) + ", \"kept\": [";
+        for (size_t i = 0; i < s.states.size(); ++i) {
+            const FrameStates &f = s.states[i];
+            j += std::string(i ? ",\n    " : "\n    ") + "{\"at_s\": " + number(f.at_s, 2) + ", \"ms\": " + number(f.ms, 0) +
+                 ", \"phase\": \"" + phase_name(f.phase) + "\"" + map_json(s, f.map) + (f.loading ? ", \"loading\": true" : "") +
+                 ", \"look_ms\": " + number(f.look_ms, 0) +
+                 ", \"walker\": " + (f.walker >= 0 ? "\"" + std::string(walker_state_name(f.walker)) + "\"" : std::string("null")) +
+                 ", \"threads\": " + number(uint64_t(f.ppu_total)) + ", \"ppu\": [";
+            for (size_t k = 0; k < f.ppu.size(); ++k)
+                j += std::string(k ? ", " : "") + "[" + std::to_string(f.ppu[k].name) + ", \"" + f.ppu[k].state + "\"]";
+            j += "]}";
+        }
+        j += s.states.empty() ? "]" : "\n  ]";
+    }
+    j += "},\n";
     j += network_json(s.network, s.uptime_s);
     j += build_section_json(s);
     j += "  \"host\": {\"available\": " + std::string(s.host_seen ? "true" : "false");
@@ -1582,9 +1684,25 @@ void writer() {
             const uint64_t now = now_ns();
             g_monitor->host_cpu(host, now);
             if (threads.walker_known || threads.main_known || !threads.guests.empty()) g_monitor->threads(threads, now);
+            poll_builds();  // a few relaxed loads: map loads' first-use work, to the second
             g_monitor->tick(now);  // the frame-rate window of this second, for the drop detector
         }
         if (second % write_seconds == 0) write_summary(nullptr);
+    }
+}
+
+// The slow-frame watcher: every state_watch_us, whether the frame due now has been due for
+// state_look_us; if so, one look at what each guest thread and the walker are doing. Nothing
+// else, so it costs a wake-up and a load while frames come.
+void watcher() {
+    for (;;) {
+        std::this_thread::sleep_for(std::chrono::microseconds(state_watch_us));
+        if (g_finished.load()) return;
+        const uint64_t now = now_ns();
+        if (!g_monitor->look_due(now)) continue;
+        std::vector<GuestThread> guests;
+        if (GuestProbe probe = g_guest_probe.load(std::memory_order_acquire)) guests = probe();
+        g_monitor->look(guests, now);
     }
 }
 
@@ -1621,6 +1739,12 @@ extern "C" void mag_session_monitor_start(const char *role) {
     std::atexit(finish_at_exit);
     write_summary(nullptr);
     std::thread(writer).detach();
+    // What a slow frame was doing (MAG_SESSION_STATES=0 leaves the watcher off).
+    const char *states = std::getenv("MAG_SESSION_STATES");
+    if (!states || std::strcmp(states, "0") != 0) {
+        g_monitor->set_states_watched();
+        std::thread(watcher).detach();
+    }
 }
 
 extern "C" void mag_session_frame_presented(void) {

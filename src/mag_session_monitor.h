@@ -275,6 +275,29 @@ struct GuestThread {
     std::string name;        /* the guest's name for it */
     bool cpu_known = false;  /* its host thread's CPU time is known (Windows) */
     uint64_t cpu_ns = 0;     /* that time, cumulative */
+    /* What it is inside now: a firmware (HLE) call's name, an lv2 syscall's ("sys_lwcond_queue_wait",
+     * or "syscall_<n>"), or "guest" for neither: running the game's own code. */
+    std::string state;
+};
+
+/* Frames of state_frame_us or more (docs/player-settings.md, "What a slow frame was doing"): once
+ * a frame has been due for state_look_us, a watcher looks once at what each thread is doing, and
+ * the frame, when it ends that long, keeps the look. The longest states_kept outside loading are
+ * kept, then loading ones, each with at most state_threads guest threads. */
+constexpr uint64_t state_frame_us = 250000, state_look_us = 200000, state_watch_us = 50000;
+constexpr size_t states_kept = 12, state_threads = 10;
+struct ThreadState {
+    int name = -1;       /* index into the thread names */
+    std::string state;   /* GuestThread::state, cleaned */
+};
+struct FrameStates {
+    double at_s = 0, ms = 0;  /* the frame's end (seconds since the monitor started) and length */
+    int phase = 0, map = -1;
+    bool loading = false;
+    double look_ms = 0;       /* how far into the frame the look was */
+    int walker = -1;          /* the RSX walker's MagWalkerState then, -1 when it marks none */
+    std::vector<ThreadState> ppu;  /* the main thread first, then by id */
+    size_t ppu_total = 0;          /* live guest threads then */
 };
 /* The guest's live PPU threads now. The engine installs one; tests install their own. */
 using GuestProbe = std::vector<GuestThread> (*)();
@@ -454,7 +477,15 @@ struct Snapshot {
     bool host_runnable = false;      /* the system reports threads ready to run */
     bool files_seen = false;         /* the runtime reports the files the game opens */
     std::vector<std::string> maps;   /* the maps' names, by index */
-    struct MapLoad { double at_s = 0; int map = -1; };
+    /* A map load: from its archive's first opening outside a match to the local player on foot
+     * (`s`, -1 until then, or for a load that never got there), and the renderer's first-use work
+     * in between (when the runtime counts it). */
+    struct MapLoad {
+        double at_s = 0;
+        int map = -1;
+        double s = -1;
+        Builds builds;
+    };
     std::vector<MapLoad> map_loads;  /* when each map load began (the latest) */
     BuildInfo builds;
     SlowBuilds slow_builds[3];  /* slow_build_thresholds_us */
@@ -465,6 +496,10 @@ struct Snapshot {
     bool display_seen = false;
     double refresh_hz = 0;
     int vsync = -1, present_thread = -1;
+    /* Frames of state_frame_us or more: how many, how many were looked at, and the kept looks. */
+    bool states_watched = false;
+    uint64_t state_frames = 0, state_looked = 0;
+    std::vector<FrameStates> states;
 };
 
 /* The counters, separate from the process-wide instance and the clock so the tests drive them. */
@@ -514,6 +549,13 @@ public:
     void walker(int state, uint64_t now_ns);
     int walker_state() const { return walker_state_.load(std::memory_order_relaxed); }
     void set_display(double refresh_hz, int vsync, int present_thread);
+    /* The slow-frame watcher, every state_watch_us: whether the frame due now has been due for
+     * state_look_us and nobody looked at it yet. */
+    bool look_due(uint64_t now_ns) const;
+    /* The look: what each guest thread (`guests`) and the walker are doing at `now_ns`, kept for
+     * the frame due now in case it ends state_frame_us or longer. */
+    void look(const std::vector<GuestThread> &guests, uint64_t now_ns);
+    void set_states_watched();
 
 private:
     /* The drop detector's state, all under rare_ and touched only by tick() and snapshot(). */
@@ -662,9 +704,19 @@ private:
     std::vector<std::string> thread_names_;
     int thread_name_index(const std::string &name);  /* under rare_; -1 when the table is full */
     void close_thread_minute(Minute &m);             /* under rare_: the threads' and walker's minute */
+    void keep_look(const Hitch &hitch, uint64_t frame_start_ns);  /* under rare_: a slow frame keeps its look */
     bool display_seen_ = false;
     double refresh_hz_ = 0;
     int vsync_ = -1, present_thread_ = -1;
+    /* Slow-frame looks, under rare_ but for looked_frame_ns_ (the frame the latest look was for). */
+    std::atomic<uint64_t> looked_frame_ns_{0};
+    FrameStates look_{};               /* the latest look, for the frame that started at looked_frame_ns_ */
+    bool states_watched_ = false;
+    uint64_t state_frames_ = 0, state_looked_ = 0;
+    std::vector<FrameStates> states_;  /* kept: outside loading first, then longest first */
+    /* Map loads: the one waiting for the local player on foot, and the build counters at its start. */
+    bool load_open_ = false, load_builds_known_ = false;
+    Builds load_builds_base_;
 };
 
 /* For the stall reporter: the network's state now (Network::status), "" without network counters. */
