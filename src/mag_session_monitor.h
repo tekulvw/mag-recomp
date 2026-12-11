@@ -343,6 +343,8 @@ struct Minute {
     int map = -1;                  /* the map loaded at its end (Snapshot::maps), -1 before any */
     ThreadShare threads;           /* the threads' CPU over the minute */
     WalkerShare walker;            /* the RSX walker's loop over the minute */
+    bool audio_seen = false;       /* the audio counters were reported */
+    uint64_t audio[MAG_SESSION_AUDIO_COUNTER_COUNT] = {};  /* their change over the minute */
     int phase() const;             /* the phase it spent the most time in */
 };
 /* "ok", "frames" (frame time high, network fine), "network" (frames fine, network gap) or "both". */
@@ -647,6 +649,7 @@ private:
     uint64_t audio_clock_frames_ = 0;
     double audio_clock_seconds_ = 0;
     uint32_t audio_rate_ = 48000;
+    uint64_t minute_audio_base_[MAG_SESSION_AUDIO_COUNTER_COUNT] = {};
     std::vector<Minute> minutes_;
     uint64_t minute_index_ = 0;  /* the minute the counters below started */
     Histogram minute_base_{};

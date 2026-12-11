@@ -91,11 +91,20 @@ static void counters(const char *scratch) {
     m.frame(t);
     CHECK(m.snapshot(t).frames == 1033);
 
-    // Per-minute series: 150 s at 60 fps with a snapshot every 10 s gives two whole minutes.
+    // Per-minute series: 150 s at 60 fps with a snapshot every 10 s gives two whole minutes. The
+    // audio counters (cumulative) rise by 2 underruns in the first minute and 5 in the second.
     Monitor minutes(0);
     uint64_t u = 1;
     minutes.frame(u);
-    for (int block = 0; block < 15; ++block) { frames(minutes, u, 600, 16666667); minutes.snapshot(u); }
+    uint64_t running[MAG_SESSION_AUDIO_COUNTER_COUNT] = {};
+    for (int block = 0; block < 15; ++block) {
+        frames(minutes, u, 600, 16666667);
+        running[MAG_SESSION_AUDIO_PERIODS] += 1875;
+        if (block == 2) running[MAG_SESSION_AUDIO_UNDERRUNS] += 2;
+        if (block == 8) running[MAG_SESSION_AUDIO_UNDERRUNS] += 5, running[MAG_SESSION_AUDIO_LATE_PERIODS] += 1;
+        minutes.audio(running, 0, 0, 48000, "synthetic");
+        minutes.snapshot(u);
+    }
     s = minutes.snapshot(u);
     CHECK(s.minutes.size() == 2);
     if (s.minutes.size() == 2) {
@@ -104,7 +113,20 @@ static void counters(const char *scratch) {
         NEAR(s.minutes[1].p50_ms, 16.75, 0.3);
         NEAR(s.minutes[0].max_ms, 16.666, 0.01);
         CHECK(s.minutes[0].over_50ms == 0);
+        CHECK(s.minutes[0].audio_seen && s.minutes[0].audio[MAG_SESSION_AUDIO_UNDERRUNS] == 2);
+        CHECK(s.minutes[1].audio[MAG_SESSION_AUDIO_UNDERRUNS] == 5 && s.minutes[1].audio[MAG_SESSION_AUDIO_LATE_PERIODS] == 1);
+        const std::string series = summary_json(s);
+        CHECK(series.find("\"audio\": {\"underruns\": 2, \"starved_frames\": 0, \"late_periods\": 0") != std::string::npos);
+        CHECK(series.find("\"audio\": {\"underruns\": 5, \"starved_frames\": 0, \"late_periods\": 1") != std::string::npos);
     }
+    // A minute without audio trouble carries no audio entry.
+    Monitor quiet(0);
+    const uint64_t delivered[MAG_SESSION_AUDIO_COUNTER_COUNT] = {11250, 0, 0, 0, 0, 0};
+    quiet.audio(delivered, 0, 0, 48000, "synthetic");
+    s = quiet.snapshot(61000 * ms);
+    CHECK(s.minutes.size() == 1 && s.minutes[0].audio_seen && s.minutes[0].audio[MAG_SESSION_AUDIO_PERIODS] == 11250);
+    CHECK(summary_json(s).find("\"minute\": 0") != std::string::npos);
+    CHECK(summary_json(s).find("\"audio\": {\"underruns\"") == std::string::npos);
     // Only the latest recent_minutes minutes are kept.
     Monitor hours(0);
     for (uint64_t minute = 1; minute <= recent_minutes + 5; ++minute) hours.snapshot(minute * 60000 * ms);
