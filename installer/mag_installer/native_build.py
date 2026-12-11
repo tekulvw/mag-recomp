@@ -567,13 +567,12 @@ def install(config_path, output, resume=False, token=None, events=None, retry_lo
             if is_v212:
                 revision = config['sdks'][native_v212.LINK_RUNTIME_ROLE]['revision']
                 binaries = native_v212.validate_receipts(workspace, revision, binary_name(), token, config=config)
-                shader_warm = {'status': 'skipped', 'reason': 'retail-v2.12'}
             else:
                 binaries = _validate_receipts(workspace, config['sdks']['runtime']['revision'], token)
-                token.check()
-                # Translate the game's shaders into the player's cache (Windows); never fails the build.
-                from .shader_warm import warm
-                shader_warm = warm(config, workspace, logs, env, token, events)
+            token.check()
+            # Translate the game's shaders into the player's cache (Windows); never fails the build.
+            from .shader_warm import warm
+            shader_warm = warm(config, workspace, logs, env, token, events, target=target)
             token.check()
             state.update(status='complete', binaries=binaries, shader_warm=shader_warm)
             _write_json(journal, state)

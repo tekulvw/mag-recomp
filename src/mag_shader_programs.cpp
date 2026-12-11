@@ -258,13 +258,22 @@ bool Psarc::read(size_t index, std::vector<uint8_t> &out, std::string &error, si
     return true;
 }
 
-bool scan_archive(const Psarc &archive, bool loose, std::vector<Program> &out, ScanStats &stats, std::string &error) {
+std::string member_key(const std::string &name) {
+    return !name.empty() && name[0] == '/' ? name : '/' + name;
+}
+
+bool scan_archive(const Psarc &archive, bool loose, std::vector<Program> &out, ScanStats &stats, std::string &error,
+                  const std::set<std::string> *replaced) {
     std::vector<uint8_t> bytes;
     for (size_t i = 0; i < archive.names().size(); ++i) {
         const std::string &name = archive.names()[i];
         const bool block = ends_with(name, ".zrb");
         const bool file = loose && (ends_with(name, ".vbin") || ends_with(name, ".fbin") || ends_with(name, ".sho"));
         if (!block && !file) continue;
+        if (replaced && replaced->count(member_key(name))) {
+            stats.replaced++;  // a later archive provides this member: the game reads that one
+            continue;
+        }
         if (block) {
             // The type table is at the start: most blocks hold no shader effects and are not read whole.
             if (!archive.read(i + 1, bytes, error, 4096)) return false;

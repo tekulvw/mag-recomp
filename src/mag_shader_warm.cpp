@@ -12,7 +12,13 @@
 // Everything it writes is derived from the player's game files and stays in the player's cache
 // folder; it is never shipped.
 //
-//   MagShaderWarm --game <PS3_GAME folder> [--cache <folder>] [--jobs N] [--dry-run]
+//   MagShaderWarm --game <PS3_GAME folder> [--overlay <archive>]... [--set <name>] [--cache <folder>]
+//                 [--jobs N] [--dry-run]
+//
+// Retail 2.12 passes its HDD patch archives as overlays, oldest first: a member an overlay has
+// replaces the member of that name in the disc archives and in earlier overlays. Each warm-up keeps
+// the list of names it wrote in its own manifest (shader-warm.txt, or shader-warm-<set>.txt), so a
+// v1.0 and a 2.12 installation can share the cache folder without pruning each other's files.
 //
 // Without --cache the folder is chosen as MAG chooses it (choose_shader_cache): a
 // PS3RECOMP_SPIRV_CACHE the player set, else %LOCALAPPDATA%\MAG\cache\shaders; MAG_SHADER_CACHE=0
@@ -35,6 +41,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <set>
 #include <string>
 #include <system_error>
@@ -72,7 +79,7 @@ struct Item {
     uint64_t name = 0;     /* the cache name its text has */
 };
 
-constexpr const char *kManifest = "shader-warm.txt";
+constexpr const char *kManifestStem = "shader-warm";
 constexpr const char *kTag = "[shader-warm]";
 
 rsx_fp_text_state fragment_state(const Program &p, uint32_t variant) {
@@ -283,10 +290,21 @@ bool run_workers(const std::string &self, const fs::path &work, size_t jobs, std
 }
 
 struct Options {
-    std::string game, cache, self;
+    std::string game, cache, self, set;
+    std::vector<std::string> overlays;  /* oldest first; a later one's members win */
     size_t jobs = 0;
     bool dry_run = false;
 };
+
+/* This warm-up's list of the names it wrote: shader-warm.txt, or shader-warm-<set>.txt. */
+std::string manifest_name(const std::string &set) {
+    return std::string(kManifestStem) + (set.empty() ? "" : "-" + set) + ".txt";
+}
+
+bool valid_set(const std::string &set) {
+    return !set.empty() && set.size() <= 32 && set.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789.-_") ==
+                                                   std::string::npos;
+}
 
 /* The folder, as MAG's engine would choose it, or empty with the reason in `why`. */
 std::string cache_folder(const Options &o, std::string &why) {
@@ -305,8 +323,24 @@ std::string cache_folder(const Options &o, std::string &why) {
     return std::string();
 }
 
-bool find_programs(const fs::path &game, std::vector<Program> &programs, mag::shaders::ScanStats &stats, std::string &error) {
-    const fs::path base = game / "USRDIR/run/mag/ps3";
+bool find_programs(const Options &o, std::vector<Program> &programs, mag::shaders::ScanStats &stats, std::string &error) {
+    // The overlays first: which names each one, and the disc archives, lose to a later archive.
+    std::vector<std::unique_ptr<mag::shaders::Psarc>> overlays;
+    for (const auto &path : o.overlays) {
+        overlays.push_back(std::make_unique<mag::shaders::Psarc>());
+        if (!overlays.back()->open_file(path, error)) {
+            error = fs::path(path).filename().string() + ": " + error;
+            return false;
+        }
+    }
+    std::vector<std::set<std::string>> replaced(overlays.size() + 1);  // [k]: names in overlays k.. (k = 0: all)
+    for (size_t k = overlays.size(); k-- > 0;) {
+        replaced[k] = replaced[k + 1];
+        for (const auto &name : overlays[k]->names()) replaced[k].insert(mag::shaders::member_key(name));
+    }
+    const std::set<std::string> *disc_replaced = overlays.empty() ? nullptr : &replaced[0];
+
+    const fs::path base = fs::path(o.game) / "USRDIR/run/mag/ps3";
     std::vector<uint8_t> sealed;
     if (!read_file(base / "game.psarc.sdat", sealed)) { error = "cannot read " + (base / "game.psarc.sdat").string(); return false; }
     std::vector<uint8_t> bytes;
@@ -322,36 +356,59 @@ bool find_programs(const fs::path &game, std::vector<Program> &programs, mag::sh
     }
     mag::shaders::Psarc game_archive;
     if (!game_archive.open_memory(std::move(bytes), error) ||
-        !mag::shaders::scan_archive(game_archive, true, programs, stats, error)) {
+        !mag::shaders::scan_archive(game_archive, true, programs, stats, error, disc_replaced)) {
         error = "game.psarc.sdat: " + error;
         return false;
     }
     mag::shaders::Psarc main_archive;
     if (!main_archive.open_file((base / "main.psarc").string(), error) ||
-        !mag::shaders::scan_archive(main_archive, false, programs, stats, error)) {
+        !mag::shaders::scan_archive(main_archive, false, programs, stats, error, disc_replaced)) {
         error = "main.psarc: " + error;
         return false;
+    }
+    for (size_t k = 0; k < overlays.size(); ++k) {
+        if (!mag::shaders::scan_archive(*overlays[k], true, programs, stats, error, &replaced[k + 1])) {
+            error = fs::path(o.overlays[k]).filename().string() + ": " + error;
+            return false;
+        }
     }
     mag::shaders::unique_programs(programs);
     return true;
 }
 
+bool hex_name_line(const std::string &line) {
+    return line.size() == 16 && line.find_first_not_of("0123456789abcdef") == std::string::npos;
+}
+
 /* Files the runtime would never read again: another translator's, and names the previous warm-up
- * wrote that this one does not (an older runtime's text). Files the engine wrote itself stay. */
-size_t prune(const fs::path &dir, const std::set<uint64_t> &names) {
+ * of this set wrote that this one does not (an older runtime's text). Files the engine wrote
+ * itself, and names another set's manifest lists (the other retail version's warm-up), stay. */
+size_t prune(const fs::path &dir, const std::set<uint64_t> &names, const std::string &manifest) {
     size_t removed = 0;
     std::error_code error;
+    std::set<uint64_t> others;
+    for (const auto &entry : fs::directory_iterator(dir, error)) {
+        const std::string file = entry.path().filename().string();
+        if (file == manifest || file.rfind(kManifestStem, 0) != 0 || file.size() < 4 ||
+            file.compare(file.size() - 4, 4, ".txt") != 0)
+            continue;
+        std::ifstream other(entry.path());
+        std::string line;
+        while (std::getline(other, line))
+            if (hex_name_line(line)) others.insert(std::strtoull(line.c_str(), nullptr, 16));
+    }
     for (const auto &entry : fs::directory_iterator(dir, error)) {
         const std::string file = entry.path().filename().string();
         if (file.size() != 20 || file.compare(16, 4, ".spv") != 0) continue;
         if (rsx_hlsl_to_spirv_cache_file_current(entry.path().string().c_str()) == 0 && fs::remove(entry.path(), error))
             removed++;
     }
-    std::ifstream previous(dir / kManifest);
+    std::ifstream previous(dir / manifest);
     std::string line;
     while (std::getline(previous, line)) {
-        if (line.size() != 16 || line.find_first_not_of("0123456789abcdef") != std::string::npos) continue;
-        if (names.count(std::strtoull(line.c_str(), nullptr, 16))) continue;
+        if (!hex_name_line(line)) continue;
+        const uint64_t name = std::strtoull(line.c_str(), nullptr, 16);
+        if (names.count(name) || others.count(name)) continue;
         const fs::path file = dir / (line + ".spv");
         if (fs::exists(file, error) && fs::remove(file, error)) removed++;
     }
@@ -385,7 +442,7 @@ int run(const Options &o) {
     std::vector<Program> programs;
     mag::shaders::ScanStats stats;
     std::string error;
-    if (!find_programs(o.game, programs, stats, error)) {
+    if (!find_programs(o, programs, stats, error)) {
         std::printf("%s failed: %s\n", kTag, error.c_str());
         return 1;
     }
@@ -413,6 +470,8 @@ int run(const Options &o) {
         for (uint64_t n : names) std::printf("%s.spv\n", hex_name(n).c_str());
         std::printf("%s dry run: %zu programs (%zu vertex, %zu fragment), %zu texts, %zu already cached, %zu to translate\n",
                     kTag, programs.size(), vertex, programs.size() - vertex, names.size(), present, todo.size());
+        if (!o.overlays.empty())
+            std::printf("%s %zu overlay archives; %zu older members replaced\n", kTag, o.overlays.size(), stats.replaced);
         return 0;
     }
 
@@ -449,9 +508,10 @@ int run(const Options &o) {
         fs::remove(work, fs_error);
         if (!started) std::printf("%s warning: %s\n", kTag, error.c_str());
     }
-    const size_t pruned = prune(dir, names);
+    const std::string manifest_file = manifest_name(o.set);
+    const size_t pruned = prune(dir, names, manifest_file);
     {
-        std::ofstream manifest(fs::path(dir) / kManifest, std::ios::trunc);
+        std::ofstream manifest(fs::path(dir) / manifest_file, std::ios::trunc);
         for (uint64_t n : names) manifest << hex_name(n) << '\n';
     }
     std::printf("%s %zu programs (%zu vertex, %zu fragment) found in %.1f s; %zu texts: %zu translated, %zu already cached, "
@@ -461,11 +521,14 @@ int run(const Options &o) {
     if (renamed) std::printf("%s warning: %zu texts were named differently by the runtime\n", kTag, renamed);
     if (!first_failure.empty()) std::printf("%s first failure: %s\n", kTag, first_failure.c_str());
     if (stats.effects_skipped) std::printf("%s note: %zu shader effects could not be read\n", kTag, stats.effects_skipped);
+    if (!o.overlays.empty())
+        std::printf("%s %zu overlay archives; %zu older members replaced\n", kTag, o.overlays.size(), stats.replaced);
     return 0;
 }
 
 int usage() {
-    std::fprintf(stderr, "usage: MagShaderWarm --game <PS3_GAME folder> [--cache <folder>] [--jobs N] [--dry-run]\n");
+    std::fprintf(stderr, "usage: MagShaderWarm --game <PS3_GAME folder> [--overlay <archive>]... [--set <name>] "
+                         "[--cache <folder>] [--jobs N] [--dry-run]\n");
     return 2;
 }
 
@@ -482,6 +545,8 @@ int main(int argc, char **argv) {
         const std::string a = argv[i];
         if (a == "--game" && i + 1 < argc) o.game = argv[++i];
         else if (a == "--cache" && i + 1 < argc) o.cache = argv[++i];
+        else if (a == "--overlay" && i + 1 < argc) o.overlays.push_back(argv[++i]);
+        else if (a == "--set" && i + 1 < argc && valid_set(argv[i + 1])) o.set = argv[++i];
         else if (a == "--jobs" && i + 1 < argc) o.jobs = std::strtoul(argv[++i], nullptr, 10);
         else if (a == "--dry-run") o.dry_run = true;
         else return usage();
