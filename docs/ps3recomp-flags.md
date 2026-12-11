@@ -103,7 +103,10 @@ The MAG-owned native geometry switch is documented in [native-edgegeom.md](nativ
 For builds that link it, `mag_runtime_defaults.h` selects `MAG_NATIVE_EDGEGEOM=1` on every host
 before C++ static initializers cache the flag. Existing environment values, including `0`, win.
 The installer applies the public payload hook after the streamed-job lift on every host and links
-native Edge into the engine only; unlinked binaries do not set this variable by default.
+native Edge into the engine only; unlinked binaries do not set this variable by default. Retail
+2.12 engines link it too (the hook goes into the prepared policy, `spu-original`), but
+`mag_runtime_defaults.h` sets no default there: it runs only with `MAG_NATIVE_EDGEGEOM=1` until a
+2.12 A/B shows a gain ([native-edgegeom.md](native-edgegeom.md), "Retail 2.12").
 
 The MAG-owned game controls adapter (keyboard and mouse play with mouse aim,
 [native-controls.md](native-controls.md)) is built into the engine of installer player builds on

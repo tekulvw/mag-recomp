@@ -321,6 +321,10 @@ static void sk_skinning() {
     /* An empty palette is refused. */
     Case e = skinned_case({v0, v1, v2}, {0, 1, 2}, {}, one);
     CHECK(run(e, p) == kKind);
+    /* A stride wider than the declarations (bytes no declaration covers) is refused. */
+    Case w = skinned_case({v0, v1, v2}, {0, 1, 2}, {rot}, one);
+    w.layout({{0, 2, 3, 1, 0}, {12, 6, 1, 2, 2}, {16, 3, 4, 3, 14}}, 32);
+    CHECK(run(w, p) == kOutputFormat);
 
     const std::vector<float> ident = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
     const std::vector<float> twice = {2, 0, 0, 4, 0, 2, 0, 0, 0, 0, 2, 0};
@@ -386,6 +390,10 @@ static void refusals() {
     /* Index only applies whatever the group. */
     c = base(); c.userdata[0xA7] = 12; CHECK(run(c, p) == kHandled && p.kind == kIndexOnly);
     c = base(); c.userdata[0xA7] = 4; CHECK(run(c, p) == kHandled && p.kind == kIndexOnly);
+    /* Except group 6: the v1.0 job stops on it and the 2.12 job applies an unspecified rule. */
+    c = base(); c.userdata[0xA7] = 6; CHECK(run(c, p) == kKind);
+    /* The stream set with a tangent outside the ripple. */
+    c = base(); c.slot[19][0] = 0x84; c.slot[21].assign(8, 0); CHECK(run(c, p) == kConfiguration);
     /* Produced vertices for a group without a specified production rule. */
     c = base(); c.userdata[0xA7] = 1; c.layout({{0, 2, 3, 1, 0}}, 12); c.hole(15); CHECK(run(c, p) == kKind);
     c = base(); c.slot[19][6] = 0x11; c.userdata[0xA7] = 11; CHECK(run(c, p) == kKind);

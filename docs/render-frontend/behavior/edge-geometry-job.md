@@ -572,6 +572,12 @@ descriptor or the input streams *(observed)*.
 - `Vout` above 65,536 (indices must fit in 16 bits): refused.
 - Ring allocation not satisfiable after one refresh: refused before any effect.
 - Unknown mode word, flavour, group or configuration byte: refused.
+- Group 6, and the stream set with a tangent (configuration byte 0 `0x84`) with any group but 4:
+  refused. The original stops on both. The retail 2.12 build draws group 6 by a rule that is not
+  specified ([edge-geometry-job-v212.md](edge-geometry-job-v212.md)).
+- An output layout whose stride is wider than its declarations' extent (rounded up to 4 bytes):
+  refused. Every recorded layout is tight. With a wider stride the original leaves leftovers in
+  the uncovered bytes, or stops.
 
 Every refusal is counted per reason and reported by the implementation. Unsupported behaviour
 stays visible, never silently skipped.
@@ -1031,3 +1037,9 @@ and 3.07 on the right, and between 0.5 and 1.0 on the left, as the formula predi
    view record's origin and size. No recorded invocation used it, and the native path does not
    implement it. How the job selects it is not established. If it can be selected by the inputs,
    admission must refuse it once identified.
+8. **Deforming groups without produced vertices.** With an empty output layout, groups 0, 3 and 4
+   are index only here, and culling uses the decoded positions. On mutated inputs, whose
+   deformation values were not those of the group, the original (v1.0 and 2.12 alike) culled as
+   if the positions were deformed first. Every recorded invocation matches the undeformed rule.
+   Whether a real parent sends such an invocation with deformation values that move a triangle
+   across a culling boundary is not established.

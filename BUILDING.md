@@ -307,7 +307,9 @@ streamed-job lift and enabling only the engine target. Manual builds keep the CM
 `-DMAG_NATIVE_EDGEGEOM=ON` links a native replacement for the streamed Edge geometry job. Before
 configuring, apply `tools/payload_override_hooks.py` to the engine SPU lift. Linked Linux builds
 enable it by default; on macOS and Windows enable it per run with `MAG_NATIVE_EDGEGEOM=1`.
-Set `MAG_NATIVE_EDGEGEOM=0` for the lifted path on any host. macOS and Windows remain opt-in. See
+Set `MAG_NATIVE_EDGEGEOM=0` for the lifted path on any host. macOS and Windows remain opt-in.
+Retail 2.12 builds accept it too (apply the tool to `generated/retail-v2.12/spu-original`); there
+it is off unless `MAG_NATIVE_EDGEGEOM=1` on every host. See
 [docs/native-edgegeom.md](docs/native-edgegeom.md).
 
 ## 7. Run

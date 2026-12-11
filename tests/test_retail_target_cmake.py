@@ -37,7 +37,7 @@ class RetailTargetCmakeTests(unittest.TestCase):
         self.assertIn('selected=retail-v2.12', result.stdout)
 
     def test_v212_rejects_unported_adapter_switches(self):
-        for switch in ('MAG_RENDER_FRONTEND_RUST', 'MAG_RENDER_ADAPTER', 'MAG_NATIVE_EDGEGEOM'):
+        for switch in ('MAG_RENDER_FRONTEND_RUST', 'MAG_RENDER_ADAPTER'):
             with self.subTest(switch=switch):
                 result = self.configure_guard('retail-v2.12', experimental=True, extra=[f'-D{switch}=ON'])
                 self.assertNotEqual(result.returncode, 0)
@@ -49,6 +49,13 @@ class RetailTargetCmakeTests(unittest.TestCase):
             with self.subTest(extra=extra):
                 result = self.configure_guard('retail-v2.12', experimental=True, extra=extra)
                 self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_v212_accepts_the_qualified_native_edge_geometry(self):
+        # Its 2.12 module identity is in edgegeom_runtime.cpp; MagNativeEdgeGeom.cmake still
+        # requires the payload-override lift step in the prepared SPU directory.
+        result = self.configure_guard('retail-v2.12', experimental=True, extra=['-DMAG_NATIVE_EDGEGEOM=ON'])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('selected=retail-v2.12', result.stdout)
 
     def test_v212_accepts_image_agnostic_voice(self):
         result = self.configure_guard('retail-v2.12', experimental=True, extra=['-DMAG_VOICE=ON'])

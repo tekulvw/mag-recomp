@@ -49,8 +49,14 @@ u128 spu_rdch(spu_context* ctx, uint32_t channel);
 namespace {
 using namespace mag_edgegeom;
 
-/* Identity (section "Identity"). */
+/* Identity (section "Identity"). Retail 2.12 carries a rebuilt module at another guest address,
+ * with another entry and image size and the same behaviour contract
+ * (docs/render-frontend/behavior/edge-geometry-job-v212.md); a build serves one target. */
+#if defined(MAG_RETAIL_V212)
+constexpr uint32_t kEntry = 0x15370, kModuleEa = 0x013C1880, kModuleLs = 0x4000, kModuleImage = 0x1B1F0;
+#else
 constexpr uint32_t kEntry = 0x15898, kModuleEa = 0x01963A00, kModuleLs = 0x4000, kModuleImage = 0x1B870;
+#endif
 /* Runtime residency state of a verified streamed region (runtime/spu/spu_channels.c). */
 constexpr int kResidencyVerified = 2;
 /* Job API context fields and service slots ("Job API calling contract"). */

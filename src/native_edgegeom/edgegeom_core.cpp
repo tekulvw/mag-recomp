@@ -458,6 +458,9 @@ Reason Engine::prepare(const Inputs& in, Prepared& out) {
     /* Stream set: 0x81 primary only; 0x83 primary and secondary; 0x84 primary and a secondary
      * that also carries a tangent (ripple). */
     const bool has_secondary = cfg[0] == 0x83 || cfg[0] == 0x84;
+    /* The stream set with a tangent belongs to the ripple only: with any other group both retail
+     * jobs stop (edge-geometry-job-v212.md, "What differs"). */
+    if (cfg[0] == 0x84 && group != 4) return kConfiguration;
     const uint32_t I = (group == 0 && mode == 0x28) ? u[kInstanceCount] : 1;
     out.instances = I;
 
@@ -473,6 +476,10 @@ Reason Engine::prepare(const Inputs& in, Prepared& out) {
     } else {
         return kKind;
     }
+    /* Group 6 is never drawn by this job: the v1.0 job stops on it, and the 2.12 job applies a
+     * rule to it that reads guest memory beyond the listed inputs and is not specified
+     * (edge-geometry-job-v212.md, "What differs"). */
+    if (group == 6) return kKind;
     if (u[kInstanceCount] != 1 && kind != kInstancedWind) return kKind;
     if (kind == kInstancedWind && I == 0) return kKind;
     out.kind = kind;
@@ -796,6 +803,7 @@ Reason Engine::prepare(const Inputs& in, Prepared& out) {
 Reason Engine::encode_vertices(Prepared& out) {
     const uint32_t Vout = out.produced, stride = out.stride;
     const bool sized = out.surviving != 0;
+    uint32_t extent = 0;
     for (unsigned d = 0; d < out.declaration_count; ++d) {
         const OutputDeclaration& decl = out.declarations[d];
         unsigned bytes;
@@ -808,7 +816,12 @@ Reason Engine::encode_vertices(Prepared& out) {
                  (out.kind == kWind || out.kind == kRipple) && weight_.codec == 4) bytes = 4;
         else return kOutputFormat;
         if (decl.offset + bytes > stride) return kOutputFormat;
+        extent = std::max<uint32_t>(extent, decl.offset + bytes);
     }
+    /* A stride wider than its declarations leaves bytes no declaration covers; the retail jobs
+     * then write build-dependent leftovers there, or stop (edge-geometry-job-v212.md). Every
+     * observed layout is tight. */
+    if (stride != roundup(extent, 4)) return kOutputFormat;
     if (!sized) return kHandled;
     data_.assign(size_t(out.index_bytes) + out.vertex_bytes, 0);
     uint8_t* p = data_.data();
