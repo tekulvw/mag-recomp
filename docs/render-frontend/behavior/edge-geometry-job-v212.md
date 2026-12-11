@@ -144,6 +144,13 @@ The last two groups are refused now. The refusals add nothing that any recording
 native admission of all 12,423 recorded invocations is unchanged. Outside admission, the builds
 agree except as described under "What differs".
 
+A second run used another seed, with group 6 already refused: 20,377 cases, 12,352 admitted
+(7,954 skinned, 3,272 index only, 754 wind, 372 instanced wind). In 12,310 of them the two builds'
+logs were identical. The other 42 were:
+
+- 39 empty index lists, where native equals 2.12 byte for byte;
+- 3 that the final admission refuses (2 `configuration`, 1 `output_format`).
+
 
 ## Residual risk and acceptance
 
