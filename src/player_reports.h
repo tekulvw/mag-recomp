@@ -49,9 +49,14 @@ inline constexpr double underrun_every_seconds = 30;
 // or more, and a freeze).
 inline constexpr double audio_drift_limit_ms = 2000;
 inline constexpr double audio_period_frames = 256, audio_rate = 48000;
+// A sample: a session that met no trigger, judged long enough (judge_min_seconds and
+// judge_min_frames in the engine's summary), is reported anyway, one in sample_one_in, so the
+// reports also hold ordinary sessions and not only troubled ones.
+inline constexpr int sample_one_in = 20;
 // Reports created per rolling 24 hours, by kind: crashes, halts and launch errors; slow frames and
-// audio; network gaps; and the player's own requests. More are not created.
+// audio; network gaps; the player's own requests; and samples. More are not created.
 inline constexpr int daily_error_reports = 6, daily_performance_reports = 2, daily_network_reports = 2, daily_manual_reports = 10;
+inline constexpr int daily_sample_reports = 1;
 // The queue: at most this many reports and bytes; the oldest go first.
 inline constexpr size_t queue_max_reports = 5;
 inline constexpr uintmax_t queue_max_bytes = 8u << 20;
@@ -103,7 +108,7 @@ struct Redaction {
 std::string redact(const std::string &text, const Redaction &);
 
 // ---- What happened in the session ----
-enum class Trigger { None, Crash, LaunchError, Halt, SlowFrames, Audio, Manual, Network, UpdateFailed };
+enum class Trigger { None, Crash, LaunchError, Halt, SlowFrames, Audio, Manual, Network, UpdateFailed, Sample };
 const char *trigger_name(Trigger);
 
 // The retail version this build plays: "retail-v2.12" when built with MAG_RETAIL_V212 (a 2.12
@@ -125,6 +130,7 @@ struct Session {
     std::map<std::string, std::string> system;  // os, os_version, cpu, cpu_threads, memory_mb, gpu
     Redaction redaction;
     std::time_t now = 0;  // 0: the current time
+    double sample_draw = -1;  // the session's draw for a sample, in [0, 1); below 0: a random one
 };
 
 // Exit codes: 90 is the launcher's handoff to the engine; 87 and 88 are the runtime's halts on an
@@ -141,7 +147,8 @@ struct Decision {
 };
 // The trigger for this session from its exits, logs, summaries and request marker, before the
 // setting and the daily limits. Crash and halt come before a launch error, which comes before
-// slow frames, network gaps and audio, in that order; a manual request alone is Manual.
+// slow frames, network gaps and audio, in that order; a manual request alone is Manual; and with
+// none of them, a long enough session is a Sample one time in sample_one_in.
 Decision decide(const Session &);
 // The performance part alone, for one session summary (tests and decide()).
 Trigger judge_summary(const Json &summary, std::vector<std::string> &reasons);

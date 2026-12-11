@@ -236,12 +236,14 @@ The packaged supervisor decides after each session. The thresholds are named con
 | `network` | The game server went silent for 2 s or more during a match while frames kept coming: a network gap of at least 2 s, in the match phase, with the verdict `network` (not `both`, which is a client stall), on the game's data flow (not `"flow": "side"`) and not the server's silence at the match's end (`"match_end": true`). |
 | `audio` | At least 20 underruns plus one for every 30 s of audio, any audio device error, or drift of 2 s or more against the 48 kHz clock over at least 120 s. A stall puts the audio clock behind by the backlog it drops, so the periods dropped (256 frames each), up to the length of the session's stalls (frames of 1 s or more, and a freeze), are taken off a negative drift first. |
 | `manual` | You pressed **Send report**. |
+| `sample` | None of the above, in a session the engine ran long enough to judge (at least 120 s and 3,600 frames), one time in 20 at random. Reports are made when something goes wrong, so without samples they never show an ordinary session; samples give the measurements a baseline. It is an automatic report: the setting and the link apply, as for the others. |
 
 Each rolling 24 hours, MAG creates at most:
 - 6 crash, halt and launch-error reports;
 - 2 slow-frame and audio reports;
 - 2 network reports;
-- 10 requested reports.
+- 10 requested reports;
+- 1 sample report.
 
 Further reports are not created.
 
@@ -444,13 +446,14 @@ The settings window's **Send report** writes `report-requested` in the launch fo
 ### For automation and tests
 
 - `MAG_REPORTS=0`, set in the environment that starts the supervisor, turns reports off completely. The installer's supervisor tests set it.
+- `MAG_REPORT_SAMPLE=0` in the supervisor's environment makes no sample reports; `MAG_REPORT_SAMPLE=1` makes one for every session that qualifies (still within the daily limit).
 - On macOS, a caller's absolute `MAG_PLAYER_SETTINGS_PATH` replaces the settings file in the player's Library, as `XDG_CONFIG_HOME` and `APPDATA` do on Linux and Windows. The account link is then read from beside that file.
 - Service accounts send reports like person accounts. The portal allows 200 a day for a service account and 20 for a person account.
 
 Tests:
 - `tests.test_session_monitor`: the monitor's counters, percentiles and per-minute series, the summary JSON, and its overhead (the frame, the walker's marks and a thread's CPU reading); each minute's thread CPU and walker split from synthetic readings (a thread starting mid-minute, an id reused by another thread, platforms without guest CPU); the looks at slow frames (kept, missed, too short, loading, the watcher thread through a stand-in probe) and map load times; from a synthetic socket stream with injected silences and a frame stream with injected hitches, the network counters, the timeline and the verdicts (`frames`, `network`, `both`); loading and frozen frames; and, from generated frame-rate sequences, the drop detector: a steady session, a sustained drop and its capture, a blip, flapping, phase changes, loading and stalls, fast and slow machines, the cap, its context and its switches.
 - `tests.test_stall_reporter`: when a frozen match is reported, what the report says, and the reporter's thread against a synthetic clock.
-- `tests.test_player_reports`: the triggers and thresholds (drops, freezes, loading, audio drift after stalls), redaction, payload caps, the queue and retries, and an upload through the platform transport to a fake portal that checks the portal's rules.
+- `tests.test_player_reports`: the triggers and thresholds (drops, freezes, loading, audio drift after stalls, samples), redaction, payload caps, the queue and retries, and an upload through the platform transport to a fake portal that checks the portal's rules.
 - `installer/tests/test_native_package.py` and `installer/tests/test_native_package_linux.py`: the real macOS and Linux supervisors send a crash report end to end.
 
 ## Updates

@@ -62,6 +62,7 @@ static Session launch(const fs::path &root, const std::string &settings_text = "
     s.backend = "Vulkan";
     s.system = {{"os", "Synthetic OS 1"}, {"cpu", "Synthetic CPU"}, {"cpu_threads", "8"}};
     s.redaction.homes = {home, windows_home};
+    s.sample_draw = 1;  // never a sample, unless a test says otherwise
     write(s.settings, settings_text);
     write(s.settings.parent_path() / "portal-link.json",
           "{\"schema_version\":1,\"portal\":\"https://portal.invalid\",\"device_token\":\"" + token + "\",\"player_name\":\"Synthetic\"}");
@@ -719,12 +720,73 @@ static void update_failures(const fs::path &root) {
     CHECK(!fs::exists(oldmarker));
 }
 
+static void set_env(const char *name, const char *value) {
+#ifdef _WIN32
+    _putenv_s(name, value ? value : "");
+#else
+    if (value) setenv(name, value, 1);
+    else unsetenv(name);
+#endif
+}
+
+// Samples: a long enough session with no trigger is reported one time in sample_one_in, as an
+// automatic report (the setting, the link and its own daily limit apply).
+static void samples(const fs::path &root) {
+    Session s = launch(root / "sample");
+    s.launcher_exit = 90; s.engine_exit = 0;
+    write(s.logs / "session-engine.json", summary("engine", 36000, 600, 10, 0));  // nothing wrong
+    CHECK(decide(s).trigger == Trigger::None);  // the launch helper's draw never samples
+    s.sample_draw = 1.0 / sample_one_in;        // the first draw outside the sampled share
+    CHECK(decide(s).trigger == Trigger::None);
+    s.sample_draw = 0.01;
+    Decision d = decide(s);
+    CHECK(d.trigger == Trigger::Sample && d.reasons.size() == 1 && d.reasons[0].find("sample") != std::string::npos);
+    // A real trigger wins, and so does the player's own request.
+    write(s.logs / "session-engine.json", summary("engine", 36000, 600, 3000, 2));
+    CHECK(decide(s).trigger == Trigger::SlowFrames);
+    write(s.logs / "session-engine.json", summary("engine", 36000, 600, 10, 0));
+    write(s.logs / "report-requested", "{\"requested_at\":1}\n");
+    CHECK(decide(s).trigger == Trigger::Manual);
+    fs::remove(s.logs / "report-requested");
+    // Too short to judge, or no engine summary: never a sample.
+    write(s.logs / "session-engine.json", summary("engine", 1000, 30, 0, 0));
+    CHECK(decide(s).trigger == Trigger::None);
+    fs::remove(s.logs / "session-engine.json");
+    CHECK(decide(s).trigger == Trigger::None);
+    write(s.logs / "session-engine.json", summary("engine", 36000, 600, 10, 0));
+    // The switch for automation: 0 never samples, 1 always does.
+    set_env("MAG_REPORT_SAMPLE", "0");
+    CHECK(decide(s).trigger == Trigger::None);
+    set_env("MAG_REPORT_SAMPLE", "1");
+    s.sample_draw = 1;
+    CHECK(decide(s).trigger == Trigger::Sample);
+    set_env("MAG_REPORT_SAMPLE", nullptr);
+    // Queued like any automatic report, once a day.
+    s.sample_draw = 0;
+    Finished f = finish_session(s);
+    CHECK(f.trigger == Trigger::Sample && !f.report_id.empty());
+    Json report;
+    CHECK(parse_json(read(s.queue / (f.report_id + ".json")), report, 8u << 20));
+    CHECK(report.get("trigger") && report.get("trigger")->text == "sample");
+    CHECK(report.get("metrics") && report.get("metrics")->get("engine"));
+    f = finish_session(s);
+    CHECK(f.trigger == Trigger::None && f.line.find("daily limit for sample reports") != std::string::npos);
+    // Reports off: no sample.
+    Session off = launch(root / "sample-off", "{\"schema_version\":1,\"server_address\":\"play.magtest.online\",\"send_reports\":false}");
+    off.launcher_exit = 90; off.engine_exit = 0;
+    write(off.logs / "session-engine.json", summary("engine", 36000, 600, 10, 0));
+    off.sample_draw = 0;
+    f = finish_session(off);
+    CHECK(f.trigger == Trigger::None && f.line.find("off (a sample report") != std::string::npos && queued(off.queue).empty());
+}
+
 int main(int argc, char **argv) {
     if (argc == 3 && std::string(argv[1]) == "selftest") {
         const fs::path root = argv[2];
         json_and_quote();
         redaction();
         decisions(root);
+        samples(root);
         finishing(root);
         network_reports(root);
         drop_freeze_and_loading_reports(root);
