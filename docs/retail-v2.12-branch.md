@@ -135,6 +135,37 @@ and module start/stop functions. The alternative `libpacePrx_g` image is retaine
 for investigation and is rejected as a substitute by native build validation.
 The generated source and embedded module image remain private.
 
+### Streamed job code extent
+
+The job manager streams each raw WWS module into the job code buffer at local store
+0x4000, and a module runs compiled only inside the span its verified region
+registers. By default a module's lifted code ends at the last instruction that
+direct branches reach from its header entry. Code that a module reaches only
+through function pointers lies past that point, and runs in the SPU interpreter.
+
+Four 2.12 modules are also the executable load of an embedded SPU ELF at the same
+guest address, linked at 0x4000: the Boomerang audio images that the
+`Wws_Job/BrBDblBufWrkld` workload runs. For these, the ELF's executable sections
+give the exact end of the code. Their tails, from 3 to 14 KB of `.text` each, held
+the DSP routines the mixer calls through function tables, and a Windows profile of
+a 256-bot Domination match showed the audio SPU worker at 90–95% busy, 39% of it
+in the interpreter. `v212_spu_prepare.py` now lifts these four modules to the end
+of their ELF's executable sections. The prepared source, function census and
+unsupported-instruction census (still zero) are recorded in `provenance.json`:
+each module has `code_end`, `code_extent_elf` and `direct_code_end`.
+
+`profiles/retail-v2.12-spu-programs.json` lists the reviewed extent of each such
+module as `code_extent` (the containing ELF's SHA-256 and the end address).
+Preparation derives the extent from the bytes again and refuses to continue if it
+differs from that record, in either direction. A derived extent may never end
+before code that direct branches reach.
+
+`MAG_V212_WWS_ELF_EXTENT=0` at run time registers these modules with their
+direct-branch spans, which restores the earlier split: code past the old end
+stays outside the verified span and runs interpreted. Any other value, or none,
+uses the ELF extent. The engine log names the arm at start:
+`[mag] 2.12 WWS ELF code extent on for 4 module(s)`.
+
 Select the published SDK candidate and its source-bound manifest as absolute
 paths in `SDK_CANDIDATE_DIR` and `SDK_CANDIDATE_MANIFEST`. Configure a separate
 directory for each image, replacing `EBOOT` with `mage_g` for the engine:

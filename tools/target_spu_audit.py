@@ -155,7 +155,14 @@ def lift_program(row, sdk, output, modules, timeout):
             raw, modules['find_spu_functions'].parse_elf(raw)['phs'])
     elif row['kind'] == 'raw_wws':
         base = wws.LOAD_BASE + wws.HEADER
-        end = wws.reachable_end(raw, [row['entry']], base, wws.LOAD_BASE + len(raw))
+        end = row['direct_code_end'] = wws.reachable_end(raw, [row['entry']], base, wws.LOAD_BASE + len(raw))
+        # A reviewed extent (the containing SPU ELF's executable sections) also
+        # covers code the module reaches only through function pointers; it may
+        # never drop code that direct branches reach.
+        if row.get('code_end') is not None:
+            if not end <= row['code_end'] <= wws.LOAD_BASE + len(raw):
+                raise ValueError('reviewed WWS code extent omits directly reachable code or exceeds the module')
+            end = row['code_end']
         row['executable_ranges'] = [(base, end)]
         wrapper = wws.wrapper_elf(raw, end, row['entry'])
         (dest / 'wrapper.elf').write_bytes(wrapper)

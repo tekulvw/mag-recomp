@@ -1,5 +1,6 @@
 """Synthetic preparation and registration boundaries for the 2.12 SPU source set."""
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -110,6 +111,89 @@ class PreparationTests(unittest.TestCase):
             subprocess.run(['cc', '-I', str(root), str(root / 'registry.c'), str(root / 'driver.c'),
                             '-o', str(root / 'test')], check=True, capture_output=True)
             subprocess.run([str(root / 'test')], check=True, capture_output=True)
+
+    def elf_and_module(self):
+        """A synthetic SPU ELF whose executable load at 0x4000 is a WWS module image."""
+        body = bytes((n * 7) & 0xFF for n in range(0x200))
+        elf_raw = bytes(0x80) + body + bytes(0x40)
+        elf = dict(program(sha='a' * 64), _raw=elf_raw, size=len(elf_raw),
+                   _layout=dict(executable=[dict(addr=0x4000, off=0x80, filesz=len(body))]),
+                   executable_ranges=[(0x4000, 0x4010), (0x4080, 0x4180)],
+                   occurrences=[dict(image='mage_g', file_offset=0x1000, guest_ea=0x11000)])
+        module = dict(program('raw_wws', 'b' * 64), _raw=body + bytes(0x20), size=len(body) + 0x20,
+                      entry=0x4080, occurrences=[dict(image='mage_g', file_offset=0x1080, guest_ea=0x11080)])
+        return elf, module
+
+    def test_wws_module_inside_spu_elf_takes_the_elf_executable_extent(self):
+        elf, module = self.elf_and_module()
+        self.assertEqual(prepare.containing_elf_extents([elf, module]), {'b' * 64: ('a' * 64, 0x4180)})
+        reviewed = dict(module, code_extent=dict(basis='test', elf_sha256='a' * 64, end=0x4180))
+        prepare.apply_code_extents(dict(programs=[elf, reviewed]), [elf, module])
+        self.assertEqual((module['code_extent_elf'], module['code_end']), ('a' * 64, 0x4180))
+
+    def test_wws_extent_must_match_its_reviewed_record_both_ways(self):
+        elf, module = self.elf_and_module()
+        with self.assertRaises(ValueError):
+            prepare.apply_code_extents(dict(programs=[elf, module]), [elf, module])
+        wrong = dict(module, code_extent=dict(basis='test', elf_sha256='a' * 64, end=0x4100))
+        with self.assertRaises(ValueError):
+            prepare.apply_code_extents(dict(programs=[elf, wrong]), [elf, module])
+        elsewhere = dict(module, occurrences=[dict(image='mage_g', file_offset=0x2000, guest_ea=0x12000)])
+        right = dict(module, code_extent=dict(basis='test', elf_sha256='a' * 64, end=0x4180))
+        with self.assertRaises(ValueError):
+            prepare.apply_code_extents(dict(programs=[elf, right]), [elf, elsewhere])
+        self.assertNotIn('code_end', elsewhere)
+
+    def test_wws_module_with_other_bytes_than_its_elf_load_is_rejected(self):
+        elf, module = self.elf_and_module()
+        module['_raw'] = b'\xff' + module['_raw'][1:]
+        with self.assertRaises(ValueError):
+            prepare.containing_elf_extents([elf, module])
+
+    @unittest.skipUnless(shutil.which('cc'), 'C compiler required')
+    def test_elf_extent_registration_has_a_direct_span_restore_switch(self):
+        job = dict(program('raw_wws', '2' * 64), _raw=bytes(range(0x80)), size=0x80,
+                   entry=0x4030, unexamined_tail_bytes=0x10, direct_code_end=0x4040,
+                   code_extent_elf='a' * 64, code_end=0x4070,
+                   occurrences=[dict(image='mage_g', file_offset=0x200, guest_ea=0x20200)])
+        generated = prepare.render_registration([job], prepare.assign_image_ids([job]))
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / 'mag_v212_spu_registration.h').write_text(prepare.CALLBACK_HEADER)
+            (root / 'spu_workload.h').write_text('#include <stdint.h>\ntypedef struct { int unused; } spu_context;\n')
+            (root / 'spu_overlay_residency.h').write_text("""typedef struct {
+                uint32_t lsa, size; const uint8_t *bytes; } spu_overlay_code_segment;
+                int spu_overlay_register_verified_region(uint32_t,uint32_t,uint32_t,int,const spu_overlay_code_segment*,unsigned);
+                """)
+            (root / 'registry.c').write_text(generated)
+            (root / 'driver.c').write_text("""#include <stdint.h>
+                #include <stdio.h>
+                typedef struct { int unused; } spu_context;
+                typedef struct { uint32_t lsa,size; const uint8_t *bytes; } segment;
+                void spu_begin_image(int id) { (void)id; }
+                void audit_2222222222222222_spu_recomp_register(void) {}
+                void audit_2222222222222222_spu_func_00004030(spu_context *c) { (void)c; }
+                int spu_overlay_register_verified_region(uint32_t ea,uint32_t load,uint32_t span,int id,const segment *code,unsigned count) {
+                    printf("%x %x %x %u %x %x\\n", ea, load, span, count, code->lsa, code->size);
+                    return code->bytes[code->size - 1] == (uint8_t)(code->lsa - load + code->size - 1);
+                }
+                void spu_taskset_register_task_elf(uint32_t ea,int image,int policy) { (void)ea;(void)image;(void)policy; }
+                int main(void) { return 0; }
+                """)
+            subprocess.run(['cc', '-I', str(root), str(root / 'registry.c'), str(root / 'driver.c'),
+                            '-o', str(root / 'test')], check=True, capture_output=True)
+            arms = {}
+            for value in (None, '1', '0'):
+                env = {k: v for k, v in os.environ.items() if k != 'MAG_V212_WWS_ELF_EXTENT'}
+                if value is not None:
+                    env['MAG_V212_WWS_ELF_EXTENT'] = value
+                run = subprocess.run([str(root / 'test')], check=True, capture_output=True, text=True, env=env)
+                arms[value] = (run.stdout.strip(), run.stderr)
+            self.assertEqual(arms[None][0], '20200 4000 70 1 4030 40')
+            self.assertEqual(arms['1'], arms[None])
+            self.assertIn('extent on for 1 module', arms[None][1])
+            self.assertEqual(arms['0'][0], '20200 4000 40 1 4030 10')
+            self.assertIn('extent off for 1 module', arms['0'][1])
 
     def test_source_check_rejects_escape_drift_and_added_translation_units(self):
         with tempfile.TemporaryDirectory() as td:
