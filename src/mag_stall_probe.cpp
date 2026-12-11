@@ -88,6 +88,13 @@ std::vector<mag::session::GuestThread> guest_threads() {
         const unsigned long long us = ppu_thread_cpu_us(tid);
         g.cpu_known = us != 0;
         g.cpu_ns = uint64_t(us) * 1000u;
+        // What it is inside now (the stall reporter's records): a firmware call, else a syscall.
+        if (tid < 64) {
+            const char *firmware = g_hle_inflight[tid];
+            const uint32_t sc = g_sc_inflight[tid];
+            if (firmware) g.state = firmware;
+            else if (sc) g.state = *mag::stall::syscall_name(sc) ? mag::stall::syscall_name(sc) : "syscall_" + std::to_string(sc);
+        }
         out.push_back(std::move(g));
     }
     return out;

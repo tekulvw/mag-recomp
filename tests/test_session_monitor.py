@@ -181,11 +181,20 @@ class SessionMonitorTests(unittest.TestCase):
             self.assertEqual(model['threads'], {'available': False})
             self.assertEqual(model['display'], {'available': False})
 
+            # What slow frames were doing (tests/session_monitor.cpp, slow_frame_states()).
+            states = json.loads((scratch / 'states.json').read_text())['slow_frame_states']
+            self.assertEqual((states['available'], states['frames'], states['looked'], len(states['kept'])), (True, 16, 15, 12))
+            worst = states['kept'][0]
+            self.assertEqual((worst['ms'], worst['phase'], worst['look_ms'], worst['walker'], worst['threads']), (520, 'match', 200, 'present', 4))
+            self.assertEqual(worst['ppu'][0], [0, 'sys_lwcond_queue_wait'])
+            self.assertEqual(model['slow_frame_states'], {'available': False})
+
             live = json.loads((scratch / 'session-engine.json').read_text())
             self.assertEqual((live['role'], live['state'], live['ending']), ('engine', 'ended', 'window_closed'))
+            self.assertEqual(live['slow_frame_states']['looked'], 1)
             self.assertTrue(live['threads']['walker_states'])
             self.assertEqual(live['display']['refresh_hz'], 60.0)
-            self.assertEqual(live['frames']['count'], 4)
+            self.assertEqual(live['frames']['count'], 5)  # five presents 2 ms apart, then one 450 ms later
             self.assertEqual(live['maps'], {'available': False})
             self.assertFalse(list(scratch.glob('*.tmp')))
 

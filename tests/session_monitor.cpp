@@ -923,6 +923,10 @@ static void match_context() {
         NEAR(s.map_loads[0].at_s, 100, 0.1);
         CHECK(s.maps[size_t(s.map_loads[0].map)] == "mag_canal_final");
         CHECK(s.maps[size_t(s.map_loads[1].map)] == "mag_kennicott_final" && s.map_loads[2].map == s.map_loads[1].map);
+        // Load times: to the local player on foot; the last load never got there.
+        CHECK(s.map_loads[0].s > 40 && s.map_loads[0].s < 46);  // twenty openings about 2 s apart
+        NEAR(s.map_loads[1].s, 30, 0.1);
+        CHECK(s.map_loads[2].s < 0);
     }
     CHECK(s.loading_slow[3] == 4);  // the four 700 ms frames of the canal load; not the 300 ms frame on foot
     bool on_foot = false;
@@ -939,7 +943,7 @@ static void match_context() {
         CHECK(s.minutes[6].phase() == MAG_SESSION_PHASE_MATCH && s.maps[size_t(s.minutes[6].map)] == "mag_kennicott_final");
     }
     const std::string json = summary_json(s);
-    CHECK(json.find("\"maps\": {\"available\": true, \"loads\": [{\"at_s\": 100.0, \"map\": \"mag_canal_final\"}") != std::string::npos);
+    CHECK(json.find("\"maps\": {\"available\": true, \"loads\": [{\"at_s\": 100.0, \"map\": \"mag_canal_final\", \"s\": 4") != std::string::npos);
     CHECK(json.find("{\"minute\": 3, \"phase\": \"match\", \"map\": \"mag_canal_final\"") != std::string::npos);
     CHECK(json.find("\"phase\": \"match\", \"map\": \"mag_canal_final\", \"builds\"") != std::string::npos ||
           json.find("\"phase\": \"match\", \"map\": \"mag_canal_final\"}") != std::string::npos);
@@ -1027,6 +1031,108 @@ static void host_cpu() {
     CHECK(b.runnable >= 1);
 #endif
     std::printf("[session_monitor] host cpus=%u runnable=%d process_ms=%.1f\n", b.cpus, b.runnable, double(b.process_ns) / 1e6);
+}
+
+// What a slow frame was doing: the watcher's look at a frame due 200 ms, kept when the frame ends
+// at 250 ms or more; and a map load's time and builds.
+static void slow_frame_states(const char *scratch) {
+    auto guest = [](unsigned tid, const char *name, const char *state) {
+        GuestThread g;
+        g.tid = tid;
+        g.name = name;
+        g.state = state;
+        return g;
+    };
+    const std::vector<GuestThread> guests = {guest(7, "Streamer", "sys_fs_read"), guest(1, "main", "sys_lwcond_queue_wait"),
+                                             guest(2, "RenderThread", ""), guest(3, "Audio", "cellAudio Port;x")};
+    Monitor m(0);
+    m.set_states_watched();
+    m.set_default_phase(MAG_SESSION_PHASE_MATCH);
+    uint64_t t = 1;
+    m.frame(t);
+    auto steady = [&](uint64_t until_ms) { while (t < until_ms * ms) { t += 10 * ms; m.frame(t); } };
+    // A frame due for 410 ms, out of boot (loading) and in a match: the watcher looks at 200 ms.
+    steady(70000);
+    m.walker(MAG_WALKER_PRESENT, t);
+    CHECK(!m.look_due(t + 150 * ms) && m.look_due(t + 200 * ms));
+    m.look(guests, t + 210 * ms);
+    CHECK(!m.look_due(t + 260 * ms));  // one look per frame
+    t += 410 * ms;
+    m.frame(t);
+    // A 300 ms frame nobody looked at, and a 220 ms one that was looked at: neither is kept.
+    steady(71000);
+    t += 300 * ms;
+    m.frame(t);
+    steady(72000);
+    m.look(guests, t + 200 * ms);
+    t += 220 * ms;
+    m.frame(t);
+    // Fourteen more looked-at frames, 260 to 520 ms: only the longest states_kept stay.
+    for (int i = 0; i < 14; ++i) {
+        steady(73000 + 1000 * uint64_t(i));
+        m.look(guests, t + 200 * ms);
+        t += (260 + 20 * uint64_t(i)) * ms;
+        m.frame(t);
+    }
+    const Snapshot s = m.snapshot(t);
+    CHECK(s.states_watched && s.state_frames == 16 && s.state_looked == 15);
+    CHECK(s.states.size() == states_kept);
+    if (s.states.size() == states_kept) {
+        const FrameStates &worst = s.states[0];
+        NEAR(worst.ms, 520, 0.1);
+        CHECK(!worst.loading && worst.phase == MAG_SESSION_PHASE_MATCH && worst.ppu_total == 4 && worst.ppu.size() == 4);
+        CHECK(s.thread_names[size_t(worst.ppu[0].name)] == "main" && worst.ppu[0].state == "sys_lwcond_queue_wait");
+        CHECK(worst.ppu[1].state == "guest" && worst.ppu[2].state == "cellAudio_Port_x" && worst.ppu[3].state == "sys_fs_read");
+        NEAR(worst.look_ms, 200, 0.1);
+        bool found = false;  // the 410 ms frame, with the walker presenting
+        for (const FrameStates &f : s.states)
+            if (std::fabs(f.ms - 410) < 0.1) { found = true; CHECK(f.walker == MAG_WALKER_PRESENT); NEAR(f.look_ms, 210, 0.1); }
+        CHECK(found);
+        for (size_t i = 1; i < s.states.size(); ++i) CHECK(s.states[i - 1].ms >= s.states[i].ms);
+    }
+    const std::string json = summary_json(s);
+    CHECK(json.find("\"slow_frame_states\": {\"available\": true, \"frames\": 16, \"looked\": 15, \"kept\": [") != std::string::npos);
+    CHECK(json.find("\"ms\": 520, \"phase\": \"match\", \"look_ms\": 200, \"walker\": \"present\", \"threads\": 4, \"ppu\": [[0, "
+                    "\"sys_lwcond_queue_wait\"], [1, \"guest\"], [2, \"cellAudio_Port_x\"], [3, \"sys_fs_read\"]]}") != std::string::npos);
+    std::ofstream(std::string(scratch) + "/states.json") << json;
+    // Boot frames are loading: kept after every frame outside loading.
+    Monitor boot(0);
+    boot.set_states_watched();
+    uint64_t b = 1;
+    boot.frame(b);
+    b += 10 * ms; boot.frame(b);
+    boot.look(guests, b + 200 * ms);
+    b += 900 * ms; boot.frame(b);
+    b += 70000 * ms; boot.frame(b);  // a 70 s frame: past the boot, outside a match: a loading screen
+    for (uint64_t i = 0; i < 3; ++i) { b += 10 * ms; boot.frame(b); }
+    boot.set_phase(MAG_SESSION_PHASE_MATCH, b);
+    for (uint64_t i = 0; i < 3; ++i) { b += 10 * ms; boot.frame(b); }
+    boot.look(guests, b + 200 * ms);
+    b += 300 * ms; boot.frame(b);
+    const Snapshot bs = boot.snapshot(b);
+    CHECK(bs.states.size() == 2 && !bs.states[0].loading && bs.states[1].loading && bs.states[1].ms > bs.states[0].ms);
+    // Without the watcher the summary says so.
+    Monitor plain(0);
+    CHECK(summary_json(plain.snapshot(1)).find("\"slow_frame_states\": {\"available\": false}") != std::string::npos);
+
+    // A map load's time and builds: the archive opens in the menu, the player is on foot 25 s later.
+    Monitor maps(0);
+    BuildInfo info;
+    info.available = true;
+    info.version = 2;
+    info.totals.pipelines = 10;
+    maps.build_info(info);
+    maps.set_default_phase(MAG_SESSION_PHASE_MENU);
+    maps.frame(1);
+    maps.file_opened("/dev_bdvd/PS3_GAME/USRDIR/run/mag/ps3/levels/mag_canal_final.psarc", 5000 * ms);
+    info.totals.pipelines = 250;
+    info.totals.pipeline_ns = 4000 * ms;
+    info.totals.translations = 80;
+    maps.build_info(info);
+    maps.set_phase(MAG_SESSION_PHASE_MATCH, 30000 * ms);
+    const std::string mj = summary_json(maps.snapshot(31000 * ms));
+    CHECK(mj.find("\"loads\": [{\"at_s\": 5.0, \"map\": \"mag_canal_final\", \"s\": 25.0, \"build_ms\": 4000, \"shaders\": 80, "
+                  "\"pipelines\": 240}]") != std::string::npos);
 }
 
 // Threads and the RSX walker: each minute's CPU per thread and the walker loop's split, from
@@ -1219,6 +1325,17 @@ static void process_monitor(const char *scratch) {
         mag_session_walker(MAG_WALKER_IDLE);
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
+    // A frame due 450 ms: the watcher looks at it through the guest probe (a stand-in for the
+    // runtime's thread table), and the frame keeps the look.
+    set_guest_probe([] {
+        GuestThread g;
+        g.tid = 1;
+        g.name = "main";
+        g.state = "sys_event_queue_receive";
+        return std::vector<GuestThread>{g};
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(450));
+    mag_session_frame_presented();
     mag_session_set_phase(MAG_SESSION_PHASE_MATCH);
     mag_session_monitor_finish("window_closed");
     mag_session_monitor_finish("exit");  // ignored: the first ending stays
@@ -1230,6 +1347,8 @@ static void process_monitor(const char *scratch) {
     CHECK(text.str().find("\"walker_states\": true") != std::string::npos);
     CHECK(text.str().find("\"display\": {\"available\": true, \"refresh_hz\": 60.0, \"vsync\": true, \"present_thread\": true}") !=
           std::string::npos);
+    CHECK(text.str().find("\"slow_frame_states\": {\"available\": true, \"frames\": 1, \"looked\": 1") != std::string::npos);
+    CHECK(text.str().find("\"walker\": \"idle\", \"threads\": 1, \"ppu\": [[0, \"sys_event_queue_receive\"]]") != std::string::npos);
 }
 
 // The hot path's cost: Monitor::frame alone (made-up times), and the process-wide entry point
@@ -1294,6 +1413,7 @@ int main(int argc, char **argv) {
     drops(argv[1]);
     host_cpu();
     threads_and_walker(argv[1]);
+    slow_frame_states(argv[1]);
     match_context();
     round_trip();
     process_monitor(argv[1]);
