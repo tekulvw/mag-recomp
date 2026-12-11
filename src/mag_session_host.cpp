@@ -16,9 +16,11 @@
 #include <windows.h>
 #elif defined(__APPLE__)
 #include <mach/mach.h>
+#include <pthread.h>
 #include <time.h>
 #include <unistd.h>
 #else
+#include <pthread.h>
 #include <time.h>
 #include <unistd.h>
 #endif
@@ -91,6 +93,46 @@ bool sample(Sample &out) {
 #endif
     out.ok = out.total_ns > 0;
     return out.ok;
+}
+
+ThreadClock this_thread_clock() {
+    ThreadClock c;
+#if defined(_WIN32)
+    HANDLE copy = nullptr;
+    if (DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &copy, THREAD_QUERY_INFORMATION,
+                        FALSE, 0)) {
+        c.handle = uint64_t(reinterpret_cast<uintptr_t>(copy));
+        c.ok = true;
+    }
+#elif defined(__APPLE__)
+    const mach_port_t port = pthread_mach_thread_np(pthread_self());
+    if (port != MACH_PORT_NULL) { c.handle = port; c.ok = true; }
+#else
+    clockid_t id;
+    if (pthread_getcpuclockid(pthread_self(), &id) == 0) { c.handle = uint64_t(uint32_t(id)); c.ok = true; }
+#endif
+    return c;
+}
+
+bool thread_cpu_ns(const ThreadClock &c, uint64_t &out) {
+    out = 0;
+    if (!c.ok) return false;
+#if defined(_WIN32)
+    FILETIME created{}, exited{}, kernel{}, user{};
+    if (!GetThreadTimes(reinterpret_cast<HANDLE>(uintptr_t(c.handle)), &created, &exited, &kernel, &user)) return false;
+    out = filetime_ns(kernel) + filetime_ns(user);
+#elif defined(__APPLE__)
+    thread_basic_info_data_t info{};
+    mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
+    if (thread_info(mach_port_t(c.handle), THREAD_BASIC_INFO, reinterpret_cast<thread_info_t>(&info), &count) != KERN_SUCCESS) return false;
+    out = (uint64_t(info.user_time.seconds) + uint64_t(info.system_time.seconds)) * 1000000000ull +
+          (uint64_t(info.user_time.microseconds) + uint64_t(info.system_time.microseconds)) * 1000ull;
+#else
+    timespec t{};
+    if (clock_gettime(clockid_t(uint32_t(c.handle)), &t) != 0) return false;
+    out = uint64_t(t.tv_sec) * 1000000000ull + uint64_t(t.tv_nsec);
+#endif
+    return true;
 }
 
 }  // namespace mag::session::machine
