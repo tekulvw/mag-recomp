@@ -421,6 +421,7 @@ const char *trigger_name(Trigger t) {
     case Trigger::Network: return "network";
     case Trigger::Manual: return "manual";
     case Trigger::UpdateFailed: return "update_failed";
+    case Trigger::Sample: return "sample";
     case Trigger::None: break;
     }
     return "none";
@@ -501,7 +502,30 @@ std::string category(Trigger t) {
     if (t == Trigger::Manual) return "manual";
     if (t == Trigger::SlowFrames || t == Trigger::Audio) return "performance";
     if (t == Trigger::Network) return "network";
+    if (t == Trigger::Sample) return "sample";
     return "error";
+}
+
+// Whether a session with no trigger is a sample: the engine's summary ran long enough to judge,
+// and the session's draw falls in the first 1 / sample_one_in.
+bool sampled(const Session &s, std::vector<std::string> &reasons) {
+    Json summary;
+    if (!load_summary(s.logs / "session-engine.json", summary)) return false;
+    const Json *frames = summary.get("frames");
+    const double count = frames && frames->get("count") ? frames->get("count")->number() : 0;
+    const double seconds = frames && frames->get("seconds") ? frames->get("seconds")->number() : 0;
+    if (count < double(judge_min_frames) || seconds < judge_min_seconds) return false;
+    // MAG_REPORT_SAMPLE=0 never samples, =1 always does (automation and tests).
+    const char *forced = std::getenv("MAG_REPORT_SAMPLE");
+    if (forced && !std::strcmp(forced, "0")) return false;
+    double draw = forced && !std::strcmp(forced, "1") ? 0.0 : s.sample_draw;
+    if (draw < 0) {
+        std::random_device device;
+        draw = std::uniform_real_distribution<double>(0.0, 1.0)(device);
+    }
+    if (draw >= 1.0 / sample_one_in) return false;
+    reasons.push_back("a sample of a session with no problem (one in " + std::to_string(sample_one_in) + ")");
+    return true;
 }
 }  // namespace
 
@@ -649,6 +673,7 @@ Decision decide(const Session &s) {
             if (rank(t) > rank(d.trigger)) d.trigger = t;
         }
         if (d.trigger == Trigger::None && d.manual) d.trigger = Trigger::Manual;
+        if (d.trigger == Trigger::None && sampled(s, d.reasons)) d.trigger = Trigger::Sample;
     }
     return d;
 }
@@ -1097,6 +1122,7 @@ Finished finish_session(const Session &s) {
     const int limit = kind == "manual" ? daily_manual_reports
                       : kind == "performance" ? daily_performance_reports
                       : kind == "network" ? daily_network_reports
+                      : kind == "sample" ? daily_sample_reports
                                           : daily_error_reports;
     if (created_since(s.queue, kind, now - 86400) >= limit) {
         f.line = std::string("reports: the daily limit for ") + kind + " reports is reached (a " + trigger_name(trigger) + " report was not created)";
