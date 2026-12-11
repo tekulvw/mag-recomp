@@ -332,6 +332,7 @@ add_executable(${PROJECT_NAME}
     src/mag_session_monitor.cpp
     src/mag_session_network.cpp
     src/mag_session_host.cpp
+    src/mag_display_info.cpp
     src/mag_stall_reporter.cpp
     src/mag_stall_probe.cpp
     ${MAG_TITLE_SOURCES}
@@ -914,5 +915,6 @@ add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
     VERBATIM)
 
 if(APPLE)
-    target_link_libraries(MagRecomp PRIVATE "-framework CoreFoundation")
+    # CoreGraphics: the display's refresh rate for the session summary (src/mag_display_info.cpp).
+    target_link_libraries(MagRecomp PRIVATE "-framework CoreFoundation" "-framework CoreGraphics")
 endif()

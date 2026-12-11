@@ -19,6 +19,7 @@ using DWORD=unsigned long;using LPVOID=void*;using ULONGLONG=unsigned long long;
 #define WINDOW_WIDTH 64
 #define WINDOW_HEIGHT 64
 #define RSX_BACKEND_NAME "fixture"
+#define MAG_WINDOW_TITLE "fixture"
 static int mode;static std::atomic<unsigned> pumps{0};static std::atomic<bool> stderr_locked{false};
 static void Sleep(unsigned n){std::this_thread::sleep_for(std::chrono::milliseconds(n));}
 static ULONGLONG GetTickCount64(){return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();}

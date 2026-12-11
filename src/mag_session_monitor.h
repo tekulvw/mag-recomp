@@ -35,7 +35,14 @@
  * Match context: the runtime's file observer (ps3emu/fs_host_observer.h, when the pinned runtime
  * has it) names each file the game opens. A map's archive (".../levels/<name>.psarc") names the
  * map, and outside a match its opening is a map load, which is loading. Each minute, hitch and
- * drop carries the map and phase it happened in (docs/player-settings.md, "Match context"). */
+ * drop carries the map and phase it happened in (docs/player-settings.md, "Match context").
+ *
+ * Threads and the RSX walker (docs/player-settings.md, "Threads and the RSX walker"): the main
+ * guest PPU thread and the RSX walker (the frame clock thread) register themselves, and once a
+ * second the summary writer reads their CPU time, and, through the engine's guest probe (Windows),
+ * every other guest PPU thread's; each minute says how busy each was. The walker's loop marks what
+ * it does next (waiting for work, walking the FIFO, presenting, pumping the window), one clock read
+ * per mark, and each minute splits the walker's time between those. */
 #include <stddef.h>
 #include <stdint.h>
 
@@ -84,6 +91,34 @@ uint64_t mag_session_last_frame_ns(void);
 int mag_session_in_match(void);
 /* Seconds since the monitor started (0 before), for the engine log's frame markers. */
 double mag_session_seconds(void);
+
+/* Host threads whose CPU time each minute reports. A thread registers itself, on itself; the
+ * summary writer then reads its CPU time once a second (src/mag_session_host.h). */
+enum MagSessionThread {
+    MAG_SESSION_THREAD_PPU_MAIN = 0,  /* the guest's main PPU thread (src/main.cpp, ppu_run) */
+    MAG_SESSION_THREAD_WALKER = 1,    /* the RSX walker: the frame clock thread (src/main.cpp) */
+    MAG_SESSION_THREAD_COUNT
+};
+void mag_session_register_thread(enum MagSessionThread which);
+/* What the RSX walker's loop (src/main.cpp, frame_clock) does from now on. Each call reads the
+ * clock once and charges the time since the walker's previous call to what it was doing then. */
+enum MagWalkerState {
+    MAG_WALKER_OTHER = 0,  /* the loop's own work: vblank and flip ticks, extension polls */
+    MAG_WALKER_IDLE,       /* waiting for the guest to kick the FIFO, or the 4 ms poll */
+    MAG_WALKER_FIFO,       /* walking the FIFO: draws, label and report syncs, flushes, readbacks */
+    MAG_WALKER_PRESENT,    /* presenting a guest frame (swapchain acquire and present included) */
+    MAG_WALKER_PUMP,       /* the window's event pump and the settings window */
+    MAG_WALKER_STATE_COUNT
+};
+void mag_session_walker(enum MagWalkerState state);
+/* The display the game presents to: its refresh rate (0 when unknown), whether presents wait for
+ * the display's refresh (1 yes, 0 no, -1 unknown), and whether presents run on their own thread. */
+void mag_session_set_display(double refresh_hz, int vsync, int present_thread);
+/* Engine only. The primary display's refresh rate in Hz, 0 when unknown (src/mag_display_info.cpp). */
+double mag_display_refresh_hz(void);
+/* Engine only. Installs the guest probe (mag::session::set_guest_probe) that reads the runtime's
+ * guest PPU thread table (src/mag_stall_probe.cpp). */
+void mag_session_guest_probe_start(void);
 
 #ifdef __cplusplus
 }
@@ -227,6 +262,50 @@ struct HostShare {
     double other_pct() const { return cpu_pct > mag_pct ? cpu_pct - mag_pct : 0; }
 };
 
+/* Threads (docs/player-settings.md, "Threads and the RSX walker"). Guest PPU thread ids run from 1
+ * (the main thread) to guest_thread_ids; names are kept, cleaned, up to thread_names_kept. */
+constexpr size_t guest_thread_ids = 64, thread_names_kept = 48, thread_name_max = 31;
+constexpr size_t minute_top_threads = 2;  /* the busiest other guest PPU threads each minute names */
+/* A thread name for the summary: letters, digits, '_', '-' and '.', at most thread_name_max. */
+std::string thread_name(const char *name);
+
+/* One guest PPU thread, as the engine's probe sees it (src/mag_stall_probe.cpp). */
+struct GuestThread {
+    unsigned tid = 0;        /* 1 to guest_thread_ids */
+    std::string name;        /* the guest's name for it */
+    bool cpu_known = false;  /* its host thread's CPU time is known (Windows) */
+    uint64_t cpu_ns = 0;     /* that time, cumulative */
+};
+/* The guest's live PPU threads now. The engine installs one; tests install their own. */
+using GuestProbe = std::vector<GuestThread> (*)();
+void set_guest_probe(GuestProbe probe);
+
+/* Cumulative CPU readings of the threads the monitor follows, taken together once a second. */
+struct ThreadSample {
+    bool walker_known = false, main_known = false;
+    uint64_t walker_ns = 0, main_ns = 0;  /* the RSX walker's and the main guest PPU thread's CPU time */
+    std::vector<GuestThread> guests;      /* every live guest PPU thread */
+};
+
+/* A minute's thread CPU, each in percent of one CPU core (200 is two cores' worth); -1 when not
+ * known. `ppu` is every guest PPU thread but the main one; `rest` is MAG's own CPU time less the
+ * walker, the main thread and `ppu`: the SPU workers, the audio, network and render threads, and
+ * the other guest PPU threads where their time is not known. */
+struct ThreadShare {
+    bool seen = false;
+    double walker = -1, main = -1, ppu = -1, rest = -1;
+    std::vector<std::pair<int, double>> top;  /* the busiest of `ppu`: index into the names, share */
+};
+
+/* A minute of the RSX walker's loop: the share of its time in each MagWalkerState, in percent of
+ * the time it marked, and how many marks it made (one clock read each). */
+struct WalkerShare {
+    bool seen = false;
+    std::array<double, MAG_WALKER_STATE_COUNT> pct{};
+    uint64_t marks = 0;
+};
+const char *walker_state_name(int state);
+
 struct Minute {
     uint64_t index = 0;  /* minutes since the monitor started */
     uint64_t frames = 0;
@@ -239,6 +318,8 @@ struct Minute {
     HostShare host;                /* the computer's CPU over the minute */
     std::array<double, MAG_SESSION_PHASE_COUNT> phase_s{};  /* seconds in each phase */
     int map = -1;                  /* the map loaded at its end (Snapshot::maps), -1 before any */
+    ThreadShare threads;           /* the threads' CPU over the minute */
+    WalkerShare walker;            /* the RSX walker's loop over the minute */
     int phase() const;             /* the phase it spent the most time in */
 };
 /* "ok", "frames" (frame time high, network fine), "network" (frames fine, network gap) or "both". */
@@ -377,6 +458,13 @@ struct Snapshot {
     std::vector<MapLoad> map_loads;  /* when each map load began (the latest) */
     BuildInfo builds;
     SlowBuilds slow_builds[3];  /* slow_build_thresholds_us */
+    /* Threads: which CPU readings were seen, and the guest thread names the minutes index. */
+    bool threads_seen = false, walker_cpu = false, main_cpu = false, guest_cpu = false, walker_marked = false;
+    std::vector<std::string> thread_names;
+    /* The display (mag_session_set_display), when the engine said. */
+    bool display_seen = false;
+    double refresh_hz = 0;
+    int vsync = -1, present_thread = -1;
 };
 
 /* The counters, separate from the process-wide instance and the clock so the tests drive them. */
@@ -419,6 +507,13 @@ public:
     /* About once a second (the summary writer): closes the frame-rate window since the previous
      * tick and runs the drop detector on it. Off the frame clock's path. */
     void tick(uint64_t now_ns);
+    /* The threads' cumulative CPU readings at `now_ns`, once a second (the summary writer). */
+    void threads(const ThreadSample &sample, uint64_t now_ns);
+    /* The RSX walker's loop moves to `state` at `now_ns`: one thread (the walker) calls it, so
+     * plain relaxed loads and stores suffice. */
+    void walker(int state, uint64_t now_ns);
+    int walker_state() const { return walker_state_.load(std::memory_order_relaxed); }
+    void set_display(double refresh_hz, int vsync, int present_thread);
 
 private:
     /* The drop detector's state, all under rare_ and touched only by tick() and snapshot(). */
@@ -544,6 +639,32 @@ private:
     std::vector<Snapshot::MapLoad> map_loads_;
     int map_ = -1;
     uint64_t map_opened_ns_ = 0;  /* the latest opening of a map's archive */
+    /* The RSX walker's loop: written by the walker thread only. */
+    std::array<std::atomic<uint64_t>, MAG_WALKER_STATE_COUNT> walker_ns_{};
+    std::atomic<uint64_t> walker_marks_{0}, walker_last_ns_{0};
+    std::atomic<int> walker_state_{MAG_WALKER_OTHER};
+    /* Under rare_: the threads' readings, and each minute's starting point. */
+    std::array<uint64_t, MAG_WALKER_STATE_COUNT> minute_walker_base_{};
+    uint64_t minute_walker_marks_base_ = 0;
+    struct ThreadTotals {
+        uint64_t ns = 0, walker_ns = 0, main_ns = 0;
+        bool walker_known = false, main_known = false;
+    };
+    ThreadTotals threads_{}, minute_threads_base_{};
+    bool threads_seen_ = false, guest_cpu_ = false;
+    struct GuestSlot {
+        int name = -1;           /* index into thread_names_ */
+        bool live = false;
+        uint64_t last_ns = 0;    /* its latest cumulative CPU reading */
+        uint64_t minute_ns = 0;  /* its CPU time in the current minute */
+    };
+    std::array<GuestSlot, guest_thread_ids + 1> guests_{};  /* by guest thread id */
+    std::vector<std::string> thread_names_;
+    int thread_name_index(const std::string &name);  /* under rare_; -1 when the table is full */
+    void close_thread_minute(Minute &m);             /* under rare_: the threads' and walker's minute */
+    bool display_seen_ = false;
+    double refresh_hz_ = 0;
+    int vsync_ = -1, present_thread_ = -1;
 };
 
 /* For the stall reporter: the network's state now (Network::status), "" without network counters. */

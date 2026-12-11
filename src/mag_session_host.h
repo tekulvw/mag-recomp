@@ -11,7 +11,11 @@
  * - Linux: /proc/stat (the "cpu" line's busy and idle time, and procs_running, the threads ready
  *   to run now) and CLOCK_PROCESS_CPUTIME_ID.
  * - macOS: host_statistics(HOST_CPU_LOAD_INFO) and CLOCK_PROCESS_CPUTIME_ID; no runnable count.
- * - Windows: GetSystemTimes and GetProcessTimes; no runnable count. */
+ * - Windows: GetSystemTimes and GetProcessTimes; no runnable count.
+ *
+ * One thread's CPU time (the threads the monitor follows, src/mag_session_monitor.h): a thread
+ * takes a ThreadClock on itself, and any thread reads it later. Linux pthread_getcpuclockid, macOS
+ * thread_info(THREAD_BASIC_INFO), Windows GetThreadTimes on a duplicate of the thread's handle. */
 #include <cstdint>
 
 namespace mag::session::machine {
@@ -26,5 +30,16 @@ struct Sample {
 
 /* This computer's readings now. False (and ok false) when the system's counters cannot be read. */
 bool sample(Sample &out);
+
+/* A way to read one thread's CPU time from any thread. */
+struct ThreadClock {
+    bool ok = false;
+    uint64_t handle = 0;  /* the platform's: a clockid_t, a mach port or a HANDLE */
+};
+/* The calling thread's clock. Taken once; never released (the threads it is for live as long as
+ * the process). */
+ThreadClock this_thread_clock();
+/* That thread's CPU time (user and system), cumulative. False when it cannot be read. */
+bool thread_cpu_ns(const ThreadClock &clock, uint64_t &out);
 
 }  // namespace mag::session::machine
