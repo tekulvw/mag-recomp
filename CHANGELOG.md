@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.17.1](https://github.com/tekulvw/mag-recomp/compare/v0.17.0...v0.17.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **player:** ask unlinked players to link before the official server and stop endless sign-in retries ([#450](https://github.com/tekulvw/mag-recomp/issues/450)) ([83d71c2](https://github.com/tekulvw/mag-recomp/commit/83d71c2d508f4246754acb67aaec811550d350f1))
+* **player:** show the retail version in the game window title ([#452](https://github.com/tekulvw/mag-recomp/issues/452)) ([a66d6f3](https://github.com/tekulvw/mag-recomp/commit/a66d6f3ae9deaa17e6529306fb85c5c17add4a0c))
+
 ## [0.17.0](https://github.com/tekulvw/mag-recomp/compare/v0.16.0...v0.17.0) (2026-12-10)
 
 
