@@ -572,6 +572,12 @@ descriptor or the input streams *(observed)*.
 - `Vout` above 65,536 (indices must fit in 16 bits): refused.
 - Ring allocation not satisfiable after one refresh: refused before any effect.
 - Unknown mode word, flavour, group or configuration byte: refused.
+- Group 6, and the stream set with a tangent (configuration byte 0 `0x84`) with any group but 4:
+  refused. The original stops on both. The retail 2.12 build draws group 6 by a rule that is not
+  specified ([edge-geometry-job-v212.md](edge-geometry-job-v212.md)).
+- An output layout whose stride is wider than its declarations' extent (rounded up to 4 bytes):
+  refused. Every recorded layout is tight. With a wider stride the original leaves leftovers in
+  the uncovered bytes, or stops.
 
 Every refusal is counted per reason and reported by the implementation. Unsupported behaviour
 stays visible, never silently skipped.

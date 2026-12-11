@@ -794,8 +794,8 @@ The mode rejects diagnostic observer/store selections and movie-disable override
 Both fresh native receipts must bind the shared runtime-default header.
 
 The run remains an experimental 2.12 lab baseline, with explicit exceptions:
-controls/Rust input and the v1 native Edge adapter remain off because their title
-addresses are unported; the reviewed 2.12 runtime candidate is separately bound;
+controls/Rust input and native Edge geometry remain off (native Edge is linked into
+2.12 engines but runs only with `MAG_NATIVE_EDGEGEOM=1`); the reviewed 2.12 runtime candidate is separately bound;
 private HOME/gamedata, dummy audio with its clock, the isolated server identity
 and HTTP policy, and focused D1/OSK transport provide lab safety. Observe the
 owned OS window without enabling the old frame-dump path. Use the shared Mac
@@ -831,7 +831,8 @@ before a player build may select it.
 | --- | --- |
 | Voice (`MAG_VOICE`, [voice-chat.md](voice-chat.md)) | Accepted. It is the same HLE cellVoice service, and 2.12 imports the same thirteen voice functions. Push to talk needs the controls adapter: with `MAG_GAME_CONTROLS` it is on K as on v1.0, otherwise a 2.12 voice build is receive-only (and the lab modes). Off by default. The installer offers it for 2.12 on Windows and macOS (the v1.0 macOS voice path, unchanged); Linux 2.12 builds refuse it. 2.12 changed the relay group numbers and the talk-channel message number, so the server's relay needs its 2.12 numbering ([voice-chat-v212.md](voice-chat-v212.md)). A two-client 2.12 game run is still to come. |
 | Game controls, Rust input (`MAG_GAME_CONTROLS`, `MAG_INPUT_RUST`) | The explicit experimental installer target enables the adapter with managed Rust and a separate `mage_g-controls` lift prepared by `tools/v212_controls_hooks.py`, on Windows, Linux and macOS (whose desktop capture comes with MAG Settings, as on v1.0). `MAG_GAME_CONTROLS=0` at installer build time omits the adapter and Rust toolchain. macOS 2.12 controls are built from the same seams and table; they still need a live Mac game run. The [2.12 controls table and seams](native-controls.md) retain their documented platform/gameplay limits; HUD routes, aim assist and button prompts stay native. CMake's option remains off by default. Offline recipe checks do not establish live gameplay, authentication or performance acceptance. |
-| Native Edge geometry, render adapter and frontend | Rejected: address-bound. |
+| Native Edge geometry (`MAG_NATIVE_EDGEGEOM`, [native-edgegeom.md](native-edgegeom.md)) | Linked into installer engines with the payload-override seam in the prepared policy; off unless `MAG_NATIVE_EDGEGEOM=1`. 2.12's Edge geometry job is its own build (module `0x013C1880`, entry `0x15370`); it was qualified black-box against the v1.0 specification ([edge-geometry-job-v212.md](render-frontend/behavior/edge-geometry-job-v212.md)). Default-on waits for the 2.12 in-game gates and a Windows A/B. |
+| Render adapter and frontend | Rejected: address-bound. |
 | `MAG_EXTENSIONS`, v1 lift hooks | Rejected. |
 | `MAG_TRACE_FRONTEND` | Ported with its own 2.12 seam table (below). |
 

@@ -6,7 +6,7 @@ it natively from
 [render-frontend/behavior/edge-geometry-job.md](render-frontend/behavior/edge-geometry-job.md),
 under [the clean-room method](native-graphics-reimplementation-method.md).
 
-Installer builds link and enable the implementation by default on every host. Manual builds must
+Retail v1.0 installer builds link and enable the implementation by default on every host; retail 2.12 builds link it and keep it off (see [Retail 2.12](#retail-212)). Manual builds must
 link it explicitly; a linked build enables it by default. An explicit `MAG_NATIVE_EDGEGEOM=0` disables it on any host. An invocation it does not handle runs the lifted job unchanged.
 
 ## Building with it
@@ -58,12 +58,14 @@ nothing is set and the override is reached only through the lifted policy's payl
 
 ### Kinds and refusal reasons
 
-Admitted kinds: `index_only` (an empty output layout, any group), `instanced_wind` (group 0),
+Admitted kinds: `index_only` (an empty output layout, any group but 6), `instanced_wind` (group 0),
 `wind` (group 3), `ripple` (group 4) and `skinned` (groups 7 and 11; normals and tangents are
 also turned by the object's rotation and scale). The group and a non-empty output layout select what is produced, and the mode
 word and flavour select culling only. Group 3 with produced vertices is therefore the wind under
 mode `0x28` (two-sided) and under `0x08`/`0x0A` (back-face culled) alike. Produced vertices the specification does
-not cover are refused with `kind`.
+not cover are refused with `kind`. Group 6 is refused with `kind`: v1.0 stops on it and 2.12 draws
+it by an unspecified rule. An output layout whose stride is wider than its declarations is
+refused with `output_format`.
 
 | Reason | Meaning |
 | --- | --- |
@@ -114,6 +116,30 @@ the lifted job alone.
 - The core is compiled without floating-point contraction. The facing rule must see an exact
   zero area for coincident screen positions.
 
+## Retail 2.12
+
+Retail 2.12 carries its own build of this job: module `0x013C1880`, image `0x1B1F0` bytes, entry
+`0x15370`. Its dispatching policy is the same bytes as v1.0. The module was qualified black-box
+against the v1.0 specification, and its behaviour contract is unchanged inside the admitted set:
+[edge-geometry-job-v212.md](render-frontend/behavior/edge-geometry-job-v212.md). A build compiled
+with `MAG_RETAIL_V212` checks the 2.12 identity instead of v1.0's, and never admits the other
+target's module or entry.
+
+- **Building.** The 2.12 installer recipe applies `tools/payload_override_hooks.py` to the
+  prepared SPU directory (`generated/retail-v2.12/spu-original`) right after
+  `tools/v212_spu_prepare.py`, and links the job into the engine (`-DMAG_NATIVE_EDGEGEOM=ON`). The
+  tool recognises a 2.12 preparation by its receipt's target and pins that lift's payload
+  function. `v212_spu_prepare.py --check` still accepts the directory, because the tool updates
+  the receipt's output identity.
+- **Off by default.** `mag_runtime_defaults.h` sets no `MAG_NATIVE_EDGEGEOM` default for 2.12 on
+  any host. A 2.12 engine runs the lifted job unless the environment sets `MAG_NATIVE_EDGEGEOM=1`;
+  every other variable above works as on v1.0. Under the native SPURS job manager (the Windows and
+  Linux default) the job is offered through the native policy modules' payload hook. Elsewhere it
+  is offered through the policy lift's seam.
+- **A/B.** One binary, `MAG_NATIVE_EDGEGEOM=0` against `MAG_NATIVE_EDGEGEOM=1`, interleaved. Add
+  `MAG_NATIVE_EDGEGEOM_STATS=1` to the native arm to log the refusal census. Making it the 2.12
+  default waits for that A/B and the gates in the 2.12 document.
+
 ## Verification
 
 ### Synthetic tests
@@ -124,8 +150,10 @@ Linux, macOS and Windows.
 - The core fixture checks the specification's vectors ET-1 to ET-10 and the vectors of the codec
   and deformation specifications (normals, rebased halves, wave, GZ-1, GZ-3, NI-1, NI-3, SK-1, SK-2,
   SK-7), plus near-plane, continuation-slot, group-11 and refusal cases.
-- The shim fixture runs against a stand-in job manager and MFC. It checks:
-  - identity against the runtime's residency records;
+- The shim fixture runs against a stand-in job manager and MFC, built once for each retail target
+  (with `MAG_RETAIL_V212` for 2.12). It checks:
+  - identity against the runtime's residency records, and that the other retail target's module
+    and entry are refused;
   - the service calls and their order, with SPURS policy contexts that are not RUNNING;
   - that refusals leave the entry registers and every buffer byte untouched;
   - the ring retry and refresh;
