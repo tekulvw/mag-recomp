@@ -26,11 +26,15 @@
  *   constant) in its second, third or fourth word is followed by a 16-byte constant; the one
  *   with bit 0 of its first word set ends the program.
  * - Loose shader files (.vbin, .fbin, .sho) carry programs behind the same two header forms.
+ * - Retail 2.12 adds patch archives (HDD USRDIR/patches, applied in their requires/provides
+ *   order). Their members are named like main.psarc's ("/run/mag/ps3/..."), and a member a later
+ *   archive also has is the later archive's: the game reads the newest copy of each name.
  *
  * Nothing here is game data: it finds programs in bytes it is given. */
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -51,6 +55,7 @@ struct ScanStats {
     size_t effects_skipped = 0;  /* records whose techniques could not all be found */
     size_t techniques = 0;
     size_t loose_files = 0;      /* loose shader files with at least one program */
+    size_t replaced = 0;         /* candidate members skipped because a later archive has them */
     size_t vertex = 0, fragment = 0;  /* programs found, before de-duplication */
 };
 
@@ -91,10 +96,14 @@ private:
     std::vector<std::string> names_;
 };
 
+/* A member name as compared across archives: with one leading '/'. */
+std::string member_key(const std::string &name);
+
 /* Every program in one archive: the effect records of its .zrb members and, with `loose`, its
- * .vbin, .fbin and .sho members. */
+ * .vbin, .fbin and .sho members. Members whose member_key is in `replaced` (those a later
+ * archive overrides) are skipped. */
 bool scan_archive(const Psarc &archive, bool loose, std::vector<Program> &out, ScanStats &stats,
-                  std::string &error);
+                  std::string &error, const std::set<std::string> *replaced = nullptr);
 
 /* Drops exact duplicates (same stage, bytes and control word), keeping the first. */
 void unique_programs(std::vector<Program> &programs);

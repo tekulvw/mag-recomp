@@ -63,6 +63,7 @@ def vp_mov(inp, out, end):
 
 
 VP = vp_mov(0, 0, False) + vp_mov(8, 7, True)          # position and TC0
+VP_TC = vp_mov(8, 7, True)                              # TC0 only: another vertex program
 FP_TWO_UNITS = fp_tex(0, False) + fp_tex(14, True)      # samples units 0 and 14
 FP_CONST = fp_mov_const(True)                           # an inline constant, no texture
 
@@ -297,6 +298,78 @@ class ShaderWarmTests(unittest.TestCase):
             self.assertTrue((cache / '0123456789abcdef.spv').exists())
             self.assertEqual((cache / 'shader-warm.txt').read_text().split(), current)
             self.assertFalse([p for p in os.listdir(cache) if 'work' in p], 'the work files are removed')
+
+    def overlay_game(self, root):
+        """A 2.12-like layout: disc archives, then two patch archives that each replace the disc's
+        global_common.zrb (the newer one wins) and carry a non-resource member."""
+        game = pathlib.Path(root) / 'disc/PS3_GAME'
+        base = game / 'USRDIR/run/mag/ps3'
+        base.mkdir(parents=True)
+        (base / 'game.psarc.sdat').write_bytes(psarc([
+            ('/run/mag/ps3/global_resources/global_shaders.zrb', resource_block([effect_record([(VP, FP_CONST, 0x02)])]))]))
+        (base / 'main.psarc').write_bytes(psarc([
+            ('/run/mag/ps3/global_resources/global_common.zrb', resource_block([effect_record([(VP, FP_TWO_UNITS, 0x40)])]))]))
+        patches = pathlib.Path(root) / 'patches'
+        patches.mkdir()
+        older, newer = patches / 'patch_r0_1.psarc', patches / 'patch_r1_2.psarc'
+        older.write_bytes(psarc([('/patch.xml', b'<patch/>'), ('/run/mag/ps3/global_resources/global_common.zrb',
+                                 resource_block([effect_record([(VP_TC, FP_CONST, 0x40)])]))]))
+        # Named without the leading slash: the same member.
+        newer.write_bytes(psarc([('/patch.xml', b'<patch/>'), ('run/mag/ps3/global_resources/global_common.zrb',
+                                 resource_block([effect_record([(VP_TC, FP_CONST, 0x02)])]))]))
+        return game, older, newer
+
+    def test_overlays_replace_older_members(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as cache:
+            game, older, newer = self.overlay_game(root)
+
+            def dry(*overlays):
+                args = [a for o in overlays for a in ('--overlay', str(o))]
+                result = subprocess.run([str(self.tool), '--game', str(game), *args, '--cache', cache, '--dry-run'],
+                                        capture_output=True, text=True, timeout=120)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                return result.stdout
+
+            # The disc alone: VP and FP_CONST at 16-bit exports (2 texts), VP and FP_TWO_UNITS (4).
+            self.assertIn('3 programs (1 vertex, 2 fragment), 7 texts', dry())
+            # The older patch replaces main.psarc's member: VP_TC and FP_CONST at 32-bit exports.
+            out = dry(older)
+            self.assertIn('4 programs (2 vertex, 2 fragment), 5 texts', out)
+            self.assertIn('[shader-warm] 1 overlay archives; 1 older members replaced', out)
+            # The newer one replaces both: only its FP_CONST at 16-bit exports, already in the disc's.
+            out = dry(older, newer)
+            self.assertIn('3 programs (2 vertex, 1 fragment), 4 texts', out)
+            self.assertIn('[shader-warm] 2 overlay archives; 2 older members replaced', out)
+            missing = subprocess.run([str(self.tool), '--game', str(game), '--overlay', str(game / 'none.psarc'),
+                                      '--cache', cache], capture_output=True, text=True, timeout=60)
+            self.assertEqual(missing.returncode, 1)
+            self.assertIn('[shader-warm] failed: none.psarc:', missing.stdout)
+
+    def test_sets_keep_their_own_manifests(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as cache:
+            game, older, newer = self.overlay_game(root)
+            cache = pathlib.Path(cache)
+            v212 = [str(self.tool), '--game', str(game), '--overlay', str(older), '--overlay', str(newer),
+                    '--set', 'retail-v2.12', '--cache', str(cache)]
+            dry = subprocess.run(v212 + ['--dry-run'], capture_output=True, text=True, timeout=120).stdout
+            current = sorted(l[:16] for l in dry.splitlines() if re.fullmatch(r'[0-9a-f]{16}\.spv', l))
+            shared, stale = 'eeeeeeeeeeeeeeee', 'ffffffffffffffff'
+            for name in (shared, stale):
+                (cache / (name + '.spv')).write_bytes(b'from an older warm-up')
+            # The v1.0 warm-up still names `shared`; only the 2.12 set named `stale`.
+            (cache / 'shader-warm.txt').write_text(shared + '\n')
+            (cache / 'shader-warm-retail-v2.12.txt').write_text(shared + '\n' + stale + '\n')
+            result = subprocess.run(v212, capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertRegex(result.stdout, r'4 texts: .* 1 stale files removed')
+            self.assertTrue((cache / (shared + '.spv')).exists(), "another set's manifest keeps its names")
+            self.assertFalse((cache / (stale + '.spv')).exists())
+            self.assertEqual((cache / 'shader-warm.txt').read_text(), shared + '\n')
+            self.assertEqual((cache / 'shader-warm-retail-v2.12.txt').read_text().split(), current)
+            for bad in ('', '../x', 'Retail', 'a/b'):
+                result = subprocess.run([str(self.tool), '--game', str(game), '--set', bad, '--dry-run'],
+                                        capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, 2, bad)
 
     def test_switch_and_missing_game(self):
         env = {k: v for k, v in os.environ.items() if k not in ('PS3RECOMP_SPIRV_CACHE', 'LOCALAPPDATA')}

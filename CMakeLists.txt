@@ -805,10 +805,11 @@ endif()
 
 # The shader cache warm-up (docs/shader-warm.md): finds the game's RSX programs in the player's
 # archives and has this same runtime translate them into the SPIR-V cache, so the files carry the
-# engine's translator key and glslang version. Vulkan engine builds only; not built by default
-# (the installer builds it after MagRecomp). Only the runtime's decompilers, text builders,
-# translator and SDATA reader are linked in.
-if(NOT MAG_RETAIL_V212 AND PS3RECOMP_RSX_VULKAN AND MAG_IMAGE STREQUAL "mage_g" AND EXISTS "${PS3RECOMP_DIR}/libs/video/rsx_shader_prewarm.h")
+# engine's translator key and glslang version. Vulkan engine builds only, retail v1.0 and 2.12
+# (2.12 passes its HDD patch archives as overlays); not built by default (the installer builds it
+# after MagRecomp). Only the runtime's decompilers, text builders, translator and SDATA reader are
+# linked in.
+if(PS3RECOMP_RSX_VULKAN AND MAG_IMAGE STREQUAL "mage_g" AND EXISTS "${PS3RECOMP_DIR}/libs/video/rsx_shader_prewarm.h")
     add_executable(MagShaderWarm EXCLUDE_FROM_ALL
         src/mag_shader_warm.cpp src/mag_shader_programs.cpp src/player_inflate.cpp)
     target_include_directories(MagShaderWarm PRIVATE
