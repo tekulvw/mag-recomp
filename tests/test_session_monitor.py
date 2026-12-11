@@ -94,6 +94,10 @@ class SessionMonitorTests(unittest.TestCase):
             self.assertIsNotNone(bench)
             print(f'\nsession monitor hot path: {bench[1]} ns per frame, {bench[2]} ns with the clock read, '
                   f'{bench[3]} ns per socket call')
+            walker = re.search(r'walker_mark_ns=([\d.]+) walker_ns=([\d.]+) thread_cpu_read_ns=([\d.]+)', result.stdout)
+            self.assertIsNotNone(walker)
+            print(f'RSX walker mark: {walker[1]} ns, {walker[2]} ns with the clock read; '
+                  f'one thread CPU reading: {walker[3]} ns')
 
             model = json.loads((scratch / 'model.json').read_text())
             self.assertEqual(model['schema_version'], 1)
@@ -167,9 +171,30 @@ class SessionMonitorTests(unittest.TestCase):
             self.assertIn('fps_drops', model)
             self.assertNotIn('frozen', model)
 
+            # Threads and the RSX walker (tests/session_monitor.cpp, threads_and_walker()).
+            threads = json.loads((scratch / 'threads.json').read_text())
+            self.assertEqual(threads['threads']['names'], ['main', 'RenderThread', 'Audio_Mixer', 'Loader', 'Streamer'])
+            minute = threads['minutes'][0]
+            self.assertEqual(minute['cpu'], {'walker': 90.0, 'main': 60.0, 'ppu': 70.2, 'rest': 179.8, 'top': [[1, 50.0], [3, 10.2]]})
+            self.assertEqual(sum(v for k, v in minute['walker'].items() if k != 'marks'), 100.0)
+            self.assertEqual(threads['display'], {'available': True, 'refresh_hz': 143.9, 'vsync': True, 'present_thread': False})
+            self.assertEqual(model['threads'], {'available': False})
+            self.assertEqual(model['display'], {'available': False})
+
+            # What slow frames were doing (tests/session_monitor.cpp, slow_frame_states()).
+            states = json.loads((scratch / 'states.json').read_text())['slow_frame_states']
+            self.assertEqual((states['available'], states['frames'], states['looked'], len(states['kept'])), (True, 16, 15, 12))
+            worst = states['kept'][0]
+            self.assertEqual((worst['ms'], worst['phase'], worst['look_ms'], worst['walker'], worst['threads']), (520, 'match', 200, 'present', 4))
+            self.assertEqual(worst['ppu'][0], [0, 'sys_lwcond_queue_wait'])
+            self.assertEqual(model['slow_frame_states'], {'available': False})
+
             live = json.loads((scratch / 'session-engine.json').read_text())
             self.assertEqual((live['role'], live['state'], live['ending']), ('engine', 'ended', 'window_closed'))
-            self.assertEqual(live['frames']['count'], 4)
+            self.assertEqual(live['slow_frame_states']['looked'], 1)
+            self.assertTrue(live['threads']['walker_states'])
+            self.assertEqual(live['display']['refresh_hz'], 60.0)
+            self.assertEqual(live['frames']['count'], 5)  # five presents 2 ms apart, then one 450 ms later
             self.assertEqual(live['maps'], {'available': False})
             self.assertFalse(list(scratch.glob('*.tmp')))
 
@@ -254,6 +279,21 @@ class SessionMonitorTests(unittest.TestCase):
         self.assertIn('mag_session_monitor_start(', main)
         present = main[main.index('static void present_guest_frame'):main.index('static DWORD WINAPI frame_clock')]
         self.assertIn('mag_session_frame_presented();', present)
+        self.assertIn('mag_session_walker(MAG_WALKER_PRESENT);', present)
+        # The frame clock thread is the walker: it registers, and marks each part of its loop.
+        clock = main[main.index('static DWORD WINAPI frame_clock'):main.index('int main(int argc')]
+        self.assertIn('mag_session_register_thread(MAG_SESSION_THREAD_WALKER);', clock)
+        for state in ('IDLE', 'FIFO', 'PUMP', 'OTHER', 'PRESENT'):
+            self.assertIn(f'mag_session_walker(MAG_WALKER_{state});', clock)
+        self.assertLess(clock.index('mag_session_walker(MAG_WALKER_IDLE);'), clock.index('cellGcm_fifo_kick_wait(4);'))
+        # ppu_run's thread is the guest's main PPU thread, on every path to it.
+        entry = main[main.index('int main(int argc'):]
+        self.assertEqual(entry.count('mag_session_register_thread(MAG_SESSION_THREAD_PPU_MAIN);'), 2)
+        self.assertIn('mag_session_guest_probe_start();', entry)
+        self.assertIn('mag_session_set_display(mag_display_refresh_hz()', entry)
+        cmake = (ROOT / 'CMakeLists.txt').read_text()
+        self.assertIn('src/mag_display_info.cpp', cmake)
+        self.assertIn('"-framework CoreGraphics"', cmake)
         # The window-close path ends with _Exit, which skips atexit: the final summary is written first.
         close = main[main.index('if (pump_result != 0)'):]
         self.assertLess(close.index('mag_session_monitor_finish("window_closed")'), close.index('_Exit(0)'))

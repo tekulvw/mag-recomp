@@ -239,6 +239,27 @@ def stage_inputs(config, installation, workspace, token):
     return counts
 
 
+def shader_warm_inputs(workspace):
+    """MagShaderWarm's game arguments (docs/shader-warm.md): the staged disc's archives, the HDD
+    patch archives over them in the trusted profile's dependency order (a later archive's member
+    wins, as in the game), and the 2.12 set, whose manifest keeps a v1.0 warm-up from pruning its
+    names in a shared cache folder."""
+    profile = _json(workspace / INSTALL_PROFILE)
+    installation = workspace / INSTALL
+    try:
+        names = [entry['name'] for entry in profile['patches']]
+        for name in names:
+            relative_path(name)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise InstallerError(f'The trusted 2.12 installation profile lists no usable patch archives: {exc}') from exc
+    if not names:
+        raise InstallerError('The trusted 2.12 installation profile lists no patch archives')
+    arguments = ['--game', str(contained(installation, 'disc/PS3_GAME')), '--set', TARGET]
+    for name in names:
+        arguments += ['--overlay', str(contained(installation, (UPDATE_USRDIR / 'patches' / name).as_posix()))]
+    return arguments
+
+
 def build_stages(config, workspace, sdk, script, command, cmake_options):
     validate_options(config)
     generated = workspace / GENERATED

@@ -217,6 +217,8 @@ static void builds(const char *scratch) {
           std::string::npos);  // the totals
     CHECK(dj.find("{\"up_to\": \"larger\", \"uploads\": 2, \"mb\": 12.0}") != std::string::npos);
     CHECK(dj.find("\"upload_mb\": 40.00, \"new\": 10, \"changed\": 30") != std::string::npos);  // the hitch
+    CHECK(dj.find("\"gpu_wait\": {\"n\": 12, \"ms\": 70.0}") != std::string::npos);  // the minute's GPU slot waits
+    CHECK(summary_json(s).find("\"gpu_wait\"") == std::string::npos);                // version 1: none
     // Without the runtime's counters a summary says so, and its hitches carry no builds.
     Monitor plain(0);
     uint64_t u = 1;
@@ -921,6 +923,10 @@ static void match_context() {
         NEAR(s.map_loads[0].at_s, 100, 0.1);
         CHECK(s.maps[size_t(s.map_loads[0].map)] == "mag_canal_final");
         CHECK(s.maps[size_t(s.map_loads[1].map)] == "mag_kennicott_final" && s.map_loads[2].map == s.map_loads[1].map);
+        // Load times: to the local player on foot; the last load never got there.
+        CHECK(s.map_loads[0].s > 40 && s.map_loads[0].s < 46);  // twenty openings about 2 s apart
+        NEAR(s.map_loads[1].s, 30, 0.1);
+        CHECK(s.map_loads[2].s < 0);
     }
     CHECK(s.loading_slow[3] == 4);  // the four 700 ms frames of the canal load; not the 300 ms frame on foot
     bool on_foot = false;
@@ -937,7 +943,7 @@ static void match_context() {
         CHECK(s.minutes[6].phase() == MAG_SESSION_PHASE_MATCH && s.maps[size_t(s.minutes[6].map)] == "mag_kennicott_final");
     }
     const std::string json = summary_json(s);
-    CHECK(json.find("\"maps\": {\"available\": true, \"loads\": [{\"at_s\": 100.0, \"map\": \"mag_canal_final\"}") != std::string::npos);
+    CHECK(json.find("\"maps\": {\"available\": true, \"loads\": [{\"at_s\": 100.0, \"map\": \"mag_canal_final\", \"s\": 4") != std::string::npos);
     CHECK(json.find("{\"minute\": 3, \"phase\": \"match\", \"map\": \"mag_canal_final\"") != std::string::npos);
     CHECK(json.find("\"phase\": \"match\", \"map\": \"mag_canal_final\", \"builds\"") != std::string::npos ||
           json.find("\"phase\": \"match\", \"map\": \"mag_canal_final\"}") != std::string::npos);
@@ -1027,6 +1033,238 @@ static void host_cpu() {
     std::printf("[session_monitor] host cpus=%u runnable=%d process_ms=%.1f\n", b.cpus, b.runnable, double(b.process_ns) / 1e6);
 }
 
+// What a slow frame was doing: the watcher's look at a frame due 200 ms, kept when the frame ends
+// at 250 ms or more; and a map load's time and builds.
+static void slow_frame_states(const char *scratch) {
+    auto guest = [](unsigned tid, const char *name, const char *state) {
+        GuestThread g;
+        g.tid = tid;
+        g.name = name;
+        g.state = state;
+        return g;
+    };
+    const std::vector<GuestThread> guests = {guest(7, "Streamer", "sys_fs_read"), guest(1, "main", "sys_lwcond_queue_wait"),
+                                             guest(2, "RenderThread", ""), guest(3, "Audio", "cellAudio Port;x")};
+    Monitor m(0);
+    m.set_states_watched();
+    m.set_default_phase(MAG_SESSION_PHASE_MATCH);
+    uint64_t t = 1;
+    m.frame(t);
+    auto steady = [&](uint64_t until_ms) { while (t < until_ms * ms) { t += 10 * ms; m.frame(t); } };
+    // A frame due for 410 ms, out of boot (loading) and in a match: the watcher looks at 200 ms.
+    steady(70000);
+    m.walker(MAG_WALKER_PRESENT, t);
+    CHECK(!m.look_due(t + 150 * ms) && m.look_due(t + 200 * ms));
+    m.look(guests, t + 210 * ms);
+    CHECK(!m.look_due(t + 260 * ms));  // one look per frame
+    t += 410 * ms;
+    m.frame(t);
+    // A 300 ms frame nobody looked at, and a 220 ms one that was looked at: neither is kept.
+    steady(71000);
+    t += 300 * ms;
+    m.frame(t);
+    steady(72000);
+    m.look(guests, t + 200 * ms);
+    t += 220 * ms;
+    m.frame(t);
+    // Fourteen more looked-at frames, 260 to 520 ms: only the longest states_kept stay.
+    for (int i = 0; i < 14; ++i) {
+        steady(73000 + 1000 * uint64_t(i));
+        m.look(guests, t + 200 * ms);
+        t += (260 + 20 * uint64_t(i)) * ms;
+        m.frame(t);
+    }
+    const Snapshot s = m.snapshot(t);
+    CHECK(s.states_watched && s.state_frames == 16 && s.state_looked == 15);
+    CHECK(s.states.size() == states_kept);
+    if (s.states.size() == states_kept) {
+        const FrameStates &worst = s.states[0];
+        NEAR(worst.ms, 520, 0.1);
+        CHECK(!worst.loading && worst.phase == MAG_SESSION_PHASE_MATCH && worst.ppu_total == 4 && worst.ppu.size() == 4);
+        CHECK(s.thread_names[size_t(worst.ppu[0].name)] == "main" && worst.ppu[0].state == "sys_lwcond_queue_wait");
+        CHECK(worst.ppu[1].state == "guest" && worst.ppu[2].state == "cellAudio_Port_x" && worst.ppu[3].state == "sys_fs_read");
+        NEAR(worst.look_ms, 200, 0.1);
+        bool found = false;  // the 410 ms frame, with the walker presenting
+        for (const FrameStates &f : s.states)
+            if (std::fabs(f.ms - 410) < 0.1) { found = true; CHECK(f.walker == MAG_WALKER_PRESENT); NEAR(f.look_ms, 210, 0.1); }
+        CHECK(found);
+        for (size_t i = 1; i < s.states.size(); ++i) CHECK(s.states[i - 1].ms >= s.states[i].ms);
+    }
+    const std::string json = summary_json(s);
+    CHECK(json.find("\"slow_frame_states\": {\"available\": true, \"frames\": 16, \"looked\": 15, \"kept\": [") != std::string::npos);
+    CHECK(json.find("\"ms\": 520, \"phase\": \"match\", \"look_ms\": 200, \"walker\": \"present\", \"threads\": 4, \"ppu\": [[0, "
+                    "\"sys_lwcond_queue_wait\"], [1, \"guest\"], [2, \"cellAudio_Port_x\"], [3, \"sys_fs_read\"]]}") != std::string::npos);
+    std::ofstream(std::string(scratch) + "/states.json") << json;
+    // Boot frames are loading: kept after every frame outside loading.
+    Monitor boot(0);
+    boot.set_states_watched();
+    uint64_t b = 1;
+    boot.frame(b);
+    b += 10 * ms; boot.frame(b);
+    boot.look(guests, b + 200 * ms);
+    b += 900 * ms; boot.frame(b);
+    b += 70000 * ms; boot.frame(b);  // a 70 s frame: past the boot, outside a match: a loading screen
+    for (uint64_t i = 0; i < 3; ++i) { b += 10 * ms; boot.frame(b); }
+    boot.set_phase(MAG_SESSION_PHASE_MATCH, b);
+    for (uint64_t i = 0; i < 3; ++i) { b += 10 * ms; boot.frame(b); }
+    boot.look(guests, b + 200 * ms);
+    b += 300 * ms; boot.frame(b);
+    const Snapshot bs = boot.snapshot(b);
+    CHECK(bs.states.size() == 2 && !bs.states[0].loading && bs.states[1].loading && bs.states[1].ms > bs.states[0].ms);
+    // Without the watcher the summary says so.
+    Monitor plain(0);
+    CHECK(summary_json(plain.snapshot(1)).find("\"slow_frame_states\": {\"available\": false}") != std::string::npos);
+
+    // A map load's time and builds: the archive opens in the menu, the player is on foot 25 s later.
+    Monitor maps(0);
+    BuildInfo info;
+    info.available = true;
+    info.version = 2;
+    info.totals.pipelines = 10;
+    maps.build_info(info);
+    maps.set_default_phase(MAG_SESSION_PHASE_MENU);
+    maps.frame(1);
+    maps.file_opened("/dev_bdvd/PS3_GAME/USRDIR/run/mag/ps3/levels/mag_canal_final.psarc", 5000 * ms);
+    info.totals.pipelines = 250;
+    info.totals.pipeline_ns = 4000 * ms;
+    info.totals.translations = 80;
+    maps.build_info(info);
+    maps.set_phase(MAG_SESSION_PHASE_MATCH, 30000 * ms);
+    const std::string mj = summary_json(maps.snapshot(31000 * ms));
+    CHECK(mj.find("\"loads\": [{\"at_s\": 5.0, \"map\": \"mag_canal_final\", \"s\": 25.0, \"build_ms\": 4000, \"shaders\": 80, "
+                  "\"pipelines\": 240}]") != std::string::npos);
+}
+
+// Threads and the RSX walker: each minute's CPU per thread and the walker loop's split, from
+// synthetic cumulative readings; and this computer's per-thread CPU clock.
+static void threads_and_walker(const char *scratch) {
+    CHECK(thread_name("Main Thread/1") == "Main_Thread_1" && thread_name("") == "unnamed" && thread_name(nullptr) == "unnamed");
+    CHECK(thread_name(std::string(80, 'x').c_str()).size() == thread_name_max);
+    Run r;
+    r.host = true;  // MAG at 25% of 16 CPUs: 400% of one core
+    ThreadSample sample;
+    sample.walker_known = sample.main_known = true;
+    // Guest PPU threads: main (its CPU comes from its own clock), a renderer at half a core, audio
+    // at a tenth, and a loader that starts 30 s in at a fifth.
+    auto guest = [](unsigned tid, const char *name, uint64_t cpu) {
+        GuestThread g;
+        g.tid = tid;
+        g.name = name;
+        g.cpu_known = tid != 1;
+        g.cpu_ns = tid != 1 ? cpu : 0;
+        return g;
+    };
+    uint64_t render = 3000 * ms, audio = 700 * ms, loader = 0;  // time they had used before the first reading
+    for (int second = 1; second <= 60; ++second) {
+        // The walker's loop over this second: 100 ms waiting, 700 walking the FIFO, 150 presenting, 50 pumping.
+        const uint64_t from = r.t;
+        r.m.walker(MAG_WALKER_IDLE, from);
+        r.m.walker(MAG_WALKER_FIFO, from + 100 * ms);
+        r.m.walker(MAG_WALKER_PRESENT, from + 800 * ms);
+        r.m.walker(MAG_WALKER_PUMP, from + 950 * ms);
+        r.at(100, 1);
+        r.m.walker(MAG_WALKER_IDLE, r.t);  // closes the pump segment at the second's end
+        sample.walker_ns += 900 * ms;      // 90% of a core
+        sample.main_ns += 600 * ms;        // 60%
+        render += 500 * ms;
+        audio += 100 * ms;
+        if (second > 30) loader += 200 * ms;
+        sample.guests = {guest(1, "main", 0), guest(2, "RenderThread", render), guest(3, "Audio Mixer", audio)};
+        if (second > 30) sample.guests.push_back(guest(5, "Loader", loader));
+        r.m.threads(sample, r.t);
+    }
+    const Snapshot s = r.snap();
+    CHECK(s.threads_seen && s.walker_cpu && s.main_cpu && s.guest_cpu && s.walker_marked);
+    CHECK(s.thread_names.size() == 4);
+    CHECK(!s.minutes.empty());
+    if (!s.minutes.empty()) {
+        const ThreadShare &t = s.minutes[0].threads;
+        CHECK(t.seen);
+        NEAR(t.walker, 90, 0.01);
+        NEAR(t.main, 60, 0.01);
+        // The first reading is the baseline: 59 s of the renderer and audio, 30 of the loader.
+        NEAR(t.ppu, 50 + 10 + 20.0 * 30 / 59, 0.01);
+        NEAR(t.rest, 400 - 90 - 60 - (60 + 20.0 * 30 / 59), 0.01);
+        CHECK(t.top.size() == 2);
+        if (t.top.size() == 2) {
+            CHECK(s.thread_names[size_t(t.top[0].first)] == "RenderThread" && s.thread_names[size_t(t.top[1].first)] == "Loader");
+            NEAR(t.top[0].second, 50, 0.01);
+        }
+        const WalkerShare &w = s.minutes[0].walker;
+        CHECK(w.seen && w.marks == 60 * 5);
+        NEAR(w.pct[MAG_WALKER_IDLE], 10, 0.01);
+        NEAR(w.pct[MAG_WALKER_FIFO], 70, 0.01);
+        NEAR(w.pct[MAG_WALKER_PRESENT], 15, 0.01);
+        NEAR(w.pct[MAG_WALKER_PUMP], 5, 0.01);
+        NEAR(w.pct[MAG_WALKER_OTHER], 0, 0.01);
+    }
+    // A thread id reused by another thread, and a minute where the guests' CPU is not known.
+    for (int second = 61; second <= 121; ++second) {
+        r.at(100, 1);
+        sample.walker_ns += 500 * ms;
+        sample.main_ns += 600 * ms;
+        render += 500 * ms;
+        sample.guests = {guest(1, "main", 0), guest(2, "RenderThread", render), guest(5, "Streamer", (second - 60) * 300 * ms)};
+        r.m.threads(sample, r.t);
+    }
+    Snapshot two = r.snap();
+    CHECK(two.minutes.size() >= 2);
+    if (two.minutes.size() >= 2) {
+        const ThreadShare &t = two.minutes[1].threads;
+        NEAR(t.walker, 50, 0.01);
+        NEAR(t.ppu, 50 + 30, 0.6);  // the Streamer's first second counts in full
+        CHECK(t.top.size() == 2 && two.thread_names[size_t(t.top[1].first)] == "Streamer");
+        CHECK(!two.minutes[1].walker.seen);  // the walker marked nothing this minute
+    }
+    r.m.set_display(143.9, 1, 0);
+    two = r.snap();
+    const std::string json = summary_json(two);
+    CHECK(json.find("\"threads\": {\"available\": true, \"walker_cpu\": true, \"main_cpu\": true, \"guest_cpu\": true, "
+                    "\"walker_states\": true, \"names\": [\"main\", \"RenderThread\", \"Audio_Mixer\", \"Loader\", \"Streamer\"]}") !=
+          std::string::npos);
+    CHECK(json.find("\"cpu\": {\"walker\": 90.0, \"main\": 60.0, \"ppu\": 70.2, \"rest\": 179.8, \"top\": [[1, 50.0], [3, 10.2]]}") !=
+          std::string::npos);
+    CHECK(json.find("\"walker\": {\"other\": 0.0, \"idle\": 10.0, \"fifo\": 70.0, \"present\": 15.0, \"pump\": 5.0, \"marks\": 300}") !=
+          std::string::npos);
+    CHECK(json.find("\"display\": {\"available\": true, \"refresh_hz\": 143.9, \"vsync\": true, \"present_thread\": false}") !=
+          std::string::npos);
+    std::ofstream(std::string(scratch) + "/threads.json") << json;
+    // Without readings: no thread section, no per-minute keys.
+    Run plain;
+    plain.at(100, 70);
+    const std::string none = summary_json(plain.snap());
+    CHECK(none.find("\"threads\": {\"available\": false}") != std::string::npos && none.find("\"cpu\": {") == std::string::npos);
+    CHECK(none.find("\"display\": {\"available\": false}") != std::string::npos && none.find("\"walker\": {") == std::string::npos);
+    // Only some readings: the walker's, and guests without CPU (macOS, Linux): no ppu, no top.
+    Run some;
+    ThreadSample partial;
+    partial.walker_known = true;
+    for (int second = 1; second <= 61; ++second) {
+        some.at(100, 1);
+        partial.walker_ns += 250 * ms;
+        partial.guests = {guest(1, "main", 0)};
+        partial.guests[0].cpu_known = false;
+        some.m.threads(partial, some.t);
+    }
+    const Snapshot p = some.snap();
+    CHECK(!p.minutes.empty() && p.minutes[0].threads.seen && p.minutes[0].threads.ppu < 0 && p.minutes[0].threads.main < 0);
+    CHECK(summary_json(p).find("\"cpu\": {\"walker\": 25.0}") != std::string::npos);  // no host readings: no rest
+
+    // This computer: a thread's own clock moves while it works, and another thread can read it.
+    machine::ThreadClock self = machine::this_thread_clock();
+    uint64_t before = 0, after = 0;
+    CHECK(self.ok && machine::thread_cpu_ns(self, before));
+    volatile double sink = 0;
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(40);
+    while (std::chrono::steady_clock::now() < until) sink = sink + 1;
+    bool read = false;
+    std::thread([&] { read = machine::thread_cpu_ns(self, after); }).join();
+    CHECK(read && after > before && after - before >= 10 * ms);
+    machine::ThreadClock none_clock;
+    uint64_t zero = 1;
+    CHECK(!machine::thread_cpu_ns(none_clock, zero) && zero == 0);
+}
+
 // The OS's round-trip time for a real loopback TCP connection (POSIX here; Windows' SIO_TCP_INFO is
 // checked on a Windows machine with the same function). Not a socket: no time.
 static void round_trip() {
@@ -1076,7 +1314,28 @@ static void process_monitor(const char *scratch) {
     stub_fs_open("/dev_bdvd/PS3_GAME/USRDIR/run/mag/ps3/main.psarc", 7);
     stub_fs_open("/dev_bdvd/PS3_GAME/USRDIR/run/mag/ps3/levels/mag_test_map.psarc", 9);
 #endif
-    for (int i = 0; i < 5; ++i) { mag_session_frame_presented(); std::this_thread::sleep_for(std::chrono::milliseconds(2)); }
+    // The engine's frame clock thread: it registers as the walker, says what the display is, and
+    // marks its loop.
+    mag_session_register_thread(MAG_SESSION_THREAD_WALKER);
+    mag_session_register_thread(MAG_SESSION_THREAD_PPU_MAIN);
+    mag_session_set_display(60, 1, 1);
+    for (int i = 0; i < 5; ++i) {
+        mag_session_walker(MAG_WALKER_PRESENT);
+        mag_session_frame_presented();
+        mag_session_walker(MAG_WALKER_IDLE);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    // A frame due 450 ms: the watcher looks at it through the guest probe (a stand-in for the
+    // runtime's thread table), and the frame keeps the look.
+    set_guest_probe([] {
+        GuestThread g;
+        g.tid = 1;
+        g.name = "main";
+        g.state = "sys_event_queue_receive";
+        return std::vector<GuestThread>{g};
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(450));
+    mag_session_frame_presented();
     mag_session_set_phase(MAG_SESSION_PHASE_MATCH);
     mag_session_monitor_finish("window_closed");
     mag_session_monitor_finish("exit");  // ignored: the first ending stays
@@ -1085,6 +1344,11 @@ static void process_monitor(const char *scratch) {
     text << in.rdbuf();
     CHECK(text.str().find("\"ending\": \"window_closed\"") != std::string::npos);
     CHECK(text.str().find("\"phase\": \"match\"") != std::string::npos);
+    CHECK(text.str().find("\"walker_states\": true") != std::string::npos);
+    CHECK(text.str().find("\"display\": {\"available\": true, \"refresh_hz\": 60.0, \"vsync\": true, \"present_thread\": true}") !=
+          std::string::npos);
+    CHECK(text.str().find("\"slow_frame_states\": {\"available\": true, \"frames\": 1, \"looked\": 1") != std::string::npos);
+    CHECK(text.str().find("\"walker\": \"idle\", \"threads\": 1, \"ppu\": [[0, \"sys_event_queue_receive\"]]") != std::string::npos);
 }
 
 // The hot path's cost: Monitor::frame alone (made-up times), and the process-wide entry point
@@ -1114,6 +1378,27 @@ static void benchmark() {
     // Generous bounds against noisy machines: a 60 fps frame is 16.7 million ns.
     CHECK(frame_ns < 1000);
     CHECK(presented_ns < 2000);
+    // The walker's mark: Monitor::walker alone, and the process-wide entry point with its clock
+    // read (what the frame clock thread pays a few times per loop).
+    Monitor walker(0);
+    constexpr int marks = 20000000;
+    uint64_t at = 1;
+    begin = std::chrono::steady_clock::now();
+    for (int i = 0; i < marks; ++i) { at += 1000; walker.walker(i % MAG_WALKER_STATE_COUNT, at); }
+    const double mark_ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - begin).count() / marks;
+    begin = std::chrono::steady_clock::now();
+    for (int i = 0; i < calls; ++i) mag_session_walker(MagWalkerState(i % MAG_WALKER_STATE_COUNT));
+    const double walker_ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - begin).count() / calls;
+    // One thread's CPU reading (the summary writer takes two, plus the guest probe's, a second).
+    const machine::ThreadClock self = machine::this_thread_clock();
+    constexpr int reads = 200000;
+    uint64_t cpu = 0, sum = 0;
+    begin = std::chrono::steady_clock::now();
+    for (int i = 0; i < reads; ++i) { machine::thread_cpu_ns(self, cpu); sum += cpu; }
+    const double thread_read_ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - begin).count() / reads;
+    std::printf("[session_monitor] bench walker_mark_ns=%.1f walker_ns=%.1f thread_cpu_read_ns=%.1f (%llu)\n", mark_ns, walker_ns,
+                thread_read_ns, (unsigned long long)(sum & 1));
+    CHECK(mark_ns < 1000 && walker_ns < 2000 && thread_read_ns < 100000);
 }
 
 int main(int argc, char **argv) {
@@ -1127,6 +1412,8 @@ int main(int argc, char **argv) {
     network_flows();
     drops(argv[1]);
     host_cpu();
+    threads_and_walker(argv[1]);
+    slow_frame_states(argv[1]);
     match_context();
     round_trip();
     process_monitor(argv[1]);

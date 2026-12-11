@@ -230,6 +230,7 @@ struct MagRsxConsumerLease {
 
 static void present_guest_frame(const CellGcmFlipReceipt& receipt)
 {
+    mag_session_walker(MAG_WALKER_PRESENT);
     MagRsxConsumerLease consumer_lease;
 #if defined(__APPLE__)
     rsx_metal_backend_present_guest_frame(receipt.guest_flip_id,receipt.buffer_id);
@@ -258,6 +259,9 @@ static DWORD WINAPI frame_clock(LPVOID)
     // Native diagnostics default on; an explicit 0 preserves the plain title.
     if (!getenv("PS3RECOMP_METAL_FPS")) setenv("PS3RECOMP_METAL_FPS", "1", 0);
 #endif
+    /* This thread is the RSX walker: the session monitor reads its CPU time and the share of its
+     * loop spent waiting, walking the FIFO, presenting and pumping (src/mag_session_monitor.h). */
+    mag_session_register_thread(MAG_SESSION_THREAD_WALKER);
     int rsx_ok;
     {MagRsxConsumerLease consumer_lease;rsx_ok=(rsx_backend_init(WINDOW_WIDTH,WINDOW_HEIGHT,title)==0);}
 #ifdef MAG_PLAYER_SETTINGS
@@ -272,8 +276,10 @@ static DWORD WINAPI frame_clock(LPVOID)
     ULONGLONG next_fallback_present = next_tick + 4;
 
     for (;;) {
+        mag_session_walker(MAG_WALKER_IDLE);
         if (g_native_consumer) cellGcm_fifo_kick_wait(4);
         else Sleep(4);
+        mag_session_walker(MAG_WALKER_OTHER);
         if (auto poll = mag_extension()->frame_poll) poll();
         ULONGLONG now = mag_frame_clock_ms();
         if (now >= next_snapshot) { mag_queue_snapshot(); mag_job_marker_snapshot(); next_snapshot = now + 1000; }
@@ -295,7 +301,8 @@ static DWORD WINAPI frame_clock(LPVOID)
             /* Drain the FIFO every tick. This is what writes the RSX sync-fence
              * labels the game's per-frame logic blocks on, so it has to keep
              * advancing at 60 Hz even while present() throttles. */
-            if (rsx_ok) cellGcm_rsx_process_fifo();
+            if (rsx_ok) { mag_session_walker(MAG_WALKER_FIFO); cellGcm_rsx_process_fifo(); }
+            mag_session_walker(MAG_WALKER_OTHER);
             next_tick += 16;             /* ~60 Hz */
             fired++;
         }
@@ -310,8 +317,10 @@ static DWORD WINAPI frame_clock(LPVOID)
                 present_guest_frame(receipt);
                 present_state.presented(receipt.flip_count);
             }
+            mag_session_walker(MAG_WALKER_FIFO);
             cellGcm_rsx_process_fifo();
 
+            mag_session_walker(MAG_WALKER_PUMP);
             int pump_result;
             {MagRsxConsumerLease consumer_lease;pump_result=rsx_backend_pump();}
 #ifdef MAG_PLAYER_SETTINGS
@@ -334,6 +343,7 @@ static DWORD WINAPI frame_clock(LPVOID)
                 present_state.presented(receipt.flip_count);
             } else if (receipt.flip_count == 0 &&
                        (!g_native_consumer || mag_frame_clock_ms() >= next_fallback_present)) {
+                mag_session_walker(MAG_WALKER_PRESENT);
                 MagRsxConsumerLease consumer_lease;
                 rsx_backend_present();
                 /* Start from completion of this host call, as Sleep(4) did;
@@ -534,6 +544,20 @@ int main(int argc, char** argv)
     /* The session performance monitor: the launcher image (EBOOT) is the front end, mage_g the
      * engine. It writes its summary only where the supervisor's MAG_SESSION_DIR says. */
     mag_session_monitor_start(strstr(argv[1], "mage_g") ? "engine" : "launcher");
+    /* Every guest PPU thread's name and, on Windows, CPU time for the monitor's minutes. */
+    mag_session_guest_probe_start();
+    {
+        /* The display, for the summary. The pinned runtime presents Vulkan swapchains in FIFO mode
+         * and Metal layers with display sync, so presents wait for the display's refresh; MAG sets
+         * no frame-rate cap of its own. */
+#if defined(__APPLE__) || defined(PS3RECOMP_RSX_VULKAN)
+        const int vsync = 1;
+#else
+        const int vsync = -1;  /* D3D12 and the headless backend: not known here */
+#endif
+        const char* present_thread = getenv("PS3RECOMP_RSX_PRESENT_THREAD");
+        mag_session_set_display(mag_display_refresh_hz(), vsync, present_thread && !strcmp(present_thread, "1"));
+    }
     /* A match that stops presenting frames names what each guest thread is inside
      * (src/mag_stall_reporter.h); silent while the game draws. */
     if (strstr(argv[1], "mage_g")) mag_stall_reporter_start();
@@ -584,16 +608,21 @@ int main(int argc, char** argv)
     printf("\n[boot] dispatching entry OPD 0x%08X (stack top 0x%08X)\n\n",
            entry, STACK_TOP);
 
+    /* ppu_run's thread is the guest's main PPU thread: the session monitor reads its CPU time. */
     int rc;
 #ifdef __APPLE__
     const char* headless = getenv("PS3RECOMP_METAL_HEADLESS");
     if (!headless || !*headless || *headless == '0') {
         rc = mag_run_with_main_queue([](void* opaque) {
+            mag_session_register_thread(MAG_SESSION_THREAD_PPU_MAIN);
             return ppu_run(*static_cast<uint32_t*>(opaque), STACK_TOP);
         }, &entry);
     } else
 #endif
+    {
+        mag_session_register_thread(MAG_SESSION_THREAD_PPU_MAIN);
         rc = ppu_run(entry, STACK_TOP);
+    }
     if (auto stop = mag_extension()->stop) stop();
     printf("\n[boot] ppu_run returned %d (entry function unwound)\n", rc);
 

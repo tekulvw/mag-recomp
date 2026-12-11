@@ -315,7 +315,9 @@ when you press **Send report** in MAG Settings. Reports waiting to be sent are k
 On Windows, the last build step translates the game's shaders into
 `%LOCALAPPDATA%\MAG\cache\shaders`, the folder the game reads them from, so the first session
 loads them instead of translating them during play (about 2,000 shaders: a few seconds;
-[shader-warm.md](../docs/shader-warm.md)). The files are made from your own game files and stay on
+[shader-warm.md](../docs/shader-warm.md)). It does this for retail v1.0 and retail 2.12 builds;
+for 2.12 it reads the disc's archives with the four installed patch archives over them, as the game
+does. The files are made from your own game files and stay on
 your computer. This step never fails a build: if it cannot finish, the installer says so and the
 game translates on first use as before. Its log is `MAG-build\build-work\logs\shader-warm.log`.
 `MAG_SHADER_CACHE=0` skips it.

@@ -35,8 +35,10 @@ version.
    - names the previous warm-up wrote that this one no longer produces, which come from an older
      runtime's text.
 
-   The list of names it wrote is kept in `shader-warm.txt` in the cache folder. Files the engine
-   wrote during play are kept.
+   The list of names it wrote is kept in `shader-warm.txt` in the cache folder, or in
+   `shader-warm-<set>.txt` for a named set (`--set`; retail 2.12 uses `retail-v2.12`). A name
+   another set's list still holds is never removed, so a retail v1.0 and a 2.12 installation can
+   share the folder. Files the engine wrote during play are kept.
 
 It prints one line: `[shader-warm] N programs (...) found in ... s; T texts: X translated,
 Y already cached, Z failed; P stale files removed; S s with J processes; <folder>`. A second run
@@ -62,10 +64,44 @@ The rest are fragment programs drawn with an sRGB texture on another unit or on 
 unit, alpha test, depth comparison, or none of the stored programs (7 of 190). The engine
 translates those on first use, as before.
 
+## Retail 2.12
+
+Retail 2.12 installs (Windows) are warmed too. The 2.12 engine uses the same cache folder, and its
+runtime (`runtime-v212` in `profiles/framework.json`) has the same translator source as v1.0's, so
+the files carry the same translator key and either version reads the other's.
+
+2.12 keeps the disc's archives and adds four patch archives on the HDD
+(`dev_hdd0/game/BCUS98110/USRDIR/patches`, [retail-v2.12-preparation.md](retail-v2.12-preparation.md)).
+Their members are named like `main.psarc`'s (`/run/mag/ps3/...`), and the game reads the newest
+copy of each name. The installer passes them to the tool as overlays, in the dependency order of the
+trusted input profile (`profiles/retail-v2.12-inputs.json`):
+
+```text
+MagShaderWarm --game <installation>/disc/PS3_GAME --set retail-v2.12
+              --overlay <installation>/dev_hdd0/game/BCUS98110/USRDIR/patches/patch_r000000_445230.psarc
+              --overlay ...  (the other three, oldest first)
+```
+
+A member of `game.psarc.sdat` or `main.psarc` that an overlay also has is skipped, and so is a
+member of an overlay that a later one also has. So the programs warmed are the ones the 2.12 game
+loads, not the disc's older copies.
+
+A dry run on a lab 2.12 installation found 631 programs (255 vertex, 376 fragment) and 1867 texts.
+1864 of them are also in the v1.0 set; the patches replace 635 of the disc's members. Finding the
+programs takes several seconds, not 0.3 s, because the first patch archive (1.4 GB, 17,110 resource
+blocks) has to be read through. The draw states are the v1.0 ones above. How many of a first 2.12
+session's names they cover has not been measured.
+
+The installer derives all of this at build time from the player's own installation: nothing is
+recorded from a game session, and the program list is never committed. It does not create
+pipelines in advance, for v1.0 or 2.12; the Vulkan pipeline cache (`PS3RECOMP_VK_PIPELINE_CACHE`)
+still fills during the first session.
+
 ## When it runs
 
-The installer runs it after a Windows build (`installer/mag_installer/shader_warm.py`), in the
-player's own environment, so it uses the folder the game will use.
+The installer runs it after a Windows build of either retail version
+(`installer/mag_installer/shader_warm.py`), in the player's own environment, so it uses the folder
+the game will use.
 
 - It never fails an installation. If the tool cannot be built, cannot read the archives or stops
   early, the installer reports a warning, and the game translates those shaders during play as it
@@ -80,6 +116,11 @@ To run it by hand, for example after deleting the cache folder:
 ```bat
 MAG-build\build-work\workspace\build-engine\MagShaderWarm.exe --game MAG-build\build-work\workspace\local\retail-v1.0\PS3_GAME
 ```
+
+For 2.12, use `--game MAG-build\build-work\workspace\local\retail-v2.12-install\disc\PS3_GAME`,
+`--set retail-v2.12` and one `--overlay` for each patch archive in that installation's
+`dev_hdd0\game\BCUS98110\USRDIR\patches`, oldest first (their names give the order:
+`patch_r<from>_<to>.psarc`).
 
 `--cache <folder>` writes somewhere else, `--jobs N` sets the number of processes, and
 `--dry-run` lists the names without translating.

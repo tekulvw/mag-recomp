@@ -202,7 +202,9 @@ MAG can send a performance and error report after a session. A report covers fra
   - network health, when the runtime reports socket activity: for each game server endpoint, packets and bytes each way, the gaps between arriving packets, blocked and slow sends, socket errors and, for TCP, the round-trip time;
   - a timeline of the latest frame-rate dips and network gaps, each with its time, length, phase and verdict, and a verdict for each minute ([below](#frame-rate-dips-and-network-gaps));
   - the worst sustained frame-rate drops (`fps_drops`), each with its baseline, its frame rate and a capture of the seconds around it ([below](#sustained-frame-rate-drops));
-  - the computer's CPU use, MAG's own and, on Linux, the threads ready to run, for each minute and each drop's capture ([below](#host-cpu)).
+  - the computer's CPU use, MAG's own and, on Linux, the threads ready to run, for each minute and each drop's capture ([below](#host-cpu));
+  - for each minute, how busy the RSX walker, the main guest PPU thread and (on Windows) the other guest PPU threads were, how the walker's time split between waiting, walking the FIFO, presenting and its window, and the GPU waits; and the display's refresh rate ([below](#threads-and-the-rsx-walker));
+  - for the longest frames of 250 ms or more, what each guest thread and the walker were doing during them ([below](#what-a-slow-frame-was-doing)), and each map load's time to the player on foot ([below](#match-context)).
 
   When the summaries would make the report's metrics larger than 64 KiB, the oldest minutes go first, ten at a time (`minutes_trimmed` counts them). Only if that is not enough do the per-minute series and the histograms go.
 - **The session:** how the launcher and the engine exited, why the report was made, and the first line of a halt (an unresolved import or syscall). If the launch stopped with an error, its message is included.
@@ -352,18 +354,7 @@ A report reads differently on a quiet map than in a full lobby. The engine there
 - **Phase.** Each minute says the phase it spent the most time in (`"phase"`), and `match_s`, its seconds on foot in a match, when it was only partly in one. Hitches and drops already carry their phase.
 - **Map.** The runtime tells the session monitor which files the game opens (`ps3emu/fs_host_observer.h`, when the pinned runtime has it). A map's archive, `.../levels/<name>.psarc`, names the map. Each minute (the map at its end), hitch and drop carries `"map"`, and the summary lists the map loads with their start (`"maps": {"available": true, "loads": [{"at_s": 1524.1, "map": "mag_canal_final"}]}`). A load opens its archive many times over up to a minute, so an opening counts as a new load only for another map, or for the same map 120 s or more after the previous opening. Without the observer the summary says `"maps": {"available": false}`.
 - **Map loads are loading.** Outside a match, opening a map's archive starts a [loading](#loading-and-freezes) span, the same as a frame of 1 s or more. This also covers a load whose frames never reach a second, as on a fast machine where they peak at 0.9 s.
-- **Match ends.** `match_ends_s` lists when the local player's matches were torn down.
-
-Only file names are observed, never their contents, and nothing here reads the game's memory or its network messages.
-
-**Not recorded: mode and player count.** The client has no cheap, protocol-free view of them. The lobby's world list and the match's roster arrive in the game's own network messages, which the monitor counts but does not read, and the game's memory layout is not used. The server knows both, per match and over time. A report's account, its `started_unix` and each minute's index place every minute on the server's clock (the engine's `t=` log clock is the same one). Joining a report against the server's own record of each match (world, mode, map, and players joining and leaving, by time) therefore gives the mode and the player count per minute. That join belongs on the server and the portal side. Until then, a minute's inbound game traffic (`net.in_bytes`) is a rough proxy for how much is going on around the player.
-
-### Match context
-
-A report reads differently on a quiet map than in a full lobby. The engine therefore records what it already knows about where each minute, hitch and drop happened:
-- **Phase.** Each minute says the phase it spent the most time in (`"phase"`), and `match_s`, its seconds on foot in a match, when it was only partly in one. Hitches and drops already carry their phase.
-- **Map.** The runtime tells the session monitor which files the game opens (`ps3emu/fs_host_observer.h`, when the pinned runtime has it). A map's archive, `.../levels/<name>.psarc`, names the map. Each minute (the map at its end), hitch and drop carries `"map"`, and the summary lists the map loads with their start (`"maps": {"available": true, "loads": [{"at_s": 1524.1, "map": "mag_canal_final"}]}`). A load opens its archive many times over up to a minute, so an opening counts as a new load only for another map, or for the same map 120 s or more after the previous opening. Without the observer the summary says `"maps": {"available": false}`.
-- **Map loads are loading.** Outside a match, opening a map's archive starts a [loading](#loading-and-freezes) span, the same as a frame of 1 s or more. This also covers a load whose frames never reach a second, as on a fast machine where they peak at 0.9 s.
+- **Load times.** A load that began outside a match and reached the local player on foot says how long that took (`"s"`, from the archive's first opening to on foot) and, with the runtime's build counters, what the renderer built meanwhile (`build_ms`, `shaders`, `pipelines`), so a load's first-use work is apart from the match's. A load that never reached on foot (the player left, or another load began) has no `"s"`. The build counters are read once a second, so these are accurate to the second.
 - **Match ends.** `match_ends_s` lists when the local player's matches were torn down.
 
 Only file names are observed, never their contents, and nothing here reads the game's memory or its network messages.
@@ -381,6 +372,48 @@ A game can be slow because the computer is busy with something else. Once a seco
 The summary's `host` section says whether the counters were read (`available`), the number of logical CPUs (`cpus`) and whether `run` is known (`runnable`). Each minute's line in `engine.log` adds `host cpu 63% (MAG 41%, others up to 30%)`, and each drop's line adds `host cpu 72% (MAG 22%)`.
 
 The counters are cumulative, so a late second loses nothing, and they are read on the summary writer's thread, never per frame. The sources are `/proc/stat` and `CLOCK_PROCESS_CPUTIME_ID` on Linux, `host_statistics(HOST_CPU_LOAD_INFO)` and `CLOCK_PROCESS_CPUTIME_ID` on macOS, and `GetSystemTimes` and `GetProcessTimes` on Windows (`src/mag_session_host.h`). MAG's share is taken against wall time on every CPU, so it does not depend on the system's tick.
+
+### What a slow frame was doing
+
+About 85% of the time in v1's slow frames outside loading had no builds or uploads in it. To say where it went, a watcher thread looks every 50 ms at the frame that is due. Once a frame has been due for 200 ms, it looks once at what each thread is doing. If the frame then ends at 250 ms or more, it keeps the look. This is not a stack walk: each thread gets a tag, read from records the runtime already keeps (the ones the [stall reporter](stall-reporter.md) prints).
+
+`slow_frame_states` in the summary has:
+- `frames`: frames of 250 ms or more;
+- `looked`: how many of them were looked at (a frame the watcher missed has no look);
+- `kept`: the 12 longest outside loading, then loading ones. Each has:
+  - its end (`at_s`), length (`ms`), phase, map and `loading`;
+  - `look_ms`: how far into the frame the look was;
+  - `walker`: the walker's state then (`idle`, `fifo`, `present`, `pump`, `other`; [below](#threads-and-the-rsx-walker));
+  - `threads`: how many guest PPU threads were live;
+  - `ppu`: up to 10 of them, the main thread first, as `[name, state]`, where `name` indexes `threads.names` and `state` is one of:
+    - the firmware call it is inside (`cellGcmSetFlipCommand`);
+    - the lv2 syscall (`sys_lwcond_queue_wait`, or `syscall_<n>`);
+    - `guest`: running the game's own code.
+
+SPU job state is not in the look; the runtime does not record it yet. The watcher costs a wake-up every 50 ms and one load while frames come. `MAG_SESSION_STATES=0` in the game's environment turns it off, and the summary then says `"slow_frame_states": {"available": false}`.
+
+### Threads and the RSX walker
+
+The match is CPU-bound in most reports, so each minute says which threads were busy. Each figure is a share of one CPU core: 100 is one core's worth, 250 two and a half.
+
+- **`cpu`**, in each minute:
+  - `walker`: the RSX walker, the engine's frame clock thread, which walks the GPU command buffer (FIFO), draws and presents;
+  - `main`: the guest's main PPU thread (the one the game's entry point runs on);
+  - `ppu`: every other guest PPU thread together, and `top`, the busiest two of them as `[name, share]`, where `name` indexes the summary's `threads.names` (the guest's own thread names). Windows only: the runtime reads guest threads' CPU time there (`ppu_thread_cpu_us`), not on macOS or Linux, which leave `ppu` and `top` out;
+  - `rest`: MAG's CPU time over the minute (the `host` readings) less the three above. That is the SPU workers (SPURS job threads), the audio, network and render client threads, and, without `ppu`, the other guest PPU threads.
+- **`walker`**, in each minute: the share of the walker's loop in each state, in percent of its time (they add up to 100), and `marks`, how many times the loop changed state:
+  - `idle`: waiting for the guest to kick the FIFO, or out the 4 ms poll. A FIFO pass that stopped on an RSX semaphore acquire (2.12's MLAA waits) also waits here;
+  - `fifo`: walking the FIFO: draws, label and report syncs, the GPU flushes and surface readbacks they cause;
+  - `present`: presenting a guest frame, the swapchain acquire and present (and the display's vsync) included; with `present_thread` (Linux), only the hand-off to that thread;
+  - `pump`: the window's event pump and the settings window;
+  - `other`: the loop's own work, the vblank and flip ticks.
+- **`gpu_wait`**, in a minute with any (version 2 of the runtime's build counters): `n` waits, and their `ms`, for the GPU to free a recording slot, on any work. With `present`, it says whether a minute waited on the GPU.
+- **`threads`** in the summary says which readings exist (`walker_cpu`, `main_cpu`, `guest_cpu`, `walker_states`) and lists the guest thread names (`names`, at most 48, each cleaned to letters, digits, `_`, `-` and `.`, at most 31 characters).
+- **`display`** in the summary: the primary display's `refresh_hz` (Windows `EnumDisplaySettings`, macOS CoreGraphics; `null` on Linux or when the system reports none), `vsync` (true: the pinned runtime presents Vulkan swapchains in FIFO mode and Metal layers with display sync, so frames wait for the refresh; MAG has no frame-rate cap of its own) and `present_thread` (`PS3RECOMP_RSX_PRESENT_THREAD`, presents on their own thread).
+
+Each minute's line in `engine.log` adds `threads (% of a core) walker 92 main 61 other ppu 140 rest 380; walker fifo 78% idle 9% present 11%`.
+
+**Cost.** Nothing is read per frame. The walker's loop reads the clock once per state change and stores two relaxed counters, about 15 ns (`marks` counts them, so a report shows its own cost). Once a second the summary writer reads two threads' CPU time and, on Windows, every guest PPU thread's, under a microsecond each. Not yet measured, because the runtime does not count them: semaphore waits apart from other idle time, surface readbacks and their GPU wait, in-flight frame waits, SPU busy time and SPU job time per job module.
 
 ### Sending
 
@@ -418,7 +451,7 @@ The settings window's **Send report** writes `report-requested` in the launch fo
 - Service accounts send reports like person accounts. The portal allows 200 a day for a service account and 20 for a person account.
 
 Tests:
-- `tests.test_session_monitor`: the monitor's counters, percentiles and per-minute series, the summary JSON, and its overhead; from a synthetic socket stream with injected silences and a frame stream with injected hitches, the network counters, the timeline and the verdicts (`frames`, `network`, `both`); loading and frozen frames; and, from generated frame-rate sequences, the drop detector: a steady session, a sustained drop and its capture, a blip, flapping, phase changes, loading and stalls, fast and slow machines, the cap, its context and its switches.
+- `tests.test_session_monitor`: the monitor's counters, percentiles and per-minute series, the summary JSON, and its overhead (the frame, the walker's marks and a thread's CPU reading); each minute's thread CPU and walker split from synthetic readings (a thread starting mid-minute, an id reused by another thread, platforms without guest CPU); the looks at slow frames (kept, missed, too short, loading, the watcher thread through a stand-in probe) and map load times; from a synthetic socket stream with injected silences and a frame stream with injected hitches, the network counters, the timeline and the verdicts (`frames`, `network`, `both`); loading and frozen frames; and, from generated frame-rate sequences, the drop detector: a steady session, a sustained drop and its capture, a blip, flapping, phase changes, loading and stalls, fast and slow machines, the cap, its context and its switches.
 - `tests.test_stall_reporter`: when a frozen match is reported, what the report says, and the reporter's thread against a synthetic clock.
 - `tests.test_player_reports`: the triggers and thresholds (drops, freezes, loading, audio drift after stalls, samples), redaction, payload caps, the queue and retries, and an upload through the platform transport to a fake portal that checks the portal's rules.
 - `installer/tests/test_native_package.py` and `installer/tests/test_native_package_linux.py`: the real macOS and Linux supervisors send a crash report end to end.
