@@ -1,5 +1,7 @@
 /* Windows host key names for prompt labels (player_prompt_labels.h): the key's set-1 scan code,
- * named by GetKeyNameTextW, which follows the active keyboard layout. */
+ * named by GetKeyNameTextW, which follows the calling thread's active keyboard layout. That
+ * layout's handle (GetKeyboardLayout, a read of thread state) identifies the names, so the labels
+ * drawn every frame ask GetKeyNameTextW again only after a layout change. */
 #include "player_prompt_labels.h"
 #include <windows.h>
 
@@ -28,4 +30,9 @@ extern "C" size_t mag_prompt_host_key_name(uint32_t usage, char* out, size_t cap
     if (length <= 0) return 0;
     const int bytes = WideCharToMultiByte(CP_UTF8, 0, name, length, out, int(capacity), nullptr, nullptr);
     return bytes > 0 ? size_t(bytes) : 0;
+}
+
+extern "C" uint64_t mag_prompt_host_layout(void) {
+    // Never 0 (0 would turn the label cache off): a thread always has a layout.
+    return uint64_t(reinterpret_cast<uintptr_t>(GetKeyboardLayout(0))) | (uint64_t(1) << 63);
 }

@@ -1516,8 +1516,9 @@ Behaviour inside a real Win32 window is verified on Windows, outside these tests
 
 The button prompts (section 12) are tested the same way (`tests/test_game_controls_prompts.py`): the
 device choice, placeholder resolution against synthetic profiles, key labels against a fake host
-keyboard layout, and the seam against fake guest memory holding a value record. The host backends
-are compiled where their headers exist (Carbon on macOS, SDL2, MinGW-w64).
+keyboard layout (kept per layout, renamed after a layout change or rebinding), and the seam against
+fake guest memory holding a value record. The host backends are compiled where their headers exist
+(Carbon on macOS, SDL2, MinGW-w64).
 
 ## 12. Button prompts
 
@@ -1585,6 +1586,14 @@ and any host name that cannot be used, takes a fixed short name: `SPACE`, `ENTER
 `BKSP`, `SHIFT`, `CTRL`, `ALT`, `UP`, `F5`, `NUM4` and so on. Mouse buttons are `LMB`, `RMB`, `MMB`,
 `M4`, `M5`. In the text the label replaces the placeholder as `(LABEL)`; square brackets would be
 read as another placeholder.
+
+Picture prompts ask for their labels every frame, so a layout key's label is kept per keyboard
+layout and the host is asked once per key and layout: on Windows the layout is the calling thread's
+`GetKeyboardLayout` handle (a `GetKeyNameTextW` call per frame cost the RSX walker thread about 2.4%
+in a 256-bot match), on macOS the generation of the name table, refilled when the layout
+changes. SDL reads names from its own keymap table without a system call and exposes no layout
+identity, so Linux asks it every time. Bindings are not part of the cache: every prompt resolves the
+live binding first, so a rebinding or a layout change shows the right key on the next request.
 
 A rebinding applies to the next text a movie asks for. Prompts already on screen change when the
 movie asks again, which it does when the screen or prompt is rebuilt.

@@ -35,6 +35,9 @@ class GameControlsPromptsTests(unittest.TestCase):
     def test_key_labels_follow_the_host_layout_with_short_fallbacks(self):
         self.run_case('labels')
 
+    def test_key_labels_are_kept_per_layout_and_follow_layout_and_binding_changes(self):
+        self.run_case('cache')
+
     def test_placeholders_resolve_to_the_live_bindings(self):
         self.run_case('resolve')
 

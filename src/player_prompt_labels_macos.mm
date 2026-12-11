@@ -1,7 +1,8 @@
 /* macOS host key names for prompt labels (player_prompt_labels.h). The Text Input Sources API
  * belongs to the main thread, so the names are read there with UCKeyTranslate into a table, at
  * the first query and again whenever the selected keyboard layout changes; other threads read
- * the table. Until it is filled the portable US labels apply. */
+ * the table. Until it is filled the portable US labels apply. Each fill gets a new generation, the
+ * layout identity the portable label cache is keyed on. */
 #include "player_prompt_labels.h"
 #import <Carbon/Carbon.h>
 #import <Foundation/Foundation.h>
@@ -31,6 +32,7 @@ int key_code(uint32_t usage) {
 std::mutex table_lock;
 std::array<std::string, 256> table;
 std::atomic<bool> requested{false};
+std::atomic<uint64_t> generation{1};
 
 void fill_table() {  // main thread
     std::array<std::string, 256> next;
@@ -52,8 +54,12 @@ void fill_table() {  // main thread
         }
     }
     if (source) CFRelease(source);
-    std::lock_guard lock(table_lock);
-    table = std::move(next);
+    {
+        std::lock_guard lock(table_lock);
+        table = std::move(next);
+    }
+    // After the table: a reader that sees the new generation reads the new names.
+    generation.fetch_add(1, std::memory_order_release);
 }
 
 void layout_changed(CFNotificationCenterRef, void*, CFStringRef, const void*, CFDictionaryRef) {
@@ -80,3 +86,5 @@ extern "C" size_t mag_prompt_host_key_name(uint32_t usage, char* out, size_t cap
     std::memcpy(out, name.data(), name.size());
     return name.size();
 }
+
+extern "C" uint64_t mag_prompt_host_layout(void) { return generation.load(std::memory_order_acquire); }
