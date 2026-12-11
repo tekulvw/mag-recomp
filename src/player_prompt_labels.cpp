@@ -1,5 +1,7 @@
 #include "player_prompt_labels.h"
 #include <array>
+#include <mutex>
+#include <optional>
 #include <string_view>
 
 namespace mag {
@@ -25,6 +27,50 @@ const char* fixed_label(uint32_t usage) {
     case 228: return "RCTRL"; case 229: return "RSHIFT"; case 230: return "RALT";
     default: return nullptr;
     }
+}
+
+// A layout key's label from the host's current name for it (the uncached path).
+std::string host_label(PhysicalControl control) {
+    std::array<char, 64> name{};
+    const size_t length = mag_prompt_host_key_name(control.code, name.data(), name.size() - 1);
+    if (length && length < name.size()) {
+        auto label = mag_prompt_normalize_label({name.data(), length});
+        // The digit row prints symbols unshifted on some layouts (AZERTY "&"); its keycaps
+        // also carry the digit, which reads better in a prompt.
+        const bool digit_row = control.code >= 30 && control.code <= 39;
+        const bool alnum = label.size() == 1 && ((label[0] >= '0' && label[0] <= '9') || (label[0] >= 'A' && label[0] <= 'Z'));
+        if (!label.empty() && (!digit_row || alnum)) return label;
+    }
+    return mag_prompt_fallback_label(control);
+}
+
+// Layout-key labels already asked of the host, per keyboard layout identity. A few layouts are
+// kept so threads whose layouts differ do not evict each other; the oldest is reused.
+struct LayoutLabels {
+    uint64_t layout = 0;
+    std::array<std::optional<std::string>, 101> labels;  // by HID usage, layout keys only
+};
+std::mutex cache_lock;
+std::array<LayoutLabels, 4> cache;
+size_t cache_next = 0;
+
+std::optional<std::string> cached(uint64_t layout, uint32_t usage) {
+    std::lock_guard guard(cache_lock);
+    for (const auto& entry : cache)
+        if (entry.layout == layout) return entry.labels[usage];
+    return std::nullopt;
+}
+void remember(uint64_t layout, uint32_t usage, const std::string& label) {
+    std::lock_guard guard(cache_lock);
+    for (auto& entry : cache)
+        if (entry.layout == layout) {
+            entry.labels[usage] = label;
+            return;
+        }
+    auto& entry = cache[cache_next++ % cache.size()];
+    entry = LayoutLabels{};
+    entry.layout = layout;
+    entry.labels[usage] = label;
 }
 }  // namespace
 
@@ -58,18 +104,14 @@ std::string mag_prompt_normalize_label(std::string_view name) {
 }
 
 std::string mag_prompt_label(PhysicalControl control) {
-    if (control.source == InputSource::Keyboard && layout_key(control.code)) {
-        std::array<char, 64> name{};
-        const size_t length = mag_prompt_host_key_name(control.code, name.data(), name.size() - 1);
-        if (length && length < name.size()) {
-            auto label = mag_prompt_normalize_label({name.data(), length});
-            // The digit row prints symbols unshifted on some layouts (AZERTY "&"); its keycaps
-            // also carry the digit, which reads better in a prompt.
-            const bool digit_row = control.code >= 30 && control.code <= 39;
-            const bool alnum = label.size() == 1 && ((label[0] >= '0' && label[0] <= '9') || (label[0] >= 'A' && label[0] <= 'Z'));
-            if (!label.empty() && (!digit_row || alnum)) return label;
-        }
-    }
-    return mag_prompt_fallback_label(control);
+    if (control.source != InputSource::Keyboard || !layout_key(control.code)) return mag_prompt_fallback_label(control);
+    // Read the identity before the name: a name read under a layout that has just changed is then
+    // kept only under the old identity, which no later lookup uses.
+    const uint64_t layout = mag_prompt_host_layout();
+    if (!layout) return host_label(control);
+    if (auto label = cached(layout, control.code)) return std::move(*label);
+    std::string label = host_label(control);
+    remember(layout, control.code, label);
+    return label;
 }
 }  // namespace mag

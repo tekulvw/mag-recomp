@@ -13,9 +13,19 @@
 using namespace mag;
 static void require(bool ok, const char* why) { if (!ok) throw std::runtime_error(why); }
 
-// The host keyboard layout of the test: empty means "no answer" (US fallback).
+// The host keyboard layout of the test: empty means "no answer" (US fallback). Labels are kept per
+// layout identity, so a test that changes a name changes the identity too (set_host), as a real
+// layout switch does; host_layout 0 is a host without an identity.
 static std::map<uint32_t, std::string> host_names;
+static uint64_t host_layout = 1;
+static unsigned host_queries = 0;
+extern "C" uint64_t mag_prompt_host_layout(void) { return host_layout; }
+static void set_host(uint32_t usage, std::string name) {
+    host_names[usage] = std::move(name);
+    ++host_layout;
+}
 extern "C" size_t mag_prompt_host_key_name(uint32_t usage, char* out, size_t capacity) {
+    ++host_queries;
     const auto found = host_names.find(usage);
     if (found == host_names.end() || found->second.size() >= capacity) return 0;
     std::memcpy(out, found->second.data(), found->second.size());
@@ -97,20 +107,20 @@ void labels() {
     require(mag_prompt_normalize_label("Right Shift").empty(), "spaces refused");
     require(mag_prompt_normalize_label("ABCDEFGHI").empty(), "longer than 8 refused");
     // The host layout names layout keys: AZERTY puts A where US has Q.
-    host_names[20] = "a";
+    set_host(20, "a");
     require(mag_prompt_label({InputSource::Keyboard, 20}) == "A", "host layout letter");
     // Digit row: a symbol unshifted falls back to the digit; a digit or letter is kept.
-    host_names[30] = "&";
+    set_host(30, "&");
     require(mag_prompt_label({InputSource::Keyboard, 30}) == "1", "digit row symbol uses the digit");
-    host_names[31] = "2";
+    set_host(31, "2");
     require(mag_prompt_label({InputSource::Keyboard, 31}) == "2", "digit row digit kept");
     // Punctuation follows the layout; an unusable host name falls back.
-    host_names[51] = "m";
+    set_host(51, "m");
     require(mag_prompt_label({InputSource::Keyboard, 51}) == "M", "punctuation key follows the layout");
-    host_names[52] = "\xC3\xB9";
+    set_host(52, "\xC3\xB9");
     require(mag_prompt_label({InputSource::Keyboard, 52}) == "'", "non-ASCII host name falls back");
     // Keys outside the layout set never ask the host.
-    host_names[44] = "Leertaste";
+    set_host(44, "Leertaste");
     require(mag_prompt_label({InputSource::Keyboard, 44}) == "SPACE", "fixed keys keep their short name");
     host_names.clear();
 }
@@ -240,6 +250,65 @@ void seam() {
 }
 }  // namespace
 
+// Labels are drawn every frame: the host is asked once per key and layout, again after a layout
+// change, and a rebinding shows the new key at once.
+void cache() {
+    host_names.clear();
+    host_layout = 100;
+    host_queries = 0;
+    set_host(20, "a");  // AZERTY: A where US has Q
+    require(mag_prompt_label({InputSource::Keyboard, 20}) == "A" && host_queries == 1, "first label asks the host");
+    for (int frame = 0; frame < 100; ++frame) require(mag_prompt_label({InputSource::Keyboard, 20}) == "A", "cached label");
+    require(host_queries == 1, "a cached label does not ask the host again");
+    require(mag_prompt_label({InputSource::Keyboard, 44}) == "SPACE" && host_queries == 1, "fixed keys never ask");
+    // A host answer that cannot be used is kept as its fallback too.
+    set_host(52, "\xC3\xB9");
+    const unsigned before = host_queries;
+    require(mag_prompt_label({InputSource::Keyboard, 52}) == "'" && mag_prompt_label({InputSource::Keyboard, 52}) == "'" &&
+                host_queries == before + 1, "fallback cached");
+    // Layout change: the same key gets its new name.
+    set_host(20, "q");
+    require(mag_prompt_label({InputSource::Keyboard, 20}) == "Q", "a layout change renames the key");
+    require(mag_prompt_label({InputSource::Keyboard, 20}) == "Q" && host_queries == before + 2, "the new name is cached");
+    // Switching back to an earlier layout identity reuses its names.
+    const uint64_t qwerty = host_layout;
+    host_layout = 500;
+    host_names[20] = "z";
+    require(mag_prompt_label({InputSource::Keyboard, 20}) == "Z", "third layout");
+    host_layout = qwerty;
+    host_names[20] = "q";
+    const unsigned again = host_queries;
+    require(mag_prompt_label({InputSource::Keyboard, 20}) == "Q" && host_queries == again, "an earlier layout is still known");
+    // A host without a layout identity is asked every time.
+    host_layout = 0;
+    host_names[20] = "w";
+    require(mag_prompt_label({InputSource::Keyboard, 20}) == "W" && mag_prompt_label({InputSource::Keyboard, 20}) == "W" &&
+                host_queries == again + 2, "no identity: no cache");
+    host_layout = 900;
+    // Bindings: prompts resolve the live binding every time, so a rebinding shows its key with the
+    // cache warm, and a layout change renames the bound key.
+    host_names.clear();
+    set_host(4, "q");   // the A position
+    set_host(20, "a");  // the Q position
+    World w;
+    auto s = w.sources();
+    rebind(w.profile, Interact, {InputSource::Keyboard, 4});
+    require(mag_game_prompts_label("Action", s) == "Q", "bound to the A position");
+    require(mag_game_prompts_label("Action", s) == "Q", "cached");
+    rebind(w.profile, Interact, {InputSource::Keyboard, 20});
+    require(mag_game_prompts_label("Action", s) == "A", "a rebinding shows the new key");
+    set_host(20, "q");
+    require(mag_game_prompts_label("Action", s) == "Q", "a layout change renames the bound key");
+    w.pad_live = false;
+    rebind(w.profile, 0xc07aa75a /* aim */, {InputSource::Keyboard, 4});
+    require(mag_game_prompts_button_key(MagPadButton::L1, s) == "Q", "button prompt follows the binding");
+    set_host(4, "a");
+    require(mag_game_prompts_button_key(MagPadButton::L1, s) == "A", "button prompt follows the layout");
+    rebind(w.profile, 0xc07aa75a, {InputSource::Keyboard, 20});
+    require(mag_game_prompts_button_key(MagPadButton::L1, s) == "Q", "button prompt follows a rebinding");
+    host_names.clear();
+}
+
 // Shoulder and stick prompts (section 12.6): the key that presses the button in the current context.
 void buttons() {
     host_names.clear();
@@ -278,6 +347,7 @@ int main(int argc, char** argv) {
         if (which == "device") device();
         else if (which == "buttons") buttons();
         else if (which == "labels") labels();
+        else if (which == "cache") cache();
         else if (which == "resolve") resolve();
         else if (which == "rewrite") rewrite();
         else if (which == "seam") seam();

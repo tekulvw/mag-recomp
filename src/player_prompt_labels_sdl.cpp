@@ -1,5 +1,7 @@
 /* SDL host key names for prompt labels (player_prompt_labels.h). SDL scancodes are the HID
- * usages; SDL maps them through the keyboard layout it tracks for the game window. */
+ * usages; SDL maps them through the keyboard layout it tracks for the game window. The lookup reads
+ * SDL's own keymap table, no system call, and SDL2 exposes no layout identity to key a cache on,
+ * so the labels ask it every time. */
 #include "player_prompt_labels.h"
 #include <SDL.h>
 #include <cstring>
@@ -14,3 +16,5 @@ extern "C" size_t mag_prompt_host_key_name(uint32_t usage, char* out, size_t cap
     std::memcpy(out, name, length);
     return length;
 }
+
+extern "C" uint64_t mag_prompt_host_layout(void) { return 0; }
