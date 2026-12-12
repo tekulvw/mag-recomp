@@ -222,7 +222,10 @@ The map changes with every join, so the Domination pairs come from 2 maps:
 - Alyeska Terminus: +18% (56.9 to 67.0).
 
 Flores Basin has a B run only. No run had a frame of 100 ms or more, an audio
-underrun, an unsupported-SPU exit, or a non-zero exit.
+underrun, an unsupported-SPU exit, or a non-zero exit. In a sampling profile of both
+arms, the main PPU thread's share waiting on SPU jobs fell from 31.9% to 14.3%,
+because the jobs finished sooner. Training frame dumps from both arms showed the
+same picture: HUD, minimap, foliage and lighting intact, with no missing geometry.
 
 The native Edge geometry seam (`tools/payload_override_hooks.py`) pins the policy's payload
 function. With `promote-regs` in the receipt's `lift_options`, it takes the register-promoted
