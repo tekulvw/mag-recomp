@@ -104,9 +104,15 @@ For builds that link it, `mag_runtime_defaults.h` selects `MAG_NATIVE_EDGEGEOM=1
 before C++ static initializers cache the flag. Existing environment values, including `0`, win.
 The installer applies the public payload hook after the streamed-job lift on every host and links
 native Edge into the engine only; unlinked binaries do not set this variable by default. Retail
-2.12 engines link it too (the hook goes into the prepared policy, `spu-original`), but
-`mag_runtime_defaults.h` sets no default there: it runs only with `MAG_NATIVE_EDGEGEOM=1` until a
-2.12 A/B shows a gain ([native-edgegeom.md](native-edgegeom.md), "Retail 2.12").
+2.12 engines link it too (the hook goes into the prepared policy, `spu-original`) and, since the
+2.12 Windows A/B, take the same default. That A/B (RTX 5090, one binary, interleaved,
+`MAG_NATIVE_EDGEGEOM=0` against `1`): 256-bot Domination fps +3.9% pooled (map-stratified
+permutation p = 0.034), p95 −4.6%, p99 −4.3%, MAG CPU −11%; Absheron Refinery +4.6% with frames
+of 50 ms or more falling from 161 to 44 a minute, Alyeska Terminus +2.4%. The Domination pairs
+come from those 2 maps only. Training fps +0.4% (not significant), p99 −0.77 ms, MAG CPU −20%,
+SPU pool busy −29%. Refusal census 0 of 27.7M invocations refused; visual check clean
+([native-edgegeom.md](native-edgegeom.md), "Retail 2.12 A/B"). `MAG_NATIVE_EDGEGEOM=0` restores
+the lifted job on either target.
 
 The MAG-owned game controls adapter (keyboard and mouse play with mouse aim,
 [native-controls.md](native-controls.md)) is built into the engine of installer player builds on

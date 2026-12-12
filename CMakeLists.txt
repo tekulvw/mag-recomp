@@ -31,6 +31,8 @@ else()
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MagInput.cmake")
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MagControls.cmake")
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MagVoice.cmake")
+    # The Edge geometry job's 2.12 module identity is qualified (docs/native-edgegeom.md).
+    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MagNativeEdgeGeom.cmake")
 endif()
 
 # ---------------------------------------------------------------------------

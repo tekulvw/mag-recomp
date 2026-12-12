@@ -144,7 +144,7 @@ const char* v=std::getenv("PS3RECOMP_NP_ENTITLEMENTS"); std::printf("%s\\n",v?v:
                         # Select only this header's platform branch; on macOS glibc stays off.
                         flags=['-D__linux__=1' if linux else '-U__linux__']
                         if linked: flags += ['-DMAG_HAS_NATIVE_EDGEGEOM=1']
-                        # Retail 2.12 links it for an A/B and keeps it off until one shows a gain.
+                        # Retail 2.12 turns it on too (its Windows A/B, docs/native-edgegeom.md).
                         if v212: flags += ['-DMAG_RETAIL_V212=1']
                         binary=tmp/f'flags-{int(linux)}-{int(linked)}-{int(v212)}'
                         # Put edge.o before early.o: ELF must use priority, not link order.
@@ -154,7 +154,7 @@ const char* v=std::getenv("PS3RECOMP_NP_ENTITLEMENTS"); std::printf("%s\\n",v?v:
                         subprocess.run(['clang++','-std=c++17','-Wall','-Wextra','-Werror',
                             '-I'+str(ROOT/'src'),*flags,*map(str,sources),'-o',str(binary)],
                             check=True,capture_output=True,text=True)
-                        for value, expected in ((None,int(linked and not v212)),('0',0),('1',1),('',0)):
+                        for value, expected in ((None,int(linked)),('0',0),('1',1),('',0)):
                             env=base if value is None else {**base,'MAG_NATIVE_EDGEGEOM':value}
                             result=subprocess.run([str(binary)],env=env,check=True,capture_output=True,text=True)
                             self.assertEqual(result.stdout.strip(),str(expected),(linux,linked,value))

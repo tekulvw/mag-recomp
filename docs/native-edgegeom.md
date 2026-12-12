@@ -6,7 +6,7 @@ it natively from
 [render-frontend/behavior/edge-geometry-job.md](render-frontend/behavior/edge-geometry-job.md),
 under [the clean-room method](native-graphics-reimplementation-method.md).
 
-Retail v1.0 installer builds link and enable the implementation by default on every host; retail 2.12 builds link it and keep it off (see [Retail 2.12](#retail-212)). Manual builds must
+Retail v1.0 and retail 2.12 installer builds link and enable the implementation by default on every host (2.12 since its Windows A/B, see [Retail 2.12](#retail-212)). Manual builds must
 link it explicitly; a linked build enables it by default. An explicit `MAG_NATIVE_EDGEGEOM=0` disables it on any host. An invocation it does not handle runs the lifted job unchanged.
 
 ## Building with it
@@ -131,14 +131,59 @@ target's module or entry.
   tool recognises a 2.12 preparation by its receipt's target and pins that lift's payload
   function. `v212_spu_prepare.py --check` still accepts the directory, because the tool updates
   the receipt's output identity.
-- **Off by default.** `mag_runtime_defaults.h` sets no `MAG_NATIVE_EDGEGEOM` default for 2.12 on
-  any host. A 2.12 engine runs the lifted job unless the environment sets `MAG_NATIVE_EDGEGEOM=1`;
-  every other variable above works as on v1.0. Under the native SPURS job manager (the Windows and
-  Linux default) the job is offered through the native policy modules' payload hook. Elsewhere it
-  is offered through the policy lift's seam.
+- **On by default.** Since the Windows A/B below, `mag_runtime_defaults.h` selects
+  `MAG_NATIVE_EDGEGEOM=1` for 2.12 engines that link the job, exactly as on v1.0: before static
+  initializers read it, and an existing value wins. `MAG_NATIVE_EDGEGEOM=0` restores the lifted
+  job. Every other variable above works as on v1.0. Under the native SPURS job manager (the
+  Windows and Linux default) the job is offered through the native policy modules' payload hook.
+  Elsewhere it is offered through the policy lift's seam.
 - **A/B.** One binary, `MAG_NATIVE_EDGEGEOM=0` against `MAG_NATIVE_EDGEGEOM=1`, interleaved. Add
-  `MAG_NATIVE_EDGEGEOM_STATS=1` to the native arm to log the refusal census. Making it the 2.12
-  default waits for that A/B and the gates in the 2.12 document.
+  `MAG_NATIVE_EDGEGEOM_STATS=1` to the native arm to log the refusal census.
+
+### Retail 2.12 A/B (Windows, 2026-12-11)
+
+Windows, RTX 5090, the 2.12 installer engine from `84d6280` (#459) with the include fix that
+followed it, one binary, arms interleaved, `MAG_NATIVE_EDGEGEOM=0` (A) against `1` (B). Every B
+run logged `[native-edgegeom] enabled` and the native policy-module offer; no A run did. The PC
+was locked during the runs, so the player stood at spawn (a static view in Training).
+
+**Domination, 256 bots** (10 runs of 3–4 minutes):
+
+| Map | Runs A / B | fps A → B | p95 ms | p99 ms | frames ≥ 50 ms per minute | MAG CPU (cores) | SPU pool busy |
+|---|---|---|---|---|---|---|---|
+| Absheron Refinery (`mag_baku_final`) | 3 / 2 | 37.27 → 39.00 (+4.6%) | 50.9 → 47.9 | 53.87 → 51.2 | 161 → 44 | 21.93 → 19.55 (−10.9%) | −20.4% |
+| Alyeska Terminus (`mag_unalaska_final`) | 2 / 1 | 52.25 → 53.5 (+2.4%) | 37.05 → 36.3 | 39.95 → 38.8 | 0.65 → 0.3 | 19.5 → 17.2 (−11.8%) | −26.0% |
+| `mag_canal_final` | 0 / 2 | B only: 46.7 | — | — | — | — | — |
+
+Pooled over the two maps with both arms: fps +3.9% (map-stratified permutation test,
+p = 0.034), p95 −4.6%, p99 −4.3%, MAG CPU −11%. On Absheron Refinery alone the fps gain has
+Welch t = 8.2 (p ≈ 0.005). Caveat: the Domination pairs come from 2 maps only, with 2–3 runs per
+arm on each.
+
+**Training, static spawn view** (3 rounds, paired):
+
+| Metric | A | B | Change | Paired p (t, 2 df) |
+|---|---|---|---|---|
+| fps | 54.58 | 54.80 | +0.4% | 0.67 (not significant) |
+| p95 frame time | 34.05 ms | 33.37 ms | −0.68 ms | 0.053 |
+| p99 frame time | 34.70 ms | 33.93 ms | −0.77 ms | 0.044 |
+| MAG CPU | 6.33 cores | 5.05 cores | −20% | 0.0009 |
+| SPU pool busy (sum of workers) | 429.7% | 303.2% | −29% | 0.0005 |
+
+Training's fps did not move; the CPU the native job frees shows as fps in the busier 256-bot
+Domination scenes.
+
+**Gates** ([edge-geometry-job-v212.md](render-frontend/behavior/edge-geometry-job-v212.md),
+"Residual risk and acceptance"):
+
+- Refusal census: a 256-bot Domination run (Alyeska Terminus) with `MAG_NATIVE_EDGEGEOM_STATS=1`
+  handled all 27,681,643 invocations, 0 refused (index-only 19,711,969, wind 5,297,471, skinned
+  1,835,634, instanced wind 836,569), 3.35 µs of native work per invocation on average.
+- Visual parity: Vulkan frame dumps of Training with the path on and off, and of the census
+  match, show terrain, rocks, trees, fences, vegetation, the first-person arm and rifle, field
+  hospital, turret, tents, smoke and tracers normally; no spikes, stretched or missing meshes.
+- Forced refusal: a Training run with `MAG_NATIVE_EDGEGEOM_FORCE_REFUSE=1` played normally on the
+  lifted job and exited cleanly.
 
 ## Verification
 
@@ -199,9 +244,11 @@ hole bytes, ring update, index list and produced vertices.
 | macOS | hosted Sabotage | `9923544`, `ff794c2` | +6.5% and +7.1% fps; no freeze; the forced-refusal run plays normally |
 | Linux | Training | `9923544`, `edcd663` | the job's CPU falls from about 70 ms to about 5 ms per frame; fps flat on the RSX-bound main runtime, with process CPU −20% |
 | Windows | Training | `84ef5de` | +2.4% flips/s; 6,111,546 of 6,111,554 invocations handled; no freeze or abort |
+| Windows (retail 2.12) | 256-bot Domination, Training | `84d6280` + include fix | +3.9% fps in Domination, MAG CPU −11% to −20%; 0 of 27,681,643 refused ("Retail 2.12 A/B" above) |
 
 Native work averages 4–5 µs per invocation. Refusals in game are the expected `ring_full`
 cases (the ring is momentarily full; the lifted job then waits).
 
-The native path stays opt-in. Making it the default is a separate decision, after the
-specification's acceptance gates pass on all three hosts at the current head.
+The native path is the default wherever it is linked (`src/mag_runtime_defaults.h`):
+v1.0 on every host, and retail 2.12 since its Windows A/B ("Retail 2.12" above).
+`MAG_NATIVE_EDGEGEOM=0` restores the lifted job.

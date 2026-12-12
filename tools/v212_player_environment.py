@@ -33,7 +33,10 @@ def capability(launcher,engine):
         records[name]=record
     return dict(mode='compiled_player_defaults',source_sha256={name:sha256_file(ROOT/name) for name in SOURCES},
         movie_environment=playback_environment(records),shell_environment_inherited=False,
-        game_controls=False,rust_input=False,native_edge_geometry=False,
+        # Native Edge geometry runs by default wherever the engine links it (its receipt names
+        # the sources; docs/native-edgegeom.md, "Retail 2.12").
+        game_controls=False,rust_input=False,
+        native_edge_geometry='native-edgegeom-sources' in records['engine'].get('extensions',{}),
         version_exceptions='Unported v1 address adapters stay rejected; this is not full shipping-player parity',
         lab_exceptions='Private HOME/gamedata, dummy audio clock, isolated no-ticket identity/network, owner HTTP policy and focused D1/OSK transport')
 

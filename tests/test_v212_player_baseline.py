@@ -64,6 +64,10 @@ class PlayerEnvironmentTests(unittest.TestCase):
             self.assertEqual(proof['mode'],'compiled_player_defaults')
             self.assertEqual(proof['movie_environment']['PS3RECOMP_GCM_CHECKED_REF'],'1')
             self.assertFalse(proof['game_controls'] or proof['native_edge_geometry'])
+            # An engine that links native Edge geometry runs it by default, and the proof says so.
+            binaries[1].with_suffix('.receipt.json').write_text(json.dumps(dict(movie_playback=True,
+                extensions={'v212-player-runtime-defaults':{'sha256':digest},'native-edgegeom-sources':{'sha256':'0'*64}})))
+            self.assertTrue(player.capability(*binaries)['native_edge_geometry'])
             binaries[1].with_suffix('.receipt.json').write_text('{}')
             with self.assertRaises(ValueError):player.capability(*binaries)
 
