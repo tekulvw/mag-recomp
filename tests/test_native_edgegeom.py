@@ -85,6 +85,12 @@ class NativeEdgeGeomShim(unittest.TestCase):
                                       env=dict(env, MAG_NATIVE_EDGEGEOM='1', PS3RECOMP_SPURS_NATIVE_PM=value))
                 self.assertEqual(zero.returncode, 0, zero.stdout + zero.stderr)
                 self.assertNotIn('native SPURS policy modules', zero.stderr)
+            # The diagnostic forced refusal refuses every invocation, including those that draw
+            # nothing and so never reach the ring reservation (a Windows run had 6% handled).
+            forced = subprocess.run([str(binary), 'force-refuse'], capture_output=True, text=True,
+                                    env=dict(env, MAG_NATIVE_EDGEGEOM='1', MAG_NATIVE_EDGEGEOM_FORCE_REFUSE='1'))
+            self.assertEqual(forced.returncode, 0, forced.stdout + forced.stderr)
+            self.assertIn('PASS native edgegeom shim force-refuse', forced.stdout)
             # without the native job itself nothing is offered, whatever the policy module
             off_npm = subprocess.run([str(binary), 'disabled'], capture_output=True, text=True,
                                      env=dict(env, PS3RECOMP_SPURS_NATIVE_PM='1'))
