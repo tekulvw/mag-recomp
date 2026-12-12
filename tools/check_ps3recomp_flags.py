@@ -371,10 +371,21 @@ def main(argv=None):
         for s in sorted(settings, key=lambda s: (s.kind, s.name, s.path, s.value or '')):
             print(f'{s.kind}\t{s.name}\t{"<computed>" if s.value is None else s.value}\t{s.path}')
         return 0
+    if args.runtime is not None and (args.runtime / '.git').exists():
+        # A pinned checkout also gets the build's source gates (tools/check_runtime_pin_gates.py),
+        # so a pin move whose reviewed records are stale fails here as well as in CI.
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from tools.check_runtime_pin_gates import check_checkout
+        gate_problems, lines = check_checkout(args.runtime)
+        for line in lines:
+            print(line)
+        problems = [*problems, *gate_problems]
     for problem in problems:
         print('FAIL:', problem)
     if problems:
-        print(f'{len(problems)} problem(s). Update {DOC.as_posix()} (see its header).')
+        print(f'{len(problems)} problem(s). Update {DOC.as_posix()} (see its header) or the record a failing '
+              'runtime pin gate names.')
         return 1
     print(f'OK: {len({s.name for s in settings})} ps3recomp switches match {DOC.as_posix()}')
     return 0

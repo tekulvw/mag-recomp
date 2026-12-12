@@ -50,7 +50,9 @@ build still works, but the intro movies are not played.
 Four checkouts of the [tekulvw/ps3recomp](https://github.com/tekulvw/ps3recomp) fork are needed,
 each at a pinned commit with an immutable `mag-recomp/*` tag. The `ps3recomp` table in
 `profiles/framework.json` is the single source of these pins; the helper clones the fork into each
-path, checks out the pinned commit and refuses if the tag does not resolve to exactly that commit:
+path, checks out the pinned commit and refuses if the tag does not resolve to exactly that commit.
+It then runs the source gates a build applies to those pins (`tools/check_runtime_pin_gates.py`, which
+CI also runs): a pin whose reviewed source records are stale fails here instead of at configure:
 
 ```sh
 python3 tools/fetch_ps3recomp.py
