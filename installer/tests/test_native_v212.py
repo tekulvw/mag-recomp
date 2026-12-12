@@ -133,7 +133,7 @@ class NativeV212Tests(unittest.TestCase):
                 self.assertIn(str(ROOT / 'local/ps3recomp-runtime'), plan['original-spu'])
                 self.assertNotIn(str(ROOT / LINK_PIN['path']), plan['original-spu'])
                 # The payload-override seam goes into the prepared policy; the engine links the
-                # native Edge geometry job, which stays off unless MAG_NATIVE_EDGEGEOM=1.
+                # native Edge geometry job, on by default once linked.
                 self.assertEqual(plan['native-edgegeom'][1:], [str(ROOT / 'tools/payload_override_hooks.py'),
                                                                '--directory', str(ROOT / 'generated/retail-v2.12/spu-original')])
                 self.assertIn('-DMAG_NATIVE_EDGEGEOM=ON', plan['configure-engine'])

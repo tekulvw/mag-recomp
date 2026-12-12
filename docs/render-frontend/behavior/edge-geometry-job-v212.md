@@ -172,5 +172,8 @@ The in-game gates measure this. They are the v1.0 specification's gates, with 2.
    then macOS and Linux.
 5. **Robustness.** An hour of hosted play without asserts, halts or a ring stall.
 
-The native path stays off by default on 2.12 until these pass (see
-[native-edgegeom.md](../../native-edgegeom.md), "Retail 2.12").
+Gates 1 to 4 passed on Windows on 2026-12-11 (0 of 27.7M invocations refused in 256-bot
+Domination; visual parity; the forced-refusal run played normally; +3.9% fps in 256-bot
+Domination), and the native path is now the 2.12 default where it is linked (see
+[native-edgegeom.md](../../native-edgegeom.md), "Retail 2.12 A/B"). macOS and Linux 2.12 A/Bs
+and gate 5 remain open; `MAG_NATIVE_EDGEGEOM=0` restores the lifted job.
