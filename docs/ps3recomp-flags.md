@@ -11,7 +11,7 @@ it reads at run time and CMake options it reads at configure time. This page lis
 mag-recomp sets, with the value, the platforms, the file that sets it, the reason and how to turn
 it off for a comparison. It applies to the runtime pinned in
 [`profiles/framework.json`](../profiles/framework.json) (`mag-recomp/runtime-2026.11.27-depthsnap`, `e01945ed`);
-retail 2.12 builds use the `runtime-v212` source commit (`328a98aa`, [v212-reviewed-runtime.md](v212-reviewed-runtime.md)).
+retail 2.12 builds use the `runtime-v212` source commit (`fb5b147d`, [v212-reviewed-runtime.md](v212-reviewed-runtime.md)).
 
 `tools/check_ps3recomp_flags.py` extracts the switches from the sources and fails when this page
 is missing one, lists one nothing sets any more, or gives a value or file the sources no longer
@@ -117,7 +117,7 @@ the lifted job on either target.
 
 ### Retail 2.12 A/B switches mag-recomp does not set
 
-The `runtime-v212` pin (`328a98aa`) adds opt-in runtime switches for pricing two retail 2.12
+The `runtime-v212` pin (`fb5b147d`) adds opt-in runtime switches for pricing two retail 2.12
 costs: the semaphore wait `GCM_SEMA_ACQUIRE=1` adds, and the SPU Edge MLAA jobs it waits for
 (fork [#213](https://github.com/tekulvw/ps3recomp/pull/213) and
 [#214](https://github.com/tekulvw/ps3recomp/pull/214)), and two audio switches for the
@@ -161,8 +161,35 @@ include them.
   on Windows (falling back to `THREAD_PRIORITY_TIME_CRITICAL`), the user-interactive QoS class on
   macOS; elsewhere it logs that the raise is unavailable.
 
+Fork [#220](https://github.com/tekulvw/ps3recomp/pull/220) adds statistics and switches for SPU
+job latency on the PPU's critical path, and fork [#219](https://github.com/tekulvw/ps3recomp/pull/219)
+an opt-in lock-free PPU read of SPU-reserved lines. All are off by default and mag-recomp sets
+none of them. Fork [#221](https://github.com/tekulvw/ps3recomp/pull/221) speeds up indirect calls
+when no dispatch diagnostic is set; it has no switch and is active in every 2.12 build at this pin.
+
+- `SPURS_JOB_LATENCY_STATS=<seconds>`: a block of `[spurs-lat]` lines every `<seconds>` and at
+  exit: request admission and dispatch times, per-job stage/run/retire times, the PPU's
+  sub-millisecond poll sites and the job modules by run time.
+- `SPURS_WORKER_SPIN_US=<n>`: an idle SPURS worker keeps looking for requested work for `n` µs
+  before it sleeps, so a request starts without the coordinator's and the worker's wakes. Costs
+  CPU on every idle worker.
+- `SPURS_WORKER_SPIN_PPU=1`: an idle worker also keeps looking, up to 4 ms, while a PPU thread is
+  in a sub-millisecond `usleep` poll.
+- `SPURS_POLL_WAKE=1`: a sub-millisecond `sys_timer_usleep` returns as soon as a native-manager job
+  retires or a job dependency counter reaches zero. A title that used a short `usleep` for pacing
+  would see shorter sleeps while jobs complete.
+- `SPURS_READY_SKIP_SAME=1`: the native job manager does not store a ready count that already
+  holds the value, saving a line store-conditional and a scheduler pass.
+- `SPURS_SELF_DISPATCH=1`: the same as `PS3RECOMP_SPURS_SELF_DISPATCH=1`, under a name the packaged
+  supervisor passes: a worker whose policy module returns takes the next requested workload itself.
+- `PS3RECOMP_PPU_READ_SNAPSHOT=1`: with version counters (`PS3RECOMP_COH_VERSIONS=1`, the
+  default), a PPU load of an SPU-reserved line first tries a lock-free snapshot of the line and
+  takes the line only when a writer owns it or its count moves, so SPU `PUTLLC`s and PPU stores no
+  longer wait or fail for PPU loads. It reaches only an engine started with it in its own
+  environment (the supervisor clears `PS3RECOMP_` variables).
+
 The runtime's own description of these switches is in its `docs/GCM_SEMAPHORE_ACQUIRE.md`,
-`docs/SPURS_NATIVE_WWSJM.md` and `docs/audio-pacing.md`.
+`docs/SPURS_NATIVE_WWSJM.md`, `docs/audio-pacing.md` and `docs/SPURS_JOB_LATENCY.md`.
 
 The MAG-owned game controls adapter (keyboard and mouse play with mouse aim,
 [native-controls.md](native-controls.md)) is built into the engine of installer player builds on

@@ -14,7 +14,7 @@ base and the official update PKG and four PSARCs
 unqualified and are not release targets. The combined main-integration candidate was
 PR429. The following historical foundation describes how the branch was isolated;
 current runtime authority is [the reviewed runtime record](v212-reviewed-runtime.md).
-The reviewed runtime is `328a98aa1ae337fb2adcabea70c8929325cce006` (SDK PRs 212–216).
+The reviewed runtime is `fb5b147d3438d879ef492e886c6cff3a8507b689` (SDK PRs 212–221).
 On its disc-protection predecessor `13d8e43` (merged SDK PR212), installer-built Windows tests passed required-ticket protocol1793
 unlinked refusal → normal link with the same installation → native creation/login →
 separate saved-character relogin. All450 original base/additional-package files
@@ -738,6 +738,21 @@ Semantic source reviews:
   unchanged, so the header transform and its fail-closed helper are unaffected.
   The synthetic regression above passes on this source (plain and UBSan) and the
   untransformed control still fails at the manufactured partial publication.
+- Fork #219 and #221 (`e9b1ca37`, pinned at `fb5b147d`): #219 adds an opt-in
+  lock-free snapshot inside `ps3_spu_ppu_read_copy` (`PS3RECOMP_PPU_READ_SNAPSHOT=1`,
+  version counters only). With it, a marked load of 1, 2, 4 or 8 naturally aligned
+  bytes, or 16 at 8-byte alignment, inside one line first reads the line's count,
+  the value, an acquire fence and the count again (`spu_cohv_try_read`), and keeps
+  the value only when no writer owned the line and the count did not move: the
+  bytes a reader holding the line would have seen. Otherwise, including a line this
+  thread's host section owns, it takes the line as before. Off, the path is that of
+  #215 plus one statistics test. The header gains only a test hook
+  (`ps3_spu_ppu_read_snapshot_force`); its API version stays 1. #221 changes only
+  `ppu_loader.cpp`'s indirect-call table layout and fast path, not its memory
+  accessors or coherence. The synthetic regression passes with the snapshot off and
+  on, and the untransformed control still fails. With `PS3RECOMP_COH_STATS=1` (a
+  diagnostic), the periodic statistics print can run inside the read and change
+  errno; ordinary builds leave it off.
 
 The reproducible source-only regression uses synthetic bytes and the published
 SDK's real MFC partial-publication fixture:
