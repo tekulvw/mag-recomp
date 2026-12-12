@@ -662,11 +662,39 @@ path before a line's first mark can still overlap that first publication. This
 is not an all-memory or all-writer atomicity guarantee.
 
 The review records both header hashes, canonical generic fragment identities,
-profile/tool hashes and the201 semantic component's API/ownership/version/loader
-source hashes. The actual whole-SDK revision/tree/framework remains independently
-bound by the normal target pin or explicit candidate manifest. A combined source
-candidate may have another HEAD while retaining those exact semantic files;
-no runtime or generator allowlist is expanded by this profile.
+profile/tool hashes and the semantic component's API/ownership/version/loader
+source hashes, with the fork commit and pull request whose files they are
+(`semantic_component_revision`, `semantic_component_source_pr`). The actual whole-SDK
+revision/tree/framework remains independently bound by the normal target pin or
+explicit candidate manifest. A combined source candidate may have another HEAD while
+retaining those exact semantic files; no runtime or generator allowlist is expanded
+by this profile.
+
+A `runtime-v212` pin move that changes any of those files needs a source review
+and a record update in the same pull request: new hashes, the revision and pull
+request they come from, and `PROFILE_SHA256` in `tools/v212_ppu_coherent_reads.py`.
+Without it every 2.12 engine configure fails ("Coherent-read SDK semantic capability
+missing or changed"). `tools/check_runtime_pin_gates.py` runs this and the other
+pin gates on the pinned sources in CI (Linux and Windows) and after
+`tools/fetch_ps3recomp.py`, without game files.
+
+Semantic source reviews:
+
+- Fork #201 (`e47861c2`): the read API, `ps3_spu_ppu_read_copy`, and its default
+  (global lock line) and version (per-line ownership) paths.
+- Fork #215 (`328a98aa`, pinned by #464): `ps3_spu_ppu_read_copy` keeps its entry
+  points, arguments, results and ownership. An uncontended marked line is now taken
+  with one compare-and-swap (`spu_cohv_try_lock`: the same writing mark and release
+  fence as `spu_cohv_lock`, never a wait) and falls back to `spu_cohv_lock`; lines
+  this thread's host section owns are still not reacquired; release is still
+  `spu_cohv_unlock_unchanged`. errno is saved and restored only around the waits
+  that can touch it (the default path's lock-line wait, the version path's
+  contended `spu_cohv_lock`); the rest of the path calls nothing that sets errno,
+  so the header's "preserves errno" contract holds. The read API header, its
+  version (1), the marked-line predicate, the loader and the generator are
+  unchanged, so the header transform and its fail-closed helper are unaffected.
+  The synthetic regression above passes on this source (plain and UBSan) and the
+  untransformed control still fails at the manufactured partial publication.
 
 The reproducible source-only regression uses synthetic bytes and the published
 SDK's real MFC partial-publication fixture:

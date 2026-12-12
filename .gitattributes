@@ -1,2 +1,5 @@
-# This configuration has a pinned byte digest; keep it identical on every host.
+# These files have pinned byte digests; keep them identical on every host.
 profiles/retail-v2.12-nonlocal-config.json text eol=lf
+profiles/retail-v2.12-nonlocal.json text eol=lf
+profiles/retail-v2.12-movie-picture.json text eol=lf
+profiles/retail-v2.12-ppu-coherent-reads.json text eol=lf

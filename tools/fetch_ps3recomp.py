@@ -89,13 +89,36 @@ def main():
     table = pins(framework)
     if args.role and set(args.role) - set(table):
         raise ValueError('Unknown ps3recomp role: ' + ', '.join(sorted(set(args.role) - set(table))))
+    fetched = {}
     for role, pin in table.items():
         if args.role and role not in args.role:
             continue
         if not args.role and pin.get('optional', False):
             continue
-        path = fetch(target, url, role, pin)
+        path = fetched[role] = fetch(target, url, role, pin)
         print(f"{role}: {pin.get('tag', 'source commit')} = {pin['commit'][:12]} at {path.relative_to(target)}")
+    return gate(framework, url, fetched)
+
+
+def gate(framework, url, fetched):
+    """Run the build's source gates on the fetched checkouts (tools/check_runtime_pin_gates.py), so a
+    pin whose reviewed records are stale fails here rather than at a later configure."""
+    from tools.check_runtime_pin_gates import GATES, check_checkout
+    problems = []
+    for role, path in fetched.items():
+        if role not in GATES or not (Path(path) / '.git').exists():
+            continue
+        found, lines = check_checkout(path, framework, url, roles=[role])
+        for line in lines:
+            print(line)
+        problems += found
+    for problem in problems:
+        print('FAIL: ' + problem, file=sys.stderr)
+    if problems:
+        print('The checkouts are in place, but a build of these pins would be rejected; '
+              'see tools/check_runtime_pin_gates.py.', file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == '__main__':
