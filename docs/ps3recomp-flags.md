@@ -10,7 +10,8 @@ The ps3recomp runtime keeps most of its behaviour behind opt-in switches: enviro
 it reads at run time and CMake options it reads at configure time. This page lists every one
 mag-recomp sets, with the value, the platforms, the file that sets it, the reason and how to turn
 it off for a comparison. It applies to the runtime pinned in
-[`profiles/framework.json`](../profiles/framework.json) (`mag-recomp/runtime-2026.11.27-depthsnap`, `e01945ed`).
+[`profiles/framework.json`](../profiles/framework.json) (`mag-recomp/runtime-2026.11.27-depthsnap`, `e01945ed`);
+retail 2.12 builds use the `runtime-v212` source commit (`328a98aa`, [v212-reviewed-runtime.md](v212-reviewed-runtime.md)).
 
 `tools/check_ps3recomp_flags.py` extracts the switches from the sources and fails when this page
 is missing one, lists one nothing sets any more, or gives a value or file the sources no longer
@@ -104,6 +105,55 @@ For builds that link it, `mag_runtime_defaults.h` selects `MAG_NATIVE_EDGEGEOM=1
 before C++ static initializers cache the flag. Existing environment values, including `0`, win.
 The installer applies the public payload hook after the streamed-job lift on every host and links
 native Edge into the engine only; unlinked binaries do not set this variable by default.
+
+### Retail 2.12 A/B switches mag-recomp does not set
+
+The `runtime-v212` pin (`328a98aa`) adds opt-in runtime switches for pricing two retail 2.12
+costs: the semaphore wait `GCM_SEMA_ACQUIRE=1` adds, and the SPU Edge MLAA jobs it waits for
+(fork [#213](https://github.com/tekulvw/ps3recomp/pull/213) and
+[#214](https://github.com/tekulvw/ps3recomp/pull/214)), and two audio switches for the
+underruns session reports show (fork [#216](https://github.com/tekulvw/ps3recomp/pull/216)).
+mag-recomp sets none of them, so neither retail target's defaults change and they have no rows
+above. Each needs a measured A/B before it becomes a 2.12 default. The packaged Windows supervisor
+clears inherited `PS3RECOMP_`, `PS3_`, `RSX_`, `SPU_` and `MAG_` variables but passes `GCM_` and
+`SPURS_` ones, so the `GCM_` and `SPURS_` switches reach a packaged engine; the `PS3RECOMP_AUDIO_`
+ones reach only an engine started with them in its own environment.
+
+The same pin also takes the runtime hot-path fixes of fork
+[#215](https://github.com/tekulvw/ps3recomp/pull/215): the out-of-line PPU read of an SPU-reserved
+line takes an uncontended line with one compare-and-swap and saves `errno` only around a real wait,
+the audio chronology hooks return after one load when the chronology is off, and HLE export lookups
+are answered from a per-thread cache tagged with the registry generation. They have no switch and
+are active in every 2.12 build at this pin; behaviour is unchanged. The v1.0 `runtime` pin does not
+include them.
+
+- `GCM_SEMA_ACQUIRE_LABELS=<offset>[,...]`: with `GCM_SEMA_ACQUIRE=1`, only acquires on the listed
+  label offsets hold the FIFO walker; others pass at once. 2.12's MLAA jobs are waited on through
+  label offset `0x680`. A label left out loses its wait, so keep every label a stats run shows
+  the title needs.
+- `GCM_SEMA_KICK=1`: with `GCM_SEMA_ACQUIRE=1`, an SPU transfer that lands the awaited value
+  in the held label wakes the walker at once, and the walker's idle wait is at most 1 ms while
+  held (otherwise the walker waits for the next put kick or its 4 ms idle wait). It does not
+  change what an acquire waits for, so it cannot bring the MLAA tiles back.
+- `GCM_SEMA_STATS=1`: a `[SEMA stats]` line every 5 s, per label: acquires passed at once, left
+  out of the list, satisfied or timed out, and the time the walker was held.
+- `SPURS_SKIP_JOB_MODULES=<ea>[,...]`: **lab only, wrong frames.** The native WWS job manager
+  (`PS3RECOMP_SPURS_NATIVE_PM=1`, the Windows and Linux default) finishes and retires jobs whose
+  module is loaded from these guest addresses without running their code. Their outputs, and any
+  label their own code writes, are never written. 2.12's `EdgeMLAAHoriz`, `EdgeMLAAVert` and
+  `EdgeMLAATranspose` modules load from `0x141F200`, `0x144FA00` and `0x1480200`. Use it only to
+  price the MLAA work in an A/B, together with `GCM_SEMA_ACQUIRE=0`, so the walker does not wait
+  for a label the skipped jobs may never write. Never for players.
+- `PS3RECOMP_AUDIO_BUFFER_MS=20..200`: with the default clock pacing, the audio device cushion in
+  ms, half of it primed. Windows requests that endpoint buffer instead of 40 ms (about 20 ms
+  primed); SDL primes half of it in whole blocks (default 4 blocks, about 21 ms). Invalid values
+  are ignored with a log line.
+- `PS3RECOMP_AUDIO_THREAD_PRIORITY=1`: raises the audio mixing thread at start: MMCSS "Pro Audio"
+  on Windows (falling back to `THREAD_PRIORITY_TIME_CRITICAL`), the user-interactive QoS class on
+  macOS; elsewhere it logs that the raise is unavailable.
+
+The runtime's own description of these switches is in its `docs/GCM_SEMAPHORE_ACQUIRE.md`,
+`docs/SPURS_NATIVE_WWSJM.md` and `docs/audio-pacing.md`.
 
 The MAG-owned game controls adapter (keyboard and mouse play with mouse aim,
 [native-controls.md](native-controls.md)) is built into the engine of installer player builds on
