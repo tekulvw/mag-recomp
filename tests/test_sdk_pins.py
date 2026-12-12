@@ -1,11 +1,41 @@
 """The ps3recomp table in profiles/framework.json is the single source of SDK pins."""
 import json
+import os
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 from pathlib import Path
 from tools.fetch_ps3recomp import fetch, main
+
+
+def autocrlf_environment(base):
+    """Git configuration as on a Windows machine with core.autocrlf=true (synthetic, no game files)."""
+    config = base / 'gitconfig'
+    config.write_text('[core]\n\tautocrlf = true\n\teol = crlf\n')
+    return {'GIT_CONFIG_GLOBAL': str(config), 'GIT_CONFIG_NOSYSTEM': '1'}
+
+
+def crlf_sensitive_origin(origin):
+    """A repository whose committed text has LF endings, a CRLF blob and an LF-only file in a subdirectory."""
+    git = lambda *a: subprocess.run(['git', '-c', 'core.autocrlf=false', '-C', str(origin), *a], check=True,
+                                    capture_output=True).stdout.strip().decode()
+    subprocess.run(['git', 'init', '-q', str(origin)], check=True)
+    (origin / 'runtime').mkdir()
+    (origin / 'runtime/gate.h').write_bytes(b'#pragma once\n// hashed by a source gate\nint gate();\n')
+    (origin / 'tool.py').write_bytes(b'print(1)\nprint(2)\n')
+    (origin / 'mixed.txt').write_bytes(b'kept\r\nas committed\r\n')
+    git('add', '.')
+    git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'sources')
+    git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'tag', '-a', 'mag-recomp/x-one', '-m', 'one')
+    return git('rev-parse', 'HEAD')
+
+
+def committed_blobs(repo, commit):
+    names = subprocess.run(['git', '-C', str(repo), 'ls-tree', '-r', '--name-only', '-z', commit], check=True,
+                           capture_output=True).stdout.decode().split('\0')
+    return {name: subprocess.run(['git', '-C', str(repo), 'cat-file', 'blob', f'{commit}:{name}'], check=True,
+                                 capture_output=True).stdout for name in names if name}
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILES = ROOT / 'profiles'
@@ -110,6 +140,53 @@ class FetchTests(unittest.TestCase):
     def test_refuses_a_tag_that_names_another_commit(self):
         with self.assertRaisesRegex(ValueError, 'tag mag-recomp/x-two'):
             fetch(self.root, str(self.origin), 'x', {'tag': 'mag-recomp/x-two', 'commit': self.first, 'path': 'local/x'})
+
+
+class ExactLineEndingTests(unittest.TestCase):
+    """The source gates hash pinned files byte for byte, so a user's core.autocrlf must not reach them."""
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        base = Path(self.temporary.name).resolve()
+        self.origin, self.root = base / 'origin', base / 'repo'
+        self.commit = crlf_sensitive_origin(self.origin)
+        self.blobs = committed_blobs(self.origin, self.commit)
+        environment = patch.dict(os.environ, autocrlf_environment(base))
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.pin = {'tag': 'mag-recomp/x-one', 'commit': self.commit, 'path': 'local/x'}
+
+    def test_the_simulated_configuration_converts_an_ordinary_clone(self):
+        # Guards the fixture: without the fix this configuration writes CRLF.
+        plain = self.root / 'plain'
+        subprocess.run(['git', 'clone', '-q', str(self.origin), str(plain)], check=True)
+        self.assertNotEqual((plain / 'runtime/gate.h').read_bytes(), self.blobs['runtime/gate.h'])
+
+    def test_fetched_files_are_the_committed_blobs(self):
+        for role, pin in (('x', self.pin), ('runtime-v212', {'commit': self.commit, 'path': 'local/y'})):
+            with self.subTest(role=role), patch('tools.fetch_ps3recomp.runtime_pin'):
+                path = fetch(self.root, str(self.origin), role, pin)
+                self.assertEqual({name: (path / name).read_bytes() for name in self.blobs}, self.blobs)
+
+    def test_refetch_keeps_the_committed_bytes(self):
+        fetch(self.root, str(self.origin), 'x', self.pin)
+        path = fetch(self.root, str(self.origin), 'x', self.pin)
+        self.assertEqual({name: (path / name).read_bytes() for name in self.blobs}, self.blobs)
+        # Later Git commands in the clone keep the exact setting as well.
+        subprocess.run(['git', '-C', str(path), 'checkout', '-q', '--detach', self.commit], check=True)
+        self.assertEqual((path / 'runtime/gate.h').read_bytes(), self.blobs['runtime/gate.h'])
+
+    def test_refuses_a_checkout_written_with_converted_line_endings(self):
+        # A checkout an earlier Git configuration made looks stat-clean but no longer has the committed bytes.
+        stale = self.root / 'local/x'
+        subprocess.run(['git', 'clone', '-q', str(self.origin), str(stale)], check=True)
+        subprocess.run(['git', '-C', str(stale), 'checkout', '-q', '--detach', self.commit], check=True)
+        # An old checkout: file times well before the index's, so status trusts the stat cache.
+        for name in self.blobs:
+            os.utime(stale / name, (1_000_000_000, 1_000_000_000))
+        subprocess.run(['git', '-C', str(stale), 'update-index', '-q', '--really-refresh'], check=True)
+        with self.assertRaisesRegex(ValueError, 'x: checkout at .* differs from its committed bytes in 2 files'):
+            fetch(self.root, str(self.origin), 'x', self.pin)
 
 
 if __name__ == '__main__':

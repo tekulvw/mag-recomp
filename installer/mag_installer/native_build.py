@@ -125,6 +125,19 @@ def _windows_environment(config, home):
     return environment
 
 
+# The build's source gates hash the pinned SDK sources byte for byte: write the committed bytes whatever
+# Git configuration reaches the command (core.autocrlf=true writes CRLF), and keep that in the clone.
+EXACT_EOL = ('core.autocrlf=false', 'core.eol=lf')
+
+
+def sdk_checkout_commands(git, source, destination, revision):
+    """The (step, argv) pairs that clone an SDK into the workspace and check out its pinned revision."""
+    exact = [arg for setting in EXACT_EOL for arg in ('-c', setting)]
+    keep = [arg for setting in EXACT_EOL for arg in ('--config', setting)]
+    return [('clone', [git, *exact, 'clone', '--no-hardlinks', '--no-checkout', *keep, '--', str(source), str(destination)]),
+            ('checkout', [git, *exact, '-C', str(destination), 'checkout', '--detach', revision])]
+
+
 def _environment(config, home):
     if 'msvc' in config:
         return _windows_environment(config, home)
@@ -524,8 +537,8 @@ def install(config_path, output, resume=False, token=None, events=None, retry_lo
                 if not role.replace('-', '').replace('_', '').isalnum(): raise InstallerError('Invalid SDK role')
                 sdk = config['sdks'][role]; destination = workspace / pin['path']
                 destination.parent.mkdir(parents=True, exist_ok=True)
-                run_command([config['git'], 'clone', '--no-hardlinks', '--no-checkout', '--', sdk['path'], str(destination)], output, logs / f'clone-{role}.log', token, env, events, 'clone-' + role)
-                run_command([config['git'], '-C', str(destination), 'checkout', '--detach', sdk['revision']], output, logs / f'checkout-{role}.log', token, env, events, 'checkout-' + role)
+                for step, argv in sdk_checkout_commands(config['git'], sdk['path'], destination, sdk['revision']):
+                    run_command(argv, output, logs / f'{step}-{role}.log', token, env, events, f'{step}-{role}')
             if config.get('package_folder'):
                 from .pkg_import import prepare as import_packages
                 import_packages(config, workspace, token, events)

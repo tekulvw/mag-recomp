@@ -14,8 +14,41 @@ if __package__ in (None, ''):
 from tools.prepare_inputs import ROOT, WORKSPACE, load_framework, runtime_pin
 
 
+# The build's source gates hash pinned sources byte for byte, so every checkout writes the committed
+# bytes whatever the user's Git configuration (core.autocrlf=true, common on Windows, writes CRLF).
+EXACT_EOL = ('core.autocrlf=false', 'core.eol=lf')
+EXACT = tuple(arg for setting in EXACT_EOL for arg in ('-c', setting))
+
+
 def git(path, *args):
-    return subprocess.run(['git', '-C', str(path), *args], check=True, capture_output=True, text=True).stdout.strip()
+    return subprocess.run(['git', *EXACT, '-C', str(path), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def converted_files(path):
+    """Tracked regular files whose working-tree bytes are not their committed blob's (a checkout an
+    earlier Git configuration wrote with converted line endings, which a stat-clean status hides)."""
+    listing = subprocess.run(['git', '-C', str(path), 'ls-files', '--stage', '-z'],
+                             check=True, capture_output=True).stdout
+    expected = {}
+    for record in filter(None, listing.split(b'\0')):
+        meta, name = record.split(b'\t', 1)
+        mode, blob = meta.split(b' ')[:2]
+        if mode in (b'100644', b'100755') and b'\n' not in name:
+            expected[name] = blob.decode()
+    if not expected:
+        return []
+    names = list(expected)
+    hashed = subprocess.run(['git', '-C', str(path), 'hash-object', '--no-filters', '--stdin-paths'],
+                            input=b'\n'.join(names) + b'\n', check=True, capture_output=True).stdout.split()
+    return [name.decode(errors='replace') for name, digest in zip(names, hashed) if digest.decode() != expected[name]]
+
+
+def exact(path, role):
+    converted = converted_files(path)
+    if converted:
+        raise ValueError(f'{role}: checkout at {path} differs from its committed bytes in {len(converted)} files '
+                         f'(first: {converted[0]}), likely converted line endings; remove it and fetch again')
+    return path
 
 
 def pins(framework):
@@ -45,7 +78,9 @@ def fetch(root, url, role, pin):
         raise ValueError(f'{role}: checkout at {path} must be clean before fetching')
     if not existing:
         path.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(['git', 'clone', '--quiet', '--no-checkout', url, str(path)], check=True)
+        # --config keeps the exact checkout settings in the clone for later Git commands there too.
+        subprocess.run(['git', *EXACT, 'clone', '--quiet', '--no-checkout',
+                        *(arg for setting in EXACT_EOL for arg in ('--config', setting)), url, str(path)], check=True)
     elif not commit_only:
         git(path, 'fetch', '--quiet', '--tags', url)
     if commit_only:
@@ -56,7 +91,7 @@ def fetch(root, url, role, pin):
         git(path, 'checkout', '--quiet', '--detach', pin['commit'])
         if git(path, 'rev-parse', 'HEAD') != pin['commit'] or git(path, 'status', '--porcelain', '--untracked-files=all'):
             raise ValueError(f'{role}: checkout at {path} is not clean at the pinned commit')
-        return path
+        return exact(path, role)
     tagged = git(path, 'rev-parse', '--verify', '--quiet', f"refs/tags/{pin['tag']}^{{commit}}")
     if tagged != pin['commit']:
         raise ValueError(f"{role}: tag {pin['tag']} is {tagged}, pinned commit is {pin['commit']}")
@@ -71,7 +106,7 @@ def fetch(root, url, role, pin):
     git(path, 'checkout', '--quiet', '--detach', pin['commit'])
     if git(path, 'rev-parse', 'HEAD') != pin['commit'] or git(path, 'status', '--porcelain', '--untracked-files=no'):
         raise ValueError(f'{role}: checkout at {path} is not clean at the pinned commit')
-    return path
+    return exact(path, role)
 
 
 def main():

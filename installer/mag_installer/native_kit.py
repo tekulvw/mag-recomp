@@ -131,7 +131,7 @@ def prepare(source_tree, sdks, output_archive, token=None, events=None, retail_t
             events({'event':'stage-start','stage':f'pin-sdk-{role}'})
             _git([git,'init','--quiet',str(clone)],temp,env,token)
             _git([git,'-C',str(clone),'-c','protocol.file.allow=always','fetch','--quiet','--no-tags','--depth=1','--',str(sdk['path']),sdk['revision']],temp,env,token)
-            _git([git,'-C',str(clone),'-c','advice.detachedHead=false','checkout','--quiet','--detach',sdk['revision']],temp,env,token)
+            _git([git,'-C',str(clone),'-c','advice.detachedHead=false','-c','core.autocrlf=false','-c','core.eol=lf','checkout','--quiet','--detach',sdk['revision']],temp,env,token)
             if _git([git,'-C',str(clone),'rev-parse','HEAD'],temp,env,token) != sdk['revision']:
                 raise InstallerError(f'SDK {role} checkout identity mismatch')
             # Generators validate their primary tag again at lift time. Keep it
