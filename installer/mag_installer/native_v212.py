@@ -33,9 +33,12 @@ IMAGES = (('EBOOT', 'EBOOT.BIN', 'eboot_elf', 'EBOOT.elf'),
           ('mage_g', 'bin/mage_g.self', 'engine_elf', 'bin/mage_g.elf'))
 
 
-# Optional 2.12 SPU lifter options (tools/v212_spu_prepare.py --lift-options; docs/retail-v2.12-branch.md,
-# "SPU lift options"): off unless a build selects them.
+# 2.12 SPU lifter options (tools/v212_spu_prepare.py --lift-options; docs/retail-v2.12-branch.md,
+# "SPU lift options"). Default v1, the options the v1.0 build lifts its SPU code with: Windows
+# Training +40% and 256-bot Domination +18% to +37% (same doc). v212_spu_lift (MAG_V212_SPU_LIFT in
+# the installer's environment) selects others; none restores the preparation without them.
 SPU_LIFT_OPTIONS = ('promote-regs', 'inline-channels', 'merge-chunks', 'static-indirect')
+DEFAULT_SPU_LIFT = 'v1'
 _SPU_LIFT_TOKEN = '(?:v1|none|-?(?:' + '|'.join(SPU_LIFT_OPTIONS) + '))'
 
 
@@ -299,9 +302,9 @@ def build_stages(config, workspace, sdk, script, command, cmake_options):
     if controls:
         script('prepare-controls-hooks', CONTROLS_TOOL.name, '--base', generated / 'mage_g',
                '--output', lift_directory(workspace, 'mage_g', config))
-    lift = spu_lift_option(config.get('v212_spu_lift'))
+    lift = spu_lift_option(config.get('v212_spu_lift')) or DEFAULT_SPU_LIFT
     script('original-spu', 'v212_spu_prepare.py', '--sdk', sdk['runtime'], '--output', spu,
-           *(('--lift-options', lift) if lift else ()))
+           '--lift-options', lift)
     # The payload-override seam in the prepared policy, for the engine's native Edge geometry
     # job (docs/native-edgegeom.md). Unregistered, it leaves every job lifted.
     script('native-edgegeom', 'payload_override_hooks.py', '--directory', spu)

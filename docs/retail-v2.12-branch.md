@@ -183,12 +183,46 @@ same kinds (`raw_wws`: all four; `known_policy`: register promotion and inline
 channels; `embedded_elf`: none). `SPEC` is applied left to right: `v1` (all four),
 `none`, an option name (`promote-regs`, `inline-channels`, `merge-chunks`,
 `static-indirect`), or `-name`, to remove one. For example, `v1,-merge-chunks`
-selects everything but chunk merging. The default is `none`, which gives the same
-generated sources and receipt as before. A selection is recorded as
-`lift_options` in `provenance.json`. Installer builds take it from
-`MAG_V212_SPU_LIFT` in the installer's environment, as `v212_spu_lift` in the
-build settings; it is not kept across in-place updates. These are lab options
-until a 2.12 A/B shows a gain.
+selects everything but chunk merging. The tool's own default is `none`, which gives
+the same generated sources and receipt as a preparation without the options. A
+selection is recorded as `lift_options` in `provenance.json`.
+
+**Installer builds of 2.12 use `v1` by default** (`DEFAULT_SPU_LIFT` in
+`installer/mag_installer/native_v212.py`), after the A/B below.
+`MAG_V212_SPU_LIFT` in the installer's environment (`v212_spu_lift` in the build
+settings) selects another set. `MAG_V212_SPU_LIFT=none` restores the preparation
+without them. The app records an explicit selection in its `build_options`, and
+in-place updates keep it. An app without one, including every app built before this
+default, takes the default when it updates.
+
+A/B on Windows (RTX 5090 PC, the 2.12 player build at main `53f9b76`), with A
+(`none`) and B (`v1`) built from the same commit and swapped in place as one binary
+each, with runs interleaved:
+
+| Training, 3 rounds | A (`none`) | B (`v1`) |
+| --- | --- | --- |
+| guest fps per run | 72.22, 72.00, 72.42 | 101.66, 101.45, 100.72 |
+| mean fps | 72.21 | 101.28 (+40.3%) |
+| p99 frame | 31.1, 30.85, 30.7 ms | 21.9, 22.0, 22.0 ms |
+| MAG CPU (cores) | 4.98, 5.00, 5.02 | 5.43, 5.46, 5.43 |
+| SPU pool busy (sum of 5 workers) | 272.4%, 273.6%, 275.5% | 293.1%, 293.8%, 292.4% |
+| audio underruns / late periods | 0 / 0 in every run | 0 / 0 in every run |
+
+| 256-bot Domination run | Map | Arm | fps (median, p10) | p99 frame | MAG cores | Audio late periods |
+| --- | --- | --- | --- | --- | --- | --- |
+| d-a1 | Absheron Refinery | A | 39.2 (39.45, 38.2) | 51.0 ms | 5.80 | 1 |
+| d-a3 | Absheron Refinery | A | 39.7 (39.95, 38.5) | 50.6 ms | 5.72 | 1 |
+| d-b2 | Absheron Refinery | B | 54.0 (54.1, 52.1) | 38.6 ms | 6.43 | 0 |
+| d-a2 | Alyeska Terminus | A | 56.9 (57.0, 56.0) | 36.0 ms | 5.21 | 1 |
+| d-b3 | Alyeska Terminus | B | 67.0 (67.0, 64.3) | 33.2 ms | 5.10 | 6 |
+| d-b1 | Flores Basin | B | 62.4 (62.6, 59.9) | 34.8 ms | 5.91 | 1 |
+
+The map changes with every join, so the Domination pairs come from 2 maps:
+- Absheron Refinery: +37% (39.45 mean to 54.0).
+- Alyeska Terminus: +18% (56.9 to 67.0).
+
+Flores Basin has a B run only. No run had a frame of 100 ms or more, an audio
+underrun, an unsupported-SPU exit, or a non-zero exit.
 
 The native Edge geometry seam (`tools/payload_override_hooks.py`) pins the policy's payload
 function. With `promote-regs` in the receipt's `lift_options`, it takes the register-promoted
