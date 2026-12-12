@@ -415,6 +415,30 @@ static void nothing_drawn() {
     CHECK(guest32(0x70000000u) == 0x00041710u && guest32(0x70000000u + 4 * 8) == 0);
 }
 
+/* MAG_NATIVE_EDGEGEOM_FORCE_REFUSE=1: every invocation is refused after the buffers are
+ * acquired, whether it reserves a ring line or draws nothing, and hands the lifted job its entry
+ * state with guest memory untouched. */
+static void forced_refusal(const Case& c) {
+    reset();
+    ring(0xCF000000u, 0xCF010000u, 0xCF000100u, 0xCF000000u, 0xB00005D0u);
+    spu_context* ctx = make_context(c);
+    spu_context before; std::memcpy(&before, ctx, sizeof before);
+    const auto guest_before = guest;
+    CHECK(mag_payload_override(ctx, kJobEntry) == 0);
+    CHECK((services == std::vector<std::string>{"get1", "get3"}));
+    CHECK(!std::memcmp(ctx->gpr, before.gpr, sizeof before.gpr) && ctx->pc == kJobEntry && ctx->int_enable == 1);
+    CHECK(guest == guest_before);
+    CHECK(!std::memcmp(ctx->ls + buffer1_start, before.ls_store + buffer1_start, buffer3_start + buffer3_len - buffer1_start));
+    for (const Transfer& t : transfers) CHECK(t.cmd != MFC_PUTLLC_CMD && t.cmd != MFC_PUT_CMD && t.cmd != MFC_PUTF_CMD);
+}
+
+static void forced_refusals() {
+    forced_refusal(triangle_case());
+    /* Nothing drawn: no ring line to reserve, so the ring loop's refusal point is never reached. */
+    Case c; c.positions({at(1.5f, 0, 0), at(2, 0, 0), at(1.5f, 0.1f, 0)}); c.counts(3, 3); c.indices({0, 1, 2});
+    forced_refusal(c);
+}
+
 /* A native SPURS policy module enters the job from host code: it sets the job's registers, r0 =
  * its job-return address, and offers the entry to its payload hook first. */
 static void native_pm_entry() {
@@ -441,6 +465,12 @@ int main(int argc, char** argv) {
         CHECK(npm_sets == 0 && !npm_hook);
         if (failures) return 1;
         std::puts("PASS native edgegeom shim disabled");
+        return 0;
+    }
+    if (argc > 1 && !std::strcmp(argv[1], "force-refuse")) {
+        forced_refusals();
+        if (failures) { std::printf("%d failures\n", failures); return 1; }
+        std::puts("PASS native edgegeom shim force-refuse");
         return 0;
     }
     if (argc > 1 && !std::strcmp(argv[1], "native-pm")) {
