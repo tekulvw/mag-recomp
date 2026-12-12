@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.18.0](https://github.com/tekulvw/mag-recomp/compare/v0.17.1...v0.18.0) (2026-12-12)
+
+
+### Features
+
+* **native-edgegeom:** run the native Edge geometry job on retail 2.12 (opt-in) ([#459](https://github.com/tekulvw/mag-recomp/issues/459)) ([84d6280](https://github.com/tekulvw/mag-recomp/commit/84d62804f9936f778ec5cd962c780350a082f2e8))
+* **reports:** audio underruns and late periods per minute ([#461](https://github.com/tekulvw/mag-recomp/issues/461)) ([635dbc5](https://github.com/tekulvw/mag-recomp/commit/635dbc5e188bce1d9b2776f316f7f7b843c7e56a))
+* **reports:** send an occasional sample report from an ordinary session ([#455](https://github.com/tekulvw/mag-recomp/issues/455)) ([80a5db1](https://github.com/tekulvw/mag-recomp/commit/80a5db172cc3acd007a2881a78ef519a15d057d4))
+* **reports:** thread CPU, RSX walker time and GPU waits per minute ([#454](https://github.com/tekulvw/mag-recomp/issues/454)) ([0364c3e](https://github.com/tekulvw/mag-recomp/commit/0364c3e22d69ca7e4a224887ee13e49b3d52c28c))
+* **reports:** thread states for frames of 250 ms or more, and map load times ([#457](https://github.com/tekulvw/mag-recomp/issues/457)) ([e9f4b1a](https://github.com/tekulvw/mag-recomp/commit/e9f4b1af5953d33c4906cd2e5e01804f89cc5332))
+* **v212-spu:** opt-in v1 SPU lifter options for the 2.12 preparation ([#465](https://github.com/tekulvw/mag-recomp/issues/465)) ([48883c9](https://github.com/tekulvw/mag-recomp/commit/48883c904b4a51f178b1689d294ba14f48f9e673))
+
+
+### Bug Fixes
+
+* **installer:** fetch pinned SDK sources with exact line endings on any git config ([#469](https://github.com/tekulvw/mag-recomp/issues/469)) ([b6b9e2c](https://github.com/tekulvw/mag-recomp/commit/b6b9e2c4e1a46858b9483d38d1c983836c5ca7ab))
+* **native-edgegeom:** force-refuse also refuses invocations that draw nothing ([#463](https://github.com/tekulvw/mag-recomp/issues/463)) ([d2b68ea](https://github.com/tekulvw/mag-recomp/commit/d2b68ea6c58995b06e670b09ce7c6fca338ae9c2))
+* **native-edgegeom:** pin the register-promoted 2.12 policy payload function ([#468](https://github.com/tekulvw/mag-recomp/issues/468)) ([53f9b76](https://github.com/tekulvw/mag-recomp/commit/53f9b766e296b5b37632ba9c7e5fc0fba74bd932))
+* **v212:** accept the reviewed coherence sources of the 2.12 runtime pin ([#466](https://github.com/tekulvw/mag-recomp/issues/466)) ([1000142](https://github.com/tekulvw/mag-recomp/commit/100014229da21d7008bd57ef4d994427cafd2faf))
+
+
+### Performance
+
+* **controls:** cache keyboard key names for the on-screen prompts ([#458](https://github.com/tekulvw/mag-recomp/issues/458)) ([de05644](https://github.com/tekulvw/mag-recomp/commit/de05644547763f921a6f698012f594b0921d4551))
+* **installer:** pre-warm shaders for retail 2.12 installs ([#453](https://github.com/tekulvw/mag-recomp/issues/453)) ([96da0b5](https://github.com/tekulvw/mag-recomp/commit/96da0b500c6dc0a3e0f171532c1466e2ae9ee7df))
+* **native-edgegeom:** turn native Edge geometry on by default for retail 2.12 ([#462](https://github.com/tekulvw/mag-recomp/issues/462)) ([2c0ab7f](https://github.com/tekulvw/mag-recomp/commit/2c0ab7f30a90cfa83fa1f8f2234d794d38b40e81))
+* **sdk:** pin the 2.12 runtime with hot-path fixes and opt-in semaphore, MLAA and audio switches ([#464](https://github.com/tekulvw/mag-recomp/issues/464)) ([ffda1e9](https://github.com/tekulvw/mag-recomp/commit/ffda1e924c197d0754d28bbd8ba235f835353969))
+* **sdk:** pin the 2.12 runtime with SPU job latency switches, read snapshots and faster indirect calls ([#467](https://github.com/tekulvw/mag-recomp/issues/467)) ([236f6a7](https://github.com/tekulvw/mag-recomp/commit/236f6a7eecad6f883cb57560a96d33819a51350d))
+* **v212-spu:** lift the audio job modules to their SPU ELF code extent ([#460](https://github.com/tekulvw/mag-recomp/issues/460)) ([f837b15](https://github.com/tekulvw/mag-recomp/commit/f837b15386837badce71a99b8d734316850cc108))
+
 ## [0.17.1](https://github.com/tekulvw/mag-recomp/compare/v0.17.0...v0.17.1) (2026-12-10)
 
 
