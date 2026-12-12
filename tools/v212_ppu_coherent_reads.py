@@ -12,7 +12,7 @@ if __package__ in (None,''):
 
 ROOT=Path(__file__).resolve().parents[1]
 PROFILE=ROOT/'profiles/retail-v2.12-ppu-coherent-reads.json'
-PROFILE_SHA256='b2da089de7481e8865c6d163c320b66fc21a7148a43a2217834c504107cf1aac'
+PROFILE_SHA256='40b970907e402f3159a2182c239af081405e028c70b1b9ddccd3a5ff4b438efc'
 KEY='v212_ppu_coherent_reads'
 ELF_SHA256='705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3'
 LIFTER_REVISION='e01945ed11bb63989066e0be9e711b4d33621013'
