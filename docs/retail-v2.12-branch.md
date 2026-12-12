@@ -190,6 +190,12 @@ generated sources and receipt as before. A selection is recorded as
 build settings; it is not kept across in-place updates. These are lab options
 until a 2.12 A/B shows a gain.
 
+The native Edge geometry seam (`tools/payload_override_hooks.py`) pins the policy's payload
+function. With `promote-regs` in the receipt's `lift_options`, it takes the register-promoted
+pin. That text is the v1.0 pin's with the 2.12 symbol prefix, because v1.0 lifts the policy with the
+same lifter and options. The promoted registers are stored before the guarded call and reloaded
+after it, as on v1.0. `inline-channels` does not change that function.
+
 With `static-indirect`, each raw module also extends to the targets that
 `wws_job_lift.discover_code` proves, and those targets become function entries
 (`static_code_end`, `static_entries` in `provenance.json`). For a module with an
