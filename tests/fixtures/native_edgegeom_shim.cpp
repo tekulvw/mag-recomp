@@ -35,10 +35,18 @@ static uint32_t buffer1_start, buffer1_len, buffer3_start, buffer3_len;
 constexpr uint32_t kGet = 0x100, kFinish = 0x200, kRelease = 0x300, kContext = 0x1330, kUserdata = 0xC40;
 
 static uint8_t peek(uint32_t ea) { const auto it = guest.find(ea); return it == guest.end() ? 0 : it->second; }
-/* As the runtime records a verified streamed region: tools/wws_job_lift.py registers the lifted
- * code's span (code end minus the load base), not the module image size, and a load leaves it
- * pending until the dispatcher's resolver compares the code. */
-constexpr uint32_t kCodeSpan = 0x12A40;
+/* As the runtime records a verified streamed region: the streamed-job lift (tools/wws_job_lift.py,
+ * or tools/v212_spu_prepare.py on retail 2.12) registers the lifted code's span (code end minus
+ * the load base), not the module image size, and a load leaves it pending until the dispatcher's
+ * resolver compares the code. Each target has its own module (built with -DMAG_RETAIL_V212=1 for
+ * retail 2.12); the other target's module and entry are never this build's job. */
+#if defined(MAG_RETAIL_V212)
+constexpr uint32_t kJobEntry = 0x15370, kModuleAddress = 0x013C1880, kCodeSpan = 0x11624;
+constexpr uint32_t kOtherEntry = 0x15898, kOtherModuleAddress = 0x01963A00;
+#else
+constexpr uint32_t kJobEntry = 0x15898, kModuleAddress = 0x01963A00, kCodeSpan = 0x12A40;
+constexpr uint32_t kOtherEntry = 0x15370, kOtherModuleAddress = 0x013C1880;
+#endif
 static int residency_state = 1;            /* pending */
 static bool code_matches = true;
 static unsigned lookups;
@@ -117,10 +125,10 @@ static void job_manager(spu_context* c, uint32_t entry) {
             c->gpr[1]._u32[0] -= 0x400;
             for (auto& w : c->gpr[3]._u32) w = 0x1330;
             c->gpr[0] = spu_make_preferred_u32(0x3260);
-            c->pc = 0x15898;
+            c->pc = kJobEntry;
             const uint32_t depth = c->host_depth;
             c->host_depth = depth + 1;
-            nested_handled = mag_payload_override(c, 0x15898);
+            nested_handled = mag_payload_override(c, kJobEntry);
             c->host_depth = depth;
             /* finish then returns to the outer job with its own registers back in place, except
              * for those the call may change */
@@ -137,7 +145,7 @@ static void job_manager(spu_context* c, uint32_t entry) {
 /* The runtime's dispatch and drain, as a lifted job's call uses them. */
 void spu_indirect_branch(spu_context* c) {
     if (g_spu_trampoline_fn) { std::printf("FAIL dispatch with a pending transfer\n"); ++failures; }
-    if (link_check && (c->gpr[0]._u32[0] != 0x15898 || c->gpr[0]._u32[1])) { std::printf("FAIL link\n"); ++failures; }
+    if (link_check && (c->gpr[0]._u32[0] != kJobEntry || c->gpr[0]._u32[1])) { std::printf("FAIL link\n"); ++failures; }
     job_manager(c, c->pc & SPU_LS_MASK);
 }
 void spu_drain_call(spu_context* c, uint32_t ret) {
@@ -177,14 +185,14 @@ static spu_context* make_context(const Case& in, bool resident = true) {
     std::memset(&ctx, 0, sizeof ctx);
     ctx.ls = ctx.ls_store;
     ctx.status = SPU_STATUS_STOPPED;   /* as the runtime's SPURS policy contexts are */
-    ctx.pc = 0x15898;
+    ctx.pc = kJobEntry;
     ctx.host_depth = 1;                /* inside the policy's bracket around the payload call */
     ctx.int_enable = 1;
     for (int r = 0; r < 128; ++r) for (int w = 0; w < 4; ++w) ctx.gpr[r]._u32[w] = 0x01000000u * r + w;
     for (auto& w : ctx.gpr[0]._u32) w = 0x3260;
     ctx.gpr[1]._u32[0] = 0x3F990; ctx.gpr[1]._u32[1] = 0x1980; ctx.gpr[1]._u32[2] = ctx.gpr[1]._u32[3] = 0;
     for (auto& w : ctx.gpr[3]._u32) w = kContext;
-    if (resident) ctx.resident_code[1] = {0x4000, kCodeSpan, 0x01963A00, 77, residency_state, 0};
+    if (resident) ctx.resident_code[1] = {0x4000, kCodeSpan, kModuleAddress, 77, residency_state, 0};
     auto put = [&](uint32_t a, uint32_t v) { for (int i = 0; i < 4; ++i) ctx.ls[a + i] = uint8_t(v >> (24 - 8 * i)); };
     put(kContext + 0x00, 2);                     /* virtual SPU 2 */
     put(kContext + 0x20, kUserdata);
@@ -221,7 +229,7 @@ static void handled_invocation() {
     ring(0xCF000000u, 0xCF010000u, 0xCF000100u, 0xCF000000u, 0xB00005D0u);
     spu_context* ctx = make_context(c);
     const u128 r1 = ctx->gpr[1], r80 = ctx->gpr[80], r127 = ctx->gpr[127];
-    CHECK(mag_payload_override(ctx, 0x15898) == 1);
+    CHECK(mag_payload_override(ctx, kJobEntry) == 1);
     CHECK((services == std::vector<std::string>{"get1", "get3", "release3", "finish"}));
     CHECK(ctx->pc == 0x3260 && ctx->int_enable == 1);
     CHECK(ctx->gpr[3]._u32[0] == 9 && !ctx->gpr[3]._u32[1] && !ctx->gpr[3]._u32[2] && !ctx->gpr[3]._u32[3]);
@@ -254,7 +262,7 @@ static void hole_across_lines() {
     put32(c.userdata, 0x98, 0x70000050);           /* 48 bytes in the first line, 64 in the next */
     ring(0xCF000000u, 0xCF010000u, 0xCF000100u, 0xCF000000u, 0xB00005D0u);
     spu_context* ctx = make_context(c);
-    CHECK(mag_payload_override(ctx, 0x15898) == 1);
+    CHECK(mag_payload_override(ctx, kJobEntry) == 1);
     size_t first0 = 0, first1 = 0, rest0 = 0, rest1 = 0;
     for (size_t i = 0; i < transfers.size(); ++i) {
         const Transfer& t = transfers[i];
@@ -274,7 +282,7 @@ static void ring_refresh_and_retry() {
     guest_put32(0xB00005D0u, 0xCF00F000u);
     lose_reservation_once = true;
     spu_context* ctx = make_context(c);
-    CHECK(mag_payload_override(ctx, 0x15898) == 1);
+    CHECK(mag_payload_override(ctx, kJobEntry) == 1);
     const uint32_t line = 0x10000180u;
     CHECK(guest32(line + 0x0C) == 0xCF000080u && guest32(line + 0x18) == 0xCF00F000u);
     unsigned getllar = 0, label_reads = 0;
@@ -288,28 +296,33 @@ static void residency() {
     reset(); residency_state = 2; code_matches = true;
     ring(0xCF000000u, 0xCF010000u, 0xCF000100u, 0xCF000000u, 0xB00005D0u);
     spu_context* ctx = make_context(c);
-    CHECK(mag_payload_override(ctx, 0x15898) == 1);
+    CHECK(mag_payload_override(ctx, kJobEntry) == 1);
     /* First dispatch after a load: the resolver verifies it and the invocation runs natively. */
     reset(); residency_state = 1; lookups = 0;
     ring(0xCF000000u, 0xCF010000u, 0xCF000100u, 0xCF000000u, 0xB00005D0u);
     ctx = make_context(c);
-    CHECK(mag_payload_override(ctx, 0x15898) == 1 && lookups == 1 && ctx->resident_code[1].verify_state == 2);
+    CHECK(mag_payload_override(ctx, kJobEntry) == 1 && lookups == 1 && ctx->resident_code[1].verify_state == 2);
     /* Loaded bytes that do not match the lifted code: refused before any service call. */
     reset(); residency_state = 1; code_matches = false;
     ctx = make_context(c);
-    CHECK(mag_payload_override(ctx, 0x15898) == 0 && services.empty() && transfers.empty());
+    CHECK(mag_payload_override(ctx, kJobEntry) == 0 && services.empty() && transfers.empty());
     /* A region registered without code bytes, another module's source, or a span that does not
      * cover the entry: refused. */
     reset(); residency_state = 0; code_matches = true;
     ctx = make_context(c);
-    CHECK(mag_payload_override(ctx, 0x15898) == 0 && services.empty());
+    CHECK(mag_payload_override(ctx, kJobEntry) == 0 && services.empty());
     residency_state = 2;
-    ctx = make_context(c); ctx->resident_code[1].source_ea = 0x01963B00;
-    CHECK(mag_payload_override(ctx, 0x15898) == 0 && services.empty());
+    ctx = make_context(c); ctx->resident_code[1].source_ea = kModuleAddress + 0x100;
+    CHECK(mag_payload_override(ctx, kJobEntry) == 0 && services.empty());
     ctx = make_context(c); ctx->resident_code[1].size = 0x11000;
-    CHECK(mag_payload_override(ctx, 0x15898) == 0 && services.empty());
+    CHECK(mag_payload_override(ctx, kJobEntry) == 0 && services.empty());
     ctx = make_context(c); ctx->resident_code[1].image_id = 0;
-    CHECK(mag_payload_override(ctx, 0x15898) == 0 && services.empty());
+    CHECK(mag_payload_override(ctx, kJobEntry) == 0 && services.empty());
+    /* The other retail target's module, or its entry, is not this build's job. */
+    ctx = make_context(c); ctx->resident_code[1].source_ea = kOtherModuleAddress;
+    CHECK(mag_payload_override(ctx, kJobEntry) == 0 && services.empty());
+    ctx = make_context(c);
+    CHECK(mag_payload_override(ctx, kOtherEntry) == 0 && services.empty());
     residency_state = 1;
 }
 
@@ -320,7 +333,7 @@ static void large_hole() {
     c.hole(40);
     ring(0xCF000000u, 0xCF010000u, 0xCF000100u, 0xCF000000u, 0xB00005D0u);
     spu_context* ctx = make_context(c);
-    CHECK(mag_payload_override(ctx, 0x15898) == 1);
+    CHECK(mag_payload_override(ctx, kJobEntry) == 1);
     CHECK(guest32(0x70000000u) == 0x00041710u && guest32(0x70000000u + 4 * 21) == 0x00041D74u);
     unsigned first_words = 0;
     for (const Transfer& t : transfers) first_words += t.size == 4 && (t.ea & 127u) == 0 && t.ea >= 0x70000000u && t.ea < 0x70000280u;
@@ -334,7 +347,7 @@ static void small_buffers() {
     ring(0xCF000000u, 0xCF010000u, 0xCF000100u, 0xCF000000u, 0xB00005D0u);
     spu_context* ctx = make_context(c);
     buffer3_len = 0x300;
-    CHECK(mag_payload_override(ctx, 0x15898) == 1);
+    CHECK(mag_payload_override(ctx, kJobEntry) == 1);
     CHECK(guest32(0xCF000100u) == 0x00000001u && guest32(0x70000000u) == 0x00041710u);
 }
 
@@ -348,7 +361,7 @@ static void invocation_inside_finish() {
     const u128 r1 = ctx->gpr[1], r80 = ctx->gpr[80], r127 = ctx->gpr[127];
     next_inputs.assign(ctx->ls + buffer1_start, ctx->ls + buffer3_start);
     nested_in_finish = true; nested_handled = 0;
-    CHECK(mag_payload_override(ctx, 0x15898) == 1 && nested_handled == 1);
+    CHECK(mag_payload_override(ctx, kJobEntry) == 1 && nested_handled == 1);
     CHECK(!std::memcmp(&ctx->gpr[1], &r1, 16) && !std::memcmp(&ctx->gpr[80], &r80, 16) && !std::memcmp(&ctx->gpr[127], &r127, 16));
     CHECK(ctx->pc == 0x3260);
 }
@@ -358,7 +371,7 @@ static void refusals_leave_entry_state() {
     reset();
     Case c = triangle_case();
     spu_context* ctx = make_context(c, false);
-    CHECK(mag_payload_override(ctx, 0x15898) == 0 && services.empty() && transfers.empty());
+    CHECK(mag_payload_override(ctx, kJobEntry) == 0 && services.empty() && transfers.empty());
     /* Another job's entry: not asked. */
     ctx = make_context(c);
     CHECK(mag_payload_override(ctx, 0x12D28) == 0 && services.empty());
@@ -370,9 +383,9 @@ static void refusals_leave_entry_state() {
     ctx = make_context(c);
     spu_context before; std::memcpy(&before, ctx, sizeof before);
     const auto guest_before = guest;
-    CHECK(mag_payload_override(ctx, 0x15898) == 0);
+    CHECK(mag_payload_override(ctx, kJobEntry) == 0);
     CHECK((services == std::vector<std::string>{"get1", "get3"}));
-    CHECK(!std::memcmp(ctx->gpr, before.gpr, sizeof before.gpr) && ctx->pc == 0x15898 && ctx->int_enable == 1);
+    CHECK(!std::memcmp(ctx->gpr, before.gpr, sizeof before.gpr) && ctx->pc == kJobEntry && ctx->int_enable == 1);
     CHECK(guest == guest_before);
     for (const Transfer& t : transfers) CHECK(t.cmd == MFC_GET_CMD || t.cmd == MFC_GETLLAR_CMD);
 
@@ -384,8 +397,8 @@ static void refusals_leave_entry_state() {
     ctx = make_context(c);
     std::memcpy(&before, ctx, sizeof before);
     const auto ring_before = guest;
-    CHECK(mag_payload_override(ctx, 0x15898) == 0);
-    CHECK(guest == ring_before && !std::memcmp(ctx->gpr, before.gpr, sizeof before.gpr) && ctx->pc == 0x15898);
+    CHECK(mag_payload_override(ctx, kJobEntry) == 0);
+    CHECK(guest == ring_before && !std::memcmp(ctx->gpr, before.gpr, sizeof before.gpr) && ctx->pc == kJobEntry);
     /* The lifted job that runs next reads its inputs from the buffers: a refusal after the ring
      * reservation must leave every buffer byte as the job manager loaded it (a ring line staged
      * in buffer 1 corrupted them and froze hosted Sabotage). */
@@ -397,9 +410,33 @@ static void nothing_drawn() {
     Case c; c.positions({at(1.5f, 0, 0), at(2, 0, 0), at(1.5f, 0.1f, 0)}); c.counts(3, 3); c.indices({0, 1, 2});
     ring(0xCF000000u, 0xCF010000u, 0xCF000100u, 0xCF000000u, 0xB00005D0u);
     spu_context* ctx = make_context(c);
-    CHECK(mag_payload_override(ctx, 0x15898) == 1);
+    CHECK(mag_payload_override(ctx, kJobEntry) == 1);
     for (const Transfer& t : transfers) CHECK(t.cmd != MFC_GETLLAR_CMD && t.cmd != MFC_PUTLLC_CMD && !(t.ea >= 0xCF000000u && t.ea < 0xCF010000u));
     CHECK(guest32(0x70000000u) == 0x00041710u && guest32(0x70000000u + 4 * 8) == 0);
+}
+
+/* MAG_NATIVE_EDGEGEOM_FORCE_REFUSE=1: every invocation is refused after the buffers are
+ * acquired, whether it reserves a ring line or draws nothing, and hands the lifted job its entry
+ * state with guest memory untouched. */
+static void forced_refusal(const Case& c) {
+    reset();
+    ring(0xCF000000u, 0xCF010000u, 0xCF000100u, 0xCF000000u, 0xB00005D0u);
+    spu_context* ctx = make_context(c);
+    spu_context before; std::memcpy(&before, ctx, sizeof before);
+    const auto guest_before = guest;
+    CHECK(mag_payload_override(ctx, kJobEntry) == 0);
+    CHECK((services == std::vector<std::string>{"get1", "get3"}));
+    CHECK(!std::memcmp(ctx->gpr, before.gpr, sizeof before.gpr) && ctx->pc == kJobEntry && ctx->int_enable == 1);
+    CHECK(guest == guest_before);
+    CHECK(!std::memcmp(ctx->ls + buffer1_start, before.ls_store + buffer1_start, buffer3_start + buffer3_len - buffer1_start));
+    for (const Transfer& t : transfers) CHECK(t.cmd != MFC_PUTLLC_CMD && t.cmd != MFC_PUT_CMD && t.cmd != MFC_PUTF_CMD);
+}
+
+static void forced_refusals() {
+    forced_refusal(triangle_case());
+    /* Nothing drawn: no ring line to reserve, so the ring loop's refusal point is never reached. */
+    Case c; c.positions({at(1.5f, 0, 0), at(2, 0, 0), at(1.5f, 0.1f, 0)}); c.counts(3, 3); c.indices({0, 1, 2});
+    forced_refusal(c);
 }
 
 /* A native SPURS policy module enters the job from host code: it sets the job's registers, r0 =
@@ -412,8 +449,8 @@ static void native_pm_entry() {
     for (auto& w : ctx->gpr[0]._u32) w = 0x9B0;          /* the seam's job-return slot */
     CHECK(npm_sets == 1 && npm_hook);
     if (!npm_hook) return;
-    CHECK(npm_hook(ctx, 0x4000) == 0 && services.empty() && ctx->pc == 0x15898);   /* another job: not ours */
-    CHECK(npm_hook(ctx, 0x15898) == 1);
+    CHECK(npm_hook(ctx, 0x4000) == 0 && services.empty() && ctx->pc == kJobEntry);   /* another job: not ours */
+    CHECK(npm_hook(ctx, kJobEntry) == 1);
     CHECK((services == std::vector<std::string>{"get1", "get3", "release3", "finish"}));
     CHECK(ctx->pc == 0x9B0 && ctx->gpr[3]._u32[0] == 9);
     CHECK(guest32(0x10000180u + 0x0C) == 0xCF000180u);   /* the ring advanced as in handled_invocation */
@@ -424,10 +461,16 @@ int main(int argc, char** argv) {
         /* Without MAG_NATIVE_EDGEGEOM=1 nothing registers: the seam stays inert. */
         Case c = triangle_case();
         spu_context* ctx = make_context(c);
-        CHECK(!mag_extension()->payload_override && mag_payload_override(ctx, 0x15898) == 0 && services.empty());
+        CHECK(!mag_extension()->payload_override && mag_payload_override(ctx, kJobEntry) == 0 && services.empty());
         CHECK(npm_sets == 0 && !npm_hook);
         if (failures) return 1;
         std::puts("PASS native edgegeom shim disabled");
+        return 0;
+    }
+    if (argc > 1 && !std::strcmp(argv[1], "force-refuse")) {
+        forced_refusals();
+        if (failures) { std::printf("%d failures\n", failures); return 1; }
+        std::puts("PASS native edgegeom shim force-refuse");
         return 0;
     }
     if (argc > 1 && !std::strcmp(argv[1], "native-pm")) {

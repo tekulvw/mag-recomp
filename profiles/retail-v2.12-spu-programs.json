@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "target": "retail-v2.12",
-  "description": "Exact content and occurrence identities for original-code SPU preparation. Unknown roles and ABI remain unknown; generated unsupported instructions halt if executed. No v1 image IDs or source EAs are reused.",
+  "description": "Exact content and occurrence identities for original-code SPU preparation. Unknown roles and ABI remain unknown; generated unsupported instructions halt if executed. No v1 image IDs or source EAs are reused. A raw WWS module that is the executable load of an embedded SPU ELF at the job code base is lifted to the end of that ELF's executable sections (code_extent), not only as far as direct branches reach.",
   "carriers": {
     "EBOOT": "feb5ed5a3e8f3aab74601ae3edc737e3c010208523d3eb322be997cbe3d79318",
     "mage_g": "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3"
@@ -666,7 +666,12 @@
       ],
       "role": null,
       "abi_verified": false,
-      "expected_unsupported_count": 0
+      "expected_unsupported_count": 0,
+      "code_extent": {
+        "basis": "executable sections of the containing SPU ELF",
+        "elf_sha256": "ebe05fd542ccade16957ebf08dd17fada26b7b4a32e445f7aad04b1ec8422d43",
+        "end": 80384
+      }
     },
     {
       "kind": "raw_wws",
@@ -682,7 +687,12 @@
       ],
       "role": null,
       "abi_verified": false,
-      "expected_unsupported_count": 0
+      "expected_unsupported_count": 0,
+      "code_extent": {
+        "basis": "executable sections of the containing SPU ELF",
+        "elf_sha256": "e8143a832741b27a45bc695ab804932e33bd25747055e37fdc439c8f96270c0e",
+        "end": 140272
+      }
     },
     {
       "kind": "raw_wws",
@@ -698,7 +708,12 @@
       ],
       "role": null,
       "abi_verified": false,
-      "expected_unsupported_count": 0
+      "expected_unsupported_count": 0,
+      "code_extent": {
+        "basis": "executable sections of the containing SPU ELF",
+        "elf_sha256": "2183036b16fcacee567d53bd35c497fbb27088c020d85286961c8c25120811f9",
+        "end": 82224
+      }
     },
     {
       "kind": "raw_wws",
@@ -714,7 +729,12 @@
       ],
       "role": null,
       "abi_verified": false,
-      "expected_unsupported_count": 0
+      "expected_unsupported_count": 0,
+      "code_extent": {
+        "basis": "executable sections of the containing SPU ELF",
+        "elf_sha256": "6f872eb718f61ea414a202cccececb2406ee76cd4a370e1d98b567a04f3a1b8e",
+        "end": 44336
+      }
     },
     {
       "kind": "known_policy",

@@ -80,6 +80,51 @@ class PayloadOverrideHooks(unittest.TestCase):
             self.assertEqual(list(result['outputs']), [key])
             self.assertEqual(result['outputs'][key], hashlib.sha256(path.read_bytes()).hexdigest())
 
+    def test_retail_v212_preparation(self):
+        # tools/v212_spu_prepare.py output: the same policy bytes, lifted under the preparation's
+        # symbol prefix in known_policy_<sha>/, with POSIX receipt keys and a target field.
+        original = ORIGINAL.replace('mag_wws_policy_', hooks.V212_PREFIX)
+        pin = hashlib.sha256(original.rstrip('\n').encode()).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            path = directory / hooks.V212_POLICY_SOURCE
+            path.parent.mkdir()
+            path.write_text(original)
+            other = directory / 'raw_wws_x/spu_recomp.c'
+            other.parent.mkdir()
+            other.write_text('/* another program */\n')
+            record = dict(status='complete', target='retail-v2.12',
+                          programs=[dict(kind='known_policy', sha256=hooks.POLICY_SHA), dict(kind='raw_wws', sha256='0' * 64)],
+                          outputs={hooks.V212_POLICY_SOURCE: hashlib.sha256(path.read_bytes()).hexdigest(),
+                                   'raw_wws_x/spu_recomp.c': hashlib.sha256(other.read_bytes()).hexdigest()})
+            (directory / 'provenance.json').write_text(json.dumps(record))
+            with mock.patch.object(hooks, 'V212_FUNCTION_SHA', pin):
+                first = hooks.apply_hooks(directory)
+                self.assertEqual(first['payload_override_hooks']['original_function_sha256'], pin)
+                self.assertEqual(first['target'], 'retail-v2.12')
+                self.assertEqual(first['outputs'][hooks.V212_POLICY_SOURCE], hashlib.sha256(path.read_bytes()).hexdigest())
+                self.assertEqual(first['outputs']['raw_wws_x/spu_recomp.c'], record['outputs']['raw_wws_x/spu_recomp.c'])
+                text = path.read_text()
+                self.assertIn(hooks.GUARD_OPEN + hooks.CALL + hooks.GUARD_CLOSE, text)
+                self.assertEqual(hooks.apply_hooks(directory), first)
+                self.assertEqual(path.read_text(), text)
+            # the v1 pin never applies to the 2.12 lift, nor the 2.12 pin to the v1 lift
+            with self.assertRaises(ValueError):
+                hooks.instrument_source(original, None)
+            with self.assertRaises(ValueError):
+                hooks.instrument_source(ORIGINAL, pin, hooks.V212_FUNCTION)
+
+    def test_retail_v212_policy_identity(self):
+        for programs in ([], [dict(kind='known_policy', sha256='0' * 64)],
+                         [dict(kind='known_policy', sha256=hooks.POLICY_SHA)] * 2):
+            with self.subTest(programs=programs), self.assertRaises(ValueError):
+                hooks.policy_lift(dict(status='complete', target='retail-v2.12', programs=programs))
+        with self.assertRaises(ValueError):
+            hooks.policy_lift(dict(status='incomplete', target='retail-v2.12',
+                                   programs=[dict(kind='known_policy', sha256=hooks.POLICY_SHA)]))
+        self.assertEqual(hooks.policy_lift(dict(status='complete', policy_sha256=hooks.POLICY_SHA))[0],
+                         'mag_wws_policy/spu_recomp.c')
+
     @unittest.skipUnless(shutil.which('clang++') and shutil.which('clang'), 'clang required')
     def test_seam_runs_or_skips_the_lifted_job(self):
         stub = ('typedef struct spu_context { unsigned pc; int host_depth; } spu_context;\n'

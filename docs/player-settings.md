@@ -413,6 +413,8 @@ The match is CPU-bound in most reports, so each minute says which threads were b
 
 Each minute's line in `engine.log` adds `threads (% of a core) walker 92 main 61 other ppu 140 rest 380; walker fifo 78% idle 9% present 11%`.
 
+- **`audio`**, in a minute with any audio trouble (the runtime's host audio counters, read once a second): the change over the minute in `underruns`, `starved_frames`, `late_periods`, `dropped_periods` and `device_errors`, the same counters as the summary's `audio` totals. A minute without one leaves it out; the summary's `audio.available` says whether the counters exist at all. It lines dropouts up with the minute's `fps`, and the minute's line in `engine.log` adds `audio underruns 3, late periods 1, dropped periods 0`.
+
 **Cost.** Nothing is read per frame. The walker's loop reads the clock once per state change and stores two relaxed counters, about 15 ns (`marks` counts them, so a report shows its own cost). Once a second the summary writer reads two threads' CPU time and, on Windows, every guest PPU thread's, under a microsecond each. Not yet measured, because the runtime does not count them: semaphore waits apart from other idle time, surface readbacks and their GPU wait, in-flight frame waits, SPU busy time and SPU job time per job module.
 
 ### Sending

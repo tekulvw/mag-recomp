@@ -198,7 +198,9 @@ inline int mag_apply_runtime_defaults()
 #endif
 #if defined(MAG_HAS_NATIVE_EDGEGEOM)
              // Native Edge geometry, wherever it is linked: Linux guest fps +8%, macOS
-             // +12.4% online and +4.7% Training; refused invocations keep the lifted job.
+             // +12.4% online and +4.7% Training; retail 2.12 on Windows +3.9% in 256-bot
+             // Domination, MAG CPU -11% (docs/native-edgegeom.md, "Retail 2.12"). Refused
+             // invocations keep the lifted job; MAG_NATIVE_EDGEGEOM=0 restores it everywhere.
              Setting{"MAG_NATIVE_EDGEGEOM", "1"},
 #endif
 #if defined(__linux__)

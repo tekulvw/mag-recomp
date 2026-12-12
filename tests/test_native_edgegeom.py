@@ -25,8 +25,8 @@ def runtime_checkout():
     return None
 
 
-def build(binary, sources, includes):
-    flags = ['-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror', '-ffp-contract=off']
+def build(binary, sources, includes, defines=()):
+    flags = ['-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror', '-ffp-contract=off', *('-D' + d for d in defines)]
     if sys.platform == 'win32':
         flags += ['-D_CRT_SECURE_NO_WARNINGS']
     subprocess.run([compiler(), *flags, *('-I' + str(i) for i in includes), *map(str, sources), '-o', str(binary)],
@@ -47,6 +47,14 @@ class NativeEdgeGeomCore(unittest.TestCase):
 @unittest.skipUnless(compiler() and runtime_checkout(), 'clang++ and a ps3recomp runtime checkout required')
 class NativeEdgeGeomShim(unittest.TestCase):
     def test_integration_contract(self):
+        self.check_integration_contract(())
+
+    def test_integration_contract_retail_v212(self):
+        # The retail 2.12 engine compiles the same shim with MAG_RETAIL_V212: its own module
+        # address, entry and image, and the v1 module refused (and the reverse in a v1 build).
+        self.check_integration_contract(('MAG_RETAIL_V212=1',))
+
+    def check_integration_contract(self, defines):
         sdk = runtime_checkout()
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / ('shim.exe' if sys.platform == 'win32' else 'shim')
@@ -54,7 +62,7 @@ class NativeEdgeGeomShim(unittest.TestCase):
             stub = [] if (sdk / 'runtime/spu/spurs_native_pm.h').is_file() else [FIXTURES / 'native_pm_stub']
             build(binary, [ROOT / 'src/mag_extension.cpp', SOURCES / 'edgegeom_core.cpp', SOURCES / 'edgegeom_runtime.cpp',
                            FIXTURES / 'native_edgegeom_shim.cpp'],
-                  [ROOT / 'src', SOURCES, FIXTURES, *stub, sdk / 'runtime/spu', sdk / 'runtime', sdk])
+                  [ROOT / 'src', SOURCES, FIXTURES, *stub, sdk / 'runtime/spu', sdk / 'runtime', sdk], defines)
             env = {k: v for k, v in os.environ.items()
                    if not k.startswith('MAG_NATIVE_EDGEGEOM') and k != 'PS3RECOMP_SPURS_NATIVE_PM'}
             off = subprocess.run([str(binary), 'disabled'], capture_output=True, text=True, env=env)
@@ -77,6 +85,12 @@ class NativeEdgeGeomShim(unittest.TestCase):
                                       env=dict(env, MAG_NATIVE_EDGEGEOM='1', PS3RECOMP_SPURS_NATIVE_PM=value))
                 self.assertEqual(zero.returncode, 0, zero.stdout + zero.stderr)
                 self.assertNotIn('native SPURS policy modules', zero.stderr)
+            # The diagnostic forced refusal refuses every invocation, including those that draw
+            # nothing and so never reach the ring reservation (a Windows run had 6% handled).
+            forced = subprocess.run([str(binary), 'force-refuse'], capture_output=True, text=True,
+                                    env=dict(env, MAG_NATIVE_EDGEGEOM='1', MAG_NATIVE_EDGEGEOM_FORCE_REFUSE='1'))
+            self.assertEqual(forced.returncode, 0, forced.stdout + forced.stderr)
+            self.assertIn('PASS native edgegeom shim force-refuse', forced.stdout)
             # without the native job itself nothing is offered, whatever the policy module
             off_npm = subprocess.run([str(binary), 'disabled'], capture_output=True, text=True,
                                      env=dict(env, PS3RECOMP_SPURS_NATIVE_PM='1'))

@@ -35,9 +35,11 @@ if(MAG_RETAIL_TARGET STREQUAL "retail-v2.12")
     # its push to talk needs MAG_GAME_CONTROLS. MAG_INPUT_RUST is image-agnostic. MAG_GAME_CONTROLS
     # has the 2.12 on-foot seam table (tools/v212_controls_hooks.py), checked by MagControls.cmake;
     # its keyboard and mouse capture is each host's own (macOS: with MAG Settings).
+    # MAG_NATIVE_EDGEGEOM has the 2.12 module identity (edgegeom_runtime.cpp, qualified in
+    # docs/render-frontend/behavior/edge-geometry-job-v212.md) and, linked, runs by default as on
+    # v1.0 (MAG_NATIVE_EDGEGEOM=0 restores the lifted job).
     foreach(_unported MAG_RENDER_FRONTEND_RUST MAG_RENDER_FRONTEND_NATIVE MAG_RENDER_ADAPTER
-            MAG_RENDER_ADAPTER_SHADOW_VIEW MAG_RENDER_ADAPTER_COHORT MAG_RENDER_ADAPTER_UI_HANDOFF
-            MAG_NATIVE_EDGEGEOM)
+            MAG_RENDER_ADAPTER_SHADOW_VIEW MAG_RENDER_ADAPTER_COHORT MAG_RENDER_ADAPTER_UI_HANDOFF)
         if(${_unported})
             message(FATAL_ERROR "${_unported} is not ported to retail-v2.12")
         endif()

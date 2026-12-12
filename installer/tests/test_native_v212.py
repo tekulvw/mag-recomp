@@ -115,7 +115,7 @@ class NativeV212Tests(unittest.TestCase):
             with self.subTest(host=host):
                 plan = {s['id']: s['argv'] for s in native_recipe.build_plan({**config, **host}, ROOT)}
                 self.assertEqual(list(plan), ['prepare-inputs', 'inventory', 'lift-launcher', 'lift-engine',
-                                            'original-spu', 'pace', 'firmware', 'configure-launcher',
+                                            'original-spu', 'native-edgegeom', 'pace', 'firmware', 'configure-launcher',
                                             'build-launcher', 'configure-engine', 'build-engine'])
                 self.assertEqual(plan['prepare-inputs'][-1], str(ROOT / 'local/retail-v2.12-install'))
                 self.assertIn('--nonlocal-profile', plan['lift-engine'])
@@ -132,6 +132,12 @@ class NativeV212Tests(unittest.TestCase):
                 self.assertIn(str(ROOT / 'local/ps3recomp-lifter-v212'), plan['pace'])
                 self.assertIn(str(ROOT / 'local/ps3recomp-runtime'), plan['original-spu'])
                 self.assertNotIn(str(ROOT / LINK_PIN['path']), plan['original-spu'])
+                # The payload-override seam goes into the prepared policy; the engine links the
+                # native Edge geometry job, on by default once linked.
+                self.assertEqual(plan['native-edgegeom'][1:], [str(ROOT / 'tools/payload_override_hooks.py'),
+                                                               '--directory', str(ROOT / 'generated/retail-v2.12/spu-original')])
+                self.assertIn('-DMAG_NATIVE_EDGEGEOM=ON', plan['configure-engine'])
+                self.assertFalse(any('MAG_NATIVE_EDGEGEOM' in arg for arg in plan['configure-launcher']))
                 for name, build in (('launcher', 'build'), ('engine', 'build-engine')):
                     argv = plan['configure-' + name]
                     self.assertIn('-DMAG_RETAIL_TARGET=' + TARGET, argv)
@@ -140,7 +146,7 @@ class NativeV212Tests(unittest.TestCase):
                     self.assertNotIn('-DPS3RECOMP_DIR=' + cmake_path(ROOT / 'local/ps3recomp-runtime'), argv)
                     self.assertIn('-DMAG_V212_EXPERIMENTAL_BUILD=ON', argv)
                     self.assertEqual(argv[argv.index('-B')+1], str(ROOT / build))
-                    for forbidden in ('MAG_RUNTIME_CANDIDATE', 'MAG_NATIVE_EDGEGEOM', 'MAG_GAME_CONTROLS'):
+                    for forbidden in ('MAG_RUNTIME_CANDIDATE', 'MAG_GAME_CONTROLS'):
                         self.assertFalse(any(forbidden in arg for arg in argv))
                 self.assertFalse(any('retail-v1.0' in arg for args in plan.values() for arg in args))
 

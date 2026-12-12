@@ -89,6 +89,7 @@ def validate_source_tree(workspace, pins):
                  'cmake/MagLinuxCompat.cmake', 'tools/prepare_inputs.py', 'tools/prepare_v212_install.py',
                  'tools/targets.py', 'tools/inventory.py', 'tools/lift.py', 'tools/provenance.py',
                  'tools/v212_spu_prepare.py', 'tools/v212_pace_prepare.py', 'tools/firmware_lift.py',
+                 'tools/payload_override_hooks.py', 'tools/graphics_payload_hooks.py', 'cmake/MagNativeEdgeGeom.cmake',
                  'tools/v212_nonlocal_profile.py', MOVIE_TOOL.as_posix(),
                  'tools/v212_launcher_profile.py', 'tools/v212_engine_profile.py',
                  INSTALL_PROFILE.as_posix(), PACE_PROFILE.as_posix(), 'profiles/retail-v2.12-nonlocal.json',
@@ -282,6 +283,9 @@ def build_stages(config, workspace, sdk, script, command, cmake_options):
         script('prepare-controls-hooks', CONTROLS_TOOL.name, '--base', generated / 'mage_g',
                '--output', lift_directory(workspace, 'mage_g', config))
     script('original-spu', 'v212_spu_prepare.py', '--sdk', sdk['runtime'], '--output', spu)
+    # The payload-override seam in the prepared policy, for the engine's native Edge geometry
+    # job (docs/native-edgegeom.md). Unregistered, it leaves every job lifted.
+    script('native-edgegeom', 'payload_override_hooks.py', '--directory', spu)
     script('pace', 'v212_pace_prepare.py', '--source', usrdir / PACE_DECRYPTED,
            '--variant', 'libpace_g', '--sdk', sdk['lifter-ppu-v212'], '--output', pace)
     script('firmware', 'firmware_lift.py', '--output', firmware)
@@ -296,6 +300,8 @@ def build_stages(config, workspace, sdk, script, command, cmake_options):
         extra = (['-DMAG_GAME_CONTROLS=ON', '-DMAG_INPUT_RUST=ON',
                   '-DMAG_INPUT_CARGO=' + cmake_path(controls['cargo']),
                   '-DMAG_INPUT_RUSTC=' + cmake_path(controls['rustc'])] if name == 'engine' and controls else [])
+        # On by default once linked, as on v1.0; MAG_NATIVE_EDGEGEOM=0 restores the lifted job.
+        extra += ['-DMAG_NATIVE_EDGEGEOM=ON'] if name == 'engine' else []
         command('configure-' + name, cmake, '-S', workspace, '-B', workspace / build, *options,
                 '-DMAG_IMAGE=' + image, '-DRECOMP_DIR=' + cmake_path(lift_directory(workspace, image, config)), *extra)
         command('build-' + name, cmake, '--build', workspace / build, '--target', 'MagRecomp',

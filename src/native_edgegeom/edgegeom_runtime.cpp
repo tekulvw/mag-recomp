@@ -49,8 +49,14 @@ u128 spu_rdch(spu_context* ctx, uint32_t channel);
 namespace {
 using namespace mag_edgegeom;
 
-/* Identity (section "Identity"). */
+/* Identity (section "Identity"). Retail 2.12 carries a rebuilt module at another guest address,
+ * with another entry and image size and the same behaviour contract
+ * (docs/render-frontend/behavior/edge-geometry-job-v212.md); a build serves one target. */
+#if defined(MAG_RETAIL_V212)
+constexpr uint32_t kEntry = 0x15370, kModuleEa = 0x013C1880, kModuleLs = 0x4000, kModuleImage = 0x1B1F0;
+#else
 constexpr uint32_t kEntry = 0x15898, kModuleEa = 0x01963A00, kModuleLs = 0x4000, kModuleImage = 0x1B870;
+#endif
 /* Runtime residency state of a verified streamed region (runtime/spu/spu_channels.c). */
 constexpr int kResidencyVerified = 2;
 /* Job API context fields and service slots ("Job API calling contract"). */
@@ -62,8 +68,8 @@ constexpr uint32_t kMaxHole = 255u * 16u;   /* configuration byte 1 is the size 
 
 const bool enabled = [] { const char* e = std::getenv("MAG_NATIVE_EDGEGEOM"); return e && !std::strcmp(e, "1"); }();
 /* MAG_NATIVE_EDGEGEOM_FORCE_REFUSE=1 (diagnostic): refuse every invocation at the latest
- * refusal point, after the buffers are acquired and the ring line is reserved, so the fallback to
- * the lifted job can be checked in game. */
+ * refusal point, after the buffers are acquired and, when it draws anything, the ring line is
+ * reserved, so the fallback to the lifted job can be checked in game. */
 const bool force_refuse = [] { const char* e = std::getenv("MAG_NATIVE_EDGEGEOM_FORCE_REFUSE"); return e && !std::strcmp(e, "1"); }();
 const bool stats = [] { const char* e = std::getenv("MAG_NATIVE_EDGEGEOM_STATS"); return e && !std::strcmp(e, "1"); }();
 
@@ -333,6 +339,9 @@ bool run(spu_context* c) {
             break;
         }
     }
+    /* Diagnostic: an invocation that draws nothing reserves no ring line, so it is forced to
+     * refuse here, before its hole is written (otherwise about 6% of invocations escaped). */
+    if (reason == kHandled && !p.request && force_refuse) reason = kForced;
     if (reason != kHandled) {
         /* Refusal after acquisition: the lifted job runs from its entry and repeats the calls. */
         restore();
