@@ -34,11 +34,17 @@ FUNCTION = r'void mag_wws_policy_spu_func_00003190\(spu_context\* ctx\) \{.*?^}'
 POLICY_SOURCE = 'mag_wws_policy/spu_recomp.c'
 
 # Retail 2.12: the same policy image, lifted by tools/v212_spu_prepare.py with the runtime pin's
-# lifter and the preparation's symbol prefix (without register promotion).
+# lifter and the preparation's symbol prefix. Without register promotion the payload function is
+# V212_FUNCTION_SHA. With the preparation's `promote-regs` lift option (alone or with any other; a
+# receipt's `lift_options`), it is V212_PROMOTED_FUNCTION_SHA, which is the v1.0 pin FUNCTION_SHA's
+# text with the 2.12 prefix: the v1.0 policy is lifted with the same lifter and options, so the
+# seam guards the same promoted call site (registers stored before the guard, reloaded after).
+# `inline-channels` does not change this function.
 V212_TARGET = 'retail-v2.12'
 V212_PREFIX = 'audit_' + POLICY_SHA[:16] + '_'
 V212_FUNCTION = r'void ' + V212_PREFIX + r'spu_func_00003190\(spu_context\* ctx\) \{.*?^}'
 V212_FUNCTION_SHA = '2d16a9b48ede7d772d7a00319bd8950adbbee88bbdecfbbc2cceb21f24360d77'
+V212_PROMOTED_FUNCTION_SHA = 'ac28488044a8562b89f5fc858041f008d0ae6daa2d8eefeddd8b09f8cee57134'
 V212_POLICY_SOURCE = 'known_policy_' + POLICY_SHA + '/spu_recomp.c'
 
 
@@ -80,7 +86,11 @@ def policy_lift(record):
         rows = [row for row in record.get('programs', []) if row.get('kind') == 'known_policy']
         if len(rows) != 1 or rows[0].get('sha256') != POLICY_SHA:
             raise ValueError('Policy identity mismatch')
-        return V212_POLICY_SOURCE, V212_FUNCTION, V212_FUNCTION_SHA
+        options = record.get('lift_options', [])
+        if not isinstance(options, list):
+            raise ValueError('Policy identity mismatch')
+        return V212_POLICY_SOURCE, V212_FUNCTION, (V212_PROMOTED_FUNCTION_SHA if 'promote-regs' in options
+                                                   else V212_FUNCTION_SHA)
     if record.get('policy_sha256') != POLICY_SHA:
         raise ValueError('Policy identity mismatch')
     return POLICY_SOURCE, FUNCTION, FUNCTION_SHA

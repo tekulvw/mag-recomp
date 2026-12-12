@@ -114,6 +114,63 @@ class PayloadOverrideHooks(unittest.TestCase):
             with self.assertRaises(ValueError):
                 hooks.instrument_source(ORIGINAL, pin, hooks.V212_FUNCTION)
 
+    def test_retail_v212_lift_options_select_the_promoted_pin(self):
+        policy = [dict(kind='known_policy', sha256=hooks.POLICY_SHA)]
+        for options, pin in (([], hooks.V212_FUNCTION_SHA), (None, hooks.V212_FUNCTION_SHA),
+                             (['inline-channels'], hooks.V212_FUNCTION_SHA),
+                             (['promote-regs'], hooks.V212_PROMOTED_FUNCTION_SHA),
+                             (['promote-regs', 'inline-channels', 'merge-chunks', 'static-indirect'],
+                              hooks.V212_PROMOTED_FUNCTION_SHA)):
+            record = dict(status='complete', target='retail-v2.12', programs=policy)
+            if options is not None:
+                record['lift_options'] = options
+            with self.subTest(options=options):
+                self.assertEqual(hooks.policy_lift(record)[2], pin)
+        self.assertNotEqual(hooks.V212_FUNCTION_SHA, hooks.V212_PROMOTED_FUNCTION_SHA)
+        with self.assertRaises(ValueError):
+            hooks.policy_lift(dict(status='complete', target='retail-v2.12', programs=policy,
+                                   lift_options='promote-regs'))
+
+    def test_retail_v212_preparation_with_and_without_lift_options(self):
+        # The two forms the preparation emits for the payload function: plain (no options) and
+        # register-promoted (lift options with promote-regs), each applied end to end.
+        plain = ORIGINAL.replace('mag_wws_policy_', hooks.V212_PREFIX)
+        promoted = ('void ' + hooks.V212_PREFIX + 'spu_func_00003190(spu_context* ctx) {\n'
+                    ' { ctx->host_depth++; ctx->gpr[0] = SPU_PR_U(rg0); spu_indirect_branch(ctx); '
+                    'spu_drain_call(ctx, 0x3260); ctx->host_depth--; rg78 = SPU_PR_V(ctx->gpr[78]); ls = ctx->ls; }\n}\n')
+        pins = {text: hashlib.sha256(text.rstrip('\n').encode()).hexdigest() for text in (plain, promoted)}
+        for text, options in ((plain, None), (plain, ['inline-channels']), (promoted, ['promote-regs', 'inline-channels'])):
+            with self.subTest(options=options), tempfile.TemporaryDirectory() as tmp:
+                directory = Path(tmp)
+                path = directory / hooks.V212_POLICY_SOURCE
+                path.parent.mkdir()
+                path.write_text(text)
+                record = dict(status='complete', target='retail-v2.12',
+                              programs=[dict(kind='known_policy', sha256=hooks.POLICY_SHA)],
+                              outputs={hooks.V212_POLICY_SOURCE: hashlib.sha256(path.read_bytes()).hexdigest()})
+                if options is not None:
+                    record['lift_options'] = options
+                (directory / 'provenance.json').write_text(json.dumps(record))
+                with mock.patch.object(hooks, 'V212_FUNCTION_SHA', pins[plain]), \
+                        mock.patch.object(hooks, 'V212_PROMOTED_FUNCTION_SHA', pins[promoted]):
+                    result = hooks.apply_hooks(directory)
+                    self.assertEqual(result['payload_override_hooks']['original_function_sha256'], pins[text])
+                    new = path.read_text()
+                    self.assertEqual(new.count(hooks.GUARD_OPEN + hooks.CALL + hooks.GUARD_CLOSE), 1)
+                    if text is promoted:
+                        # The promoted registers are stored before the guard and reloaded after it.
+                        self.assertLess(new.index('ctx->gpr[0] = SPU_PR_U(rg0);'), new.index(hooks.GUARD_OPEN))
+                        self.assertLess(new.index(hooks.GUARD_CLOSE + ' ctx->host_depth--'),
+                                        new.index('rg78 = SPU_PR_V(ctx->gpr[78]);'))
+                    # The other form's text is refused under this receipt's options.
+                    other = promoted if text is plain else plain
+                    path.write_text(other)
+                    record['outputs'][hooks.V212_POLICY_SOURCE] = hashlib.sha256(path.read_bytes()).hexdigest()
+                    record.pop('payload_override_hooks', None)
+                    (directory / 'provenance.json').write_text(json.dumps(record))
+                    with self.assertRaises(ValueError):
+                        hooks.apply_hooks(directory)
+
     def test_retail_v212_policy_identity(self):
         for programs in ([], [dict(kind='known_policy', sha256='0' * 64)],
                          [dict(kind='known_policy', sha256=hooks.POLICY_SHA)] * 2):
