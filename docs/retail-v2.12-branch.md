@@ -14,8 +14,8 @@ base and the official update PKG and four PSARCs
 unqualified and are not release targets. The combined main-integration candidate was
 PR429. The following historical foundation describes how the branch was isolated;
 current runtime authority is [the reviewed runtime record](v212-reviewed-runtime.md).
-The reviewed disc-protection runtime is `13d8e43ad1bc5cdca33d0270b007709da278c11a`
-(merged SDK PR212). Installer-built Windows tests passed required-ticket protocol1793
+The reviewed runtime is `328a98aa1ae337fb2adcabea70c8929325cce006` (SDK PRs 212–216).
+On its disc-protection predecessor `13d8e43` (merged SDK PR212), installer-built Windows tests passed required-ticket protocol1793
 unlinked refusal → normal link with the same installation → native creation/login →
 separate saved-character relogin. All450 original base/additional-package files
 remained unchanged, with no restaging. Writable HDD1 cache placement was then

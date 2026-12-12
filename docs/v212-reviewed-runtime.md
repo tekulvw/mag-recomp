@@ -3,7 +3,7 @@
 Native builds for the explicit `retail-v2.12` target select the optional
 `runtime-v212` role in `profiles/framework.json`:
 
-- Source commit: `13d8e43ad1bc5cdca33d0270b007709da278c11a`
+- Source commit: `328a98aa1ae337fb2adcabea70c8929325cce006`
 - Checkout: `local/ps3recomp-runtime-v212`
 - Fetch explicitly: `python3 tools/fetch_ps3recomp.py --role runtime-v212`
 
@@ -14,6 +14,15 @@ fix is reviewed in [SDK PR212](https://github.com/tekulvw/ps3recomp/pull/212). S
 file-I/O regressions and the local runtime CTest suite pass; Windows/Linux CI and
 installer-built native relaunch qualification are tracked separately. Hosted macOS
 CI does not gate this Windows qualification. No release is implied by this source pin.
+
+The source commit also carries fork PRs
+[213](https://github.com/tekulvw/ps3recomp/pull/213),
+[214](https://github.com/tekulvw/ps3recomp/pull/214),
+[215](https://github.com/tekulvw/ps3recomp/pull/215) and
+[216](https://github.com/tekulvw/ps3recomp/pull/216). PR215's PPU hot-path fixes have no
+switch and are active in every 2.12 build at this pin. PRs 213, 214 and 216 add opt-in
+semaphore, MLAA-pricing and audio switches that mag-recomp does not set, so the 2.12 defaults
+are unchanged ([ps3recomp-flags.md](ps3recomp-flags.md#retail-212-ab-switches-mag-recomp-does-not-set)).
 
 This is a full source commit pin without a tag or release. Fetching it produces
 a clean detached checkout. The default fetch continues to fetch the original

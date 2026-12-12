@@ -16,7 +16,7 @@ import v212_recipe_fixture
 
 TARGET = 'retail-v2.12'
 LINK_ROLE = 'runtime-v212'
-LINK_PIN = {'commit': '13d8e43ad1bc5cdca33d0270b007709da278c11a',
+LINK_PIN = {'commit': '328a98aa1ae337fb2adcabea70c8929325cce006',
             'path': 'local/ps3recomp-runtime-v212', 'optional': True}
 ROOT = Path(__file__).resolve().parents[2]
 
