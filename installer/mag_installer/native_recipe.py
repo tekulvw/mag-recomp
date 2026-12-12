@@ -96,7 +96,8 @@ def load_config(path):
     roles = sdk_roles(target)
     target_required = {'installation', 'pace_prx', 'retail_target'} if target == native_v212.TARGET else {'disc_root'}
     _object(raw, _REQUIRED | target_required, _OPTIONAL | {'retail_target'} |
-            ({'dlc', 'package_folder'} if target == native_v212.TARGET else set()), 'Native build configuration (including ffmpeg)')
+            ({'dlc', 'package_folder', 'v212_spu_lift'} if target == native_v212.TARGET else set()),
+            'Native build configuration (including ffmpeg)')
     if target == native_v212.TARGET:
         native_v212.validate_options(raw)
     if type(raw['schema_version']) is not int or raw['schema_version'] != 1:

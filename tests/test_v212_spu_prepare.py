@@ -195,6 +195,104 @@ class PreparationTests(unittest.TestCase):
             self.assertEqual(arms['0'][0], '20200 4000 40 1 4030 10')
             self.assertIn('extent off for 1 module', arms['0'][1])
 
+    def test_lift_options_default_off_and_apply_left_to_right(self):
+        self.assertEqual(prepare.parse_lift_options('none'), frozenset())
+        self.assertEqual(prepare.parse_lift_options(''), frozenset())
+        self.assertEqual(prepare.parse_lift_options('v1'), frozenset(prepare.LIFT_OPTIONS))
+        self.assertEqual(prepare.parse_lift_options('v1,-merge-chunks'),
+                         frozenset(prepare.LIFT_OPTIONS) - {'merge-chunks'})
+        self.assertEqual(prepare.parse_lift_options('v1,none,promote-regs'), frozenset({'promote-regs'}))
+        for bad in ('fast', 'v1,-v1', '--promote-regs', 'promote_regs'):
+            with self.assertRaises(ValueError):
+                prepare.parse_lift_options(bad)
+
+    def test_lift_options_follow_the_v1_kinds(self):
+        every = prepare.parse_lift_options('v1')
+        self.assertEqual(prepare.program_lift(program('raw_wws'), every),
+                         (('--promote-regs', '--inline-channels', '--merge-chunks'), True))
+        self.assertEqual(prepare.program_lift(program('known_policy'), every),
+                         (('--promote-regs', '--inline-channels'), False))
+        self.assertEqual(prepare.program_lift(program('embedded_elf'), every), ((), False))
+        self.assertEqual(prepare.program_lift(program('raw_wws'), frozenset()), ((), False))
+
+    def span_arms(self, jobs):
+        """stdout per switch arm of a compiled registration of `jobs`."""
+        generated = prepare.render_registration(jobs, prepare.assign_image_ids(jobs))
+        externs = ''.join(f"void audit_{job['sha256'][:16]}_spu_recomp_register(void) {{}}\n"
+                          f"void audit_{job['sha256'][:16]}_spu_func_{job['entry']:08X}(spu_context *c) {{ (void)c; }}\n"
+                          for job in jobs)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / 'mag_v212_spu_registration.h').write_text(prepare.CALLBACK_HEADER)
+            (root / 'spu_workload.h').write_text('#include <stdint.h>\ntypedef struct { int unused; } spu_context;\n')
+            (root / 'spu_overlay_residency.h').write_text("""typedef struct {
+                uint32_t lsa, size; const uint8_t *bytes; } spu_overlay_code_segment;
+                int spu_overlay_register_verified_region(uint32_t,uint32_t,uint32_t,int,const spu_overlay_code_segment*,unsigned);
+                """)
+            (root / 'registry.c').write_text(generated)
+            (root / 'driver.c').write_text("""#include <stdint.h>
+                #include <stdio.h>
+                typedef struct { int unused; } spu_context;
+                typedef struct { uint32_t lsa,size; const uint8_t *bytes; } segment;
+                void spu_begin_image(int id) { (void)id; }
+                """ + externs + """
+                int spu_overlay_register_verified_region(uint32_t ea,uint32_t load,uint32_t span,int id,const segment *code,unsigned count) {
+                    printf("%x:%x:%x ", ea, span, code->size);
+                    return span - (code->lsa - load) == code->size;
+                }
+                void spu_taskset_register_task_elf(uint32_t ea,int image,int policy) { (void)ea;(void)image;(void)policy; }
+                int main(void) { return 0; }
+                """)
+            subprocess.run(['cc', '-I', str(root), str(root / 'registry.c'), str(root / 'driver.c'),
+                            '-o', str(root / 'test')], check=True, capture_output=True)
+            arms = {}
+            for elf in (None, '0'):
+                for static in (None, '0'):
+                    env = {k: v for k, v in os.environ.items()
+                           if k not in ('MAG_V212_WWS_ELF_EXTENT', 'MAG_V212_WWS_STATIC_INDIRECT')}
+                    env.update({k: v for k, v in (('MAG_V212_WWS_ELF_EXTENT', elf),
+                                                  ('MAG_V212_WWS_STATIC_INDIRECT', static)) if v is not None})
+                    run = subprocess.run([str(root / 'test')], check=True, capture_output=True, text=True, env=env)
+                    arms[(elf, static)] = (run.stdout.strip(), run.stderr)
+            return arms
+
+    @unittest.skipUnless(shutil.which('cc'), 'C compiler required')
+    def test_static_indirect_registration_keeps_both_restore_switches(self):
+        audio = dict(program('raw_wws', '2' * 64), _raw=bytes(range(0x80)), size=0x80,
+                     entry=0x4030, unexamined_tail_bytes=0x10, direct_code_end=0x4040,
+                     static_code_end=0x4050, code_extent_elf='a' * 64, code_end=0x4070,
+                     occurrences=[dict(image='mage_g', file_offset=0x200, guest_ea=0x20200)])
+        job = dict(program('raw_wws', '3' * 64), _raw=bytes(range(0x80)), size=0x80,
+                   entry=0x4030, unexamined_tail_bytes=0x20, direct_code_end=0x4048, static_code_end=0x4060,
+                   occurrences=[dict(image='mage_g', file_offset=0x300, guest_ea=0x30300)])
+        arms = self.span_arms([audio, job])
+        self.assertEqual(arms[(None, None)][0], '20200:70:40 30300:60:30')
+        self.assertEqual(arms[(None, '0')][0], '20200:70:40 30300:48:18')
+        self.assertEqual(arms[('0', None)][0], '20200:50:20 30300:60:30')
+        self.assertEqual(arms[('0', '0')][0], '20200:40:10 30300:48:18')
+        self.assertIn('ELF code extent on for 1 module', arms[(None, None)][1])
+        self.assertIn('static indirect extent on for 2 module', arms[(None, None)][1])
+        self.assertIn('static indirect extent off for 2 module', arms[('0', '0')][1])
+
+    @unittest.skipUnless(shutil.which('cc'), 'C compiler required')
+    def test_static_extent_reaching_the_elf_extent_leaves_only_the_static_switch(self):
+        audio = dict(program('raw_wws', '2' * 64), _raw=bytes(range(0x80)), size=0x80,
+                     entry=0x4030, unexamined_tail_bytes=0x10, direct_code_end=0x4040,
+                     static_code_end=0x4070, code_extent_elf='a' * 64, code_end=0x4070,
+                     occurrences=[dict(image='mage_g', file_offset=0x200, guest_ea=0x20200)])
+        arms = self.span_arms([audio])
+        self.assertEqual(arms[(None, None)][0], '20200:70:40')
+        self.assertEqual(arms[('0', None)][0], '20200:70:40')
+        self.assertEqual(arms[(None, '0')][0], '20200:40:10')
+        self.assertNotIn('ELF code extent', arms[(None, None)][1])
+
+    def test_a_module_lifted_past_its_proven_extent_is_refused(self):
+        job = dict(program('raw_wws', '3' * 64), _raw=bytes(range(0x80)), size=0x80,
+                   entry=0x4030, unexamined_tail_bytes=0x10, direct_code_end=0x4048, static_code_end=0x4060,
+                   occurrences=[dict(image='mage_g', file_offset=0x300, guest_ea=0x30300)])
+        with self.assertRaises(ValueError):
+            prepare.registration_plan([job], prepare.assign_image_ids([job]))
+
     def test_source_check_rejects_escape_drift_and_added_translation_units(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

@@ -33,7 +33,24 @@ IMAGES = (('EBOOT', 'EBOOT.BIN', 'eboot_elf', 'EBOOT.elf'),
           ('mage_g', 'bin/mage_g.self', 'engine_elf', 'bin/mage_g.elf'))
 
 
+# Optional 2.12 SPU lifter options (tools/v212_spu_prepare.py --lift-options; docs/retail-v2.12-branch.md,
+# "SPU lift options"): off unless a build selects them.
+SPU_LIFT_OPTIONS = ('promote-regs', 'inline-channels', 'merge-chunks', 'static-indirect')
+_SPU_LIFT_TOKEN = '(?:v1|none|-?(?:' + '|'.join(SPU_LIFT_OPTIONS) + '))'
+
+
+def spu_lift_option(value):
+    """A checked --lift-options value for the 2.12 SPU preparation, or None for the default."""
+    if value in (None, ''):
+        return None
+    if not isinstance(value, str) or re.fullmatch(_SPU_LIFT_TOKEN + '(?:,' + _SPU_LIFT_TOKEN + ')*', value) is None:
+        raise InstallerError('v212_spu_lift (MAG_V212_SPU_LIFT) must be v1, none, or a comma-separated list of '
+                             + ', '.join(SPU_LIFT_OPTIONS) + ' and -<option>')
+    return value
+
+
 def validate_options(config):
+    spu_lift_option(config.get('v212_spu_lift'))
     if not config.get('ffmpeg'):
         raise InstallerError('Retail 2.12 requires managed FFmpeg for the original engine intro')
     options = config.get('build_options')
@@ -282,7 +299,9 @@ def build_stages(config, workspace, sdk, script, command, cmake_options):
     if controls:
         script('prepare-controls-hooks', CONTROLS_TOOL.name, '--base', generated / 'mage_g',
                '--output', lift_directory(workspace, 'mage_g', config))
-    script('original-spu', 'v212_spu_prepare.py', '--sdk', sdk['runtime'], '--output', spu)
+    lift = spu_lift_option(config.get('v212_spu_lift'))
+    script('original-spu', 'v212_spu_prepare.py', '--sdk', sdk['runtime'], '--output', spu,
+           *(('--lift-options', lift) if lift else ()))
     # The payload-override seam in the prepared policy, for the engine's native Edge geometry
     # job (docs/native-edgegeom.md). Unregistered, it leaves every job lifted.
     script('native-edgegeom', 'payload_override_hooks.py', '--directory', spu)

@@ -166,6 +166,49 @@ stays outside the verified span and runs interpreted. Any other value, or none,
 uses the ELF extent. The engine log names the arm at start:
 `[mag] 2.12 WWS ELF code extent on for 4 module(s)`.
 
+### SPU lift options
+
+The v1.0 build lifts its SPU code with optional SDK lifter options that the 2.12
+preparation did not use. The streamed job modules get `--promote-regs`,
+`--inline-channels` and `--merge-chunks`, and `wws_job_lift.py --static-indirect`
+extends them by proven indirect-branch targets. The WWS policy gets
+`--promote-regs` and `--inline-channels`. The embedded SPU ELFs get none. Without
+`--inline-channels` in the lift, the compiled default
+`PS3RECOMP_SPU_CHANNEL_INLINE=1` changes nothing. The v1.0 measurements for each
+option are in `installer/mag_installer/native_recipe.py`, `src/mag_runtime_defaults.h`
+and [performance-findings.md](development/performance-findings.md).
+
+`v212_spu_prepare.py --lift-options SPEC` applies them to the 2.12 programs of the
+same kinds (`raw_wws`: all four; `known_policy`: register promotion and inline
+channels; `embedded_elf`: none). `SPEC` is applied left to right: `v1` (all four),
+`none`, an option name (`promote-regs`, `inline-channels`, `merge-chunks`,
+`static-indirect`), or `-name`, to remove one. For example, `v1,-merge-chunks`
+selects everything but chunk merging. The default is `none`, which gives the same
+generated sources and receipt as before. A selection is recorded as
+`lift_options` in `provenance.json`. Installer builds take it from
+`MAG_V212_SPU_LIFT` in the installer's environment, as `v212_spu_lift` in the
+build settings; it is not kept across in-place updates. These are lab options
+until a 2.12 A/B shows a gain.
+
+With `static-indirect`, each raw module also extends to the targets that
+`wws_job_lift.discover_code` proves, and those targets become function entries
+(`static_code_end`, `static_entries` in `provenance.json`). For a module with an
+ELF extent, the lift still ends at the ELF extent, so its code is lifted once. A
+proven end past that extent is refused. Two switches pick the registered spans at
+run time, from one build:
+
+- `MAG_V212_WWS_STATIC_INDIRECT=0` registers the statically extended modules with
+  their direct-branch spans. The log line is
+  `[mag] 2.12 WWS static indirect extent on|off for N module(s)`.
+- `MAG_V212_WWS_ELF_EXTENT=0` registers each ELF-extent module with its statically
+  extended span, or with its direct-branch span if that switch is also `0` or there
+  was no static lift.
+
+With both switches set to `0`, every module registers the same span as in a lift
+without `static-indirect`. The other options only change the generated code and have
+no run-time switch, except `--inline-channels`, which `PS3RECOMP_SPU_CHANNEL_INLINE=0`
+turns off.
+
 Select the published SDK candidate and its source-bound manifest as absolute
 paths in `SDK_CANDIDATE_DIR` and `SDK_CANDIDATE_MANIFEST`. Configure a separate
 directory for each image, replacing `EBOOT` with `mage_g` for the engine:
