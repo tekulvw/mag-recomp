@@ -96,6 +96,14 @@ const char *audio_counter_name(int counter) {
     return counter >= 0 && counter < MAG_SESSION_AUDIO_COUNTER_COUNT ? names[counter] : "unknown";
 }
 
+/* A minute whose audio counters show any trouble (everything but the delivered periods). */
+static bool minute_audio_trouble(const Minute &m) {
+    if (!m.audio_seen) return false;
+    for (int c = MAG_SESSION_AUDIO_UNDERRUNS; c < MAG_SESSION_AUDIO_COUNTER_COUNT; ++c)
+        if (m.audio[c]) return true;
+    return false;
+}
+
 Builds Builds::since(const Builds &e) const {
     Builds d;
     d.programs = programs - e.programs; d.program_ns = program_ns - e.program_ns;
@@ -888,6 +896,12 @@ Snapshot Monitor::snapshot(uint64_t now_ns) {
         for (size_t p = 0; p < phase_now.size(); ++p) m.phase_s[p] = std::max(0.0, phase_now[p] - minute_phase_base_[p]);
         minute_phase_base_ = phase_now;
         m.map = map_;
+        // The audio counters' change: lines underruns and late periods up with the minute's fps.
+        m.audio_seen = audio_seen_;
+        for (int c = 0; c < MAG_SESSION_AUDIO_COUNTER_COUNT; ++c) {
+            m.audio[c] = audio_[c] >= minute_audio_base_[c] ? audio_[c] - minute_audio_base_[c] : 0;
+            minute_audio_base_[c] = audio_[c];
+        }
         close_thread_minute(m);
         minute_host_base_ = host_;
         minute_other_max_pct_ = 0;
@@ -934,6 +948,11 @@ Snapshot Monitor::snapshot(uint64_t now_ns) {
         if (closed.walker.seen)
             std::fprintf(stderr, "; walker fifo %.0f%% idle %.0f%% present %.0f%%", closed.walker.pct[MAG_WALKER_FIFO],
                          closed.walker.pct[MAG_WALKER_IDLE], closed.walker.pct[MAG_WALKER_PRESENT]);
+        if (minute_audio_trouble(closed))
+            std::fprintf(stderr, "; audio underruns %llu, late periods %llu, dropped periods %llu",
+                         (unsigned long long)closed.audio[MAG_SESSION_AUDIO_UNDERRUNS],
+                         (unsigned long long)closed.audio[MAG_SESSION_AUDIO_LATE_PERIODS],
+                         (unsigned long long)closed.audio[MAG_SESSION_AUDIO_DROPPED_PERIODS]);
         std::fprintf(stderr, "; verdict %s\n", minute_verdict(closed));
     }
     s.uptime_s = double(elapsed) / 1e9;
@@ -1500,6 +1519,14 @@ std::string summary_json(const Snapshot &s) {
         // The GPU: every wait for a free recording slot (Vulkan), for uploads or any other work.
         if (s.builds.available && s.builds.version >= 2 && m.builds.slot_waits)
             j += ", \"gpu_wait\": {\"n\": " + number(m.builds.slot_waits) + ", \"ms\": " + number(m.builds.slot_wait_ms(), 1) + "}";
+        // The audio counters' change, only for a minute with trouble (the session's "audio" says
+        // whether they were reported at all).
+        if (minute_audio_trouble(m)) {
+            j += ", \"audio\": {";
+            for (int k = MAG_SESSION_AUDIO_UNDERRUNS; k < MAG_SESSION_AUDIO_COUNTER_COUNT; ++k)
+                j += std::string(k == MAG_SESSION_AUDIO_UNDERRUNS ? "" : ", ") + "\"" + audio_counter_name(k) + "\": " + number(m.audio[k]);
+            j += "}";
+        }
         j += std::string(", \"verdict\": \"") + minute_verdict(m) + "\"}";
     }
     j += s.minutes.empty() ? "],\n" : "\n  ],\n";
