@@ -1,5 +1,7 @@
 import hashlib
 import json
+import os
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -269,5 +271,29 @@ class NativeBuildTests(unittest.TestCase):
                           'eb916f92e7c32a9401739d79835630273e1f41a92e6a5d17753d9374062da7d9'],
             'bin/mage_g.self': ['54b324a39e5453916768d8e83057ea72865cf53b23a1a8f058e25915d401840c',
                                 '0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c']})
+
+class SdkCheckoutTests(unittest.TestCase):
+    def test_sdk_checkout_writes_committed_bytes_under_autocrlf(self):
+        # Synthetic SDK; Git configured as on a Windows machine with core.autocrlf=true.
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve(); sdk = base / 'sdk'; config = base / 'gitconfig'
+            config.write_text('[core]\n\tautocrlf = true\n\teol = crlf\n')
+            files = {'runtime/gate.h': b'#pragma once\nint gate();\n', 'tool.py': b'print(1)\n', 'mixed.txt': b'a\r\nb\r\n'}
+            git = lambda *a: subprocess.run(['git', '-c', 'core.autocrlf=false', '-C', str(sdk), *a], check=True, capture_output=True).stdout.decode().strip()
+            subprocess.run(['git', 'init', '-q', str(sdk)], check=True)
+            for name, data in files.items():
+                (sdk / name).parent.mkdir(parents=True, exist_ok=True); (sdk / name).write_bytes(data)
+            git('add', '.'); git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'sdk')
+            revision = git('rev-parse', 'HEAD')
+            destination = base / 'workspace/local/ps3recomp-runtime'; destination.parent.mkdir(parents=True)
+            with patch.dict(os.environ, {'GIT_CONFIG_GLOBAL': str(config), 'GIT_CONFIG_NOSYSTEM': '1'}):
+                plain = base / 'plain'
+                subprocess.run(['git', 'clone', '-q', str(sdk), str(plain)], check=True)
+                self.assertNotEqual((plain / 'tool.py').read_bytes(), files['tool.py'])  # the fixture converts
+                steps = native.sdk_checkout_commands('git', sdk, destination, revision)
+                self.assertEqual([step for step, _ in steps], ['clone', 'checkout'])
+                for _, argv in steps:
+                    subprocess.run(argv, check=True, capture_output=True)
+            self.assertEqual({name: (destination / name).read_bytes() for name in files}, files)
 
 if __name__=='__main__': unittest.main()
