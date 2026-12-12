@@ -138,8 +138,8 @@ class NativeV212Tests(unittest.TestCase):
                                                                '--directory', str(ROOT / 'generated/retail-v2.12/spu-original')])
                 self.assertIn('-DMAG_NATIVE_EDGEGEOM=ON', plan['configure-engine'])
                 self.assertFalse(any('MAG_NATIVE_EDGEGEOM' in arg for arg in plan['configure-launcher']))
-                # SPU lifter options stay off unless a build selects them.
-                self.assertNotIn('--lift-options', plan['original-spu'])
+                # The SPU preparation takes v1's lifter options unless a build selects others.
+                self.assertEqual(plan['original-spu'][-2:], ['--lift-options', 'v1'])
 
     def test_selected_spu_lift_options_reach_the_preparation_only(self):
         config = {'retail_target': TARGET, 'python': 'python', 'cmake': 'cmake', 'ninja': 'ninja',

@@ -449,6 +449,18 @@ class PlayerBuildTests(unittest.TestCase):
                 self.assertFalse(settings['build_options']['game_controls'])
                 self.rust.assert_not_called()
 
+    def test_v212_spu_lift_default_and_explicit_selection(self):
+        settings = self.v212_route({}, 'windows-x86_64')
+        self.assertNotIn('v212_spu_lift', settings)  # the recipe's default (v1) applies
+        self.assertNotIn('v212_spu_lift', settings['build_options'])
+        settings = self.v212_route({'MAG_V212_SPU_LIFT': 'none'}, 'windows-x86_64')
+        self.assertEqual(settings['v212_spu_lift'], 'none')
+        self.assertEqual(settings['build_options']['v212_spu_lift'], 'none')
+        with self.assertRaisesRegex(InstallerError, 'MAG_V212_SPU_LIFT'):
+            self.v212_route({'MAG_V212_SPU_LIFT': 'fast'}, 'windows-x86_64')
+        with self.assertRaisesRegex(InstallerError, 'only to retail 2.12'):
+            self.linux_route({'MAG_V212_SPU_LIFT': 'none'})
+
     def test_v212_controls_switch_is_validated_on_every_host(self):
         for host in ('macos-arm64', 'windows-x86_64', 'linux-x86_64'):
             with self.subTest(host=host), self.assertRaisesRegex(InstallerError, 'MAG_GAME_CONTROLS must be 0 or 1'):

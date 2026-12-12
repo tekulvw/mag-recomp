@@ -635,7 +635,7 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
     # Keyboard and mouse controls (mouse aim) unless MAG_GAME_CONTROLS=0; also checked before downloads.
     from .native_recipe import game_controls_enabled
     controls = game_controls_enabled(environ)
-    # Lab A/B only: optional 2.12 SPU lifter options (MAG_V212_SPU_LIFT=v1, or a list), off by default.
+    # 2.12 SPU lifter options: v1 unless MAG_V212_SPU_LIFT selects others (none: without them).
     from .native_v212 import spu_lift_option
     spu_lift = spu_lift_option(environ.get('MAG_V212_SPU_LIFT'))
     if spu_lift and not v212:
@@ -737,7 +737,9 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
                       'jobs': jobs, 'native_graphics': False,
                       # Recorded in the app (no paths), so an update keeps the options it was built with.
                       'build_options': {'voice': bool(voice), 'game_controls': bool(controls),
-                                        'x86_level': environ.get('MAG_X86_LEVEL') or None},
+                                        'x86_level': environ.get('MAG_X86_LEVEL') or None,
+                                        # 2.12: an explicit SPU lift selection, kept by in-place updates.
+                                        **({'v212_spu_lift': spu_lift} if spu_lift else {})},
                       **({'host': host, 'linux_toolchain': {key: toolchain[key] for key in ('cc', 'cxx')}} if linux else {}),
                       'sdks': {role: {'path': str(contained(kit_root, item['path'])), 'revision': item['revision']}
                                for role, item in kit['sdks'].items()}}
@@ -1250,6 +1252,9 @@ def _update(root, output, cache, source=None, firmware=None, token=None, events=
             environ['MAG_GAME_CONTROLS'] = '0'
         if not environ.get('MAG_X86_LEVEL') and options.get('x86_level'):
             environ['MAG_X86_LEVEL'] = options['x86_level']
+        # An explicit 2.12 SPU lift selection (none, say) is kept; an app without one takes the default.
+        if retail_target == V212_TARGET and not environ.get('MAG_V212_SPU_LIFT') and options.get('v212_spu_lift'):
+            environ['MAG_V212_SPU_LIFT'] = options['v212_spu_lift']
         kept_voice = options.get('voice') if isinstance(options.get('voice'), bool) else None
         if kept_voice is None and status is not None and isinstance(status.get('binding'), dict):
             kept_voice = status.get('voice') is True  # an app made before build_options: its build's journal

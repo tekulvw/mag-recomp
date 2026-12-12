@@ -29,7 +29,7 @@ class TargetAwareUpdateHandoffTests(unittest.TestCase):
 
 class Retail212UpdateTransactionTests(unittest.TestCase):
     """Real updater locks, selection recovery and swaps; only the native build is synthetic."""
-    def fixture(self, stack, root, host):
+    def fixture(self, stack, root, host, options=None):
         from pathlib import Path
         import json
         import sys
@@ -42,7 +42,7 @@ class Retail212UpdateTransactionTests(unittest.TestCase):
         from test_update_handoff import REVISION
         output=root/'MAG';output.mkdir();cache=root/'cache'
         app=make_pair(output,host,'1.2.0','retail-v2.12')
-        options={'voice':False,'game_controls':False,'x86_level':'v3'}
+        options=options or {'voice':False,'game_controls':False,'x86_level':'v3'}
         runtime=updating.read_runtime(app,host);runtime['build_options']=options
         updating.runtime_path(app,host).write_text(json.dumps(runtime))
         (output/'home').mkdir();(output/'home/settings.json').write_text('{"keep":"newer settings"}')
@@ -118,6 +118,8 @@ class Retail212UpdateTransactionTests(unittest.TestCase):
                     self.assertEqual(arguments['_update']['voice'],False)
                     self.assertEqual(arguments['_update']['environ']['MAG_GAME_CONTROLS'],'0')
                     self.assertEqual(arguments['_update']['environ']['MAG_X86_LEVEL'],'v3')
+                    # An app without an explicit SPU lift selection takes the current default.
+                    self.assertNotIn('MAG_V212_SPU_LIFT',arguments['_update']['environ'])
                     self.assertEqual(updating.app_version(output/updating.app_name(host),host),'1.3.0')
                     remembered=installs.entry(cache,output)
                     self.assertEqual(remembered['retail_target'],'retail-v2.12')
@@ -133,6 +135,22 @@ class Retail212UpdateTransactionTests(unittest.TestCase):
                     self.assertEqual((output/'home/settings.json').read_bytes(),settings)
                     self.assertEqual(digest_tree(output/'game'),game)
                     self.assertEqual((output/'logs/owned.log').read_text(),'keep log')
+
+    def test_an_explicit_spu_lift_selection_is_kept_by_updates(self):
+        from contextlib import ExitStack
+        from pathlib import Path
+        import tempfile
+        from unittest.mock import patch
+        from mag_installer import player_build
+        for host in ('macos-arm64','windows-x86_64'):
+            with self.subTest(host=host), tempfile.TemporaryDirectory() as temporary, ExitStack() as stack:
+                stack.enter_context(patch.dict('os.environ',{},clear=False))
+                import os; os.environ.pop('MAG_V212_SPU_LIFT',None)
+                root=Path(temporary).resolve()
+                output,cache,source,decrypted,firmware,packages,calls=self.fixture(stack,root,host,options={
+                    'voice':False,'game_controls':True,'x86_level':None,'v212_spu_lift':'none'})
+                player_build.update(root,output,cache,retail_target='retail-v2.12')
+                self.assertEqual(calls[0][1]['_update']['environ']['MAG_V212_SPU_LIFT'],'none')
 
     def test_missing_remembered_inputs_and_package_selection_refuse_before_build(self):
         from contextlib import ExitStack

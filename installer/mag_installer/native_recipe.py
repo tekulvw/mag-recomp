@@ -28,7 +28,8 @@ _REQUIRED = {'schema_version', 'source_tree', 'eboot_elf', 'engine_elf',
 # build_cache: the per-user build cache folder, ccache's base_dir and (optionally) the pinned ccache (build_cache.py,
 # compile_cache.py and lift_cache.py).
 # opus: the install prefix of the pinned Opus a voice build (-DMAG_VOICE=ON, docs/voice-chat.md) links.
-# build_options: what packaging records in the app's runtime.json (voice, game_controls, x86_level), so
+# build_options: what packaging records in the app's runtime.json (voice, game_controls, x86_level, and on
+# 2.12 an explicit v212_spu_lift), so
 # an in-place update keeps the options the app was built with; the build itself ignores it.
 _OPTIONAL = {'jobs', 'cmake_args', 'native_graphics', 'managed_prefix', 'ffmpeg', 'sdl2', 'msvc', 'host', 'linux_toolchain',
              'game_controls', 'build_cache', 'opus', 'build_options'}
@@ -175,8 +176,12 @@ def load_config(path):
     if raw.get('managed_prefix'):
         result['managed_prefix'] = _path(raw['managed_prefix'], path.parent, 'managed_prefix', directory=True)
     if 'build_options' in raw:
-        _object(raw['build_options'], set(), {'voice', 'game_controls', 'x86_level'}, 'build_options')
+        _object(raw['build_options'], set(), {'voice', 'game_controls', 'x86_level', 'v212_spu_lift'}, 'build_options')
         options = raw['build_options']
+        if 'v212_spu_lift' in options:
+            if target != native_v212.TARGET or options['v212_spu_lift'] is None:
+                raise InstallerError('build_options holds an unsupported value')
+            native_v212.spu_lift_option(options['v212_spu_lift'])
         if any(key in options and type(options[key]) is not bool for key in ('voice', 'game_controls')) or \
                 options.get('x86_level') not in (None, 'auto', 'v4', 'v3', 'baseline'):
             raise InstallerError('build_options holds an unsupported value')
