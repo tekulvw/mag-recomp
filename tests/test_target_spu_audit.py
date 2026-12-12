@@ -79,6 +79,20 @@ class AuditTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 audit.prepare_output(output, 'retail-v2.12', root)
 
+    def test_reviewed_wws_extent_never_drops_directly_reached_code(self):
+        # Header entry 0x4030: brsl to 0x4040, then stop; 0x4040 returns.
+        raw = bytearray(0x50)
+        raw[0x30:0x34] = struct.pack('>I', (0x066 << 23) | ((4 & 0xFFFF) << 7))
+        raw[0x34:0x38] = struct.pack('>I', 0)
+        raw[0x40:0x44] = struct.pack('>I', 0x35000000)
+        for code_end in (0x4040, 0x4060):
+            with tempfile.TemporaryDirectory() as td:
+                row = dict(kind='raw_wws', sha256=audit.digest(bytes(raw)), _raw=bytes(raw),
+                           entry=0x4030, code_end=code_end)
+                with self.assertRaises(ValueError):
+                    audit.lift_program(row, SDK, Path(td), None, timeout=5)
+                self.assertEqual(row['direct_code_end'], 0x4044)
+
     @unittest.skipUnless((SDK / 'tools/spu_elf.py').is_file(), 'pinned SDK not installed')
     def test_raw_policy_uses_generic_function_discovery_before_generation(self):
         with tempfile.TemporaryDirectory() as td:

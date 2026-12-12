@@ -122,6 +122,53 @@ def bind_occurrences(rows, inputs):
                 occurrence['file_offset'] = matches[0]
 
 
+def containing_elf_extents(rows):
+    """{raw WWS sha: (ELF sha, end)} for modules that are an embedded SPU ELF's code.
+
+    Such a module's bytes are the ELF's only executable PT_LOAD, loaded at the job
+    code base, at the same guest address. The ELF's executable sections then bound
+    its code exactly. Direct-branch reachability from the header entry stops short
+    of code reached only through function pointers, which ran interpreted.
+    """
+    extents = {}
+    for row in rows:
+        if row['kind'] != 'raw_wws':
+            continue
+        found = set()
+        for elf in rows:
+            executable = elf.get('_layout', {}).get('executable', [])
+            if (elf['kind'] != 'embedded_elf' or not elf.get('executable_ranges') or
+                    len(executable) != 1 or executable[0]['addr'] != LOAD_BASE):
+                continue
+            ph = executable[0]
+            places = {(o['image'], o['guest_ea'] + ph['off']) for o in elf['occurrences']}
+            if not any((o['image'], o['guest_ea']) in places for o in row['occurrences']):
+                continue
+            shared = min(len(row['_raw']), ph['filesz'])
+            end = max(b for _, b in elf['executable_ranges'])
+            if (row['_raw'][:shared] != elf['_raw'][ph['off']:ph['off'] + shared] or
+                    not row['entry'] < end <= LOAD_BASE + shared):
+                raise ValueError('WWS module differs from the SPU ELF load at its address: ' + row['sha256'])
+            found.add((elf['sha256'], end))
+        if len(found) > 1:
+            raise ValueError('WWS module has more than one containing SPU ELF: ' + row['sha256'])
+        if found:
+            extents[row['sha256']] = found.pop()
+    return extents
+
+
+def apply_code_extents(manifest, rows):
+    """Bind each derived extent to its reviewed manifest record, in both directions."""
+    derived = containing_elf_extents(rows)
+    reviewed = {p['sha256']: (p['code_extent']['elf_sha256'], p['code_extent']['end'])
+                for p in manifest['programs'] if p['kind'] == 'raw_wws' and 'code_extent' in p}
+    if derived != reviewed:
+        raise ValueError('WWS code extents differ from the reviewed 2.12 identities')
+    for row in rows:
+        if row['kind'] == 'raw_wws' and row['sha256'] in derived:
+            row['code_extent_elf'], row['code_end'] = derived[row['sha256']]
+
+
 def registration_plan(rows, image_ids):
     workloads, jobs, tasks = [], [], []
     fingerprints = {}
@@ -131,9 +178,13 @@ def registration_plan(rows, image_ids):
         row['prefix'] = 'audit_' + sha[:16] + '_'
         if row['kind'] == 'raw_wws':
             code_end = LOAD_BASE + row['size'] - row['unexamined_tail_bytes']
+            # An ELF-extent module keeps its direct-branch span for the restore switch.
+            direct_end = row['direct_code_end'] if row.get('code_extent_elf') else code_end
+            if not LOAD_BASE + HEADER < direct_end <= code_end:
+                raise ValueError('WWS direct-branch extent outside the lifted extent')
             jobs.append(dict(image_id=row['image_id'], prefix=row['prefix'], load_base=LOAD_BASE,
                              span=code_end - LOAD_BASE, code=row['_raw'][HEADER:code_end - LOAD_BASE],
-                             code_base=LOAD_BASE + HEADER,
+                             direct_span=direct_end - LOAD_BASE, code_base=LOAD_BASE + HEADER,
                              guest_eas=sorted({x['guest_ea'] for x in row['occurrences']})))
         else:
             keys = {fnv64(row['_raw'])}
@@ -173,8 +224,19 @@ def render_registration(rows, image_ids):
                   f"extern void {row['prefix']}spu_func_{row['entry']:08X}(spu_context*);"]
     for job in jobs:
         lines += byte_array('job_%d' % job['image_id'], job['code'])
+    extended = [job for job in jobs if job['direct_span'] != job['span']]
+    if extended:
+        # MAG_V212_WWS_ELF_EXTENT=0 registers those modules with their direct-branch
+        # spans: code past it is outside the verified span and runs interpreted, as before.
+        lines += ['#include <string.h>', 'static int mag_v212_wws_elf_extent(void) {',
+                  '  const char* value = getenv("MAG_V212_WWS_ELF_EXTENT");',
+                  '  return !value || strcmp(value, "0");', '}']
     lines += ['void mag_v212_spu_register_all(void) {', '  static int registered;',
               '  if (registered) return;', '  registered = 1;']
+    if extended:
+        lines += ['  const int elf_extent = mag_v212_wws_elf_extent();',
+                  f'  fprintf(stderr, "[mag] 2.12 WWS ELF code extent %s for {len(extended)} module(s)'
+                  ' (MAG_V212_WWS_ELF_EXTENT)\\n", elf_extent ? "on" : "off");']
     for row in rows:
         lines.append(f"  spu_begin_image({row['image_id']}); {row['prefix']}spu_recomp_register();")
     for item in workloads:
@@ -182,9 +244,16 @@ def render_registration(rows, image_ids):
             lines.append(f"  spu_workload_register_img(0x{fp:016X}ULL, {item['prefix']}spu_func_{item['entry']:08X}, {item['image_id']}, \"{item['label']}\");")
     for job in jobs:
         ident = job['image_id']
-        lines += [f"  {{ const spu_overlay_code_segment code = {{0x{job['code_base']:X}u, {len(job['code'])}u, job_{ident}}};"]
+        size, span = len(job['code']), job['span']
+        if job['direct_span'] != span:
+            direct_size = job['direct_span'] - (job['code_base'] - job['load_base'])
+            size_c = f'elf_extent ? {size}u : {direct_size}u'
+            span_c = f"elf_extent ? 0x{span:X}u : 0x{job['direct_span']:X}u"
+        else:
+            size_c, span_c = f'{size}u', f'0x{span:X}u'
+        lines += [f"  {{ const spu_overlay_code_segment code = {{0x{job['code_base']:X}u, {size_c}, job_{ident}}};"]
         for ea in job['guest_eas']:
-            lines += [f"    if (!spu_overlay_register_verified_region(0x{ea:X}u, 0x{job['load_base']:X}u, 0x{job['span']:X}u, {ident}, &code, 1)) {{",
+            lines += [f"    if (!spu_overlay_register_verified_region(0x{ea:X}u, 0x{job['load_base']:X}u, {span_c}, {ident}, &code, 1)) {{",
                       '      fputs("2.12 verified WWS registration failed\\n", stderr); abort(); }']
         lines.append('  }')
     lines += ['  spu_begin_image(0);', '}',
@@ -236,6 +305,7 @@ def generate(sdk, output):
     rows += audit.policy_program(inputs, ROOT / 'profiles/retail-v1.0-engine-spu.json')
     bind_occurrences(rows, inputs)
     validate_inventory(manifest, rows)
+    apply_code_extents(manifest, rows)
     ids = assign_image_ids(rows)
     output = audit.prepare_output(output, TARGET)
     receipt = dict(schema=1, target=TARGET, status='incomplete', not_runtime_verified=True,
