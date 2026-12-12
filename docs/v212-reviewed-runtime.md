@@ -3,7 +3,7 @@
 Native builds for the explicit `retail-v2.12` target select the optional
 `runtime-v212` role in `profiles/framework.json`:
 
-- Source commit: `fb5b147d3438d879ef492e886c6cff3a8507b689`
+- Source commit: `4b2eb05f91a4b5d30af6b6f6053874cb4ff8e0fd`
 - Checkout: `local/ps3recomp-runtime-v212`
 - Fetch explicitly: `python3 tools/fetch_ps3recomp.py --role runtime-v212`
 
@@ -22,13 +22,15 @@ The source commit also carries fork PRs
 [216](https://github.com/tekulvw/ps3recomp/pull/216),
 [218](https://github.com/tekulvw/ps3recomp/pull/218),
 [219](https://github.com/tekulvw/ps3recomp/pull/219),
-[220](https://github.com/tekulvw/ps3recomp/pull/220) and
-[221](https://github.com/tekulvw/ps3recomp/pull/221). PR215's PPU hot-path fixes and PR221's
+[220](https://github.com/tekulvw/ps3recomp/pull/220),
+[221](https://github.com/tekulvw/ps3recomp/pull/221) and
+[222](https://github.com/tekulvw/ps3recomp/pull/222). PR215's PPU hot-path fixes and PR221's
 indirect-call fast path have no switch and are active in every 2.12 build at this pin. PRs 213,
-214, 216, 219 and 220 add opt-in semaphore, MLAA-pricing, audio, PPU read snapshot and SPU job
-latency switches that mag-recomp does not set, so the 2.12 defaults are unchanged
+214, 216, 219, 220 and 222 add opt-in semaphore, MLAA-pricing, audio, PPU read snapshot, SPU job
+latency and native job bookkeeping switches that mag-recomp does not set, so the 2.12 defaults
+are unchanged
 ([ps3recomp-flags.md](ps3recomp-flags.md#retail-212-ab-switches-mag-recomp-does-not-set)). PR218
-adds runtime tests only. PRs 215, 219 and 221 change the coherent-read SDK semantic sources; their
+adds runtime tests only. PR222 touches none of the coherent-read SDK semantic sources. PRs 215, 219 and 221 change the coherent-read SDK semantic sources; their
 review is in [retail-v2.12-branch.md](retail-v2.12-branch.md#reviewed-inline-coherent-reads).
 
 This is a full source commit pin without a tag or release. Fetching it produces
