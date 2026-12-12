@@ -138,7 +138,11 @@ def generation_census(diagnostics, source):
                 note='Lexical dispatch/fallthrough counts are diagnostics, not proof of branch coverage.')
 
 
-def lift_program(row, sdk, output, modules, timeout):
+def lift_program(row, sdk, output, modules, timeout, lifter_args=(), static_indirect=False):
+    """Generate one program. `lifter_args` are extra SDK lifter options (code
+    generation only); `static_indirect` extends a raw WWS module by the
+    indirect-branch targets wws_job_lift.discover_code proves, as the v1.0
+    streamed-job lift does, and makes those targets function entries."""
     dest = output / (row['kind'] + '_' + row['sha256'])
     dest.mkdir()
     row['generated_directory'] = str(dest.relative_to(output))
@@ -156,13 +160,22 @@ def lift_program(row, sdk, output, modules, timeout):
     elif row['kind'] == 'raw_wws':
         base = wws.LOAD_BASE + wws.HEADER
         end = row['direct_code_end'] = wws.reachable_end(raw, [row['entry']], base, wws.LOAD_BASE + len(raw))
+        static_entries = []
+        if static_indirect:
+            static_end, static_entries = wws.discover_code(raw, [row['entry']], base, wws.LOAD_BASE + len(raw))
+            if static_end < end:
+                raise ValueError('static indirect discovery ended before directly reachable code')
+            row['static_code_end'] = end = static_end
+            row['static_entries'] = sorted(static_entries)
         # A reviewed extent (the containing SPU ELF's executable sections) also
         # covers code the module reaches only through function pointers; it may
-        # never drop code that direct branches reach.
+        # never drop code that direct branches (or proven indirect branches) reach.
         if row.get('code_end') is not None:
             if not end <= row['code_end'] <= wws.LOAD_BASE + len(raw):
-                raise ValueError('reviewed WWS code extent omits directly reachable code or exceeds the module')
+                raise ValueError('reviewed WWS code extent omits reachable code or exceeds the module')
             end = row['code_end']
+        if static_entries:
+            command += ['--extra-funcs', ','.join(hex(x) for x in sorted(static_entries))]
         row['executable_ranges'] = [(base, end)]
         wrapper = wws.wrapper_elf(raw, end, row['entry'])
         (dest / 'wrapper.elf').write_bytes(wrapper)
@@ -181,7 +194,8 @@ def lift_program(row, sdk, output, modules, timeout):
             command += ['--extra-funcs', ','.join(hex(x) for x in row['extra_functions'])]
     (dest / 'code.bin').write_bytes(code)
     (dest / 'functions.json').write_text(json.dumps([dict(start=s, end=e) for s, e in bounds]))
-    command += [str(dest / 'code.bin'), '--base', str(base), '--functions', str(dest / 'functions.json')]
+    command += [str(dest / 'code.bin'), '--base', str(base), '--functions', str(dest / 'functions.json'),
+                *lifter_args]
     row['execution'] = run_tool(command, dest / 'lift.log', timeout)
     row['generated_directory'] = str(dest.relative_to(output))
     if not row['execution']['completed']:

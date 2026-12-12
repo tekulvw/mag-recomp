@@ -4,6 +4,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from tools import target_spu_audit as audit
 
@@ -92,6 +93,52 @@ class AuditTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     audit.lift_program(row, SDK, Path(td), None, timeout=5)
                 self.assertEqual(row['direct_code_end'], 0x4044)
+
+    def static_module(self):
+        # Header entry 0x4030: ila $3,0x4040; bi $3 (direct flow stops there); 0x4040: bi $0.
+        raw = bytearray(0x50)
+        raw[0x30:0x34] = struct.pack('>I', (0x21 << 25) | (0x4040 << 7) | 3)
+        raw[0x34:0x38] = struct.pack('>I', 0x35000000 | (3 << 7))
+        raw[0x40:0x44] = struct.pack('>I', 0x35000000)
+        return dict(kind='raw_wws', sha256=audit.digest(bytes(raw)), _raw=bytes(raw), entry=0x4030)
+
+    def lift_with_fake_lifter(self, row, **options):
+        class Finder:
+            @staticmethod
+            def detect_functions(raw, verbose=False):
+                return [(0x4030, 0x4100)], None
+        commands = []
+        def run(command, logfile, timeout):
+            commands.append([str(x) for x in command])
+            return dict(completed=False)
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(audit, 'run_tool', run):
+            audit.lift_program(row, SDK, Path(td), {'find_spu_functions': Finder}, timeout=5, **options)
+        return commands[0]
+
+    def test_static_indirect_extends_a_module_and_makes_targets_entries(self):
+        row = self.static_module()
+        command = self.lift_with_fake_lifter(row, lifter_args=('--promote-regs', '--merge-chunks'),
+                                             static_indirect=True)
+        self.assertEqual(row['direct_code_end'], 0x4038)
+        self.assertEqual((row['static_code_end'], row['static_entries']), (0x4044, [0x4040]))
+        self.assertEqual(row['executable_ranges'], [(0x4030, 0x4044)])
+        self.assertEqual(command[command.index('--extra-funcs') + 1], '0x4040')
+        self.assertEqual(command[-2:], ['--promote-regs', '--merge-chunks'])
+
+    def test_without_options_the_lift_command_is_unchanged(self):
+        row = self.static_module()
+        command = self.lift_with_fake_lifter(row)
+        self.assertEqual(row['executable_ranges'], [(0x4030, 0x4038)])
+        self.assertNotIn('static_code_end', row)
+        self.assertNotIn('--extra-funcs', command)
+        self.assertEqual(command[-2], '--functions')
+
+    def test_static_indirect_keeps_a_reviewed_elf_extent_and_refuses_one_it_passes(self):
+        row = dict(self.static_module(), code_end=0x4050)
+        self.lift_with_fake_lifter(row, static_indirect=True)
+        self.assertEqual((row['static_code_end'], row['executable_ranges']), (0x4044, [(0x4030, 0x4050)]))
+        with self.assertRaises(ValueError):
+            self.lift_with_fake_lifter(dict(self.static_module(), code_end=0x4040), static_indirect=True)
 
     @unittest.skipUnless((SDK / 'tools/spu_elf.py').is_file(), 'pinned SDK not installed')
     def test_raw_policy_uses_generic_function_discovery_before_generation(self):

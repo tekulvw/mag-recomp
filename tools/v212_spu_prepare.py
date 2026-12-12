@@ -21,6 +21,15 @@ from tools.verified_spu_jobs import sdk_identity
 from tools.wws_job_lift import elf_segments, fnv64, LOAD_BASE, HEADER
 
 TARGET = 'retail-v2.12'
+# Optional code-generation options, off by default (docs/retail-v2.12-branch.md, "SPU lift
+# options"). They are the ones the v1.0 build lifts its SPU code with: the streamed jobs with all
+# four (installer/mag_installer/native_recipe.py, wws_job_lift.py --merge-chunks --static-indirect),
+# the WWS policy with register promotion and inline channels (engine_spu_lift.py), and embedded SPU
+# ELFs with none. `v1` selects that set; a name adds one, `-name` removes one, `none` clears them.
+LIFT_OPTIONS = ('promote-regs', 'inline-channels', 'merge-chunks', 'static-indirect')
+KIND_OPTIONS = {'raw_wws': frozenset(LIFT_OPTIONS),
+                'known_policy': frozenset({'promote-regs', 'inline-channels'}),
+                'embedded_elf': frozenset()}
 MANIFEST = ROOT / 'profiles/retail-v2.12-spu-programs.json'
 IDENTITY_FIELDS = ('kind', 'sha256', 'size', 'entry', 'occurrences')
 CALLBACK_HEADER = '''#ifndef MAG_V212_SPU_REGISTRATION_H
@@ -36,6 +45,34 @@ void mag_v212_spu_register_tasksets(int reviewed_firmware_policy_id);
 #endif
 #endif
 '''
+
+
+def parse_lift_options(spec):
+    """The option set a comma-separated spec selects, applied left to right."""
+    selected = set()
+    for token in (spec or '').split(','):
+        token = token.strip()
+        if not token or token == 'none':
+            if token == 'none':
+                selected.clear()
+            continue
+        if token == 'v1':
+            selected.update(LIFT_OPTIONS)
+        elif token in LIFT_OPTIONS:
+            selected.add(token)
+        elif token.startswith('-') and token[1:] in LIFT_OPTIONS:
+            selected.discard(token[1:])
+        else:
+            raise ValueError('Unknown 2.12 SPU lift option: ' + token + ' (expected v1, none, '
+                             + ', '.join(LIFT_OPTIONS) + ' or -<option>)')
+    return frozenset(selected)
+
+
+def program_lift(row, options):
+    """(SDK lifter arguments, static indirect discovery) for one program."""
+    chosen = options & KIND_OPTIONS[row['kind']]
+    args = tuple('--' + name for name in LIFT_OPTIONS if name in chosen and name != 'static-indirect')
+    return args, 'static-indirect' in chosen
 
 
 def validate_inventory(manifest, rows):
@@ -178,13 +215,20 @@ def registration_plan(rows, image_ids):
         row['prefix'] = 'audit_' + sha[:16] + '_'
         if row['kind'] == 'raw_wws':
             code_end = LOAD_BASE + row['size'] - row['unexamined_tail_bytes']
-            # An ELF-extent module keeps its direct-branch span for the restore switch.
-            direct_end = row['direct_code_end'] if row.get('code_extent_elf') else code_end
-            if not LOAD_BASE + HEADER < direct_end <= code_end:
+            # A module lifted past its direct-branch extent (the ELF extent, or proven indirect
+            # targets) keeps its direct-branch span, and the statically extended one, for the
+            # restore switches.
+            extended = row.get('code_extent_elf') or row.get('static_code_end') is not None
+            direct_end = row['direct_code_end'] if extended else code_end
+            static_end = row.get('static_code_end', direct_end)
+            if not LOAD_BASE + HEADER < direct_end <= static_end <= code_end:
                 raise ValueError('WWS direct-branch extent outside the lifted extent')
+            if static_end != code_end and not row.get('code_extent_elf'):
+                raise ValueError('WWS module lifted past its proven extent')
             jobs.append(dict(image_id=row['image_id'], prefix=row['prefix'], load_base=LOAD_BASE,
                              span=code_end - LOAD_BASE, code=row['_raw'][HEADER:code_end - LOAD_BASE],
-                             direct_span=direct_end - LOAD_BASE, code_base=LOAD_BASE + HEADER,
+                             direct_span=direct_end - LOAD_BASE, static_span=static_end - LOAD_BASE,
+                             elf_extent=bool(row.get('code_extent_elf')), code_base=LOAD_BASE + HEADER,
                              guest_eas=sorted({x['guest_ea'] for x in row['occurrences']})))
         else:
             keys = {fnv64(row['_raw'])}
@@ -207,6 +251,14 @@ def registration_plan(rows, image_ids):
     return workloads, jobs, tasks
 
 
+def registered_span(job, form):
+    """The C expression for the span a job registers under the restore switches."""
+    direct, static, full = job['direct_span'], job['static_span'], job['span']
+    inner = f'(static_indirect ? {form(static)} : {form(direct)})' if static != direct else form(direct)
+    # Only an ELF-extent module is lifted past its static span.
+    return f'elf_extent ? {form(full)} : {inner}' if full != static else inner
+
+
 def byte_array(name, data):
     return ['static const uint8_t ' + name + '[] = {'] + [
         '  ' + ','.join('0x%02x' % x for x in data[n:n + 24]) + ',' for n in range(0, len(data), 24)] + ['};']
@@ -224,19 +276,28 @@ def render_registration(rows, image_ids):
                   f"extern void {row['prefix']}spu_func_{row['entry']:08X}(spu_context*);"]
     for job in jobs:
         lines += byte_array('job_%d' % job['image_id'], job['code'])
-    extended = [job for job in jobs if job['direct_span'] != job['span']]
-    if extended:
-        # MAG_V212_WWS_ELF_EXTENT=0 registers those modules with their direct-branch
-        # spans: code past it is outside the verified span and runs interpreted, as before.
-        lines += ['#include <string.h>', 'static int mag_v212_wws_elf_extent(void) {',
-                  '  const char* value = getenv("MAG_V212_WWS_ELF_EXTENT");',
-                  '  return !value || strcmp(value, "0");', '}']
+    elf_jobs = [job for job in jobs if job['span'] != job['static_span']]
+    static_jobs = [job for job in jobs if job['static_span'] != job['direct_span']]
+    switches = (('elf_extent', 'MAG_V212_WWS_ELF_EXTENT', 'ELF code extent', elf_jobs),
+                ('static_indirect', 'MAG_V212_WWS_STATIC_INDIRECT', 'static indirect extent', static_jobs))
+    if elf_jobs or static_jobs:
+        # MAG_V212_WWS_ELF_EXTENT=0 registers the ELF-extent modules with their direct-branch
+        # spans (or, from a static indirect lift, their statically extended ones), and
+        # MAG_V212_WWS_STATIC_INDIRECT=0 the statically extended modules with their direct-branch
+        # spans: code past the registered span is outside the verified span and runs interpreted.
+        lines.append('#include <string.h>')
+        for variable, name, _, selected in switches:
+            if selected:
+                lines += [f'static int mag_v212_wws_{variable}(void) {{',
+                          f'  const char* value = getenv("{name}");',
+                          '  return !value || strcmp(value, "0");', '}']
     lines += ['void mag_v212_spu_register_all(void) {', '  static int registered;',
               '  if (registered) return;', '  registered = 1;']
-    if extended:
-        lines += ['  const int elf_extent = mag_v212_wws_elf_extent();',
-                  f'  fprintf(stderr, "[mag] 2.12 WWS ELF code extent %s for {len(extended)} module(s)'
-                  ' (MAG_V212_WWS_ELF_EXTENT)\\n", elf_extent ? "on" : "off");']
+    for variable, name, label, selected in switches:
+        if selected:
+            lines += [f'  const int {variable} = mag_v212_wws_{variable}();',
+                      f'  fprintf(stderr, "[mag] 2.12 WWS {label} %s for {len(selected)} module(s)'
+                      f' ({name})\\n", {variable} ? "on" : "off");']
     for row in rows:
         lines.append(f"  spu_begin_image({row['image_id']}); {row['prefix']}spu_recomp_register();")
     for item in workloads:
@@ -244,13 +305,8 @@ def render_registration(rows, image_ids):
             lines.append(f"  spu_workload_register_img(0x{fp:016X}ULL, {item['prefix']}spu_func_{item['entry']:08X}, {item['image_id']}, \"{item['label']}\");")
     for job in jobs:
         ident = job['image_id']
-        size, span = len(job['code']), job['span']
-        if job['direct_span'] != span:
-            direct_size = job['direct_span'] - (job['code_base'] - job['load_base'])
-            size_c = f'elf_extent ? {size}u : {direct_size}u'
-            span_c = f"elf_extent ? 0x{span:X}u : 0x{job['direct_span']:X}u"
-        else:
-            size_c, span_c = f'{size}u', f'0x{span:X}u'
+        header = job['code_base'] - job['load_base']
+        span_c, size_c = registered_span(job, lambda v: f'0x{v:X}u'), registered_span(job, lambda v: f'{v - header}u')
         lines += [f"  {{ const spu_overlay_code_segment code = {{0x{job['code_base']:X}u, {size_c}, job_{ident}}};"]
         for ea in job['guest_eas']:
             lines += [f"    if (!spu_overlay_register_verified_region(0x{ea:X}u, 0x{job['load_base']:X}u, {span_c}, {ident}, &code, 1)) {{",
@@ -278,7 +334,8 @@ def check(output):
     if (receipt.get('status') != 'complete' or receipt.get('target') != TARGET or
             receipt.get('executed_todo_policy') != 'halt' or
             receipt.get('guarded_todo_count') != receipt.get('unsupported_count') or
-            receipt.get('manifest_sha256') != sha256_file(MANIFEST)):
+            receipt.get('manifest_sha256') != sha256_file(MANIFEST) or
+            not set(receipt.get('lift_options', ())) <= set(LIFT_OPTIONS)):
         raise ValueError('2.12 SPU preparation is incomplete or identities changed')
     expected_runtime = load_framework()[0]['ps3recomp']['runtime']['commit']
     if receipt.get('sdk_revision') != expected_runtime:
@@ -288,7 +345,7 @@ def check(output):
     return receipt, sources
 
 
-def generate(sdk, output):
+def generate(sdk, output, lift_options=frozenset()):
     definition = get_target(TARGET)
     profile_path = data_path(definition.profile)
     profile = json.loads(profile_path.read_text())
@@ -315,6 +372,9 @@ def generate(sdk, output):
                    audit_tool_sha256=sha256_file(Path(audit.__file__)),
                    sdk_tools={str(p.relative_to(sdk)): sha256_file(p) for p in sorted((sdk / 'tools').glob('*.py'))},
                    input_hashes=manifest['carriers'], programs=[], unsupported_count=0, guarded_todo_count=0)
+    if lift_options:
+        # Recorded only when selected: without options the receipt is the one it always was.
+        receipt['lift_options'] = [name for name in LIFT_OPTIONS if name in lift_options]
     try:
         modules = audit.sdk_modules(sdk)
         deadline = time.monotonic() + 600
@@ -323,7 +383,9 @@ def generate(sdk, output):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise ValueError('Bounded 2.12 SPU generation deadline exhausted')
-            audit.lift_program(row, sdk, output, modules, min(120, remaining))
+            lifter_args, static_indirect = program_lift(row, lift_options)
+            audit.lift_program(row, sdk, output, modules, min(120, remaining),
+                               lifter_args=lifter_args, static_indirect=static_indirect)
             if (row['status'] not in ('generated', 'generated_with_hazards') or
                     not row.get('entry_generated')):
                 raise ValueError('SPU generation did not emit its exact entry: ' + row['sha256'])
@@ -373,6 +435,10 @@ def main():
     mode.add_argument('--check', type=Path, help='verify an existing prepared source set')
     parser.add_argument('--sdk', type=Path, help='clean framework-pinned runtime checkout')
     parser.add_argument('--sources-out', type=Path, help='write checked CMake paths relative to current package location')
+    parser.add_argument('--lift-options', default='none',
+                        help='optional SPU lifter options for --output: v1 (every v1.0 option), none, '
+                             'or a comma-separated list of ' + ', '.join(LIFT_OPTIONS) +
+                             ' and -<option>, applied left to right (default none)')
     args = parser.parse_args()
     if args.check:
         receipt, sources = check(args.check)
@@ -380,7 +446,11 @@ def main():
             write_sources(args.sources_out, args.check.resolve(), sources)
     else:
         sdk = args.sdk or data_path(load_framework()[0]['ps3recomp']['runtime']['path'])
-        receipt = generate(sdk.resolve(), args.output.resolve())
+        try:
+            options = parse_lift_options(args.lift_options)
+        except ValueError as error:
+            parser.error(str(error))
+        receipt = generate(sdk.resolve(), args.output.resolve(), options)
     print(json.dumps(dict(status=receipt['status'], target=TARGET, programs=len(receipt['programs']),
                           unsupported_count=receipt['unsupported_count'], executed_todo_policy='halt',
                           not_runtime_verified=True), indent=2))

@@ -635,6 +635,11 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
     # Keyboard and mouse controls (mouse aim) unless MAG_GAME_CONTROLS=0; also checked before downloads.
     from .native_recipe import game_controls_enabled
     controls = game_controls_enabled(environ)
+    # Lab A/B only: optional 2.12 SPU lifter options (MAG_V212_SPU_LIFT=v1, or a list), off by default.
+    from .native_v212 import spu_lift_option
+    spu_lift = spu_lift_option(environ.get('MAG_V212_SPU_LIFT'))
+    if spu_lift and not v212:
+        raise InstallerError('MAG_V212_SPU_LIFT applies only to retail 2.12 builds; unset it')
     # The per-user build cache (build_cache.py) unless MAG_BUILD_CACHE=0; also checked before downloads.
     from . import build_cache as build_caches
     reuse = build_caches.enabled(os.environ)
@@ -752,6 +757,8 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
                 config['opus'] = {'root': opus_prefix(managed, cache=cache, token=token, events=counted,
                                                       **({'build_cache': cache_store} if cache_store else {}),
                                                       toolchain=(toolchain if windows or linux else None), host=host)}
+            if spu_lift:
+                config['v212_spu_lift'] = spu_lift
             if x86_level or voice:
                 config['cmake_args'] = [*x86_level, *(['-DMAG_VOICE=ON'] if voice else [])]
             if cache_store:

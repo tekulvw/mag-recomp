@@ -138,6 +138,20 @@ class NativeV212Tests(unittest.TestCase):
                                                                '--directory', str(ROOT / 'generated/retail-v2.12/spu-original')])
                 self.assertIn('-DMAG_NATIVE_EDGEGEOM=ON', plan['configure-engine'])
                 self.assertFalse(any('MAG_NATIVE_EDGEGEOM' in arg for arg in plan['configure-launcher']))
+                # SPU lifter options stay off unless a build selects them.
+                self.assertNotIn('--lift-options', plan['original-spu'])
+
+    def test_selected_spu_lift_options_reach_the_preparation_only(self):
+        config = {'retail_target': TARGET, 'python': 'python', 'cmake': 'cmake', 'ninja': 'ninja',
+                  'ffmpeg': {'include': '/headers', **{k: f'/{k}' for k in ('avcodec', 'avformat', 'avutil', 'swscale')}}}
+        for value in ('v1', 'v1,-merge-chunks', 'promote-regs,inline-channels', 'none'):
+            with self.subTest(value=value):
+                plan = {s['id']: s['argv'] for s in native_recipe.build_plan({**config, 'v212_spu_lift': value}, ROOT)}
+                self.assertEqual(plan['original-spu'][-2:], ['--lift-options', value])
+                self.assertFalse(any('--lift-options' in argv for name, argv in plan.items() if name != 'original-spu'))
+        for value in ('fast', 'v1;rm', '--promote-regs', ['v1'], 'v1,'):
+            with self.subTest(value=value), self.assertRaises(InstallerError):
+                native_recipe.build_plan({**config, 'v212_spu_lift': value}, ROOT)
                 for name, build in (('launcher', 'build'), ('engine', 'build-engine')):
                     argv = plan['configure-' + name]
                     self.assertIn('-DMAG_RETAIL_TARGET=' + TARGET, argv)
