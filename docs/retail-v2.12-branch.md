@@ -977,6 +977,16 @@ acquire, so 2.12 builds alone also default to `GCM_SEMA_ACQUIRE=1` and
 mid-flight and showed misplaced 128x128 tiles (measurement and opt-out
 `GCM_SEMA_ACQUIRE=0` in [ps3recomp-flags.md](ps3recomp-flags.md#compiled-runtime-defaults)).
 
+## SPURS job bookkeeping
+
+Windows 2.12 builds also default to `SPURS_JOB_FAST=1`, the native job manager's lighter
+per-job bookkeeping (fork #222). In an interleaved Windows A/B against the switch unset,
+the frame rate was level in Training and 256-bot Domination, which are bound by the main
+thread, and MAG used about 7% less CPU (about 0.4 cores); SPURS coordinator wakes fell from
+711k/s to 62k/s. Only Windows is measured, so other hosts and v1.0 builds keep the runtime
+default. `SPURS_JOB_FAST=0` restores the original path (measurements in
+[ps3recomp-flags.md](ps3recomp-flags.md#compiled-runtime-defaults)).
+
 ## Ported extensions
 
 The v1.0 extensions fall into two groups. Some bind no title address and run on 2.12

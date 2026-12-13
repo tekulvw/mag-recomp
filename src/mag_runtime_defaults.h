@@ -131,6 +131,20 @@ inline int mag_apply_runtime_defaults()
              // profiled.
              Setting{"PS3RECOMP_SPURS_NATIVE_PM", "1"},
 #endif
+#if defined(MAG_RETAIL_V212) && defined(_WIN32)
+             // Retail 2.12 on Windows only: the native job manager's lighter per-job
+             // bookkeeping (fork #222): an unchanged ready count is not stored again, a
+             // request wakes the SPURS coordinator only while it sleeps, and a job module
+             // local store already holds is not copied again. Windows, RTX 5090, one
+             // binary, 3 interleaved rounds against the switch unset: fps level
+             // (Training 99.9 to 99.9, 256-bot Domination 53.5 to 53.5 and 67.1 to 67.3,
+             // main thread 97-99% busy), MAG CPU about 7% lower (Training 5.5 to 5.1
+             // cores, SPU pool 296% to 280%; Domination 6.4 to 6.0 and 5.2 to 4.9);
+             // coordinator wakes 711k/s to 62k/s, Edge job stage 1.96 to 1.25 us. Audio
+             // clean, every run exited normally. SPURS_JOB_FAST=0 restores the original
+             // path (docs/ps3recomp-flags.md).
+             Setting{"SPURS_JOB_FAST", "1"},
+#endif
 #if defined(_WIN32) || defined(__linux__)
              // The lifted SPU code (policy and streamed jobs, lifted with
              // --inline-channels) performs the MFC parameter latches and the latched

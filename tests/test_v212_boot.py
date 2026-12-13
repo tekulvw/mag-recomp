@@ -51,6 +51,31 @@ class V212BootTests(unittest.TestCase):
                 check=True,capture_output=True,text=True)
             self.assertEqual(result.stdout.splitlines(),['GCM_SEMA_ACQUIRE=0','GCM_SEMA_ACQUIRE_MS=0'])
 
+    def test_v212_windows_alone_takes_the_fast_spurs_job_bookkeeping(self):
+        """Measured on Windows 2.12 only (docs/ps3recomp-flags.md); v1.0 and other hosts keep the runtime default."""
+        import re
+        text=(ROOT/'src/mag_runtime_defaults.h').read_text()
+        blocks=re.findall(r'#if defined\(MAG_RETAIL_V212\) && defined\(_WIN32\)\n(.*?)#endif', text, re.S)
+        found=dict(item for block in blocks for item in re.findall(r'Setting\{"([A-Z0-9_]+)", "([^"]*)"\}', block))
+        self.assertEqual(found.get('SPURS_JOB_FAST'),'1')
+        self.assertEqual(len(re.findall(r'Setting\{"SPURS_JOB_FAST"', text)),1)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); source=root/'jobfast.cpp'; binary=root/'jobfast'
+            source.write_text('#include "mag_runtime_defaults.h"\n#include <cstdio>\n'
+                'int main() { if (mag_apply_runtime_defaults()) return 2;\n'
+                ' const char* value=getenv("SPURS_JOB_FAST"); std::printf("%s\\n",value?value:"<unset>"); }\n')
+            env={key:value for key,value in os.environ.items() if key!='SPURS_JOB_FAST'}
+            on_windows='1' if os.name=='nt' else '<unset>'
+            for defines,expected in (([],'<unset>'),(['-DMAG_RETAIL_V212=1'],on_windows)):
+                with self.subTest(defines=defines):
+                    subprocess.run(['clang++','-std=c++17','-Wall','-Wextra','-Werror',*defines,'-I',str(ROOT/'src'),
+                        str(source),'-o',str(binary)],check=True,capture_output=True)
+                    result=subprocess.run([str(binary)],env=env,check=True,capture_output=True,text=True)
+                    self.assertEqual(result.stdout.strip(),expected)
+            # SPURS_JOB_FAST=0 restores the original path.
+            result=subprocess.run([str(binary)],env={**env,'SPURS_JOB_FAST':'0'},check=True,capture_output=True,text=True)
+            self.assertEqual(result.stdout.strip(),'0')
+
     def test_explicit_mounts_select_update_metadata_and_missing_roots_fail(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
