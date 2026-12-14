@@ -198,9 +198,12 @@ class PreparationTests(unittest.TestCase):
     def test_lift_options_default_off_and_apply_left_to_right(self):
         self.assertEqual(prepare.parse_lift_options('none'), frozenset())
         self.assertEqual(prepare.parse_lift_options(''), frozenset())
-        self.assertEqual(prepare.parse_lift_options('v1'), frozenset(prepare.LIFT_OPTIONS))
+        self.assertEqual(prepare.parse_lift_options('v1'), frozenset(prepare.V1_LIFT_OPTIONS))
+        self.assertNotIn('const-indirect', prepare.parse_lift_options('v1'))
         self.assertEqual(prepare.parse_lift_options('v1,-merge-chunks'),
-                         frozenset(prepare.LIFT_OPTIONS) - {'merge-chunks'})
+                         frozenset(prepare.V1_LIFT_OPTIONS) - {'merge-chunks'})
+        self.assertEqual(prepare.parse_lift_options('v1,const-indirect'),
+                         frozenset(prepare.V1_LIFT_OPTIONS) | {'const-indirect'})
         self.assertEqual(prepare.parse_lift_options('v1,none,promote-regs'), frozenset({'promote-regs'}))
         for bad in ('fast', 'v1,-v1', '--promote-regs', 'promote_regs'):
             with self.assertRaises(ValueError):
@@ -214,6 +217,11 @@ class PreparationTests(unittest.TestCase):
                          (('--promote-regs', '--inline-channels'), False))
         self.assertEqual(prepare.program_lift(program('embedded_elf'), every), ((), False))
         self.assertEqual(prepare.program_lift(program('raw_wws'), frozenset()), ((), False))
+        extra = every | {'const-indirect'}
+        self.assertEqual(prepare.program_lift(program('raw_wws'), extra),
+                         (('--promote-regs', '--inline-channels', '--merge-chunks', '--const-indirect'), True))
+        self.assertEqual(prepare.program_lift(program('known_policy'), extra),
+                         (('--promote-regs', '--inline-channels'), False))
 
     def span_arms(self, jobs):
         """stdout per switch arm of a compiled registration of `jobs`."""

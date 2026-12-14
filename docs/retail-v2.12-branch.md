@@ -227,6 +227,19 @@ arms, the main PPU thread's share waiting on SPU jobs fell from 31.9% to 14.3%,
 because the jobs finished sooner. Training frame dumps from both arms showed the
 same picture: HUD, minimap, foliage and lighting intact, with no missing geometry.
 
+`const-indirect` is a further opt-in that `v1` does not select (for example
+`MAG_V212_SPU_LIFT=v1,const-indirect`), for raw job modules only. It needs a runtime pin whose
+SPU lifter has `--const-indirect` (ps3recomp fork #223); with an older pin the lift fails. The
+jobs wrap every DMA wait in an interrupt window, `ila $rX,next ; bid $rX` and a conditional
+`bie` back on, and the lift turns each of those into a transfer through the drain loop and the
+dispatcher. The material flush jobs (module EAs `0x01362900`, `0x01378F00`, `0x01389B00`, the long
+serial jobs the main thread polls on) have about 220 such branches each; their continuations make up
+170 of 181 and 230 of 243 of the static-indirect entries, which also split the merged groups. With
+the option, a branch whose target is a constant set in the same straight-line run is a direct branch,
+except where the drain would take an interrupt at it. In the fork's synthetic DMA-wait loop
+(`tools/test_spu_const_indirect.py --bench`, Mac M4 Pro) an iteration takes 8.3 ns instead of
+44.5 ns. Not yet measured in the game.
+
 The native Edge geometry seam (`tools/payload_override_hooks.py`) pins the policy's payload
 function. With `promote-regs` in the receipt's `lift_options`, it takes the register-promoted
 pin. That text is the v1.0 pin's with the 2.12 symbol prefix, because v1.0 lifts the policy with the
