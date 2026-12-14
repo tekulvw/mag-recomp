@@ -21,6 +21,8 @@ from tools.verified_spu_jobs import sdk_identity
 from tools.wws_job_lift import elf_segments, fnv64, LOAD_BASE, HEADER
 
 TARGET = 'retail-v2.12'
+# The SDK whose SPU lifter prepares the programs: the runtime 2.12 builds link against.
+SDK_ROLE = 'runtime-v212'
 # Optional code-generation options, off by default (docs/retail-v2.12-branch.md, "SPU lift
 # options"). They are the ones the v1.0 build lifts its SPU code with: the streamed jobs with all
 # four (installer/mag_installer/native_recipe.py, wws_job_lift.py --merge-chunks --static-indirect),
@@ -341,7 +343,7 @@ def check(output):
             receipt.get('manifest_sha256') != sha256_file(MANIFEST) or
             not set(receipt.get('lift_options', ())) <= set(LIFT_OPTIONS)):
         raise ValueError('2.12 SPU preparation is incomplete or identities changed')
-    expected_runtime = load_framework()[0]['ps3recomp']['runtime']['commit']
+    expected_runtime = load_framework()[0]['ps3recomp'][SDK_ROLE]['commit']
     if receipt.get('sdk_revision') != expected_runtime:
         raise ValueError('Prepared SPU source uses another SDK revision')
     validate_inventory(manifest, receipt['programs'])
@@ -357,7 +359,7 @@ def generate(sdk, output, lift_options=frozenset()):
     manifest_hash = sha256_file(MANIFEST)
     manifest = json.loads(MANIFEST.read_text())
     framework, framework_path = load_framework()
-    revision = framework['ps3recomp']['runtime']['commit']
+    revision = framework['ps3recomp'][SDK_ROLE]['commit']
     pin = sdk_identity(sdk, revision)
     inputs = {name: Path(item['elf']) for name, item in profile['images'].items()}
     for name, path in inputs.items():
@@ -449,7 +451,7 @@ def main():
         if args.sources_out:
             write_sources(args.sources_out, args.check.resolve(), sources)
     else:
-        sdk = args.sdk or data_path(load_framework()[0]['ps3recomp']['runtime']['path'])
+        sdk = args.sdk or data_path(load_framework()[0]['ps3recomp'][SDK_ROLE]['path'])
         try:
             options = parse_lift_options(args.lift_options)
         except ValueError as error:

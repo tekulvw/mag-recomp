@@ -14,7 +14,7 @@ base and the official update PKG and four PSARCs
 unqualified and are not release targets. The combined main-integration candidate was
 PR429. The following historical foundation describes how the branch was isolated;
 current runtime authority is [the reviewed runtime record](v212-reviewed-runtime.md).
-The reviewed runtime is `4b2eb05f91a4b5d30af6b6f6053874cb4ff8e0fd` (SDK PRs 212–222).
+The reviewed runtime is `ec154993be46f5ba845d1c6fb130b471f8caf21f` (SDK PRs 212–223).
 On its disc-protection predecessor `13d8e43` (merged SDK PR212), installer-built Windows tests passed required-ticket protocol1793
 unlinked refusal → normal link with the same installation → native creation/login →
 separate saved-character relogin. All450 original base/additional-package files
@@ -122,7 +122,7 @@ module into fresh ignored directories:
 
 ```sh
 .venv/bin/python tools/v212_spu_prepare.py \
-  --sdk local/ps3recomp-runtime --output generated/retail-v2.12/spu-original
+  --sdk local/ps3recomp-runtime-v212 --output generated/retail-v2.12/spu-original
 .venv/bin/python tools/v212_pace_prepare.py \
   --source /path/to/decrypted/libpace_g.prx \
   --output generated/retail-v2.12/pace-native
@@ -228,8 +228,8 @@ because the jobs finished sooner. Training frame dumps from both arms showed the
 same picture: HUD, minimap, foliage and lighting intact, with no missing geometry.
 
 `const-indirect` is a further opt-in that `v1` does not select (for example
-`MAG_V212_SPU_LIFT=v1,const-indirect`), for raw job modules only. It needs a runtime pin whose
-SPU lifter has `--const-indirect` (ps3recomp fork #223); with an older pin the lift fails. The
+`MAG_V212_SPU_LIFT=v1,const-indirect`), for raw job modules only. The preparation lifts with the
+`runtime-v212` SDK, whose pinned lifter has `--const-indirect` (ps3recomp fork #223). The
 jobs wrap every DMA wait in an interrupt window, `ila $rX,next ; bid $rX` and a conditional
 `bie` back on, and the lift turns each of those into a transfer through the drain loop and the
 dispatcher. The material flush jobs (module EAs `0x01362900`, `0x01378F00`, `0x01389B00`, the long

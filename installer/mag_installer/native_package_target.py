@@ -157,7 +157,7 @@ def _update_receipt_matches(record, framework, framework_hash, runtime, inputs, 
     spu = record.get('spu_provenance', {})
     pace = record.get('pace_provenance', {})
     pins = framework['ps3recomp']
-    spu_generator = pins['runtime']['commit']
+    spu_generator = pins['runtime-v212']['commit']   # tools/v212_spu_prepare.py SDK_ROLE
     lifter = pins['lifter-ppu-v212']['commit']
     return (
         record.get('target') == UPDATE_TARGET

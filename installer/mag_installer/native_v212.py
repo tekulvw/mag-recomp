@@ -304,7 +304,7 @@ def build_stages(config, workspace, sdk, script, command, cmake_options):
         script('prepare-controls-hooks', CONTROLS_TOOL.name, '--base', generated / 'mage_g',
                '--output', lift_directory(workspace, 'mage_g', config))
     lift = spu_lift_option(config.get('v212_spu_lift')) or DEFAULT_SPU_LIFT
-    script('original-spu', 'v212_spu_prepare.py', '--sdk', sdk['runtime'], '--output', spu,
+    script('original-spu', 'v212_spu_prepare.py', '--sdk', sdk[LINK_RUNTIME_ROLE], '--output', spu,
            '--lift-options', lift)
     # The payload-override seam in the prepared policy, for the engine's native Edge geometry
     # job (docs/native-edgegeom.md). Unregistered, it leaves every job lifted.
@@ -456,7 +456,7 @@ def validate_receipts(workspace, runtime_revision, binary_file, token=None, conf
     firmware = _json(generated / 'firmware/provenance.json')
     framework_hash = _sha256(workspace / 'profiles/framework.json')
     lifter = pins['lifter-ppu-v212']['commit']
-    if (spu.get('target') != TARGET or spu.get('sdk_revision') != pins['runtime']['commit']
+    if (spu.get('target') != TARGET or spu.get('sdk_revision') != pins[LINK_RUNTIME_ROLE]['commit']
             or spu.get('profile_sha256') != _sha256(profile_path)
             or spu.get('framework_sha256') != framework_hash or spu.get('executed_todo_policy') != 'halt'
             or spu.get('status') != 'complete' or spu.get('not_runtime_verified') is not True
