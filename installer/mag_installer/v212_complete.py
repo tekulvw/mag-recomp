@@ -28,10 +28,10 @@ from pathlib import Path, PurePosixPath
 import re
 import stat
 import struct
-import tempfile
 import zipfile
 
 from .model import InstallerError, relative_path
+from .platforms import private_temporary_directory
 from .safety import Cancellation, contained
 
 EDITIONS = 'profiles/retail-v2.12-editions.json'
@@ -94,7 +94,13 @@ class _Folder:
             raise InstallerError(f'Choose the folder (or .zip) holding your complete 2.12 installation: {root}')
         self.files = {}
         count = 0
-        for current, directories, names in os.walk(self.root, followlinks=False):
+        def unreadable(error):
+            # os.walk skips folders it cannot read; a missing disc file would then be reported instead.
+            from .platforms import os_error_hint
+            hint = os_error_hint(error)
+            raise InstallerError(f'Cannot read {error.filename or self.root}: {error.strerror or error}.'
+                                 + (' ' + hint if hint else '') + ' Nothing was changed.') from error
+        for current, directories, names in os.walk(self.root, onerror=unreadable, followlinks=False):
             token.check()
             here = Path(current)
             base = here.relative_to(self.root).as_posix()
@@ -472,13 +478,14 @@ def _copy(source, name, row, target, token, events):
 def prepare_complete(root, complete, output, cache, *, token=None, events=None):
     """Prepare the verified 2.12 layout in output from a complete installation (folder or .zip)."""
     from .pipeline import _exclusive_lock
-    from .v212_prepare import check_separate, finish, load_preparer, source_context
+    from .v212_prepare import check_path_room, check_separate, finish, load_preparer, source_context
     token = token or Cancellation(); events = events or (lambda event: None)
     token.check()
     complete, output, cache = [Path(p).expanduser().absolute() for p in (complete, output, cache)]
     if not complete.exists():
         raise InstallerError(f'Choose the folder or .zip holding your complete 2.12 installation: {complete} does not exist.')
     check_separate([complete], output, cache)
+    check_path_room(output)
     editions = load_editions(root)
     other_sizes = {name: size for edition in editions.values() if edition['status'] != 'supported'
                    for name, size in edition['known_sizes'].items()}
@@ -512,7 +519,7 @@ def prepare_complete(root, complete, output, cache, *, token=None, events=None):
                             raise InstallerError('The 2.12 layout plan differs from the identity profile.')
                         events({'event': 'stage-start', 'stage': 'assemble-v212', 'preparation': True,
                                 'message': 'Copying and checking the 2.12 installation files'})
-                        with tempfile.TemporaryDirectory(prefix=f'.{output.name}.staging-', dir=output.parent) as scratch:
+                        with private_temporary_directory(prefix=f'.{output.name}.staging-', dir=output.parent) as scratch:
                             stage = Path(scratch) / 'install'
                             for target, (name, row) in sorted(layout.items()):
                                 _copy(source, name, row, stage / PurePosixPath(target), token, events)

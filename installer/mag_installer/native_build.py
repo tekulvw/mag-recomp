@@ -91,7 +91,9 @@ def check_windows_location(output, reserve=0):
         raise InstallerError('Choose an installation location whose path uses only English letters, digits and punctuation (for example C:\\MAG). The game runtime cannot open paths with other characters yet.')
     limit = WINDOWS_MAX_OUTPUT_PATH - reserve
     if len(text) > limit:
-        raise InstallerError(f'Choose a shorter installation location (at most {limit} characters, for example C:\\MAG): Windows build paths would exceed their length limit.')
+        raise InstallerError(f'Choose a shorter installation location: {text} has {len(text)} characters, and at most '
+                             f'{limit} fit (for example C:\\MAG). The build\'s tools and the game runtime need short '
+                             'paths, whether or not Windows long paths are turned on. Nothing was changed.')
 
 
 # Inherited variables that would redirect or reconfigure a player build: the
