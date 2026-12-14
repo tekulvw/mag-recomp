@@ -474,4 +474,90 @@ class CanonicalTarTrailerTests(unittest.TestCase):
                     with self.assertRaises(InstallerError):inspect()
 
 
+
+class FrozenModuleTests(unittest.TestCase):
+    """The frozen installer must carry every module the kit tools it loads in-process import."""
+
+    def kit_source(self, root, tool_text):
+        """An installer source with an embedded synthetic kit holding one in-process tool."""
+        import io
+        import tarfile
+        stage = root / 'installer'
+        shutil.copytree(ROOT, stage, ignore=shutil.ignore_patterns('__pycache__', 'artifacts'))
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode='w:gz') as kit:
+            for name, data in (('KIT.json', json.dumps({'source_tree': 'source'}).encode()),
+                               ('source/tools/prepare_v212_install.py', tool_text.encode())):
+                info = tarfile.TarInfo(name); info.size = len(data)
+                kit.addfile(info, io.BytesIO(data))
+        kit_bytes = buffer.getvalue()
+        (stage / 'release/native-kit.tar.gz').write_bytes(kit_bytes)
+        manifest = {'schema_version': 1, 'host': 'windows-x86_64', 'distribution': 'source-kit',
+                    'kit': {'embedded': 'release/native-kit.tar.gz', 'size': len(kit_bytes),
+                            'sha256': hashlib.sha256(kit_bytes).hexdigest()}}
+        (stage / 'release/player-build.json').write_text(json.dumps(manifest))
+        return stage
+
+    def test_the_v212_assembly_tool_imports_become_hidden_imports(self):
+        from mag_installer import releasing
+        imports = releasing.in_process_imports(ROOT)
+        # v0.17.0 to v0.18.0 shipped without it: "No module named 'xml.etree'" in Prepare 2.12.
+        self.assertIn('xml.etree.ElementTree', imports)
+        command = releasing._pyinstaller_command(Path('/synthetic/clean'), Path('/synthetic/scratch'), imports)
+        hidden = {command[i + 1] for i, value in enumerate(command) if value == '--hidden-import'}
+        self.assertLessEqual(set(imports) | {'tkinter'}, hidden)
+        self.assertEqual(command[-1], str(Path('/synthetic/clean/scripts/frozen_installer.py')))
+
+    def test_every_tool_the_installer_loads_in_process_is_listed(self):
+        import ast
+        from mag_installer.releasing import IN_PROCESS_TOOLS
+        loaded = set()
+        for path in sorted((ROOT / 'mag_installer').glob('*.py')):
+            tree = ast.parse(path.read_text(encoding='utf-8'))
+            if any(isinstance(node, ast.Attribute) and node.attr == 'spec_from_file_location' for node in ast.walk(tree)):
+                loaded |= {node.value for node in ast.walk(tree) if isinstance(node, ast.Constant)
+                           and isinstance(node.value, str) and node.value.startswith('tools/') and node.value.endswith('.py')}
+        self.assertIn('tools/prepare_v212_install.py', loaded)
+        # The SDK's PKG extractor runs in a child process under the managed Python (extraction_python).
+        self.assertLessEqual(loaded - {'tools/pkg_extract.py'}, set(IN_PROCESS_TOOLS))
+        for name in IN_PROCESS_TOOLS:
+            self.assertTrue((ROOT.parent / name).is_file(), name)
+
+    def test_the_embedded_kit_tool_counts_and_must_use_only_the_standard_library(self):
+        from mag_installer.releasing import in_process_imports
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            # A kit from another source revision (a rebuilt release) can import something the checkout does not.
+            source = self.kit_source(root / 'one', 'import csv\nfrom xml.dom import minidom\n')
+            self.assertEqual(in_process_imports(source), ['csv', 'xml.dom'])
+            # Beside the checkout's own tool, both count.
+            (root / 'one/tools').mkdir()
+            (root / 'one/tools/prepare_v212_install.py').write_text('import xml.etree.ElementTree as ET\n')
+            self.assertEqual(in_process_imports(source), ['csv', 'xml.dom', 'xml.etree.ElementTree'])
+            for text, message in (('import Crypto\n', 'only the standard library'),
+                                  ('from . import helper\n', 'relative import')):
+                with self.subTest(text=text), self.assertRaisesRegex(InstallerError, message):
+                    in_process_imports(self.kit_source(root / str(len(text)), text))
+
+    def test_missing_frozen_modules_accepts_archived_built_in_and_extension_modules(self):
+        from mag_installer.releasing import missing_frozen_modules
+        modules = ['argparse', 'pyexpat', 'zlib', 'sys', 'xml.etree.ElementTree']
+        archived = {'argparse', 'xml', 'xml.parsers', 'xml.parsers.expat'}
+        binaries = ['pyexpat.pyd', 'python3.12/lib-dynload/zlib.cpython-312-darwin.so', 'tcl/init.tcl']
+        self.assertEqual(missing_frozen_modules(modules, archived, binaries, builtins=('sys',)),
+                         ['xml.etree.ElementTree'])
+        self.assertEqual(missing_frozen_modules(modules, archived | {'xml.etree.ElementTree'}, binaries,
+                                                builtins=('sys',)), [])
+
+    def test_build_checks_the_frozen_archive_and_smokes_prepare_v212(self):
+        """build() must keep both guards: the archive inventory and the frozen Prepare 2.12 run."""
+        import inspect
+        from mag_installer import releasing
+        build = inspect.getsource(releasing.build)
+        self.assertIn('in_process_imports(root)', build)
+        self.assertIn('_check_frozen_modules(', build)
+        self.assertIn('kit_tools=', build)
+        self.assertIn("'prepare-v212'", inspect.getsource(releasing._smoke))
+
+
 if __name__ == '__main__': unittest.main()
