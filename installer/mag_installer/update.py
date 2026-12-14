@@ -324,15 +324,9 @@ def _rename(source, destination):
 
 
 def _remove(path):
-    path = Path(path)
-    if path.is_symlink() or path.is_file():
-        path.unlink()
-    elif path.is_dir():
-        def writable(function, name, _error):
-            os.chmod(name, stat.S_IWRITE)
-            function(name)
-        import sys
-        shutil.rmtree(path, **({'onexc': writable} if sys.version_info >= (3, 12) else {'onerror': writable}))
+    """Delete an owned file or folder: read-only files included, briefly busy ones retried."""
+    from .platforms import remove_tree
+    remove_tree(path)
 
 
 def _now():
