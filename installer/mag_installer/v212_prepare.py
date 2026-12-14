@@ -12,6 +12,7 @@ import time
 
 from .model import InstallerError
 from .pipeline import _exclusive_lock
+from .platforms import private_temporary_directory
 from .safety import Cancellation, contained, file_digest
 
 TARGET = 'retail-v2.12'
@@ -28,7 +29,7 @@ def source_context(root, cache, token, events):
     from .player_build import _manifest, _load_kit
     record = _manifest(root)
     cache = Path(cache); cache.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='v212-source-', dir=cache) as scratch:
+    with private_temporary_directory(prefix='v212-source-', dir=cache) as scratch:
         kit_root = Path(scratch) / 'kit'
         kit = _load_kit(root, record['kit'], kit_root, cache, token, events)
         yield kit_root / kit['source_tree'], kit_root / kit['sdks']['runtime']['path'] / 'tools/pkg_extract.py'
@@ -98,7 +99,7 @@ def load_preparer(source, token, events, cache=None, identities=INPUT_PROFILE):
                     raise InstallerError('Update PKG extraction exceeded its three-minute deadline.')
         logs = Path(cache) / 'update-logs'; logs.mkdir(parents=True, exist_ok=True)
         handle, name = tempfile.mkstemp(prefix='pkg-extract-', suffix='.log', dir=logs); os.close(handle)
-        with tempfile.TemporaryDirectory(prefix='v212-python-', dir=Path(cache)) as work:
+        with private_temporary_directory(prefix='v212-python-', dir=Path(cache)) as work:
             python = extraction_python(cache, token, events, Path(work))
             deadline = time.monotonic() + 180
             run_command([str(python), str(extractor), str(pkg), str(destination)], destination.parent,
@@ -135,7 +136,7 @@ def _stage_decryption(module, profile, installation, token):
         for name in DECRYPT:
             module.check_identity(module.checked_file(destination, 'USRDIR/' + name), expected['USRDIR/' + name])
         return destination
-    with tempfile.TemporaryDirectory(prefix='.v212-decrypt-', dir=destination.parent) as scratch:
+    with private_temporary_directory(prefix='.v212-decrypt-', dir=destination.parent) as scratch:
         work = Path(scratch) / 'inputs'; work.mkdir()
         for name in DECRYPT:
             token.check()
@@ -147,6 +148,22 @@ def _stage_decryption(module, profile, installation, token):
             raise InstallerError('Decryption workspace appeared during preparation; existing files preserved.')
         work.rename(destination)
     return destination
+
+
+# The deepest relative path a preparation writes below its output (a disc file under disc/) and the
+# staging folder it is assembled in first (.<output name>.staging-<16 hex>/install/), in characters.
+PREPARED_DEPTH = 120
+STAGING_DEPTH = len('..staging-0123456789abcdef/install/')
+
+
+def check_path_room(output, inputs=()):
+    """Windows without long paths: refuse before copying anything when the prepared files (or the
+    original inputs' deepest files) would need longer paths than Windows allows."""
+    from .platforms import check_path_room as room
+    room(output.parent, len(output.name) + STAGING_DEPTH + PREPARED_DEPTH, 'The preparation folder\'s location',
+         'C:\\MAG-2.12-data')
+    for folder, deepest, what in inputs:
+        room(folder, deepest, what, 'C:\\MAG-inputs')
 
 
 def check_separate(inputs, output, cache):
@@ -189,6 +206,7 @@ def prepare(root, disc, output, cache, *, local_dir=None, complete=None, pkg_ext
     disc, output, cache = [Path(p).expanduser().absolute() for p in (disc, output, cache)]
     if disc.name == 'PS3_GAME': disc = disc.parent
     check_separate([disc, local_dir], output, cache)
+    check_path_room(output, [(disc, PREPARED_DEPTH, 'The disc folder')])
     with source_context(root, cache, token, events) as (source, default_extractor):
         module, profile = load_preparer(source, token, events, cache)
         try:
@@ -207,7 +225,7 @@ def prepare(root, disc, output, cache, *, local_dir=None, complete=None, pkg_ext
                     files = acquire_updates(root, cache, token, events, local_dir=local_dir)
                     # The cache is hash-addressed; expose original names only
                     # within owned scratch for the assembler's strict profile.
-                    with tempfile.TemporaryDirectory(prefix='.v212-inputs-', dir=output.parent) as scratch:
+                    with private_temporary_directory(prefix='.v212-inputs-', dir=output.parent) as scratch:
                         inputs = Path(scratch)
                         for name, path in files.items():
                             token.check()

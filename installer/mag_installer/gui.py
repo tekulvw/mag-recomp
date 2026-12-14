@@ -144,7 +144,7 @@ class WizardController:
             except Cancelled as exc:
                 self.events.put({'event': '_cancelled', 'message': str(exc)})
             except Exception as exc:
-                self.events.put({'event': '_failed', 'message': str(exc) or type(exc).__name__})
+                self.events.put({'event': '_failed', 'message': ux.error_message(exc)})
         self.worker = threading.Thread(target=run, name='mag-installer-worker', daemon=False)
         self.worker.start()
 
@@ -404,7 +404,7 @@ class PlayerBuildController(WizardController):
             except Cancelled as exc:
                 self.events.put({'event': '_cancelled', 'message': str(exc), 'preparation': True})
             except Exception as exc:
-                self.events.put({'event': '_failed', 'message': str(exc) or type(exc).__name__, 'preparation': True})
+                self.events.put({'event': '_failed', 'message': ux.error_message(exc), 'preparation': True})
         self.worker = threading.Thread(target=run, name='mag-v212-prepare-worker', daemon=False)
         self.worker.start()
 
@@ -478,7 +478,7 @@ class PlayerBuildController(WizardController):
             except Cancelled as exc:
                 self.events.put({'event':'_cancelled','message':str(exc)})
             except Exception as exc:
-                self.events.put({'event':'_failed','message':str(exc) or type(exc).__name__})
+                self.events.put({'event':'_failed','message':ux.error_message(exc)})
         self.worker = threading.Thread(target=run,name='mag-player-build-worker',daemon=False)
         self.worker.start()
 
@@ -1080,7 +1080,7 @@ class LocalBuildController(WizardController):
             except Cancelled as exc:
                 self.events.put({'event':'_cancelled','message':str(exc)})
             except Exception as exc:
-                self.events.put({'event':'_failed','message':str(exc) or type(exc).__name__})
+                self.events.put({'event':'_failed','message':ux.error_message(exc)})
         self.worker = threading.Thread(target=run,name='mag-local-build-worker',daemon=False)
         self.worker.start()
 

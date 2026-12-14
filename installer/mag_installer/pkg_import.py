@@ -11,6 +11,7 @@ import tempfile
 import time
 
 from .model import InstallerError, relative_path
+from .platforms import private_temporary_directory
 from .safety import contained, file_digest
 
 TARGET = 'retail-v2.12'
@@ -271,7 +272,7 @@ def prepare(config, workspace, token, events, logs=None):
     if destination.exists() or destination.is_symlink():
         raise InstallerError('Additional PKG workspace already exists')
     destination.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='.pkg-import-', dir=destination.parent) as temporary:
+    with private_temporary_directory(prefix='.pkg-import-', dir=destination.parent) as temporary:
         work = Path(temporary); files = {}; packages = []; prefixes = {}
         if not logs.is_dir():
             logs = work

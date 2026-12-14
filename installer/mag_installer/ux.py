@@ -95,3 +95,21 @@ def format_event(event: dict) -> str:
         received = event.get('bytes', event.get('received', event.get('downloaded', 0)))
         return f'Downloading {event.get("tool", "tools")}: {size_text(received)}' + (f' / {size_text(event["total"])}' if event.get('total') else '')
     return str(event.get('message') or name.replace('-', ' '))
+
+
+def error_message(exc):
+    """A failure as shown to the player: its message, plus what to do when an access or
+    path-length error of the system caused it (platforms.os_error_hint)."""
+    text = str(exc) or type(exc).__name__
+    seen, current = set(), exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, OSError):
+            from .platforms import os_error_hint
+            try:
+                hint = os_error_hint(current)
+            except Exception:  # an explanation must never hide the failure itself
+                hint = ''
+            return text + ('\n' + hint if hint and hint not in text else '')
+        current = current.__cause__ or current.__context__
+    return text

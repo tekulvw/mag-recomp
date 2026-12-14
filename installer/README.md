@@ -160,6 +160,25 @@ required inputs or a missing package selection stops before rebuilding. To chang
 PKG selection explicitly, include `--target retail-v2.12` with `--packages` or
 `--no-packages`.
 
+### Windows access and path-length errors
+
+- **Folder permissions.** Prepare 2.12 makes `MAG-2.12-data` and `MAG-2.12-data-decrypted`
+  with the permissions of the folder you chose. Earlier installers gave them permissions that
+  admit only administrators and the folder's owner. A file RPCS3 decrypted there while run as
+  administrator was then unreadable to the installer (`[Errno 13] Permission denied`).
+- **Access denied.** The installer now names the folder and the likely cause:
+  - a program run as administrator made the file;
+  - RPCS3 still has the file open;
+  - OneDrive is syncing the folder;
+  - Controlled folder access blocks Documents and Desktop.
+- **Folders an earlier installer prepared.** For such a folder, the message shows the
+  one-time repair. Run `icacls "<folder>" /reset /T /C` from an administrator Command
+  Prompt, or delete the two folders and prepare again.
+- **Path length.** Without Windows long paths, Prepare 2.12 refuses up front a location that
+  would need paths over 259 characters, and says how to turn long paths on. The MAG
+  installation location has its own, shorter limit, whether or not long paths are on: the
+  build's tools and the game runtime need short paths.
+
 ### Build the prepared 2.12 installation
 
 The wizard prints copyable RPCS3 commands for three independent copies in
