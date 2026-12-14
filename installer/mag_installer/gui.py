@@ -123,7 +123,7 @@ class WizardController:
         if install and self.has_journal(parent) and not resume:
             raise InstallerError('Interrupted work exists. Choose explicit retry to reverify inputs and replay all stages.')
         self.output = output
-        self.logs = output.parent / f'.{output.name}.mag-staging' / 'logs'
+        self.logs = self.base_logs = output.parent / f'.{output.name}.mag-staging' / 'logs'
         self.error = ''
         self.token = Cancellation()
         self.state = 'installing' if install else 'checking'
@@ -170,6 +170,15 @@ class WizardController:
             elif event.get('log'):
                 self.logs = Path(event['log']).parent
         return result
+
+    def logs_folder(self):
+        """The logs folder to point at: the one the latest event named, else this operation's own
+        logs folder. A step's log can sit in scratch that is gone once the step fails."""
+        base = getattr(self, 'base_logs', None)
+        for path in (self.logs, base):
+            if path is not None and Path(path).is_dir():
+                return Path(path)
+        return base or self.logs
 
     def cancel(self):
         if self.busy:
@@ -437,6 +446,7 @@ class PlayerBuildController(WizardController):
             if decrypted_dir:
                 target_options['decrypted_dir'] = Path(decrypted_dir).expanduser()
         self.output, self.logs = output, build_folder(output)/'logs'
+        self.base_logs = self.logs
         self.updating = update
         self.token = Cancellation()
         self.error = ''
@@ -919,7 +929,7 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
     build=ttk.Button(actions,text='Run demonstration' if synthetic else 'Build MAG',command=start);build.pack(side='left')
     cancel=ttk.Button(actions,text='Cancel',command=controller.cancel);cancel.pack(side='left',padx=8)
     open_output=ttk.Button(actions,text='Open output',command=lambda:folder(controller.display_output(Path(parent.get()).expanduser())));open_output.pack(side='right')
-    open_logs=ttk.Button(actions,text='Open logs',command=lambda:folder(controller.logs));open_logs.pack(side='right',padx=8)
+    open_logs=ttk.Button(actions,text='Open logs',command=lambda:folder(controller.logs_folder()));open_logs.pack(side='right',padx=8)
     clear_cache=None
     if not synthetic:
         def clear_build_cache():
@@ -970,7 +980,7 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
                                            f'{output} was built by an earlier installer. Build MAG moves its build files beside it, to {output}{BUILD_SUFFIX}, without rebuilding.'
                                            if legacy else f'New output folder: {output}' + ('' if synthetic else f' (build files: {output}{BUILD_SUFFIX})')))
         open_output.configure(state='normal' if output.is_dir() else 'disabled')
-        open_logs.configure(state='normal' if controller.logs and controller.logs.is_dir() else 'disabled')
+        open_logs.configure(state='normal' if controller.logs_folder() and controller.logs_folder().is_dir() else 'disabled')
     def preparation_result(result):
         nonlocal preparation
         preparation = result
@@ -988,12 +998,12 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
                 status.set('Synthetic demonstration complete. No MAG application was built.' if synthetic else
                            'Update finished. Start MAG as before; your saves, settings and logs were kept.' if getattr(controller,'updating',False) else
                            'Build finished. Open output to inspect the application. No game was launched.')
-                append(status.get()+f'\nOutput: {controller.output}\nLogs: {controller.logs}')
+                append(status.get()+f'\nOutput: {controller.output}\nLogs: {controller.logs_folder()}')
             elif name == '_prepared':
                 preparation_result(event['result'])
             elif name in ('_failed','_cancelled'):
                 status.set(controller.error)
-                append(controller.error if event.get('preparation') else controller.error+f'\nLogs: {controller.logs}')
+                append(controller.error if event.get('preparation') else controller.error+f'\nLogs: {controller.logs_folder()}')
             elif visible_progress_event(event):
                 preparing = event.get('preparation')
                 status.set((event.get('message') if preparing else None) or ux.format_event(event))
@@ -1046,6 +1056,7 @@ class LocalBuildController(WizardController):
         if output.exists() or output.is_symlink():
             raise InstallerError('Workspace already exists. Its files are retained; choose a new destination for another build.')
         self.output, self.logs = output, output/'logs'
+        self.base_logs = self.logs
         self.token = Cancellation()
         self.error = ''
         self.state = 'installing' if install else 'checking'
