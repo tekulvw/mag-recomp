@@ -3,7 +3,7 @@
 Native builds for the explicit `retail-v2.12` target select the optional
 `runtime-v212` role in `profiles/framework.json`:
 
-- Source commit: `4b2eb05f91a4b5d30af6b6f6053874cb4ff8e0fd`
+- Source commit: `ec154993be46f5ba845d1c6fb130b471f8caf21f`
 - Checkout: `local/ps3recomp-runtime-v212`
 - Fetch explicitly: `python3 tools/fetch_ps3recomp.py --role runtime-v212`
 
@@ -23,14 +23,19 @@ The source commit also carries fork PRs
 [218](https://github.com/tekulvw/ps3recomp/pull/218),
 [219](https://github.com/tekulvw/ps3recomp/pull/219),
 [220](https://github.com/tekulvw/ps3recomp/pull/220),
-[221](https://github.com/tekulvw/ps3recomp/pull/221) and
-[222](https://github.com/tekulvw/ps3recomp/pull/222). PR215's PPU hot-path fixes and PR221's
+[221](https://github.com/tekulvw/ps3recomp/pull/221),
+[222](https://github.com/tekulvw/ps3recomp/pull/222) and
+[223](https://github.com/tekulvw/ps3recomp/pull/223). PR215's PPU hot-path fixes and PR221's
 indirect-call fast path have no switch and are active in every 2.12 build at this pin. PRs 213,
 214, 216, 219, 220 and 222 add opt-in semaphore, MLAA-pricing, audio, PPU read snapshot, SPU job
 latency and native job bookkeeping switches that mag-recomp does not set, so the 2.12 defaults
 are unchanged
 ([ps3recomp-flags.md](ps3recomp-flags.md#retail-212-ab-switches-mag-recomp-does-not-set)). PR218
-adds runtime tests only. PR222 touches none of the coherent-read SDK semantic sources. PRs 215, 219 and 221 change the coherent-read SDK semantic sources; their
+adds runtime tests only. PR223 adds the opt-in SPU lifter option `--const-indirect` and its test and
+changes no runtime source; without the option the lift is unchanged. The 2.12 SPU programs are
+prepared with this commit's lifter (`tools/v212_spu_prepare.py`, `SDK_ROLE`), the same SDK the
+engine links against; its SPU lifter is the one the v1.0 `runtime` pin (`e01945ed`) has, apart from
+PR223's option. PR222 touches none of the coherent-read SDK semantic sources. PRs 215, 219 and 221 change the coherent-read SDK semantic sources; their
 review is in [retail-v2.12-branch.md](retail-v2.12-branch.md#reviewed-inline-coherent-reads).
 
 This is a full source commit pin without a tag or release. Fetching it produces

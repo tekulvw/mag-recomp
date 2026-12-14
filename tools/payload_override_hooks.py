@@ -33,7 +33,7 @@ DECLARATION = 'extern int mag_payload_override(void* spu_ctx, unsigned int targe
 FUNCTION = r'void mag_wws_policy_spu_func_00003190\(spu_context\* ctx\) \{.*?^}'
 POLICY_SOURCE = 'mag_wws_policy/spu_recomp.c'
 
-# Retail 2.12: the same policy image, lifted by tools/v212_spu_prepare.py with the runtime pin's
+# Retail 2.12: the same policy image, lifted by tools/v212_spu_prepare.py with the runtime-v212 pin's
 # lifter and the preparation's symbol prefix. Without register promotion the payload function is
 # V212_FUNCTION_SHA. With the preparation's `promote-regs` lift option (alone or with any other; a
 # receipt's `lift_options`), it is V212_PROMOTED_FUNCTION_SHA, which is the v1.0 pin FUNCTION_SHA's

@@ -114,7 +114,7 @@ def fixture(root, windows=False):
             record = v212_recipe_fixture.recipe(workspace, record)
         write(path, {**record, 'spu_provenance': {
             'target': TARGET, 'framework_sha256': digest(framework.read_bytes()),
-            'sdk_revision': SPU_GENERATOR, 'profile_sha256': digest(profile.read_bytes()),
+            'sdk_revision': LINK_RUNTIME, 'profile_sha256': digest(profile.read_bytes()),
         }})
     write(workspace / '.release-please-manifest.json', {'.': '9.8.7'})
     for name in set(native_package.SUPERVISOR_SOURCES + native_package_linux.SUPERVISOR_SOURCES):
@@ -218,7 +218,8 @@ class NativePackageV212Tests(unittest.TestCase):
             ('sdk_revision', SPU_GENERATOR),
             ('framework', {'sha256': '0' * 64}),
             ('pace_provenance', {'variant': 'libpacePrx_g'}),
-            ('spu_provenance', {'sdk_revision': LINK_RUNTIME}),
+            # The SPU programs are prepared with the runtime-v212 SDK, not the v1.0 runtime.
+            ('spu_provenance', {'sdk_revision': SPU_GENERATOR}),
             ('spu_provenance', {'profile_sha256': '0' * 64}),
             ('lift_provenance', {'sdk_revision': LINK_RUNTIME}),
         )

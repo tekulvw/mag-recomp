@@ -16,7 +16,7 @@ import v212_recipe_fixture
 
 TARGET = 'retail-v2.12'
 LINK_ROLE = 'runtime-v212'
-LINK_PIN = {'commit': '4b2eb05f91a4b5d30af6b6f6053874cb4ff8e0fd',
+LINK_PIN = {'commit': 'ec154993be46f5ba845d1c6fb130b471f8caf21f',
             'path': 'local/ps3recomp-runtime-v212', 'optional': True}
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -130,8 +130,10 @@ class NativeV212Tests(unittest.TestCase):
                 self.assertIn(str(ROOT / 'local/ps3recomp-lifter-v212'), plan['lift-engine'])
                 self.assertIn('libpace_g', plan['pace'])
                 self.assertIn(str(ROOT / 'local/ps3recomp-lifter-v212'), plan['pace'])
-                self.assertIn(str(ROOT / 'local/ps3recomp-runtime'), plan['original-spu'])
-                self.assertNotIn(str(ROOT / LINK_PIN['path']), plan['original-spu'])
+                # The SPU programs are prepared with the SDK the engine links against (runtime-v212),
+                # not the v1.0 runtime.
+                self.assertIn(str(ROOT / LINK_PIN['path']), plan['original-spu'])
+                self.assertNotIn(str(ROOT / 'local/ps3recomp-runtime'), plan['original-spu'])
                 # The payload-override seam goes into the prepared policy; the engine links the
                 # native Edge geometry job, on by default once linked.
                 self.assertEqual(plan['native-edgegeom'][1:], [str(ROOT / 'tools/payload_override_hooks.py'),
@@ -466,8 +468,9 @@ class NativeV212Tests(unittest.TestCase):
             root = Path(tmp).resolve()
             identities = {'executables': {}, 'firmware': [{'sha256': 'firmware'}], 'pace': {'elf_sha256': 'pace'}}
             pins = native_recipe.framework_pins(ROOT, TARGET)
-            runtime, spu_runtime, ppu, analysis = (pins[role]['commit'] for role in
-                                                    (LINK_ROLE, 'runtime', 'lifter-ppu-v212', 'lifter-spu'))
+            runtime, v1_runtime, ppu, analysis = (pins[role]['commit'] for role in
+                                                   (LINK_ROLE, 'runtime', 'lifter-ppu-v212', 'lifter-spu'))
+            spu_runtime = runtime   # the SPU programs are prepared with the runtime-v212 SDK
             generated = root / native_v212.GENERATED
             install = root / native_v212.INSTALL
             def json_file(path, content):
@@ -547,7 +550,7 @@ class NativeV212Tests(unittest.TestCase):
                             {'spu_provenance': {**spu, 'profile_sha256': 'foreign'}},
                             {'pace_provenance': {**pace, 'variant': 'libpacePrx_g'}},
                             {'framework': {'sha256': 'foreign'}}, {'movie_playback': False},
-                            {'sdk_revision': spu_runtime}, {'sdk_role': 'runtime'}):
+                            {'sdk_revision': v1_runtime}, {'sdk_role': 'runtime'}):
                     with self.subTest(bad=bad), self.assertRaisesRegex(InstallerError, 'output receipt'):
                         json_file(binary.with_suffix('.receipt.json'), {**good, **bad})
                         native_v212.validate_receipts(root, runtime, 'MagRecomp')
@@ -559,6 +562,6 @@ class NativeV212Tests(unittest.TestCase):
 
                 json_file(generated / 'mage_g/provenance.json', lifts['mage_g'])
                 json_file(binary.with_suffix('.receipt.json'), good)
-                json_file(generated / 'spu-original/provenance.json', {**spu, 'sdk_revision': runtime})
+                json_file(generated / 'spu-original/provenance.json', {**spu, 'sdk_revision': v1_runtime})
                 with self.assertRaisesRegex(InstallerError, 'module receipts'):
                     native_v212.validate_receipts(root, runtime, 'MagRecomp')

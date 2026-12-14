@@ -10,7 +10,7 @@ from unittest.mock import patch
 from tools import prepare_inputs as inputs, provenance, fetch_ps3recomp as fetcher
 
 ROOT = Path(__file__).resolve().parents[1]
-REVIEWED = '4b2eb05f91a4b5d30af6b6f6053874cb4ff8e0fd'
+REVIEWED = 'ec154993be46f5ba845d1c6fb130b471f8caf21f'
 LEGACY = 'e01945ed11bb63989066e0be9e711b4d33621013'
 
 
@@ -107,19 +107,20 @@ class TargetRuntimeGitTests(unittest.TestCase):
         (self.sdk / 'untracked.c').write_text('unreviewed')
         with self.assertRaisesRegex(ValueError, 'clean'): self.validate()
 
-    def test_spu_preparation_keeps_legacy_generation_authority(self):
+    def test_spu_preparation_uses_the_linked_v212_runtime(self):
+        # The 2.12 SPU programs are prepared with the runtime-v212 SDK, the one the engine links.
         from tools import v212_spu_prepare as prepare
         manifest = self.root / 'spu-manifest.json'; manifest.write_text(json.dumps({'programs': []}))
         output = self.root / 'prepared'; output.mkdir()
         source = output / 'synthetic.cpp'; source.write_text('void synthetic() {}')
         record = dict(status='complete', target='retail-v2.12', executed_todo_policy='halt',
                       guarded_todo_count=0, unsupported_count=0, manifest_sha256=inputs.sha256_file(manifest),
-                      sdk_revision=self.base, programs=[], outputs={source.name: inputs.sha256_file(source)})
+                      sdk_revision=self.reviewed, programs=[], outputs={source.name: inputs.sha256_file(source)})
         receipt = output / 'provenance.json'; receipt.write_text(json.dumps(record))
         with patch('tools.v212_spu_prepare.MANIFEST', manifest), \
              patch('tools.v212_spu_prepare.load_framework', return_value=(self.framework, self.framework_path)):
-            self.assertEqual(prepare.check(output)[0]['sdk_revision'], self.base)
-            record['sdk_revision'] = self.reviewed; receipt.write_text(json.dumps(record))
+            self.assertEqual(prepare.check(output)[0]['sdk_revision'], self.reviewed)
+            record['sdk_revision'] = self.base; receipt.write_text(json.dumps(record))
             with self.assertRaisesRegex(ValueError, 'SDK revision'): prepare.check(output)
 
     def test_probe_requires_selected_role_and_current_framework_receipt(self):
