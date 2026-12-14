@@ -128,7 +128,7 @@ inline int mag_apply_runtime_defaults()
              // 2,098,807-run shadow comparison against the lifted module: 0 halts,
              // 0 mismatches. macOS: -5.6% guest fps (82.67 to 78.02 medians, behind in
              // every round, p95 frame 16.7 to 25 ms in two), so off there until it is
-             // profiled.
+             // profiled; retail 2.12 macOS sets it with SPURS_JOB_FAST (block below).
              Setting{"PS3RECOMP_SPURS_NATIVE_PM", "1"},
 #endif
 #if defined(MAG_RETAIL_V212) && defined(_WIN32)
@@ -168,7 +168,8 @@ inline int mag_apply_runtime_defaults()
              // 20.5 to 19.8 ms. Linux, one build of this pin (fork main 3f4dc51b) with the
              // switch unset vs set, 3 interleaved guarded rounds: +2.1% medians / +2.4%
              // means (46.99 to 48.00), the switch above the unset form in every round,
-             // p95 16.9 ms both. macOS: not yet measured, so off there.
+             // p95 16.9 ms both. macOS v1.0: not yet measured, so off there; retail 2.12
+             // macOS sets it (block below).
              Setting{"PS3RECOMP_SPU_IB_FAST", "1"},
 #endif
 #if defined(_WIN32) || defined(__linux__)
@@ -178,8 +179,8 @@ inline int mag_apply_runtime_defaults()
              // stable-range vertex fetch decodes one vertex per 128-bit operation,
              // same bytes out (fork #129). Together, interleaved rounds against main:
              // Windows +1.9% (50.50 to 51.44), Linux +2.7% (41.01 to 42.10); each
-             // switch off is within noise of main (+0.5% / -0.9%). macOS: not yet
-             // measured, so off there.
+             // switch off is within noise of main (+0.5% / -0.9%). macOS v1.0: not yet
+             // measured, so off there; retail 2.12 macOS sets them (block below).
              Setting{"PS3RECOMP_RSX_PIPELINE_REUSE", "1"},
              Setting{"PS3RECOMP_RSX_VERTEX_SIMD", "1"},
 #endif
@@ -193,8 +194,38 @@ inline int mag_apply_runtime_defaults()
              // 40.00, 42.00 vs 40.33, 41.00 vs 41.00 (+4.1% on the median of medians,
              // +2.9% on the in-match means). Windows: in-match means 51.81 vs 50.97,
              // 51.78 vs 51.81, 52.78 vs 51.51 (+1.35% on the means, +0.7% on the
-             // medians, best p95 in every round). macOS: not yet measured, so off there.
+             // medians, best p95 in every round). macOS v1.0: not yet measured, so off
+             // there; retail 2.12 macOS sets it (block below).
              Setting{"PS3RECOMP_RSX_VS_CONSTANT_ROWS", "1"},
+#endif
+#if defined(MAG_RETAIL_V212) && defined(__APPLE__)
+             // Retail 2.12 on macOS only: the Windows/Linux SPU, SPURS and RSX switches
+             // above, the native job manager's lighter bookkeeping and the semaphore
+             // kick, measured together. M4 Pro, main 99cd2b4 with the v1 SPU lift
+             // options, Training spawn view, 20 s settle then a 180 s window, 3
+             // interleaved rounds per group, 48 runs, every run clean (no boot failure,
+             // assert or MLAA tile): all eight against none 56.29 vs 52.67 fps (+6.9%,
+             // ahead in every round), p99 27.9 vs 29.1 ms, frames over 50 ms 1 vs 37,
+             // MAG CPU 3.75 vs 4.21 cores. Parts against none: the RSX trio +1.9%,
+             // SPU_IB_FAST +1.1%, SPU_CHANNEL_INLINE -0.5% (flat), SPURS_NATIVE_PM alone
+             // -2.0% but +0.6% with SPURS_JOB_FAST (CPU -9%), SPURS_JOB_FAST alone
+             // -0.4% (flat: it lightens the native manager), the six with SPURS_JOB_FAST
+             // +3.7% and +4.2% (two groups), GCM_SEMA_KICK alone +2.9% (0 acquire
+             // timeouts). So the native manager is on here only with SPURS_JOB_FAST;
+             // v1.0 macOS keeps it off (-5.6%) and keeps none of these. Each NAME=0
+             // restores its original path (docs/ps3recomp-flags.md;
+             // docs/retail-v2.12-branch.md, "macOS defaults").
+             Setting{"PS3RECOMP_SPU_CHANNEL_INLINE", "1"},
+             Setting{"PS3RECOMP_SPU_IB_FAST", "1"},
+             Setting{"PS3RECOMP_SPURS_NATIVE_PM", "1"},
+             Setting{"SPURS_JOB_FAST", "1"},
+             Setting{"PS3RECOMP_RSX_PIPELINE_REUSE", "1"},
+             Setting{"PS3RECOMP_RSX_VERTEX_SIMD", "1"},
+             Setting{"PS3RECOMP_RSX_VS_CONSTANT_ROWS", "1"},
+             // An SPU transfer that lands the awaited value in a held label wakes the
+             // FIFO walker at once. Acts only with GCM_SEMA_ACQUIRE=1, the 2.12 default
+             // above; it does not change what an acquire waits for.
+             Setting{"GCM_SEMA_KICK", "1"},
 #endif
 #if defined(_WIN32)
              // Controllers (SDL2, PS3RECOMP_PAD_USE_SDL2) take a cellPad port at their first
