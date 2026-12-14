@@ -103,7 +103,7 @@ def _acquire_entry(cache, local_dir, entry, token, events):
     blob = contained(cache, f'{digest}.blob')
     partial = contained(cache, f'{digest}.part')
     lock = _FileLock(contained(cache, f'{digest}.lock'))
-    lock.acquire(token)
+    lock.acquire(token, events, 'Waiting for another MAG installer that is copying the same 2.12 update file')
     try:
         token.check()
         if blob.exists():

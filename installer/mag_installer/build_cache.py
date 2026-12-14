@@ -155,6 +155,10 @@ def _relative(name):
     return '/'.join(parts)
 
 
+# How often a wait for another installer's lock is reported again.
+WAIT_NOTICE = 60
+
+
 class _FileLock:
     """A kernel-held lock on a stable file: try once, or poll with cancellation."""
 
@@ -181,12 +185,21 @@ class _FileLock:
         return True
 
     def acquire(self, token, events=None, waiting=''):
-        notified = False
+        """Wait for the lock, saying so at once and then every WAIT_NOTICE seconds: an installer that
+        stopped responding (or was closed while busy) can hold it until it ends."""
+        started = time.monotonic()
+        notified = None
         while not self.try_acquire():
             token.check()
-            if events and waiting and not notified:
-                events({'event': 'build-cache-wait', 'message': waiting})
-                notified = True
+            now = time.monotonic()
+            if events and waiting and (notified is None or now - notified >= WAIT_NOTICE):
+                minutes = int((now - started) // 60)
+                events({'event': 'build-cache-wait', 'lock': str(self.path), 'waited_seconds': round(now - started),
+                        'message': waiting if notified is None else
+                        (f'{waiting} (still waiting after {minutes} minute{"s" if minutes != 1 else ""}). If no other MAG '
+                         'installer is open, one that stopped responding may still be running: end mag-installer in '
+                         'Task Manager (Activity Monitor on a Mac), or restart the computer, then try again.')})
+                notified = now
             time.sleep(0.25)
         return self
 

@@ -543,7 +543,7 @@ def install(config_path, output, resume=False, token=None, events=None, retry_lo
                     run_command(argv, output, logs / f'{step}-{role}.log', token, env, events, f'{step}-{role}')
             if config.get('package_folder'):
                 from .pkg_import import prepare as import_packages
-                import_packages(config, workspace, token, events)
+                import_packages(config, workspace, token, events, logs=logs)
             plan = build_plan(config, workspace)
             if any(not stage['id'].replace('-', '').replace('_', '').isalnum() for stage in plan):
                 raise InstallerError('Invalid native stage identifier')

@@ -23,6 +23,9 @@ MAX_ENTRIES = 100000
 MAX_BYTES = 16 * 1024 ** 3
 MAX_MEMBER_BYTES = 2 * 1024 ** 3
 _METADATA = {'PARAM.SFO', 'ICON0.PNG', 'PIC0.PNG', 'PIC1.PNG', 'PIC2.PNG', 'PS3LOGO.DAT'}
+# Trophy data (TROPDIR/<set>/TROPHY.TRP; the 2.12 update carries one). A console installs it into the
+# player's trophy store, not the game folder; MAG reads none of it, so it is reported and skipped.
+_TROPHIES = 'tropdir'
 _CODE = {'.self', '.sprx', '.elf', '.prx', '.spu', '.exe', '.dll', '.dylib', '.so', '.o', '.a'}
 
 # The SDK provides decryption; this adapter rejects names instead of sanitizing
@@ -138,6 +141,23 @@ def _target(config):
         raise InstallerError('Additional PKGs require retail 2.12')
 
 
+def _base_update(workspace):
+    """(size, sha256) of the official 2.12 update PKG in the kit's input profile, or None. Prepare 2.12
+    already applied it to the base installation, so a copy in the PKG folder adds nothing."""
+    try:
+        profile = json.loads(contained(Path(workspace), 'profiles/retail-v2.12-inputs.json').read_text(encoding='utf-8'))
+        package = profile['update_pkg']
+        return int(package['size']), str(package['sha256'])
+    except (OSError, ValueError, KeyError, TypeError, InstallerError):
+        return None
+
+
+def _applicable(rows, base):
+    """The scanned rows to import, and those skipped as the official 2.12 update itself."""
+    skipped = [row for row in rows if base is not None and (row['size'], row['sha256']) == base]
+    return [row for row in rows if row not in skipped], skipped
+
+
 def _prefixes(name, known):
     relative_path(name)
     parts = name.split('/')
@@ -236,36 +256,52 @@ def _extract(config, workspace, package, destination, token, events, log):
         raise InstallerError('Extracted PKG differs from its declared members')
 
 
-def prepare(config, workspace, token, events):
+def prepare(config, workspace, token, events, logs=None):
+    """Import every PKG of the selected folder into the workspace. logs: the build's logs folder,
+    where each extraction log stays after a failure (default: the folder beside the workspace)."""
     if not config.get('package_folder'): return None
     _target(config)
     workspace = Path(workspace)
-    rows = scan(config['package_folder'], token)
+    logs = Path(logs) if logs is not None else workspace.parent / 'logs'
+    rows, skipped = _applicable(scan(config['package_folder'], token), _base_update(workspace))
+    for row in skipped:
+        events({'event': 'package-skipped', 'name': row['name'], 'reason': 'base-update',
+                'message': f'Skipped {row["name"]}: it is the official 2.12 update, which your prepared 2.12 '
+                           'installation already holds. Only other PKGs (such as DLC) are added.'})
     destination = contained(workspace, IMPORTED)
     if destination.exists() or destination.is_symlink():
         raise InstallerError('Additional PKG workspace already exists')
     destination.parent.mkdir(parents=True, exist_ok=True)
     with private_temporary_directory(prefix='.pkg-import-', dir=destination.parent) as temporary:
         work = Path(temporary); files = {}; packages = []; prefixes = {}
+        if not logs.is_dir():
+            logs = work
         for index, row in enumerate(rows):
             token.check()
             snapshot = work / f'{index:03d}.pkg'
             _copy(contained(Path(config['package_folder']), row['name']), snapshot, row, token)
             tree = work / f'payloads/{index:03d}'; tree.parent.mkdir(exist_ok=True)
-            _extract(config, workspace, snapshot, tree, token, events, work / f'{index:03d}.log')
+            _extract(config, workspace, snapshot, tree, token, events, logs / f'import-local-pkg-{index:03d}.log')
             from .rpcs3_detect import read_sfo
             metadata = read_sfo(contained(tree, 'PARAM.SFO'))
             if not metadata or metadata.get('TITLE_ID') not in (None, 'BCUS98110'):
                 raise InstallerError('PKG metadata has a missing or incompatible title: ' + row['name'])
             title = metadata.get('TITLE', row['name'])
-            package = {**row, 'title': title, 'order': index}; count = 0
+            package = {**row, 'title': title, 'order': index}; count = 0; trophies = 0
             for path in _files(tree, token):
                 name = path.relative_to(tree).as_posix()
                 if name in _METADATA: continue
+                if name.split('/', 1)[0].casefold() == _TROPHIES:
+                    trophies += 1
+                    continue
                 if not name.startswith('USRDIR/'):
-                    raise InstallerError('Unsupported PKG payload: ' + name)
+                    raise InstallerError(f'Unsupported PKG payload in {row["name"]}: {name}. Additional PKGs may hold '
+                                         'game data under USRDIR, their own metadata and trophy data only.')
                 target = HDD + name[len('USRDIR/'):]
-                _payload(target, path)
+                try:
+                    _payload(target, path)
+                except InstallerError as exc:
+                    raise InstallerError(f'{exc} (in {row["name"]})') from exc
                 _prefixes(target, prefixes)
                 size, digest = file_digest(path, token)
                 previous = files.get(target)
@@ -278,8 +314,12 @@ def prepare(config, workspace, token, events):
             packages.append({**package, 'file_count': count})
             snapshot.unlink()
             events({'event': 'package-imported', 'name': row['name'], 'title': title, 'files': count,
-                    'message': f'Imported local package {row["name"]}: {title} ({count} game-data files)'})
-        manifest = {'schema': 1, 'target': TARGET, 'packages': packages, 'files': files}
+                    'trophy_files': trophies,
+                    'message': f'Imported local package {row["name"]}: {title} ({count} game-data files'
+                               + (f'; skipped {trophies} trophy data file{"s" if trophies != 1 else ""}, which MAG '
+                                  'does not read' if trophies else '') + ')'})
+        manifest = {'schema': 1, 'target': TARGET, 'packages': packages, 'files': files,
+                    'skipped': [{**row, 'reason': 'base-update'} for row in skipped]}
         serialized = json.dumps(manifest, indent=2) + '\n'
         if len(serialized.encode()) > 32 * 1024 * 1024:
             raise InstallerError('Local package manifest exceeds its size bound')
@@ -298,10 +338,12 @@ def load(config, workspace, base_files, token):
     manifest = json.loads(marker.read_text(encoding='utf-8'))
     if manifest.get('schema') != 1 or manifest.get('target') != TARGET:
         raise InstallerError('Invalid local package manifest')
-    current = scan(config['package_folder'], token)
+    current, _skipped = _applicable(scan(config['package_folder'], token), _base_update(workspace))
     expected = [{key: row[key] for key in ('name', 'size', 'sha256', 'content_id')}
                 for row in manifest['packages']]
     if current != expected: raise InstallerError('Selected local PKG files changed after import')
+    if not manifest['packages']:
+        return {}, {}  # only the official update was selected: the build stays as without a PKG folder
     files = {}; records = {}; prefixes = {}
     for name in base_files: _prefixes(name, prefixes)
     for name, row in manifest['files'].items():
