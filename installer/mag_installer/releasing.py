@@ -161,6 +161,113 @@ def _extra_resources(root, target=None):
     return {KIT_MANIFEST: manifest.read_bytes(), KIT: data}
 
 
+# Kit tools the frozen installer runs inside its own interpreter (v212_prepare.load_preparer).
+# PyInstaller bundles only modules it sees imported from the installer's entry point, so a
+# module only such a tool imports (xml.etree in v0.17.0 to v0.18.0) is missing from the
+# release installer and fails on the player's computer. The build passes their imports as
+# hidden imports and checks the frozen archive holds them (_check_frozen_modules).
+IN_PROCESS_TOOLS = ('tools/prepare_v212_install.py',)
+
+
+def tool_imports(text, name='<tool>'):
+    """The absolute modules a tool's source imports anywhere (relative imports are refused)."""
+    import ast
+    modules = set()
+    for node in ast.walk(ast.parse(text, name)):
+        if isinstance(node, ast.Import):
+            modules.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            if node.level or not node.module:
+                raise InstallerError(f'{name} uses a relative import; the frozen installer cannot load it')
+            modules.add(node.module)
+    return modules
+
+
+def _kit_tool_sources(root):
+    """The in-process tools' sources in the embedded source kit, which the installer loads."""
+    if not _extra_resources(root):
+        return {}
+    sources = {}
+    with tarfile.open(contained(root, KIT), 'r:gz') as kit:
+        def member(name):
+            stream = kit.extractfile(name)
+            if stream is None: raise InstallerError(f'Source kit member {name} is not a file')
+            return stream.read()
+        tree = json.loads(member('KIT.json'))['source_tree']
+        for name in IN_PROCESS_TOOLS:
+            try: sources['kit:' + name] = member(f'{tree}/{name}').decode('utf-8')
+            except KeyError: pass
+    return sources
+
+
+def in_process_imports(root):
+    """Every module an in-process kit tool imports, from the checkout and the embedded kit.
+
+    The kit can come from another source revision than the checkout (a rebuilt release),
+    so both count. Each must be standard library: the frozen installer has nothing else.
+    """
+    root = Path(root).absolute()
+    sources = {name: (root.parent / name).read_text(encoding='utf-8')
+               for name in IN_PROCESS_TOOLS if (root.parent / name).is_file()}
+    sources.update(_kit_tool_sources(root))
+    if not sources:
+        raise InstallerError('No in-process kit tool was found to collect the frozen installer\'s imports from')
+    modules = set()
+    for name, text in sources.items():
+        found = tool_imports(text, name)
+        foreign = sorted(module for module in found if module.split('.')[0] not in sys.stdlib_module_names)
+        if foreign:
+            raise InstallerError(f'{name} imports {", ".join(foreign)}; tools the installer loads in-process may use only the standard library')
+        modules |= found
+    return sorted(modules)
+
+
+def missing_frozen_modules(modules, archived, binaries, builtins=sys.builtin_module_names):
+    """The modules a frozen installer cannot import: not archived Python, built in or an extension.
+
+    archived: module names in the PYZ and base_library.zip; binaries: the archive's binary paths.
+    """
+    extensions = {Path(path).name.split('.')[0] for path in binaries}
+    return [module for module in modules
+            if module not in archived and module not in builtins and module not in extensions]
+
+
+def _check_frozen_modules(binary, modules):
+    """Read the built one-file archive and refuse it if an in-process tool's import is absent."""
+    from PyInstaller.archive.readers import CArchiveReader, ZlibArchiveReader
+    archive = CArchiveReader(str(binary))
+    archived, binaries = set(), []
+    with tempfile.TemporaryDirectory(prefix='.frozen-modules-') as temporary:
+        for name, entry in archive.toc.items():
+            kind = entry[-1]  # PyInstaller typecodes: z PYZ, m/M bootstrap modules, b bundled files
+            if kind == 'z':
+                path = Path(temporary) / 'modules.pyz'
+                path.write_bytes(archive.extract(name))
+                archived.update(ZlibArchiveReader(str(path)).toc)
+            elif kind in ('m', 'M'):
+                archived.add(name)
+            elif Path(name).name == 'base_library.zip':
+                with zipfile.ZipFile(io.BytesIO(archive.extract(name))) as library:
+                    for member in library.namelist():
+                        if member.endswith('.pyc'):
+                            archived.add(member[:-4].replace('/', '.').removesuffix('.__init__'))
+            elif kind == 'b':
+                binaries.append(name)
+    missing = missing_frozen_modules(modules, archived, binaries)
+    if missing:
+        raise InstallerError('The frozen installer lacks modules its in-process kit tools import: ' + ', '.join(missing))
+
+
+def _pyinstaller_command(clean, scratch, hidden_imports):
+    command = [sys.executable, '-m', 'PyInstaller', '--onefile', '--console', '--noupx', '--clean', '--noconfirm',
+               '--hidden-import', 'tkinter']
+    for module in hidden_imports:
+        command += ['--hidden-import', module]
+    return command + ['--name', 'mag-installer', '--paths', str(clean), '--add-data', f'{clean}:resources',
+                      '--specpath', str(scratch / 'spec'), '--workpath', str(scratch / 'work'),
+                      '--distpath', str(scratch / 'dist'), str(clean / 'scripts/frozen_installer.py')]
+
+
 def check(version, kind, repository):
     """Release policy: CI builds from this repository's source, at a release-please tag.
 
@@ -660,7 +767,7 @@ def _smoke_command(command, **kwargs):
         raise InstallerError(f'Frozen smoke command {command[1:]} failed ({status}).\nstdout:\n{bounded(exc.stdout)}\nstderr:\n{bounded(exc.stderr)}') from exc
 
 
-def _smoke(binary, scratch):
+def _smoke(binary, scratch, kit_tools=False):
     """Native executable only; no Python in PATH or game input is used."""
     no_programs = scratch / 'empty-program-path'
     no_programs.mkdir()
@@ -687,6 +794,18 @@ def _smoke(binary, scratch):
     if jobs.returncode == 0 or 'Compile jobs must be a whole number' not in jobs.stdout + jobs.stderr:
         raise InstallerError('Frozen player build did not check its job count (a module may be missing).\n'
                              f'stdout:\n{jobs.stdout[-6000:]}\nstderr:\n{jobs.stderr[-6000:]}')
+    if kit_tools:
+        # Prepare 2.12 loads the kit's assembly tool into the frozen interpreter: with an empty
+        # synthetic disc it must get as far as the tool's own missing-file check.
+        disc, updates = scratch / 'synthetic disc', scratch / 'synthetic updates'
+        disc.mkdir(); updates.mkdir()
+        prepared = subprocess.run([str(binary), 'prepare-v212', '--json', '--disc', str(disc), '--updates', str(updates),
+                                   '--output', str(scratch / 'prepared 2.12'), '--cache', str(scratch / 'cache')],
+                                  cwd=scratch, env=env, timeout=300, capture_output=True, text=True)
+        output = prepared.stdout + prepared.stderr
+        if prepared.returncode == 0 or 'Missing regular file' not in output:
+            raise InstallerError('Frozen Prepare 2.12 did not load the kit\'s assembly tool (a module may be missing).\n'
+                                 f'stdout:\n{prepared.stdout[-6000:]}\nstderr:\n{prepared.stderr[-6000:]}')
 
 
 def _check_tk_runtime():
@@ -729,6 +848,7 @@ def build(root, output, version, preview=False):
     revision = _revision(os.environ.get('INSTALLER_SOURCE_REVISION', 'unknown'), preview)
     _check_tk_runtime()
     lock = _packager_versions(root, target)
+    hidden_imports = in_process_imports(root)
     if output.is_symlink(): raise InstallerError('Build output cannot be a symlink')
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.installer-build-', dir=output.parent) as temporary:
@@ -736,18 +856,16 @@ def build(root, output, version, preview=False):
         clean = stage(root, scratch / 'source')
         for name in ('home', 'tmp', 'spec', 'work', 'dist', 'smoke'): (scratch / name).mkdir()
         environment = _packager_environment(scratch)
-        command = [sys.executable, '-m', 'PyInstaller', '--onefile', '--console', '--noupx', '--clean', '--noconfirm',
-                   '--hidden-import', 'tkinter', '--name', 'mag-installer', '--paths', str(clean), '--add-data', f'{clean}:resources',
-                   '--specpath', str(scratch / 'spec'), '--workpath', str(scratch / 'work'),
-                   '--distpath', str(scratch / 'dist'), str(clean / 'scripts/frozen_installer.py')]
+        command = _pyinstaller_command(clean, scratch, hidden_imports)
         subprocess.run(command, cwd=clean, env=environment, check=True, timeout=900)
+        binary_name = 'mag-installer.exe' if target.startswith('windows-') else 'mag-installer'
+        _check_frozen_modules(scratch / 'dist' / binary_name, hidden_imports)
         payload = scratch / 'payload'
         payload.mkdir()
-        binary_name = 'mag-installer.exe' if target.startswith('windows-') else 'mag-installer'
         binary = _prepare_launcher(scratch / 'dist' / binary_name, payload, target, version)
         if target.startswith('macos-'): _sign_mac_app(payload / MAC_APP)
         _licenses(payload, lock, target)
-        _smoke(binary, scratch / 'smoke')
+        _smoke(binary, scratch / 'smoke', kit_tools=bool(_kit_tool_sources(clean)))
         artifact = package_payload(payload, output, version, target, 'preview' if preview else 'release', revision, clean, smoke_verified=True)
         verify_artifact(artifact, clean)
         return artifact

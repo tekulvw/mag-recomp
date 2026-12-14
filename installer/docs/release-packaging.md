@@ -97,8 +97,18 @@ run the **Installers** workflow by hand from `main` with that release's tag. The
 the tag's source; the installer tooling and CI scripts come from the commit that runs the workflow,
 and each archive records both in `PROVENANCE.json` (`source_revision`, `tooling_revision`).
 
-Smoke checks run the frozen executable with an empty program `PATH`: `--help`, `status`, and the
-synthetic installation. A checksum inventory is integrity metadata, not a signature: installers
+Smoke checks run the frozen executable with an empty program `PATH`: `--help`, `status`, the
+synthetic installation, the player build's job-count check and, when the embedded kit has it,
+Prepare 2.12 with an empty synthetic disc, which must reach the kit tool's own missing-file check.
+
+Prepare 2.12 loads the kit's `tools/prepare_v212_install.py` into the frozen interpreter
+(`IN_PROCESS_TOOLS` in `mag_installer/releasing.py`). PyInstaller bundles only what the installer
+itself imports, so the build reads that tool's imports, from the checkout and the embedded kit,
+passes them as hidden imports and refuses the executable if its archive lacks one. Such a tool
+may import only the standard library. Installers v0.17.0 to v0.18.0 shipped without
+`xml.etree.ElementTree`, so their Prepare 2.12 failed with `No module named 'xml.etree'`.
+
+A checksum inventory is integrity metadata, not a signature: installers
 are unsigned, so macOS Gatekeeper and Windows SmartScreen warn on first launch.
 
 ## Update signing keys
