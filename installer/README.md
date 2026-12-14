@@ -67,9 +67,14 @@ content, and the former update servers are gone.
 2. **A complete disc-edition 2.12 installation you already have, as a folder or a `.zip`**
    (`prepare-v212 --complete …`). It must hold the original disc folder (`PS3_DISC.SFB` and
    `PS3_GAME`), the installed 2.12 game folder `BCUS98110` (`PARAM.SFO` and `USRDIR` with the
-   2.12 executables) and the four PSARCs, anywhere in the tree. Two examples qualify:
+   2.12 executables) and the four PSARCs, anywhere in the tree. Three examples qualify:
    - a disc dump beside an emulator's `dev_hdd0/game/BCUS98110`;
-   - a `MAG-2.12-data` folder this installer prepared earlier.
+   - a `MAG-2.12-data` folder this installer prepared earlier;
+   - RPCS3's own folder (the one holding `dev_hdd0`), or its `dev_hdd0/game/BCUS98110`. The
+     installer reads only that game folder and the disc folder RPCS3 records for BCUS98110,
+     which it looks for in `config/games.yml`, then `dev_hdd0/disc`, then RPCS3's games folder.
+     The disc dump may be elsewhere, but it must still hold `PS3_DISC.SFB`. The PSARCs must be
+     in the game folder, where the game keeps them (`USRDIR/patches`).
 
    The installer finds each needed file by its path or name and checks it against the same
    sizes and SHA-256 values. It ignores everything else and copies only the needed files.
@@ -82,6 +87,11 @@ content, and the former update servers are gone.
      two PSARCs) is refused as not yet supported.
    - **Decrypted files:** an emulator's PKG install can leave SDAT files decrypted. Those differ
      from the originals and are refused; use the first way with the original PKG instead.
+   - **DLC installed afterwards:** each PKG installed into the game folder brings its own
+     `PARAM.SFO` and pictures. DLC installed after the 2.12 update therefore replaces the
+     update's copies, and the folder no longer matches 2.12. The installer names the
+     mission pack whose copy it found. Use the first way with the update PKG, then add the
+     DLC PKGs as [additional PKGs](#additional-local-pkgs).
 
 Either way, the decryption step with your own RPCS3 follows. Missing files are reported by
 name; there is no download fallback. The catalog records file identities and patch
