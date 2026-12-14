@@ -678,7 +678,8 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
     # Keyboard and mouse controls (mouse aim) unless MAG_GAME_CONTROLS=0; also checked before downloads.
     from .native_recipe import game_controls_enabled
     controls = game_controls_enabled(environ)
-    # 2.12 SPU lifter options: v1 unless MAG_V212_SPU_LIFT selects others (none: without them).
+    # 2.12 SPU lifter options: v1,const-indirect unless MAG_V212_SPU_LIFT selects others (v1: without
+    # const-indirect; none: without any).
     from .native_v212 import spu_lift_option
     spu_lift = spu_lift_option(environ.get('MAG_V212_SPU_LIFT'))
     if spu_lift and not v212:

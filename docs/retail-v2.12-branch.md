@@ -179,23 +179,26 @@ option are in `installer/mag_installer/native_recipe.py`, `src/mag_runtime_defau
 and [performance-findings.md](development/performance-findings.md).
 
 `v212_spu_prepare.py --lift-options SPEC` applies them to the 2.12 programs of the
-same kinds (`raw_wws`: all four; `known_policy`: register promotion and inline
-channels; `embedded_elf`: none). `SPEC` is applied left to right: `v1` (all four),
+same kinds (`raw_wws`: all of them; `known_policy`: register promotion and inline
+channels; `embedded_elf`: none). `SPEC` is applied left to right: `v1` (the four v1.0 uses),
 `none`, an option name (`promote-regs`, `inline-channels`, `merge-chunks`,
-`static-indirect`), or `-name`, to remove one. For example, `v1,-merge-chunks`
-selects everything but chunk merging. The tool's own default is `none`, which gives
-the same generated sources and receipt as a preparation without the options. A
+`static-indirect`, `const-indirect`), or `-name`, to remove one. For example,
+`v1,-merge-chunks` selects v1's options except chunk merging. `v1` does not include
+`const-indirect`, which v1.0 does not use. The tool's own default is `none`, which
+gives the same generated sources and receipt as a preparation without the options. A
 selection is recorded as `lift_options` in `provenance.json`.
 
-**Installer builds of 2.12 use `v1` by default** (`DEFAULT_SPU_LIFT` in
-`installer/mag_installer/native_v212.py`), after the A/B below.
-`MAG_V212_SPU_LIFT` in the installer's environment (`v212_spu_lift` in the build
-settings) selects another set. `MAG_V212_SPU_LIFT=none` restores the preparation
-without them. The app records an explicit selection in its `build_options`, and
-in-place updates keep it. An app without one, including every app built before this
-default, takes the default when it updates.
+**Installer builds of 2.12 use `v1,const-indirect` by default** (`DEFAULT_SPU_LIFT`
+in `installer/mag_installer/native_v212.py`), after the A/Bs below: `v1` over `none`,
+then `const-indirect` over `v1`. `MAG_V212_SPU_LIFT` in the installer's environment
+(`v212_spu_lift` in the build settings) selects another set.
+`MAG_V212_SPU_LIFT=v1` restores the preparation without `const-indirect` (the
+default before it), and `MAG_V212_SPU_LIFT=none` the preparation without any of
+them. The app records an explicit selection in its `build_options`, and in-place
+updates keep it. An app without one, including every app built before this default,
+takes the default when it updates, which prepares the SPU programs again.
 
-A/B on Windows (RTX 5090 PC, the 2.12 player build at main `53f9b76`), with A
+A/B of `v1` on Windows (RTX 5090 PC, the 2.12 player build at main `53f9b76`), with A
 (`none`) and B (`v1`) built from the same commit and swapped in place as one binary
 each, with runs interleaved:
 
@@ -227,8 +230,7 @@ arms, the main PPU thread's share waiting on SPU jobs fell from 31.9% to 14.3%,
 because the jobs finished sooner. Training frame dumps from both arms showed the
 same picture: HUD, minimap, foliage and lighting intact, with no missing geometry.
 
-`const-indirect` is a further opt-in that `v1` does not select (for example
-`MAG_V212_SPU_LIFT=v1,const-indirect`), for raw job modules only. The preparation lifts with the
+`const-indirect` applies to raw job modules only. The preparation lifts with the
 `runtime-v212` SDK, whose pinned lifter has `--const-indirect` (ps3recomp fork #223). The
 jobs wrap every DMA wait in an interrupt window, `ila $rX,next ; bid $rX` and a conditional
 `bie` back on, and the lift turns each of those into a transfer through the drain loop and the
@@ -238,7 +240,50 @@ serial jobs the main thread polls on) have about 220 such branches each; their c
 the option, a branch whose target is a constant set in the same straight-line run is a direct branch,
 except where the drain would take an interrupt at it. In the fork's synthetic DMA-wait loop
 (`tools/test_spu_const_indirect.py --bench`, Mac M4 Pro) an iteration takes 8.3 ns instead of
-44.5 ns. Not yet measured in the game.
+44.5 ns. The WWS policy and the embedded SPU ELFs lift as with `v1`, so the native Edge geometry
+seam below pins the same function.
+
+A/B of `const-indirect` on Windows (RTX 5090 PC, the 2.12 player build at main `15ceffa` with
+the `runtime-v212` pin `ec154993`), with A (`v1`, the default then) and B
+(`v1,const-indirect`) built from the same commit and swapped in place, with runs
+interleaved:
+
+| Training, 3 rounds | A (`v1`) | B (`v1,const-indirect`) |
+| --- | --- | --- |
+| guest fps per run | 101.56, 99.94, 100.28 | 103.74, 103.56, 104.29 |
+| mean fps | 100.59 | 103.86 (+3.3%) |
+| p99 frame | 21.95, 22.2, 21.85 ms | 20.95, 21.3, 21.5 ms |
+| MAG CPU (cores) | 5.09, 5.07, 5.10 | 5.08, 5.01, 5.09 |
+| audio underruns / late periods | 0 / 0 in every run | 0 / 0 in every run |
+
+| 256-bot Domination run | Map | Arm | fps (median, p10) | p99 frame | MAG cores | Audio late periods |
+| --- | --- | --- | --- | --- | --- | --- |
+| d-a3 | Absheron Refinery | A | 54.5 (54.45, 53.0) | 38.5 ms | 6.04 | 1 |
+| d-b3 | Absheron Refinery | B | 57.2 (57.15, 55.6) | 38.0 ms | 6.03 | 1 |
+| d-a1 | Alyeska Terminus | A | 66.1 (66.15, 65.7) | 33.2 ms | 4.87 | 1 |
+| d-a2 | Alyeska Terminus | A | 67.4 (66.9, 66.9) | 33.1 ms | 4.92 | 1 |
+| d-b2 | Alyeska Terminus | B | 69.1 (68.95, 67.9) | 32.2 ms | 4.77 | 1 |
+| d-b1 | Flores Basin | B | 63.6 (64.1, 61.5) | 34.5 ms | 5.51 | 1 |
+
+The Domination pairs:
+- Absheron Refinery: +5.0% (54.5 to 57.2).
+- Alyeska Terminus: +3.5% (66.8 mean to 69.1).
+
+Flores Basin has a B run only. Every run exited normally with no unsupported SPU
+code, no frame of 100 ms or more and no audio underrun. Stats runs of each arm (one
+Training and one Domination each) show where the time went:
+
+| Measure (mean) | A (`v1`) | B (`v1,const-indirect`) |
+| --- | --- | --- |
+| Domination: main thread waiting at the SPU-job poll (PPU site `0x001A5BFC`) | 13.85% of time, 622 µs per wait | 7.9%, 396 µs |
+| Material flush job `0x01362900`, Training / Domination | 4.62 / 4.78 ms | 4.25 / 4.11 ms |
+| Material flush job `0x01378F00` | 3.54 ms | 3.10 ms |
+| Material flush job `0x01389B00` | 1.08 ms | 0.98 ms |
+| Material bind job `0x013AB880` | 8.9 µs | 8.0 µs |
+| Multi-camera cull job `0x013E9280` | 116 µs | 111 µs |
+
+Only Windows is measured. The option changes only the generated SPU code, which is
+the same on every host, so 2.12 builds on every host take it, as they take `v1`.
 
 The native Edge geometry seam (`tools/payload_override_hooks.py`) pins the policy's payload
 function. With `promote-regs` in the receipt's `lift_options`, it takes the register-promoted

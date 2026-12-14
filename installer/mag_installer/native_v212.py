@@ -34,12 +34,14 @@ IMAGES = (('EBOOT', 'EBOOT.BIN', 'eboot_elf', 'EBOOT.elf'),
 
 
 # 2.12 SPU lifter options (tools/v212_spu_prepare.py --lift-options; docs/retail-v2.12-branch.md,
-# "SPU lift options"). Default v1, the options the v1.0 build lifts its SPU code with: Windows
-# Training +40% and 256-bot Domination +18% to +37% (same doc). v212_spu_lift (MAG_V212_SPU_LIFT in
-# the installer's environment) selects others; none restores the preparation without them.
-# const-indirect is not in v1 (the default): an opt-in for A/B builds (v212_spu_prepare.py).
+# "SPU lift options"). Default v1,const-indirect: v1, the options the v1.0 build lifts its SPU code
+# with (Windows Training +40% and 256-bot Domination +18% to +37% over none), and const-indirect,
+# constant-target indirect branches lifted as direct ones (Windows Training +3.3% and 256-bot
+# Domination +3.5% to +5.0% over v1; same doc). v212_spu_lift (MAG_V212_SPU_LIFT in the installer's
+# environment) selects others: v1 restores the preparation without const-indirect, none the one
+# without any of them.
 SPU_LIFT_OPTIONS = ('promote-regs', 'inline-channels', 'merge-chunks', 'static-indirect', 'const-indirect')
-DEFAULT_SPU_LIFT = 'v1'
+DEFAULT_SPU_LIFT = 'v1,const-indirect'
 _SPU_LIFT_TOKEN = '(?:v1|none|-?(?:' + '|'.join(SPU_LIFT_OPTIONS) + '))'
 
 
