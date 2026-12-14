@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 from .model import InstallerError
 
@@ -73,6 +74,117 @@ def private_temporary_directory(prefix, dir):
         if path.exists():
             shutil.rmtree(path, **({'onexc': _remove_read_only} if sys.version_info >= (3, 12)
                                    else {'onerror': _remove_read_only}))
+
+
+# --- Moving and deleting folders the installer owns ------------------------------------------
+#
+# Windows refuses to delete a read-only file (Git makes its pack and index files read-only), and
+# refuses to move or delete a folder while any program holds a file in it open: an antivirus scan,
+# the search indexer, an Explorer window or command prompt open in it, or a tool that is still
+# running. Scanners let go within moments; the others do not, so after a few seconds the error
+# names the folder and what to close.
+BUSY_DELAYS = (0.2, 0.5, 1.0, 2.0, 4.0)
+
+
+def _busy_delays():
+    return BUSY_DELAYS if os.name == 'nt' else ()
+
+
+def move_directory(source, destination):
+    """Rename an owned folder on its own volume, retrying while Windows reports it in use. An
+    existing destination is never replaced (the caller checks for it). Raises OSError."""
+    source, destination = Path(source), Path(destination)
+    for delay in (*_busy_delays(), None):
+        try:
+            source.rename(destination)
+            return
+        except PermissionError:
+            if delay is None:
+                raise
+            time.sleep(delay)
+
+
+def _delete_item(function, name):
+    """function(name) for one item of an owned tree: on Windows the read-only attribute is cleared
+    first and a busy item is retried for a few seconds. Links are never followed or changed."""
+    for delay in (*_busy_delays(), None):
+        try:
+            if os.name == 'nt' and not os.path.islink(name):
+                os.chmod(name, stat.S_IWRITE | stat.S_IREAD)
+            function(name)
+            return
+        except FileNotFoundError:
+            return
+        except PermissionError:
+            if delay is None:
+                raise
+            time.sleep(delay)
+
+
+def remove_tree(path):
+    """Delete an owned folder (or file) the way Explorer would: read-only files included, and
+    briefly busy files retried. Links inside are removed, never followed. Raises OSError naming
+    the item that could not be deleted."""
+    path = Path(path)
+    if os.path.islink(path) or getattr(os.path, 'isjunction', lambda _p: False)(path) or path.is_file():
+        _delete_item(os.unlink if not path.is_dir() or os.name != 'nt' else os.rmdir, str(path))
+        return
+    if not path.exists():
+        return
+    def retry(function, name, error):
+        error = error[1] if isinstance(error, tuple) else error
+        if isinstance(error, FileNotFoundError):
+            return
+        if not isinstance(error, PermissionError) or function not in (os.unlink, os.remove, os.rmdir):
+            raise error
+        try:
+            _delete_item(function, name)
+        except OSError as failure:
+            # Not an OSError, so rmtree passes it on unchanged (it renames OSErrors after their folder).
+            raise _Undeletable(failure, name) from None
+    try:
+        shutil.rmtree(path, **({'onexc': retry} if sys.version_info >= (3, 12) else {'onerror': retry}))
+    except _Undeletable as undeletable:
+        error = undeletable.error
+        error.filename = undeletable.name
+        raise error from None
+
+
+class _Undeletable(Exception):
+    def __init__(self, error, name):
+        super().__init__(name)
+        self.error, self.name = error, name
+
+
+def programs_running_from(folders):
+    """The file names of running programs whose executables are inside folders (sorted, unique);
+    empty when the process list cannot be read."""
+    try:
+        roots = [Path(os.path.realpath(folder)) for folder in folders]
+        found = set()
+        for executable in running_executables():
+            path = Path(executable)
+            if any(path.is_relative_to(root) for root in roots):
+                found.add(path.name)
+        return sorted(found)
+    except (OSError, ValueError):
+        return []
+
+
+def in_use_message(action, path, error, folders=()):
+    """Why an owned folder could not be moved or deleted, and what to close. error: the OSError."""
+    item = getattr(error, 'filename', None) or path
+    reason = getattr(error, 'strerror', None) or str(error)
+    message = f'Cannot {action}: {item} ({reason}).'
+    running = programs_running_from(folders)
+    if running:
+        message += (f' Still running from {folders[0]}: {", ".join(running)}. End '
+                    + ('them in Task Manager' if os.name == 'nt' else 'them') + ' (or restart the computer), then try again.')
+    else:
+        message += (' A program is probably still using a file in it: an Explorer window or command prompt open in '
+                    'that folder, a MAG installer or one of its tools that is still running, or an antivirus scan. '
+                    'Close them (restarting the computer ends them all), then try again.')
+    return message + ' Nothing was deleted.'
 
 
 def publish_directory(source, destination):

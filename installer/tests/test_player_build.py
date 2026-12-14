@@ -374,7 +374,7 @@ class PlayerBuildTests(unittest.TestCase):
                 # Cleanup failures retain a retryable journal and original
                 # diagnostics, and lose no attempt output.
                 with patch('pathlib.Path.rename', side_effect=OSError('cleanup interrupted')):
-                    with self.assertRaisesRegex(OSError, 'cleanup interrupted'):
+                    with self.assertRaisesRegex(InstallerError, 'cleanup interrupted'):
                         player_build.install(root, source, output, cache, retry=True)
                 self.assertEqual(json.loads((build / 'build.json').read_text())['state'], 'incomplete')
                 self.assertEqual((build / 'build-work/workspace/lifted.txt').read_text(), 'expensive attempt output')

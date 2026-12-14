@@ -136,7 +136,13 @@ The importer reports the detected titles and files added or replaced. It preserv
 the original base installation and PKGs, and applies independent copies only to
 new package staging. Replacements are limited to game data under the title's
 `USRDIR`; executable inputs, base package metadata and unrelated paths are rejected.
-Invalid or incompatible PKGs stop the build rather than being silently skipped.
+Trophy data (`TROPDIR/`) is not game data. MAG reads none of it, so it is skipped,
+and the import reports how many trophy files it skipped. The official 2.12 update PKG,
+recognized by its size and SHA-256, is also skipped with a notice: Prepare 2.12 already
+applied it to the base installation. A folder holding the update PKG beside DLC PKGs
+therefore works as it is. Other invalid or incompatible PKGs stop the build rather than
+being silently skipped. Each PKG's extraction log stays in the build's
+`build-work/logs` (`import-local-pkg-<n>.log`).
 
 The final `game/additional-packages.json` records package hashes, content IDs,
 application order, final file identities and replacement history. It contains no

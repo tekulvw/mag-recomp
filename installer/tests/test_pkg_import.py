@@ -99,6 +99,84 @@ class PackageImportTests(unittest.TestCase):
         self.assertEqual([path.read_bytes() for path in (first, second)], originals)
         self.assertNotIn(str(self.root), json.dumps(receipt))
 
+    def test_trophy_data_is_skipped_and_reported(self):
+        # Like the official 2.12 update: trophy data beside the game data.
+        package(self.folder / 'a.pkg', [('TROPDIR/NPWR99999_00/TROPHY.TRP', b'invented trophies'),
+                                        ('USRDIR/' + self.data, b'new data')])
+        events = []
+        manifest = self.prepare(events.append)
+        self.assertEqual(list(manifest['files']), [HDD + self.data])
+        imported = next(event for event in events if event['event'] == 'package-imported')
+        self.assertEqual(imported['trophy_files'], 1)
+        self.assertIn('trophy', imported['message'])
+        files, metadata = pkg_import.load(self.config, self.workspace, {}, self.token)
+        self.assertEqual(list(files), [HDD + self.data])
+        self.assertNotIn('TROPDIR', json.dumps(metadata))
+
+    def test_a_package_with_trophies_only_still_has_no_game_data(self):
+        package(self.folder / 'a.pkg', [('TROPDIR/NPWR99999_00/TROPHY.TRP', b'invented trophies')])
+        with self.assertRaisesRegex(InstallerError, 'no supported game data'):
+            self.prepare()
+
+    def test_other_paths_name_the_package_and_what_is_supported(self):
+        package(self.folder / 'odd.pkg', [('LICDIR/LIC.DAT', b'x')])
+        with self.assertRaisesRegex(InstallerError, r'odd\.pkg: LICDIR/LIC\.DAT.*USRDIR'):
+            self.prepare()
+
+    def base_update(self, path, files):
+        """Make path the kit profile's official 2.12 update PKG (by its size and SHA-256)."""
+        package(path, files, content='UP9000-BCUS98110_00-MAGPATCH00000001')
+        profile = self.workspace / 'profiles/retail-v2.12-inputs.json'
+        data = json.loads(profile.read_text())
+        data['update_pkg'] = {'name': path.name, 'size': path.stat().st_size,
+                              'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
+        profile.write_text(json.dumps(data))
+        return path
+
+    def test_the_official_update_pkg_is_skipped_beside_other_packages(self):
+        # A folder holding the update PKG Prepare 2.12 already applied, plus a DLC-like package.
+        self.base_update(self.folder / 'UP9000-BCUS98110_00-MAGPATCH00000001-A0212-V0100-PE.pkg',
+                         [('TROPDIR/NPWR99999_00/TROPHY.TRP', b'trophies'), ('USRDIR/EBOOT.BIN', b'SCE\0invented')])
+        package(self.folder / 'dlc.pkg', [('USRDIR/' + self.data, b'dlc data')])
+        events = []
+        manifest = self.prepare(events.append)
+        self.assertEqual([row['name'] for row in manifest['packages']], ['dlc.pkg'])
+        self.assertEqual([row['reason'] for row in manifest['skipped']], ['base-update'])
+        skipped = [event for event in events if event['event'] == 'package-skipped']
+        self.assertEqual(len(skipped), 1)
+        self.assertIn('official 2.12 update', skipped[0]['message'])
+        files, metadata = pkg_import.load(self.config, self.workspace, {}, self.token)
+        self.assertEqual(list(files), [HDD + self.data])
+        self.assertEqual([row['name'] for row in metadata['packages']], ['dlc.pkg'])
+
+    def test_a_folder_with_only_the_official_update_changes_nothing(self):
+        self.base_update(self.folder / 'update.pkg', [('USRDIR/EBOOT.BIN', b'SCE\0invented')])
+        self.assertEqual(self.prepare()['packages'], [])
+        self.assertEqual(pkg_import.load(self.config, self.workspace, {}, self.token), ({}, {}))
+        game = self.root / 'game'; game.mkdir()
+        self.assertEqual(pkg_import.stage({}, {}, game, self.token), 0)
+        self.assertFalse((game / pkg_import.RECEIPT).exists())
+
+    def test_a_changed_update_pkg_is_no_longer_skipped(self):
+        path = self.base_update(self.folder / 'update.pkg', [('USRDIR/EBOOT.BIN', b'SCE\0invented')])
+        package(path, [('USRDIR/EBOOT.BIN', b'SCE\0changed')], content='UP9000-BCUS98110_00-MAGPATCH00000001')
+        with self.assertRaisesRegex(InstallerError, 'executable inputs.*update.pkg'):
+            self.prepare()
+
+    def test_extraction_logs_stay_in_the_build_logs_after_a_failure(self):
+        logs = self.workspace.parent / 'logs'; logs.mkdir()
+        helper = Path(self.config['sdks']['runtime']['path']) / 'tools/pkg_extract.py'
+        helper.write_text(EXTRACTOR + '\n if "--list" not in sys.argv: raise SystemExit(3)\n')
+        profile = self.workspace / 'profiles/retail-v2.12-inputs.json'
+        profile.write_text(json.dumps({'pkg_extractor_sha256': hashlib.sha256(helper.read_bytes()).hexdigest()}))
+        package(self.folder / 'a.pkg', [('USRDIR/' + self.data, b'new')])
+        with self.assertRaises(InstallerError) as caught:
+            self.prepare()
+        log = logs / 'import-local-pkg-000.log'
+        self.assertIn(str(log), str(caught.exception))
+        self.assertTrue(log.is_file())
+        self.assertTrue((logs / 'import-local-pkg-000.list.log').is_file())
+
     def test_wrong_target_and_missing_payload_are_rejected(self):
         path = package(self.folder / 'wrong.pkg', [('USRDIR/a', b'x')], title='OTHER0000')
         with self.assertRaisesRegex(InstallerError, 'target|title'):
@@ -219,3 +297,21 @@ class PackageImportTests(unittest.TestCase):
         helper = Path(self.config['sdks']['runtime']['path']) / 'tools/pkg_extract.py'
         helper.write_text('raise RuntimeError("unreviewed helper")')
         with self.assertRaisesRegex(InstallerError, 'extractor'): self.prepare()
+
+
+class FailureLogFolderTests(unittest.TestCase):
+    def test_a_failure_points_at_logs_that_exist(self):
+        from mag_installer.gui import PlayerBuildController
+        controller = PlayerBuildController(Path('/kit'), readiness=lambda root: {'ready': True})
+        with tempfile.TemporaryDirectory() as temp:
+            build_logs = Path(temp) / 'MAG-build/logs'; build_logs.mkdir(parents=True)
+            controller.base_logs = build_logs
+            # The last event named a step log inside scratch that the failure removed.
+            controller.events.put({'event': 'stage-activity', 'log': str(Path(temp) / '.pkg-import-x/000.log')})
+            controller.events.put({'event': '_failed', 'message': 'Unsupported PKG payload'})
+            controller.poll()
+            self.assertEqual(controller.logs_folder(), build_logs)
+            step = Path(temp) / 'MAG-build/build-work/logs'; step.mkdir(parents=True)
+            controller.events.put({'event': 'stage-activity', 'log': str(step / 'import-local-pkg-000.log')})
+            controller.poll()
+            self.assertEqual(controller.logs_folder(), step)
