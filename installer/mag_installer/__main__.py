@@ -118,7 +118,8 @@ def main(argv=None):
     preparation.add_argument('--updates', type=Path, help='Local folder containing the original PKG and four PSARCs (with --disc); game files are never downloaded')
     preparation.add_argument('--complete', type=Path, help='Instead of --disc and --updates: a complete disc-edition 2.12 installation '
                              'you already have, as a folder or a .zip (the original disc folder plus the installed BCUS98110 '
-                             'game folder and the four patch PSARCs); every file is checked by size and SHA-256')
+                             'game folder and the four patch PSARCs), or RPCS3\'s own folder when its games list names the '
+                             'disc; every file is checked by size and SHA-256')
     preparation.add_argument('--cache', type=Path)
     reuse = commands.add_parser('build-cache', help='Show, limit or clear the build cache that lets later builds reuse earlier work')
     presentation(reuse, True)

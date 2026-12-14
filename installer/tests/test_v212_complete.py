@@ -188,6 +188,60 @@ class CompleteInstallTests(unittest.TestCase):
                     self.prepare(tree)
                 self.assertFalse(self.output.exists())
 
+    def rpcs3_tree(self, root, disc, games_list=True):
+        """RPCS3's own folder: its installed game folder (2.12 with the PSARCs where the game keeps them),
+        firmware and config, and a games list naming a disc dump kept elsewhere."""
+        self.write(root / 'dev_hdd0/game/BCUS98110', {**self.update_files,
+                                                      **{f'USRDIR/patches/{n}': d for n, d in self.patches.items()}})
+        self.write(root, {'dev_flash/sys/external/libsre.sprx': b'firmware', 'dev_hdd0/game/OTHER00000/USRDIR/x': b'y',
+                          'config/config.yml': b'Core: {}\n'})
+        self.write(disc, self.disc_files)
+        if games_list:
+            self.write(root, {'config/games.yml': f'BCUS98110: "{disc.as_posix()}/"\n'.encode()})
+        return root
+
+    def test_rpcs3_folder_with_the_disc_its_games_list_names(self):
+        root = self.rpcs3_tree(self.base / 'RPCS3', self.base / 'Games/MAG')
+        events = []
+        result = v212_prepare.prepare(self.resources, None, self.output, self.base / 'cache', complete=root,
+                                      events=events.append)
+        self.assert_prepared(result)
+        self.assertTrue(any(event['event'] == 'v212-emulator-folders' for event in events))
+        # Its installed game folder alone works too: the disc comes from the same games list.
+        second = self.base / 'second/MAG-2.12-data'; second.parent.mkdir()
+        self.assert_prepared(self.prepare(root / 'dev_hdd0/game/BCUS98110', second), second)
+
+    def test_rpcs3_games_folder_disc_without_a_games_list(self):
+        root = self.base / 'RPCS3'
+        self.rpcs3_tree(root, root / 'games/MAG', games_list=False)
+        self.assert_prepared(self.prepare(root))
+
+    def test_rpcs3_folder_without_a_known_disc_says_how_to_add_it(self):
+        root = self.rpcs3_tree(self.base / 'RPCS3', self.base / 'Games/MAG', games_list=False)
+        with self.assertRaisesRegex(InstallerError, 'No complete original disc folder.*RPCS3.*games list'):
+            self.prepare(root)
+        self.assertFalse(self.output.exists())
+
+    def test_game_metadata_replaced_by_a_mission_pack_is_named(self):
+        dlc_sfo = sfo('BCUS98110') + b'mission pack'
+        (self.source / 'profiles/retail-v2.12-dlc.json').write_text(json.dumps({'packs': {
+            'interdiction': {'files': [identity('PARAM.SFO', dlc_sfo)]},
+            'escalation': {'files': [identity('PARAM.SFO', dlc_sfo)]}}}))
+        root = self.rpcs3_tree(self.base / 'RPCS3', self.base / 'Games/MAG')
+        (root / 'dev_hdd0/game/BCUS98110/PARAM.SFO').write_bytes(dlc_sfo)  # installed after the update
+        with self.assertRaises(InstallerError) as caught:
+            self.prepare(root)
+        message = str(caught.exception)
+        self.assertIn("a mission pack (DLC: Escalation or Interdiction)'s copy", message)
+        self.assertIn('Use the other Prepare 2.12 choice', message)
+        self.assertIn('Additional PKG folder', message)
+        self.assertIn(str(root / 'dev_hdd0/game/BCUS98110/USRDIR/patches'), message)
+        self.assertFalse(self.output.exists())
+        # Replaced by something else: still named as not the update's copy.
+        (root / 'dev_hdd0/game/BCUS98110/PARAM.SFO').write_bytes(sfo('BCUS98110') + b'other')
+        with self.assertRaisesRegex(InstallerError, "not the 2.12 update's copy"):
+            self.prepare(root)
+
     def test_links_in_a_folder_are_refused(self):
         tree = self.emulator_tree(self.base / 'complete')
         try:

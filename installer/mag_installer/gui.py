@@ -47,8 +47,10 @@ V212_PREPARE_CHOICES_TEXT = (
     'and the four patch PSARCs.\n'
     '  2. A complete 2.12 installation you already have, as a folder or a .zip: the original disc folder '
     '(PS3_DISC.SFB and PS3_GAME) together with the installed BCUS98110 game folder (PARAM.SFO and USRDIR) and '
-    'the four patch PSARCs, for example a disc dump beside an emulator\'s dev_hdd0/game/BCUS98110, or a '
-    'MAG-2.12-data folder prepared earlier. Only the disc edition is supported; the digital edition '
+    'the four patch PSARCs, for example RPCS3\'s own folder (holding dev_hdd0) once RPCS3 lists your MAG disc, '
+    'a disc dump beside an emulator\'s dev_hdd0/game/BCUS98110, or a MAG-2.12-data folder prepared earlier. '
+    'If DLC was installed into that game folder after the 2.12 update, it no longer matches 2.12: use way 1 '
+    'and add the DLC PKGs as additional PKGs. Only the disc edition is supported; the digital edition '
     '(NPUA70126) is not yet supported.\n'
     'Either way you then decrypt three updated executables with your own RPCS3.')
 

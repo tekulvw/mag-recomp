@@ -110,7 +110,9 @@ class _Folder:
             for name in list(directories) + names:
                 count += 1
                 if count > MAX_ENTRIES:
-                    raise InstallerError('The chosen folder holds too many files to search; choose the installation folder itself.')
+                    raise InstallerError('The chosen folder holds too many files to search. Choose a folder holding only '
+                                         'the original disc folder, the installed BCUS98110 game folder and the four '
+                                         'PSARCs, or RPCS3\'s own folder once RPCS3 lists your MAG disc in its games list.')
                 path = here / name
                 relative = name if base == '.' else f'{base}/{name}'
                 if path.is_symlink() or getattr(path, 'is_junction', lambda: False)():
@@ -128,8 +130,30 @@ class _Folder:
             raise InstallerError(f'Input contains a link: {path}')
         return open(path, 'rb')
 
+    def label(self, name):
+        return name
+
+    def folder_label(self, name):
+        return _parent(name) or 'the chosen folder'
+
     def close(self):
         pass
+
+
+class _Combined(_Folder):
+    """Separate folders presented as one tree, each under its own prefix: an emulator's installed
+    game folder (dev_hdd0/game/<title>) and the original disc folder RPCS3 records for it (disc)."""
+    def __init__(self, parts, token):
+        self.files = {}
+        for prefix, folder in parts:
+            for name, path in _Folder(folder, token).files.items():
+                self.files[f'{prefix}/{name}'] = path
+
+    def label(self, name):
+        return str(self.files[name])
+
+    def folder_label(self, name):
+        return str(self.files[name].parent)
 
 
 class _Zip:
@@ -176,8 +200,63 @@ class _Zip:
     def open(self, name):
         return self.archive.open(self.files[name])
 
+    def label(self, name):
+        return name
+
+    def folder_label(self, name):
+        return _parent(name) or 'the archive\'s top folder'
+
     def close(self):
         self.archive.close()
+
+
+def emulator_folders(path, editions):
+    """For RPCS3's own folder, or an installed game folder inside it (dev_hdd0/game/<title>): the
+    installed game folder, its title and the original disc folder RPCS3 records for that title (its
+    games list, dev_hdd0/disc or its games folder; None when it records none), or None when path is
+    neither. The two folders are then read as one installation; nothing else of RPCS3's is read."""
+    from .rpcs3_detect import _data, _resolve, _yaml_map, read_sfo
+    path = Path(path)
+    if path.parent.name.casefold() == 'game' and path.parent.parent.name.casefold() == 'dev_hdd0':
+        data, game, title = path.parents[2], path, path.name
+        if title not in editions:
+            return None
+    elif (path / 'dev_hdd0').is_dir() or (path / 'config/vfs.yml').is_file():
+        data = path
+        record = _data(data, 'chosen')
+        found = [(title, record.dev_hdd0 / 'game' / title) for title in sorted(editions)
+                 if (record.dev_hdd0 / 'game' / title / 'USRDIR').is_dir()]
+        if len(found) != 1:
+            return None
+        title, game = found[0]
+    else:
+        return None
+    record = _data(data, 'chosen')
+    games = {}
+    for name in ('config/games.yml', 'games.yml'):
+        for key, value in _yaml_map(data / name).items():
+            games.setdefault(key, value)
+    candidates = []
+    if games.get(title):
+        listed = _resolve(games[title], data)
+        if listed is not None:
+            candidates.append(listed)
+    for parent in (record.dev_hdd0 / 'disc', record.games):
+        try:
+            candidates += sorted(child for child in parent.iterdir() if child.is_dir() and not child.is_symlink())
+        except OSError:
+            pass
+    for candidate in candidates:
+        disc = candidate.parent if candidate.name == 'PS3_GAME' else candidate
+        if (not disc.is_symlink() and (disc / 'PS3_DISC.SFB').is_file()
+                and read_sfo(disc / 'PS3_GAME/PARAM.SFO').get('TITLE_ID') == title):
+            return {'game': game, 'title': title, 'disc': disc}
+    return {'game': game, 'title': title, 'disc': None}
+
+
+EMULATOR_DISC_HINT = ('This looks like RPCS3\'s folder, but RPCS3 lists no original MAG disc folder (holding PS3_DISC.SFB '
+                      'and PS3_GAME) for it in its games list, dev_hdd0/disc or games folder. Add the disc dump to RPCS3 '
+                      '(File > Add Games), or choose a folder holding both the disc folder and the installed game folder.')
 
 
 def open_source(path, token):
@@ -274,10 +353,55 @@ def _roots(source, paths, exclude=None):
                   and all(_join(prefix, path) in source.files for path in paths))
 
 
-def plan(source, profile, other_sizes=None):
+# The game folder's own metadata files. Every PKG installed into the same game folder brings its own,
+# so installing DLC after the 2.12 update (RPCS3 does) replaces the update's.
+GAME_METADATA = ('PARAM.SFO', 'ICON0.PNG', 'PIC0.PNG', 'PIC1.PNG', 'PIC2.PNG', 'PS3LOGO.DAT')
+MAX_METADATA = 16 * 1024 * 1024
+
+
+def replaced_metadata(kit):
+    """{(size, sha256): description} of the game metadata files the known DLC packs install
+    (profiles/retail-v2.12-dlc.json in the kit), to name what replaced the update's."""
+    try:
+        profile = json.loads((Path(kit) / 'profiles/retail-v2.12-dlc.json').read_text(encoding='utf-8'))
+        owners = {}
+        for pack, definition in profile['packs'].items():
+            for row in definition['files']:
+                if row['path'] in GAME_METADATA:
+                    owners.setdefault((row['size'], row['sha256']), set()).add(pack.capitalize())
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+    return {key: (f'the {next(iter(packs))} mission pack (DLC)' if len(packs) == 1 else
+                  f'a mission pack (DLC: {" or ".join(sorted(packs))})') for key, packs in owners.items()}
+
+
+def _metadata_refusal(source, name, row, profile, replaced):
+    """Why an installed game folder whose metadata file differs from the 2.12 update's cannot be used."""
+    size = source.size(name)
+    owner = None
+    if size <= MAX_METADATA:
+        with source.open(name) as stream:
+            owner = replaced.get((size, hashlib.sha256(stream.read(MAX_METADATA + 1)).hexdigest()))
+    found = sorted({source.folder_label(member) for patch in profile['patches'] for member in source.files
+                    if member.rsplit('/', 1)[-1] == patch['name'] and source.size(member) == patch['size']})
+    where = (' This installation\'s patch PSARCs are in ' + ', '.join(found) + '; copy them beside the update PKG.'
+             if found else '')
+    return InstallerError(
+        f'{source.label(name)} is ' + (f'{owner}\'s copy' if owner else 'not the 2.12 update\'s copy')
+        + f' ({size:,} bytes; the 2.12 update\'s has {row["size"]:,}). Installing DLC or another package into the '
+        'same game folder after the 2.12 update replaces this file, so this folder no longer holds the 2.12 update '
+        'exactly. Use the other Prepare '
+        '2.12 choice instead: your original disc folder, and one folder holding the 2.12 update PKG and the four '
+        f'patch PSARCs.{where} Add the mission packs afterwards with Additional PKG folder (their PKG files). '
+        'Nothing was changed.')
+
+
+def plan(source, profile, other_sizes=None, replaced=None, disc_hint=''):
     """{installation path: (source member, identity row)} for the complete 2.12 layout, or a refusal
     naming what is missing. Sizes are checked here, hashes while copying. other_sizes: {basename: size}
-    of same-named archives from editions that are not supported yet, named in the refusal."""
+    of same-named archives from editions that are not supported yet, named in the refusal. replaced:
+    replaced_metadata(), to name a DLC pack that replaced the update's game metadata. disc_hint: added
+    to the refusal when no disc folder is found."""
     other_sizes = other_sizes or {}
     title = profile['title_id']
     disc_paths = [row['path'] for row in profile['disc_files']]
@@ -288,7 +412,7 @@ def plan(source, profile, other_sizes=None):
         missing = [path for path in disc_paths if near and _join(near[0], path) not in source.files]
         raise InstallerError('No complete original disc folder was found (PS3_DISC.SFB and PS3_GAME with all '
                              f'{len(disc_paths)} original files)' + (f'; missing {missing[0]}' if missing else '')
-                             + '. Nothing was changed.')
+                             + '.' + (' ' + disc_hint if disc_hint else '') + ' Nothing was changed.')
     if len(discs) > 1:
         raise InstallerError('The chosen folder holds more than one original disc folder; choose one installation.')
     # A disc's own PS3_GAME holds many same-named files, but it is never the installed update.
@@ -322,10 +446,12 @@ def plan(source, profile, other_sizes=None):
                                  'installation. Nothing was changed.')
         layout[prefix + 'USRDIR/patches/' + row['name']] = (chosen[0], row)
     for target, (name, row) in layout.items():
+        if source.size(name) != row['size'] and target[len(prefix):] in GAME_METADATA:
+            raise _metadata_refusal(source, name, row, profile, replaced or {})
         if source.size(name) != row['size']:
             hint = (' An emulator\'s PKG install may have decrypted it; use the other Prepare 2.12 choice with the '
                     'original update PKG.' if name.lower().endswith('.sdat') else '')
-            raise InstallerError(f'{name} is not the original file ({source.size(name):,} bytes, expected '
+            raise InstallerError(f'{source.label(name)} is not the original file ({source.size(name):,} bytes, expected '
                                  f'{row["size"]:,}).{hint} Nothing was changed.')
     return layout
 
@@ -365,7 +491,16 @@ def prepare_complete(root, complete, output, cache, *, token=None, events=None):
                    for name, size in edition['known_sizes'].items()}
     events({'event': 'stage-start', 'stage': 'scan-v212', 'preparation': True,
             'message': 'Looking through the complete 2.12 installation'})
-    source = open_source(complete, token)
+    emulator = emulator_folders(complete, editions) if complete.is_dir() and not complete.is_symlink() else None
+    disc_hint = EMULATOR_DISC_HINT if emulator is not None else ''
+    if emulator is not None and emulator['disc'] is not None:
+        events({'event': 'v212-emulator-folders', 'preparation': True, 'game': str(emulator['game']),
+                'disc': str(emulator['disc']),
+                'message': f'Using RPCS3\'s installed game folder {emulator["game"]} and the disc folder it records, '
+                           f'{emulator["disc"]}'})
+        source = _Combined([('disc', emulator['disc']), (f'dev_hdd0/game/{emulator["title"]}', emulator['game'])], token)
+    else:
+        source = open_source(complete, token)
     try:
         edition = choose_edition(source, editions)
         with source_context(root, cache, token, events) as (kit, _extractor):
@@ -378,7 +513,7 @@ def prepare_complete(root, complete, output, cache, *, token=None, events=None):
                     if reused:
                         module.verify(output, profile)
                     else:
-                        layout = plan(source, profile, other_sizes)
+                        layout = plan(source, profile, other_sizes, replaced_metadata(kit), disc_hint)
                         expected = module.output_files(profile)
                         if set(layout) != set(expected):
                             raise InstallerError('The 2.12 layout plan differs from the identity profile.')
