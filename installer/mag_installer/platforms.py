@@ -380,3 +380,92 @@ def grants_full_control(aces, sid):
         if kind == 'A' and trustee in names and 'IO' not in flags and rights.upper() in ('FA', 'GA', '0X1F01FF'):
             return True
     return False
+
+
+# --- Explaining Windows file errors ---------------------------------------------------------------
+
+# Windows paths are limited to MAX_PATH (260 characters with the terminating null) unless long
+# paths are turned on for the computer; the installer's own Python is long-path aware.
+WINDOWS_PATH_LIMIT = 259
+LONG_PATHS_STEPS = ('To allow longer paths instead, turn on Windows long paths: in PowerShell run as administrator, '
+                    'New-ItemProperty -Path "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\FileSystem" -Name '
+                    'LongPathsEnabled -Value 1 -PropertyType DWORD -Force, then start the installer again.')
+
+
+def long_paths_enabled():
+    """Whether this computer allows paths beyond MAX_PATH (always true off Windows)."""
+    if os.name != 'nt':
+        return True
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r'SYSTEM\CurrentControlSet\Control\FileSystem') as key:
+            return winreg.QueryValueEx(key, 'LongPathsEnabled')[0] == 1
+    except OSError:
+        return False
+
+
+def path_limited():
+    """Whether this computer limits paths to WINDOWS_PATH_LIMIT characters (Windows without long paths)."""
+    return os.name == 'nt' and not long_paths_enabled()
+
+
+def check_path_room(folder, deepest, what, example):
+    """Refuse at once when folder plus its deepest relative path (deepest characters) would exceed
+    the Windows path limit, instead of failing deep inside a copy. what: the folder's role."""
+    length = len(str(folder)) + 1 + deepest
+    if length > WINDOWS_PATH_LIMIT and path_limited():
+        raise InstallerError(f'{what} {folder} is too deep for Windows: its files need paths of up to {length} characters, '
+                             f'and Windows allows {WINDOWS_PATH_LIMIT} unless long paths are turned on. Move it to (or '
+                             f'choose) a shorter folder, such as {example}. ' + LONG_PATHS_STEPS + ' Nothing was changed.')
+
+
+def owner_only_folder(path):
+    """Windows: the nearest folder at or above path whose permissions admit only SYSTEM,
+    Administrators and its owner (a protected DACL with an OWNER RIGHTS entry, as Python's
+    mkdir(mode=0o700) and tempfile make them), or None. The first other protected folder (such as
+    the user's profile folder) ends the search."""
+    if os.name != 'nt':
+        return None
+    for candidate in [Path(path), *Path(path).parents]:
+        try:
+            flags, aces = dacl_parts(folder_dacl(candidate))
+        except (OSError, InstallerError):
+            continue
+        if 'P' in flags.replace('AI', '').replace('AR', ''):
+            owner_rights = any(len(ace.split(';')) >= 6 and ace.split(';')[5] == 'OW' for ace in aces)
+            return candidate if owner_rights else None
+    return None
+
+
+def access_hint(path, windows=None):
+    """What to do when the system denied the installer access to path."""
+    if not (os.name == 'nt' if windows is None else windows):
+        return f'Your account cannot use {path}: check its permissions, or choose a folder your account owns.'
+    folder = owner_only_folder(path)
+    if folder is not None:
+        return (f'Windows denied access to {path}. Its folder {folder} admits only administrators and the account that '
+                'owns it (earlier installers made prepared 2.12 folders that way), so a file that a program run as '
+                'administrator made there (the installer, or RPCS3 decrypting) is out of reach without administrator '
+                f'rights. Fix it once from a Command Prompt run as administrator: icacls "{folder}" /reset /T /C (it gives '
+                'the folder the permissions of the folder it is in). Or delete it and Prepare 2.12 again with this '
+                'installer, running the installer and RPCS3 without administrator rights.')
+    return (f'Windows denied access to {path}. Common causes: a program run as administrator made it (run the installer '
+            'and RPCS3 the same way, without administrator rights); RPCS3 or another program still has it open (close '
+            'it); OneDrive is syncing it or keeps it online-only, or Windows Security\'s Controlled folder access keeps '
+            'the installer out of Documents or Desktop (choose a folder outside OneDrive, Documents and Desktop, such '
+            'as C:\\MAG-data).')
+
+
+def os_error_hint(error):
+    """A plain explanation of an access or path-length OSError, or ''."""
+    name = getattr(error, 'filename', None)
+    length = len(str(name)) if name else 0
+    winerror = getattr(error, 'winerror', None)
+    if winerror == 206 or error.errno == errno.ENAMETOOLONG or (
+            winerror in (2, 3) and length > WINDOWS_PATH_LIMIT and path_limited()):
+        return (f'The path is too long for Windows ({length} characters; Windows allows {WINDOWS_PATH_LIMIT} unless long '
+                'paths are turned on): ' + str(name) + '. Move the folders involved to shorter locations, such as '
+                'C:\\MAG and C:\\MAG-2.12-data. ' + LONG_PATHS_STEPS)
+    if isinstance(error, PermissionError) and name:
+        return access_hint(name)
+    return ''

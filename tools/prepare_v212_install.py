@@ -1,10 +1,13 @@
 """Assemble/verify an offline BCUS98110 disc 2.12 data layout; never boot a game."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
+import secrets
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -214,6 +217,35 @@ def verify(root, profile):
     return receipt
 
 
+@contextmanager
+def staging_directory(prefix, parent):
+    """tempfile.TemporaryDirectory in parent, except that on Windows the folder inherits parent's
+    permissions. Python 3.12.4 and later make mkdtemp's folder admit only SYSTEM, Administrators
+    and its owner, and the installation renamed out of it keeps that: a program later run with
+    other rights (RPCS3 as administrator, or the installer without) then cannot use its files."""
+    if os.name != 'nt':
+        with tempfile.TemporaryDirectory(prefix=prefix, dir=parent) as path:
+            yield path
+        return
+    for _ in range(100):
+        path = Path(parent) / (prefix + secrets.token_hex(8))
+        try:
+            path.mkdir()
+            break
+        except FileExistsError:
+            continue
+    else:
+        raise FileExistsError(f'No unused staging folder name in {parent}')
+    try:
+        yield str(path)
+    finally:
+        def writable(function, name, *_error):
+            os.chmod(name, stat.S_IWRITE | stat.S_IREAD)  # Windows refuses to delete read-only files
+            function(name)
+        if path.exists():
+            shutil.rmtree(path, **({'onexc': writable} if sys.version_info >= (3, 12) else {'onerror': writable}))
+
+
 def copy_file(source, target):
     target.parent.mkdir(parents=True, exist_ok=True)
     if sys.platform == 'darwin':
@@ -264,7 +296,7 @@ def assemble(disc, patches, output, profile, *, update_tree=None, update_pkg=Non
         update_pkg = Path(update_pkg).absolute()
         check_identity(checked_file(update_pkg.parent, update_pkg.name), profile['update_pkg'])
     output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=f'.{output.name}.staging-', dir=output.parent) as scratch:
+    with staging_directory(f'.{output.name}.staging-', output.parent) as scratch:
         work = Path(scratch)
         if update_tree is None:
             print('Extracting verified update PKG offline...', file=sys.stderr)

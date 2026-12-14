@@ -351,7 +351,8 @@ def main(argv=None):
         report({'event': 'cancelled', 'message': str(exc)}, error=True)
         return 130
     except (InstallerError, OSError) as exc:
-        report({'event': 'error', 'message': str(exc)}, error=True)
+        from .ux import error_message
+        report({'event': 'error', 'message': error_message(exc)}, error=True)
         return 2
     finally:
         for signum, handler in handlers.items(): signal.signal(signum, handler)
