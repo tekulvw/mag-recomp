@@ -10,6 +10,8 @@ import errno
 import os
 from pathlib import Path
 import re
+import secrets
+import shutil
 import stat
 import sys
 import tempfile
@@ -78,17 +80,19 @@ class PreparedFolderPermissionTests(unittest.TestCase):
     def test_an_owner_only_folder_is_found_and_named(self):
         if sys.version_info < (3, 12, 4):
             self.skipTest('This Python ignores mkdir modes on Windows')
-        with tempfile.TemporaryDirectory() as temp:
-            plain = Path(temp) / 'plain'
-            plain.mkdir()
-            self.assertIsNone(platforms.owner_only_folder(plain))
-            strict = plain / 'MAG-2.12-data-decrypted'
-            strict.mkdir(mode=0o700)  # as earlier installers made it
-            (strict / 'USRDIR').mkdir()
-            (strict / 'USRDIR/EBOOT.elf').write_bytes(b'x')
-            self.assertEqual(platforms.owner_only_folder(strict / 'USRDIR/EBOOT.elf'), strict)
-            hint = platforms.access_hint(strict / 'USRDIR/EBOOT.elf')
-            self.assertIn(f'icacls "{strict}" /reset /T /C', hint)
+        # tempfile's own folders are owner-only too: start from one made with default permissions,
+        # in the user's temporary folder, which inherits from the profile.
+        plain = Path(tempfile.gettempdir()) / ('mag-acl-' + secrets.token_hex(6))
+        plain.mkdir()
+        self.addCleanup(shutil.rmtree, plain, ignore_errors=True)
+        self.assertIsNone(platforms.owner_only_folder(plain))
+        strict = plain / 'MAG-2.12-data-decrypted'
+        strict.mkdir(mode=0o700)  # as earlier installers made it
+        (strict / 'USRDIR').mkdir()
+        (strict / 'USRDIR/EBOOT.elf').write_bytes(b'x')
+        self.assertEqual(platforms.owner_only_folder(strict / 'USRDIR/EBOOT.elf'), strict)
+        hint = platforms.access_hint(strict / 'USRDIR/EBOOT.elf')
+        self.assertIn(f'icacls "{strict}" /reset /T /C', hint)
 
     def test_long_path_setting_reads(self):
         self.assertIsInstance(platforms.long_paths_enabled(), bool)
@@ -109,7 +113,7 @@ class FolderRouteTests(unittest.TestCase):
 
 class ExplanationTests(unittest.TestCase):
     def test_an_owner_only_folder_gets_the_exact_repair(self):
-        folder = Path('C:/Users/player/MAG-2.12-data-decrypted')
+        folder = Path('D:/Games/MAG-2.12-data-decrypted')
         with patch.object(platforms, 'owner_only_folder', return_value=folder):
             hint = platforms.access_hint(folder / 'USRDIR/EBOOT.elf', windows=True)
         self.assertIn(f'icacls "{folder}" /reset /T /C', hint)
@@ -117,7 +121,7 @@ class ExplanationTests(unittest.TestCase):
 
     def test_other_denials_name_the_likely_causes(self):
         with patch.object(platforms, 'owner_only_folder', return_value=None):
-            hint = platforms.access_hint(Path('C:/Users/player/OneDrive/MAG-2.12-data/x'), windows=True)
+            hint = platforms.access_hint(Path('D:/OneDrive/MAG-2.12-data/x'), windows=True)
         for cause in ('administrator', 'RPCS3', 'OneDrive', 'Controlled folder access'):
             self.assertIn(cause, hint)
 
