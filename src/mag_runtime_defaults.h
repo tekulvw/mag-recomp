@@ -144,6 +144,15 @@ inline int mag_apply_runtime_defaults()
              // clean, every run exited normally. SPURS_JOB_FAST=0 restores the original
              // path (docs/ps3recomp-flags.md).
              Setting{"SPURS_JOB_FAST", "1"},
+             // An SPU transfer that lands the awaited value in a held label wakes the
+             // FIFO walker at once. Acts only with GCM_SEMA_ACQUIRE=1, the 2.12 default
+             // above; it does not change what an acquire waits for. Windows, RTX 5090,
+             // both arms GCM_SEMA_STATS=1, interleaved: 256-bot Domination +11% on
+             // same-map pairs (canal 61.5-62.1 to 68.4-68.8 fps; unalaska 66.7 to 74.2,
+             // 3 vs 8 runs), Training +5.2% and +2.7% (101.5 to 106.7, 100.9 to 103.6);
+             // p99 and MAG CPU level, 0 acquires timed out, no MLAA tiles.
+             // GCM_SEMA_KICK=0 restores the original path (docs/ps3recomp-flags.md).
+             Setting{"GCM_SEMA_KICK", "1"},
 #endif
 #if defined(_WIN32) || defined(__linux__)
              // The lifted SPU code (policy and streamed jobs, lifted with

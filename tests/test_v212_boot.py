@@ -79,6 +79,34 @@ class V212BootTests(unittest.TestCase):
             result=subprocess.run([str(binary)],env={**env,'SPURS_JOB_FAST':'0'},check=True,capture_output=True,text=True)
             self.assertEqual(result.stdout.strip(),'0')
 
+    def test_v212_windows_wakes_the_walker_on_spu_label_writes(self):
+        """GCM_SEMA_KICK, measured on Windows 2.12 and macOS 2.12 (docs/ps3recomp-flags.md); v1.0 and Linux keep it off."""
+        import re
+        text=(ROOT/'src/mag_runtime_defaults.h').read_text()
+        blocks=re.findall(r'#if defined\(MAG_RETAIL_V212\) && defined\(_WIN32\)\n(.*?)#endif', text, re.S)
+        found=dict(item for block in blocks for item in re.findall(r'Setting\{"([A-Z0-9_]+)", "([^"]*)"\}', block))
+        self.assertEqual(found.get('GCM_SEMA_KICK'),'1')
+        keys=('GCM_SEMA_ACQUIRE','GCM_SEMA_KICK')
+        on_v212='1' if os.name=='nt' or sys.platform=='darwin' else '<unset>'
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); source=root/'kick.cpp'; binary=root/'kick'
+            source.write_text('#include "mag_runtime_defaults.h"\n#include <cstdio>\n'
+                'int main() { if (mag_apply_runtime_defaults()) return 2;\n'
+                'for (auto key : {' + ','.join('"'+key+'"' for key in keys) + '}) {'
+                ' const char* value=getenv(key); std::printf("%s=%s\\n",key,value?value:"<unset>"); } }\n')
+            env={key:value for key,value in os.environ.items() if key not in keys}
+            # The kick acts only with the acquire wait, which every 2.12 host sets.
+            for defines,expected in (([],['GCM_SEMA_ACQUIRE=<unset>','GCM_SEMA_KICK=<unset>']),
+                                     (['-DMAG_RETAIL_V212=1'],['GCM_SEMA_ACQUIRE=1','GCM_SEMA_KICK='+on_v212])):
+                with self.subTest(defines=defines):
+                    subprocess.run(['clang++','-std=c++17','-Wall','-Wextra','-Werror',*defines,'-I',str(ROOT/'src'),
+                        str(source),'-o',str(binary)],check=True,capture_output=True)
+                    result=subprocess.run([str(binary)],env=env,check=True,capture_output=True,text=True)
+                    self.assertEqual(result.stdout.splitlines(),expected)
+            # GCM_SEMA_KICK=0 restores the original path and leaves the acquire wait on.
+            result=subprocess.run([str(binary)],env={**env,'GCM_SEMA_KICK':'0'},check=True,capture_output=True,text=True)
+            self.assertEqual(result.stdout.splitlines(),['GCM_SEMA_ACQUIRE=1','GCM_SEMA_KICK=0'])
+
     def test_v212_macos_takes_the_measured_runtime_speedups(self):
         """The macOS 2.12 A/B set (docs/ps3recomp-flags.md); v1.0 macOS and other 2.12 hosts are unchanged."""
         import re
@@ -97,16 +125,19 @@ class V212BootTests(unittest.TestCase):
         other=block('defined(_WIN32) || defined(__linux__)')
         self.assertEqual({key:other.get(key) for key in spu_rsx},{key:mac[key] for key in spu_rsx})
         self.assertFalse(set(keys)&set(block('defined(__APPLE__)')))
-        self.assertEqual(len(re.findall(r'Setting\{"GCM_SEMA_KICK"', text)),1)
+        # Once for macOS, once for Windows (test_v212_windows_wakes_the_walker_on_spu_label_writes).
+        self.assertEqual(len(re.findall(r'Setting\{"GCM_SEMA_KICK"', text)),2)
         # GCM_SEMA_KICK acts only with the 2.12 acquire wait, set on every 2.12 host.
         self.assertEqual(block('defined(MAG_RETAIL_V212)').get('GCM_SEMA_ACQUIRE'),'1')
         if sys.platform=='darwin':
             host_v1={key:'<unset>' for key in keys}
             host_v212={key:'1' for key in keys}
         else:
-            # Windows and Linux already set the six; only Windows 2.12 takes SPURS_JOB_FAST.
+            # Windows and Linux already set the six; only Windows 2.12 takes SPURS_JOB_FAST
+            # and GCM_SEMA_KICK.
             host_v1={key:('1' if key in spu_rsx else '<unset>') for key in keys}
-            host_v212=dict(host_v1,SPURS_JOB_FAST='1' if os.name=='nt' else '<unset>')
+            on_windows='1' if os.name=='nt' else '<unset>'
+            host_v212=dict(host_v1,SPURS_JOB_FAST=on_windows,GCM_SEMA_KICK=on_windows)
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp); source=root/'macset.cpp'; binary=root/'macset'
             source.write_text('#include "mag_runtime_defaults.h"\n#include <cstdio>\n'

@@ -1000,6 +1000,18 @@ thread, and MAG used about 7% less CPU (about 0.4 cores); SPURS coordinator wake
 the original path (measurements in
 [ps3recomp-flags.md](ps3recomp-flags.md#compiled-runtime-defaults)).
 
+## RSX walker kick
+
+Windows 2.12 builds also default to `GCM_SEMA_KICK=1`; macOS 2.12 builds set it too
+([macOS defaults](#macos-defaults)). An SPU write that lands the awaited value in a label the RSX
+holds at an acquire wakes the FIFO walker at once; it acts only with the 2.12
+`GCM_SEMA_ACQUIRE=1` and does not change what an acquire waits for. In interleaved Windows A/Bs
+on an RTX 5090, 256-bot Domination ran about 11% faster on same-map pairs (Canal 61.5-62.1 to
+68.4-68.8 fps, Unalaska 66.7 to 74.2) and Training 2.7-5.2% faster, with p99 and CPU level,
+0 acquire timeouts and no MLAA tiles. Linux and v1.0 builds keep the runtime default.
+`GCM_SEMA_KICK=0` restores the original path, packaged engines included (measurements in
+[ps3recomp-flags.md](ps3recomp-flags.md#windows-retail-212-semaphore-kick-ab)).
+
 ## macOS defaults
 
 macOS 2.12 builds alone also default to the SPU, SPURS and RSX switches Windows and Linux
