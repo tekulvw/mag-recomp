@@ -26,7 +26,11 @@ TARGET = 'retail-v2.12'
 # four (installer/mag_installer/native_recipe.py, wws_job_lift.py --merge-chunks --static-indirect),
 # the WWS policy with register promotion and inline channels (engine_spu_lift.py), and embedded SPU
 # ELFs with none. `v1` selects that set; a name adds one, `-name` removes one, `none` clears them.
-LIFT_OPTIONS = ('promote-regs', 'inline-channels', 'merge-chunks', 'static-indirect')
+V1_LIFT_OPTIONS = ('promote-regs', 'inline-channels', 'merge-chunks', 'static-indirect')
+# Further opt-in options v1.0 does not use (yet). `const-indirect` (fork #223) lifts a constant-target
+# indirect branch, as in the interrupt window around every DMA wait (`ila $rX,next ; bid $rX`), as a
+# direct one; it needs a runtime pin with that lifter option.
+LIFT_OPTIONS = V1_LIFT_OPTIONS + ('const-indirect',)
 KIND_OPTIONS = {'raw_wws': frozenset(LIFT_OPTIONS),
                 'known_policy': frozenset({'promote-regs', 'inline-channels'}),
                 'embedded_elf': frozenset()}
@@ -57,7 +61,7 @@ def parse_lift_options(spec):
                 selected.clear()
             continue
         if token == 'v1':
-            selected.update(LIFT_OPTIONS)
+            selected.update(V1_LIFT_OPTIONS)
         elif token in LIFT_OPTIONS:
             selected.add(token)
         elif token.startswith('-') and token[1:] in LIFT_OPTIONS:

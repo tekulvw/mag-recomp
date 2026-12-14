@@ -37,7 +37,8 @@ IMAGES = (('EBOOT', 'EBOOT.BIN', 'eboot_elf', 'EBOOT.elf'),
 # "SPU lift options"). Default v1, the options the v1.0 build lifts its SPU code with: Windows
 # Training +40% and 256-bot Domination +18% to +37% (same doc). v212_spu_lift (MAG_V212_SPU_LIFT in
 # the installer's environment) selects others; none restores the preparation without them.
-SPU_LIFT_OPTIONS = ('promote-regs', 'inline-channels', 'merge-chunks', 'static-indirect')
+# const-indirect is not in v1 (the default): an opt-in for A/B builds (v212_spu_prepare.py).
+SPU_LIFT_OPTIONS = ('promote-regs', 'inline-channels', 'merge-chunks', 'static-indirect', 'const-indirect')
 DEFAULT_SPU_LIFT = 'v1'
 _SPU_LIFT_TOKEN = '(?:v1|none|-?(?:' + '|'.join(SPU_LIFT_OPTIONS) + '))'
 
