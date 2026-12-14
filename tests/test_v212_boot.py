@@ -2,6 +2,7 @@ from pathlib import Path
 import shutil
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -52,21 +53,23 @@ class V212BootTests(unittest.TestCase):
             self.assertEqual(result.stdout.splitlines(),['GCM_SEMA_ACQUIRE=0','GCM_SEMA_ACQUIRE_MS=0'])
 
     def test_v212_windows_alone_takes_the_fast_spurs_job_bookkeeping(self):
-        """Measured on Windows 2.12 only (docs/ps3recomp-flags.md); v1.0 and other hosts keep the runtime default."""
+        """Measured on Windows 2.12 (and macOS 2.12, with its own set); v1.0 and Linux keep the runtime default."""
         import re
         text=(ROOT/'src/mag_runtime_defaults.h').read_text()
         blocks=re.findall(r'#if defined\(MAG_RETAIL_V212\) && defined\(_WIN32\)\n(.*?)#endif', text, re.S)
         found=dict(item for block in blocks for item in re.findall(r'Setting\{"([A-Z0-9_]+)", "([^"]*)"\}', block))
         self.assertEqual(found.get('SPURS_JOB_FAST'),'1')
-        self.assertEqual(len(re.findall(r'Setting\{"SPURS_JOB_FAST"', text)),1)
+        # Once for Windows, once for macOS (test_v212_macos_takes_the_measured_runtime_speedups).
+        self.assertEqual(len(re.findall(r'Setting\{"SPURS_JOB_FAST"', text)),2)
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp); source=root/'jobfast.cpp'; binary=root/'jobfast'
             source.write_text('#include "mag_runtime_defaults.h"\n#include <cstdio>\n'
                 'int main() { if (mag_apply_runtime_defaults()) return 2;\n'
                 ' const char* value=getenv("SPURS_JOB_FAST"); std::printf("%s\\n",value?value:"<unset>"); }\n')
             env={key:value for key,value in os.environ.items() if key!='SPURS_JOB_FAST'}
-            on_windows='1' if os.name=='nt' else '<unset>'
-            for defines,expected in (([],'<unset>'),(['-DMAG_RETAIL_V212=1'],on_windows)):
+            # Windows, and macOS with its own measured set; Linux keeps the runtime default.
+            on_v212='1' if os.name=='nt' or sys.platform=='darwin' else '<unset>'
+            for defines,expected in (([],'<unset>'),(['-DMAG_RETAIL_V212=1'],on_v212)):
                 with self.subTest(defines=defines):
                     subprocess.run(['clang++','-std=c++17','-Wall','-Wextra','-Werror',*defines,'-I',str(ROOT/'src'),
                         str(source),'-o',str(binary)],check=True,capture_output=True)
@@ -75,6 +78,54 @@ class V212BootTests(unittest.TestCase):
             # SPURS_JOB_FAST=0 restores the original path.
             result=subprocess.run([str(binary)],env={**env,'SPURS_JOB_FAST':'0'},check=True,capture_output=True,text=True)
             self.assertEqual(result.stdout.strip(),'0')
+
+    def test_v212_macos_takes_the_measured_runtime_speedups(self):
+        """The macOS 2.12 A/B set (docs/ps3recomp-flags.md); v1.0 macOS and other 2.12 hosts are unchanged."""
+        import re
+        text=(ROOT/'src/mag_runtime_defaults.h').read_text()
+        spu_rsx=('PS3RECOMP_SPU_CHANNEL_INLINE','PS3RECOMP_SPU_IB_FAST','PS3RECOMP_SPURS_NATIVE_PM',
+                 'PS3RECOMP_RSX_PIPELINE_REUSE','PS3RECOMP_RSX_VERTEX_SIMD','PS3RECOMP_RSX_VS_CONSTANT_ROWS')
+        keys=spu_rsx+('SPURS_JOB_FAST','GCM_SEMA_KICK')
+        def block(condition):
+            found={}
+            for body in re.findall(r'#if '+re.escape(condition)+r'\n(.*?)#endif', text, re.S):
+                found.update(re.findall(r'Setting\{"([A-Z0-9_]+)", "([^"]*)"\}', body))
+            return found
+        mac=block('defined(MAG_RETAIL_V212) && defined(__APPLE__)')
+        self.assertEqual(mac,{key:'1' for key in keys})
+        # The same values as the Windows/Linux defaults, and nowhere else for v1.0 macOS.
+        other=block('defined(_WIN32) || defined(__linux__)')
+        self.assertEqual({key:other.get(key) for key in spu_rsx},{key:mac[key] for key in spu_rsx})
+        self.assertFalse(set(keys)&set(block('defined(__APPLE__)')))
+        self.assertEqual(len(re.findall(r'Setting\{"GCM_SEMA_KICK"', text)),1)
+        # GCM_SEMA_KICK acts only with the 2.12 acquire wait, set on every 2.12 host.
+        self.assertEqual(block('defined(MAG_RETAIL_V212)').get('GCM_SEMA_ACQUIRE'),'1')
+        if sys.platform=='darwin':
+            host_v1={key:'<unset>' for key in keys}
+            host_v212={key:'1' for key in keys}
+        else:
+            # Windows and Linux already set the six; only Windows 2.12 takes SPURS_JOB_FAST.
+            host_v1={key:('1' if key in spu_rsx else '<unset>') for key in keys}
+            host_v212=dict(host_v1,SPURS_JOB_FAST='1' if os.name=='nt' else '<unset>')
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); source=root/'macset.cpp'; binary=root/'macset'
+            source.write_text('#include "mag_runtime_defaults.h"\n#include <cstdio>\n'
+                'int main() { if (mag_apply_runtime_defaults()) return 2;\n'
+                'for (auto key : {' + ','.join('"'+key+'"' for key in keys) + '}) {'
+                ' const char* value=getenv(key); std::printf("%s=%s\\n",key,value?value:"<unset>"); } }\n')
+            env={key:value for key,value in os.environ.items() if key not in keys and key!='GCM_SEMA_ACQUIRE'}
+            for defines,expected in (([],host_v1),(['-DMAG_RETAIL_V212=1'],host_v212)):
+                with self.subTest(defines=defines):
+                    subprocess.run(['clang++','-std=c++17','-Wall','-Wextra','-Werror',*defines,'-I',str(ROOT/'src'),
+                        str(source),'-o',str(binary)],check=True,capture_output=True)
+                    result=subprocess.run([str(binary)],env=env,check=True,capture_output=True,text=True)
+                    self.assertEqual(result.stdout.splitlines(),[key+'='+value for key,value in expected.items()])
+            # Each NAME=0 restores its original path on its own; the others keep their default.
+            for key in keys:
+                with self.subTest(off=key):
+                    result=subprocess.run([str(binary)],env={**env,key:'0'},check=True,capture_output=True,text=True)
+                    self.assertEqual(result.stdout.splitlines(),
+                        [name+'='+('0' if name==key else value) for name,value in host_v212.items()])
 
     def test_explicit_mounts_select_update_metadata_and_missing_roots_fail(self):
         with tempfile.TemporaryDirectory() as tmp:

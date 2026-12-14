@@ -993,12 +993,28 @@ mid-flight and showed misplaced 128x128 tiles (measurement and opt-out
 ## SPURS job bookkeeping
 
 Windows 2.12 builds also default to `SPURS_JOB_FAST=1`, the native job manager's lighter
-per-job bookkeeping (fork #222). In an interleaved Windows A/B against the switch unset,
+per-job bookkeeping (fork #222); macOS 2.12 builds set it too ([macOS defaults](#macos-defaults)). In an interleaved Windows A/B against the switch unset,
 the frame rate was level in Training and 256-bot Domination, which are bound by the main
 thread, and MAG used about 7% less CPU (about 0.4 cores); SPURS coordinator wakes fell from
-711k/s to 62k/s. Only Windows is measured, so other hosts and v1.0 builds keep the runtime
-default. `SPURS_JOB_FAST=0` restores the original path (measurements in
+711k/s to 62k/s. Linux and v1.0 builds keep the runtime default. `SPURS_JOB_FAST=0` restores
+the original path (measurements in
 [ps3recomp-flags.md](ps3recomp-flags.md#compiled-runtime-defaults)).
+
+## macOS defaults
+
+macOS 2.12 builds alone also default to the SPU, SPURS and RSX switches Windows and Linux
+already set (`PS3RECOMP_SPU_CHANNEL_INLINE`, `PS3RECOMP_SPU_IB_FAST`,
+`PS3RECOMP_SPURS_NATIVE_PM`, `PS3RECOMP_RSX_PIPELINE_REUSE`, `PS3RECOMP_RSX_VERTEX_SIMD`,
+`PS3RECOMP_RSX_VS_CONSTANT_ROWS`), plus `SPURS_JOB_FAST=1` and `GCM_SEMA_KICK=1` (an SPU write
+of an awaited label wakes the RSX walker; it acts only with the 2.12 `GCM_SEMA_ACQUIRE=1`).
+In an interleaved Training A/B on an M4 Pro, the eight together against none ran 56.29 against
+52.67 fps (+6.9%, ahead in every round), p99 27.9 against 29.1 ms, 1 frame over 50 ms against 37,
+and MAG used 3.75 cores against 4.21. Alone, the native job manager cost 2.0%; with
+`SPURS_JOB_FAST=1` it gained 0.6% and cut CPU by 9%, so 2.12 macOS sets it only together with
+that switch. v1.0 macOS builds set none of the eight and keep the native job manager off (-5.6%
+there). Each `NAME=0` restores its original path in an engine launched directly; the packaged
+player starts the engine from an empty environment. Per-switch results are in
+[ps3recomp-flags.md](ps3recomp-flags.md#macos-retail-212-ab).
 
 ## Ported extensions
 
