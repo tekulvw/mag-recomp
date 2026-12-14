@@ -451,8 +451,11 @@ class PlayerBuildTests(unittest.TestCase):
 
     def test_v212_spu_lift_default_and_explicit_selection(self):
         settings = self.v212_route({}, 'windows-x86_64')
-        self.assertNotIn('v212_spu_lift', settings)  # the recipe's default (v1) applies
+        self.assertNotIn('v212_spu_lift', settings)  # the recipe's default (v1,const-indirect) applies
         self.assertNotIn('v212_spu_lift', settings['build_options'])
+        settings = self.v212_route({'MAG_V212_SPU_LIFT': 'v1'}, 'windows-x86_64')
+        self.assertEqual(settings['v212_spu_lift'], 'v1')  # explicit v1: without const-indirect, kept
+        self.assertEqual(settings['build_options']['v212_spu_lift'], 'v1')
         settings = self.v212_route({'MAG_V212_SPU_LIFT': 'none'}, 'windows-x86_64')
         self.assertEqual(settings['v212_spu_lift'], 'none')
         self.assertEqual(settings['build_options']['v212_spu_lift'], 'none')

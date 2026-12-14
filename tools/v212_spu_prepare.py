@@ -29,9 +29,10 @@ SDK_ROLE = 'runtime-v212'
 # the WWS policy with register promotion and inline channels (engine_spu_lift.py), and embedded SPU
 # ELFs with none. `v1` selects that set; a name adds one, `-name` removes one, `none` clears them.
 V1_LIFT_OPTIONS = ('promote-regs', 'inline-channels', 'merge-chunks', 'static-indirect')
-# Further opt-in options v1.0 does not use (yet). `const-indirect` (fork #223) lifts a constant-target
-# indirect branch, as in the interrupt window around every DMA wait (`ila $rX,next ; bid $rX`), as a
-# direct one; it needs a runtime pin with that lifter option.
+# Further options v1.0 does not use (yet), outside `v1`. `const-indirect` (fork #223) lifts a
+# constant-target indirect branch, as in the interrupt window around every DMA wait
+# (`ila $rX,next ; bid $rX`), as a direct one; it needs a runtime pin with that lifter option. The
+# installer's 2.12 builds select it with `v1` by default (native_v212.DEFAULT_SPU_LIFT).
 LIFT_OPTIONS = V1_LIFT_OPTIONS + ('const-indirect',)
 KIND_OPTIONS = {'raw_wws': frozenset(LIFT_OPTIONS),
                 'known_policy': frozenset({'promote-regs', 'inline-channels'}),
