@@ -336,12 +336,40 @@ def _retry_status(build, output, binding):
         raise InstallerError('Unknown files or symlinks in the build folder; existing files are preserved.')
     # Stage directories are renamed intact, so their legitimate SDK/tool symlinks
     # are never followed. Log destinations, which we write into, must be ordinary.
-    if any(p.is_symlink() for p in (build / 'logs').rglob('*')):
+    if _logs_hold_links(build / 'logs'):
         raise InstallerError('Retry logs contain symlinks; existing files are preserved.')
     return status
 
 
-def _prepare_retry(build, status, token):
+def _logs_hold_links(logs):
+    """Whether the build logs hold a link where a retry writes. A failed attempt's kept build files
+    (logs/attempts/<n>/<stage>) can hold hundreds of thousands of files and their own SDK links; a
+    retry writes only into their logs/ folder, so only that is walked there."""
+    if logs.is_symlink():
+        return True
+    pending = [(logs, ())] if logs.is_dir() else []
+    while pending:
+        folder, parts = pending.pop()
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                path = Path(entry.path)
+                if entry.is_symlink() or getattr(os.path, 'isjunction', lambda _p: False)(path):
+                    return True
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+                inner = (*parts, entry.name)
+                if len(inner) == 3 and inner[0] == 'attempts' and entry.name in (*BUILD_STAGES, 'managed-tools'):
+                    kept = path / 'logs'
+                    if kept.is_symlink():
+                        return True
+                    if kept.is_dir():
+                        pending.append((kept, (*inner, 'logs')))
+                    continue
+                pending.append((path, inner))
+    return False
+
+
+def _prepare_retry(build, status, token, events=None):
     """Retain diagnostics, and move the failed attempt's journal-owned scratch roots
     beside its journal (keeping its output) instead of deleting them.
 
@@ -350,11 +378,19 @@ def _prepare_retry(build, status, token):
     """
     native_lock = build / '.build-work.native-lock'
     with (_exclusive_lock(native_lock, True) if native_lock.exists() else nullcontext()):
-        _clean_retry_scratch(build, status, token)
+        _clean_retry_scratch(build, status, token, events or (lambda event: None))
 
 
-def _clean_retry_scratch(build, status, token):
+def _in_use(action, path, error, build):
+    from .platforms import in_use_message
+    return InstallerError(in_use_message(action, path, error, (build,)))
+
+
+def _clean_retry_scratch(build, status, token, events=lambda event: None):
+    from .platforms import move_directory, remove_tree
     attempt = build / 'logs' / 'attempts' / str(status['attempt'])
+    events({'event': 'retry-cleanup', 'path': str(attempt),
+            'message': f'Setting the failed attempt\'s build files aside in {attempt}'})
     attempt.mkdir(parents=True, exist_ok=True)
     prior = attempt / 'build.json'
     if not prior.exists():
@@ -387,10 +423,11 @@ def _clean_retry_scratch(build, status, token):
             for entry in kept.iterdir():
                 if entry.name == 'logs':
                     continue
-                if entry.is_dir() and not entry.is_symlink():
-                    shutil.rmtree(entry)
-                else:
-                    entry.unlink()
+                token.check()
+                try:
+                    remove_tree(entry)
+                except OSError as exc:
+                    raise _in_use(f'remove an older attempt\'s build files ({kept})', entry, exc, build) from exc
     for name in stages:
         token.check()
         stage = build / name
@@ -406,12 +443,18 @@ def _clean_retry_scratch(build, status, token):
         # and tool symlinks are never followed) beside that attempt's journal.
         kept = attempt / name
         if not kept.exists():
-            stage.rename(kept)
+            try:
+                move_directory(stage, kept)
+            except OSError as exc:
+                raise _in_use(f'move {stage} to {kept}', stage, exc, build) from exc
             continue
         # An interrupted earlier cleanup already kept a copy: keep its logs too.
         if logs.is_dir() and not logs.is_symlink():
             shutil.copytree(logs, kept / 'logs', dirs_exist_ok=True)
-        shutil.rmtree(stage)
+        try:
+            remove_tree(stage)
+        except OSError as exc:
+            raise _in_use(f'remove {stage} (its logs are kept in {kept})', stage, exc, build) from exc
     for name in ('build-settings.json', 'build.pending', 'build-settings.pending'):
         path = build / name
         if path.exists():
@@ -684,7 +727,7 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
         checking_inputs = False
         try:
             if recovering:
-                _prepare_retry(build, status, token)
+                _prepare_retry(build, status, token, events)
                 status.update(state='building', attempt=status['attempt'] + 1, binding=binding)
                 retry_prepared = True
             if voice:
@@ -1097,17 +1140,24 @@ def _archive_build(build, status, token):
     folder.mkdir(parents=True, exist_ok=True)
     if not (folder / 'build.json').exists():
         _write_json(folder / 'build.json', status)
+    from .platforms import move_directory
     for stage in ('build-work', 'managed-tools'):
         logs = build / stage / 'logs'
         if logs.is_dir() and not logs.is_symlink() and not (folder / stage).exists():
-            logs.rename(folder / stage)
+            try:
+                move_directory(logs, folder / stage)
+            except OSError as exc:
+                raise _in_use(f'move {logs} to {folder / stage}', logs, exc, build) from exc
     for name in ('build-settings.json',):
         if (build / name).is_file() and not (folder / name).exists():
             shutil.copy2(build / name, folder / name)
     for name in updating.WORKSPACE_STAGES:
         token.check()
         if (build / name).exists():
-            updating._remove(build / name)
+            try:
+                updating._remove(build / name)
+            except OSError as exc:
+                raise _in_use(f'remove the earlier build\'s {name} folder', build / name, exc, build) from exc
     for name in updating.WORKSPACE_FILES:
         if (build / name).exists():
             (build / name).unlink()
