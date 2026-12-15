@@ -2,6 +2,8 @@
 set(MAG_RETAIL_TARGET "retail-v1.0" CACHE STRING "Retail build target")
 set_property(CACHE MAG_RETAIL_TARGET PROPERTY STRINGS retail-v1.0 retail-v2.12)
 option(MAG_V212_EXPERIMENTAL_BUILD "Permit the isolated unverified 2.12 native build" OFF)
+option(MAG_V212_RENDER_ADAPTER_LAB
+    "Lab only: admit the render frontend and its observer adapter on retail 2.12 to qualify its seams" OFF)
 set(MAG_RETAIL_V212 FALSE)
 if(NOT MAG_RETAIL_TARGET STREQUAL "retail-v1.0" AND NOT MAG_RETAIL_TARGET STREQUAL "retail-v2.12")
     message(FATAL_ERROR "MAG_RETAIL_TARGET must be retail-v1.0 or retail-v2.12")
@@ -22,6 +24,9 @@ function(mag_v212_require_hdd_overlay sdk)
         message(FATAL_ERROR "Retail 2.12 portable settings require reviewed SDK HDD file overlay version 1")
     endif()
 endfunction()
+if(MAG_V212_RENDER_ADAPTER_LAB AND NOT MAG_RETAIL_TARGET STREQUAL "retail-v2.12")
+    message(FATAL_ERROR "MAG_V212_RENDER_ADAPTER_LAB applies only to MAG_RETAIL_TARGET=retail-v2.12")
+endif()
 if(MAG_RETAIL_TARGET STREQUAL "retail-v2.12")
     if(NOT MAG_V212_EXPERIMENTAL_BUILD)
         message(FATAL_ERROR
@@ -38,10 +43,17 @@ if(MAG_RETAIL_TARGET STREQUAL "retail-v2.12")
     # MAG_NATIVE_EDGEGEOM has the 2.12 module identity (edgegeom_runtime.cpp, qualified in
     # docs/render-frontend/behavior/edge-geometry-job-v212.md) and, linked, runs by default as on
     # v1.0 (MAG_NATIVE_EDGEGEOM=0 restores the lifted job).
-    foreach(_unported MAG_RENDER_FRONTEND_RUST MAG_RENDER_FRONTEND_NATIVE MAG_RENDER_ADAPTER
-            MAG_RENDER_ADAPTER_SHADOW_VIEW MAG_RENDER_ADAPTER_COHORT MAG_RENDER_ADAPTER_UI_HANDOFF)
-        if(${_unported})
-            message(FATAL_ERROR "${_unported} is not ported to retail-v2.12")
+    # The render frontend and its adapter have a 2.12 observer seam table (tools/v212_render_hooks.py,
+    # docs/render-frontend/retail-v2.12.md) that is not yet confirmed in a game run. Only the explicit
+    # lab option admits them, to qualify that table; the UI handoff has no 2.12 seams.
+    set(_unported MAG_RENDER_ADAPTER_UI_HANDOFF)
+    if(NOT MAG_V212_RENDER_ADAPTER_LAB)
+        list(APPEND _unported MAG_RENDER_FRONTEND_RUST MAG_RENDER_FRONTEND_NATIVE MAG_RENDER_ADAPTER
+            MAG_RENDER_ADAPTER_SHADOW_VIEW MAG_RENDER_ADAPTER_COHORT)
+    endif()
+    foreach(_switch IN LISTS _unported)
+        if(${_switch})
+            message(FATAL_ERROR "${_switch} is not ported to retail-v2.12")
         endif()
     endforeach()
     if(MAG_EXTENSIONS)

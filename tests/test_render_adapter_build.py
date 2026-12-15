@@ -122,6 +122,30 @@ class RenderAdapterBuild(unittest.TestCase):
         self.assertIn('its hook bridge is not in this repository',
                       self.configure(*options, expected=1).stderr)
 
+    def record_v212(self, stages=('configuration',), tools=None, key='v212_render_adapter_hooks'):
+        from tools import v212_render_hooks
+        hooks = dict(schema_version=1, stages=list(stages), changed_outputs=['ppu_recomp_001.cpp'],
+                     tools=tools if tools is not None else
+                     {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in v212_render_hooks.tool_files()})
+        (self.recomp / 'provenance.json').write_text(json.dumps({'status': 'complete', key: hooks}))
+
+    def test_v212_reads_only_the_2_12_hook_record(self):
+        v212 = ['-DMAG_RENDER_ADAPTER=ON', '-DMAG_RETAIL_V212=ON']
+        self.record()
+        self.assertIn('tools/v212_render_hooks.py', self.configure(*v212, expected=1).stderr)
+        self.record_v212()
+        report = self.report_after(*v212)
+        self.assertIn('render-adapter-hooks-v212_render_hooks=', report['receipt'])
+        self.assertIn('MAG_RENDER_ADAPTER_CONFIGURATION=1', report['lifted'])
+        self.record_v212(tools={'tools/render_hooks/common.py': '0' * 64})
+        self.assertIn('prepared by a different', self.configure(*v212, expected=1).stderr)
+        self.record_v212(stages=('configuration',))
+        self.assertIn('without the shadow-view', self.configure(*v212, '-DMAG_RENDER_ADAPTER_SHADOW_VIEW=ON', expected=1).stderr)
+
+    def report_after(self, *options):
+        self.configure(*options)
+        return self.report()
+
     def test_option_dependencies_are_checked(self):
         for options, message in ((['-DMAG_RENDER_ADAPTER_COHORT=ON'], 'requires MAG_RENDER_ADAPTER'),
                                  (['-DMAG_RENDER_ADAPTER=ON', '-DMAG_RENDER_ADAPTER_UI_HANDOFF=ON'],

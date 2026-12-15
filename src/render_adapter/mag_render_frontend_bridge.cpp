@@ -5,6 +5,8 @@
 #include "mag_render_frontend_bridge.h"
 #include "mag_render_adapter_switch.h"
 #include "mag_render_frontend_seams.h"
+#include "mag_render_seam_trace.h"
+#include <cstdio>
 #if defined(MAG_RENDER_ADAPTER_COHORT) && MAG_RENDER_ADAPTER_COHORT
 #include "mag_render_cohort_bridge.h"
 #endif
@@ -208,6 +210,17 @@ void increment(uint64_t& counter) {
     else ++counter;
 }
 
+// Seam trace: which candidate block the helper writes its corners to. The candidates are the
+// v1.0 offset and the 2.12 one the manager's moved fields point to; a digest that changes across
+// the helper call marks the block it wrote.
+constexpr uint64_t corner_candidates[2] = {0x15b0, 0x15c0};
+uint64_t corner_digest(uint32_t manager, uint64_t offset) {
+    if (!range(uint64_t(manager) + offset, corner_bytes)) return 0;
+    uint64_t digest = 1469598103934665603ull;
+    for (uint64_t at = 0; at < corner_bytes; at += 4) digest = (digest ^ vm_read32(uint64_t(manager) + offset + at)) * 1099511628211ull;
+    return digest;
+}
+
 bool shadow_readset(ppu_context* c, MagRenderShadowCallInput& input) {
     // A corner block that is not qualified on this target declines every call.
     if (!manager_corners || !c || c->gpr[2] != engine_toc || c->lr != helper_return || c->gpr[3] > UINT32_MAX
@@ -266,6 +279,15 @@ MagRenderShadowViewStats mag_render_frontend_shadow_view_stats() noexcept {
 MagRenderShadowCornerScope::MagRenderShadowCornerScope(ppu_context* c) noexcept
     : context(c), exceptions(std::uncaught_exceptions()), host_owner(std::this_thread::get_id()) {
     if (!shadow_view_enabled || !mag_render_hooks_enabled()) return;
+    if (mag_render_seam_trace_enabled() && c && c->gpr[3] <= UINT32_MAX && !(c->gpr[3] & 15)) {
+        trace_manager = uint32_t(c->gpr[3]);
+        for (unsigned i = 0; i < 2; ++i) trace_blocks[i] = corner_digest(trace_manager, corner_candidates[i]);
+        static std::atomic<unsigned> entries{};
+        if (entries.fetch_add(1, std::memory_order_relaxed) < 32)
+            std::fprintf(stderr, "[mag-render-seam] shadow-helper lr=0x%llx r2=0x%llx r3=0x%llx r4=0x%llx\n",
+                         (unsigned long long)c->lr, (unsigned long long)c->gpr[2], (unsigned long long)c->gpr[3],
+                         (unsigned long long)c->gpr[4]);
+    }
     try {
         std::lock_guard lock(mutex);
         ensure_vm_locked();
@@ -299,6 +321,13 @@ MagRenderShadowCornerScope::MagRenderShadowCornerScope(ppu_context* c) noexcept
 }
 
 MagRenderShadowCornerScope::~MagRenderShadowCornerScope() noexcept {
+    if (trace_manager) {
+        static std::atomic<unsigned> exits{};
+        if (exits.fetch_add(1, std::memory_order_relaxed) < 32)
+            std::fprintf(stderr, "[mag-render-seam] shadow-helper manager=0x%x wrote_0x15b0=%d wrote_0x15c0=%d\n",
+                         trace_manager, corner_digest(trace_manager, corner_candidates[0]) != trace_blocks[0],
+                         corner_digest(trace_manager, corner_candidates[1]) != trace_blocks[1]);
+    }
     if (!active) return;
     try {
         std::lock_guard lock(mutex);

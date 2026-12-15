@@ -6,6 +6,8 @@
 #include "mag_render_cohort_bridge.h"
 #include "mag_render_frontend_bridge.h"
 #include "mag_render_adapter_switch.h"
+#include "mag_render_cohort_seams.h"
+#include "mag_render_seam_trace.h"
 #include "mag_render_texture_bridge.h"
 #include "mag_render_update_loop.h"
 #include "ppu_recomp.h"
@@ -28,6 +30,15 @@ uint16_t vm_read16(uint64_t);uint64_t vm_read64(uint64_t); }
 struct CellSpurs;
 extern "C" int32_t cellSpursReadyCountStore(CellSpurs*,uint32_t,uint32_t);
 namespace {
+// This build's guest identities, frame and seam registers (mag_render_cohort_seams.h).
+constexpr const MagRenderCohortSeams& S=mag_render_cohort_seams;
+constexpr bool flush_registers=S.reg_camera>=0&&S.reg_bucket>=0&&S.reg_pass>=0&&S.reg_marker>=0;
+// The flush submission's registers; only read when flush_registers holds.
+uint64_t camera_reg(const ppu_context*c){return c->gpr[S.reg_camera<0?0:S.reg_camera];}
+uint64_t bucket_reg(const ppu_context*c){return c->gpr[S.reg_bucket<0?0:S.reg_bucket];}
+uint64_t pass_reg(const ppu_context*c){return c->gpr[S.reg_pass<0?0:S.reg_pass];}
+uint64_t marker_reg(const ppu_context*c){return c->gpr[S.reg_marker<0?0:S.reg_marker];}
+bool sort_submission(uint64_t lr){for(auto v:S.sort_submit_lr)if(v&&v==lr)return true;return false;}
 static_assert(sizeof(MagRenderDepthSourceInput)==80,"Depth source ABI");
 static_assert(sizeof(MagRenderCohortResourceInput)==40&&sizeof(MagRenderCohortResourceResult)==32,"resource ABI");
 static_assert(sizeof(MagRenderCohortResourceInputV3)==56,"located resource ABI");
@@ -42,6 +53,22 @@ uint64_t serial{};
 uint64_t next(){if(serial==UINT64_MAX){stats.lost=true;return 0;}return ++serial;}
 void count(uint64_t&v){if(v==UINT64_MAX)stats.lost=true;else ++v;}
 bool range(uint64_t p,uint64_t n){const uint64_t end=ppu_vm_size?ppu_vm_size:(1ull<<32);return vm_base&&p>=0x10000&&p<end&&n<=end-p;}
+// The cohort marker base, read through its TOC slot from r2 at a root call; 0 if unreadable.
+uint32_t marker_base(uint64_t toc){const uint64_t a=uint64_t(int64_t(toc)+S.marker_slot);return toc<=UINT32_MAX&&S.marker_slot&&range(a,4)?vm_read32(a):0;}
+// The seam trace (mag_render_seam_trace.h): each cohort seam's return address, r1-r7 and, at a
+// submission, r14-r31.
+bool seam_trace_enabled()noexcept{return mag_render_seam_trace_enabled();}
+void seam_trace(MagRenderCohortRole role,const ppu_context*c)noexcept{
+ static std::atomic<unsigned> counts[16]{};const unsigned r=unsigned(role);
+ if(!seam_trace_enabled()||!c||r>=16||counts[r].fetch_add(1,std::memory_order_relaxed)>=32)return;
+ std::fprintf(stderr,"[mag-render-seam] role=%u lr=0x%llx r1=0x%llx r2=0x%llx r3=0x%llx r4=0x%llx r5=0x%llx r6=0x%llx r7=0x%llx\n",r,
+  (unsigned long long)c->lr,(unsigned long long)c->gpr[1],(unsigned long long)c->gpr[2],(unsigned long long)c->gpr[3],
+  (unsigned long long)c->gpr[4],(unsigned long long)c->gpr[5],(unsigned long long)c->gpr[6],(unsigned long long)c->gpr[7]);
+ if(role!=MagRenderCohortRole::Submit)return;
+ char line[512];int n=std::snprintf(line,sizeof line,"[mag-render-seam] role=%u lr=0x%llx callee-saved",r,(unsigned long long)c->lr);
+ for(unsigned i=14;i<32&&n>0&&unsigned(n)<sizeof line;++i)n+=std::snprintf(line+n,sizeof line-n," r%u=0x%llx",i,(unsigned long long)c->gpr[i]);
+ std::fprintf(stderr,"%s\n",line);
+}
 uint64_t queue_key(uint32_t container,uint32_t array){return uint64_t(container)<<32|array;}
 struct Allocation {uint64_t id{},vm{};uint32_t module{};};
 std::unordered_map<uint32_t,Allocation> allocations;
@@ -143,8 +170,8 @@ void capture_producer(ppu_context*c){
  std::shared_lock pin(source_gate);std::shared_ptr<Phase>phase;MagRenderProducerSourceInput input{};
  {
   std::lock_guard lock(mutex);phase=regular;
-  if(!owner(phase,c)||phase!=active_regular||!phase->open||stats.lost||c->lr!=0xd0d1c0
-     ||c->gpr[3]!=uint64_t(phase->renderer)+0x31d0||c->gpr[2]>UINT32_MAX||c->gpr[2]<0x243c
+  if(!owner(phase,c)||phase!=active_regular||!phase->open||stats.lost||!S.producer_sources||c->lr!=S.producer_lr
+     ||c->gpr[3]!=uint64_t(phase->renderer)+S.renderer_arena||c->gpr[2]>UINT32_MAX||c->gpr[2]<0x243c
      ||!range(c->gpr[3],0xbc))return;
   if(phase->producer_seen){phase->producer_bad=true;phase->producer_window=0;return;}
   phase->producer_seen=true;
@@ -171,16 +198,16 @@ void capture(ppu_context*c){
  uint32_t marker{},pass{},bucket{},source_user{},captured_job{};uint64_t captured_allocation{};
  {
   std::lock_guard lock(mutex);count(stats.arrivals);phase=main_phase;
-  if(!owner(phase,c)||phase!=active_main||!phase->open||phase->sealed||phase->joins!=3||!root.valid
-     ||root.vm!=stats.vm||root.context!=c||root.owner!=c->thread_id||c->gpr[1]!=root.sp-0x4d0
-     ||c->gpr[14]!=0||c->gpr[25]!=root.marker||c->gpr[17]!=phase->bucket||stats.lost){decline_locked();return;}
+  if(!flush_registers||!S.flush_main_type||!owner(phase,c)||phase!=active_main||!phase->open||phase->sealed||phase->joins!=3||!root.valid
+     ||root.vm!=stats.vm||root.context!=c||root.owner!=c->thread_id||c->gpr[1]!=root.sp-S.root_frame
+     ||camera_reg(c)!=0||marker_reg(c)!=root.marker||bucket_reg(c)!=phase->bucket||stats.lost){decline_locked();return;}
   for(auto n:phase->sorts)if(n!=1){decline_locked();return;}
   const auto job=c->gpr[4];auto a=job<=UINT32_MAX?allocations.find(uint32_t(job)):allocations.end();
-  if(a==allocations.end()||a->second.vm!=stats.vm||a->second.module!=0x1f6b930||!range(job,0x2a8)||vm_read32(job+0x288)!=0x1f6b930){decline_locked();return;}
+  if(a==allocations.end()||a->second.vm!=stats.vm||a->second.module!=S.flush_main_type||!range(job,0x2a8)||vm_read32(job+0x288)!=S.flush_main_type){decline_locked();return;}
   const auto header=vm_read64(job+0x280);const uint64_t command=uint32_t(header),bytes=(header>>48)&0xfff,user=vm_read32(job+0x28c);
   if(((header>>32)&0xffff)!=1||bytes!=240||user!=command+80||!range(command,bytes)||!range(user,160)
-     ||c->gpr[19]>UINT32_MAX||!range(c->gpr[19],688)||!range(phase->bucket,0x68)||uint64_t(root.marker)+0x2bb0>UINT32_MAX){decline_locked();return;}
-  marker=root.marker+0x2bb0;pass=uint32_t(c->gpr[19]);bucket=phase->bucket;source_user=uint32_t(user);
+     ||pass_reg(c)>UINT32_MAX||!range(pass_reg(c),688)||!range(phase->bucket,0x68)||uint64_t(root.marker)+S.marker_block>UINT32_MAX){decline_locked();return;}
+  marker=root.marker+S.marker_block;pass=uint32_t(pass_reg(c));bucket=phase->bucket;source_user=uint32_t(user);
   captured_job=uint32_t(job);captured_allocation=a->second.id;
   if(!range(marker,320)){decline_locked();return;}
   for(auto&t:phase->tickets){
@@ -252,7 +279,7 @@ void capture(ppu_context*c){
  MagRenderCohortResourceResult copied{};
  if(phase->producer_seen&&!phase->producer_bad&&phase->producer_window){
   // Join only the same already-qualified Regular -> Main ownership chain.
-  const uint64_t arena=uint64_t(phase->renderer)+0x31d0;
+  const uint64_t arena=uint64_t(phase->renderer)+S.renderer_arena;
   if(c->gpr[2]!=phase->producer_toc||!range(arena,0xbc)||vm_read32(arena+0xb8)!=phase->producer_bank){decline();return;}
   auto v4=input;v4.base.base.abi_version=5;v4.base.base.struct_bytes=sizeof(MagRenderCohortResourceInputV5);
   const MagRenderCohortResourceInputV5 v5{v4,phase->producer_toc,0,phase->producer_window};
@@ -278,26 +305,26 @@ void capture_depth(ppu_context*c){
  struct Attempt {uint64_t vm;bool success{};~Attempt(){std::lock_guard lock(mutex);if(stats.vm==vm&&!success)count(stats.depth_declined);}} attempt{observed_vm};
  {
   std::lock_guard lock(mutex);phase=regular;
-  if(!owner(phase,c)||phase!=active_regular||!phase->open||phase->depth_copy_active||stats.lost
+  if(!flush_registers||!S.flush_depth_type||!owner(phase,c)||phase!=active_regular||!phase->open||phase->depth_copy_active||stats.lost
      ||!depth_root.valid||depth_root.vm!=stats.vm||depth_root.context!=c||depth_root.owner!=c->thread_id
-     ||c->gpr[1]!=depth_root.sp-0x4d0||c->gpr[14]>3||c->gpr[25]!=depth_root.marker||c->gpr[17]>UINT32_MAX
+     ||c->gpr[1]!=depth_root.sp-S.root_frame||camera_reg(c)>3||marker_reg(c)!=depth_root.marker||bucket_reg(c)>UINT32_MAX
      ||phase->tickets.size()!=1)return;
-  const uint32_t camera=uint32_t(c->gpr[14]);if(phase->depth_captured&(1u<<camera))return;
+  const uint32_t camera=uint32_t(camera_reg(c));if(phase->depth_captured&(1u<<camera))return;
   for(auto n:phase->depth_sorts)if(n!=1)return;
   if(!minimap.valid||minimap.vm!=stats.vm||minimap.host!=std::this_thread::get_id()||minimap.context!=c
      ||minimap.owner!=c->thread_id||minimap.renderer!=phase->renderer||minimap.id<=phase->previous)return;
   const auto job=c->gpr[4];auto a=job<=UINT32_MAX?allocations.find(uint32_t(job)):allocations.end();
-  if(a==allocations.end()||a->second.vm!=stats.vm||a->second.module!=0x1f6ba00||!range(job,0x2a8)||vm_read32(job+0x288)!=0x1f6ba00
-     ||!range(c->gpr[19],688)||!range(c->gpr[17],0x68))return;
+  if(a==allocations.end()||a->second.vm!=stats.vm||a->second.module!=S.flush_depth_type||!range(job,0x2a8)||vm_read32(job+0x288)!=S.flush_depth_type
+     ||!range(pass_reg(c),688)||!range(bucket_reg(c),0x68))return;
   const auto header=vm_read64(job+0x280);const uint64_t command=uint32_t(header),bytes=(header>>48)&0xfff,user=vm_read32(job+0x28c);
-  const uint64_t marker=uint64_t(depth_root.marker)+0x2bb0+uint64_t(camera)*0x140;
+  const uint64_t marker=uint64_t(depth_root.marker)+S.marker_block+uint64_t(camera)*S.marker_camera_stride;
   if(((header>>32)&0xffff)!=1||bytes!=240||user!=command+80||!range(command,bytes)||!range(user,160)||!range(marker,320))return;
   dependencies=phase->tickets;dependencies.push_back(minimap.ticket);
-  for(const auto&t:phase->depth_tickets){if(t.marker!=marker+80*t.slot||t.bucket!=c->gpr[17])return;
+  for(const auto&t:phase->depth_tickets){if(t.marker!=marker+80*t.slot||t.bucket!=bucket_reg(c))return;
    for(unsigned i=0;i<4;++i)if(t.lists[i]!=vm_read32(uint64_t(t.bucket)+0x28+3*16+4*i))return;dependencies.push_back(t);}
   if(dependencies.size()!=6)return;
   input={1,sizeof input,stats.vm,next(),c->thread_id,next(),mag_render_update_current(c),camera,
-    uint32_t(c->gpr[17]),uint32_t(marker),uint32_t(c->gpr[19]),uint32_t(user),uint32_t(job),a->second.id};
+    uint32_t(bucket_reg(c)),uint32_t(marker),uint32_t(pass_reg(c)),uint32_t(user),uint32_t(job),a->second.id};
   if(!input.invocation||!input.occurrence||!input.execution_update)return;
   phase->depth_copy_active=true;phase->depth_captured|=1u<<camera;
  }
@@ -327,7 +354,8 @@ struct MagRenderCohortScope::Impl {
  ppu_context*c{};MagRenderCohortRole role;int exceptions{};uint64_t vm{},owner_id{},caller{};uint32_t entry_bucket{};std::array<uint64_t,8>args{};std::thread::id host;
  std::unique_lock<std::shared_mutex> reset_pin;
  explicit Impl(ppu_context*p,MagRenderCohortRole r):c(p),role(r),exceptions(std::uncaught_exceptions()),host(std::this_thread::get_id()){
-  if(!c)return;if(!mag_render_hooks_enabled()){c=nullptr;return;}caller=c->lr;owner_id=c->thread_id;entry_bucket=uint32_t(c->gpr[24]);for(unsigned i=0;i<8;++i)args[i]=c->gpr[i];
+  if(!c)return;if(!mag_render_hooks_enabled()){c=nullptr;return;}caller=c->lr;owner_id=c->thread_id;entry_bucket=S.reg_submit_bucket<0?0:uint32_t(c->gpr[S.reg_submit_bucket]);for(unsigned i=0;i<8;++i)args[i]=c->gpr[i];
+  seam_trace(role,c);
   if(role==MagRenderCohortRole::Reset||role==MagRenderCohortRole::ResetAll)reset_pin=std::unique_lock<std::shared_mutex>(source_gate);
   std::unique_lock<std::shared_mutex> phase_pin;
   if(role==MagRenderCohortRole::Regular||role==MagRenderCohortRole::Main)phase_pin=std::unique_lock<std::shared_mutex>(source_gate);
@@ -335,30 +363,30 @@ struct MagRenderCohortScope::Impl {
    switch(role){
    case MagRenderCohortRole::Regular:{
     auto p=std::make_shared<Phase>();p->vm=vm;p->id=next();p->previous=regular?regular->id:0;p->owner=owner_id;p->renderer=uint32_t(args[3]);p->context=c;p->host=host;p->open=true;
-    p->valid=args[3]<=UINT32_MAX&&range(args[3],0x3300)&&(!regular||!regular->open)&&((caller==0x14200&&args[2]==0x1b25b30)||(caller==0xd11834&&args[2]==0x1b94d70));
+    p->valid=args[3]<=UINT32_MAX&&range(args[3],0x3300)&&(!regular||!regular->open)&&((caller==S.regular[0].lr&&args[2]==S.regular[0].toc)||(caller==S.regular[1].lr&&args[2]==S.regular[1].toc));
     if(active_regular)active_regular->valid=false;active_regular=regular=p;break;}
    case MagRenderCohortRole::Minimap:
-    minimap_origin={c,vm,owner_id,0,0,uint32_t(args[3]),0,caller==0xded2c&&args[3]<=UINT32_MAX&&range(args[3],0x3300)};break;
+    minimap_origin={c,vm,owner_id,0,0,uint32_t(args[3]),0,mag_render_seam_lr(S.minimap_lr,caller)&&args[3]<=UINT32_MAX&&range(args[3],0x3300)};break;
    case MagRenderCohortRole::Main:{
     auto p=std::make_shared<Phase>();p->vm=vm;p->id=next();p->owner=owner_id;p->renderer=uint32_t(args[3]);p->context=c;p->host=host;p->open=true;
-    p->valid=!main_phase&&caller==0xd11714&&args[3]<=UINT32_MAX&&owner(regular,c)&&!regular->open&&regular==active_regular&&regular->renderer==p->renderer;
+    p->valid=!main_phase&&mag_render_seam_lr(S.main_lr,caller)&&args[3]<=UINT32_MAX&&owner(regular,c)&&!regular->open&&regular==active_regular&&regular->renderer==p->renderer;
     if(p->valid){p->producer_seen=regular->producer_seen;p->producer_bad=regular->producer_bad;p->producer_window=regular->producer_window;p->producer_bank=regular->producer_bank;p->producer_toc=regular->producer_toc;p->tickets=regular->tickets;if(minimap.valid&&minimap.vm==vm&&minimap.host==host&&minimap.context==c&&minimap.owner==owner_id&&minimap.renderer==p->renderer&&minimap.id>regular->previous)p->tickets.push_back(minimap.ticket);if(p->tickets.size()!=2)p->valid=false;}
     if(active_main)active_main->valid=false;active_main=main_phase=p;break;}
    case MagRenderCohortRole::DepthSort:
-    if(depth_sources_enabled())sort_source={c,uint32_t(args[5]),0,owner(regular,c)&&regular==active_regular&&regular->open&&caller==0xd0d0b8&&args[3]==3&&args[4]==0&&args[6]==1&&args[5]<=UINT32_MAX&&range(args[5],0x68),3};break;
+    if(depth_sources_enabled())sort_source={c,uint32_t(args[5]),0,owner(regular,c)&&regular==active_regular&&regular->open&&caller==S.depth_sort_lr&&args[3]==3&&args[4]==0&&args[6]==1&&args[5]<=UINT32_MAX&&range(args[5],0x68),3};break;
    case MagRenderCohortRole::DepthRoot:{
     if(!depth_sources_enabled())break;
-    const uint32_t marker=args[2]>=0x2af8&&range(args[2]-0x2af8,4)?vm_read32(args[2]-0x2af8):0;
-    depth_root={c,vm,owner_id,args[1],args[3],uint32_t(args[3])-0x31d0,marker,false};
-    depth_root.valid=owner(regular,c)&&regular==active_regular&&regular->open&&caller==0xd0c3a8&&args[6]==0&&args[7]==3
-      &&args[3]>=0x31d0&&args[3]<=UINT32_MAX&&args[1]>=0x4d0&&depth_root.renderer==regular->renderer;break;}
+    const uint32_t marker=marker_base(args[2]);
+    depth_root={c,vm,owner_id,args[1],args[3],uint32_t(args[3])-S.renderer_arena,marker,false};
+    depth_root.valid=owner(regular,c)&&regular==active_regular&&regular->open&&caller==S.depth_root_lr&&args[6]==0&&args[7]==3
+      &&args[3]>=S.renderer_arena&&args[3]<=UINT32_MAX&&args[1]>=S.root_frame&&depth_root.renderer==regular->renderer;break;}
    case MagRenderCohortRole::Sort:
-    sort_source={c,uint32_t(args[5]),0,owner(main_phase,c)&&main_phase->open&&caller==0xd11268&&args[3]==0&&args[4]==0&&args[6]==1&&args[5]<=UINT32_MAX&&range(args[5],0x68)};
+    sort_source={c,uint32_t(args[5]),0,owner(main_phase,c)&&main_phase->open&&caller==S.sort_lr&&args[3]==0&&args[4]==0&&args[6]==1&&args[5]<=UINT32_MAX&&range(args[5],0x68)};
     if(main_phase){if(main_phase->bucket&&main_phase->bucket!=sort_source.bucket)sort_source.valid=false;main_phase->bucket=sort_source.bucket;if(!sort_source.valid)main_phase->valid=false;}break;
    case MagRenderCohortRole::Root:{
-    const uint32_t marker=args[2]>=0x2af8&&range(args[2]-0x2af8,4)?vm_read32(args[2]-0x2af8):0;
-    root={c,vm,owner_id,args[1],args[3],uint32_t(args[3])-0x31d0,marker,false};
-    root.valid=owner(main_phase,c)&&!root.valid&&caller==0xd11438&&args[6]==3&&args[7]==0&&args[3]>=0x31d0&&args[3]<=UINT32_MAX&&args[1]>=0x4d0&&root.renderer==main_phase->renderer;break;}
+    const uint32_t marker=marker_base(args[2]);
+    root={c,vm,owner_id,args[1],args[3],uint32_t(args[3])-S.renderer_arena,marker,false};
+    root.valid=owner(main_phase,c)&&!root.valid&&caller==S.root_lr&&args[6]==3&&args[7]==0&&args[3]>=S.renderer_arena&&args[3]<=UINT32_MAX&&args[1]>=S.root_frame&&root.renderer==main_phase->renderer;break;}
    case MagRenderCohortRole::Reset:case MagRenderCohortRole::ResetAll:{
     if(args[3]>UINT32_MAX||!range(args[3],4)||(role==MagRenderCohortRole::Reset&&args[4]>7)){fail();break;}
     const unsigned first=role==MagRenderCohortRole::ResetAll?0:unsigned(args[4]),last=role==MagRenderCohortRole::ResetAll?3:first;
@@ -368,7 +396,7 @@ struct MagRenderCohortScope::Impl {
   }
   if(role==MagRenderCohortRole::Producer)capture_producer(c);
   // Capture before the original submission's first instruction; never skip it.
-  if(role==MagRenderCohortRole::Submit&&caller==0xcff5a4){if(args[3]==0x1f6b930)capture(c);else if(args[3]==0x1f6ba00)capture_depth(c);}
+  if(role==MagRenderCohortRole::Submit&&caller==S.flush_submit_lr){if(S.flush_main_type&&args[3]==S.flush_main_type)capture(c);else if(S.flush_depth_type&&args[3]==S.flush_depth_type)capture_depth(c);}
  }
  ~Impl(){try{
   if(!c||!vm)return;std::lock_guard lock(mutex);
@@ -382,8 +410,8 @@ struct MagRenderCohortScope::Impl {
   case MagRenderCohortRole::DepthRoot:depth_root={};break;
   case MagRenderCohortRole::Root:root={};break;
   case MagRenderCohortRole::Join:{
-   const uint32_t bit=caller==0xd11358&&args[3]==0x1f6c740?1:caller==0xd11368&&args[3]==0x1f6c560?2:0;
-   if(main_phase){if(!normal||!owner(main_phase,c)||!bit||args[4]!=0x1e82ef0||(main_phase->joins&bit))main_phase->valid=false;else main_phase->joins|=bit;}break;}
+   const uint32_t bit=caller==S.join_lr[0]&&args[3]==S.join_type[0]?1:caller==S.join_lr[1]&&args[3]==S.join_type[1]?2:0;
+   if(main_phase){if(!normal||!owner(main_phase,c)||!bit||!S.join_dependency||args[4]!=S.join_dependency||(main_phase->joins&bit))main_phase->valid=false;else main_phase->joins|=bit;}break;}
   case MagRenderCohortRole::Allocate:{
    const auto job=c->gpr[3];
    if(!normal||job>UINT32_MAX||args[3]>UINT32_MAX||!range(job,0x2a8)||vm_read32(job+0x288)!=args[3]||vm_read32(job+0x290)!=job)break;
@@ -391,7 +419,8 @@ struct MagRenderCohortScope::Impl {
    break;}
   case MagRenderCohortRole::Barrier:{
    if(!normal||args[3]>UINT32_MAX||args[4]>UINT32_MAX)break;
-   const uint32_t bit=args[5]==0x1e0eb14&&caller==0xd0d044?1:args[5]==0x1e0eb24&&caller==0xd09a08?2:0;
+   const uint32_t bit=S.regular_barrier_identity&&args[5]==S.regular_barrier_identity&&caller==S.regular_barrier_lr?1
+     :S.minimap_barrier_identity&&args[5]==S.minimap_barrier_identity&&mag_render_seam_lr(S.minimap_barrier_lr,caller)?2:0;
    if(!bit)break;Ticket t;
    const auto result=args[3];const bool valid=range(result,8)&&vm_read32(result+4)==args[4]&&make_ticket(uint32_t(args[4]),vm_read16(result),t);
    if(bit==1){if(owner(regular,c)&&regular->open){if(!valid||!regular->tickets.empty())regular->valid=false;else regular->tickets.push_back(t);}}
@@ -399,8 +428,12 @@ struct MagRenderCohortScope::Impl {
   case MagRenderCohortRole::Submit:{
    if(!sort_source.valid)break;
    auto p=sort_source.family==3?regular:main_phase;if(!p)break;const auto job=args[4];const uint32_t bucket=entry_bucket;
+   // Without a sort-selection seam the sort job type is one of the target's listed types,
+   // the same for every submission of the sort.
+   if(!S.sort_selected_seam&&!sort_source.module&&args[3]&&(args[3]==S.sort_types[0]||args[3]==S.sort_types[1]))
+    sort_source.module=uint32_t(args[3]);
    if(!normal||!owner(p,c)||p->sealed||sort_source.context!=c||args[3]!=sort_source.module||bucket!=sort_source.bucket||!range(job,0x2a8)
-     ||!(caller==0xcfdbb0||caller==0xcfdcac||caller==0xcfdda8||caller==0xcfdea4)){p->valid=false;break;}
+     ||!sort_submission(caller)){p->valid=false;break;}
    auto a=job<=UINT32_MAX?allocations.find(uint32_t(job)):allocations.end();
    if(a==allocations.end()||a->second.vm!=vm||a->second.module!=args[3]||vm_read32(job+0x288)!=args[3]){p->valid=false;break;}
    const auto header=vm_read64(job+0x280);const uint64_t start=uint32_t(header),bytes=(header>>48)&0xfff,user=vm_read32(job+0x28c);
@@ -422,7 +455,8 @@ MagRenderCohortScope::~MagRenderCohortScope()noexcept{try{impl.reset();}catch(..
 void mag_render_cohort_fog_parameters(ppu_context*) noexcept {}
 void mag_render_cohort_vm(uint64_t vm)noexcept{if(!mag_render_hooks_enabled())return;try{std::unique_lock pin(source_gate);
  std::lock_guard lock(mutex);if(active_main)active_main->valid=false;if(active_regular)active_regular->valid=false;active_main.reset();active_regular.reset();allocations.clear();resets.clear();stats={};stats.vm=vm;(void)mag_render_adapter_cohort_vm(vm);}catch(...){std::lock_guard lock(mutex);fail();}}
-void mag_render_cohort_sort_selected(ppu_context*c)noexcept{if(!mag_render_hooks_enabled())return;try{std::lock_guard lock(mutex);auto phase=sort_source.family==3?regular:main_phase;if(!owner(phase,c))return;const auto toc=c->gpr[2];const uint32_t module=toc>=0x2ab4&&range(toc-0x2ab4,4)?vm_read32(toc-0x2ab4):0;
+void mag_render_cohort_sort_selected(ppu_context*c)noexcept{if(!mag_render_hooks_enabled())return;try{std::lock_guard lock(mutex);auto phase=sort_source.family==3?regular:main_phase;if(!S.sort_selected_seam||!owner(phase,c))return;const auto toc=c->gpr[2];
+ const uint64_t slot=uint64_t(int64_t(toc)+S.sort_type_slot);const uint32_t module=toc<=UINT32_MAX&&range(slot,4)?vm_read32(slot):0;
  if(!sort_source.valid||sort_source.context!=c||sort_source.module||c->gpr[30]!=sort_source.family||c->gpr[22]!=0||c->gpr[31]!=1||c->gpr[29]!=sort_source.bucket||!range(module,0xc8)){phase->valid=false;return;}sort_source.module=module;
 }catch(...){std::lock_guard lock(mutex);fail();}}
 void mag_render_cohort_pool_before(uint32_t job)noexcept{if(!mag_render_hooks_enabled())return;try{

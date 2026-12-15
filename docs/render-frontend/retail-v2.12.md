@@ -13,11 +13,15 @@ with its own evidence.
 - **Done.** The 2.12 hook tool `tools/v212_render_hooks.py` pins the configuration, shadow-view,
   update-loop and cohort stages. Its pins were checked against a lift with the current coherent-read
   profile.
-- **Bridges.** The configuration and Shadow view bridge takes its identities from a per-target
-  table (`src/render_adapter/mag_render_frontend_seams.h`, selected by `MAG_RETAIL_V212`). The cohort
-  and update-loop bridges still compare v1.0 identities.
-- **Still refused.** `cmake/MagRetailTarget.cmake` refuses `MAG_RENDER_ADAPTER` on 2.12, so no 2.12 build
-  links the adapter, and nothing changes for players.
+- **Bridges.** The configuration and Shadow view bridge and the cohort bridge take their identities
+  from per-target tables (`src/render_adapter/mag_render_frontend_seams.h`,
+  `src/render_adapter/mag_render_cohort_seams.h`), selected by `MAG_RETAIL_V212` with no fallback
+  between images. A fact not yet qualified on 2.12 is left out of its table, and every check that
+  needs it declines. Until the facts listed under "Seam trace" are qualified, the 2.12 Main and Depth
+  captures decline. The update-loop bridge binds no guest identity.
+- **Lab only.** `cmake/MagRetailTarget.cmake` refuses the frontend and the adapter on 2.12 unless the
+  lab option `MAG_V212_RENDER_ADAPTER_LAB` is on (see "Lab build"). No player build sets it, and nothing
+  changes for players.
 
 ## Target identity
 
@@ -37,8 +41,9 @@ python3 tools/v212_render_hooks.py --base generated/retail-v2.12/mage_g \
 - **Hooks are unchanged from v1.0.** The stages install the same guarded hooks as their v1.0
   counterparts, with the same compile guards and bridge headers. Removing them restores every
   original body, and the tool checks this.
-- **Lift requirements.** The base must be an unprepared, complete 2.12 engine lift. This tool cannot
-  yet be combined with the 2.12 controls stage, because both instrument the update function.
+- **Lift requirements.** The base must be a complete 2.12 engine lift without these hooks. It may
+  already carry the 2.12 controls stage. Both stages instrument the update function, whose pin is then
+  checked with the controls hooks removed.
 - **UI handoff.** The `ui-handoff` stage is not offered: its v1.0 stage is refused at configure time,
   too.
 - **Candidate seams.** `--candidate-seams` also installs the seams that are matched by position but
@@ -84,9 +89,14 @@ How the 2.12 seams were found:
 | Configuration TOC slots: state word and manager (v1.0 init TOC `+0x4448`/`+0x444C`, engine TOC `-0x285C`/`-0x2858`) | `-0x2324` / `-0x2320` from the one TOC | the init and shutdown twins load these slots, which hold the state word and the manager 16 bytes after it, as on v1.0 |
 | Helper's 0.5 constant (v1.0 engine TOC `-0x2490`) | `+0x2140` | the helper twin loads it; the slot holds 0.5 |
 | Job wrapper `+0x288` (job type, pool link) | same | the job-return stores keep the same offset and register |
-| Job-type records (job `+0x288`) | candidates `0x01769730`, `0x01769800`, `0x017698D0`, `0x017699A0`, `0x01769A70` (spaced `0xD0` apart, as on v1.0) | TOC slots; which record is Main, Depth or Shadow needs a game-run observer |
-| TOC slots, caller return addresses, Join records | moved | must be taken from the 2.12 seams above |
-| Callee-saved registers and frame size at the Submit, sort-selected and fog seams | to review | they reflect the original's register allocation and change between builds |
+| Job-type records (job `+0x288`) | Main `0x01769730`, Depth `0x01769800` | The records are an array with a `0xD0` stride on both builds. The flush submission's twin loads the record v1.0 holds at `0x01F6BBA0` from the same position, and on 2.12 that is `0x017699A0`. Main and Depth follow by the v1.0 order. Confirm with the seam trace. |
+| Sort job types | `0x0176A0F0`, `0x01769E80` | the sort entry's TOC loads (`+0x1C10`, `+0x1C14`). 2.12 has no sort-selection seam, so the bridge accepts these two types instead |
+| Join job types | `0x0176A610`, `0x0176A430` | the TOC loads before each join call (`+0x2048`, `+0x1F7C`) |
+| Cohort marker base slot | TOC `+0x1B98` (v1.0 `-0x2AF8`) | the flush submission's twin loads it into r25 at the same position, as v1.0 does |
+| Root stack frame | `0x7D0` (v1.0 `0x4D0`) | the root's twin |
+| Return addresses: barriers, sort and flush submissions, producer | Regular barrier `0x001B3820`, minimap barriers `0x001B0DE0`/`0x001B0D7C`, sort submissions `0x001ABD74`/`0x001ABE74`/`0x001ABF74`/`0x001AC074`, flush submission `0x001AD8BC`, producer `0x001B3998` | ordered callee alignment of the twins |
+| Join dependency, barrier identities | not qualified | they are values in registers at run time; the seam trace records them |
+| Registers holding camera, bucket and pass at the flush submission, and the bucket at a sort submission's entry | not qualified | the 2.12 root keeps them elsewhere than v1.0 (r14, r17, r19, r24); the seam trace records r14–r31 there |
 | Records from the specifications (bucket, cohort marker, pass object, job user block, item records, transforms, mesh, partition, material) | to re-verify | the 2.12 material flush job-I/O recordings ([material-flush-job-v212.md](behavior/material-flush-job-v212.md#capture)) show what the jobs read |
 
 RSX method layout and formats are hardware interface facts and do not change.
@@ -103,11 +113,58 @@ RSX method layout and formats are hardware interface facts and do not change.
 Where the v1.0 evidence is itself partial (see each document's "Open questions"), the same gap applies
 on 2.12.
 
+## Seam trace
+
+`MAG_RENDER_ADAPTER_SEAM_TRACE=1` qualifies a target's seam table in a lab run. With the adapter on, each cohort seam
+writes a bounded record to stderr, at most 32 per role:
+
+`[mag-render-seam] role=<n> lr=… r1=… r2=… r3=… … r7=…`
+
+At a submission a second line lists r14–r31. Roles are numbered as `MagRenderCohortRole` in
+`src/render_adapter/mag_render_cohort_bridge.h`.
+
+The Shadow view helper records its entry registers (`shadow-helper lr=…`). On return it reports which
+candidate corner block it wrote (`wrote_0x15b0=… wrote_0x15c0=…`). The candidates are the v1.0 offset
+and the one the moved fields point to.
+
+The trace reads registers and guest memory only and changes nothing. It is off by default and works
+only in an adapter build (`src/render_adapter/mag_render_seam_trace.h`).
+
+## Lab build
+
+`MAG_V212_RENDER_ADAPTER_LAB=ON` (default OFF) admits these options on a 2.12 build:
+- `MAG_RENDER_FRONTEND_RUST`, `MAG_RENDER_FRONTEND_NATIVE` and `MAG_RENDER_ADAPTER`;
+- `MAG_RENDER_ADAPTER_SHADOW_VIEW` and `MAG_RENDER_ADAPTER_COHORT`.
+
+The UI handoff stays refused, and the option itself is an error on retail v1.0. The adapter checks the
+`v212_render_adapter_hooks` record and the 2.12 hook tool set instead of the v1.0 ones.
+
+Its only purpose is qualifying the 2.12 seam table in a lab run. It needs the pinned Rust toolchain
+and the frontend's locked dependencies, as on v1.0
+([render-frontend.md](../render-frontend.md#build-the-optional-library)):
+
+```sh
+python3 tools/v212_render_hooks.py --base generated/retail-v2.12/mage_g \
+  --output generated/retail-v2.12/mage_g-render --candidate-seams \
+  --stage configuration --stage shadow-view --stage update-loop --stage cohort
+cargo fetch --manifest-path crates/mag-render-adapter-link/Cargo.toml --locked
+# The usual 2.12 engine configure, plus:
+#   -DMAG_V212_RENDER_ADAPTER_LAB=ON -DMAG_RENDER_FRONTEND_RUST=ON -DMAG_RENDER_FRONTEND_NATIVE=ON
+#   -DMAG_RENDER_ADAPTER=ON -DMAG_RENDER_ADAPTER_SHADOW_VIEW=ON -DMAG_RENDER_ADAPTER_COHORT=ON
+#   -DRECOMP_DIR=generated/retail-v2.12/mage_g-render
+# and on Windows, where 2.12 renders with Vulkan, -DPS3RECOMP_VULKAN_INCLUDE_DIR=<Vulkan SDK include>.
+```
+
+Run the engine with `MAG_RENDER_ADAPTER=1 MAG_RENDER_ADAPTER_SEAM_TRACE=1`.
+
+A lab engine without `MAG_INPUT_RUST` is the tested shape. The Rust input engine is a second Rust
+static library, and linking it next to the adapter's has not been tried.
+
 ## Next steps
 
-1. **Bridges.** Give the cohort and update-loop bridges per-target tables of their identities and
-   seam registers, as the configuration and Shadow view bridge has, selected by `MAG_RETAIL_V212` with
-   no fallback between images. Then admit `MAG_RENDER_ADAPTER` on 2.12 behind an explicit lab option.
+1. **Lab run.** Build the lab engine, run the seam trace on Windows, and fill in the facts it settles:
+   the join dependency, the barrier identities, the flush submission's registers, the job-type
+   records, the corner block and the candidate seams.
 2. **Rust layout table.** Move the adapter crates' TOC displacements and runtime-object offsets into a
    per-target layout table, with v1.0 values unchanged.
 3. **Game-run qualification on Windows.** Run the observer stages to confirm the candidate seams, the

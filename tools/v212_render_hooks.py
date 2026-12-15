@@ -21,8 +21,9 @@ exact 2.12 engine by the pinned lifter. The output directory must be new. Its
 provenance.json keeps every base field, updates the hashes of the rewritten sources
 and adds a `v212_render_adapter_hooks` record. Hooks only add guarded lines:
 removing them restores every original body, and a prepared lift compiled without
-the stage guards is the original program. This preparation cannot be combined with
-the 2.12 controls stage yet: both instrument the update function.
+the stage guards is the original program. The base may already carry the 2.12
+controls stage (tools/v212_controls_hooks.py): both instrument the update function,
+whose pin is then checked with the controls hooks removed.
 """
 import argparse
 import hashlib
@@ -338,21 +339,37 @@ def tool_files():
             'tools/render_hooks/shadow_view.py', 'tools/render_hooks/update_loop.py', 'tools/v212_render_hooks.py']
 
 
+class ControlsHooks:
+    """The 2.12 controls stage, as another stage sharing the update function."""
+
+    NAME = 'controls'
+    SHARED = {UPDATE}
+
+    @staticmethod
+    def strip_body(body, name):
+        from tools import v212_controls_hooks
+        return v212_controls_hooks.strip_body(body, name)
+
+
+def base_stages(record):
+    """Stages a base lift already carries that share functions with these stages."""
+    return [ControlsHooks()] if 'v212_controls_hooks' in record else []
+
+
 def check_base(base):
     from tools.provenance import validate_lift
     record = validate_lift(base, ELF_SHA256, TARGET)
     if record.get('lifter_role') != LIFTER_ROLE or record.get('sdk_revision') != LIFTER_REVISION:
         raise HookError(f'2.12 render hook pins are for PPU lifter {LIFTER_REVISION}, not {record.get("sdk_revision")}; '
                         'regenerate them with --print-pins')
-    for key in (KEY, 'v212_controls_hooks'):
-        if key in record:
-            raise HookError(f'base lift already has {key}; start from an unprepared lift')
+    if KEY in record:
+        raise HookError(f'base lift already has {KEY}; start from an unprepared lift')
     if any(path.is_symlink() for path in base.iterdir()):
         raise HookError('base lift must not contain symbolic links')
     return record
 
 
-def review_record(stages, base_provenance_sha256, changed):
+def review_record(stages, base_provenance_sha256, changed, base_hooks=()):
     return {
         'schema_version': SCHEMA_VERSION,
         'stages': [stage.NAME for stage in stages],
@@ -364,6 +381,7 @@ def review_record(stages, base_provenance_sha256, changed):
         'functions': {stage.NAME: sorted(stage.PINS) for stage in stages},
         'dependencies': {stage.NAME: sorted(stage.DEPENDENCIES) for stage in stages},
         'candidate_seams': {stage.NAME: stage.applied_candidates() for stage in stages if stage.applied_candidates()},
+        'base_hooks': sorted(base_hooks),
         'changed_outputs': sorted(changed),
         'meaning': 'Guarded observer hooks only; removing them restores every original body',
     }
@@ -396,6 +414,7 @@ def prepare(base, output, names, candidates=False):
     stages = select(names, candidates)
     check_tables(stages)
     record = check_base(base)
+    carried = base_stages(record)
     if output.exists() and (not output.is_dir() or any(output.iterdir())):
         raise HookError(f'use a fresh output directory: {output}')
     partial = output.with_name(output.name + '.partial')
@@ -405,7 +424,7 @@ def prepare(base, output, names, candidates=False):
     try:
         changed = set()
         for stage in stages:
-            others = [other for other in stages if other is not stage]
+            others = [other for other in stages if other is not stage] + carried
             for filename in common.locate(partial, stage):
                 path = partial / filename
                 source = path.read_text()
@@ -417,7 +436,8 @@ def prepare(base, output, names, candidates=False):
                     changed.add(filename)
         for filename in sorted(changed):
             record['outputs'][filename] = sha256_file(partial / filename)
-        record[KEY] = review_record(stages, sha256_file(base / 'provenance.json'), changed)
+        record[KEY] = review_record(stages, sha256_file(base / 'provenance.json'), changed,
+                                    [f'v212_{stage.NAME}_hooks' for stage in carried])
         (partial / 'provenance.json').write_text(json.dumps(record, indent=2) + '\n')
         from tools.provenance import validate_lift
         validate_lift(partial, ELF_SHA256, TARGET)

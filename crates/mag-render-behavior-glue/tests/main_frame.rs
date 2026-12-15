@@ -1,87 +1,66 @@
 //! One synthetic Main frame from guest memory, end to end:
-//! hand-built guest memory → adapter-core readers → clean-room plan → `SceneBuilder` →
-//! `mag_render_native::validate_scene_packet_v3`.
+//! hand-built guest memory → `main_packet::build_main_packet` (adapter-core readers, clean-room
+//! plan, `SceneBuilder`) → `mag_render_native::validate_scene_packet_v3`.
 //!
 //! The frame has items in groups 0 (instanced wind), 1 (static), 4 (ripple), 11 (skinned) and
-//! 12 (static, after the group-twelve setup), and a stencil-mask producer pass. Every byte is
-//! synthetic.
+//! 12 (static, after the group-twelve setup), and a stencil-mask producer pass. A second frame
+//! gives every material a fragment program that samples unit 0, with texture bindings and images
+//! from the caller. Every byte is synthetic.
 //!
 //! Every guest value is found by a published rule: items, meshes, materials, techniques and
 //! microcode by `material-sources.md`; partition streams and attribute banks by
 //! `geometry-streams.md`; fragment built-in rows by `fragment-builtins.md`; group-zero instance
 //! rows and the colour pool by `group-zero-deformation.md`; the skinned preparation by
 //! `vertex-inputs.md`.
+//!
+//! The library builds the packet; the cross-checks against the adapter core's own readers stay
+//! here.
 #![allow(unsafe_code)]
 
-use mag_render_abi::packet::Viewport;
-use mag_render_abi::{Source, TextureLayout, VertexAttribute};
-use mag_render_adapter_core::cohort::{CohortBuilder, CohortHeader};
-use mag_render_adapter_core::geometry_bindings::{builtin_output_bindings, decode_output_bindings};
+use mag_render_adapter_core::cohort::{CohortBuilder, CohortHeader, OwnedVisibilityCohort};
 use mag_render_adapter_core::guest_memory::GuestSnapshot;
 use mag_render_adapter_core::main_flow::{MainItemRoute, main_item_route};
-use mag_render_adapter_core::material_programs::{
-    FragmentSourceReference, ProgramBudget, decode_fragment_program_source,
-    decode_technique_programs, decode_vertex_program_source,
-};
 use mag_render_adapter_core::mesh_sources::{MeshSource, PartitionChain};
 use mag_render_behavior::effects::{
-    self, AttachmentImage, LoadOp, ModuleConstants, SurfaceBinding,
+    AttachmentImage, LoadOp, ModuleConstants, SurfaceBinding, producer_viewport,
 };
-use mag_render_behavior::finish::{CarriedState, FinishSources, finish};
 use mag_render_behavior::fragment_builtins::builtin_rows;
 use mag_render_behavior::geometry_streams::{
-    Lookup, PartitionGeometry, StreamBases, decode_partition, partition_chain,
-    read_partition_streams, slot,
-};
-use mag_render_behavior::group_twelve::run_group_twelve;
-use mag_render_behavior::group_zero::{
-    GroupZeroAdmission, GroupZeroInputs, admit_group_zero, read_colour_pool, read_instance_rows,
-    required_pool_length,
+    Lookup, StreamBases, decode_partition, partition_chain, read_partition_streams,
 };
 use mag_render_behavior::material_sources::{
     GeometrySource, ItemSources, PassSources, item_sources,
 };
-use mag_render_behavior::material_values::{
-    Identity, ItemInputs, MaterialValueState, PassValues, TransformRecord, read_parameter_column,
-    read_technique,
-};
-use mag_render_behavior::noninstanced::{
-    DeformationAdmission, DeformationInputs, admit_noninstanced,
-};
-use mag_render_behavior::producers::{ProducerInputs, acquire, globals, renderer};
+use mag_render_behavior::producers::{RendererObject, acquire, globals, renderer};
 use mag_render_behavior::program_compilation::{
-    CompiledPair, EffectiveValues, ProgramCompiler, ShaderControls, TechniqueSource, Variant,
-};
-use mag_render_behavior::raster::{
-    BlendConstant, KNOWN_ALL, RasterDrawInputs, Topology, translate,
+    CompileError, FragmentTranslation, NativeProgram, ProgramCompiler, ProgramTranslator,
+    ShaderControls, Variant, VertexTranslation,
 };
 use mag_render_behavior::rsx_location::FixedAddressMap;
-use mag_render_behavior::scene_plan::{
-    self, CohortHeader as PlanHeader, DrawSources, PlanStep, ProducerEvent, SetupReferences,
-    SourceIdentity, check_association, traverse,
-};
+use mag_render_behavior::scene_plan::{Attribute6Source, Selection, SourceIdentity};
 use mag_render_behavior::setup::{
-    MainSetupRecord, PipelineState, decode_inherited_snapshot, inherited_snapshot_methods,
+    PipelineState, decode_inherited_snapshot, inherited_snapshot_methods,
 };
-use mag_render_behavior::skinning::{SkinningAdmission, SkinningInputs, admit_skinning};
 use mag_render_behavior::surfaces::{
-    ViewportConstants, map_viewport, select, source_viewport, table_position,
+    SelectedSurface, ViewportConstants, map_viewport, select, source_viewport, table_position,
 };
 use mag_render_behavior::texture::TextureUnitRecord;
-use mag_render_behavior::transitions::{TransitionSources, transition, water_rows};
-use mag_render_behavior::vertex_inputs::{
-    AuxiliarySet, GroupZeroPreparation, NonInstancedPreparation, Prepared, StaticSourceFacts,
-    VertexBinding, VertexDraw, pack_vertex_inputs,
-};
 use mag_render_behavior_glue::SnapshotMemory;
-use mag_render_behavior_glue::abi::*;
-use mag_render_behavior_glue::cohort::{cohort_header, traversal_items};
-use mag_render_behavior_glue::deformation::{
-    DeformationKey, DeformationStore, Prepared as Deformed, group_zero, noninstanced, skinned,
+use mag_render_behavior_glue::abi::{
+    DIMENSION_2D, DIMENSION_CUBE, OwnedBuffer, OwnedImage, OwnedSubresource, SceneBuilder,
+    packet_viewport,
 };
-use mag_render_behavior_glue::packet::{CallerWork, PacketAssembler};
-use mag_render_behavior_glue::programs::{RsxTranslator, alpha_reference, program_usage};
+use mag_render_behavior_glue::deformation::{DeformationKey, DeformationStore};
+use mag_render_behavior_glue::main_packet::{
+    ItemTextureSources, MainBudgets, MainDecline, MainDeclineReason, MainPacket, MainTargets,
+    MainWindow, MaterialTextureBinding, TextureRequest, build_main_packet,
+};
+use mag_render_behavior_glue::packet::PRODUCER_IDENTITY;
+use mag_render_behavior_glue::programs::RsxTranslator;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
+
+// --- Guest memory ----------------------------------------------------------------------------
 
 // --- Guest memory ----------------------------------------------------------------------------
 
@@ -666,160 +645,27 @@ fn snapshot_state() -> (PipelineState, [TextureUnitRecord; 16]) {
     (state.pipeline, state.texture_units)
 }
 
-fn shader_viewport(v: &mag_render_behavior::surfaces::NativeViewport) -> ([u32; 4], [u32; 4]) {
-    (
-        [1f32.to_bits(), 1f32.to_bits(), v.z_scale.to_bits(), 0],
-        [0, 0, v.z_offset.to_bits(), 0],
-    )
-}
+// --- The window ------------------------------------------------------------------------------
 
-fn complete_raster(state: &PipelineState) -> mag_render_abi::packet::RasterState {
-    let raster = translate(
-        state,
-        &RasterDrawInputs {
-            topology: Some(Topology::Triangles),
-            samples: Some(1),
-            colour_attachment: 0,
-            blend_constant: BlendConstant::Unobserved,
-            bias_clamp: None,
-            obligations: 0,
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        (raster.known_fields, raster.unresolved_obligations),
-        (KNOWN_ALL, 0),
-        "effective raster state"
-    );
-    raster
-}
+const SOURCE: SourceIdentity = SourceIdentity {
+    engine_update: 1,
+    cohort: 2,
+    publication: 9,
+    pass_occurrence: 4,
+};
 
-fn ne(indices: &[u32]) -> Vec<u8> {
-    indices.iter().flat_map(|i| i.to_ne_bytes()).collect()
-}
-
-/// Adds compiled programs and a pipeline.
-fn add_pipeline(
-    builder: &mut SceneBuilder,
-    pair: &CompiledPair,
-    sampled: bool,
-    stride: u32,
-    attributes: Vec<VertexAttribute>,
-    colour_format: u32,
-    state: mag_render_abi::packet::RasterState,
-) -> u32 {
-    let vertex = builder.add_program(OwnedProgram {
-        stage: 0,
-        flags: 0,
-        language: LANGUAGE_HLSL,
-        source: pair.vertex.bytes.clone(),
-        entry: b"main".to_vec(),
-        buffers: vec![BindingLayoutRecord::uniform(
-            0,
-            pair.vertex_uniform.len() as u64,
-        )],
-        textures: Vec::new(),
-        samplers: Vec::new(),
-        vertex_locations: pair.vertex.vertex_input_locations.clone(),
-        threads: [0; 3],
-    });
-    let fragment = builder.add_program(OwnedProgram {
-        stage: 1,
-        flags: 0,
-        language: LANGUAGE_HLSL,
-        source: pair.fragment.bytes.clone(),
-        entry: b"main".to_vec(),
-        buffers: vec![BindingLayoutRecord::uniform(
-            1,
-            pair.fragment_uniform.len() as u64,
-        )],
-        textures: if sampled {
-            vec![TextureSlotRecord {
-                slot: 0,
-                dimension: DIMENSION_2D,
-                sample_kind: 0,
-            }]
-        } else {
-            Vec::new()
-        },
-        samplers: if sampled { vec![(0, 0)] } else { Vec::new() },
-        vertex_locations: Vec::new(),
-        threads: [0; 3],
-    });
-    builder.add_pipeline(OwnedPipeline {
-        record: PipelineRecord {
-            vertex,
-            fragment,
-            stride,
-            colour_format,
-            depth_format: 15,
-            binding_model: 1,
-            state,
-        },
-        attributes,
-        textures: if sampled {
-            vec![TextureLayout {
-                stage: 1,
-                texture_slot: 0,
-                sampler_slot: 0,
-                format: 1,
-                comparison: 0,
-                reserved: 0,
-            }]
-        } else {
-            Vec::new()
-        },
-    })
-}
-
-fn uniforms(builder: &mut SceneBuilder, pair: &CompiledPair) -> Vec<(u32, u32, u32, u64, u64)> {
-    let vu = builder.add_buffer(OwnedBuffer::Bytes(pair.vertex_uniform.clone()));
-    let fu = builder.add_buffer(OwnedBuffer::Bytes(pair.fragment_uniform.clone()));
-    vec![
-        (0, 0, vu, 0, pair.vertex_uniform.len() as u64),
-        (1, 1, fu, 0, pair.fragment_uniform.len() as u64),
-    ]
-}
-
-#[test]
-fn one_main_frame_from_guest_memory() {
-    let guest = build_guest();
-    let snapshot = GuestSnapshot::new(BASE, &guest.0).unwrap();
-    let memory = SnapshotMemory(GuestSnapshot::new(BASE, &guest.0).unwrap());
-
-    // Producer inputs and the Main setup record.
-    let inputs: ProducerInputs = acquire(&memory, TOC).unwrap();
-    let setup =
-        MainSetupRecord::decode(&snapshot.copy_bytes(SETUP_RECORD as u64, 160).unwrap()).unwrap();
-    let references = SetupReferences {
-        lists_enabled: setup.lists_enabled,
-        initial: setup.initial,
-        group_thirteen: setup.group_thirteen,
-        group_fifteen: setup.group_fifteen,
-    };
-    let pass = snapshot.copy_bytes(PASS as u64, 0x2b0).unwrap();
-    let pass_control = be(&pass, 0x144);
-    let transitions = TransitionSources {
-        lists_enabled: setup.lists_enabled,
-        depth_control: setup.depth_control,
-        initial: [0; 3],
-        group_thirteen: 0,
-        group_fifteen: [0; 2],
-        stencil_use: be(&pass, 0x114) >> 24 != 0,
-        shader_packer: be(&pass, 0x220) != 0,
-    };
-
-    // Cohort through the adapter core's builder.
+/// The cohort of `ITEMS` through the adapter core's builder, for the window `source`.
+fn cohort(source: &SourceIdentity) -> OwnedVisibilityCohort {
     let mut counts = [[0u32; 16]; 4];
     for &(group, _) in &ITEMS {
         counts[0][group as usize] += 1;
     }
     let header = CohortHeader {
         vm: 1,
-        source_invocation: 2,
+        source_invocation: source.cohort,
         ppu_owner: 3,
-        pass_occurrence: 4,
-        execution_update: 1,
+        pass_occurrence: source.pass_occurrence,
+        execution_update: source.engine_update,
         camera: 0,
         group_counts: counts,
     };
@@ -834,83 +680,43 @@ fn one_main_frame_from_guest_memory() {
             )
             .unwrap();
     }
-    let cohort = cohort.finish().unwrap();
-    let source = SourceIdentity {
-        engine_update: 1,
-        cohort: 2,
-        publication: 9,
-        pass_occurrence: 4,
-    };
-    let plan_header: PlanHeader = cohort_header(cohort.header());
+    cohort.finish().unwrap()
+}
 
-    // Item sources (material-sources.md): mesh, primary material, technique chunk, microcode.
-    let pass_sources = PassSources::read(&memory, PASS).unwrap();
-    let sources: Vec<ItemSources> = cohort
-        .items()
-        .iter()
-        .map(|item| {
-            item_sources(
-                &memory,
-                &pass_sources,
-                &item.mbi,
-                item.transform.unwrap()[0x6f],
-            )
-            .unwrap()
-        })
-        .collect();
-    for (i, source) in sources.iter().enumerate() {
-        // The adapter core's mesh reader sees the same record and group.
-        let mesh = MeshSource::copy(&snapshot, source.mesh_address).unwrap();
-        assert_eq!(mesh.bytes(), &source.mesh);
-        assert_eq!(mesh.material_group() as u32, ITEMS[i].0);
-        assert_eq!(source.microcode_address, ASSET_BANK);
+fn window<'a>(
+    memory: &'a SnapshotMemory<'a>,
+    cohort: &'a OwnedVisibilityCohort,
+    map: &'a FixedAddressMap,
+    source: SourceIdentity,
+) -> MainWindow<'a> {
+    let (pipeline, units) = snapshot_state();
+    MainWindow {
+        memory,
+        toc: TOC,
+        pass: PASS,
+        setup_record: SETUP_RECORD,
+        cohort,
+        source,
+        pipeline,
+        units,
+        address_map: map,
+        sample_grid: (1, 1),
+        target_index: 0,
+        colour_target: Some(1),
+        generation: Some(1),
+        alpha_window_tail: [0; 3],
+        budgets: MainBudgets::default(),
     }
-    let materials: Vec<_> = cohort
-        .items()
-        .iter()
-        .zip(&sources)
-        .map(|(item, source)| {
-            Some(Some(DrawSources {
-                group: source.mesh_group as u32,
-                transform: item.transform.unwrap(),
-                pass_control,
-            }))
-        })
-        .collect();
-    let items = traversal_items(cohort.items(), &materials).unwrap();
-    let ordinals: Vec<usize> = (0..items.len()).collect();
-    check_association(
-        &source,
-        &plan_header,
-        (1, 1),
-        (1, 1),
-        items.len(),
-        &ordinals,
-        &ordinals,
-        true,
-    )
-    .unwrap();
-    let (steps, stats) = traverse(&items, &references, pass_control).unwrap();
-    assert_eq!(stats.emitted_items, 5);
+}
 
-    // The adapter core's route agrees with the planner's for every item.
-    for item in &items {
-        let group = item.material.unwrap().unwrap().group;
-        assert!(matches!(
-            main_item_route(group as u16, pass_control),
-            Ok(MainItemRoute::Prepare(_))
-        ));
-    }
-
-    // Packet arena: the Main surface, the stencil-mask target and their images.
-    let mut builder = SceneBuilder::new(Source {
-        engine_update: 1,
-        cohort: 2,
-        publication: 9,
-        pass_occurrence: 4,
-    });
-    let main_surface = select(&inputs.renderer, 0, 1).unwrap();
-    let mask_target = select(&inputs.renderer, 1, 0).unwrap();
+/// The caller's attachments: the Main colour and depth images, and the stencil-mask target's
+/// depth. Every other surface of the table shares the Main images.
+fn targets(
+    builder: &mut SceneBuilder,
+    renderer: &RendererObject,
+    main: &SelectedSurface,
+) -> Result<Vec<SurfaceBinding>, String> {
+    let mask_target = select(renderer, 1, 0).map_err(|e| format!("{e:?}"))?;
     let main_colour = builder.add_image(OwnedImage::attachment(1, W, H));
     let main_depth = builder.add_image(OwnedImage::attachment(15, W, H));
     let mask_depth = builder.add_image(OwnedImage::attachment(15, W, H));
@@ -936,718 +742,1173 @@ fn one_main_frame_from_guest_memory() {
         stencil_initialised: true,
     };
     let mut bindings = vec![
-        binding(main_surface.address, main_colour, main_depth),
+        binding(main.address, main_colour, main_depth),
         binding(mask_target.address, main_colour, mask_depth),
     ];
-    for entry in &inputs.renderer.surface_table {
+    for entry in &renderer.surface_table {
         if bindings.iter().all(|b| b.address != entry.address) {
             bindings.push(binding(entry.address, main_colour, main_depth));
         }
     }
-    let main_binding = bindings[0];
+    Ok(bindings)
+}
 
-    let constants = ViewportConstants::of(&inputs);
-    let main_viewport = map_viewport(
-        &source_viewport(&main_surface, &constants).unwrap(),
-        (W, H),
-        (1, 1),
-    )
-    .unwrap();
-
-    // Carried state.
-    let (mut pipeline_state, mut units) = snapshot_state();
-    let mut values = MaterialValueState::new();
-    values.begin_window();
-    let mut compiler = ProgramCompiler::new(RsxTranslator, true);
-    let mut store = DeformationStore::new();
-    let mut assembler = PacketAssembler::<OwnedDraw>::new();
-    let budget = ProgramBudget {
-        source_bytes: 1 << 16,
-        vertex_instructions: 512,
-        static_constant_rows: 512,
-        fragment_bytes: 1 << 16,
-    };
-    // The technique decode of each item's chunk is the published `material_programs` contract;
-    // its fragment reference agrees with the asset-bank rule.
-    let technique = |source: &ItemSources| -> TechniqueSource {
-        let programs = decode_technique_programs(&source.chunk, budget).unwrap();
-        let FragmentSourceReference::AssetBankOffset(offset) = programs.fragment.reference else {
-            panic!("asset bank reference")
-        };
-        assert_eq!(pass_sources.asset_bank + offset, source.microcode_address);
-        assert_eq!(
-            programs.fragment.semantic_bytes as usize,
-            source.microcode.len()
-        );
-        TechniqueSource {
-            vertex_instructions: programs.vertex.instructions.clone(),
-            load_slot: programs.vertex.load_slot as u32,
-            declared_input_mask: programs.vertex.input_mask as u16,
-            declared_output_mask: programs.vertex.output_mask,
-            transform_word: programs.vertex.unresolved_transform_word,
-            fragment_bytes: source.microcode.clone(),
-            semantic_bytes: source.microcode.len(),
-            transfer_bytes: source.microcode.len(),
-            shader_control: programs.fragment.shader_control,
-            texcoord_controls: programs.fragment.texcoord_controls,
-            directory: programs.fragment.relocation_directory.clone(),
-        }
-    };
-    let static_rows = |source: &ItemSources| -> Vec<(u32, [u32; 4])> {
-        decode_technique_programs(&source.chunk, budget)
-            .unwrap()
-            .vertex
-            .static_constants
-            .iter()
-            .map(|c| (c.slot, c.words))
-            .collect()
-    };
+/// Builds one frame over `guest` with the caller's caches.
+fn build<T: ProgramTranslator>(
+    guest: &Guest,
+    source: SourceIdentity,
+    compiler: &mut ProgramCompiler<T>,
+    store: &mut DeformationStore,
+) -> Result<MainPacket, MainDecline> {
+    let memory = SnapshotMemory(GuestSnapshot::new(BASE, &guest.0).unwrap());
+    let cohort = cohort(&source);
     let map = address_map();
-    let mut secondary_normals = 0;
+    let mut targets = targets;
+    build_main_packet(
+        &window(&memory, &cohort, &map, source),
+        &mut targets,
+        compiler,
+        store,
+    )
+}
 
-    let mut current_group = -1i32;
-    let mut producer_passes = 0;
-    let mut producer_viewport = None;
-    let mut item_draws = Vec::new();
-    for step in steps {
-        let Some(work) = assembler.apply(step, &main_binding, Some(1)).unwrap() else {
-            continue;
-        };
-        match work {
-            CallerWork::Step(PlanStep::Event(ProducerEvent::Initial { slot, target })) => {
-                let routed = effects::route_event(
-                    ProducerEvent::Initial { slot, target },
-                    &references,
-                    Some(1),
-                )
-                .unwrap();
-                assert_eq!(routed, effects::Routed::StencilMask);
-                let programs = &inputs.programs.stencil;
-                let fragment_file = programs.fragment.as_ref().unwrap();
-                let usage = program_usage(fragment_file.microcode()).unwrap();
-                let result = effects::stencil_mask(
-                    &inputs.renderer,
-                    programs.both_present(),
-                    &usage,
-                    &bindings,
-                    &ModuleConstants::of(&inputs),
-                    &pipeline_state,
-                    &units,
-                )
-                .unwrap();
-                let pass = result.pass.clone().unwrap();
-                // Compile the producer's programs as the common contract says.
-                let vertex =
-                    decode_vertex_program_source(&programs.vertex.as_ref().unwrap().bytes, budget)
-                        .unwrap();
-                let fragment_source = decode_fragment_program_source(
-                    &fragment_file.bytes,
-                    budget,
-                    FragmentSourceReference::AssetBankOffset(0),
-                )
-                .unwrap();
-                let microcode = fragment_file.microcode().to_vec();
-                let technique = TechniqueSource {
-                    vertex_instructions: vertex.instructions,
-                    load_slot: vertex.load_slot as u32,
-                    declared_input_mask: vertex.input_mask as u16,
-                    declared_output_mask: vertex.output_mask,
-                    transform_word: vertex.unresolved_transform_word,
-                    semantic_bytes: microcode.len(),
-                    transfer_bytes: microcode.len(),
-                    fragment_bytes: microcode,
-                    shader_control: fragment_source.shader_control,
-                    texcoord_controls: fragment_source.texcoord_controls,
-                    directory: Vec::new(),
-                };
-                // Shader controls see unit 0 as it is during the draw (enabled), not after it.
-                let mut during = result.units;
-                if let Some(words) = &mut during[0].compact {
-                    words[3] = inputs.renderer.surface_descriptors[table_position(1, 0)].value[3];
-                }
-                let controls = scene_plan::shader_controls(
-                    &pass.state,
-                    &during,
-                    usage.sampled_units,
-                    (1, 1),
-                    8,
-                    [0; 3],
-                    0,
-                    &alpha_reference,
-                )
-                .unwrap();
-                let mut controls: ShaderControls = controls.controls;
-                controls.enabled_arrays = effects::PRODUCER_ARRAYS;
-                let (scale, offset) = shader_viewport(&pass.viewport.native);
-                let pair = compiler
-                    .compile(
-                        &technique,
-                        Variant::Source,
-                        &controls,
-                        &EffectiveValues {
-                            vertex_bank: vec![None; 512],
-                            viewport_scale: scale,
-                            viewport_offset: offset,
-                            current: [None; 16],
-                            fragment_writes: Vec::new(),
-                            alpha_window: [0; 4],
-                        },
-                    )
-                    .unwrap();
-                let raster = effects::producer_raster(&pass.state, None).unwrap();
-                let pipeline = add_pipeline(
-                    &mut builder,
-                    &pair,
-                    true,
-                    32,
-                    // The packet's attributes are exactly the program's reflected inputs: position
-                    // at byte 0 and texture coordinate at byte 16 of each 32-byte vertex.
-                    pair.vertex
-                        .vertex_input_locations
-                        .iter()
-                        .map(|&location| VertexAttribute {
-                            location,
-                            format: 4,
-                            offset: if location == 8 { 16 } else { 0 },
-                            reserved: 0,
-                        })
-                        .collect(),
-                    0,
-                    raster,
-                );
-                let geometry = &pass.geometry;
-                let vb = builder.add_buffer(OwnedBuffer::Bytes(geometry.vertices.clone()));
-                let ib = builder.add_buffer(OwnedBuffer::Bytes(ne(&geometry.indices)));
-                let texture = &pass.textures[0];
-                let view = builder.add_view(texture.view.to_packet(main_colour), DIMENSION_2D);
-                let sampler = builder.add_sampler(texture.sampler);
-                let buffers = uniforms(&mut builder, &pair);
-                let identity = assembler.add_producer_pass(
-                    &pass,
-                    OwnedDraw {
-                        source_item: 0,
-                        source_partition: 0,
-                        obligations: 0,
-                        pipeline,
-                        index_count: geometry.indices.len() as u32,
-                        vertices: (vb, 0, geometry.vertices.len() as u64),
-                        indices: (ib, 0, 4 * geometry.indices.len() as u64),
-                        buffers,
-                        textures: vec![(1, 0, 0, view, sampler)],
-                    },
-                );
-                assembler.passes.last_mut().unwrap().draws[0].source_item = identity;
-                producer_passes += 1;
-                producer_viewport = Some(packet_viewport(&pass.viewport.native));
-                pipeline_state = result.state;
-                units = result.units;
-            }
-            CallerWork::Step(PlanStep::Event(ProducerEvent::Group12Textures)) => {
-                let out = run_group_twelve(
-                    &memory,
-                    setup.lists_enabled,
-                    PASS,
-                    PASS,
-                    &units,
-                    &pipeline_state,
-                )
-                .unwrap()
-                .unwrap();
-                units = out.units;
-                pipeline_state = out.state;
-            }
-            CallerWork::Step(PlanStep::Event(ProducerEvent::Finish { previous_group })) => {
-                let mut carried = CarriedState {
-                    pipeline: pipeline_state,
-                    units,
-                    current: main_surface,
-                    viewport: None,
-                };
-                finish(
-                    previous_group,
-                    Some(&FinishSources {
-                        transitions,
-                        restore: setup.restore,
-                    }),
-                    Some(1),
-                    &inputs.renderer,
-                    &bindings,
-                    &constants,
-                    &mut carried,
-                    &mut |_, _| Ok(()),
-                )
-                .unwrap();
-                pipeline_state = carried.pipeline;
-                assert_eq!(carried.current.role, 2);
-            }
-            CallerWork::Step(PlanStep::Event(other)) => panic!("unexpected event {other:?}"),
-            CallerWork::Step(PlanStep::Transition { from, to }) => {
-                transition(&mut pipeline_state, from, to as i32, &transitions).unwrap();
-                current_group = to as i32;
-            }
-            CallerWork::Step(PlanStep::WaterRows) => {
-                let rows = water_rows(&memory, PASS).unwrap();
-                values.bank.write(46, rows[0]).unwrap();
-                values.bank.write(47, rows[1]).unwrap();
-            }
-            CallerWork::Step(other) => panic!("unexpected step {other:?}"),
-            CallerWork::Prepare { item, group } => {
-                let cohort_item = &cohort.items()[item];
-                let source = &sources[item];
-                let mesh = &source.mesh;
-                let mbi = cohort_item.mbi;
-                let transform_bytes = cohort_item.transform.unwrap();
-                let material = source.material_address;
-                let material_bytes = &source.material;
-                let material_flags = source.flags;
-                let (technique_record, parameters) =
-                    read_technique(&memory, material, source.chunk_address, source.selector)
-                        .unwrap();
-                let parameter_column =
-                    read_parameter_column(&memory, technique_record.flags, &mbi, be(&pass, 0x140))
-                        .unwrap();
-                let static_rows = static_rows(source);
-                let builtins = builtin_rows(
-                    &memory,
-                    PASS,
-                    material_bytes,
-                    &source.chunk,
-                    source.selector,
-                )
-                .unwrap();
-                // Material 0 carries one alpha-transfer built-in: α = 51, μ = 0.5.
-                assert_eq!(builtins.len(), usize::from(ITEMS[item].1 == 0));
-                let item_inputs = ItemInputs {
-                    identity: Identity {
-                        material,
-                        technique: source.chunk_address,
-                        selector: source.selector,
-                        group,
-                    },
-                    technique: technique_record,
-                    parameters: &parameters,
-                    material_class: material_bytes[0x56],
-                    material_flags,
-                    mbi,
-                    transform: Some(TransformRecord::from_bytes(&transform_bytes)),
-                    parameter_column,
-                    mesh_constant: std::array::from_fn(|lane| be(mesh, 0x20 + 4 * lane)),
-                    pass: PassValues {
-                        depth_anchor: be(&pass, 0x68),
-                        depth_scale: be(&pass, 0x1dc),
-                        view: std::array::from_fn(|i| be(&pass, 0x80 + 4 * i)),
-                        lane3: be(&pass, 0xd0),
-                        distance_words: std::array::from_fn(|i| be(&pass, 0x118 + 4 * i)),
-                        parameter_column_base: be(&pass, 0x140),
-                        control: pass_control,
-                    },
-                    static_rows: &static_rows,
-                    builtin_rows: &builtins,
-                };
-                values.compose(&item_inputs, &memory).unwrap();
-                if let Some(row) = builtins.first() {
-                    // Built-in rows follow the ordinary rows, so they win at the same slot.
-                    assert_eq!(values.fragment_writes.last(), Some(row));
-                    assert_eq!(f32::from_bits(row.1[0]), 5.0);
-                }
-
-                // Geometry (geometry-streams.md), from the source the dispatch chose.
-                let (first, palette_base) = match source.geometry {
-                    GeometrySource::GroupZero { first } | GeometrySource::Static { first } => {
-                        (first, 0)
-                    }
-                    GeometrySource::Skinned { first, palette } => (first, palette),
-                    GeometrySource::Direct { .. } => panic!("no direct draws in this frame"),
-                };
-                assert_eq!(
-                    matches!(source.geometry, GeometrySource::Static { .. }),
-                    matches!(group, 1 | 4 | 12)
-                );
-                let chain = partition_chain(&memory, first, 4).unwrap();
-                // The adapter core follows the same chain.
-                let core_chain = PartitionChain::copy(&snapshot, first, 4).unwrap();
-                assert_eq!(core_chain.partitions().len(), chain.len());
-                assert_eq!(core_chain.partitions()[0].bytes(), &chain[0].bytes);
-                let partition = &chain[0];
-                let streams = read_partition_streams(
-                    &memory,
-                    partition,
-                    &StreamBases {
-                        palette_base,
-                        extra_stream: 0,
-                        environment: 0,
-                    },
-                    1 << 20,
-                );
-                let geometry: PartitionGeometry = decode_partition(partition, &streams).unwrap();
-                let bank = |semantic: u8| match geometry.lookup(semantic) {
-                    Lookup::Found(rows) => rows,
-                    other => panic!("semantic {semantic}: {other:?}"),
-                };
-                let selector = geometry.configuration.output_selector;
-                let core_outputs = if selector <= 3 {
-                    builtin_output_bindings(selector).unwrap()
-                } else {
-                    decode_output_bindings(&streams.slot(slot::OUTPUT_LAYOUT).unwrap().bytes)
-                        .unwrap()
-                };
-                let outputs: Vec<VertexBinding> = core_outputs
-                    .iter()
-                    .map(|b| VertexBinding {
-                        declaration: b.declaration as u32,
-                        semantic: b.semantic as u32,
-                        slot: b.slot as u32,
-                        format: b.format as u32,
-                        components: b.components as u32,
-                    })
-                    .collect();
-                if group == 12 {
-                    // Positions from rebased halves; normals from the secondary list.
-                    assert_eq!(bank(2), &[[0, 0, 1f32.to_bits(), 0]; 3]);
-                    secondary_normals += 1;
-                }
-                let key = DeformationKey {
-                    cohort: 2,
-                    item: item as u32,
-                    partition: 0,
-                };
-                let material_rows: [[u32; 4]; 3] = std::array::from_fn(|r| {
-                    std::array::from_fn(|l| be(material_bytes, 16 * r + 4 * l))
-                });
-                let wind: [u32; 5] = std::array::from_fn(|i| be(&pass, 0x260 + 4 * i));
-                let origin: [u32; 3] = std::array::from_fn(|i| be(&transform_bytes, 0x10 + 4 * i));
-                let mut draw = VertexDraw {
-                    output_bindings: Some(outputs),
-                    auxiliary: Some(AuxiliarySet::default()),
-                    primary: geometry.primary.attribute_list(),
-                    secondary: geometry.secondary.attribute_list(),
-                    positions: &geometry.positions,
-                    raw_indices: &geometry.indices,
-                    direct: None,
-                    group_zero: Prepared::Absent,
-                    non_instanced: Prepared::Absent,
-                };
-                let shared = match group {
-                    0 => {
-                        let colour_frequency = be(mesh, 0x34) & 0xffff;
-                        let instance_location = be(&transform_bytes, 0x60);
-                        admit_group_zero(&GroupZeroAdmission {
-                            draw_batch_byte0: mbi[0],
-                            pass_control,
-                            pass_mode: be(&pass, 0x230),
-                            pass_workers: be(&pass, 0x22c),
-                            material_flags,
-                            output_selector: selector,
-                            instance_count: transform_bytes[0x6c],
-                            instance_location,
-                            auxiliary_slot12: false,
-                            colour_frequency,
-                            batch_max: partition.batch_max(),
-                        })
-                        .unwrap();
-                        let count = transform_bytes[0x6c] as usize;
-                        let instances = read_instance_rows(
-                            &memory,
-                            pass_sources.geometry_base(),
-                            instance_location,
-                            count,
-                        )
-                        .unwrap();
-                        let entries = required_pool_length(
-                            count as u64,
-                            geometry.vertex_count as u64,
-                            colour_frequency as u64,
-                            partition.batch_max() as u64,
-                        );
-                        let pool = read_colour_pool(
-                            &memory,
-                            &map,
-                            be(&transform_bytes, 0x64),
-                            entries as usize,
-                        )
-                        .unwrap();
-                        let environment = be(&pass, 0x238);
-                        let env: [[u32; 4]; 4] = std::array::from_fn(|r| {
-                            std::array::from_fn(|l| {
-                                be(
-                                    &snapshot
-                                        .copy_bytes((environment + 0x10 + 16 * r as u32) as u64, 16)
-                                        .unwrap(),
-                                    4 * l,
-                                )
-                            })
-                        });
-                        let inputs = GroupZeroInputs {
-                            wind,
-                            material: [material_rows[0], material_rows[1]],
-                            object: std::array::from_fn(|i| be(&transform_bytes, 4 * i)),
-                            fade: [0, 0],
-                            environment: env,
-                            instances: &instances,
-                            colour_frequency,
-                            batch_max: partition.batch_max(),
-                            colour_pool: &pool,
-                            positions: bank(1),
-                            normals: bank(2),
-                            weights: bank(9),
-                            indices: &geometry.indices,
-                        };
-                        Some(store.prepare(key, || group_zero(&inputs, 1 << 16)))
-                    }
-                    4 => {
-                        assert_eq!(
-                            admit_noninstanced(&DeformationAdmission {
-                                mesh_group: group as u16,
-                                draw_batch_byte0: mbi[0],
-                                pass_address: PASS,
-                                draw_batch_byte18: mbi[0x18],
-                                draw_batch_byte1b: mbi[0x1b],
-                                palette_lengths: [
-                                    partition.control(slot::PALETTE_0),
-                                    partition.control(slot::PALETTE_1),
-                                ],
-                                pass_mode: be(&pass, 0x230),
-                                pass_workers: be(&pass, 0x22c),
-                                material_flags,
-                                has_tangents: matches!(geometry.lookup(3), Lookup::Found(_)),
-                            }),
-                            Ok(4)
-                        );
-                        let inputs = DeformationInputs {
-                            group,
-                            wind,
-                            material: material_rows,
-                            origin,
-                            positions: bank(1),
-                            normals: bank(2),
-                            weights: bank(9),
-                            tangents: Some(bank(3)),
-                        };
-                        Some(store.prepare(key, || noninstanced(&inputs, 1 << 16)))
-                    }
-                    11 => {
-                        let configuration = streams.slot(slot::CONFIGURATION).unwrap();
-                        let location = admit_skinning(&SkinningAdmission {
-                            mesh_group: group as u16,
-                            draw_batch_byte0: mbi[0],
-                            mesh_flags: be(mesh, 0x9c),
-                            object_byte_6f: transform_bytes[0x6f],
-                            material_flags,
-                            pass_address: PASS,
-                            draw_batch_byte18: mbi[0x18],
-                            draw_batch_byte1b: mbi[0x1b],
-                            draw_batch_palette: be(&mbi, 20),
-                            pass_mode: be(&pass, 0x230),
-                            pass_workers: be(&pass, 0x22c),
-                            configuration: configuration.bytes.clone(),
-                            segment_offsets: partition.palette_offsets(),
-                            segment_lengths: [
-                                partition.control(slot::PALETTE_0),
-                                partition.control(slot::PALETTE_1),
-                            ],
-                        })
-                        .unwrap();
-                        // The admission's palette segments are the slot-3 and slot-4 reads.
-                        let segment = |s: usize| streams.slot(slot::PALETTE_0 + s).unwrap();
-                        for s in 0..2 {
-                            assert_eq!(
-                                location.segments[s],
-                                (segment(s).address, segment(s).bytes.len() as u32)
-                            );
-                        }
-                        let f = |rows: &[[u32; 4]]| -> Vec<[f32; 4]> {
-                            rows.iter().map(|r| r.map(f32::from_bits)).collect()
-                        };
-                        let (p, n, t) = (f(bank(1)), f(bank(2)), f(bank(3)));
-                        let inputs = SkinningInputs {
-                            segments: [&segment(0).bytes, &segment(1).bytes],
-                            influences: &streams.slot(slot::INFLUENCES).unwrap().bytes,
-                            positions: &p,
-                            normals: &n,
-                            tangents: &t,
-                            object: std::array::from_fn(|i| be(&transform_bytes, 4 * i)),
-                        };
-                        Some(store.prepare(key, || skinned(&inputs, 1 << 16)))
-                    }
-                    _ => None,
-                };
-                // The depth pre-pass would ask for the same key and receive the same result.
-                if let Some(shared) = &shared {
-                    assert!(Arc::ptr_eq(
-                        shared,
-                        &store.prepare(key, || unreachable!("prepared once"))
-                    ));
-                }
-                let skinned_rows: [Vec<[u32; 4]>; 3];
-                match shared.as_deref() {
-                    Some(Ok(Deformed::GroupZero(out))) => {
-                        draw.group_zero = Prepared::Present(GroupZeroPreparation {
-                            positions: &out.positions,
-                            indices: &out.indices,
-                            colours: &out.colours,
-                            auxiliary: AuxiliarySet::default(),
-                            gpu: None,
-                        });
-                    }
-                    Some(Ok(Deformed::Ripple(out))) => {
-                        draw.non_instanced = Prepared::Present(NonInstancedPreparation {
-                            positions: &out.positions,
-                            normals: &out.normals,
-                            weights: &out.weights,
-                            tangents: out.tangents.as_deref(),
-                            mesh_group: group,
-                            geometry_mode: 8,
-                            static_facts: Some(StaticSourceFacts {
-                                configuration_byte6: geometry.configuration.bytes[6],
-                                palette_controls: [
-                                    partition.control(slot::PALETTE_0),
-                                    partition.control(slot::PALETTE_1),
-                                ],
-                            }),
-                        });
-                    }
-                    Some(Ok(Deformed::Skinned(out))) => {
-                        // vertex-inputs.md: a skinning result packs as a non-instanced
-                        // preparation with skinned positions, normals and tangents.
-                        let bits = |rows: &[[f32; 4]]| -> Vec<[u32; 4]> {
-                            rows.iter().map(|r| r.map(f32::to_bits)).collect()
-                        };
-                        skinned_rows = [
-                            bits(&out.positions),
-                            bits(&out.normals),
-                            bits(&out.tangents),
-                        ];
-                        draw.non_instanced = Prepared::Present(NonInstancedPreparation::skinned(
-                            &skinned_rows[0],
-                            &skinned_rows[1],
-                            &skinned_rows[2],
-                            8,
-                        ));
-                    }
-                    Some(Ok(Deformed::GroupZeroGpu(_))) => {
-                        unreachable!("this frame prepares group 0 on the CPU")
-                    }
-                    Some(Err(error)) => panic!("deformation refused: {error:?}"),
-                    None => {}
-                }
-
-                // Programs with this item's values.
-                let technique_source = technique(source);
-                let array_mask =
-                    mag_render_behavior::vertex_inputs::effective_array_mask(&draw).unwrap();
-                let controls = scene_plan::shader_controls(
-                    &pipeline_state,
-                    &units,
-                    0,
-                    (1, 1),
-                    8,
-                    [0; 3],
-                    0,
-                    &alpha_reference,
-                )
-                .unwrap();
-                let mut shader_controls = controls.controls;
-                shader_controls.enabled_arrays = array_mask;
-                let (scale, offset) = shader_viewport(&main_viewport);
-                let pair = compiler
-                    .compile(
-                        &technique_source,
-                        Variant::Source,
-                        &shader_controls,
-                        &EffectiveValues {
-                            vertex_bank: (0..512).map(|r| values.bank.row(r)).collect(),
-                            viewport_scale: scale,
-                            viewport_offset: offset,
-                            current: values.current,
-                            fragment_writes: values.fragment_writes.clone(),
-                            alpha_window: controls.alpha_constant,
-                        },
-                    )
-                    .unwrap();
-                let required = pair.required_arrays(array_mask).unwrap();
-                let packed = pack_vertex_inputs(&draw, required, 1 << 20).unwrap();
-                let raster = complete_raster(&pipeline_state);
-                // Reflected attributes only (program-compilation.md, "Packet vertex attributes").
-                let attributes = packed
-                    .attributes
-                    .iter()
-                    .map(|&(location, offset)| VertexAttribute {
-                        location,
-                        format: 4,
-                        offset,
-                        reserved: 0,
-                    })
-                    .collect();
-                let pipeline = add_pipeline(
-                    &mut builder,
-                    &pair,
-                    false,
-                    packed.stride,
-                    attributes,
-                    1,
-                    raster,
-                );
-                let vb = builder.add_buffer(OwnedBuffer::Bytes(packed.vertices.clone()));
-                let ib = builder.add_buffer(OwnedBuffer::Bytes(ne(&packed.indices)));
-                let buffers = uniforms(&mut builder, &pair);
-                assembler
-                    .add_draw(OwnedDraw {
-                        source_item: item as u64,
-                        source_partition: 0,
-                        obligations: 0,
-                        pipeline,
-                        index_count: packed.indices.len() as u32,
-                        vertices: (vb, 0, packed.vertices.len() as u64),
-                        indices: (ib, 0, 4 * packed.indices.len() as u64),
-                        buffers,
-                        textures: Vec::new(),
-                    })
-                    .unwrap();
-                let first_x = f32::from_le_bytes(packed.vertices[0..4].try_into().unwrap());
-                item_draws.push((group, packed.indices.len(), first_x));
-            }
-        }
-    }
-    assert_eq!(current_group, 12);
-    assert_eq!(producer_passes, 1);
-    assert_eq!(
-        item_draws.iter().map(|d| d.0).collect::<Vec<_>>(),
-        vec![0, 1, 4, 11, 12]
-    );
-    // Group 0 expands two instances; group 1 draws the decoded positions unchanged; group 11
-    // applies the palette's 0.25 translation.
-    assert_eq!(item_draws[0].1, 6);
-    assert_eq!(item_draws[1].2, VERTICES[0][0]);
-    assert_eq!(item_draws[3].2, VERTICES[0][0] + 0.25);
-    // Group 12 decodes rebased-half positions exactly.
-    assert_eq!(item_draws[4].2, VERTICES[0][0]);
-    assert_eq!(secondary_normals, 1);
-
-    // Pass viewports: the producer pass uses its own, Main passes the Main surface's.
-    let producer = assembler
-        .passes
-        .iter()
-        .position(|p| {
-            matches!(
-                p.source,
-                mag_render_behavior_glue::packet::PassSource::Producer { .. }
-            )
-        })
-        .unwrap();
-    let viewports: Vec<Viewport> = (0..assembler.passes.len())
-        .map(|i| {
-            if i == producer {
-                producer_viewport.unwrap()
-            } else {
-                packet_viewport(&main_viewport)
-            }
-        })
-        .collect();
-    builder.add_assembled(assembler, &viewports).unwrap();
-    assert_eq!(builder.items.len(), 6);
-
+fn validate(builder: &SceneBuilder) {
     let view = builder.view();
     // SAFETY: the descriptor points into `builder` and `view`, both alive and unchanged.
     let status = unsafe { mag_render_native::validate_scene_packet_v3(view.desc()) };
     assert_eq!(status, Ok(()));
+}
+
+fn bytes(builder: &SceneBuilder, buffer: u32) -> &[u8] {
+    match &builder.buffers[buffer as usize] {
+        OwnedBuffer::Bytes(bytes) => bytes,
+        OwnedBuffer::Produced(_) => panic!("CPU-prepared buffers only"),
+    }
+}
+
+/// The Main item draws in packet order: (group, index count, first vertex x, fragment uniform).
+fn item_draws(builder: &SceneBuilder) -> Vec<(u32, usize, f32, Vec<u8>)> {
+    builder
+        .passes
+        .iter()
+        .flat_map(|p| &p.draws)
+        .filter(|d| d.source_item & PRODUCER_IDENTITY == 0)
+        .map(|d| {
+            let vertices = bytes(builder, d.vertices.0);
+            let fragment = d.buffers.iter().find(|b| b.0 == 1).unwrap();
+            (
+                ITEMS[d.source_item as usize].0,
+                d.index_count as usize,
+                f32::from_le_bytes(vertices[0..4].try_into().unwrap()),
+                bytes(builder, fragment.2).to_vec(),
+            )
+        })
+        .collect()
+}
+
+/// Cross-checks of the frame's sources against the adapter core's own readers.
+fn cross_check_sources(guest: &Guest) {
+    let snapshot = GuestSnapshot::new(BASE, &guest.0).unwrap();
+    let memory = SnapshotMemory(GuestSnapshot::new(BASE, &guest.0).unwrap());
+    let pass_sources = PassSources::read(&memory, PASS).unwrap();
+    let pass_control = be(&snapshot.copy_bytes(PASS as u64 + 0x144, 4).unwrap(), 0);
+    for (i, &(group, material)) in ITEMS.iter().enumerate() {
+        let mbi = item_mbi(i, group, material);
+        let source = item_sources(&memory, &pass_sources, &mbi, transform(i, group)[0x6f]).unwrap();
+        // The adapter core's mesh reader sees the same record and group.
+        let mesh = MeshSource::copy(&snapshot, source.mesh_address).unwrap();
+        assert_eq!(mesh.bytes(), &source.mesh);
+        assert_eq!(mesh.material_group() as u32, group);
+        assert_eq!(source.microcode_address, ASSET_BANK);
+        // The adapter core's route agrees with the planner's.
+        assert!(matches!(
+            main_item_route(group as u16, pass_control),
+            Ok(MainItemRoute::Prepare(_))
+        ));
+        // Material 0 carries one alpha-transfer built-in: α = 51, μ = 0.5.
+        let builtins = builtin_rows(&memory, PASS, &source.material, &source.chunk, 0).unwrap();
+        assert_eq!(builtins.len(), usize::from(material == 0));
+        if let Some(row) = builtins.first() {
+            assert_eq!(f32::from_bits(row.1[0]), 5.0);
+        }
+        let first = match source.geometry {
+            GeometrySource::GroupZero { first }
+            | GeometrySource::Static { first }
+            | GeometrySource::Skinned { first, .. } => first,
+            GeometrySource::Direct { .. } => panic!("no direct draws in this frame"),
+        };
+        assert_eq!(
+            matches!(source.geometry, GeometrySource::Static { .. }),
+            matches!(group, 1 | 4 | 12)
+        );
+        // The adapter core follows the same partition chain.
+        let chain = partition_chain(&memory, first, 4).unwrap();
+        let core_chain = PartitionChain::copy(&snapshot, first, 4).unwrap();
+        assert_eq!(core_chain.partitions().len(), chain.len());
+        assert_eq!(core_chain.partitions()[0].bytes(), &chain[0].bytes);
+        if group == 12 {
+            // Positions from rebased halves; normals from the secondary list.
+            let streams = read_partition_streams(
+                &memory,
+                &chain[0],
+                &StreamBases {
+                    palette_base: 0,
+                    extra_stream: 0,
+                    environment: 0,
+                },
+                1 << 20,
+            );
+            let geometry = decode_partition(&chain[0], &streams).unwrap();
+            let Lookup::Found(normals) = geometry.lookup(2) else {
+                panic!("secondary normals")
+            };
+            assert_eq!(normals, &[[0, 0, 1f32.to_bits(), 0]; 3]);
+        }
+    }
+}
+
+/// Whether a uniform block holds `value` as a little-endian word.
+fn contains_word(bytes: &[u8], value: f32) -> bool {
+    bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|w| *w == value.to_le_bytes())
+}
+
+#[test]
+fn one_main_frame_from_guest_memory() {
+    let guest = build_guest();
+    cross_check_sources(&guest);
+
+    let mut compiler = ProgramCompiler::new(RsxTranslator, true);
+    let mut store = DeformationStore::new();
+    let packet = build(&guest, SOURCE, &mut compiler, &mut store).unwrap();
+    assert_eq!(packet.stats.emitted_items, 5);
+    assert_eq!(packet.last_group, 12);
+    // The finish restores the role-2 surface.
+    assert_eq!(packet.carried.current.role, 2);
+    let builder = &packet.builder;
+
+    // Draw groups and order, index counts and first vertices.
+    let draws = item_draws(builder);
+    assert_eq!(
+        draws.iter().map(|d| d.0).collect::<Vec<_>>(),
+        vec![0, 1, 4, 11, 12]
+    );
+    // Group 0 expands two instances; group 1 draws the decoded positions unchanged; group 11
+    // applies the palette's 0.25 translation.
+    assert_eq!(draws[0].1, 6);
+    assert_eq!(draws[1].2, VERTICES[0][0]);
+    assert_eq!(draws[3].2, VERTICES[0][0] + 0.25);
+    // Group 12 decodes rebased-half positions exactly.
+    assert_eq!(draws[4].2, VERTICES[0][0]);
+    // Built-in rows follow the ordinary rows, so material 0's built-in (5.0) wins at fragment
+    // slot 0 over the ordinary parameter (0.25); the other materials keep the parameter.
+    for ((_, material), draw) in ITEMS.iter().zip(&draws) {
+        assert_eq!(contains_word(&draw.3, 5.0), *material == 0, "{draw:?}");
+        assert_eq!(contains_word(&draw.3, 0.25), *material != 0, "{draw:?}");
+    }
+
+    // One producer pass with its own viewport; the Main passes use the Main target's.
+    let memory = SnapshotMemory(GuestSnapshot::new(BASE, &guest.0).unwrap());
+    let inputs = acquire(&memory, TOC).unwrap();
+    let main_surface = select(&inputs.renderer, 0, 1).unwrap();
+    let mask_target = select(&inputs.renderer, 1, 0).unwrap();
+    let main_viewport = map_viewport(
+        &source_viewport(&main_surface, &ViewportConstants::of(&inputs)).unwrap(),
+        (W, H),
+        (1, 1),
+    )
+    .unwrap();
+    assert_eq!(packet.main_viewport, main_viewport);
+    let constants = ModuleConstants::of(&inputs);
+    let mask_viewport = producer_viewport(
+        &mask_target.record,
+        (W, H),
+        f32::from_bits(constants.zmin),
+        f32::from_bits(constants.zmax),
+    )
+    .unwrap();
+    let producer_passes: Vec<_> = builder
+        .passes
+        .iter()
+        .filter(|p| {
+            p.draws
+                .iter()
+                .any(|d| d.source_item & PRODUCER_IDENTITY != 0)
+        })
+        .collect();
+    assert_eq!(producer_passes.len(), 1);
+    for pass in &builder.passes {
+        let expected = if pass
+            .draws
+            .iter()
+            .any(|d| d.source_item & PRODUCER_IDENTITY != 0)
+        {
+            packet_viewport(&mask_viewport.native)
+        } else {
+            packet_viewport(&main_viewport)
+        };
+        assert_eq!(pass.viewport, expected);
+    }
+    // The producer samples the Main colour through unit 0, as the stencil-mask contract says.
+    let producer_draw = &producer_passes[0].draws[0];
+    assert_eq!(producer_draw.textures.len(), 1);
+    assert_eq!(
+        builder.views[producer_draw.textures[0].3 as usize].0.image,
+        builder.output_image
+    );
+
+    // The depth pre-pass would ask for the same keys and receive the same results: groups 0, 4
+    // and 11 deformed once each.
+    assert_eq!(store.runs(), 3);
+    for item in [0, 2, 3] {
+        let key = DeformationKey {
+            cohort: SOURCE.cohort,
+            item,
+            partition: 0,
+        };
+        let first = store.prepare(key, || unreachable!("prepared once"));
+        assert!(first.is_ok());
+        assert!(Arc::ptr_eq(
+            &first,
+            &store.prepare(key, || unreachable!("prepared once"))
+        ));
+    }
+
+    // Five prepared items and one producer item.
+    assert_eq!(builder.items.len(), 6);
+    validate(builder);
+}
+
+// --- Declines --------------------------------------------------------------------------------
+
+fn decline(guest: &Guest) -> MainDecline {
+    let mut compiler = ProgramCompiler::new(RsxTranslator, true);
+    let mut store = DeformationStore::new();
+    match build(guest, SOURCE, &mut compiler, &mut store) {
+        Ok(_) => panic!("the frame was expected to decline"),
+        Err(decline) => decline,
+    }
+}
+
+#[test]
+fn unsupported_producer_events_decline_and_leave_the_caches_usable() {
+    let mut compiler = ProgramCompiler::new(RsxTranslator, true);
+    let mut store = DeformationStore::new();
+    let reference = build(
+        &build_guest(),
+        SOURCE,
+        &mut ProgramCompiler::new(RsxTranslator, true),
+        &mut DeformationStore::new(),
+    )
+    .unwrap();
+
+    // Initial slot 1 routes to the lighting producer, which this builder does not run.
+    let mut lighting = build_guest();
+    lighting.u32(SETUP_RECORD + 0x54, STENCIL_BANK + 0x100);
+    let decline = build(&lighting, SOURCE, &mut compiler, &mut store).unwrap_err();
+    assert_eq!(decline.reason, MainDeclineReason::UnsupportedProducerEvent);
+    assert_eq!(decline.item, None);
+
+    // A group-13 reference raises the fog producer in the finish, after every item was
+    // prepared and deformed.
+    let mut fog = build_guest();
+    fog.u32(SETUP_RECORD + 0x5c, STENCIL_BANK + 0x200);
+    let decline = build(&fog, SOURCE, &mut compiler, &mut store).unwrap_err();
+    assert_eq!(decline.reason, MainDeclineReason::UnsupportedProducerEvent);
+    assert!(decline.detail.contains("Group13"), "{decline}");
+    assert_eq!(store.runs(), 3);
+
+    // The same caches then build the frame, reusing the shared deformations, and the packet is
+    // the one fresh caches build.
+    let packet = build(&build_guest(), SOURCE, &mut compiler, &mut store).unwrap();
+    assert_eq!(store.runs(), 3);
+    assert_eq!(packet.builder.buffers, reference.builder.buffers);
+    assert_eq!(packet.builder.programs, reference.builder.programs);
+    validate(&packet.builder);
+}
+
+#[test]
+fn textured_materials_decline() {
+    let mut guest = build_guest();
+    // Every material's technique now names a fragment program that samples unit 0, and the
+    // caller (a plain closure) supplies no texture sources.
+    let microcode = texture_fragment();
+    guest.bytes(ASSET_BANK, &[0; 32]);
+    guest.bytes(ASSET_BANK, &microcode);
+    guest.u32(CHUNK + 0xc0, microcode.len() as u32);
+    let decline = decline(&guest);
+    assert_eq!(decline.reason, MainDeclineReason::TexturedMaterial);
+    // The first prepared item declines.
+    assert_eq!(decline.item, Some(0));
+}
+
+#[test]
+fn corrupted_windows_decline_without_panicking() {
+    // A pass object outside the owned copy.
+    {
+        let guest = build_guest();
+        let memory = SnapshotMemory(GuestSnapshot::new(BASE, &guest.0).unwrap());
+        let cohort = cohort(&SOURCE);
+        let map = address_map();
+        let mut w = window(&memory, &cohort, &map, SOURCE);
+        w.pass = BASE + SIZE as u32 + 0x1000;
+        let mut targets = targets;
+        let decline = build_main_packet(
+            &w,
+            &mut targets,
+            &mut ProgramCompiler::new(RsxTranslator, true),
+            &mut DeformationStore::new(),
+        )
+        .unwrap_err();
+        assert_eq!(decline.reason, MainDeclineReason::PassObject);
+    }
+
+    // A pass whose geometry resource base sends every mesh's partitions outside the copy.
+    let mut guest = build_guest();
+    guest.u32(PASS + 0x284, 0xf000_0000);
+    let reason = decline(&guest).reason;
+    assert!(
+        matches!(
+            reason,
+            MainDeclineReason::ItemSources | MainDeclineReason::Geometry
+        ),
+        "{reason:?}"
+    );
+
+    // A cohort whose window identity differs from the window's.
+    {
+        let guest = build_guest();
+        let memory = SnapshotMemory(GuestSnapshot::new(BASE, &guest.0).unwrap());
+        let cohort = cohort(&SourceIdentity {
+            cohort: 7,
+            ..SOURCE
+        });
+        let map = address_map();
+        let mut targets = targets;
+        let decline = build_main_packet(
+            &window(&memory, &cohort, &map, SOURCE),
+            &mut targets,
+            &mut ProgramCompiler::new(RsxTranslator, true),
+            &mut DeformationStore::new(),
+        )
+        .unwrap_err();
+        assert_eq!(decline.reason, MainDeclineReason::Association);
+    }
+
+    // A cohort item whose mesh index points outside the copy.
+    {
+        let guest = build_guest();
+        let memory = SnapshotMemory(GuestSnapshot::new(BASE, &guest.0).unwrap());
+        let mut counts = [[0u32; 16]; 4];
+        counts[0][1] = 1;
+        let mut builder = CohortBuilder::new(
+            CohortHeader {
+                vm: 1,
+                source_invocation: SOURCE.cohort,
+                ppu_owner: 3,
+                pass_occurrence: SOURCE.pass_occurrence,
+                execution_update: SOURCE.engine_update,
+                camera: 0,
+                group_counts: counts,
+            },
+            64,
+            1 << 20,
+        )
+        .unwrap();
+        let mut mbi = item_mbi(1, 1, 0);
+        mbi[0x0c..0x10].copy_from_slice(&0x0fff_fff0u32.to_be_bytes());
+        builder.push(0, 0, mbi, Some(transform(1, 1))).unwrap();
+        let cohort = builder.finish().unwrap();
+        let map = address_map();
+        let mut targets = targets;
+        let decline = build_main_packet(
+            &window(&memory, &cohort, &map, SOURCE),
+            &mut targets,
+            &mut ProgramCompiler::new(RsxTranslator, true),
+            &mut DeformationStore::new(),
+        )
+        .unwrap_err();
+        assert_eq!(decline.reason, MainDeclineReason::ItemSources);
+        assert_eq!(decline.item, Some(0));
+    }
+
+    // Deterministic corruption of the pass object, setup record, materials, technique chunk,
+    // meshes, partitions, streams and instance rows: every frame builds or declines.
+    let regions: [(u32, u32); 8] = [
+        (PASS, 0x2b0),
+        (SETUP_RECORD, 0xa0),
+        (MATERIALS, 0xc00),
+        (CHUNK, 0x140),
+        (MESHES, 0x500),
+        (PARTITIONS, 0xf00),
+        (STREAMS, 0x5000),
+        (INSTANCE_ROWS, 0x20),
+    ];
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut compiler = ProgramCompiler::new(RsxTranslator, true);
+    let mut store = DeformationStore::new();
+    let mut outcomes = [0usize; 2];
+    for _ in 0..400 {
+        let mut guest = build_guest();
+        for _ in 0..1 + next() % 4 {
+            let (start, length) = regions[(next() % regions.len() as u64) as usize];
+            let address = start + (next() % length as u64) as u32;
+            guest.u8(address, next() as u8);
+        }
+        store.clear();
+        let result = build(&guest, SOURCE, &mut compiler, &mut store);
+        outcomes[usize::from(result.is_ok())] += 1;
+        if let Ok(packet) = result {
+            validate(&packet.builder);
+        }
+    }
+    assert!(outcomes[0] > 0 && outcomes[1] > 0, "{outcomes:?}");
+
+    // Deterministic corruption of the cohort's item and transform records.
+    let guest = build_guest();
+    let memory = SnapshotMemory(GuestSnapshot::new(BASE, &guest.0).unwrap());
+    let map = address_map();
+    let mut outcomes = [0usize; 2];
+    for _ in 0..COHORT_CORRUPTIONS {
+        let mut records: Vec<([u8; 32], [u8; 112])> = ITEMS
+            .iter()
+            .enumerate()
+            .map(|(i, &(group, material))| (item_mbi(i, group, material), transform(i, group)))
+            .collect();
+        for _ in 0..1 + next() % 3 {
+            let record = &mut records[(next() % ITEMS.len() as u64) as usize];
+            let at = (next() % 144) as usize;
+            let value = next() as u8;
+            if at < 32 {
+                record.0[at] = value;
+            } else {
+                record.1[at - 32] = value;
+            }
+        }
+        // The adapter core's builder refuses records out of its sort order.
+        let Some(cohort) = cohort_of(&records) else {
+            continue;
+        };
+        store.clear();
+        let mut targets = targets;
+        let result = build_main_packet(
+            &window(&memory, &cohort, &map, SOURCE),
+            &mut targets,
+            &mut compiler,
+            &mut store,
+        );
+        outcomes[usize::from(result.is_ok())] += 1;
+        if let Ok(packet) = result {
+            validate(&packet.builder);
+        }
+    }
+    assert!(outcomes[0] > 0 && outcomes[1] > 0, "{outcomes:?}");
+}
+
+const COHORT_CORRUPTIONS: usize = 300;
+
+/// A cohort of arbitrary item and transform records for the window `SOURCE`, if the adapter
+/// core's builder accepts them.
+fn cohort_of(records: &[([u8; 32], [u8; 112])]) -> Option<OwnedVisibilityCohort> {
+    let mut counts = [[0u32; 16]; 4];
+    for (mbi, _) in records {
+        counts[0][(mbi[0] >> 4) as usize] += 1;
+    }
+    let mut cohort = CohortBuilder::new(
+        CohortHeader {
+            vm: 1,
+            source_invocation: SOURCE.cohort,
+            ppu_owner: 3,
+            pass_occurrence: SOURCE.pass_occurrence,
+            execution_update: SOURCE.engine_update,
+            camera: 0,
+            group_counts: counts,
+        },
+        64,
+        1 << 20,
+    )
+    .unwrap();
+    for (index, (mbi, transform)) in records.iter().enumerate() {
+        cohort.push(0, index as u16, *mbi, Some(*transform)).ok()?;
+    }
+    cohort.finish().ok()
+}
+
+// --- Caches across frames --------------------------------------------------------------------
+
+/// The production translator, counting translations.
+struct Counting {
+    inner: RsxTranslator,
+    fragments: Cell<u32>,
+    vertices: Cell<u32>,
+}
+
+impl ProgramTranslator for Counting {
+    fn translate_fragment(
+        &self,
+        microcode: &[u8],
+        shader_control: u32,
+        controls: &ShaderControls,
+        texcoord_controls: &[u32; 10],
+        variant: Variant,
+    ) -> Result<FragmentTranslation, CompileError> {
+        self.fragments.set(self.fragments.get() + 1);
+        self.inner.translate_fragment(
+            microcode,
+            shader_control,
+            controls,
+            texcoord_controls,
+            variant,
+        )
+    }
+    fn translate_vertex(
+        &self,
+        instructions: &[[u32; 4]],
+        load_slot: u32,
+        vertex_texture_mask: u16,
+        enabled_arrays: u16,
+        known_current: u16,
+    ) -> Result<VertexTranslation, CompileError> {
+        self.vertices.set(self.vertices.get() + 1);
+        self.inner.translate_vertex(
+            instructions,
+            load_slot,
+            vertex_texture_mask,
+            enabled_arrays,
+            known_current,
+        )
+    }
+    fn lower_vertex(&self, translation: &VertexTranslation) -> Result<NativeProgram, CompileError> {
+        self.inner.lower_vertex(translation)
+    }
+    fn lower_fragment(
+        &self,
+        translation: &FragmentTranslation,
+        stored_depth: bool,
+    ) -> Result<NativeProgram, CompileError> {
+        self.inner.lower_fragment(translation, stored_depth)
+    }
+}
+
+#[test]
+fn consecutive_frames_reuse_the_deformation_store_and_compiler() {
+    let guest = build_guest();
+    let mut compiler = ProgramCompiler::new(
+        Counting {
+            inner: RsxTranslator,
+            fragments: Cell::new(0),
+            vertices: Cell::new(0),
+        },
+        true,
+    );
+    let mut store = DeformationStore::new();
+    let translations =
+        |c: &ProgramCompiler<Counting>| (c.translator.fragments.get(), c.translator.vertices.get());
+
+    let first = build(&guest, SOURCE, &mut compiler, &mut store).unwrap();
+    let after_first = translations(&compiler);
+    assert!(after_first.0 > 0 && after_first.1 > 0);
+    assert_eq!(store.runs(), 3);
+
+    // The same window again (the depth pre-pass and Main of one update): the store hands out
+    // the prepared deformations and the compiler its prepared programs.
+    let second = build(&guest, SOURCE, &mut compiler, &mut store).unwrap();
+    assert_eq!(store.runs(), 3);
+    assert_eq!(translations(&compiler), after_first);
+    assert_eq!(second.builder.buffers, first.builder.buffers);
+
+    // The next window: the caller clears the store, the deformations run again, the programs
+    // are still reused.
+    store.clear();
+    let next = SourceIdentity {
+        engine_update: 2,
+        cohort: 3,
+        publication: 10,
+        pass_occurrence: 5,
+    };
+    let third = build(&guest, next, &mut compiler, &mut store).unwrap();
+    assert_eq!(store.runs(), 6);
+    assert_eq!(translations(&compiler), after_first);
+    assert_eq!(third.builder.buffers, first.builder.buffers);
+    assert_eq!(third.builder.source.cohort, 3);
+    validate(&third.builder);
+}
+
+// --- A textured frame ------------------------------------------------------------------------
+
+/// Unit 0's descriptor: `texture-unit-controls.md` vector 1 (A8R8G8B8, linear filters with
+/// linear mips, s repeat, t clamp to edge) with the 8 × 8 rectangle of `scene-plan.md` vector 10.
+const TEXTURE: [u32; 8] = [
+    0x0001_0000,
+    0x0001_8521,
+    0x0000_0301,
+    0x8006_8030,
+    0x0000_aae4,
+    0x0206_1f80,
+    0x0008_0008,
+    0x0000_0400,
+];
+/// The same storage with nearest magnification: another sampler over the same image.
+const TEXTURE_NEAREST: [u32; 8] = {
+    let mut w = TEXTURE;
+    w[5] = 0x0106_1f80;
+    w
+};
+/// Guest addresses of the material texture descriptors. They are provenance only: the caller
+/// supplies the binding records, and the builder never reads them.
+const DESCRIPTOR_A: u32 = 0x3_1c00;
+const DESCRIPTOR_B: u32 = 0x3_1c40;
+/// A known attribute-6 value.
+const ATTRIBUTE6: [u32; 4] = [0x3f80_0000, 0, 0x3f00_0000, 0x3f80_0000];
+
+/// A fragment program that samples unit 0 into R0, then multiplies R0 by one inline constant
+/// row: TEX, MUL with the constant after it.
+fn textured_fragment() -> Vec<u8> {
+    half_exchanged(&[
+        (0x17 << 24) | (15 << 9) | (4 << 13),
+        1 | 0x1c800 | (7 << 18),
+        0x1c800,
+        0x1c800,
+        (2 << 24) | (15 << 9) | 1,
+        0x1c800 | (7 << 18),
+        2 | 0x1c800,
+        0x1c800,
+        1f32.to_bits(),
+        0,
+        0,
+        1f32.to_bits(),
+    ])
+}
+
+/// The frame of `build_guest` with every material's technique naming `textured_fragment`.
+fn build_textured_guest() -> Guest {
+    let mut g = build_guest();
+    let microcode = textured_fragment();
+    g.bytes(ASSET_BANK, &microcode);
+    g.u32(CHUNK + 0xc0, microcode.len() as u32);
+    // The relocation list of fragment slot 0 names the inline row at byte offset 32.
+    g.u16(CHUNK + 0xc0 + 0x32, 2);
+    g
+}
+
+/// An 8 × 8 RGBA8 image with contents, or a cube of six such faces.
+fn texture_image(format: u32, cube: bool) -> OwnedImage {
+    let layers = if cube { 6 } else { 1 };
+    OwnedImage {
+        dimension: if cube { DIMENSION_CUBE } else { DIMENSION_2D },
+        layers,
+        subresources: (0..layers)
+            .map(|layer| OwnedSubresource {
+                mip: 0,
+                layer,
+                width: 8,
+                height: 8,
+                depth: 1,
+                row_bytes: 32,
+                bytes: vec![0x80; 256],
+            })
+            .collect(),
+        ..OwnedImage::attachment(format, 8, 8)
+    }
+}
+
+/// The caller of the textured frame: the attachments of `targets`, each material's texture
+/// bindings, and images by exact provenance, added to the packet once per image.
+struct Textures {
+    /// Per material index: (ordinary, producer) bindings.
+    bindings: Vec<(Vec<MaterialTextureBinding>, Vec<MaterialTextureBinding>)>,
+    /// Per item: the attribute-6 source.
+    attribute6: Vec<Result<Attribute6Source, String>>,
+    /// Provenance (descriptor address and words) → caller image.
+    provenance: Vec<((u32, [u32; 8]), usize)>,
+    images: Vec<OwnedImage>,
+    added: Vec<Option<u32>>,
+    /// Items whose sources are not supplied.
+    unsupplied: Vec<usize>,
+    requests: Vec<TextureRequest>,
+}
+
+fn binding(selection: Selection, address: u32, descriptor: [u32; 8]) -> MaterialTextureBinding {
+    MaterialTextureBinding {
+        unit: 0,
+        selection,
+        address,
+        descriptor,
+        inherited_border: None,
+    }
+}
+
+impl Textures {
+    /// Material 1 binds unit 0 through a producer binding, materials 0 and 2 through ordinary
+    /// resident-object bindings; material 2 uses another sampler over the same image. Item 3
+    /// carries a known attribute-6 value and item 4 an attribute-6 stream.
+    fn new() -> Self {
+        Self {
+            bindings: vec![
+                (
+                    vec![binding(Selection::ResidentObject, DESCRIPTOR_A, TEXTURE)],
+                    vec![],
+                ),
+                (
+                    vec![],
+                    vec![binding(Selection::Producer, DESCRIPTOR_A, TEXTURE)],
+                ),
+                (
+                    vec![binding(
+                        Selection::ResidentObject,
+                        DESCRIPTOR_B,
+                        TEXTURE_NEAREST,
+                    )],
+                    vec![],
+                ),
+            ],
+            attribute6: vec![
+                Ok(Attribute6Source::None),
+                Ok(Attribute6Source::None),
+                Ok(Attribute6Source::None),
+                Ok(Attribute6Source::Known(ATTRIBUTE6)),
+                Ok(Attribute6Source::Stream),
+            ],
+            provenance: vec![
+                ((DESCRIPTOR_A, TEXTURE), 0),
+                ((DESCRIPTOR_B, TEXTURE_NEAREST), 0),
+            ],
+            images: vec![texture_image(1, false)],
+            added: vec![None],
+            unsupplied: Vec::new(),
+            requests: Vec::new(),
+        }
+    }
+
+    /// Every binding of every material uses `descriptor` and the image `image`.
+    fn with(descriptor: [u32; 8], image: Option<OwnedImage>) -> Self {
+        let mut t = Self::new();
+        for (ordinary, producer) in &mut t.bindings {
+            for b in ordinary.iter_mut().chain(producer) {
+                b.descriptor = descriptor;
+            }
+        }
+        t.provenance = vec![
+            ((DESCRIPTOR_A, descriptor), 0),
+            ((DESCRIPTOR_B, descriptor), 0),
+        ];
+        t.images = image.into_iter().collect();
+        t.added = vec![None; t.images.len()];
+        t
+    }
+}
+
+impl MainTargets for Textures {
+    fn bind(
+        &mut self,
+        builder: &mut SceneBuilder,
+        renderer: &RendererObject,
+        main: &SelectedSurface,
+    ) -> Result<Vec<SurfaceBinding>, String> {
+        targets(builder, renderer, main)
+    }
+
+    fn item_textures(
+        &mut self,
+        item: usize,
+        source: &ItemSources,
+    ) -> Option<Result<ItemTextureSources, String>> {
+        if self.unsupplied.contains(&item) {
+            return None;
+        }
+        let material = source.material_address.wrapping_sub(MATERIALS) as usize / 0x400;
+        let (ordinary, producer) = self.bindings.get(material).cloned().unwrap_or_default();
+        Some(Ok(ItemTextureSources {
+            ordinary,
+            producer,
+            attribute6: self
+                .attribute6
+                .get(item)
+                .cloned()
+                .unwrap_or(Ok(Attribute6Source::None)),
+        }))
+    }
+
+    fn texture_image(
+        &mut self,
+        builder: &mut SceneBuilder,
+        request: &TextureRequest,
+    ) -> Option<u32> {
+        self.requests.push(*request);
+        let (_, texture) = self
+            .provenance
+            .iter()
+            .find(|(key, _)| *key == (request.address, request.descriptor))?;
+        let image = self.images.get(*texture)?;
+        Some(*self.added[*texture].get_or_insert_with(|| builder.add_image(image.clone())))
+    }
+}
+
+fn build_with<T: ProgramTranslator>(
+    guest: &Guest,
+    targets: &mut dyn MainTargets,
+    compiler: &mut ProgramCompiler<T>,
+) -> Result<MainPacket, MainDecline> {
+    let memory = SnapshotMemory(GuestSnapshot::new(BASE, &guest.0).unwrap());
+    let cohort = cohort(&SOURCE);
+    let map = address_map();
+    build_main_packet(
+        &window(&memory, &cohort, &map, SOURCE),
+        targets,
+        compiler,
+        &mut DeformationStore::new(),
+    )
+}
+
+/// The production translator, recording the known current attributes of each vertex
+/// translation.
+struct Recording {
+    known: RefCell<Vec<u16>>,
+}
+
+impl ProgramTranslator for Recording {
+    fn translate_fragment(
+        &self,
+        microcode: &[u8],
+        shader_control: u32,
+        controls: &ShaderControls,
+        texcoord_controls: &[u32; 10],
+        variant: Variant,
+    ) -> Result<FragmentTranslation, CompileError> {
+        RsxTranslator.translate_fragment(
+            microcode,
+            shader_control,
+            controls,
+            texcoord_controls,
+            variant,
+        )
+    }
+    fn translate_vertex(
+        &self,
+        instructions: &[[u32; 4]],
+        load_slot: u32,
+        vertex_texture_mask: u16,
+        enabled_arrays: u16,
+        known_current: u16,
+    ) -> Result<VertexTranslation, CompileError> {
+        self.known.borrow_mut().push(known_current);
+        RsxTranslator.translate_vertex(
+            instructions,
+            load_slot,
+            vertex_texture_mask,
+            enabled_arrays,
+            known_current,
+        )
+    }
+    fn lower_vertex(&self, translation: &VertexTranslation) -> Result<NativeProgram, CompileError> {
+        RsxTranslator.lower_vertex(translation)
+    }
+    fn lower_fragment(
+        &self,
+        translation: &FragmentTranslation,
+        stored_depth: bool,
+    ) -> Result<NativeProgram, CompileError> {
+        RsxTranslator.lower_fragment(translation, stored_depth)
+    }
+}
+
+/// The item draws of a packet, in packet order.
+fn material_draws(builder: &SceneBuilder) -> Vec<&mag_render_behavior_glue::abi::OwnedDraw> {
+    builder
+        .passes
+        .iter()
+        .flat_map(|p| &p.draws)
+        .filter(|d| d.source_item & PRODUCER_IDENTITY == 0)
+        .collect()
+}
+
+#[test]
+fn textured_frame_binds_units_through_the_caller() {
+    let guest = build_textured_guest();
+    let mut textures = Textures::new();
+    let mut compiler = ProgramCompiler::new(
+        Recording {
+            known: RefCell::new(Vec::new()),
+        },
+        false,
+    );
+    let packet = build_with(&guest, &mut textures, &mut compiler).unwrap();
+    assert_eq!(packet.stats.emitted_items, 5);
+    let builder = &packet.builder;
+    validate(builder);
+
+    // The caller was asked by exact provenance, and its image entered the packet once.
+    assert!(!textures.requests.is_empty());
+    for request in &textures.requests {
+        assert_eq!(request.unit, 0);
+        assert!(matches!(
+            (request.address, request.descriptor),
+            (DESCRIPTOR_A, TEXTURE) | (DESCRIPTOR_B, TEXTURE_NEAREST)
+        ));
+    }
+    assert_eq!(
+        textures
+            .requests
+            .iter()
+            .map(|r| r.selection)
+            .collect::<Vec<_>>()[..2],
+        [Selection::Producer, Selection::ResidentObject]
+    );
+    let image = textures.added[0].unwrap();
+    assert_eq!(builder.images.len(), 4);
+
+    // Every draw samples unit 0 in texture and sampler slot 0, through one view of the
+    // caller's image; materials 0 and 1 share one sampler, material 2 has its own.
+    let draws = material_draws(builder);
+    assert_eq!(draws.len(), 5);
+    let view = draws[0].textures[0].3;
+    let (linear, nearest) = (draws[0].textures[0].4, draws[3].textures[0].4);
+    for (draw, &(_, material)) in draws.iter().zip(&ITEMS) {
+        assert_eq!(draw.textures.len(), 1);
+        let (stage, slot, sampler_slot, v, sampler) = draw.textures[0];
+        assert_eq!((stage, slot, sampler_slot, v), (1, 0, 0, view));
+        assert_eq!(sampler, if material == 2 { nearest } else { linear });
+        let pipeline = &builder.pipelines[draw.pipeline as usize];
+        assert_eq!(pipeline.textures.len(), 1);
+        let layout = pipeline.textures[0];
+        assert_eq!(
+            (
+                layout.stage,
+                layout.texture_slot,
+                layout.sampler_slot,
+                layout.format,
+                layout.comparison
+            ),
+            (1, 0, 0, 1, 0)
+        );
+        let fragment = &builder.programs[pipeline.record.fragment as usize];
+        assert_eq!(fragment.textures.len(), 1);
+        assert_eq!(
+            (fragment.textures[0].slot, fragment.textures[0].dimension),
+            (0, DIMENSION_2D)
+        );
+        assert_eq!(fragment.samplers, vec![(0, 0)]);
+    }
+    assert_ne!(linear, nearest);
+    let (packet_view, dimension) = builder.views[view as usize];
+    assert_eq!(dimension, DIMENSION_2D);
+    assert_eq!(
+        (
+            packet_view.image,
+            packet_view.base_mip,
+            packet_view.mip_count,
+            packet_view.base_layer,
+            packet_view.layer_count,
+            packet_view.remap
+        ),
+        (image, 0, 1, 0, 1, [2, 3, 4, 5])
+    );
+    // The native sampler of vector 1.
+    let s = builder.samplers[linear as usize];
+    assert_eq!(
+        (
+            s.known_fields,
+            s.min_filter,
+            s.mag_filter,
+            s.mip_filter,
+            [s.wrap_s, s.wrap_t, s.wrap_r]
+        ),
+        (63, 1, 1, 2, [1, 0, 0])
+    );
+    assert_eq!(
+        (s.lod_min, s.lod_max, s.lod_bias, s.max_anisotropy, s.border),
+        (0.0, 13.0, -0.5, 6.0, [0.0; 4])
+    );
+    assert_eq!(builder.samplers[nearest as usize].mag_filter, 0);
+    // One view for the five draws besides the producer's own view.
+    assert_eq!(
+        builder
+            .views
+            .iter()
+            .filter(|(v, _)| v.image == image)
+            .count(),
+        1
+    );
+
+    // Attribute 6: the producer and items 0 to 2 compile without it, item 3's known value is
+    // carried into its compile view, and item 4's stream without array 6 leaves it unknown.
+    let known: Vec<bool> = compiler
+        .translator
+        .known
+        .borrow()
+        .iter()
+        .map(|mask| mask & (1 << 6) != 0)
+        .collect();
+    assert_eq!(known, vec![false, false, false, false, true, false]);
+}
+
+#[test]
+fn textured_cube_units_use_cube_views() {
+    let guest = build_textured_guest();
+    // A cube (bit 2 of the format word) observes r, so it gets clamp to edge.
+    let mut cube = TEXTURE;
+    cube[1] |= 4;
+    cube[2] = 0x0003_0301;
+    let mut textures = Textures::with(cube, Some(texture_image(1, true)));
+    let packet = build_with(
+        &guest,
+        &mut textures,
+        &mut ProgramCompiler::new(RsxTranslator, true),
+    )
+    .unwrap();
+    validate(&packet.builder);
+    let draws = material_draws(&packet.builder);
+    let (view, dimension) = packet.builder.views[draws[0].textures[0].3 as usize];
+    assert_eq!((dimension, view.layer_count), (DIMENSION_CUBE, 6));
+    let pipeline = &packet.builder.pipelines[draws[0].pipeline as usize];
+    let fragment = &packet.builder.programs[pipeline.record.fragment as usize];
+    assert_eq!(fragment.textures[0].dimension, DIMENSION_CUBE);
+}
+
+fn textured_decline(textures: &mut Textures) -> MainDecline {
+    match build_with(
+        &build_textured_guest(),
+        textures,
+        &mut ProgramCompiler::new(RsxTranslator, true),
+    ) {
+        Ok(_) => panic!("the textured frame was expected to decline"),
+        Err(decline) => decline,
+    }
+}
+
+#[test]
+fn textured_frame_declines() {
+    use MainDeclineReason as R;
+    let image = || Some(texture_image(1, false));
+    let with = |descriptor: [u32; 8], image: Option<OwnedImage>| {
+        textured_decline(&mut Textures::with(descriptor, image))
+    };
+
+    // No caller image for the provenance.
+    let decline = with(TEXTURE, None);
+    assert_eq!(
+        (decline.reason, decline.item),
+        (R::TextureImageUnavailable, Some(0))
+    );
+    assert!(decline.detail.contains("unit 0"), "{decline}");
+
+    // Depth-classified requests: a depth16 descriptor (never looked up), and a depth image.
+    let mut depth = TEXTURE;
+    depth[1] = 0x0001_9221;
+    assert_eq!(with(depth, image()).reason, R::DepthTexture);
+    assert_eq!(
+        with(TEXTURE, Some(texture_image(15, false))).reason,
+        R::DepthTexture
+    );
+
+    // A packet format outside the planner's list (3, BGRA8).
+    assert_eq!(
+        with(TEXTURE, Some(texture_image(3, false))).reason,
+        R::UnsupportedTextureFormat
+    );
+
+    // A 3-D unit (r is observed, so it gets clamp to edge), alpha kill and a sampled disabled
+    // unit.
+    let mut volume = TEXTURE;
+    volume[1] = 0x0001_8531;
+    volume[2] = 0x0003_0301;
+    assert_eq!(with(volume, image()).reason, R::UnsupportedTexture);
+    let mut kill = TEXTURE;
+    kill[3] |= 4;
+    assert_eq!(with(kill, image()).reason, R::UnsupportedTexture);
+    let mut disabled = TEXTURE;
+    disabled[3] &= !0x8000_0000;
+    assert_eq!(with(disabled, image()).reason, R::UnsupportedTexture);
+
+    // Clamp (half-border) addressing has no native sampler; an invalid wrap does not decode.
+    let mut clamp = TEXTURE;
+    clamp[2] = 0x0000_0305;
+    assert_eq!(with(clamp, image()).reason, R::TextureSampler);
+    let mut invalid = TEXTURE;
+    invalid[2] = 0x0000_0309;
+    assert_eq!(with(invalid, image()).reason, R::TextureSampler);
+
+    // An image whose shape is not the descriptor's fails the attachment.
+    let mut wide = texture_image(1, false);
+    wide.width = 16;
+    wide.subresources[0].width = 16;
+    wide.subresources[0].row_bytes = 64;
+    wide.subresources[0].bytes = vec![0; 512];
+    assert_eq!(with(TEXTURE, Some(wide)).reason, R::MaterialTexture);
+
+    // A unit beyond the sixteen.
+    let mut textures = Textures::new();
+    textures.bindings[1].1[0].unit = 16;
+    assert_eq!(textured_decline(&mut textures).reason, R::MaterialTexture);
+
+    // A refused attribute-6 source.
+    let mut textures = Textures::new();
+    textures.attribute6[2] = Err("stream refused".into());
+    let decline = textured_decline(&mut textures);
+    assert_eq!(
+        (decline.reason, decline.item),
+        (R::GeometryCurrentSix, Some(2))
+    );
+
+    // Sources not supplied for an item: it and every later textured item decline.
+    let mut textures = Textures::new();
+    textures.unsupplied = vec![2];
+    let decline = textured_decline(&mut textures);
+    assert_eq!(
+        (decline.reason, decline.item),
+        (R::TexturedMaterial, Some(2))
+    );
+}
+
+#[test]
+fn corrupted_textured_windows_decline_without_panicking() {
+    let regions: [(u32, u32); 6] = [
+        (PASS, 0x2b0),
+        (MATERIALS, 0xc00),
+        (CHUNK, 0x140),
+        (ASSET_BANK, 0x30),
+        (MESHES, 0x500),
+        (PARTITIONS, 0xf00),
+    ];
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut compiler = ProgramCompiler::new(RsxTranslator, true);
+    let mut outcomes = [0usize; 2];
+    for round in 0..400 {
+        let mut guest = build_textured_guest();
+        for _ in 0..1 + next() % 4 {
+            let (start, length) = regions[(next() % regions.len() as u64) as usize];
+            let address = start + (next() % length as u64) as u32;
+            guest.u8(address, next() as u8);
+        }
+        // Corrupt the caller's records too: descriptor words and image shapes.
+        let mut textures = Textures::new();
+        if round % 3 == 0 {
+            let word = (next() % 8) as usize;
+            textures.bindings[0].0[0].descriptor[word] ^= 1 << (next() % 32);
+        }
+        if round % 5 == 0 {
+            textures.images[0].mip_count = (next() % 3) as u32;
+        }
+        let result = build_with(&guest, &mut textures, &mut compiler);
+        outcomes[usize::from(result.is_ok())] += 1;
+        if let Ok(packet) = result {
+            validate(&packet.builder);
+        }
+    }
+    assert!(outcomes[0] > 0 && outcomes[1] > 0, "{outcomes:?}");
 }
