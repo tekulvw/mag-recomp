@@ -535,6 +535,14 @@ if(MAG_IMAGE STREQUAL "mage_g" AND NOT MAG_RETAIL_V212)
         set_property(SOURCE "${RECOMP_DIR}/ppu_recomp_${_graphics_unit}.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/src")
     endforeach()
 endif()
+# Retail 2.12 lab capture: job I/O recordings of selected WWS job modules under the native SPURS
+# job manager. Inert unless MAG_JOB_IO_DIR and MAG_JOB_IO_MODULES are both set
+# (docs/render-frontend/behavior/material-flush-job-v212.md, "Capture").
+if(MAG_IMAGE STREQUAL "mage_g" AND MAG_RETAIL_V212)
+    target_sources(${PROJECT_NAME} PRIVATE src/mag_jobio_wws.cpp)
+    set_source_files_properties(src/mag_jobio_wws.cpp PROPERTIES
+        INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu;${PS3RECOMP_DIR}/runtime;${PS3RECOMP_DIR}")
+endif()
 
 # The prepared-image handoff belongs only to the retail launcher.
 if(MAG_IMAGE STREQUAL "EBOOT")
