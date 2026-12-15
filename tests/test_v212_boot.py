@@ -107,6 +107,38 @@ class V212BootTests(unittest.TestCase):
             result=subprocess.run([str(binary)],env={**env,'GCM_SEMA_KICK':'0'},check=True,capture_output=True,text=True)
             self.assertEqual(result.stdout.splitlines(),['GCM_SEMA_ACQUIRE=1','GCM_SEMA_KICK=0'])
 
+    def test_v212_windows_takes_the_lwmutex_fast_path_and_tsc_usleep(self):
+        """LWMUTEX_FAST and USLEEP_TSC, measured on Windows 2.12 (docs/ps3recomp-flags.md); other hosts and v1.0 keep them off."""
+        import re
+        text=(ROOT/'src/mag_runtime_defaults.h').read_text()
+        blocks=re.findall(r'#if defined\(MAG_RETAIL_V212\) && defined\(_WIN32\)\n(.*?)#endif', text, re.S)
+        found=dict(item for block in blocks for item in re.findall(r'Setting\{"([A-Z0-9_]+)", "([^"]*)"\}', block))
+        keys=('LWMUTEX_FAST','USLEEP_TSC')
+        self.assertEqual({key:found.get(key) for key in keys},{key:'1' for key in keys})
+        # Windows 2.12 only: set nowhere else.
+        for key in keys:
+            self.assertEqual(len(re.findall(r'Setting\{"'+key+'"', text)),1)
+        on_v212='1' if os.name=='nt' else '<unset>'
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); source=root/'lwmutex.cpp'; binary=root/'lwmutex'
+            source.write_text('#include "mag_runtime_defaults.h"\n#include <cstdio>\n'
+                'int main() { if (mag_apply_runtime_defaults()) return 2;\n'
+                'for (auto key : {' + ','.join('"'+key+'"' for key in keys) + '}) {'
+                ' const char* value=getenv(key); std::printf("%s=%s\\n",key,value?value:"<unset>"); } }\n')
+            env={key:value for key,value in os.environ.items() if key not in keys}
+            for defines,expected in (([],['LWMUTEX_FAST=<unset>','USLEEP_TSC=<unset>']),
+                                     (['-DMAG_RETAIL_V212=1'],['LWMUTEX_FAST='+on_v212,'USLEEP_TSC='+on_v212])):
+                with self.subTest(defines=defines):
+                    subprocess.run(['clang++','-std=c++17','-Wall','-Wextra','-Werror',*defines,'-I',str(ROOT/'src'),
+                        str(source),'-o',str(binary)],check=True,capture_output=True)
+                    result=subprocess.run([str(binary)],env=env,check=True,capture_output=True,text=True)
+                    self.assertEqual(result.stdout.splitlines(),expected)
+            # Each NAME=0 restores its original path on its own.
+            result=subprocess.run([str(binary)],env={**env,'LWMUTEX_FAST':'0'},check=True,capture_output=True,text=True)
+            self.assertEqual(result.stdout.splitlines(),['LWMUTEX_FAST=0','USLEEP_TSC='+on_v212])
+            result=subprocess.run([str(binary)],env={**env,'USLEEP_TSC':'0'},check=True,capture_output=True,text=True)
+            self.assertEqual(result.stdout.splitlines(),['LWMUTEX_FAST='+on_v212,'USLEEP_TSC=0'])
+
     def test_v212_macos_takes_the_measured_runtime_speedups(self):
         """The macOS 2.12 A/B set (docs/ps3recomp-flags.md); v1.0 macOS and other 2.12 hosts are unchanged."""
         import re

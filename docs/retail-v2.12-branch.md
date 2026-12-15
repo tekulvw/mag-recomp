@@ -914,6 +914,15 @@ Semantic source reviews:
   yield or, in mode 2 on Linux, call `membarrier`, so the header's errno guarantee is
   claimed only with the mode off, as for `PS3RECOMP_COH_STATS`.
 
+  Measured and not adopted: in an interleaved Windows A/B (RTX 5090), mode 1 cost 4.9%
+  in Training and about 18% in 256-bot Domination, and mode 2 was neutral. With
+  `PS3RECOMP_COH_STATS=1`, only 1.8% of marked-line stores and 13% of marked-line loads
+  went plain, about 9.3k lines were plain at a time, and lines were promoted and demoted
+  about 40 times a second each. The marked lines MAG uses most really are held by a
+  reservation, watch or waiter, so the scheme cannot help this game, and 2.12 builds
+  leave the mode off (numbers in
+  [ps3recomp-flags.md](ps3recomp-flags.md#retail-212-ab-switches-mag-recomp-does-not-set)).
+
 The reproducible source-only regression uses synthetic bytes and the published
 SDK's real MFC partial-publication fixture:
 
@@ -1115,6 +1124,19 @@ on an RTX 5090, 256-bot Domination ran about 11% faster on same-map pairs (Canal
 0 acquire timeouts and no MLAA tiles. Linux and v1.0 builds keep the runtime default.
 `GCM_SEMA_KICK=0` restores the original path, packaged engines included (measurements in
 [ps3recomp-flags.md](ps3recomp-flags.md#windows-retail-212-semaphore-kick-ab)).
+
+## Lightweight mutex and usleep clock
+
+Windows 2.12 builds also default to `LWMUTEX_FAST=1` and `USLEEP_TSC=1` (forks #225 and #226).
+An uncontended `sys_lwmutex` is taken and released with an atomic state word and no kernel call,
+and a sub-millisecond `sys_timer_usleep` waits on the invariant TSC instead of reading
+`QueryPerformanceCounter` on every pass of its poll. In an interleaved Windows A/B on an RTX 5090,
+each alone against neither: Training +1.0% (105.0 to 106.0 and 106.1 fps), 256-bot Domination
+Canal +1.7% and +2.7%, Unalaska +1.9% and +0.5%, with p99 equal or lower and every run clean;
+99.97% of lwmutex acquires took the fast path and none timed out. Linux, macOS and v1.0 builds keep
+the runtime defaults. `LWMUTEX_FAST=0` and `USLEEP_TSC=0` restore the original paths, packaged
+engines included (measurements in
+[ps3recomp-flags.md](ps3recomp-flags.md#windows-retail-212-lwmutex-and-usleep-ab)).
 
 ## macOS defaults
 

@@ -28,7 +28,7 @@ move the runtime pin, run the check with `--runtime` against the new checkout, a
 the runtime's new opt-in switches for ones worth an A/B run.
 
 What counts: environment names the runtime owns (`PS3RECOMP_`, `PS3_`, `SPU_`, `SPURS_`, `RSX_`,
-`PPU_`, `GCM_`, and `MAG_NATIVE_CONSUMER`, which the runtime reads), and the runtime's CMake cache
+`PPU_`, `GCM_`, `LWMUTEX_`, `USLEEP_`, and `MAG_NATIVE_CONSUMER`, which the runtime reads), and the runtime's CMake cache
 entries and compile definitions. `MAG_*` variables are mag-recomp's own and are not listed. The
 check scans `src/`, `tools/`, `installer/mag_installer/`, `CMakeLists.txt` and `cmake/`; tests
 and CI scripts are out of scope.
@@ -66,6 +66,8 @@ applied before the constructors it reached 21.0.
 | `GCM_SEMA_ACQUIRE` | env | `1` | all; retail 2.12 builds (`MAG_RETAIL_V212`) only | `src/mag_runtime_defaults.h` | The FIFO drain stops at an NV406E `SEMAPHORE_ACQUIRE` until the label holds the awaited value, as the hardware does; the runtime's default consumes acquires at once. Retail 2.12 adds SPU Edge MLAA, and the RSX waits for those jobs through an acquire: without the wait the final composite sampled the MLAA buffer mid-flight, which showed as misplaced 128x128 tiles in the top left of gameplay frames (Windows runs pc06, pc07 and pc09 had them; pc09's pass dump showed the composite reading the buffer before the SPU jobs finished). With this switch and `GCM_SEMA_ACQUIRE_MS=100`, Windows Training run pc10 (2026-11-29) had no tiles in 8 of 8 gameplay frames, the minimap present and no black world, and the owner accepted the image. Guest fps 49.8 against 51.3 in the pc08 baseline (about -3%, within the noise of different walking paths; one run each, so not a measured cost). A correctness switch, not a performance one. v1.0 has no SPU MLAA and never sets it. | `GCM_SEMA_ACQUIRE=0` |
 | `GCM_SEMA_ACQUIRE_MS` | env | `100` | all; retail 2.12 builds (`MAG_RETAIL_V212`) only | `src/mag_runtime_defaults.h` | Bounds each wait `GCM_SEMA_ACQUIRE=1` makes: after 100 ms on the same acquire the drain consumes it and logs `[SEMA] acquire ... gave up` (first 12 only), so a label nothing writes cannot wedge the RSX. Run pc10 above logged 12 acquires at boot and no `gave up` line, so no wait reached the bound. | `GCM_SEMA_ACQUIRE=0` (the bound then has no effect); `0` waits without a bound |
 | `GCM_SEMA_KICK` | env | `1` | Windows, macOS; retail 2.12 builds (`MAG_RETAIL_V212`) only | `src/mag_runtime_defaults.h` | With `GCM_SEMA_ACQUIRE=1` (the 2.12 default above), an SPU transfer that lands the awaited value in the label an acquire holds wakes the FIFO walker at once, and the walker's idle wait is at most 1 ms while held; otherwise the walker waits for the next put kick or its 4 ms idle wait. It does not change what an acquire waits for, so it cannot bring the MLAA tiles back. Retail 2.12 macOS ([macOS 2.12 A/B](#macos-retail-212-ab), both arms with `GCM_SEMA_STATS=1`): +2.9% (52.52 to 54.05 fps, ahead in every round); 28 kicks/s, 0 acquires timed out in either arm, no MLAA tiles. Retail 2.12 Windows ([Windows 2.12 semaphore kick A/B](#windows-retail-212-semaphore-kick-ab), RTX 5090, both arms `GCM_SEMA_STATS=1`, interleaved): 256-bot Domination about +11% on same-map pairs (Canal 61.5-62.1 to 68.4-68.8 fps, Unalaska 66.7 to 74.2), Training +5.2% and +2.7%; p99 and MAG CPU level, 0 acquires timed out, no MLAA tiles. Linux is not measured, so Linux and v1.0 builds keep the runtime default (off). With `GCM_SEMA_ACQUIRE=0` it has no effect. The packaged Windows supervisor passes `GCM_` variables, so the opt-out reaches a packaged engine there; the macOS player starts the engine from an empty environment, so there it reaches only an engine launched directly. | `GCM_SEMA_KICK=0` |
+| `LWMUTEX_FAST` | env | `1` | Windows; retail 2.12 builds (`MAG_RETAIL_V212`) only | `src/mag_runtime_defaults.h` | `sys_lwmutex` takes and releases an uncontended mutex with an atomic state word and no kernel call (fork [#225](https://github.com/tekulvw/ps3recomp/pull/225)); a contended lock sleeps on the slot's semaphore. Owner stamps, recursion, unlock from any thread, timeouts and errors are unchanged; unlike the original path, an unlock no longer hands the mutex straight to a sleeping waiter, so a running thread can take it first. Retail 2.12 Windows ([Windows 2.12 lwmutex and usleep A/B](#windows-retail-212-lwmutex-and-usleep-ab), RTX 5090, interleaved): Training 105.0 to 106.0 fps (+1.0%), 256-bot Domination Canal 66.7 to 67.8 (+1.7%) and Unalaska 73.4 to 74.8 (+1.9%); p99 equal or lower, every run exited normally. With `LWMUTEX_STATS=1`, 99.97% of acquires took the fast path, 0.035% blocked and 0 timed out. Linux, macOS and v1.0 builds are not measured and keep the runtime default (off). The packaged Windows supervisor does not clear `LWMUTEX_` variables, so the opt-out reaches a packaged engine. | `LWMUTEX_FAST=0` |
+| `USLEEP_TSC` | env | `1` | Windows; retail 2.12 builds (`MAG_RETAIL_V212`) only | `src/mag_runtime_defaults.h` | A sub-millisecond `sys_timer_usleep` still sets its deadline from `QueryPerformanceCounter`, then waits on the invariant TSC, calibrated against QPC, instead of reading QPC on every pass of the poll (fork [#226](https://github.com/tekulvw/ps3recomp/pull/226)); it makes each pass cheaper, not the sleep shorter. x86-64 CPUs without an invariant TSC, and other CPUs, log that they keep QPC. Retail 2.12 Windows ([Windows 2.12 lwmutex and usleep A/B](#windows-retail-212-lwmutex-and-usleep-ab), RTX 5090, interleaved): Training 105.0 to 106.1 fps (+1.0%), 256-bot Domination Canal 66.7 to 68.5 (+2.7%) and Unalaska 73.4 to 73.8 (+0.5%); p99 equal or lower, every run exited normally. The switch acts only on Windows, so other hosts and v1.0 builds keep the runtime default (off). The packaged Windows supervisor does not clear `USLEEP_` variables, so the opt-out reaches a packaged engine. | `USLEEP_TSC=0` |
 | `PS3RECOMP_SPURS_NATIVE_PM` | env | `1` | Windows, Linux; macOS retail 2.12 builds (`MAG_RETAIL_V212`) | `src/mag_runtime_defaults.h` | The runtime's native WWS job manager (fork #150, written clean-room from a behavioural specification) runs MAG's Main-instance SPURS job lists in place of the lifted policy module. Claims, staging, the job API context and fixed low local store, services, retires, dependency wakes and ready counts run in host code. The 1-SPU instance (workload 11) keeps the lifted module. Native Edge geometry is offered to it through the payload hook (`src/native_edgegeom/edgegeom_runtime.cpp`). `shadow` and `check` run the comparison against the lifted module and the self-checks instead. Training, 3 interleaved rounds against the switch unset on the same build: Windows +1.8% flips/s (54.11 to 55.11; the switch ahead in every round, +0.75/+1.40/+0.84), SPU worker CPU 40.7 to 33.1 ms/frame (-19%), summed SPU busy 65.1 to 57.5 ms/frame; Linux at parity, SPU worker CPU -9%. 40 minutes of chained Windows Training (6 runs) and a 2,098,807-run shadow comparison: 0 halts, 0 mismatches, flat memory and fps. macOS: -5.6% guest fps (medians 82.94/85.03/80.04 to 79.01/78.97/76.09, behind in every round, p95 frame 16.7 to 25 ms in two rounds; every run clean, native path confirmed in the logs), so off there until the regression is profiled (likely candidates: the SPURS kernel-thread and line-atomic costs the Linux profile shows); v1.0 macOS still keeps it off. Retail 2.12 macOS ([macOS 2.12 A/B](#macos-retail-212-ab)): alone -2.0% (52.62 to 51.59 fps, behind in every round, MAG CPU 4.22 to 4.53 cores), but with `SPURS_JOB_FAST=1` +0.6% (52.93) and MAG CPU -9% (3.84 cores), so 2.12 macOS sets it only together with `SPURS_JOB_FAST=1`. | `PS3RECOMP_SPURS_NATIVE_PM=0` (Windows, Linux, macOS 2.12); `=1` opts in on macOS v1.0 |
 | `SPURS_JOB_FAST` | env | `1` | Windows, macOS; retail 2.12 builds (`MAG_RETAIL_V212`) only | `src/mag_runtime_defaults.h` | The native job manager's lighter per-job bookkeeping (fork [#222](https://github.com/tekulvw/ps3recomp/pull/222)): `SPURS_READY_SKIP_SAME=1`, `SPURS_KICK_IF_SLEEPING=1` and `SPURS_MODULE_KEEP=1` together. An unchanged ready count is not stored again, a request-line write wakes the SPURS coordinator only while it sleeps, and a job module local store already holds is not copied again. Windows A/B (RTX 5090, main `7c9a15d` with `runtime-v212` `4b2eb05f` and the v1 SPU lift options; one binary, the switch unset against set, environment arms interleaved, 3 rounds): Training 99.9 to 99.9 fps, MAG CPU 5.5 to 5.1 cores, SPU pool busy 296% to 280%; 256-bot Domination on Baku 53.5 to 53.5 fps, 6.4 to 6.0 cores; on Unalaska 67.1 to 67.3 fps, 5.2 to 4.9 cores, SPU pool 235% to 223%. Frame rate is level because Training and Domination are bound by the main thread (about 97-99% busy); MAG CPU falls about 7% (about 0.4 cores), which leaves room on machines with fewer cores, where field reports show matches CPU-bound. `SPURS_JOB_LATENCY_STATS` runs: coordinator kicks 959k/s to 65k/s, coordinator passes 482k/s to 67k/s, ready-count stores 458k/s to 12.5k/s (447k/s skipped), coordinator wakes 711k/s to 62k/s; Edge geometry module `0x013C1880` stage 1.96 to 1.25 µs, retire 0.57 to 0.20 µs, mean run 4.2 to 3.5 µs. Audio clean, every run exited normally. `SPURS_READY_SKIP_SAME=1` alone measured the same in Training (5.1 cores, SPU pool 281%). Retail 2.12 macOS ([macOS 2.12 A/B](#macos-retail-212-ab)): alone -0.4% (52.62 to 52.43 fps, flat; it lightens the native job manager, which macOS 2.12 runs only with it), with `PS3RECOMP_SPURS_NATIVE_PM=1` +0.6% and MAG CPU -9%. Linux and v1.0 builds keep the runtime default. The packaged Windows supervisor passes `SPURS_` variables, so the opt-out reaches a packaged engine; the macOS player starts the engine from an empty environment, so there it reaches only an engine launched directly. | `SPURS_JOB_FAST=0` (with the three single switches unset) |
 | `PS3RECOMP_PAD_CLAIM_ON_INPUT` | env | `1` | Windows | `src/mag_runtime_defaults.h` | With SDL2 controllers (`PS3RECOMP_PAD_USE_SDL2`), a controller takes a cellPad port at its first press (a mapped button, or a stick or trigger past half way, while the game window is in front) instead of when it connects; the press is reported at once. Some Windows devices present an idle XInput pad, such as a gaming keypad's XInput interface or a virtual pad, which would otherwise hold port 0 (the port the game and the controls adapter read) ahead of the controller in use. Not a performance switch. | `PS3RECOMP_PAD_CLAIM_ON_INPUT=0` |
@@ -169,6 +171,32 @@ kick run (k6, k7, k9) show no MLAA tile. Linux is not measured and keeps the run
 `GCM_SEMA_KICK=0` restores the original path; the packaged Windows supervisor passes `GCM_`
 variables, so it reaches a packaged engine.
 
+### Windows retail 2.12 lwmutex and usleep A/B
+
+Retail 2.12 builds on Windows set `LWMUTEX_FAST=1` and `USLEEP_TSC=1` (`#if defined(MAG_RETAIL_V212)
+&& defined(_WIN32)` in `src/mag_runtime_defaults.h`), next to `SPURS_JOB_FAST=1` and
+`GCM_SEMA_KICK=1`. The A/B: Windows, RTX 5090, one build of main `d96c79a` (`runtime-v212`
+`0a4e6044`), the switches set in the engine's environment, five arms rotated in each of 3
+interleaved rounds: neither (the base), `LWMUTEX_FAST=1`, `USLEEP_TSC=1` and the two
+`PS3RECOMP_COH_QUIET_LINES` modes ([below](#retail-212-ab-switches-mag-recomp-does-not-set)).
+Every arm also set the lab mailbox switches `PAD_FILE_POLL_MS=16` and
+`OSK_NATIVE_CONTROL_IDLE_SKIP=1`. Mean guest fps; Domination rounds draw their map, so its rows
+compare same-map runs only (1 or 2 runs each):
+
+| Scene | Base | `LWMUTEX_FAST=1` | `USLEEP_TSC=1` |
+|---|---|---|---|
+| Training (3 runs each) | 105.0 (104.41, 105.98, 104.64) | 106.0, +1.0% (106.73, 105.25, 106.10) | 106.1, +1.0% (106.55, 106.47, 105.31) |
+| 256-bot Domination, Canal | 66.7 | 67.8, +1.7% | 68.5, +2.7% |
+| 256-bot Domination, Unalaska | 73.4 | 74.8, +1.9% | 73.8, +0.5% |
+
+p99 frame time is equal or slightly lower in each switch arm (Training 22.4 against 22.3 and
+22.2 ms; Canal 34.5 against 34.5 and 34.0; Unalaska 32.2 against 31.8 and 32.2), MAG CPU is level
+and every run exited normally. An `LWMUTEX_STATS=1` Domination run counted 17.35M acquires: 99.97%
+took the fast path, 0.035% blocked, none spun (`LWMUTEX_SPIN` unset) and 0 timed out. Linux, macOS
+and v1.0 builds are not measured and keep the runtime defaults. `LWMUTEX_FAST=0` and
+`USLEEP_TSC=0` restore the original paths; the packaged Windows supervisor does not clear
+`LWMUTEX_` or `USLEEP_` variables, so they reach a packaged engine.
+
 ### Retail 2.12 A/B switches mag-recomp does not set
 
 The `runtime-v212` pin (`d0aef7cd`) adds opt-in runtime switches for pricing two retail 2.12
@@ -264,12 +292,14 @@ library's `ldexpf`, whose FP-status save and restore showed on the 2.12 main thr
 is bit-identical to the library for every input, so it has no switch and is active in every 2.12
 build at this pin. Forks [#225](https://github.com/tekulvw/ps3recomp/pull/225),
 [#226](https://github.com/tekulvw/ps3recomp/pull/226) and
-[#227](https://github.com/tekulvw/ps3recomp/pull/227) add the opt-in switches below. All are off
-by default and mag-recomp sets none of them; each needs a measured A/B before it becomes a 2.12
+[#227](https://github.com/tekulvw/ps3recomp/pull/227) add the opt-in switches below, all off by
+default in the runtime. Retail 2.12 Windows builds set `LWMUTEX_FAST=1` and `USLEEP_TSC=1` (their
+rows above, [Windows 2.12 lwmutex and usleep A/B](#windows-retail-212-lwmutex-and-usleep-ab));
+mag-recomp sets none of the others, and each needs a measured A/B before it becomes a 2.12
 default. Their names avoid the prefixes the packaged Windows supervisor clears, so they reach a
 packaged Windows engine.
 
-- `LWMUTEX_FAST=1`: `sys_lwmutex` locks and unlocks with an atomic state word, with no kernel
+- `LWMUTEX_FAST=1` (the retail 2.12 Windows default): `sys_lwmutex` locks and unlocks with an atomic state word, with no kernel
   call when the mutex is uncontended; a contended lock sleeps on the slot's semaphore. Owner
   stamps, recursion, unlock from any thread, timeouts and errors are unchanged. Unlike the default,
   an unlock no longer hands the mutex straight to a sleeping waiter, so a running thread can take
@@ -278,7 +308,7 @@ packaged Windows engine.
   (default 0, at most 1,000,000) for the mutex to come free before it sleeps.
 - `LWMUTEX_STATS=1`: an `[lwmutex-stats]` line every 5 s with how many acquires were fast, spun
   or blocked, and the timeouts and wakes, for pricing the contention in an A/B.
-- `USLEEP_TSC=1`: Windows on x86-64 with an invariant TSC only. A sub-millisecond
+- `USLEEP_TSC=1` (the retail 2.12 Windows default): Windows on x86-64 with an invariant TSC only. A sub-millisecond
   `sys_timer_usleep` still sets its deadline from `QueryPerformanceCounter`, then waits on the
   TSC, calibrated against QPC, instead of reading QPC on every pass. Other CPUs log that they keep
   QPC. It makes each pass of the poll cheaper, not shorter.
@@ -308,6 +338,15 @@ off is in [retail-v2.12-branch.md](retail-v2.12-branch.md#reviewed-inline-cohere
   `[coh-stats]` line. The specification is the runtime's `docs/COH_QUIET_LINES.md`. It reaches
   only an engine started with it in its own environment (the supervisor clears `PS3RECOMP_`
   variables).
+
+  **Measured and not adopted.** In the [Windows 2.12 A/B](#windows-retail-212-lwmutex-and-usleep-ab)
+  above, mode 1 cost 4.9% in Training (105.0 to 99.8 fps) and about 18% in 256-bot Domination
+  (Canal 66.7 to 55.0, Baku 61.6 to 50.2); mode 2 was neutral (Training 105.3, +0.3%; Canal 66.5
+  and Unalaska 73.2, -0.2% and -0.3%). `PS3RECOMP_COH_STATS=1` Domination runs show why: only 1.8%
+  of marked-line stores and 13% of marked-line loads went plain, with about 9.3k lines plain at a
+  time and about 40 promotions and 40 demotions a second. The marked lines MAG reads and writes most
+  really are held by a reservation, watch or waiter, so they stay in protocol mode, and quiet lines
+  cannot speed this game up. mag-recomp does not set the switch.
 
 Fork [#229](https://github.com/tekulvw/ps3recomp/pull/229) adds no runtime switch. It adds two
 opt-in SPU lifter options, `--byte-idioms` (a `shufb` whose control is an insertion mask from

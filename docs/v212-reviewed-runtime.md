@@ -44,7 +44,10 @@ prepared with this commit's lifter (`tools/v212_spu_prepare.py`, `SDK_ROLE`), th
 engine links against; its SPU lifter is the one the v1.0 `runtime` pin (`e01945ed`) has, apart from
 PR223's option. PRs 225–228 add the opt-in `LWMUTEX_FAST`, `LWMUTEX_SPIN`,
 `LWMUTEX_STATS`, `USLEEP_TSC`, `PAD_FILE_POLL_MS`, `OSK_NATIVE_CONTROL_IDLE_SKIP` and
-`PS3RECOMP_COH_QUIET_LINES` switches, which mag-recomp does not set ([ps3recomp-flags.md](ps3recomp-flags.md#retail-212-ab-switches-mag-recomp-does-not-set)).
+`PS3RECOMP_COH_QUIET_LINES` switches. Retail 2.12 Windows builds set `LWMUTEX_FAST=1` and
+`USLEEP_TSC=1` after a measured A/B ([ps3recomp-flags.md](ps3recomp-flags.md#windows-retail-212-lwmutex-and-usleep-ab));
+mag-recomp sets none of the others, and `PS3RECOMP_COH_QUIET_LINES` was measured and not adopted
+([ps3recomp-flags.md](ps3recomp-flags.md#retail-212-ab-switches-mag-recomp-does-not-set)).
 PRs 224–228 change no SPU lifter source (`tools/` gains only tests). PR229 adds the opt-in SPU
 lifter options `--byte-idioms` and `--inline-machstat` and the runtime helpers their output calls
 (`spu_helpers.h`, `spu_channel_inline.h`); they are the 2.12 lift tokens `byte-idioms` and
