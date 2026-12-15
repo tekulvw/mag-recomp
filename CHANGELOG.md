@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.18.1](https://github.com/tekulvw/mag-recomp/compare/v0.18.0...v0.18.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **installer:** accept RPCS3's folder for Prepare 2.12 and name DLC-replaced metadata ([#481](https://github.com/tekulvw/mag-recomp/issues/481)) ([971c04f](https://github.com/tekulvw/mag-recomp/commit/971c04fc3b4a79850e7c21a6403c00d7259b1ee9))
+* **installer:** bundle the modules Prepare 2.12 loads into the frozen installer ([#475](https://github.com/tekulvw/mag-recomp/issues/475)) ([cf4ef0d](https://github.com/tekulvw/mag-recomp/commit/cf4ef0d061e0e4229bff23510a34a648975e5d07))
+* **installer:** keep prepared 2.12 folders readable and explain Windows access errors ([#480](https://github.com/tekulvw/mag-recomp/issues/480)) ([a80b6ad](https://github.com/tekulvw/mag-recomp/commit/a80b6adc2c811851abc0755271a7f413c34c34bb))
+* **installer:** retry a failed build past read-only Git files and busy folders on Windows ([#478](https://github.com/tekulvw/mag-recomp/issues/478)) ([b9cce4a](https://github.com/tekulvw/mag-recomp/commit/b9cce4a43a844d3f584c374b85ea98e0c12dd829))
+* **installer:** skip trophy data and the 2.12 update PKG among additional PKGs ([#479](https://github.com/tekulvw/mag-recomp/issues/479)) ([b7d7e60](https://github.com/tekulvw/mag-recomp/commit/b7d7e60a0869fd0b992a9801bfdabcb8cd443384))
+
+
+### Performance
+
+* **sdk:** prepare the 2.12 SPU programs with the runtime-v212 SDK, pinned with --const-indirect ([#476](https://github.com/tekulvw/mag-recomp/issues/476)) ([d3d642b](https://github.com/tekulvw/mag-recomp/commit/d3d642bbbac3add3e63212db1c9fbdf824cebd73))
+* **v212-spu:** lift 2.12 SPU jobs with constant-target indirect branches by default ([#483](https://github.com/tekulvw/mag-recomp/issues/483)) ([293fddc](https://github.com/tekulvw/mag-recomp/commit/293fddc67aad5f00aef0760a9cdf01884672abfe))
+* **v212:** offer the const-indirect SPU lift option for an A/B ([#473](https://github.com/tekulvw/mag-recomp/issues/473)) ([99cd2b4](https://github.com/tekulvw/mag-recomp/commit/99cd2b4245e8b95b752b9b8f3f68e368bad8d8b3))
+* **v212:** turn on the measured runtime speedups by default for retail 2.12 on macOS ([#477](https://github.com/tekulvw/mag-recomp/issues/477)) ([15ceffa](https://github.com/tekulvw/mag-recomp/commit/15ceffa58f873cc7f85691cd4adfa5d40ecfa613))
+* **v212:** wake the RSX walker on SPU label writes by default for retail 2.12 on Windows ([#482](https://github.com/tekulvw/mag-recomp/issues/482)) ([1fa6ea5](https://github.com/tekulvw/mag-recomp/commit/1fa6ea5f626f40fcbb6cc86db264f2f47fda5ca7))
+
 ## [0.18.0](https://github.com/tekulvw/mag-recomp/compare/v0.17.1...v0.18.0) (2026-12-13)
 
 
