@@ -153,6 +153,19 @@ inline int mag_apply_runtime_defaults()
              // p99 and MAG CPU level, 0 acquires timed out, no MLAA tiles.
              // GCM_SEMA_KICK=0 restores the original path (docs/ps3recomp-flags.md).
              Setting{"GCM_SEMA_KICK", "1"},
+             // sys_lwmutex takes and releases an uncontended mutex with an atomic state word
+             // and no kernel call (fork #225), and a sub-millisecond sys_timer_usleep waits on
+             // the invariant TSC, calibrated against QPC, instead of reading QPC on every pass
+             // (fork #226; other CPUs log that they keep QPC). Windows, RTX 5090, one build
+             // (main d96c79a, runtime-v212 0a4e6044), each switch alone against neither, 3
+             // interleaved rounds: Training 105.0 to 106.0 fps (LWMUTEX_FAST, +1.0%) and 106.1
+             // (USLEEP_TSC, +1.0%); 256-bot Domination Canal 66.7 to 67.8 (+1.7%) and 68.5
+             // (+2.7%), Unalaska 73.4 to 74.8 (+1.9%) and 73.8 (+0.5%); p99 equal or lower,
+             // every run exited normally. 99.97% of lwmutex acquires took the fast path, 0.035%
+             // blocked, 0 timed out. LWMUTEX_FAST=0 and USLEEP_TSC=0 restore the original
+             // paths (docs/ps3recomp-flags.md).
+             Setting{"LWMUTEX_FAST", "1"},
+             Setting{"USLEEP_TSC", "1"},
 #endif
 #if defined(_WIN32) || defined(__linux__)
              // The lifted SPU code (policy and streamed jobs, lifted with

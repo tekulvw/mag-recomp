@@ -42,7 +42,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DOC = Path('docs/ps3recomp-flags.md')
 
-RUNTIME_PREFIXES = ('PS3RECOMP_', 'PS3_', 'SPU_', 'SPURS_', 'RSX_', 'PPU_', 'GCM_')
+RUNTIME_PREFIXES = ('PS3RECOMP_', 'PS3_', 'SPU_', 'SPURS_', 'RSX_', 'PPU_', 'GCM_', 'LWMUTEX_', 'USLEEP_')
 # The runtime reads these although their prefix says otherwise.
 RUNTIME_NAMES = {'MAG_NATIVE_CONSUMER'}
 # mag-recomp's own variables with a runtime-looking prefix: where the runtime checkout is, and the
