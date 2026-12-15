@@ -1,7 +1,7 @@
 # Portable Rust rendering frontend
 
-The frontend is under development on `codex/render-frontend-integration`, with all normal
-rendering defaults unchanged. `mag-render` owns the portable scene graph and lifetime accounting;
+The frontend is developed on main and remains opt-in; main keeps its proven rendering defaults
+unchanged. `mag-render` owns the portable scene graph and lifetime accounting;
 `mag-render-abi` provides the independent C-compatible transport types. `mag-render-programs`
 compiles owned game programs into native stages, and `mag-render-native` owns the Metal, Vulkan
 and D3D12 command encoders on a borrowed host device. The optional CMake build and client worker
