@@ -1,198 +1,229 @@
-# The in-game Main cutover
+# Owning the frame at the render submission
 
-**Status: proposed design, not built.** This note designs the first in-game cutover of the public
-frontend: native rendering of the Main pass in a running game, with the original Main work removed.
-It is written from the public behaviour specifications ([../behavior/](../behavior/README.md)), the
-design notes in this directory and the public crates. An earlier cutover outside this repository
-serves only as a comparison oracle, for output and frame rate on retail v1.0. Nothing here is taken
-from its code.
+**Status: design, not built.** This note is how the frontend takes over the frame's rendering in a
+running game on **retail 2.12**. It starts with Main and DepthNormal and works towards the whole
+frame. It is written from:
+- the public behaviour specifications ([../behavior/](../behavior/README.md));
+- the 2.12 identities in [../retail-v2.12.md](../retail-v2.12.md);
+- the design notes in this directory;
+- the public crates.
 
-## Goal and first unit
+Retail v1.0 is not a target of this work. Existing v1.0 code paths in the crates stay as they are and
+are not extended. No other implementation is a source.
 
-- **Goal.** Each update's Main pass is rendered natively from owned sources. The original Main
-  preparation does not run: the Main material flush job, the material and geometry child jobs it
-  would create, and the RSX execution of their commands. Every guest-visible obligation of that work
-  is kept. One design serves both retail targets through their seam and layout tables
-  ([retail-v2.12.md](../retail-v2.12.md)).
-- **Platforms.** Windows on retail 2.12 (Vulkan) is a first-class target. macOS (Metal) and Linux
-  (Vulkan) run retail v1.0.
-- **First unit.** Main alone, in lab builds, to bring the path up.
-- **First acceptance unit.** DepthNormal and Main together. Main's group 1 tests depth for equality
-  against the depth pre-pass, so the two must take each item's positions from one deformation
-  ([behavior-integration.md](../behavior-integration.md#one-deformation-for-main-and-the-depth-pre-pass)).
-- **Out of this design.** Shadow, Other, the UI and anything else outside Main stay original. They
-  come later, on the same mechanism.
+## Decisions
 
-## Per-update flow
+- **Take ownership at the PPU render submission.** The engine's frame build reads the renderer's
+  structures, creates the render jobs and kicks them. For an owned pass, the adapter decides at that
+  point, before any of the pass's jobs is kicked. It then renders the pass natively and does not kick
+  that pass's SPU work: the material flush job for the pass, and the material-binding and geometry
+  child jobs that the flush job would create.
+- **Fall back per frame, before the kick.** If the adapter cannot own a pass in an update, that pass's
+  jobs are kicked exactly as the game built them. A decision to own is never reversed after the kick
+  it replaced.
+- **Grow to the whole frame.** Passes are taken over in the order below, until all world rendering is
+  native. The original path is then left only for what is not yet owned, finally the UI.
+- **The job-level override is a proving step only** (see the appendix). It may be used briefly to run
+  the packet builder and the terminal writers on real 2.12 frames, with per-frame fallback. It is not
+  extended beyond that.
 
-```mermaid
-sequenceDiagram
-    participant P as Game PPU
-    participant J as Main job slot (SPU worker)
-    participant A as Adapter threads
-    participant F as RSX FIFO consumer
-    participant N as Native worker / GPU
-    P->>J: submit Main flush job (unchanged)
-    Note over J: payload override, Main job type only
-    J->>J: read root input; copy sources; decide own or decline
-    alt owned
-        J->>N: reserve position (imports bound)
-        J->>A: plan packet from the copy
-        J->>J: write terminal segment, publish writer state
-        J->>P: finish (job manager hand-back)
-        A->>N: prepared packet (validated)
-        F->>N: at the terminal header: commit into the reserved position
-        N-->>A: receipt (completed / failed)
-    else declined
-        J->>J: run the lifted original job
-    end
-```
+## The 2.12 frame build
 
-1. **Own the job, not the PPU.** A payload-override registrant
-   ([native-edgegeom.md](../../native-edgegeom.md) is the precedent) is entered for each WWS job
-   whose resident module is the target's Main flush module (2.12: `0x01362900`). It returns false,
-   having changed nothing, to run the lifted job, and that is the per-update fallback. It returns
-   true only after every guest-visible effect, with *finish* called last.
-2. **Capture from the job's own input.** When the job is entered, its dependencies have completed:
-   the sorts and joins it waits for are done, and the game does not reuse its inputs before the job
-   finishes. So the job's root input (family and bucket, enabled-group mask, pass object, semaphore
-   offset, writer slot and continuation;
-   [material-flush-job-v212.md](../behavior/material-flush-job-v212.md#root-input)) names everything
-   to copy, and the copy cannot tear.
+These are the identities, from [../retail-v2.12.md](../retail-v2.12.md). Every address is a 2.12
+address.
 
-   This replaces the PPU-side capture at the submission seam and its wait for the sort jobs. That
-   capture needs callee-saved registers at the seam, which are build-specific and not yet qualified
-   on 2.12. It also replaces the torn-capture guard and the write watch, both of which existed only
-   because the copy raced the game.
+| Part | 2.12 seam | Role |
+|---|---|---|
+| Update | `0x000190D4` | calls the Regular phase (`0x001B3B50`, return `0x0001956C`) and, through `0x001B7CF0`/`0x001B7DDC`, the Main phase |
+| Regular phase | `0x001B3114` | the depth/normal frame build: sort kicks (`0x001ABBB4`, returns `0x001B3894`/`…38AC`/`…38C4`), the producer (`0x001BD278`) and the depth root (`0x001B2ACC`) |
+| Main phase | `0x001B7518` (calls returning to `0x001B7E68` and `0x001B7D74`) | the Main frame build: sort kick (`0x001ABBB4`, return `0x001B78A8`), the two joins (stub `0x00B7FA54`, returns `0x001B79A0`/`0x001B79B0`) and the root (`0x001AC834`, return `0x001B7A88`) |
+| Flush submission | `0x001AC8C4` (the root's chunk), submit call returning to `0x001AD8BC` | allocates the flush job (`0x00B39868`), writes its root input, submits it (`0x00B38964`) |
+| Job types | Main `0x01769730`, DepthNormal `0x01769800` (to confirm) | the flush job type at job `+0x288` |
+| Job return | `0x00B39E98`, `0x00B3A0E0` | jobs going back to the pool |
 
-   The PPU observers stay for two jobs:
-   - **Producer inputs**, from the renderer objects at the producer seam.
-   - **Accounting**: obligations recorded before interception ([acceptance.md](../acceptance.md)).
-3. **Plan.** Plan from the copy: owned sources go through `scene_plan::traverse`, the glue's
-   `PacketAssembler` and `SceneBuilder`, to packet v3, validated by `validate_scene_packet_v3`. The
-   behaviour readers take `GuestMemory`. A `GuestMemory` view over the owned copy feeds them, so
-   the planner never reads live guest memory.
-4. **Own or decline, before any guest write.** The job is owned only if:
-   - the copy, the association checks and the plan succeed;
-   - the worker reserves a position with the plan's imports;
-   - every terminal requirement of the setup record decodes (`OwnedMainFinish::terminal_requirements`).
+The cohort observers already scope each of these calls and read the job type, so
+`MAG_RENDER_ADAPTER_SEAM_TRACE` confirms the table in a lab run.
 
-   Otherwise the job declines, the reservation is abandoned, and the lifted job runs. A decline
-   leaves no trace in guest memory.
-5. **Keep the obligations.** The job writes Main's terminal segment and publication through
-   `TerminalJob` / `TerminalWriter` (`mag-render-adapter-scene`): progress markers with the ring
-   generation, the reference publication, the report pair when the gate is set, the terminal render
-   state and the continuation. Then come the put word, writer slot, epoch and next-writer record.
-   These go through a host `TerminalIo` whose ring arm and publish are the runtime's
-   `cellGcm_native_handoff_ring_arm` and `_publish` (both runtime pins provide them). The job creates
-   no child jobs: their work is part of the native draw.
-6. **Commit at the RSX boundary.** The ring hand-off's consume callback runs on the FIFO consumer
-   before the terminal header is decoded. At that point it:
-   - reads the inherited register state through the runtime's bounded snapshot
-     (`setup::decode_inherited_snapshot`);
-   - checks it against what the plan assumed;
-   - commits the prepared packet into the reserved position.
+## Where ownership is decided
 
-   If the packet is not ready, or the state differs, the position is declined. The native worker then
-   publishes an empty terminal receipt, the frame shows the last committed Main image
-   ([main-early-completion.md](main-early-completion.md#the-torn-re-commit)), and the miss is
-   counted. Nothing is replayed after commit.
-7. **Complete.** Receipts from the worker are the GPU-completion facts. Guest-visible completion is
-   the job's own: the terminal segment's releases, which the RSX consumer performs in order after the
-   committed work.
+Each owned pass goes through two seams:
 
-## Timing
+1. **Arm at the phase entry.** At the scoped call into the pass's phase (Main: the calls returning to
+   `0x001B7E68` and `0x001B7D74`), the adapter decides whether to try owning this update. It may try
+   only when all of these hold:
+   - the master switch is on and the pass is enabled;
+   - the native worker can reserve a position;
+   - the last update did not latch an error;
+   - every 2.12 seam the pass needs is qualified.
 
-The measured lessons ([performance-history.md](performance-history.md)) set the shape:
-- keep capture and planning off the FIFO thread;
-- do not commit Main late behind its reserved position ([main-state-first.md](main-state-first.md));
-- plan in parallel ranges ([main-chunked-planning.md](main-chunked-planning.md)).
+   Arming changes nothing in the guest.
+2. **Own or decline at the flush submission.** The flush job's submit call (return `0x001AD8BC`) is the
+   last point before the pass's SPU work is kicked. By then the frame build has written the job's root
+   input (family and bucket, group mask, pass object, semaphore offset, writer slot and continuation;
+   [material-flush-job-v212.md](../behavior/material-flush-job-v212.md#root-input)), and the sort jobs
+   for the pass have been kicked. Owning needs all of these:
+   - the root input decodes and names the armed pass;
+   - the sources are copied ("Reading the scene");
+   - the packet is planned (`mag-render-behavior-glue::main_packet`);
+   - the position is reserved;
+   - every obligation in "What the skipped jobs fed" can be met.
 
-**Stage 1: synchronous.** Copy and plan inside the job, then finish.
-- The critical path is the job's duration, which the PPU already waits for (on 2.12 the main thread
-  polls while the flush jobs run).
-- In exchange, the update loses the child jobs, the Edge invocations for Main items and the RSX
-  walker's decode and translation of Main's commands.
-- Correct by construction.
+   If all hold, a new submission hook continues after the submit call with the results the caller
+   expects from a submission, and the job is not kicked. Otherwise the original submit runs and the
+   pass is original for this update.
 
-**Stage 2: finish after the copy.** Copy, reserve and write the terminal, finish, then plan on adapter
-threads.
-- The copy is complete before *finish*, so it still cannot tear.
-- The plan races the FIFO's arrival at the terminal header. The design budget for that is the 2–3 ms
-  measured for state-first.
-- Chunked planning runs over the copy's ranges.
-- A stage-2 arm is compared against stage 1 in the same build before it can become the lab default.
+   This is a hook that skips an original call, in the form the controls stage already uses:
+   `if (hook) goto <continuation>`, under its own compile guard. Its continuation label and the
+   submit's return contract come from 2.12 evidence (the submit's return value, recorded by the seam
+   trace) before the hook is written.
+
+## Reading the scene
+
+At the flush submission, the pass's sort jobs have been kicked but may not have finished. The adapter
+waits for their completion tickets, repeats the game's own workload notification (as the cohort
+observer already does), then copies the sources the pass reads:
+- the cohort;
+- the pass object;
+- the setup record;
+- mesh, material, technique and geometry records;
+- textures;
+- producer inputs.
+
+This happens while the frame build is still inside the submission. The game cannot reuse those inputs
+before the pass completes, and the pass now completes only when the adapter says so (below). So the
+copy cannot tear, and no torn-capture guard or write watch is needed.
+
+Cost is the open question. The copy and wait sit on the PPU thread, where the job's kick used to be.
+Two ways to shorten it, each kept only on a measured gain:
+- Copy-free reuse of unchanged assets (the resident and content-identity caches in
+  `mag-render-adapter-scene`), so only per-update records are copied.
+- Moving the copy off the PPU thread. The submission returns after the waits, and an adapter thread
+  copies. This is safe only while completion is held back until the copy ends ("Completion and waits").
+
+Later stages read earlier, from the renderer's scene structures before the sort jobs. That removes the
+sort jobs too (stage 5).
+
+## What the skipped jobs fed
+
+Every output of a skipped job has a consumer, and each must be satisfied:
+
+| Output | Consumer | How it is satisfied |
+|---|---|---|
+| Command-ring segments for the pass, with progress markers, terminal render state and the continuation | the RSX consumer, which reaches them through the shared ring | The terminal writers (`TerminalJob`/`TerminalWriter`, `EmptyPassWriter`) write the pass's minimal segment on the host through the host terminal I/O table (#499). Its ring hand-off arms at the terminal header, so the native packet is committed into the reserved position when the FIFO reaches it. |
+| Writer publication: put word, writer slot, epoch, next-writer record | the next run in the ring, and the PPU's ring-space accounting | The same writers, in ring order. A pass's terminal is written only once the run before it in the ring has published. The writer's "waiting" state retries off the PPU thread. |
+| Progress semaphores (offset and ring generation) | RSX waits and ring-space readers | written by the terminal, with the generation rules of [shadow-pass.md](../behavior/shadow-pass.md#command-output) |
+| Draws, from the flush job and its children | the pass's render targets, which later passes read | the native packet, drawn into the same targets (imported surface images) at the reserved position |
+| Child jobs (material binding, Edge geometry for the pass's items) | nothing outside the pass | not created; their work is in the native draw |
+| Report clears and reports (DepthNormal) | the game's visibility next update | native occlusion queries, with results written where the original reports land, only once the GPU completes. Until that exists, DepthNormal is not owned. |
+| Terminal render state | the original passes after it | written by the terminal ([main-finish.md](../behavior/main-finish.md)) |
+| Job completion | the PPU's waits on the pass (barriers, joins, job return to the pool) | "Completion and waits" below |
+
+Inputs the native pass needs from passes that are still original reach it through the shared device:
+- DepthNormal's depth, while DepthNormal is original;
+- the shadow map, while Shadow is original.
+
+They are imported RSX surfaces, ordered by the position reservation at the pass's terminal.
+
+## Completion and waits
+
+A skipped job never reaches the job manager. So no ticket is taken for it, no lane counter advances,
+and nothing returns its job record to the pool. The adapter must therefore make the pass's completion
+visible to the PPU in the form the game waits for:
+- **At the submission:** the job is allocated but never submitted. The adapter returns its record to
+  the pool through the game's own return path, as the cohort observers already see it done.
+- **Waits:** barriers and joins on the pass must not complete before the native pass has finished
+  with its inputs.
+
+Which form the game uses is established before stage 1 is enabled, from 2.12 evidence: the barrier and
+join seams the observers already trace, the job-return path, and the main thread's wait. Two
+mechanisms are possible:
+- The game waits on tickets: the skipped job contributes none, and the adapter holds the wait until
+  its copy has ended.
+- The game waits on a job-specific signal: the adapter publishes that signal when its copy has ended.
+
+Either way, completion means "the inputs are no longer read", never "the GPU finished". GPU completion
+and presentation stay separate events ([architecture.md](../architecture.md#contracts)).
+
+## Per-frame fallback
+
+- **Before the kick.** Every precondition is checked at the flush submission. If any fails, the
+  original submit runs, and that pass is original for the update. Its source copy is dropped, its
+  reservation abandoned, and the guest is untouched.
+- **After the kick was skipped.** Nothing is replayed. If the packet cannot be committed (an inherited
+  state mismatch at the boundary, or a device failure), the position is declined. The terminal still
+  completes the guest's obligations, and the frame shows the last committed image of that target. The
+  miss is counted, and a miss rate above a threshold disarms the pass for the rest of the session.
+- **Pass groups.** Passes that share effects are owned together or not at all. DepthNormal and Main
+  share deformation and group 1's depth-equal test, so once DepthNormal is owned, Main is owned in the
+  same update or neither is.
+
+## Order of passes towards the whole frame
+
+| Stage | Owned | Still original | Exit (acceptance for the stage) |
+|---|---|---|---|
+| 0 (optional) | Main, by the job-level proving step (appendix) | everything else | packet builder and terminal writers run on real 2.12 frames with per-frame fallback; no crash or hang in a Training session |
+| 1 | Main, at the submission | DepthNormal, Shadow, Other, sort/cull, UI | zero Main flush and child-job entries in owned updates; Main matches the original in frame dumps except depth-equal items; no slower than the original in the same build |
+| 2 | DepthNormal + Main, sharing deformation | Shadow, Other, sort/cull, UI | as 1 for both passes; occlusion reports from native queries; no depth-equal artefacts |
+| 3 | + Shadow (both cascades) | Other, sort/cull, UI | shadow map in the native graph; [shadow-pass.md](../behavior/shadow-pass.md)'s replacement obligations met |
+| 4 | + Other | sort/cull, effects outside Main, UI | Other's content specified from its job recordings first |
+| 5 | + render-only visibility, LOD and sorting, from the renderer's scene structures | effects outside Main, UI | sort jobs not kicked for owned passes; visibility outputs the game reads are produced natively |
+| 6 | + effects, particles, lights, auxiliary views and post-processing | UI | every inventoried family supported, no normal-workload fallback |
+| 7 | + UI | nothing | whole frame native; the frontend owns presentation ([acceptance.md](../acceptance.md) M6–M7) |
+
+Every stage also needs:
+- the removal accounting: obligations recorded before the decision, and outcomes reconciled through
+  `verify_removal`;
+- an interleaved Windows A/B against the original in the same build, in Training and in 256-bot
+  Domination, recording:
+  - frame rate, p95/p99 and MAG CPU;
+  - FIFO busy time;
+  - entries of the skipped jobs (zero when owned);
+  - declines and misses by reason.
+
+A stage becomes a lab default only after its exit holds, and a player default only after
+[acceptance.md](../acceptance.md)'s gates.
 
 ## Interfaces to build
 
-1. **Owned sources as guest memory.** A `GuestMemory` over the job-time copy, plus the per-item
-   source lists the planner needs (`material_sources::item_sources`, `geometry_streams`).
-2. **Main packet builder** (`mag-render-behavior-glue::main_packet`): an owned guest window and the
-   caller's targets in, packet v3 and the final carried state out, or a typed decline.
-3. **Host `TerminalIo`** over guest memory, with the runtime's ring hand-off and the reserved
-   position's ticket.
-4. **Main job override.** Per-target identities: the flush module and entry; the root-input layout
-   (2.12 confirmed by job-I/O recordings); the job manager's services, used as native Edge uses them.
-5. **Game-side worker owner.** Create the scene worker on the borrowed device
-   (`mag_render_frontend_borrow_owner_v2`), reserve and commit, and drain receipts off the FIFO
-   thread.
-6. **Image imports on Vulkan.** Main draws into the game's Main target and reads the depth pre-pass.
-   Imports of original images are connected on Metal. Vulkan is required for Windows 2.12 and is
-   checked first.
-7. **Removal accounting.** Emit `verify_removal` events: obligations from the PPU observer, outcomes
-   from the job override, receipts as GPU completions, counters on the lifted Main job's entries.
+1. **Submission hook.** The 2.12 hook stage gains the arm scopes and the flush-submission skip, under
+   their own guard.
+2. **Completion hooks.** The 2.12 wait and return seams, once the evidence names them.
+3. **Main window from the copy.** The `MainWindow` of `main_packet` over the copied sources, with:
+   - texture bindings and the attribute-6 source, whose guest location still needs a specification
+     ([behavior-integration.md](../behavior-integration.md));
+   - producer inputs read through the 2.12 TOC and renderer layouts;
+   - the remaining producers (lighting, fog, quincunx, downsample).
+4. **Game-side worker owner.** Create the scene worker on the borrowed Vulkan device, reserve and
+   commit, and drain receipts off the FIFO thread.
+5. **The host terminal.** The host terminal I/O table (#499) built into the adapter, with the ring
+   hand-off's consume callback committing the reserved position.
+6. **Native occlusion reports** for DepthNormal.
+7. **Removal accounting events.**
 
-## Switches
+## Evidence needed from 2.12
 
-Every switch is off by default, and with it off the build is unchanged:
-- **Build:** `MAG_RENDER_ADAPTER` plus a new `MAG_RENDER_ADAPTER_MAIN_CUTOVER` (needs `COHORT`).
-- **Run:** `MAG_RENDER_MAIN_CUTOVER=1`. `MAG_RENDER_MAIN_CUTOVER_STAGE=2` selects the early finish.
-- **Retail 2.12:** also needs `MAG_V212_RENDER_ADAPTER_LAB` until its seams are qualified in a game run.
+- **Observer seam-trace run.** It is queued, and its recipe is in [../retail-v2.12.md](../retail-v2.12.md).
+  It settles:
+  - the job types;
+  - the join and barrier identities;
+  - the corner block;
+  - the candidate seams.
+- **Submission return value.** A trace that records the submit's return value and the waits that
+  follow it in an update.
+- **Material flush job-I/O recordings** (taken; Training and Domination). They give:
+  - Main's and DepthNormal's root input;
+  - the terminal and publication words;
+  - the report writes;
+  - which inputs each job reads.
 
-## Correctness and measurement
+## Appendix: the job-level proving step
 
-**Synthetic tests.**
-- Packet building from generated owned sources.
-- Terminal output on a model ring, at every wrap and generation.
-- The override's own and decline decisions, including a decline after a partial copy.
-- Commit and decline at the boundary.
-- `verify_removal` negatives: an injected original entry, a dropped outcome, a false completion.
+For stage 0 only, a payload-override registrant for the Main flush module (`0x01362900`) may own the
+job inside the job manager:
+- it copies from the job's root input;
+- it plans, reserves and writes the terminal through the same host table;
+- it calls *finish* last;
+- it returns false to run the lifted job.
 
-**Comparison with the oracle.** On v1.0 the earlier cutover is run only as a black box: frame dumps of
-the same scene and frame rates in the same hosted scenario. Differences are investigated from the
-specifications, never from its code.
-
-**A/B runs.**
-- **Arms:** each round compares the original, stage 1 and stage 2 in one build.
-- **Windows 2.12:** Training and 256-bot Domination.
-- **macOS v1.0:** the hosted Sabotage scenario.
-- **Recorded:** frame rate, p95/p99, MAG CPU, FIFO busy time, the lifted Main job's entries (zero
-  when owned), declines by reason, and boundary misses.
-
-## Order of work
-
-1. This design.
-2. The Main packet builder from owned sources (pure Rust, synthetic).
-3. The host `TerminalIo` and ring hand-off (synthetic ring).
-4. The Main job override at stage 1, Main only, in a lab build on each target. Includes the worker
-   owner and the boundary commit.
-5. Image imports on Vulkan (Windows 2.12).
-6. DepthNormal on the same mechanism, sharing deformation. Main and DepthNormal together are the first
-   acceptance unit.
-7. Stage 2, then chunked planning, each kept only on a measured gain.
-8. Removal accounting in lab runs.
-
-Steps 2 and 3 do not depend on the retail target. Step 4 needs the 2.12 root-input layout from the
-material flush recordings. On v1.0 the existing specifications give it.
-
-## Risks
-
-- **Retail 2.12 contract.** Main's root input, terminal requirements and ring rules on 2.12 are v1.0
-  evidence until the recordings confirm them. Where they differ, the job declines.
-- **Inherited state.** Main inherits state from the stream before it. The boundary check declines on
-  any difference, and the frame then shows the last image. A high miss rate means the plan needs the
-  boundary's answers earlier, which is the state-first lesson.
-- **Job duration (stage 1).** If copy and plan exceed what the job and its children cost today, stage 1
-  is slower, and stage 2 is required before any gain shows.
-- **Vulkan imports.** If a guest image cannot be imported on Vulkan, Windows has no cutover until it
-  can. A copy between devices is not an option ([architecture.md](../architecture.md)).
+This puts the packet builder and terminal writers on real frames before the submission hook exists.
+It is not developed further, and it is removed once stage 1 runs.
