@@ -84,6 +84,10 @@ and every seam is re-checked when a stage is applied; any mismatch refuses the w
 and writes no output. After a lifter pin change, regenerate the tables with
 `prepare.py --print-pins <unprepared lift>`, review them and commit them with the pin change.
 
+Retail 2.12 has its own tool, `tools/v212_render_hooks.py`, with 2.12 pins and seams for the
+configuration, shadow-view, update-loop and cohort stages; its status is in
+[render-frontend/retail-v2.12.md](render-frontend/retail-v2.12.md).
+
 The update function carries `update-loop`, `cohort` and `controls` hooks. Each of those stages
 declares it shared and pins it identically, and checks its pin with every other stage's hooks
 removed.
