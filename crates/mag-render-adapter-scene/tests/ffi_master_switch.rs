@@ -3,7 +3,14 @@
 //! because the switch is process-wide.
 use core::ffi::c_void;
 use mag_render_adapter_scene::{
-    client_scene_ffi::*, cohort_ffi::*, cohort_resource_ffi::*, producer_sources::*,
+    client_scene_ffi::*,
+    cohort_ffi::*,
+    cohort_resource_ffi::*,
+    producer_sources::*,
+    terminal_io_ffi::{
+        MAIN_TERMINAL_INPUT_ABI, MainTerminalInput, TERMINAL_DECLINED, TERMINAL_HOST_ABI,
+        TerminalHost, detail, mag_render_adapter_main_terminal,
+    },
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -101,4 +108,41 @@ fn every_entry_point_refuses_without_reading_while_the_switch_is_off() {
     };
     assert_eq!(submitted, -1);
     assert_eq!(COPIES.load(Ordering::Relaxed), 0);
+
+    // The terminal entry declines before reading either record: both are
+    // complete here, but their callbacks are absent, so any use would fail.
+    let host = TerminalHost {
+        abi_version: TERMINAL_HOST_ABI,
+        struct_bytes: size_of::<TerminalHost>() as u32,
+        context: std::ptr::null_mut(),
+        read_word: None,
+        read_words: None,
+        copy_bytes: None,
+        write_word: None,
+        compare_exchange: None,
+        arm_ring: None,
+        publish_ring: None,
+        publish_put: None,
+    };
+    let input = MainTerminalInput {
+        abi_version: MAIN_TERMINAL_INPUT_ABI,
+        struct_bytes: size_of::<MainTerminalInput>() as u32,
+        source_user_address: 0,
+        source_pass_address: 0,
+        user_record: [0; 160],
+        reference_increment_address: 0,
+        reference_exchange_address: 0,
+        auxiliary_table_address: 0,
+        auxiliary_table_count: 0,
+        pass_flags: 0,
+        step_budget: 1,
+        auxiliary_records: std::ptr::null(),
+        auxiliary_record_bytes: 0,
+        auxiliary_record_count: 0,
+    };
+    let terminal = unsafe { mag_render_adapter_main_terminal(&input, &host) };
+    assert_eq!(
+        (terminal.status, terminal.error),
+        (TERMINAL_DECLINED, detail::SWITCH_OFF)
+    );
 }

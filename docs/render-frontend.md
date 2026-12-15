@@ -180,6 +180,21 @@ With `MAG_RENDER_ADAPTER` off, CMake defines the options and does nothing else: 
 record, adds no source, definition, library or receipt entry, and builds the native frontend
 library as before.
 
+### Main's terminal I/O (not built yet)
+
+`src/render_adapter/mag_render_terminal_io.{h,cpp}` is the host side of Main's terminal transport.
+It hands the adapter's terminal writer (`mag_render_adapter_main_terminal`,
+`crates/mag-render-adapter-scene/src/terminal_io_ffi.rs`) a versioned table of guest services:
+word reads, writes and copies through the runtime's accessors, compare-exchange through its
+load-reserve and store-conditional pair, the put word through the store that wakes the command
+consumer, and arm and publish through the runtime's ring hand-off
+(`cellGcm_native_handoff_ring_arm` and `_ring_publish`). It cancels a hand-off it armed but did
+not publish. The result says whether the guest saw nothing (declined, or waiting for the consumer
+to free the ring span), the complete publication, or a final failure after a possible effect. The
+entry point declines while the master switch is off. No CMake target builds the bridge yet:
+`tests/test_render_terminal_io.py` compiles it against stand-in headers, and the crate's
+`terminal_io_ffi` tests run the writer through the table against a model ring.
+
 ## Synthetic verification
 
 From the repository root, with CMake, Ninja, a native C++ compiler and the pinned Rust toolchain:

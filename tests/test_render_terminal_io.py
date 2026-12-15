@@ -1,0 +1,220 @@
+"""The host terminal I/O bridge compiles and keeps its contract (synthetic, no game files).
+
+`src/render_adapter/mag_render_terminal_io.cpp` is not built by any target yet, so this test
+checks it on its own: a syntax check against small stand-ins for the lifted header and the
+runtime's ring hand-off header (and against the real hand-off header when a pinned runtime
+checkout is present), and a run against stand-ins that record what the bridge does.
+"""
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+BRIDGES = ROOT / 'src/render_adapter'
+SOURCE = BRIDGES / 'mag_render_terminal_io.cpp'
+RUNTIME = Path(os.environ.get('PS3RECOMP_DIR') or ROOT / 'local/ps3recomp-runtime')
+
+# The declarations the bridge uses from the lifted header, as the PPU lifter declares them.
+PPU_STUB = '''#pragma once
+#include <cstdint>
+struct ppu_context { uint64_t gpr[32]; uint64_t lr, ctr, xer, cr, reserve_addr, reserve_value; int reserve_valid; };
+extern "C" {
+extern uint8_t* vm_base;
+extern uint32_t ppu_vm_size;
+uint32_t vm_read32(uint64_t addr);
+void vm_write32(uint64_t addr, uint32_t val);
+uint32_t ppu_load_reserve32(ppu_context* ctx, uint64_t addr);
+int ppu_store_conditional32(ppu_context* ctx, uint64_t addr, uint32_t val);
+}
+'''
+# The runtime's ring hand-off declarations the bridge uses (libs/video/rsx_native_handoff.h).
+HANDOFF_STUB = '''#pragma once
+#include <stdint.h>
+extern "C" {
+#define RSX_NATIVE_HANDOFF_ABI 1u
+typedef struct rsx_native_handoff_ring_event rsx_native_handoff_ring_event;
+typedef void (*rsx_native_handoff_ring_fn)(void*, const rsx_native_handoff_ring_event*);
+typedef struct rsx_native_handoff_ring_arm {
+    uint32_t abi_version, struct_size;
+    uint64_t vm_identity, source_observation;
+    uint32_t writer_state_ea, ring_begin_ea, ring_bytes, header_ea;
+    uint32_t expected_header, expected_argument;
+    void* userdata;
+    rsx_native_handoff_ring_fn consume;
+} rsx_native_handoff_ring_arm;
+int cellGcm_native_handoff_ring_arm(const rsx_native_handoff_ring_arm*, uint64_t* cookie);
+int cellGcm_native_handoff_ring_publish(uint64_t cookie);
+int cellGcm_native_handoff_cancel(uint64_t cookie);
+}
+'''
+# Stand-ins that record what the bridge does, and an adapter entry that drives its table
+# through one scenario per call.
+HARNESS = r'''
+#include "mag_render_terminal_io.h"
+#include "ppu_recomp.h"
+#include "libs/video/rsx_native_handoff.h"
+#include <cstdio>
+#include <cstring>
+#include <vector>
+static uint8_t memory[0x40000];
+extern "C" { uint8_t* vm_base = memory; uint32_t ppu_vm_size = sizeof memory; }
+static int enabled = 1, lost_reservations = 0, scenario = 0;
+static std::vector<uint32_t> stores;
+static uint64_t armed_cookie = 0, cancelled = 0, published = 0;
+static rsx_native_handoff_ring_arm last_arm;
+extern "C" uint32_t mag_render_adapter_enabled(void) { return enabled; }
+extern "C" void mag_render_adapter_enable(void) { enabled = 1; }
+extern "C" uint32_t vm_read32(uint64_t a) {
+    return uint32_t(memory[a]) << 24 | uint32_t(memory[a + 1]) << 16 | uint32_t(memory[a + 2]) << 8 | memory[a + 3];
+}
+extern "C" void vm_write32(uint64_t a, uint32_t v) {
+    stores.push_back(uint32_t(a));
+    for (int i = 0; i < 4; ++i) memory[a + i] = uint8_t(v >> (24 - 8 * i));
+}
+extern "C" uint32_t ppu_load_reserve32(ppu_context* c, uint64_t a) {
+    c->reserve_addr = a; c->reserve_valid = 1; return c->reserve_value = vm_read32(a);
+}
+extern "C" int ppu_store_conditional32(ppu_context* c, uint64_t a, uint32_t v) {
+    const bool held = c->reserve_valid && c->reserve_addr == a;
+    c->reserve_valid = 0;
+    if (!held || lost_reservations-- > 0) return 0;
+    vm_write32(a, v);
+    return 1;
+}
+extern "C" int cellGcm_native_handoff_ring_arm(const rsx_native_handoff_ring_arm* a, uint64_t* cookie) {
+    last_arm = *a; *cookie = armed_cookie = 77; return 0;
+}
+extern "C" int cellGcm_native_handoff_ring_publish(uint64_t cookie) {
+    if (cookie != armed_cookie) return -3;
+    published = cookie; return 0;
+}
+extern "C" int cellGcm_native_handoff_cancel(uint64_t cookie) { cancelled = cookie; return 0; }
+static void consume(void*, const rsx_native_handoff_ring_event*) {}
+static int failures = 0;
+#define CHECK(x) do { if (!(x)) { std::printf("failed: %s (line %d)\n", #x, __LINE__); ++failures; } } while (0)
+extern "C" MagRenderMainTerminalResult mag_render_adapter_main_terminal(const MagRenderMainTerminalInput* input,
+                                                                        const MagRenderTerminalHost* t) {
+    MagRenderMainTerminalResult r{};
+    CHECK(input && input->step_budget == 9);
+    CHECK(t->abi_version == MAG_RENDER_TERMINAL_HOST_ABI && t->struct_bytes == sizeof *t && t->context);
+    void* c = t->context;
+    uint32_t value = 0, observed = 0, stored = 0;
+    uint64_t cookie = 0;
+    const MagRenderRingHeader header{0x10010, 0x20000, 0x8000, 0x20100, 0x41d6c, 0x480};
+    switch (scenario) {
+    case 0: {  // reads, writes and refusals
+        CHECK(t->write_word(c, 0x10000, 0x11223344) == 0 && memory[0x10000] == 0x11);
+        CHECK(t->read_word(c, 0x10000, &value) == 0 && value == 0x11223344);
+        CHECK(t->read_word(c, 0x10002, &value) == MAG_RENDER_TERMINAL_IO_BOUNDS);
+        CHECK(t->read_word(c, 0x8000, &value) == MAG_RENDER_TERMINAL_IO_BOUNDS);
+        CHECK(t->read_word(c, sizeof memory - 2, &value) == MAG_RENDER_TERMINAL_IO_BOUNDS);
+        const uint8_t bytes[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+        CHECK(t->copy_bytes(c, 0x10100, bytes, 8) == 0 && std::memcmp(memory + 0x10100, bytes, 8) == 0);
+        CHECK(t->copy_bytes(c, 0x10100, bytes, 6) == MAG_RENDER_TERMINAL_IO_BOUNDS);
+        uint32_t table[16] = {};
+        CHECK(t->read_words(c, 0x10100, table, 16) == 0 && table[0] == 0x01020304 && table[1] == 0x05060708);
+        CHECK(t->read_words(c, 0x10100, table, 65) == MAG_RENDER_TERMINAL_IO_BOUNDS);
+        stores.clear();
+        CHECK(t->publish_put(c, 0x10200, 0x180) == 0 && vm_read32(0x10200) == 0x180);
+        CHECK(stores.size() == 1 && stores[0] == 0x10200);
+        r.status = MAG_RENDER_TERMINAL_PUBLISHED;
+        break;
+    }
+    case 1: {  // compare-exchange through a reservation
+        vm_write32(0x10300, 40);
+        CHECK(t->compare_exchange(c, 0x10300, 39, 41, &observed, &stored) == 0 && observed == 40 && !stored);
+        CHECK(vm_read32(0x10300) == 40);
+        lost_reservations = 3;
+        CHECK(t->compare_exchange(c, 0x10300, 40, 41, &observed, &stored) == 0 && observed == 40 && stored == 1);
+        CHECK(vm_read32(0x10300) == 41);
+        lost_reservations = 100;
+        CHECK(t->compare_exchange(c, 0x10300, 41, 42, &observed, &stored) == 0 && observed == 41 && !stored);
+        CHECK(vm_read32(0x10300) == 41);
+        lost_reservations = 0;
+        CHECK(t->compare_exchange(c, 0x10301, 41, 42, &observed, &stored) == MAG_RENDER_TERMINAL_IO_BOUNDS);
+        r.status = MAG_RENDER_TERMINAL_PUBLISHED;
+        break;
+    }
+    case 2:  // armed, then a failure before publish
+        CHECK(t->arm_ring(c, &header, &cookie) == 0 && cookie == 77);
+        CHECK(last_arm.abi_version == RSX_NATIVE_HANDOFF_ABI && last_arm.struct_size == sizeof last_arm);
+        CHECK(last_arm.vm_identity == 5 && last_arm.source_observation == 6 && last_arm.consume == consume);
+        CHECK(last_arm.writer_state_ea == 0x10010 && last_arm.ring_begin_ea == 0x20000 && last_arm.ring_bytes == 0x8000);
+        CHECK(last_arm.header_ea == 0x20100 && last_arm.expected_header == 0x41d6c && last_arm.expected_argument == 0x480);
+        CHECK(t->arm_ring(c, &header, &cookie) == MAG_RENDER_TERMINAL_IO_BUSY && cookie == 0);
+        CHECK(t->publish_ring(c, 78) == MAG_RENDER_TERMINAL_IO_STALE && !published);
+        r.status = MAG_RENDER_TERMINAL_FAILED;
+        break;
+    case 3:  // armed and published
+        CHECK(t->arm_ring(c, &header, &cookie) == 0);
+        CHECK(t->publish_ring(c, cookie) == 0 && published == 77);
+        CHECK(t->publish_ring(c, cookie) == MAG_RENDER_TERMINAL_IO_STALE);
+        r.status = MAG_RENDER_TERMINAL_PUBLISHED;
+        break;
+    }
+    return r;
+}
+int main() {
+    const MagRenderTerminalBinding binding{5, 6, consume, nullptr};
+    MagRenderMainTerminalInput input{};
+    input.step_budget = 9;
+    for (scenario = 0; scenario < 4; ++scenario) {
+        cancelled = published = 0;
+        const auto r = mag_render_terminal_io_run(binding, input);
+        CHECK(r.status == (scenario == 2 ? MAG_RENDER_TERMINAL_FAILED : MAG_RENDER_TERMINAL_PUBLISHED));
+        CHECK(cancelled == (scenario == 2 ? 77u : 0u));
+    }
+    scenario = 99;
+    const MagRenderTerminalBinding unbound{0, 6, consume, nullptr};
+    auto r = mag_render_terminal_io_run(unbound, input);
+    CHECK(r.status == MAG_RENDER_TERMINAL_DECLINED && r.error == MAG_RENDER_TERMINAL_DETAIL_INPUT);
+    enabled = 0;
+    r = mag_render_terminal_io_run(binding, input);
+    CHECK(r.status == MAG_RENDER_TERMINAL_DECLINED && r.error == MAG_RENDER_TERMINAL_DETAIL_SWITCH_OFF);
+    return failures != 0;
+}
+'''
+
+
+def compiler():
+    return shutil.which('c++')
+
+
+@unittest.skipUnless(compiler(), 'needs a C++ compiler')
+class TerminalIo(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        (self.tmp / 'ppu_recomp.h').write_text(PPU_STUB)
+        (self.tmp / 'stub/libs/video').mkdir(parents=True)
+        (self.tmp / 'stub/libs/video/rsx_native_handoff.h').write_text(HANDOFF_STUB)
+
+    def compile(self, *arguments, runtime=None):
+        subprocess.run(['c++', '-std=c++20', f'-I{self.tmp}',
+                        f'-I{runtime or self.tmp / "stub"}', f'-I{BRIDGES}', *arguments], check=True)
+
+    def test_the_bridge_compiles_against_the_runtime_declarations(self):
+        self.compile('-fsyntax-only', str(SOURCE))
+
+    @unittest.skipUnless((RUNTIME / 'libs/video/rsx_native_handoff.h').is_file(), 'needs a pinned runtime checkout')
+    def test_the_bridge_compiles_against_the_pinned_hand_off_header(self):
+        self.compile('-fsyntax-only', str(SOURCE), runtime=RUNTIME)
+
+    def test_the_bridge_keeps_its_contract(self):
+        harness = self.tmp / 'harness.cpp'
+        harness.write_text(HARNESS)
+        binary = self.tmp / 'harness'
+        self.compile(str(harness), str(SOURCE), '-o', str(binary))
+        run = subprocess.run([str(binary)], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+    def test_no_build_target_compiles_it_yet(self):
+        for path in [ROOT / 'CMakeLists.txt', *ROOT.glob('cmake/**/*.cmake'), *ROOT.glob('src/**/CMakeLists.txt')]:
+            self.assertNotIn('mag_render_terminal_io', path.read_text(), path)
+
+
+if __name__ == '__main__':
+    unittest.main()
