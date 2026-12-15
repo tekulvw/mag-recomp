@@ -205,6 +205,13 @@ class PreparationTests(unittest.TestCase):
         self.assertEqual(prepare.parse_lift_options('v1,const-indirect'),
                          frozenset(prepare.V1_LIFT_OPTIONS) | {'const-indirect'})
         self.assertEqual(prepare.parse_lift_options('v1,none,promote-regs'), frozenset({'promote-regs'}))
+        for name in ('byte-idioms', 'inline-machstat'):
+            self.assertNotIn(name, prepare.parse_lift_options('v1,const-indirect'))
+        self.assertEqual(prepare.parse_lift_options('v1,const-indirect,byte-idioms,inline-machstat'),
+                         frozenset(prepare.V1_LIFT_OPTIONS) | {'const-indirect', 'byte-idioms', 'inline-machstat'})
+        # The SDK lifter reads the machine status inline only with inline channels.
+        with self.assertRaisesRegex(ValueError, 'inline-machstat requires inline-channels'):
+            prepare.parse_lift_options('v1,-inline-channels,inline-machstat')
         for bad in ('fast', 'v1,-v1', '--promote-regs', 'promote_regs'):
             with self.assertRaises(ValueError):
                 prepare.parse_lift_options(bad)
@@ -222,6 +229,15 @@ class PreparationTests(unittest.TestCase):
                          (('--promote-regs', '--inline-channels', '--merge-chunks', '--const-indirect'), True))
         self.assertEqual(prepare.program_lift(program('known_policy'), extra),
                          (('--promote-regs', '--inline-channels'), False))
+        idioms = extra | {'byte-idioms', 'inline-machstat'}
+        self.assertEqual(prepare.program_lift(program('raw_wws'), idioms),
+                         (('--promote-regs', '--inline-channels', '--merge-chunks', '--const-indirect',
+                           '--byte-idioms', '--inline-machstat'), True))
+        # The WWS policy (the native Edge geometry seam pins its payload function) and the embedded
+        # ELFs lift as before.
+        self.assertEqual(prepare.program_lift(program('known_policy'), idioms),
+                         (('--promote-regs', '--inline-channels'), False))
+        self.assertEqual(prepare.program_lift(program('embedded_elf'), idioms), ((), False))
 
     def span_arms(self, jobs):
         """stdout per switch arm of a compiled registration of `jobs`."""

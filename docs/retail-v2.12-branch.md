@@ -182,9 +182,9 @@ and [performance-findings.md](development/performance-findings.md).
 same kinds (`raw_wws`: all of them; `known_policy`: register promotion and inline
 channels; `embedded_elf`: none). `SPEC` is applied left to right: `v1` (the four v1.0 uses),
 `none`, an option name (`promote-regs`, `inline-channels`, `merge-chunks`,
-`static-indirect`, `const-indirect`), or `-name`, to remove one. For example,
-`v1,-merge-chunks` selects v1's options except chunk merging. `v1` does not include
-`const-indirect`, which v1.0 does not use. The tool's own default is `none`, which
+`static-indirect`, `const-indirect`, `byte-idioms`, `inline-machstat`), or `-name`, to remove
+one. For example, `v1,-merge-chunks` selects v1's options except chunk merging. `v1` does not
+include `const-indirect`, `byte-idioms` or `inline-machstat`, which v1.0 does not use. The tool's own default is `none`, which
 gives the same generated sources and receipt as a preparation without the options. A
 selection is recorded as `lift_options` in `provenance.json`.
 
@@ -242,6 +242,25 @@ except where the drain would take an interrupt at it. In the fork's synthetic DM
 (`tools/test_spu_const_indirect.py --bench`, Mac M4 Pro) an iteration takes 8.3 ns instead of
 44.5 ns. The WWS policy and the embedded SPU ELFs lift as with `v1`, so the native Edge geometry
 seam below pins the same function.
+
+`byte-idioms` and `inline-machstat` are further opt-ins that the default does not select (for
+example `MAG_V212_SPU_LIFT=v1,const-indirect,byte-idioms,inline-machstat`), for raw job modules
+only. They need a runtime pin whose SPU lifter has the options (ps3recomp fork #229); with an older
+pin the lift fails. `inline-machstat` also needs `inline-channels`.
+
+- `byte-idioms`: the material flush jobs write each scalar field as
+  `lqd` / `cwd` / `shufb` / `stqd`. The `shufb` takes a mask from `cwd` (or `cbd`, `chd`, `cdd`)
+  in 827 of the 1409 shufbs of module `0x01362900`, and the lift ran it as a general byte shuffle
+  of about 15 x86-64-v3 instructions. With the option, such a `shufb` (generator in the same
+  straight-line run, mask register not written since) is the insertion, about 3 instructions,
+  and `rotqby`/`shlqby` by a register is one table-driven permute. The fork's synthetic store loop
+  (`tools/test_spu_byte_idioms.py --bench`, Mac M4 Pro) is 1.34x faster on arm64 and 1.11x as
+  x86-64-v3 under Rosetta. The module's x86-64-v3 code is 3.8% shorter.
+- `inline-machstat`: `rdch SPU_RdMachStat` (the interrupt-enable bit, read around every
+  interrupt window) is read in the lifted code under `PS3RECOMP_SPU_CHANNEL_INLINE`, with no
+  runtime call and no register store and reload around it.
+
+Not yet measured in the game.
 
 A/B of `const-indirect` on Windows (RTX 5090 PC, the 2.12 player build at main `15ceffa` with
 the `runtime-v212` pin `ec154993`), with A (`v1`, the default then) and B

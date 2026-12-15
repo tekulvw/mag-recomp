@@ -40,7 +40,9 @@ IMAGES = (('EBOOT', 'EBOOT.BIN', 'eboot_elf', 'EBOOT.elf'),
 # Domination +3.5% to +5.0% over v1; same doc). v212_spu_lift (MAG_V212_SPU_LIFT in the installer's
 # environment) selects others: v1 restores the preparation without const-indirect, none the one
 # without any of them.
-SPU_LIFT_OPTIONS = ('promote-regs', 'inline-channels', 'merge-chunks', 'static-indirect', 'const-indirect')
+# byte-idioms and inline-machstat are further opt-ins for A/B builds (v212_spu_prepare.py).
+SPU_LIFT_OPTIONS = ('promote-regs', 'inline-channels', 'merge-chunks', 'static-indirect', 'const-indirect',
+                    'byte-idioms', 'inline-machstat')
 DEFAULT_SPU_LIFT = 'v1,const-indirect'
 _SPU_LIFT_TOKEN = '(?:v1|none|-?(?:' + '|'.join(SPU_LIFT_OPTIONS) + '))'
 
