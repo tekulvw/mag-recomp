@@ -33,7 +33,13 @@ V1_LIFT_OPTIONS = ('promote-regs', 'inline-channels', 'merge-chunks', 'static-in
 # constant-target indirect branch, as in the interrupt window around every DMA wait
 # (`ila $rX,next ; bid $rX`), as a direct one; it needs a runtime pin with that lifter option. The
 # installer's 2.12 builds select it with `v1` by default (native_v212.DEFAULT_SPU_LIFT).
-LIFT_OPTIONS = V1_LIFT_OPTIONS + ('const-indirect',)
+# `byte-idioms` (ps3recomp fork #229) lifts a shufb whose control is an insertion mask (cwd/cbd/chd/cdd and
+# their x forms) as the insertion, and rotqby/shlqby by a register as one table permute;
+# `inline-machstat` (same PR, with inline-channels) reads SPU_RdMachStat without a runtime call.
+# Both need a runtime pin with those lifter options; both are opt-in, for A/B builds.
+LIFT_OPTIONS = V1_LIFT_OPTIONS + ('const-indirect', 'byte-idioms', 'inline-machstat')
+# Options the SDK lifter refuses without another one.
+REQUIRES = {'inline-machstat': 'inline-channels'}
 KIND_OPTIONS = {'raw_wws': frozenset(LIFT_OPTIONS),
                 'known_policy': frozenset({'promote-regs', 'inline-channels'}),
                 'embedded_elf': frozenset()}
@@ -72,6 +78,9 @@ def parse_lift_options(spec):
         else:
             raise ValueError('Unknown 2.12 SPU lift option: ' + token + ' (expected v1, none, '
                              + ', '.join(LIFT_OPTIONS) + ' or -<option>)')
+    for name, needed in REQUIRES.items():
+        if name in selected and needed not in selected:
+            raise ValueError('2.12 SPU lift option ' + name + ' requires ' + needed)
     return frozenset(selected)
 
 
