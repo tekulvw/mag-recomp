@@ -44,6 +44,24 @@ class RetailTargetCmakeTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('not ported', result.stderr)
 
+    def test_v212_render_adapter_lab_admits_the_observer_adapter_only(self):
+        lab = ['-DMAG_V212_RENDER_ADAPTER_LAB=ON']
+        adapter = ['-DMAG_RENDER_FRONTEND_RUST=ON', '-DMAG_RENDER_FRONTEND_NATIVE=ON', '-DMAG_RENDER_ADAPTER=ON',
+                   '-DMAG_RENDER_ADAPTER_SHADOW_VIEW=ON', '-DMAG_RENDER_ADAPTER_COHORT=ON']
+        result = self.configure_guard('retail-v2.12', experimental=True, extra=lab + adapter)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.configure_guard('retail-v2.12', experimental=True,
+                                      extra=lab + adapter + ['-DMAG_RENDER_ADAPTER_UI_HANDOFF=ON'])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('MAG_RENDER_ADAPTER_UI_HANDOFF is not ported', result.stderr)
+
+    def test_v212_render_adapter_lab_is_not_a_v1_option(self):
+        for target in (None, 'retail-v1.0'):
+            with self.subTest(target=target):
+                result = self.configure_guard(target, extra=['-DMAG_V212_RENDER_ADAPTER_LAB=ON'])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('applies only to MAG_RETAIL_TARGET=retail-v2.12', result.stderr)
+
     def test_v212_accepts_the_input_engine_and_qualified_controls(self):
         # Every host, macOS included: its desktop capture comes with MAG Settings.
         for extra in (['-DMAG_INPUT_RUST=ON'], ['-DMAG_INPUT_RUST=ON', '-DMAG_GAME_CONTROLS=ON']):
