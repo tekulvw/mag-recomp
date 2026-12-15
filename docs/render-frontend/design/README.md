@@ -14,6 +14,7 @@ behaviour the frontend must reproduce is specified separately, in
 | [main-late-encode.md](main-late-encode.md) | Streaming Main's encode in chunks, retained per-item planning and a fused capture and plan (designs, not built) |
 | [fifo-and-native-worker.md](fifo-and-native-worker.md) | Where the FIFO thread's time goes, and the native worker's synchronous poll |
 | [performance-history.md](performance-history.md) | What each measured round showed, as conclusions |
+| [main-cutover.md](main-cutover.md) | Owning the frame at the render submission on retail 2.12: where ownership is decided, reading the scene, what skipped jobs fed, completion, fallback and the pass order to the whole frame (design) |
 
 **Status.** Most of the adapter code these notes describe still lives in the separate adapter
 checkout until it moves into `crates/mag-render-adapter-*` (see
