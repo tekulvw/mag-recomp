@@ -3,7 +3,7 @@
 Native builds for the explicit `retail-v2.12` target select the optional
 `runtime-v212` role in `profiles/framework.json`:
 
-- Source commit: `0a4e604476ba5238da29e8bfbe399060f47c4d2e`
+- Source commit: `d0aef7cdb97b387bf5bed3ebaae8526fd9d0e47f`
 - Checkout: `local/ps3recomp-runtime-v212`
 - Fetch explicitly: `python3 tools/fetch_ps3recomp.py --role runtime-v212`
 
@@ -29,8 +29,9 @@ The source commit also carries fork PRs
 [224](https://github.com/tekulvw/ps3recomp/pull/224),
 [225](https://github.com/tekulvw/ps3recomp/pull/225),
 [226](https://github.com/tekulvw/ps3recomp/pull/226),
-[227](https://github.com/tekulvw/ps3recomp/pull/227) and
-[228](https://github.com/tekulvw/ps3recomp/pull/228). PR215's PPU hot-path fixes, PR221's
+[227](https://github.com/tekulvw/ps3recomp/pull/227),
+[228](https://github.com/tekulvw/ps3recomp/pull/228) and
+[229](https://github.com/tekulvw/ps3recomp/pull/229). PR215's PPU hot-path fixes, PR221's
 indirect-call fast path and PR224's library-free VMX conversion scaling (`vmx_ldexpf`, bit-identical
 to the C library's `ldexpf`) have no switch and are active in every 2.12 build at this pin. PRs 213,
 214, 216, 219, 220 and 222 add opt-in semaphore, MLAA-pricing, audio, PPU read snapshot, SPU job
@@ -47,9 +48,14 @@ PR223's option. PRs 225–228 add the opt-in `LWMUTEX_FAST`, `LWMUTEX_SPIN`,
 `USLEEP_TSC=1` after a measured A/B ([ps3recomp-flags.md](ps3recomp-flags.md#windows-retail-212-lwmutex-and-usleep-ab));
 mag-recomp sets none of the others, and `PS3RECOMP_COH_QUIET_LINES` was measured and not adopted
 ([ps3recomp-flags.md](ps3recomp-flags.md#retail-212-ab-switches-mag-recomp-does-not-set)).
-PRs 224–228 change no SPU lifter source (`tools/` gains only tests), so the 2.12 SPU lift output is
-unchanged. PRs 222 and 224–227 touch none of the coherent-read SDK semantic sources. PRs 215, 219,
-221 and 228 change them; their review is in [retail-v2.12-branch.md](retail-v2.12-branch.md#reviewed-inline-coherent-reads).
+PRs 224–228 change no SPU lifter source (`tools/` gains only tests). PR229 adds the opt-in SPU
+lifter options `--byte-idioms` and `--inline-machstat` and the runtime helpers their output calls
+(`spu_helpers.h`, `spu_channel_inline.h`); they are the 2.12 lift tokens `byte-idioms` and
+`inline-machstat` ([retail-v2.12-branch.md](retail-v2.12-branch.md#spu-lift-options)), which the
+default (`v1,const-indirect`) does not select. A relift of the default from the same 2.12 inputs
+at this pin and at `0a4e6044` gives byte-identical generated sources, so the default 2.12 SPU lift
+output is unchanged. PRs 222, 224–227 and 229 touch none of the coherent-read SDK semantic sources.
+PRs 215, 219, 221 and 228 change them; their review is in [retail-v2.12-branch.md](retail-v2.12-branch.md#reviewed-inline-coherent-reads).
 
 This is a full source commit pin without a tag or release. Fetching it produces
 a clean detached checkout. The default fetch continues to fetch the original
