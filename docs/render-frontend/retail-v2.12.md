@@ -120,7 +120,9 @@ writes a bounded record to stderr, at most 32 per role:
 
 `[mag-render-seam] role=<n> lr=… r1=… r2=… r3=… … r7=…`
 
-At a submission a second line lists r14–r31. Roles are numbered as `MagRenderCohortRole` in
+At a submission a second line lists r14–r31. When each seam returns, an `exit` record gives r1 and r3
+as the call left them, and for a submission the job's type and ticket. The cap is 32 records per role,
+or 256 for submissions, allocations, barriers and joins. Roles are numbered as `MagRenderCohortRole` in
 `src/render_adapter/mag_render_cohort_bridge.h`.
 
 The Shadow view helper records its entry registers (`shadow-helper lr=…`). On return it reports which
