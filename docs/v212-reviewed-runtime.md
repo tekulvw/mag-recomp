@@ -3,7 +3,7 @@
 Native builds for the explicit `retail-v2.12` target select the optional
 `runtime-v212` role in `profiles/framework.json`:
 
-- Source commit: `ec154993be46f5ba845d1c6fb130b471f8caf21f`
+- Source commit: `0a4e604476ba5238da29e8bfbe399060f47c4d2e`
 - Checkout: `local/ps3recomp-runtime-v212`
 - Fetch explicitly: `python3 tools/fetch_ps3recomp.py --role runtime-v212`
 
@@ -24,9 +24,15 @@ The source commit also carries fork PRs
 [219](https://github.com/tekulvw/ps3recomp/pull/219),
 [220](https://github.com/tekulvw/ps3recomp/pull/220),
 [221](https://github.com/tekulvw/ps3recomp/pull/221),
-[222](https://github.com/tekulvw/ps3recomp/pull/222) and
-[223](https://github.com/tekulvw/ps3recomp/pull/223). PR215's PPU hot-path fixes and PR221's
-indirect-call fast path have no switch and are active in every 2.12 build at this pin. PRs 213,
+[222](https://github.com/tekulvw/ps3recomp/pull/222),
+[223](https://github.com/tekulvw/ps3recomp/pull/223),
+[224](https://github.com/tekulvw/ps3recomp/pull/224),
+[225](https://github.com/tekulvw/ps3recomp/pull/225),
+[226](https://github.com/tekulvw/ps3recomp/pull/226),
+[227](https://github.com/tekulvw/ps3recomp/pull/227) and
+[228](https://github.com/tekulvw/ps3recomp/pull/228). PR215's PPU hot-path fixes, PR221's
+indirect-call fast path and PR224's library-free VMX conversion scaling (`vmx_ldexpf`, bit-identical
+to the C library's `ldexpf`) have no switch and are active in every 2.12 build at this pin. PRs 213,
 214, 216, 219, 220 and 222 add opt-in semaphore, MLAA-pricing, audio, PPU read snapshot, SPU job
 latency and native job bookkeeping switches that mag-recomp does not set, so the 2.12 defaults
 are unchanged
@@ -35,8 +41,12 @@ adds runtime tests only. PR223 adds the opt-in SPU lifter option `--const-indire
 changes no runtime source; without the option the lift is unchanged. The 2.12 SPU programs are
 prepared with this commit's lifter (`tools/v212_spu_prepare.py`, `SDK_ROLE`), the same SDK the
 engine links against; its SPU lifter is the one the v1.0 `runtime` pin (`e01945ed`) has, apart from
-PR223's option. PR222 touches none of the coherent-read SDK semantic sources. PRs 215, 219 and 221 change the coherent-read SDK semantic sources; their
-review is in [retail-v2.12-branch.md](retail-v2.12-branch.md#reviewed-inline-coherent-reads).
+PR223's option. PRs 225–228 add the opt-in `LWMUTEX_FAST`, `LWMUTEX_SPIN`,
+`LWMUTEX_STATS`, `USLEEP_TSC`, `PAD_FILE_POLL_MS`, `OSK_NATIVE_CONTROL_IDLE_SKIP` and
+`PS3RECOMP_COH_QUIET_LINES` switches, which mag-recomp does not set ([ps3recomp-flags.md](ps3recomp-flags.md#retail-212-ab-switches-mag-recomp-does-not-set)).
+PRs 224–228 change no SPU lifter source (`tools/` gains only tests), so the 2.12 SPU lift output is
+unchanged. PRs 222 and 224–227 touch none of the coherent-read SDK semantic sources. PRs 215, 219,
+221 and 228 change them; their review is in [retail-v2.12-branch.md](retail-v2.12-branch.md#reviewed-inline-coherent-reads).
 
 This is a full source commit pin without a tag or release. Fetching it produces
 a clean detached checkout. The default fetch continues to fetch the original
