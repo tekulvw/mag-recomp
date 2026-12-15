@@ -77,6 +77,9 @@ class MagRenderShadowCornerScope {
     bool active{};
     MagRenderShadowCallInput input{};
     MagRenderShadowCallResult result{};
+    // Seam trace only: the manager and digests of its candidate corner blocks before the helper.
+    uint32_t trace_manager{};
+    uint64_t trace_blocks[2]{};
 public:
     explicit MagRenderShadowCornerScope(ppu_context*) noexcept;
     ~MagRenderShadowCornerScope() noexcept;

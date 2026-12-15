@@ -7,6 +7,7 @@
 #include "mag_render_frontend_bridge.h"
 #include "mag_render_adapter_switch.h"
 #include "mag_render_cohort_seams.h"
+#include "mag_render_seam_trace.h"
 #include "mag_render_texture_bridge.h"
 #include "mag_render_update_loop.h"
 #include "ppu_recomp.h"
@@ -54,10 +55,9 @@ void count(uint64_t&v){if(v==UINT64_MAX)stats.lost=true;else ++v;}
 bool range(uint64_t p,uint64_t n){const uint64_t end=ppu_vm_size?ppu_vm_size:(1ull<<32);return vm_base&&p>=0x10000&&p<end&&n<=end-p;}
 // The cohort marker base, read through its TOC slot from r2 at a root call; 0 if unreadable.
 uint32_t marker_base(uint64_t toc){const uint64_t a=uint64_t(int64_t(toc)+S.marker_slot);return toc<=UINT32_MAX&&S.marker_slot&&range(a,4)?vm_read32(a):0;}
-// Default-off MAG_RENDER_ADAPTER_SEAM_TRACE=1: a bounded stderr record of each cohort seam's
-// return address, r1-r7 and, at the flush submission, r14-r31, for qualifying a target's
-// seam table in a lab run. It reads registers only and changes nothing.
-bool seam_trace_enabled()noexcept{static const bool enabled=[](){const char*v=std::getenv("MAG_RENDER_ADAPTER_SEAM_TRACE");return v&&v[0]=='1'&&!v[1];}();return enabled;}
+// The seam trace (mag_render_seam_trace.h): each cohort seam's return address, r1-r7 and, at a
+// submission, r14-r31.
+bool seam_trace_enabled()noexcept{return mag_render_seam_trace_enabled();}
 void seam_trace(MagRenderCohortRole role,const ppu_context*c)noexcept{
  static std::atomic<unsigned> counts[16]{};const unsigned r=unsigned(role);
  if(!seam_trace_enabled()||!c||r>=16||counts[r].fetch_add(1,std::memory_order_relaxed)>=32)return;

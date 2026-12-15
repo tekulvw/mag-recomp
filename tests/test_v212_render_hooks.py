@@ -53,9 +53,9 @@ def synthetic_lift(selected):
     return {name: '\n\n'.join(parts) + '\n' for name, parts in files.items()}, pins, dependencies
 
 
-def instrument_all(source, selected, pins, dependencies):
+def instrument_all(source, selected, pins, dependencies, carried=()):
     for stage in selected:
-        others = [other for other in selected if other is not stage]
+        others = [other for other in selected if other is not stage] + list(carried)
         stage_pins = {name: pins[name] for name in stage.PINS}
         stage_dependencies = {name: dependencies[name] for name in stage.DEPENDENCIES}
         source = common.instrument_source(source, stage, stage_pins, stage_dependencies, others)
@@ -171,6 +171,29 @@ class Instrument(unittest.TestCase):
         with self.assertRaisesRegex(HookError, 'not unique|does not match its pin'):
             instrument_all(source, selected, pins, dependencies)
 
+    def test_a_controls_prepared_update_function_is_shared(self):
+        selected = stages()
+        files, pins, dependencies = synthetic_lift(selected)
+        filename = pins[tool.UPDATE]['file']
+        original = common.bodies(files[filename], {tool.UPDATE})[tool.UPDATE][0]
+        controlled = v212_controls_hooks.instrument_body(original, tool.UPDATE)
+        self.assertNotEqual(controlled, original)
+        source = files[filename].replace(original, controlled)
+        with self.assertRaisesRegex(HookError, 'does not match its pin'):
+            instrument_all(source, selected, pins, dependencies)
+        carried = tool.base_stages({'v212_controls_hooks': {}})
+        hooked = instrument_all(source, selected, pins, dependencies, carried)
+        self.assertEqual(instrument_all(hooked, selected, pins, dependencies, carried), hooked)
+        body = common.bodies(hooked, {tool.UPDATE})[tool.UPDATE][0]
+        self.assertIn('MagControlsHook::OuterEnter', body)
+        self.assertIn('MagRenderCohortScope mag_render_cohort_0001956C(ctx,MagRenderCohortRole::Regular);', body)
+        restored = body
+        for stage in selected:
+            if tool.UPDATE in stage.PINS:
+                restored = stage.strip_body(restored, tool.UPDATE)
+        self.assertEqual(v212_controls_hooks.strip_body(restored, tool.UPDATE), original)
+        self.assertEqual(tool.base_stages({}), [])
+
     def test_the_movie_capture_include_stays_first(self):
         from tools.v212_movie_picture_hooks import INCLUDE as movie
         selected = stages()
@@ -218,6 +241,7 @@ class Preparation(unittest.TestCase):
             self.assertEqual(tool.validate_record(review, tool.ELF_SHA256), review)
             self.assertEqual(review['stages'], ALL)
             self.assertEqual(review['candidate_seams'], {})
+            self.assertEqual(review['base_hooks'], [])
             self.assertEqual(review['changed_outputs'], sorted(files))
             self.assertEqual(set(review['tools']), set(tool.tool_files()))
             for name in files:
@@ -236,15 +260,18 @@ class Preparation(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'stale v1 lift hooks'):
             validate_v212_lift_extensions({'render_adapter_hooks': {'stages': ['cohort']}}, tool.ELF_SHA256)
 
-    def test_a_controls_prepared_or_foreign_base_is_refused(self):
+    def test_a_prepared_or_foreign_base_is_refused(self):
         with mock.patch('tools.provenance.validate_lift', lambda *_: {'lifter_role': tool.LIFTER_ROLE,
                                                                        'sdk_revision': '0' * 40}):
             with self.assertRaisesRegex(HookError, 'pins are for PPU lifter'):
                 tool.check_base(Path('.'))
         with mock.patch('tools.provenance.validate_lift', lambda *_: {
-                'lifter_role': tool.LIFTER_ROLE, 'sdk_revision': tool.LIFTER_REVISION, 'v212_controls_hooks': {}}):
-            with self.assertRaisesRegex(HookError, 'already has v212_controls_hooks'):
+                'lifter_role': tool.LIFTER_ROLE, 'sdk_revision': tool.LIFTER_REVISION, tool.KEY: {}}):
+            with self.assertRaisesRegex(HookError, f'already has {tool.KEY}'):
                 tool.check_base(Path('.'))
+        controls = {'lifter_role': tool.LIFTER_ROLE, 'sdk_revision': tool.LIFTER_REVISION, 'v212_controls_hooks': {}}
+        with mock.patch('tools.provenance.validate_lift', lambda *_: controls):
+            self.assertIs(tool.check_base(Path('.')), controls)
 
 
 if __name__ == '__main__':

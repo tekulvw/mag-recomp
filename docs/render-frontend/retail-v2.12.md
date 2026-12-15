@@ -19,8 +19,9 @@ with its own evidence.
   between images. A fact not yet qualified on 2.12 is left out of its table, and every check that
   needs it declines. Until the facts listed under "Seam trace" are qualified, the 2.12 Main and Depth
   captures decline. The update-loop bridge binds no guest identity.
-- **Still refused.** `cmake/MagRetailTarget.cmake` refuses `MAG_RENDER_ADAPTER` on 2.12, so no 2.12 build
-  links the adapter, and nothing changes for players.
+- **Lab only.** `cmake/MagRetailTarget.cmake` refuses the frontend and the adapter on 2.12 unless the
+  lab option `MAG_V212_RENDER_ADAPTER_LAB` is on (see "Lab build"). No player build sets it, and nothing
+  changes for players.
 
 ## Target identity
 
@@ -40,8 +41,9 @@ python3 tools/v212_render_hooks.py --base generated/retail-v2.12/mage_g \
 - **Hooks are unchanged from v1.0.** The stages install the same guarded hooks as their v1.0
   counterparts, with the same compile guards and bridge headers. Removing them restores every
   original body, and the tool checks this.
-- **Lift requirements.** The base must be an unprepared, complete 2.12 engine lift. This tool cannot
-  yet be combined with the 2.12 controls stage, because both instrument the update function.
+- **Lift requirements.** The base must be a complete 2.12 engine lift without these hooks. It may
+  already carry the 2.12 controls stage. Both stages instrument the update function, whose pin is then
+  checked with the controls hooks removed.
 - **UI handoff.** The `ui-handoff` stage is not offered: its v1.0 stage is refused at configure time,
   too.
 - **Candidate seams.** `--candidate-seams` also installs the seams that are matched by position but
@@ -119,13 +121,50 @@ writes a bounded record to stderr, at most 32 per role:
 `[mag-render-seam] role=<n> lr=… r1=… r2=… r3=… … r7=…`
 
 At a submission a second line lists r14–r31. Roles are numbered as `MagRenderCohortRole` in
-`src/render_adapter/mag_render_cohort_bridge.h`. The trace reads registers only and changes nothing.
-It is off by default and works only in an adapter build.
+`src/render_adapter/mag_render_cohort_bridge.h`.
+
+The Shadow view helper records its entry registers (`shadow-helper lr=…`). On return it reports which
+candidate corner block it wrote (`wrote_0x15b0=… wrote_0x15c0=…`). The candidates are the v1.0 offset
+and the one the moved fields point to.
+
+The trace reads registers and guest memory only and changes nothing. It is off by default and works
+only in an adapter build (`src/render_adapter/mag_render_seam_trace.h`).
+
+## Lab build
+
+`MAG_V212_RENDER_ADAPTER_LAB=ON` (default OFF) admits these options on a 2.12 build:
+- `MAG_RENDER_FRONTEND_RUST`, `MAG_RENDER_FRONTEND_NATIVE` and `MAG_RENDER_ADAPTER`;
+- `MAG_RENDER_ADAPTER_SHADOW_VIEW` and `MAG_RENDER_ADAPTER_COHORT`.
+
+The UI handoff stays refused, and the option itself is an error on retail v1.0. The adapter checks the
+`v212_render_adapter_hooks` record and the 2.12 hook tool set instead of the v1.0 ones.
+
+Its only purpose is qualifying the 2.12 seam table in a lab run. It needs the pinned Rust toolchain
+and the frontend's locked dependencies, as on v1.0
+([render-frontend.md](../render-frontend.md#build-the-optional-library)):
+
+```sh
+python3 tools/v212_render_hooks.py --base generated/retail-v2.12/mage_g \
+  --output generated/retail-v2.12/mage_g-render --candidate-seams \
+  --stage configuration --stage shadow-view --stage update-loop --stage cohort
+cargo fetch --manifest-path crates/mag-render-adapter-link/Cargo.toml --locked
+# The usual 2.12 engine configure, plus:
+#   -DMAG_V212_RENDER_ADAPTER_LAB=ON -DMAG_RENDER_FRONTEND_RUST=ON -DMAG_RENDER_FRONTEND_NATIVE=ON
+#   -DMAG_RENDER_ADAPTER=ON -DMAG_RENDER_ADAPTER_SHADOW_VIEW=ON -DMAG_RENDER_ADAPTER_COHORT=ON
+#   -DRECOMP_DIR=generated/retail-v2.12/mage_g-render
+# and on Windows, where 2.12 renders with Vulkan, -DPS3RECOMP_VULKAN_INCLUDE_DIR=<Vulkan SDK include>.
+```
+
+Run the engine with `MAG_RENDER_ADAPTER=1 MAG_RENDER_ADAPTER_SEAM_TRACE=1`.
+
+A lab engine without `MAG_INPUT_RUST` is the tested shape. The Rust input engine is a second Rust
+static library, and linking it next to the adapter's has not been tried.
 
 ## Next steps
 
-1. **Lab build.** Admit `MAG_RENDER_ADAPTER` on 2.12 behind an explicit lab option, then run the
-   seam trace and fill in the facts it settles.
+1. **Lab run.** Build the lab engine, run the seam trace on Windows, and fill in the facts it settles:
+   the join dependency, the barrier identities, the flush submission's registers, the job-type
+   records, the corner block and the candidate seams.
 2. **Rust layout table.** Move the adapter crates' TOC displacements and runtime-object offsets into a
    per-target layout table, with v1.0 values unchanged.
 3. **Game-run qualification on Windows.** Run the observer stages to confirm the candidate seams, the
