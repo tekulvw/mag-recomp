@@ -3,8 +3,9 @@
 //! plan, `SceneBuilder`) → `mag_render_native::validate_scene_packet_v3`.
 //!
 //! The frame has items in groups 0 (instanced wind), 1 (static), 4 (ripple), 11 (skinned) and
-//! 12 (static, after the group-twelve setup), and a stencil-mask producer pass. Every byte is
-//! synthetic.
+//! 12 (static, after the group-twelve setup), and a stencil-mask producer pass. A second frame
+//! gives every material a fragment program that samples unit 0, with texture bindings and images
+//! from the caller. Every byte is synthetic.
 //!
 //! Every guest value is found by a published rule: items, meshes, materials, techniques and
 //! microcode by `material-sources.md`; partition streams and attribute banks by
@@ -27,14 +28,16 @@ use mag_render_behavior::fragment_builtins::builtin_rows;
 use mag_render_behavior::geometry_streams::{
     Lookup, StreamBases, decode_partition, partition_chain, read_partition_streams,
 };
-use mag_render_behavior::material_sources::{GeometrySource, PassSources, item_sources};
+use mag_render_behavior::material_sources::{
+    GeometrySource, ItemSources, PassSources, item_sources,
+};
 use mag_render_behavior::producers::{RendererObject, acquire, globals, renderer};
 use mag_render_behavior::program_compilation::{
     CompileError, FragmentTranslation, NativeProgram, ProgramCompiler, ProgramTranslator,
     ShaderControls, Variant, VertexTranslation,
 };
 use mag_render_behavior::rsx_location::FixedAddressMap;
-use mag_render_behavior::scene_plan::SourceIdentity;
+use mag_render_behavior::scene_plan::{Attribute6Source, Selection, SourceIdentity};
 use mag_render_behavior::setup::{
     PipelineState, decode_inherited_snapshot, inherited_snapshot_methods,
 };
@@ -43,14 +46,18 @@ use mag_render_behavior::surfaces::{
 };
 use mag_render_behavior::texture::TextureUnitRecord;
 use mag_render_behavior_glue::SnapshotMemory;
-use mag_render_behavior_glue::abi::{OwnedBuffer, OwnedImage, SceneBuilder, packet_viewport};
+use mag_render_behavior_glue::abi::{
+    DIMENSION_2D, DIMENSION_CUBE, OwnedBuffer, OwnedImage, OwnedSubresource, SceneBuilder,
+    packet_viewport,
+};
 use mag_render_behavior_glue::deformation::{DeformationKey, DeformationStore};
 use mag_render_behavior_glue::main_packet::{
-    MainBudgets, MainDecline, MainDeclineReason, MainPacket, MainWindow, build_main_packet,
+    ItemTextureSources, MainBudgets, MainDecline, MainDeclineReason, MainPacket, MainTargets,
+    MainWindow, MaterialTextureBinding, TextureRequest, build_main_packet,
 };
 use mag_render_behavior_glue::packet::PRODUCER_IDENTITY;
 use mag_render_behavior_glue::programs::RsxTranslator;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 // --- Guest memory ----------------------------------------------------------------------------
@@ -1026,7 +1033,8 @@ fn unsupported_producer_events_decline_and_leave_the_caches_usable() {
 #[test]
 fn textured_materials_decline() {
     let mut guest = build_guest();
-    // Every material's technique now names a fragment program that samples unit 0.
+    // Every material's technique now names a fragment program that samples unit 0, and the
+    // caller (a plain closure) supplies no texture sources.
     let microcode = texture_fragment();
     guest.bytes(ASSET_BANK, &[0; 32]);
     guest.bytes(ASSET_BANK, &microcode);
@@ -1333,4 +1341,574 @@ fn consecutive_frames_reuse_the_deformation_store_and_compiler() {
     assert_eq!(third.builder.buffers, first.builder.buffers);
     assert_eq!(third.builder.source.cohort, 3);
     validate(&third.builder);
+}
+
+// --- A textured frame ------------------------------------------------------------------------
+
+/// Unit 0's descriptor: `texture-unit-controls.md` vector 1 (A8R8G8B8, linear filters with
+/// linear mips, s repeat, t clamp to edge) with the 8 × 8 rectangle of `scene-plan.md` vector 10.
+const TEXTURE: [u32; 8] = [
+    0x0001_0000,
+    0x0001_8521,
+    0x0000_0301,
+    0x8006_8030,
+    0x0000_aae4,
+    0x0206_1f80,
+    0x0008_0008,
+    0x0000_0400,
+];
+/// The same storage with nearest magnification: another sampler over the same image.
+const TEXTURE_NEAREST: [u32; 8] = {
+    let mut w = TEXTURE;
+    w[5] = 0x0106_1f80;
+    w
+};
+/// Guest addresses of the material texture descriptors. They are provenance only: the caller
+/// supplies the binding records, and the builder never reads them.
+const DESCRIPTOR_A: u32 = 0x3_1c00;
+const DESCRIPTOR_B: u32 = 0x3_1c40;
+/// A known attribute-6 value.
+const ATTRIBUTE6: [u32; 4] = [0x3f80_0000, 0, 0x3f00_0000, 0x3f80_0000];
+
+/// A fragment program that samples unit 0 into R0, then multiplies R0 by one inline constant
+/// row: TEX, MUL with the constant after it.
+fn textured_fragment() -> Vec<u8> {
+    half_exchanged(&[
+        (0x17 << 24) | (15 << 9) | (4 << 13),
+        1 | 0x1c800 | (7 << 18),
+        0x1c800,
+        0x1c800,
+        (2 << 24) | (15 << 9) | 1,
+        0x1c800 | (7 << 18),
+        2 | 0x1c800,
+        0x1c800,
+        1f32.to_bits(),
+        0,
+        0,
+        1f32.to_bits(),
+    ])
+}
+
+/// The frame of `build_guest` with every material's technique naming `textured_fragment`.
+fn build_textured_guest() -> Guest {
+    let mut g = build_guest();
+    let microcode = textured_fragment();
+    g.bytes(ASSET_BANK, &microcode);
+    g.u32(CHUNK + 0xc0, microcode.len() as u32);
+    // The relocation list of fragment slot 0 names the inline row at byte offset 32.
+    g.u16(CHUNK + 0xc0 + 0x32, 2);
+    g
+}
+
+/// An 8 × 8 RGBA8 image with contents, or a cube of six such faces.
+fn texture_image(format: u32, cube: bool) -> OwnedImage {
+    let layers = if cube { 6 } else { 1 };
+    OwnedImage {
+        dimension: if cube { DIMENSION_CUBE } else { DIMENSION_2D },
+        layers,
+        subresources: (0..layers)
+            .map(|layer| OwnedSubresource {
+                mip: 0,
+                layer,
+                width: 8,
+                height: 8,
+                depth: 1,
+                row_bytes: 32,
+                bytes: vec![0x80; 256],
+            })
+            .collect(),
+        ..OwnedImage::attachment(format, 8, 8)
+    }
+}
+
+/// The caller of the textured frame: the attachments of `targets`, each material's texture
+/// bindings, and images by exact provenance, added to the packet once per image.
+struct Textures {
+    /// Per material index: (ordinary, producer) bindings.
+    bindings: Vec<(Vec<MaterialTextureBinding>, Vec<MaterialTextureBinding>)>,
+    /// Per item: the attribute-6 source.
+    attribute6: Vec<Result<Attribute6Source, String>>,
+    /// Provenance (descriptor address and words) → caller image.
+    provenance: Vec<((u32, [u32; 8]), usize)>,
+    images: Vec<OwnedImage>,
+    added: Vec<Option<u32>>,
+    /// Items whose sources are not supplied.
+    unsupplied: Vec<usize>,
+    requests: Vec<TextureRequest>,
+}
+
+fn binding(selection: Selection, address: u32, descriptor: [u32; 8]) -> MaterialTextureBinding {
+    MaterialTextureBinding {
+        unit: 0,
+        selection,
+        address,
+        descriptor,
+        inherited_border: None,
+    }
+}
+
+impl Textures {
+    /// Material 1 binds unit 0 through a producer binding, materials 0 and 2 through ordinary
+    /// resident-object bindings; material 2 uses another sampler over the same image. Item 3
+    /// carries a known attribute-6 value and item 4 an attribute-6 stream.
+    fn new() -> Self {
+        Self {
+            bindings: vec![
+                (
+                    vec![binding(Selection::ResidentObject, DESCRIPTOR_A, TEXTURE)],
+                    vec![],
+                ),
+                (
+                    vec![],
+                    vec![binding(Selection::Producer, DESCRIPTOR_A, TEXTURE)],
+                ),
+                (
+                    vec![binding(
+                        Selection::ResidentObject,
+                        DESCRIPTOR_B,
+                        TEXTURE_NEAREST,
+                    )],
+                    vec![],
+                ),
+            ],
+            attribute6: vec![
+                Ok(Attribute6Source::None),
+                Ok(Attribute6Source::None),
+                Ok(Attribute6Source::None),
+                Ok(Attribute6Source::Known(ATTRIBUTE6)),
+                Ok(Attribute6Source::Stream),
+            ],
+            provenance: vec![
+                ((DESCRIPTOR_A, TEXTURE), 0),
+                ((DESCRIPTOR_B, TEXTURE_NEAREST), 0),
+            ],
+            images: vec![texture_image(1, false)],
+            added: vec![None],
+            unsupplied: Vec::new(),
+            requests: Vec::new(),
+        }
+    }
+
+    /// Every binding of every material uses `descriptor` and the image `image`.
+    fn with(descriptor: [u32; 8], image: Option<OwnedImage>) -> Self {
+        let mut t = Self::new();
+        for (ordinary, producer) in &mut t.bindings {
+            for b in ordinary.iter_mut().chain(producer) {
+                b.descriptor = descriptor;
+            }
+        }
+        t.provenance = vec![
+            ((DESCRIPTOR_A, descriptor), 0),
+            ((DESCRIPTOR_B, descriptor), 0),
+        ];
+        t.images = image.into_iter().collect();
+        t.added = vec![None; t.images.len()];
+        t
+    }
+}
+
+impl MainTargets for Textures {
+    fn bind(
+        &mut self,
+        builder: &mut SceneBuilder,
+        renderer: &RendererObject,
+        main: &SelectedSurface,
+    ) -> Result<Vec<SurfaceBinding>, String> {
+        targets(builder, renderer, main)
+    }
+
+    fn item_textures(
+        &mut self,
+        item: usize,
+        source: &ItemSources,
+    ) -> Option<Result<ItemTextureSources, String>> {
+        if self.unsupplied.contains(&item) {
+            return None;
+        }
+        let material = source.material_address.wrapping_sub(MATERIALS) as usize / 0x400;
+        let (ordinary, producer) = self.bindings.get(material).cloned().unwrap_or_default();
+        Some(Ok(ItemTextureSources {
+            ordinary,
+            producer,
+            attribute6: self
+                .attribute6
+                .get(item)
+                .cloned()
+                .unwrap_or(Ok(Attribute6Source::None)),
+        }))
+    }
+
+    fn texture_image(
+        &mut self,
+        builder: &mut SceneBuilder,
+        request: &TextureRequest,
+    ) -> Option<u32> {
+        self.requests.push(*request);
+        let (_, texture) = self
+            .provenance
+            .iter()
+            .find(|(key, _)| *key == (request.address, request.descriptor))?;
+        let image = self.images.get(*texture)?;
+        Some(*self.added[*texture].get_or_insert_with(|| builder.add_image(image.clone())))
+    }
+}
+
+fn build_with<T: ProgramTranslator>(
+    guest: &Guest,
+    targets: &mut dyn MainTargets,
+    compiler: &mut ProgramCompiler<T>,
+) -> Result<MainPacket, MainDecline> {
+    let memory = SnapshotMemory(GuestSnapshot::new(BASE, &guest.0).unwrap());
+    let cohort = cohort(&SOURCE);
+    let map = address_map();
+    build_main_packet(
+        &window(&memory, &cohort, &map, SOURCE),
+        targets,
+        compiler,
+        &mut DeformationStore::new(),
+    )
+}
+
+/// The production translator, recording the known current attributes of each vertex
+/// translation.
+struct Recording {
+    known: RefCell<Vec<u16>>,
+}
+
+impl ProgramTranslator for Recording {
+    fn translate_fragment(
+        &self,
+        microcode: &[u8],
+        shader_control: u32,
+        controls: &ShaderControls,
+        texcoord_controls: &[u32; 10],
+        variant: Variant,
+    ) -> Result<FragmentTranslation, CompileError> {
+        RsxTranslator.translate_fragment(
+            microcode,
+            shader_control,
+            controls,
+            texcoord_controls,
+            variant,
+        )
+    }
+    fn translate_vertex(
+        &self,
+        instructions: &[[u32; 4]],
+        load_slot: u32,
+        vertex_texture_mask: u16,
+        enabled_arrays: u16,
+        known_current: u16,
+    ) -> Result<VertexTranslation, CompileError> {
+        self.known.borrow_mut().push(known_current);
+        RsxTranslator.translate_vertex(
+            instructions,
+            load_slot,
+            vertex_texture_mask,
+            enabled_arrays,
+            known_current,
+        )
+    }
+    fn lower_vertex(&self, translation: &VertexTranslation) -> Result<NativeProgram, CompileError> {
+        RsxTranslator.lower_vertex(translation)
+    }
+    fn lower_fragment(
+        &self,
+        translation: &FragmentTranslation,
+        stored_depth: bool,
+    ) -> Result<NativeProgram, CompileError> {
+        RsxTranslator.lower_fragment(translation, stored_depth)
+    }
+}
+
+/// The item draws of a packet, in packet order.
+fn material_draws(builder: &SceneBuilder) -> Vec<&mag_render_behavior_glue::abi::OwnedDraw> {
+    builder
+        .passes
+        .iter()
+        .flat_map(|p| &p.draws)
+        .filter(|d| d.source_item & PRODUCER_IDENTITY == 0)
+        .collect()
+}
+
+#[test]
+fn textured_frame_binds_units_through_the_caller() {
+    let guest = build_textured_guest();
+    let mut textures = Textures::new();
+    let mut compiler = ProgramCompiler::new(
+        Recording {
+            known: RefCell::new(Vec::new()),
+        },
+        false,
+    );
+    let packet = build_with(&guest, &mut textures, &mut compiler).unwrap();
+    assert_eq!(packet.stats.emitted_items, 5);
+    let builder = &packet.builder;
+    validate(builder);
+
+    // The caller was asked by exact provenance, and its image entered the packet once.
+    assert!(!textures.requests.is_empty());
+    for request in &textures.requests {
+        assert_eq!(request.unit, 0);
+        assert!(matches!(
+            (request.address, request.descriptor),
+            (DESCRIPTOR_A, TEXTURE) | (DESCRIPTOR_B, TEXTURE_NEAREST)
+        ));
+    }
+    assert_eq!(
+        textures
+            .requests
+            .iter()
+            .map(|r| r.selection)
+            .collect::<Vec<_>>()[..2],
+        [Selection::Producer, Selection::ResidentObject]
+    );
+    let image = textures.added[0].unwrap();
+    assert_eq!(builder.images.len(), 4);
+
+    // Every draw samples unit 0 in texture and sampler slot 0, through one view of the
+    // caller's image; materials 0 and 1 share one sampler, material 2 has its own.
+    let draws = material_draws(builder);
+    assert_eq!(draws.len(), 5);
+    let view = draws[0].textures[0].3;
+    let (linear, nearest) = (draws[0].textures[0].4, draws[3].textures[0].4);
+    for (draw, &(_, material)) in draws.iter().zip(&ITEMS) {
+        assert_eq!(draw.textures.len(), 1);
+        let (stage, slot, sampler_slot, v, sampler) = draw.textures[0];
+        assert_eq!((stage, slot, sampler_slot, v), (1, 0, 0, view));
+        assert_eq!(sampler, if material == 2 { nearest } else { linear });
+        let pipeline = &builder.pipelines[draw.pipeline as usize];
+        assert_eq!(pipeline.textures.len(), 1);
+        let layout = pipeline.textures[0];
+        assert_eq!(
+            (
+                layout.stage,
+                layout.texture_slot,
+                layout.sampler_slot,
+                layout.format,
+                layout.comparison
+            ),
+            (1, 0, 0, 1, 0)
+        );
+        let fragment = &builder.programs[pipeline.record.fragment as usize];
+        assert_eq!(fragment.textures.len(), 1);
+        assert_eq!(
+            (fragment.textures[0].slot, fragment.textures[0].dimension),
+            (0, DIMENSION_2D)
+        );
+        assert_eq!(fragment.samplers, vec![(0, 0)]);
+    }
+    assert_ne!(linear, nearest);
+    let (packet_view, dimension) = builder.views[view as usize];
+    assert_eq!(dimension, DIMENSION_2D);
+    assert_eq!(
+        (
+            packet_view.image,
+            packet_view.base_mip,
+            packet_view.mip_count,
+            packet_view.base_layer,
+            packet_view.layer_count,
+            packet_view.remap
+        ),
+        (image, 0, 1, 0, 1, [2, 3, 4, 5])
+    );
+    // The native sampler of vector 1.
+    let s = builder.samplers[linear as usize];
+    assert_eq!(
+        (
+            s.known_fields,
+            s.min_filter,
+            s.mag_filter,
+            s.mip_filter,
+            [s.wrap_s, s.wrap_t, s.wrap_r]
+        ),
+        (63, 1, 1, 2, [1, 0, 0])
+    );
+    assert_eq!(
+        (s.lod_min, s.lod_max, s.lod_bias, s.max_anisotropy, s.border),
+        (0.0, 13.0, -0.5, 6.0, [0.0; 4])
+    );
+    assert_eq!(builder.samplers[nearest as usize].mag_filter, 0);
+    // One view for the five draws besides the producer's own view.
+    assert_eq!(
+        builder
+            .views
+            .iter()
+            .filter(|(v, _)| v.image == image)
+            .count(),
+        1
+    );
+
+    // Attribute 6: the producer and items 0 to 2 compile without it, item 3's known value is
+    // carried into its compile view, and item 4's stream without array 6 leaves it unknown.
+    let known: Vec<bool> = compiler
+        .translator
+        .known
+        .borrow()
+        .iter()
+        .map(|mask| mask & (1 << 6) != 0)
+        .collect();
+    assert_eq!(known, vec![false, false, false, false, true, false]);
+}
+
+#[test]
+fn textured_cube_units_use_cube_views() {
+    let guest = build_textured_guest();
+    // A cube (bit 2 of the format word) observes r, so it gets clamp to edge.
+    let mut cube = TEXTURE;
+    cube[1] |= 4;
+    cube[2] = 0x0003_0301;
+    let mut textures = Textures::with(cube, Some(texture_image(1, true)));
+    let packet = build_with(
+        &guest,
+        &mut textures,
+        &mut ProgramCompiler::new(RsxTranslator, true),
+    )
+    .unwrap();
+    validate(&packet.builder);
+    let draws = material_draws(&packet.builder);
+    let (view, dimension) = packet.builder.views[draws[0].textures[0].3 as usize];
+    assert_eq!((dimension, view.layer_count), (DIMENSION_CUBE, 6));
+    let pipeline = &packet.builder.pipelines[draws[0].pipeline as usize];
+    let fragment = &packet.builder.programs[pipeline.record.fragment as usize];
+    assert_eq!(fragment.textures[0].dimension, DIMENSION_CUBE);
+}
+
+fn textured_decline(textures: &mut Textures) -> MainDecline {
+    match build_with(
+        &build_textured_guest(),
+        textures,
+        &mut ProgramCompiler::new(RsxTranslator, true),
+    ) {
+        Ok(_) => panic!("the textured frame was expected to decline"),
+        Err(decline) => decline,
+    }
+}
+
+#[test]
+fn textured_frame_declines() {
+    use MainDeclineReason as R;
+    let image = || Some(texture_image(1, false));
+    let with = |descriptor: [u32; 8], image: Option<OwnedImage>| {
+        textured_decline(&mut Textures::with(descriptor, image))
+    };
+
+    // No caller image for the provenance.
+    let decline = with(TEXTURE, None);
+    assert_eq!(
+        (decline.reason, decline.item),
+        (R::TextureImageUnavailable, Some(0))
+    );
+    assert!(decline.detail.contains("unit 0"), "{decline}");
+
+    // Depth-classified requests: a depth16 descriptor (never looked up), and a depth image.
+    let mut depth = TEXTURE;
+    depth[1] = 0x0001_9221;
+    assert_eq!(with(depth, image()).reason, R::DepthTexture);
+    assert_eq!(
+        with(TEXTURE, Some(texture_image(15, false))).reason,
+        R::DepthTexture
+    );
+
+    // A packet format outside the planner's list (3, BGRA8).
+    assert_eq!(
+        with(TEXTURE, Some(texture_image(3, false))).reason,
+        R::UnsupportedTextureFormat
+    );
+
+    // A 3-D unit (r is observed, so it gets clamp to edge), alpha kill and a sampled disabled
+    // unit.
+    let mut volume = TEXTURE;
+    volume[1] = 0x0001_8531;
+    volume[2] = 0x0003_0301;
+    assert_eq!(with(volume, image()).reason, R::UnsupportedTexture);
+    let mut kill = TEXTURE;
+    kill[3] |= 4;
+    assert_eq!(with(kill, image()).reason, R::UnsupportedTexture);
+    let mut disabled = TEXTURE;
+    disabled[3] &= !0x8000_0000;
+    assert_eq!(with(disabled, image()).reason, R::UnsupportedTexture);
+
+    // Clamp (half-border) addressing has no native sampler; an invalid wrap does not decode.
+    let mut clamp = TEXTURE;
+    clamp[2] = 0x0000_0305;
+    assert_eq!(with(clamp, image()).reason, R::TextureSampler);
+    let mut invalid = TEXTURE;
+    invalid[2] = 0x0000_0309;
+    assert_eq!(with(invalid, image()).reason, R::TextureSampler);
+
+    // An image whose shape is not the descriptor's fails the attachment.
+    let mut wide = texture_image(1, false);
+    wide.width = 16;
+    wide.subresources[0].width = 16;
+    wide.subresources[0].row_bytes = 64;
+    wide.subresources[0].bytes = vec![0; 512];
+    assert_eq!(with(TEXTURE, Some(wide)).reason, R::MaterialTexture);
+
+    // A unit beyond the sixteen.
+    let mut textures = Textures::new();
+    textures.bindings[1].1[0].unit = 16;
+    assert_eq!(textured_decline(&mut textures).reason, R::MaterialTexture);
+
+    // A refused attribute-6 source.
+    let mut textures = Textures::new();
+    textures.attribute6[2] = Err("stream refused".into());
+    let decline = textured_decline(&mut textures);
+    assert_eq!(
+        (decline.reason, decline.item),
+        (R::GeometryCurrentSix, Some(2))
+    );
+
+    // Sources not supplied for an item: it and every later textured item decline.
+    let mut textures = Textures::new();
+    textures.unsupplied = vec![2];
+    let decline = textured_decline(&mut textures);
+    assert_eq!(
+        (decline.reason, decline.item),
+        (R::TexturedMaterial, Some(2))
+    );
+}
+
+#[test]
+fn corrupted_textured_windows_decline_without_panicking() {
+    let regions: [(u32, u32); 6] = [
+        (PASS, 0x2b0),
+        (MATERIALS, 0xc00),
+        (CHUNK, 0x140),
+        (ASSET_BANK, 0x30),
+        (MESHES, 0x500),
+        (PARTITIONS, 0xf00),
+    ];
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut compiler = ProgramCompiler::new(RsxTranslator, true);
+    let mut outcomes = [0usize; 2];
+    for round in 0..400 {
+        let mut guest = build_textured_guest();
+        for _ in 0..1 + next() % 4 {
+            let (start, length) = regions[(next() % regions.len() as u64) as usize];
+            let address = start + (next() % length as u64) as u32;
+            guest.u8(address, next() as u8);
+        }
+        // Corrupt the caller's records too: descriptor words and image shapes.
+        let mut textures = Textures::new();
+        if round % 3 == 0 {
+            let word = (next() % 8) as usize;
+            textures.bindings[0].0[0].descriptor[word] ^= 1 << (next() % 32);
+        }
+        if round % 5 == 0 {
+            textures.images[0].mip_count = (next() % 3) as u32;
+        }
+        let result = build_with(&guest, &mut textures, &mut compiler);
+        outcomes[usize::from(result.is_ok())] += 1;
+        if let Ok(packet) = result {
+            validate(&packet.builder);
+        }
+    }
+    assert!(outcomes[0] > 0 && outcomes[1] > 0, "{outcomes:?}");
 }

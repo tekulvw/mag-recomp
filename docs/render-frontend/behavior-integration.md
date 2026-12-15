@@ -174,5 +174,11 @@ host has no usable backend.
 
 ## Not covered yet
 
+- The guest sources of material texture bindings and of the attribute-6 source.
+  [material-sources.md](behavior/material-sources.md) leaves textures out of scope, so
+  `glue::main_packet` reads no texture records. Its caller supplies each item's bindings and
+  attribute-6 source, and the packet image for each bound descriptor's exact provenance, through
+  `MainTargets::item_textures` and `MainTargets::texture_image`. Without them, an item that
+  samples a unit declines.
 - Native shader lowering and the stored-depth Metal variant (`mag-render-programs` with
   `native-compiler`).
