@@ -167,6 +167,10 @@ commands. Receipts add the bridges, every hook tool file, the adapter-core and l
 sources, manifests and lock, and `cmake/MagRenderAdapter.cmake`; like every receipt extra they
 record content hashes, not paths.
 
+With the adapter on, `MAG_RENDER_ADAPTER_SEAM_TRACE=1` writes a bounded stderr record of each cohort
+seam's registers, for qualifying a retail target's seam table
+([render-frontend/retail-v2.12.md](render-frontend/retail-v2.12.md#seam-trace)).
+
 The adapter also has a single runtime master switch, off by default: `MAG_RENDER_ADAPTER=1` in the
 environment, or `mag_render_adapter_enable()` before the first frame. While it is off, every
 bridge entry point that a hook reaches returns at once and the adapter's C entry points return
