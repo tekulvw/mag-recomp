@@ -59,4 +59,6 @@ pub mod ring_writer;
 pub mod shadow_run;
 pub mod shared_scene_sources;
 pub mod source_acquisition;
+#[allow(unsafe_code)] // Synchronous host callback table; nothing retained after the call.
+pub mod terminal_io_ffi;
 pub mod vertex_inputs;

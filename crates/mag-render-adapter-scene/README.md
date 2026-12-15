@@ -54,6 +54,9 @@ Current contents:
   is the empty-pass writer for any side slot (1 to 15), parameterised by the
   pass's state block and reports; the Depth profile (slot 3) is defined.
   Nothing here runs unless a host calls it;
+- `terminal_io_ffi`: the versioned C table of host guest services that
+  `HostTerminalIo` implements `TerminalIo` over, and the C entry point that
+  runs Main's terminal job through it (`mag_render_adapter_main_terminal`);
 - `client_scene`: a position-only client scene prepared from the captured
   geometry, with every omission kept explicit;
 - `fragment_builtin_rows`: fragment constant rows for a material's decoded
