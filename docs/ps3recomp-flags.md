@@ -11,7 +11,7 @@ it reads at run time and CMake options it reads at configure time. This page lis
 mag-recomp sets, with the value, the platforms, the file that sets it, the reason and how to turn
 it off for a comparison. It applies to the runtime pinned in
 [`profiles/framework.json`](../profiles/framework.json) (`mag-recomp/runtime-2026.11.27-depthsnap`, `e01945ed`);
-retail 2.12 builds use the `runtime-v212` source commit (`3da18cab`, [v212-reviewed-runtime.md](v212-reviewed-runtime.md)).
+retail 2.12 builds use the `runtime-v212` source commit (`0a4e6044`, [v212-reviewed-runtime.md](v212-reviewed-runtime.md)).
 
 `tools/check_ps3recomp_flags.py` extracts the switches from the sources and fails when this page
 is missing one, lists one nothing sets any more, or gives a value or file the sources no longer
@@ -171,7 +171,7 @@ variables, so it reaches a packaged engine.
 
 ### Retail 2.12 A/B switches mag-recomp does not set
 
-The `runtime-v212` pin (`3da18cab`) adds opt-in runtime switches for pricing two retail 2.12
+The `runtime-v212` pin (`0a4e6044`) adds opt-in runtime switches for pricing two retail 2.12
 costs: the semaphore wait `GCM_SEMA_ACQUIRE=1` adds, and the SPU Edge MLAA jobs it waits for
 (fork [#213](https://github.com/tekulvw/ps3recomp/pull/213) and
 [#214](https://github.com/tekulvw/ps3recomp/pull/214)), and two audio switches for the
@@ -290,6 +290,24 @@ packaged Windows engine.
   dialog mailbox is read only while a native dialog is loading or open, not on every sysutil
   callback check. A command left while no dialog is open is consumed, and rejected as stale, at
   the next dialog's first tick.
+
+Fork [#228](https://github.com/tekulvw/ps3recomp/pull/228) adds one more opt-in switch, also off by
+default and not set by mag-recomp. It changes coherent-read SDK sources; their review with the mode
+off is in [retail-v2.12-branch.md](retail-v2.12-branch.md#reviewed-inline-coherent-reads).
+
+- `PS3RECOMP_COH_QUIET_LINES=1|2`: with version counters (`PS3RECOMP_COH_VERSIONS=1`, the
+  default; without them it logs that it stays off), a marked line that no reservation, watch or
+  waiter holds can drop to plain mode, where a naturally aligned PPU load or store of one value
+  (1, 2, 4 or 8 bytes) goes straight to memory instead of taking the line. Anything that needs the
+  line protocol (a GETLLAR, load-reserve, watch, host section, PUTLLUC, wide write or 16-byte
+  load) first moves the line back to protocol mode and waits out every plain store. With `1`
+  each plain store is fenced. With `2` promotions issue a process-wide barrier instead
+  (`FlushProcessWriteBuffers` on Windows, `membarrier` on Linux); macOS and Linux without
+  `membarrier` log that they run mode 1. `PS3RECOMP_COH_STATS=1` adds `quiet_st`, `quiet_ld`,
+  `promote`, `promote_wide`, `promote_waits`, `demote`, `plain_lines` and `attach` to its
+  `[coh-stats]` line. The specification is the runtime's `docs/COH_QUIET_LINES.md`. It reaches
+  only an engine started with it in its own environment (the supervisor clears `PS3RECOMP_`
+  variables).
 
 The runtime's own description of these switches is in its `docs/GCM_SEMAPHORE_ACQUIRE.md`,
 `docs/SPURS_NATIVE_WWSJM.md`, `docs/audio-pacing.md` and `docs/SPURS_JOB_LATENCY.md`.

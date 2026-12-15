@@ -14,7 +14,7 @@ base and the official update PKG and four PSARCs
 unqualified and are not release targets. The combined main-integration candidate was
 PR429. The following historical foundation describes how the branch was isolated;
 current runtime authority is [the reviewed runtime record](v212-reviewed-runtime.md).
-The reviewed runtime is `3da18cab70072d7dbaeb95d7a4a1bba286f5be54` (SDK PRs 212–227).
+The reviewed runtime is `0a4e604476ba5238da29e8bfbe399060f47c4d2e` (SDK PRs 212–228).
 On its disc-protection predecessor `13d8e43` (merged SDK PR212), installer-built Windows tests passed required-ticket protocol1793
 unlinked refusal → normal link with the same installation → native creation/login →
 separate saved-character relogin. All450 original base/additional-package files
@@ -854,6 +854,41 @@ Semantic source reviews:
   on, and the untransformed control still fails. With `PS3RECOMP_COH_STATS=1` (a
   diagnostic), the periodic statistics print can run inside the read and change
   errno; ordinary builds leave it off.
+- Fork #228 (`0a4e6044`, pinned at `0a4e6044`): adds opt-in quiet coherence lines
+  (`PS3RECOMP_COH_QUIET_LINES=1|2`, version counters only, specified in the fork's
+  `docs/COH_QUIET_LINES.md`). Its code is `spu_coh_quiet.h` and `spu_coh_quiet.inc`,
+  which `spu_coherency.c` includes, so the record now hashes both. With the
+  variable unset (the default) the mode word stays 0, and every new call in the
+  read, store and reservation paths is behind `quiet_on()`, apart from one atomic
+  OR on a line's first mark into a protocol bitmap that nothing reads while the mode
+  is off. Reviewed with the mode off:
+  - Entry points: `ps3_spu_ppu_read_copy` keeps its signature, arguments, results
+    and argument checks. The read API header and its version (1), the marked-line
+    predicate and the routing bitmap the generated code reads are unchanged, so the
+    header transform and its fail-closed helper are unaffected.
+  - `read_copy` semantics: the quiet block (plain load, widening) runs only when the
+    mode is on, and the release is followed by `quiet_consider` only then. The
+    snapshot, default and version paths are those of #219.
+  - Store paths: `ppu_loader.cpp`'s fast store wrappers split their old test into
+    `vm_fast_store_gate` (the same non-coherence conditions) and
+    `vm_fast_store_marked` (the same bitmap test). An unmarked store is the same
+    plain copy. A marked store calls `spu_coh_quiet_store`, which returns 0 without
+    storing when the mode is off, and then takes `_slow` as before. In `cohv_write`,
+    `cohv_putlluc` (still `spu_cohv_putlluc`), `cohv_getllar`, `cohv_load_reserve`,
+    host sections and watch add/remove, the quiet work runs only with the mode on.
+    `COH_QUIET_MUTANT` and `COH_QUIET_TEST_DELAY` default to 0 and unset, so the
+    test mutants and delays compile out.
+  - Layout only: the per-thread section state gains four quiet fields and
+    `spu_context` gains `coh_attach[4]` and `coh_attach_next` at its end. Existing
+    offsets are unchanged; runtime and SPU sources are rebuilt with the new pin.
+  - The `[coh-stats]` line is printed the same way when the mode is off.
+
+  The synthetic regression passes (plain and UBSan) and the untransformed control
+  still fails on all 20 cases. The harness clears inherited `PS3RECOMP_` variables,
+  so it runs with the mode off. The mode itself is covered by the fork's own race
+  tests and mutants, not here. With the mode on, a promotion inside the read can
+  yield or, in mode 2 on Linux, call `membarrier`, so the header's errno guarantee is
+  claimed only with the mode off, as for `PS3RECOMP_COH_STATS`.
 
 The reproducible source-only regression uses synthetic bytes and the published
 SDK's real MFC partial-publication fixture:
