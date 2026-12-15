@@ -127,8 +127,8 @@ threads.
 
 1. **Owned sources as guest memory.** A `GuestMemory` over the job-time copy, plus the per-item
    source lists the planner needs (`material_sources::item_sources`, `geometry_streams`).
-2. **Main packet builder** (`mag-render-adapter-scene`): owned sources and producer observations in,
-   packet v3 and the planned final state out.
+2. **Main packet builder** (`mag-render-behavior-glue::main_packet`): an owned guest window and the
+   caller's targets in, packet v3 and the final carried state out, or a typed decline.
 3. **Host `TerminalIo`** over guest memory, with the runtime's ring hand-off and the reserved
    position's ticket.
 4. **Main job override.** Per-target identities: the flush module and entry; the root-input layout
