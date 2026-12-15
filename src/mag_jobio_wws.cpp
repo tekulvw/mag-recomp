@@ -118,11 +118,19 @@ spurs_native_service_fn logger(unsigned slot) {
 }
 
 /* The listed module whose resident region holds `entry`, or -1. */
+std::atomic<unsigned> outside_reports{0};
 int module_of(const spu_context* c, uint32_t entry, uint32_t* ea) {
     for (const auto& m : c->resident_code) {
-        if (!m.image_id || !m.size || entry < m.lsa || entry - m.lsa >= m.size) continue;
-        for (std::size_t i = 0; i < config.modules.size(); ++i)
-            if (config.modules[i] == m.source_ea) { *ea = m.source_ea; return static_cast<int>(i); }
+        if (!m.image_id || !m.size) continue;
+        for (std::size_t i = 0; i < config.modules.size(); ++i) {
+            if (config.modules[i] != m.source_ea) continue;
+            if (entry >= m.lsa && entry - m.lsa < m.size) { *ea = m.source_ea; return static_cast<int>(i); }
+            /* A listed module is resident but the entry lies outside its registered span: say so
+             * (a few times), since such jobs are never recorded. */
+            if (outside_reports.fetch_add(1, std::memory_order_relaxed) < 4)
+                std::fprintf(stderr, "[jobio-wws] entry 0x%05X is outside listed module 0x%08X's resident span "
+                                     "[0x%05X, +0x%X); not recorded\n", entry, m.source_ea, m.lsa, m.size);
+        }
     }
     return -1;
 }
