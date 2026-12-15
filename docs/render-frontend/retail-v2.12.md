@@ -1,0 +1,112 @@
+# The render frontend on retail 2.12
+
+Windows ships retail 2.12, so the frontend has to run there as well as on retail v1.0. This page
+records how the game adapter is brought to 2.12: the target identity, the observer hook seams, the
+guest data the adapter reads, and which behaviour specifications still hold. It lists identities
+and interface facts only. It follows the method in
+[native-graphics-reimplementation-method.md](../native-graphics-reimplementation-method.md) and the
+2.12 porting rule in [retail-v2.12-branch.md](../retail-v2.12-branch.md#ported-extensions): v1.0
+addresses, lifted-body pins and seam tables are never applied to 2.12, and each seam is matched again
+with its own evidence.
+
+**Status: foundations.**
+- **Done.** The 2.12 hook tool `tools/v212_render_hooks.py` pins the configuration, shadow-view,
+  update-loop and cohort stages. Its pins were checked against a lift with the current coherent-read
+  profile.
+- **Still v1.0 only.** The C++ bridges compare v1.0 identities.
+- **Still refused.** `cmake/MagRetailTarget.cmake` refuses `MAG_RENDER_ADAPTER` on 2.12, so no 2.12 build
+  links the adapter, and nothing changes for players.
+
+## Target identity
+
+| Item | Value |
+|---|---|
+| Engine image | `mage_g`, ELF SHA-256 `705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3` |
+| PPU lifter | `lifter-ppu-v212` at `e01945ed11bb63989066e0be9e711b4d33621013` |
+| Hook record | `v212_render_adapter_hooks` in the prepared lift's `provenance.json` (accepted by `tools/provenance.py`) |
+| Engine TOC | `0x015ECA10`, one TOC for the renderer, the update function and the Shadow configuration manager (v1.0 has two) |
+
+```sh
+python3 tools/v212_render_hooks.py --base generated/retail-v2.12/mage_g \
+  --output generated/retail-v2.12/mage_g-render \
+  --stage configuration --stage shadow-view --stage update-loop --stage cohort
+```
+
+- **Hooks are unchanged from v1.0.** The stages install the same guarded hooks as their v1.0
+  counterparts, with the same compile guards and bridge headers. Removing them restores every
+  original body, and the tool checks this.
+- **Lift requirements.** The base must be an unprepared, complete 2.12 engine lift. This tool cannot
+  yet be combined with the 2.12 controls stage, because both instrument the update function.
+- **UI handoff.** The `ui-handoff` stage is not offered: its v1.0 stage is refused at configure time,
+  too.
+- **Candidate seams.** `--candidate-seams` also installs the seams that are matched by position but
+  not yet confirmed. It is for a lab qualification build only, and the record names each candidate
+  seam it applied.
+
+## Hook seams
+
+How the 2.12 seams were found:
+- **Twin functions.** A function was matched by statement-level similarity of the two lifts.
+- **Small functions.** Where that was ambiguous (small functions, getters), the function was matched
+  by its place in the call graph: callers, callees and call order, with TOC-switching stubs resolved
+  to their targets.
+- **Pins.** Every 2.12 function is pinned by the SHA-256 of its lifted body.
+- **Stability check.** The pins were identical in lifts made with three revisions of the coherent-read
+  profile, including the current one.
+- **Shared update function.** The update function's pin is the reviewed 2.12 controls pin.
+
+| Stage | 2.12 seams | Status |
+|---|---|---|
+| configuration | init `0x00BAB270`, shutdown `0x00BAB0D8`; callees `0x001BA854`, `0x001B9E20` (called directly; v1.0 went through TOC-switching stubs) | qualified |
+| shadow-view | helper `0x001B8DEC`, entered from the call returning to `0x001BBD30`; caller `0x001BBC30`/`0x001BBC44`, getter `0x00B94F48` | qualified |
+| update-loop | loop copies `0x00010B34`/`0x00010B44`, calls returning to `0x00010E38`/`0x00010E74`; update function `0x000190D4` | qualified |
+| update-loop, accepted step | after the call returning to `0x00019204`; step in f31 | **candidate**: needs a game run |
+| cohort, Regular | `0x000190D4` call returning to `0x0001956C`; `0x001B7DDC` call returning to `0x001B7E04` | qualified |
+| cohort, Main | `0x001B7DDC` call returning to `0x001B7E68`, and `0x001B7CF0` call returning to `0x001B7D74` (two call sites; v1.0 has one) | qualified |
+| cohort, Sort / Join / Root | in `0x001B7518`: returns to `0x001B78A8`, `0x001B79A0` and `0x001B79B0` (through the stub `0x00B7FA54`), `0x001B7A88` | qualified |
+| cohort, DepthSort / DepthRoot | `0x001B3114` call returning to `0x001B3894`; `0x001B2ACC` call returning to `0x001B2DDC` | qualified |
+| cohort, Minimap | `0x000C2120` calls returning to `0x000C2344` and `0x000C236C` (two call sites; v1.0 has one) | qualified |
+| cohort entries | Allocate `0x00B39868`, Submit `0x00B38964`, Barrier `0x00802688`, ResetAll `0x007FFBF0`, Reset `0x007FFCE0`/`0x008004F8`/`0x008005A8`/`0x00800658`, Producer `0x001BD278` | qualified |
+| cohort job returns | `0x00B39E98` (job in r8, success label `0x00B39FCC`), `0x00B3A0E0` (r30, `0x00B3A160`) | qualified |
+| cohort fog parameters | in `0x001C36E8`, after the call returning to `0x001C3AE0` | **candidate**: the bridge reads callee-saved registers at this seam, and their 2.12 roles are not reviewed |
+| cohort sort selection | none | **unqualified**: not installed |
+| ui-handoff | writers `0x0077C9BC`, `0x0077CA68`, `0x0077DB44`, `0x0077DA6C`; target source `0x001AED48`; frame begin not found | not offered |
+
+## Guest data the adapter reads
+
+| Fact | 2.12 | Evidence |
+|---|---|---|
+| Renderer `+0x31CC` (the Regular phase's step) | same as v1.0 | the 2.12 entry that stores it is identical to v1.0's |
+| Shadow configuration manager `+0x1504..+0x1518`, view `+0x60`, `+0xA24` | same | the corner helper reads the same offsets |
+| Shadow configuration manager corner output (v1.0 `+0x15B0`) | probably `+0x15C0` | 2.12 adds four fields after `+0x1518`, and the next block moves by `0x10`; confirm in a game run |
+| Job wrapper `+0x288` (job type, pool link) | same | the job-return stores keep the same offset and register |
+| Job-type records (job `+0x288`) | candidates `0x01769730`, `0x01769800`, `0x017698D0`, `0x017699A0`, `0x01769A70` (spaced `0xD0` apart, as on v1.0) | TOC slots; which record is Main, Depth or Shadow needs a game-run observer |
+| TOC slots, caller return addresses, Join records | moved | must be taken from the 2.12 seams above |
+| Callee-saved registers and frame size at the Submit, sort-selected and fog seams | to review | they reflect the original's register allocation and change between builds |
+| Records from the specifications (bucket, cohort marker, pass object, job user block, item records, transforms, mesh, partition, material) | to re-verify | the 2.12 material flush job-I/O recordings ([material-flush-job-v212.md](behavior/material-flush-job-v212.md#capture)) show what the jobs read |
+
+RSX method layout and formats are hardware interface facts and do not change.
+
+## Behaviour specifications on 2.12
+
+| Class | Specifications | What settles them |
+|---|---|---|
+| Hold | texture-unit-controls, raster-state, vertex-inputs, program-compilation, geometry-normals, edge-geometry-job ([qualified on 2.12](behavior/edge-geometry-job-v212.md)) | version-independent, or already qualified |
+| Re-verify | material-setup, scene-plan, material-sources, geometry-streams, material-values, fragment-builtins, main-group-transitions, main-group-twelve, skinning-deformation, noninstanced-deformation, group-zero-deformation, shadow-pass | material flush and BindMaterial job-I/O recordings: what each job reads from the cohort, pass object, setup record and assets |
+| Re-verify | main-lighting, main-fog-values, main-fog, main-quincunx, main-downsample, main-finish | a 2.12 observer snapshot of the producer inputs, plus the game-chosen values in an original frame's RSX state |
+| Likely different | material-producers, main-producer-inputs, main-effects | TOC globals and renderer offsets are build-specific; re-derive them from the 2.12 producer functions before the producer specifications above can be used |
+
+Where the v1.0 evidence is itself partial (see each document's "Open questions"), the same gap applies
+on 2.12.
+
+## Next steps
+
+1. **Bridges.** Give each bridge a per-target table of its identities and seam registers, selected by
+   `MAG_RETAIL_V212` with no fallback between images, as the controls adapter does. Then admit
+   `MAG_RENDER_ADAPTER` on 2.12 behind an explicit lab option.
+2. **Rust layout table.** Move the adapter crates' TOC displacements and runtime-object offsets into a
+   per-target layout table, with v1.0 values unchanged.
+3. **Game-run qualification on Windows.** Run the observer stages to confirm the candidate seams, the
+   job-type records and the corner block.
+4. **Re-verification.** Re-verify the specifications from the recordings, and re-derive the producer
+   inputs.

@@ -1,0 +1,251 @@
+"""2.12 render adapter observer hooks on synthetic lifted sources: seams, pins, candidates and the record."""
+import hashlib
+import json
+import re
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from tools import v212_controls_hooks, v212_render_hooks as tool
+from tools.render_hooks import cohort, common, configuration, shadow_view, update_loop
+from tools.render_hooks.common import HookError
+
+ALL = list(tool.STAGE_TYPES)
+GUARD_LINE = re.compile(r'\n#if [^\n]*\n.*?\n#endif\n', re.S)
+
+
+def stages(candidates=False):
+    return tool.select(ALL, candidates)
+
+
+def synthetic_body(name, every):
+    """A made-up body holding, once each, every seam any stage in `every` needs for `name`."""
+    entry = common.signature(name)
+    lines = [entry, f'        synthetic_prologue(ctx, 0x{name});']
+    for stage in every:
+        if name not in stage.PINS:
+            continue
+        for old, _ in stage.patches(name):
+            if old != entry and old.rstrip('\n') not in lines:
+                lines += ['        synthetic_step(ctx);', old.rstrip('\n')]
+        for lr, target, _ in stage.CALLS.get(name, []):
+            lines += [f'        ctx->lr = 0x{lr}; func_{target}(ctx); DRAIN_TRAMPOLINE(ctx);', '        synthetic_after(ctx);']
+    lines += ['        return;', '}']
+    return '\n'.join(lines)
+
+
+def synthetic_lift(selected):
+    """Files and pin tables for the stages, laid out as their real pins say.
+
+    Bodies always hold the candidate seams' statements, as the real lift does."""
+    seams = stages(True)
+    files, pins, dependencies = {}, {}, {}
+    for stage in selected:
+        for table, out in ((stage.PINS, pins), (stage.DEPENDENCIES, dependencies)):
+            for name, pin in table.items():
+                if name in out:
+                    continue
+                body = (synthetic_body(name, seams) if table is stage.PINS
+                        else f'{common.signature(name)}\n        synthetic_dependency(ctx);\n        return;\n}}')
+                files.setdefault(pin['file'], ['#include "ppu_recomp.h"']).append(body)
+                out[name] = {'sha256': hashlib.sha256(body.encode()).hexdigest(), 'file': pin['file']}
+    return {name: '\n\n'.join(parts) + '\n' for name, parts in files.items()}, pins, dependencies
+
+
+def instrument_all(source, selected, pins, dependencies):
+    for stage in selected:
+        others = [other for other in selected if other is not stage]
+        stage_pins = {name: pins[name] for name in stage.PINS}
+        stage_dependencies = {name: dependencies[name] for name in stage.DEPENDENCIES}
+        source = common.instrument_source(source, stage, stage_pins, stage_dependencies, others)
+    return source
+
+
+class Tables(unittest.TestCase):
+    def test_tables_are_well_formed_and_disjoint(self):
+        tool.check_tables(stages())
+        for stage in stages():
+            common.check_pins(stage)
+
+    def test_the_stages_reuse_the_v1_guards_and_bridge_headers(self):
+        pairs = {'configuration': configuration, 'shadow-view': shadow_view, 'update-loop': update_loop, 'cohort': cohort}
+        for stage in stages():
+            v1 = pairs[stage.NAME]
+            self.assertEqual((stage.GUARD, stage.INCLUDE), (v1.GUARD, v1.INCLUDE))
+
+    def test_no_v1_address_is_reused(self):
+        v1 = set()
+        for module in (configuration, shadow_view, update_loop, cohort):
+            v1 |= set(module.PINS) | set(module.DEPENDENCIES)
+        for stage in stages():
+            self.assertFalse((set(stage.PINS) | set(stage.DEPENDENCIES)) & v1, stage.NAME)
+
+    def test_the_update_function_pin_is_the_reviewed_2_12_controls_pin(self):
+        self.assertEqual(tool.UPDATE_PIN, v212_controls_hooks.PINS[tool.UPDATE])
+        for stage in (tool.UpdateLoop, tool.Cohort):
+            self.assertEqual(stage.PINS[tool.UPDATE], tool.UPDATE_PIN)
+            self.assertEqual(stage.SHARED, {tool.UPDATE})
+
+    def test_every_cohort_role_and_entry_function_is_pinned(self):
+        self.assertEqual(set(tool.Cohort.CALLS) | set(tool.Cohort.ENTRIES) | set(tool.Cohort.RETURNS)
+                         | {tool.Cohort.FOG_PARAMETERS}, set(tool.Cohort.PINS))
+        roles = {role for calls in tool.Cohort.CALLS.values() for _, _, role in calls}
+        self.assertEqual(roles, {role for calls in cohort.CALLS.values() for _, _, role in calls})
+        self.assertEqual(set(tool.Cohort.ENTRIES.values()), set(cohort.ENTRIES.values()))
+
+    def test_unqualified_seams_are_not_installed(self):
+        self.assertIn('sort-selected', tool.Cohort.UNQUALIFIED)
+        for candidates in (False, True):
+            for stage in tool.select(ALL, candidates):
+                for name in stage.PINS:
+                    for _, new in stage.patches(name):
+                        self.assertNotIn('sort_selected', new)
+
+    def test_stage_requirements_follow_v1(self):
+        with self.assertRaisesRegex(HookError, 'requires'):
+            tool.select(['cohort'])
+        with self.assertRaisesRegex(HookError, 'requires configuration'):
+            tool.select(['shadow-view'])
+        with self.assertRaisesRegex(HookError, 'choose stages'):
+            tool.select(['ui-handoff'])
+        self.assertEqual([stage.NAME for stage in tool.select(['cohort', 'update-loop', 'configuration'])],
+                         ['configuration', 'update-loop', 'cohort'])
+
+
+class Instrument(unittest.TestCase):
+    def test_hooks_strip_back_to_the_original_and_are_idempotent(self):
+        for candidates in (False, True):
+            selected = stages(candidates)
+            files, pins, dependencies = synthetic_lift(selected)
+            for filename, source in files.items():
+                with self.subTest(candidates=candidates, file=filename):
+                    hooked = instrument_all(source, selected, pins, dependencies)
+                    self.assertNotEqual(hooked, source)
+                    self.assertEqual(instrument_all(hooked, selected, pins, dependencies), hooked)
+                    restored = hooked
+                    for stage in selected:
+                        restored = restored.replace(stage.INCLUDE, '')
+                    restored = GUARD_LINE.sub('', restored)
+                    self.assertEqual([line for line in restored.split('\n') if line.strip()],
+                                     [line for line in source.split('\n') if line.strip()])
+
+    def hooked_body(self, name, candidates=False):
+        selected = stages(candidates)
+        files, pins, dependencies = synthetic_lift(selected)
+        hooked = instrument_all(files[pins[name]['file']], selected, pins, dependencies)
+        return common.bodies(hooked, {name})[name][0]
+
+    def test_candidate_seams_only_with_the_lab_switch(self):
+        for name, marker in ((tool.UPDATE, 'mag_render_update_accepted(ctx,ctx->fpr[31]);'),
+                             (tool.Cohort.FOG_PARAMETERS, 'mag_render_cohort_fog_parameters(ctx);')):
+            self.assertNotIn(marker, self.hooked_body(name))
+            self.assertIn(marker, self.hooked_body(name, candidates=True))
+        self.assertEqual([stage.applied_candidates() for stage in stages()], [[], [], [], []])
+        self.assertEqual({stage.NAME: stage.applied_candidates() for stage in stages(True) if stage.applied_candidates()},
+                         {'update-loop': ['update-accepted'], 'cohort': ['fog-parameters']})
+
+    def test_main_is_scoped_in_both_callers_and_joins_wrap_the_stub(self):
+        for caller, lr in (('001B7DDC', '001B7E68'), ('001B7CF0', '001B7D74')):
+            body = self.hooked_body(caller)
+            opened = body.index(f'MagRenderCohortScope mag_render_cohort_{lr}(ctx,MagRenderCohortRole::Main);')
+            self.assertLess(opened, body.index('func_001B7518(ctx); DRAIN_TRAMPOLINE(ctx);', opened))
+        body = self.hooked_body('001B7518')
+        for lr in ('001B79A0', '001B79B0'):
+            opened = body.index(f'MagRenderCohortScope mag_render_cohort_{lr}(ctx,MagRenderCohortRole::Join);')
+            call = body.index('func_00B7FA54(ctx); DRAIN_TRAMPOLINE(ctx);', opened)
+            self.assertLess(call, body.index('        }', call))
+
+    def test_job_returns_report_on_the_2_12_branch_form(self):
+        for name, (register, label) in tool.Cohort.RETURNS.items():
+            body = self.hooked_body(name)
+            before = body.index('mag_render_cohort_pool_before(mag_render_returning_job);')
+            self.assertLess(before, body.index(f'vm_write32(ctx->gpr[{register}] + 0x288, ctx->gpr[0]);'))
+            branch = body.index(f'if (((ctx->cr >> 1) & 1)) goto loc_{label};')
+            self.assertLess(branch, body.index('mag_render_cohort_pool_returned(mag_render_returning_job);'))
+
+    def test_a_changed_body_is_refused(self):
+        selected = stages()
+        files, pins, dependencies = synthetic_lift(selected)
+        source = files[pins['00B39E98']['file']].replace('goto loc_00B39FCC;', 'goto loc_00B39FD0;')
+        with self.assertRaisesRegex(HookError, 'not unique|does not match its pin'):
+            instrument_all(source, selected, pins, dependencies)
+
+    def test_the_movie_capture_include_stays_first(self):
+        from tools.v212_movie_picture_hooks import INCLUDE as movie
+        selected = stages()
+        files, pins, dependencies = synthetic_lift(selected)
+        stage = selected[0]
+        name = next(iter(stage.PINS))
+        source = movie + files[pins[name]['file']]
+        with mock.patch.object(type(stage), 'PINS', {n: pins[n] for n in stage.PINS}), \
+                mock.patch.object(type(stage), 'DEPENDENCIES', {n: dependencies[n] for n in stage.DEPENDENCIES}):
+            hooked = tool.instrument_source(source, stage)
+            self.assertTrue(hooked.startswith(movie + stage.INCLUDE))
+            self.assertEqual(tool.instrument_source(hooked, stage), hooked)
+
+
+class Preparation(unittest.TestCase):
+    def test_preparation_writes_its_record_and_leaves_the_base(self):
+        selected = stages()
+        files, pins, dependencies = synthetic_lift(selected)
+        patches = []
+        for stage_type in tool.STAGE_TYPES.values():
+            patches += [mock.patch.object(stage_type, 'PINS', {n: pins[n] for n in stage_type.PINS}),
+                        mock.patch.object(stage_type, 'DEPENDENCIES', {n: dependencies[n] for n in stage_type.DEPENDENCIES})]
+        with tempfile.TemporaryDirectory() as tmp:
+            base, output = Path(tmp) / 'base', Path(tmp) / 'out'
+            base.mkdir()
+            for name, text in files.items():
+                (base / name).write_text(text)
+            outputs = {name: hashlib.sha256(text.encode()).hexdigest() for name, text in files.items()}
+            record = {'target': tool.TARGET, 'lifter_role': tool.LIFTER_ROLE, 'sdk_revision': tool.LIFTER_REVISION,
+                      'elf_sha256': tool.ELF_SHA256, 'status': 'complete', 'outputs': outputs}
+            (base / 'provenance.json').write_text(json.dumps(record))
+            for patch in patches:
+                patch.start()
+            try:
+                with mock.patch('tools.provenance.validate_lift',
+                                lambda d, *_: json.loads((Path(d) / 'provenance.json').read_text())):
+                    tool.prepare(base, output, ['cohort', 'update-loop', 'configuration', 'shadow-view'])
+                    with self.assertRaisesRegex(HookError, 'already has'):
+                        tool.check_base(output)
+            finally:
+                for patch in patches:
+                    patch.stop()
+            prepared = json.loads((output / 'provenance.json').read_text())
+            review = prepared[tool.KEY]
+            self.assertEqual(tool.validate_record(review, tool.ELF_SHA256), review)
+            self.assertEqual(review['stages'], ALL)
+            self.assertEqual(review['candidate_seams'], {})
+            self.assertEqual(review['changed_outputs'], sorted(files))
+            self.assertEqual(set(review['tools']), set(tool.tool_files()))
+            for name in files:
+                self.assertEqual((base / name).read_text(), files[name])
+                self.assertEqual(prepared['outputs'][name], hashlib.sha256((output / name).read_bytes()).hexdigest())
+            with self.assertRaisesRegex(ValueError, 'identity mismatch'):
+                tool.validate_record(dict(review, stages=['ui-handoff']), tool.ELF_SHA256)
+
+    def test_lift_validation_accepts_this_record_and_still_refuses_v1_hooks(self):
+        from tools.provenance import validate_v212_lift_extensions
+        self.assertIn(f"render_key='{tool.KEY}'", (Path(__file__).resolve().parents[1] / 'tools/provenance.py').read_text())
+        review = tool.review_record(stages(), '0' * 64, ['ppu_recomp_000.cpp'])
+        validate_v212_lift_extensions({tool.KEY: review}, tool.ELF_SHA256)
+        with self.assertRaisesRegex(ValueError, 'identity mismatch'):
+            validate_v212_lift_extensions({tool.KEY: dict(review, target='retail-v1.0')}, tool.ELF_SHA256)
+        with self.assertRaisesRegex(ValueError, 'stale v1 lift hooks'):
+            validate_v212_lift_extensions({'render_adapter_hooks': {'stages': ['cohort']}}, tool.ELF_SHA256)
+
+    def test_a_controls_prepared_or_foreign_base_is_refused(self):
+        with mock.patch('tools.provenance.validate_lift', lambda *_: {'lifter_role': tool.LIFTER_ROLE,
+                                                                       'sdk_revision': '0' * 40}):
+            with self.assertRaisesRegex(HookError, 'pins are for PPU lifter'):
+                tool.check_base(Path('.'))
+        with mock.patch('tools.provenance.validate_lift', lambda *_: {
+                'lifter_role': tool.LIFTER_ROLE, 'sdk_revision': tool.LIFTER_REVISION, 'v212_controls_hooks': {}}):
+            with self.assertRaisesRegex(HookError, 'already has v212_controls_hooks'):
+                tool.check_base(Path('.'))
+
+
+if __name__ == '__main__':
+    unittest.main()
