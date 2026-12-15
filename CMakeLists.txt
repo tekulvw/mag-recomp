@@ -33,6 +33,9 @@ else()
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MagVoice.cmake")
     # The Edge geometry job's 2.12 module identity is qualified (docs/native-edgegeom.md).
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MagNativeEdgeGeom.cmake")
+    # The render frontend: options only, refused on 2.12 unless MAG_V212_RENDER_ADAPTER_LAB
+    # (cmake/MagRetailTarget.cmake, docs/render-frontend/retail-v2.12.md).
+    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MagRender.cmake")
 endif()
 
 # ---------------------------------------------------------------------------
@@ -886,6 +889,8 @@ if(NOT MAG_RETAIL_V212)
     mag_apply_extensions(${PROJECT_NAME})
 else()
     mag_enable_input(${PROJECT_NAME})
+    # Returns at once unless the lab option admitted MAG_RENDER_FRONTEND_RUST.
+    mag_enable_render_frontend(${PROJECT_NAME})
     mag_enable_game_controls(${PROJECT_NAME})
     mag_enable_voice(${PROJECT_NAME} "${PS3RECOMP_DIR}" "${MAG_IMAGE}")
 endif()

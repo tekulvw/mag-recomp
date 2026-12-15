@@ -287,7 +287,9 @@ class VoiceBuildSwitch(unittest.TestCase):
         self.assertIn(include, v212)
         # 2.12 also includes the controls adapter, whose push to talk voice reads (its own 2.12 table).
         self.assertIn('MagControls', v212)
-        self.assertNotIn('MagRender', v212)
+        # The render frontend module defines its options only; MagRetailTarget refuses them on 2.12
+        # outside the lab option.
+        self.assertIn('include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MagRender.cmake")', v212)
         # Every Apple engine (both targets) builds the settings module, so Objective-C++ is on for
         # the permission request too.
         apple = lists[lists.index('if(APPLE)\n    target_sources(${PROJECT_NAME} PRIVATE src/mag_env_cache.cpp)'):]
@@ -296,7 +298,7 @@ class VoiceBuildSwitch(unittest.TestCase):
         self.assertIn('mag_enable_player_settings(${PROJECT_NAME} "${PS3RECOMP_DIR}")', apple)
         self.assertNotIn('MAG_RETAIL_V212', apple)
         guard = (ROOT / 'cmake/MagRetailTarget.cmake').read_text()
-        rejected = guard[guard.index('foreach(_unported'):guard.index(')', guard.index('foreach(_unported'))]
+        rejected = guard[guard.index('set(_unported'):guard.index('foreach(_switch')]
         self.assertNotIn('MAG_VOICE', rejected)
         self.assertNotIn('MAG_GAME_CONTROLS', rejected)
         self.assertIn('MAG_RENDER_ADAPTER', rejected)
