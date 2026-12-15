@@ -4,6 +4,7 @@
  * adapter's master switch is off. */
 #include "mag_render_frontend_bridge.h"
 #include "mag_render_adapter_switch.h"
+#include "mag_render_frontend_seams.h"
 #if defined(MAG_RENDER_ADAPTER_COHORT) && MAG_RENDER_ADAPTER_COHORT
 #include "mag_render_cohort_bridge.h"
 #endif
@@ -22,16 +23,17 @@ static_assert(sizeof(MagRenderShadowCallInput) == 160 && sizeof(MagRenderShadowC
 
 // Configuration event kinds of mag_render_adapter_config_event.
 enum : uint32_t { VmBegin = 0, VmEnd = 1, InitEnter = 2, InitComplete = 3, Shutdown = 4, InitAbandoned = 5 };
-// Guest module slots: the TOC-relative pair naming the Shadow configuration
-// manager and its state word, and the manager's three parameters.
-constexpr uint64_t toc_state_slot = 0x4448, toc_manager_slot = 0x444c;
-constexpr uint64_t manager_parameters = 0x1504, manager_corners = 0x15b0, corner_bytes = 14 * 16;
-constexpr uint32_t state_initialized = 2;
-// The engine's TOC, the helper's only caller's return address, and the
-// TOC-relative module slots and constant the helper reads.
-constexpr uint64_t engine_toc = 0x1b94d70, helper_return = 0xd15794;
-constexpr uint64_t toc_manager = 0x2858, toc_state = 0x285c, toc_half = 0x2490;
+// This build's guest identities (mag_render_frontend_seams.h): the TOC-relative pair naming the
+// Shadow configuration manager and its state word, the manager's parameters and corners, the
+// engine's TOC, the helper's only caller's return address and the slots and constant it reads.
+constexpr const MagRenderFrontendSeams& seams = mag_render_frontend_seams;
+constexpr uint64_t manager_parameters = seams.manager_parameters, manager_corners = seams.manager_corners;
+constexpr uint64_t corner_bytes = 14 * 16;
+constexpr uint32_t state_initialized = seams.state_initialized;
+constexpr uint64_t engine_toc = seams.engine_toc, helper_return = seams.helper_return;
 constexpr uint32_t half = 0x3f000000;
+
+constexpr uint64_t at(uint64_t base, int64_t displacement) { return uint64_t(int64_t(base) + displacement); }
 
 std::mutex mutex;
 std::atomic<bool> begun{};
@@ -60,9 +62,10 @@ MagRenderConfigEvent event(uint32_t kind, uint64_t vm, uint64_t context = 0, uin
 }
 
 bool source(ppu_context* c, uint32_t& manager, uint32_t& state) {
-    if (!c || c->gpr[2] > UINT32_MAX || !range(c->gpr[2] + toc_state_slot, 8)) return false;
-    state = vm_read32(c->gpr[2] + toc_state_slot);
-    manager = vm_read32(c->gpr[2] + toc_manager_slot);
+    if (!c || c->gpr[2] > UINT32_MAX || !range(at(c->gpr[2], seams.config_state_slot), 4)
+        || !range(at(c->gpr[2], seams.config_manager_slot), 4)) return false;
+    state = vm_read32(at(c->gpr[2], seams.config_state_slot));
+    manager = vm_read32(at(c->gpr[2], seams.config_manager_slot));
     return range(state, 4) && range(uint64_t(manager) + manager_parameters, 12);
 }
 
@@ -206,23 +209,27 @@ void increment(uint64_t& counter) {
 }
 
 bool shadow_readset(ppu_context* c, MagRenderShadowCallInput& input) {
-    if (!c || c->gpr[2] != engine_toc || c->lr != helper_return || c->gpr[3] > UINT32_MAX || c->gpr[4] > UINT32_MAX)
+    // A corner block that is not qualified on this target declines every call.
+    if (!manager_corners || !c || c->gpr[2] != engine_toc || c->lr != helper_return || c->gpr[3] > UINT32_MAX
+        || c->gpr[4] > UINT32_MAX)
         return false;
     const auto manager = uint32_t(c->gpr[3]), view = uint32_t(c->gpr[4]);
-    if ((manager & 15) || (view & 15) || !range(engine_toc - toc_state, 8) || !range(engine_toc - toc_half, 4)
+    if ((manager & 15) || (view & 15) || !range(at(engine_toc, seams.engine_manager_slot), 4)
+        || !range(at(engine_toc, seams.engine_state_slot), 4) || !range(at(engine_toc, seams.engine_half_slot), 4)
         || !range(uint64_t(manager) + manager_parameters, 12) || !range(uint64_t(manager) + manager_corners, corner_bytes)
-        || !range(uint64_t(view) + 0x10, 64) || !range(uint64_t(view) + 0x60, 4) || !range(uint64_t(view) + 0xa24, 4))
+        || !range(uint64_t(view) + seams.view_pose, 64) || !range(uint64_t(view) + seams.view_scalar_a, 4)
+        || !range(uint64_t(view) + seams.view_scalar_b, 4))
         return false;
     // Refuse inputs that overlap the corner output, so the result never depends on read order.
-    for (auto span : {std::pair<uint64_t, uint64_t>{uint64_t(view) + 0x10, 64},
-                      {uint64_t(view) + 0x60, 4}, {uint64_t(view) + 0xa24, 4}})
+    for (auto span : {std::pair<uint64_t, uint64_t>{uint64_t(view) + seams.view_pose, 64},
+                      {uint64_t(view) + seams.view_scalar_a, 4}, {uint64_t(view) + seams.view_scalar_b, 4}})
         if (span.first < uint64_t(manager) + manager_corners + corner_bytes
             && uint64_t(manager) + manager_corners < span.first + span.second)
             return false;
     const auto current = mag_render_adapter_config_snapshot(active_vm, manager);
-    if (current.status || vm_read32(engine_toc - toc_manager) != manager
-        || vm_read32(engine_toc - toc_state) != current.state_address || !range(current.state_address, 4)
-        || vm_read32(current.state_address) != state_initialized || vm_read32(engine_toc - toc_half) != half)
+    if (current.status || vm_read32(at(engine_toc, seams.engine_manager_slot)) != manager
+        || vm_read32(at(engine_toc, seams.engine_state_slot)) != current.state_address || !range(current.state_address, 4)
+        || vm_read32(current.state_address) != state_initialized || vm_read32(at(engine_toc, seams.engine_half_slot)) != half)
         return false;
     input.abi_version = 1;
     input.struct_bytes = sizeof input;
@@ -238,9 +245,9 @@ bool shadow_readset(ppu_context* c, MagRenderShadowCallInput& input) {
     }
     for (unsigned row = 0; row < 4; ++row)
         for (unsigned lane = 0; lane < 4; ++lane)
-            input.pose_rows[row][lane] = vm_read32(uint64_t(view) + 0x10 + row * 16 + lane * 4);
-    input.view_scalar_60 = vm_read32(uint64_t(view) + 0x60);
-    input.view_scalar_a24 = vm_read32(uint64_t(view) + 0xa24);
+            input.pose_rows[row][lane] = vm_read32(uint64_t(view) + seams.view_pose + row * 16 + lane * 4);
+    input.view_scalar_60 = vm_read32(uint64_t(view) + seams.view_scalar_a);
+    input.view_scalar_a24 = vm_read32(uint64_t(view) + seams.view_scalar_b);
     return true;
 }
 }  // namespace

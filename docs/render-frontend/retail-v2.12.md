@@ -13,7 +13,9 @@ with its own evidence.
 - **Done.** The 2.12 hook tool `tools/v212_render_hooks.py` pins the configuration, shadow-view,
   update-loop and cohort stages. Its pins were checked against a lift with the current coherent-read
   profile.
-- **Still v1.0 only.** The C++ bridges compare v1.0 identities.
+- **Bridges.** The configuration and Shadow view bridge takes its identities from a per-target
+  table (`src/render_adapter/mag_render_frontend_seams.h`, selected by `MAG_RETAIL_V212`). The cohort
+  and update-loop bridges still compare v1.0 identities.
 - **Still refused.** `cmake/MagRetailTarget.cmake` refuses `MAG_RENDER_ADAPTER` on 2.12, so no 2.12 build
   links the adapter, and nothing changes for players.
 
@@ -78,7 +80,9 @@ How the 2.12 seams were found:
 |---|---|---|
 | Renderer `+0x31CC` (the Regular phase's step) | same as v1.0 | the 2.12 entry that stores it is identical to v1.0's |
 | Shadow configuration manager `+0x1504..+0x1518`, view `+0x60`, `+0xA24` | same | the corner helper reads the same offsets |
-| Shadow configuration manager corner output (v1.0 `+0x15B0`) | probably `+0x15C0` | 2.12 adds four fields after `+0x1518`, and the next block moves by `0x10`; confirm in a game run |
+| Shadow configuration manager corner output (v1.0 `+0x15B0`) | probably `+0x15C0` | 2.12 adds four fields after `+0x1518`, and the next block moves by `0x10`; confirm in a game run. Until then the 2.12 table leaves it unqualified and the corner comparison declines |
+| Configuration TOC slots: state word and manager (v1.0 init TOC `+0x4448`/`+0x444C`, engine TOC `-0x285C`/`-0x2858`) | `-0x2324` / `-0x2320` from the one TOC | the init and shutdown twins load these slots, which hold the state word and the manager 16 bytes after it, as on v1.0 |
+| Helper's 0.5 constant (v1.0 engine TOC `-0x2490`) | `+0x2140` | the helper twin loads it; the slot holds 0.5 |
 | Job wrapper `+0x288` (job type, pool link) | same | the job-return stores keep the same offset and register |
 | Job-type records (job `+0x288`) | candidates `0x01769730`, `0x01769800`, `0x017698D0`, `0x017699A0`, `0x01769A70` (spaced `0xD0` apart, as on v1.0) | TOC slots; which record is Main, Depth or Shadow needs a game-run observer |
 | TOC slots, caller return addresses, Join records | moved | must be taken from the 2.12 seams above |
@@ -101,9 +105,9 @@ on 2.12.
 
 ## Next steps
 
-1. **Bridges.** Give each bridge a per-target table of its identities and seam registers, selected by
-   `MAG_RETAIL_V212` with no fallback between images, as the controls adapter does. Then admit
-   `MAG_RENDER_ADAPTER` on 2.12 behind an explicit lab option.
+1. **Bridges.** Give the cohort and update-loop bridges per-target tables of their identities and
+   seam registers, as the configuration and Shadow view bridge has, selected by `MAG_RETAIL_V212` with
+   no fallback between images. Then admit `MAG_RENDER_ADAPTER` on 2.12 behind an explicit lab option.
 2. **Rust layout table.** Move the adapter crates' TOC displacements and runtime-object offsets into a
    per-target layout table, with v1.0 values unchanged.
 3. **Game-run qualification on Windows.** Run the observer stages to confirm the candidate seams, the
