@@ -195,6 +195,29 @@ entry point declines while the master switch is off. No CMake target builds the 
 `tests/test_render_terminal_io.py` compiles it against stand-in headers, and the crate's
 `terminal_io_ffi` tests run the writer through the table against a model ring.
 
+### Main's worker owner (built, not called yet)
+
+`src/render_adapter/mag_render_main_owner.{h,cpp}` owns Main's native scene worker for one VM
+lifetime ([main-cutover.md](render-frontend/design/main-cutover.md#interfaces-to-build), item 4).
+Every adapter build compiles it. Nothing calls it yet, so it stays inert.
+
+The owner:
+- borrows and retains the host's device owner, then creates a scene-only worker on it
+  (`mag_render_client_worker_create_scene_v2`), reporting which step failed and its status;
+- reserves queue positions, with each import borrowed by surface key and bound at the reservation;
+- commits a V3 scene packet into a reserved position, or declines or abandons it. Each ticket is
+  used once, and a commit the worker definitely refuses is declined;
+- drains terminal receipts into completion facts, synchronously or on a helper thread, never on
+  the FIFO thread;
+- ends the VM lifetime in this order: abandon outstanding positions, drain, close the worker, and
+  release the owner. A second end is a no-op.
+
+A positive (indeterminate) worker status is latched. After it the owner refuses further
+reservations and commits, and it never retries or replays the operation. Every entry point returns
+at once while the master switch is off. `stats()` counts every outcome.
+`tests/test_render_main_owner.py` runs it against stand-ins for the worker and the host bridge.
+The worker test `main_owner_sequence_through_the_c_abi` drives the same C ABI sequence.
+
 ## Synthetic verification
 
 From the repository root, with CMake, Ninja, a native C++ compiler and the pinned Rust toolchain:

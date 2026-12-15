@@ -3653,4 +3653,270 @@ mod tests {
         worker.join.lock().unwrap().take().unwrap().join().unwrap();
         assert_eq!(*events.lock().unwrap(), ["admit", "cancel"]);
     }
+    /// A scene session stand-in for the game-side Main owner's sequence
+    /// (src/render_adapter/mag_render_main_owner.cpp): one position at a
+    /// time; a commit or a decline publishes its ticket's terminal receipt.
+    struct OwnerSequenceDriver {
+        outbox: client::Outbox,
+        position: Option<u64>,
+        next: u64,
+        events: Arc<Mutex<Vec<&'static str>>>,
+    }
+    impl OwnerSequenceDriver {
+        fn event(&self, name: &'static str) {
+            self.events.lock().unwrap().push(name);
+        }
+        fn publish(&self, receipt: client::Receipt) {
+            self.outbox.lock().unwrap().push_back(receipt);
+        }
+    }
+    impl Driver for OwnerSequenceDriver {
+        fn reserve_position(&mut self) -> Reply {
+            if self.position.is_some() {
+                return (-4, client::Receipt::default());
+            }
+            self.next += 1;
+            self.position = Some(self.next);
+            self.event("reserve");
+            (
+                0,
+                client::Receipt {
+                    ticket: self.next,
+                    ..client::Receipt::default()
+                },
+            )
+        }
+        fn reserve_position_imported(
+            &mut self,
+            bindings: ImportPins,
+            requirements: Vec<mag_render_abi::packet::ImageRequirement>,
+        ) -> Reply {
+            assert_eq!(bindings.0.len(), requirements.len());
+            let reply = self.reserve_position();
+            if reply.0 == 0 {
+                self.event("bound");
+            }
+            reply
+        }
+        fn admit(
+            &mut self,
+            _: u64,
+            packet: client::scene_packet::ScenePacket,
+            _: Option<(usize, u64)>,
+        ) -> Result<mag_render_abi::packet::Admission, i32> {
+            assert_eq!(packet.imports.len(), 1);
+            self.event("admit");
+            Ok(mag_render_abi::packet::Admission {
+                source: packet.source,
+                ..Default::default()
+            })
+        }
+        fn cancel(&mut self, _: mag_render_abi::packet::Admission) -> Result<(), i32> {
+            self.event("cancel");
+            Ok(())
+        }
+        fn commit_subgraph_at(
+            &mut self,
+            _: mag_render_abi::packet::Admission,
+            source: client::Source,
+            _: ImportPins,
+            ticket: u64,
+        ) -> Reply {
+            if self.position != Some(ticket) {
+                return (-3, client::Receipt::default());
+            }
+            self.position = None;
+            self.event("at");
+            self.publish(client::Receipt {
+                source,
+                ticket,
+                flags: 4,
+                draws: 1,
+                ..client::Receipt::default()
+            });
+            (
+                0,
+                client::Receipt {
+                    source,
+                    ticket,
+                    ..client::Receipt::default()
+                },
+            )
+        }
+        fn abandon_position(&mut self, ticket: u64) -> i32 {
+            if !self.position.is_some_and(|p| ticket == 0 || p == ticket) {
+                return -3;
+            }
+            self.position = None;
+            self.event("abandon");
+            0
+        }
+        fn decline_position(&mut self, ticket: u64) -> i32 {
+            if self.position != Some(ticket) {
+                return -3;
+            }
+            self.position = None;
+            self.event("decline");
+            self.publish(client::Receipt {
+                ticket,
+                flags: 4,
+                ..client::Receipt::default()
+            });
+            0
+        }
+        fn submit(&mut self, _: OwnedInput) -> Reply {
+            (-2, client::Receipt::default())
+        }
+        fn poll(&mut self) -> Reply {
+            (-4, client::Receipt::default())
+        }
+        fn close(&mut self) -> i32 {
+            0
+        }
+    }
+    /// Registers a stand-in actor as a C ABI worker, as start_scene does.
+    fn register(worker: Worker) -> u64 {
+        COUNT.fetch_add(1, Ordering::AcqRel);
+        let id = NEXT.fetch_add(1, Ordering::AcqRel);
+        all().lock().unwrap().insert(id, Arc::new(worker));
+        id
+    }
+    fn take(id: u64) -> (i32, u64) {
+        let mut receipt = client::Receipt::default();
+        let status = unsafe { mag_render_client_worker_take_receipt(id, &mut receipt) };
+        (status, receipt.ticket)
+    }
+    /// The worker C ABI sequence the game-side Main owner drives: create (no
+    /// device here, so an owner without one is refused and no worker exists),
+    /// reserve with imports, commit into the position, decline, abandon,
+    /// receipts taken from another thread, and close releasing a position.
+    #[test]
+    fn main_owner_sequence_through_the_c_abi() {
+        let mut deviceless: crate::HostOwnerV2 = unsafe { std::mem::zeroed() };
+        deviceless.abi_version = 2;
+        deviceless.struct_size = size_of::<crate::HostOwnerV2>() as u32;
+        deviceless.base.abi_version = 1;
+        deviceless.base.struct_size = size_of::<HostOwner>() as u32;
+        deviceless.base.lifetime = 7;
+        let mut refused = 99;
+        assert_eq!(
+            unsafe {
+                mag_render_client_worker_create_scene_v2(&deviceless, 32, 1 << 20, &mut refused)
+            },
+            -1
+        );
+        assert_eq!(refused, 0);
+
+        let outbox = client::Outbox::default();
+        let actor_outbox = outbox.clone();
+        let events = Arc::new(Mutex::new(vec![]));
+        let actor_events = events.clone();
+        let mut worker = Worker::start_with(
+            move || {
+                Ok(OwnerSequenceDriver {
+                    outbox: actor_outbox,
+                    position: None,
+                    next: 0,
+                    events: actor_events,
+                })
+            },
+            32,
+            1 << 20,
+            false,
+        )
+        .unwrap();
+        worker.outbox = Some(outbox);
+        let id = register(worker);
+
+        let mut packet = client::scene_packet::packet_tests::v3_fixture();
+        packet.images[1].bytes = None;
+        let requirement = mag_render_abi::packet::ImageRequirement {
+            image: 1,
+            required_initialized_planes: 1,
+            source_key: 99,
+        };
+        with_input(|input, _, pins| {
+            let mut host = unsafe { *input.target };
+            host.image = std::ptr::dangling_mut::<u8>().cast();
+            let binding = mag_render_abi::packet::ImageBinding {
+                image: 1,
+                reserved: 0,
+                source_key: 99,
+                host,
+                validate_planes: None,
+            };
+            let reserve = || {
+                let mut receipt = client::Receipt::default();
+                let status = unsafe {
+                    mag_render_client_worker_reserve_position_imported(
+                        id,
+                        &requirement,
+                        1,
+                        &binding,
+                        1,
+                        &mut receipt,
+                    )
+                };
+                (status, receipt.ticket)
+            };
+            let commit = |ticket| {
+                client::scene_packet::packet_tests::with_raw_v3(&packet, |desc| {
+                    let mut receipt = client::Receipt::default();
+                    let status = unsafe {
+                        mag_render_client_worker_submit_scene_subgraph_imported_v3_at(
+                            id,
+                            desc,
+                            &requirement,
+                            1,
+                            &binding,
+                            1,
+                            ticket,
+                            &mut receipt,
+                        )
+                    };
+                    (status, receipt.ticket)
+                })
+            };
+            // Reserve with imports; one position at a time.
+            let (status, first) = reserve();
+            assert_eq!(status, 0);
+            assert_ne!(first, 0);
+            assert_eq!(reserve().0, -4);
+            // Commit into it, once: a second commit is definitely refused.
+            assert_eq!(commit(first), (0, first));
+            assert!(commit(first).0 < 0);
+            // Its terminal receipt is taken off the calling thread, once.
+            assert_eq!(thread::spawn(move || take(id)).join().unwrap(), (0, first));
+            assert_eq!(take(id).0, -4);
+            // A declined position completes its ticket empty.
+            let (status, second) = reserve();
+            assert_eq!(status, 0);
+            assert_eq!(mag_render_client_worker_decline_position(id, second), 0);
+            assert_eq!(mag_render_client_worker_decline_position(id, second), -3);
+            assert_eq!(take(id), (0, second));
+            // An abandoned position publishes nothing.
+            let (status, third) = reserve();
+            assert_eq!(status, 0);
+            assert_eq!(mag_render_client_worker_abandon_position(id, third), 0);
+            assert_eq!(mag_render_client_worker_abandon_position(id, third), -3);
+            assert_eq!(take(id).0, -4);
+            assert_eq!(pins.load(Ordering::SeqCst), 0);
+        });
+        // Close releases an outstanding position first and retires the worker.
+        let mut receipt = client::Receipt::default();
+        assert_eq!(
+            unsafe { mag_render_client_worker_reserve_position(id, &mut receipt) },
+            0
+        );
+        assert_eq!(mag_render_client_worker_close(id), 0);
+        assert_eq!(mag_render_client_worker_close(id), -3);
+        assert_eq!(take(id).0, -3);
+        assert_eq!(
+            *events.lock().unwrap(),
+            [
+                "reserve", "bound", "admit", "at", "admit", "cancel", "reserve", "bound",
+                "decline", "reserve", "bound", "abandon", "reserve", "abandon"
+            ]
+        );
+    }
 }
