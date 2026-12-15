@@ -11,29 +11,40 @@
 //! - the initial stencil-mask producer, the group-12 texture setup, water rows, group
 //!   transitions and the finish (`main-effects.md`, `main-group-twelve.md`,
 //!   `main-group-transitions.md`, `main-finish.md`);
-//! - prepared items of every group whose fragment program samples no texture unit, with static,
-//!   group-0 (`group-zero-deformation.md`), group-4 (`noninstanced-deformation.md`) and group-11
-//!   (`skinning-deformation.md`) geometry, one draw per partition.
+//! - prepared items of every group, with static, group-0 (`group-zero-deformation.md`), group-4
+//!   (`noninstanced-deformation.md`) and group-11 (`skinning-deformation.md`) geometry, one draw
+//!   per partition;
+//! - material texture binding (`scene-plan.md` §5 steps 3–5 and §7) and the textures of each
+//!   draw (§8 step 6), when the caller supplies the item's texture sources and their images
+//!   through [`MainTargets`]: units decode, sample and remap by `texture-unit-controls.md`, and
+//!   the packet de-duplicates views and samplers.
 //!
 //! Declined:
 //! - the lighting, fog, quincunx and downsample producers, and update-only observation;
-//! - textured materials (material texture binding, `scene-plan.md` §7, comes later);
+//! - an item that samples a texture unit when the caller supplied no texture sources for it or
+//!   for an earlier item ([`MainDeclineReason::TexturedMaterial`]): `material-sources.md` leaves
+//!   the guest texture records out of scope, so this module never reads them;
+//! - a sampled unit without an image, with a depth-classified request, with a packet image format
+//!   outside the planner's list, or with controls the planner or the native sampler refuses;
 //! - direct geometry, group-3 wind and any other deformation this module does not run;
 //! - every refusal of a behaviour reader, of a deformation's admission or of the deformation;
 //! - draws the packet cannot express: empty vertex or index ranges, or a vertex stride outside
 //!   4..=2048 bytes.
 //!
-//! Not yet modelled, and so not changed by an item: ordinary material texture bindings and the
-//! attribute-6 source (`scene-plan.md` §5 steps 3–5). Items that sample a unit decline, so no
-//! draw reads a unit those bindings would have set.
+//! Texture images come only from the caller ([`MainTargets::texture_image`]), by the exact
+//! provenance of the bound descriptor; the builder never invents one. An item whose texture
+//! sources the caller does not supply keeps the carried units and attribute-6 value unchanged,
+//! and every later item that samples a unit declines, because the units that item would have
+//! bound are unknown.
 //!
 //! The [`DeformationStore`] and the [`ProgramCompiler`] belong to the caller, so prepared
 //! deformations (shared with the depth pre-pass) and compiled programs persist across frames.
 //! The caller clears the store at the end of each window.
 
 use crate::abi::{
-    BindingLayoutRecord, DIMENSION_2D, LANGUAGE_HLSL, OwnedBuffer, OwnedDraw, OwnedPipeline,
-    OwnedProgram, PipelineRecord, SceneBuilder, TextureSlotRecord, packet_viewport,
+    BindingLayoutRecord, DIMENSION_2D, DIMENSION_CUBE, LANGUAGE_HLSL, OwnedBuffer, OwnedDraw,
+    OwnedImage, OwnedPipeline, OwnedProgram, PipelineRecord, SceneBuilder, TextureSlotRecord,
+    packet_viewport,
 };
 use crate::cohort::{MaterialEntry, cohort_header, traversal_items};
 use crate::deformation::{
@@ -41,7 +52,7 @@ use crate::deformation::{
 };
 use crate::packet::{CallerWork, PacketAssembler, PassSource};
 use crate::programs::{alpha_reference, program_usage};
-use mag_render_abi::packet::{RasterState, Viewport};
+use mag_render_abi::packet::{ImageView, RasterState, Sampler, Viewport};
 use mag_render_abi::{TextureLayout, VertexAttribute};
 use mag_render_adapter_core::cohort::OwnedVisibilityCohort;
 use mag_render_adapter_core::geometry_bindings::{builtin_output_bindings, decode_output_bindings};
@@ -84,8 +95,10 @@ use mag_render_behavior::raster::{
 };
 use mag_render_behavior::rsx_location::RsxAddressMap;
 use mag_render_behavior::scene_plan::{
-    self, MainPlanStats, PlanError, PlanStep, ProducerEvent, SetupReferences, SourceIdentity,
-    check_association, traverse,
+    self, Attribute6Source, BindingPayload, CpuImage, CpuImageError, DrawImage, ImageFormat,
+    MainPlanStats, PacketContext, PacketImage, PacketImageBinding, PlanError, PlanStep,
+    ProducerEvent, Selection, SetupReferences, SourceIdentity, TextureBindingRequest, UnitState,
+    attribute6_view, bind, bind_packet_image, check_association, draw_textures, traverse,
 };
 use mag_render_behavior::setup::{MainSetupRecord, PipelineState};
 use mag_render_behavior::skinning::{SkinningAdmission, SkinningInputs, admit_skinning};
@@ -145,12 +158,16 @@ impl Default for MainBudgets {
     }
 }
 
-/// The caller's attachment images for the renderer's surface table.
+/// The caller's images: attachments for the renderer's surface table and, optionally, the
+/// material texture sources of each item and their images.
 ///
 /// `bind` adds the images the window draws into (and samples from) to `builder`, sets
 /// `builder.output_image`, and returns one [`SurfaceBinding`] per surface record the frame may
 /// touch (`main-effects.md`, "Supplied associations"). `main` is the Main target. The builder
-/// never invents a guest image: every attachment comes from here.
+/// never invents a guest image: every attachment and texture image comes from here.
+///
+/// The two texture methods have defaults that supply nothing, so a plain closure is a valid
+/// implementation; with them, every item that samples a texture unit declines.
 pub trait MainTargets {
     fn bind(
         &mut self,
@@ -158,6 +175,70 @@ pub trait MainTargets {
         renderer: &RendererObject,
         main: &SelectedSurface,
     ) -> Result<Vec<SurfaceBinding>, String>;
+
+    /// The texture sources of the prepared item `item` (`scene-plan.md`, "Material sources":
+    /// ordinary texture bindings, producer texture bindings and the attribute-6 source), asked
+    /// once per prepared item in plan order. `None`: not supplied. `Some(Err)`: the caller could
+    /// not produce them, and the window declines.
+    ///
+    /// The guest records these come from are outside `material-sources.md`; the caller owns
+    /// that association.
+    fn item_textures(
+        &mut self,
+        item: usize,
+        source: &ItemSources,
+    ) -> Option<Result<ItemTextureSources, String>> {
+        let _ = (item, source);
+        None
+    }
+
+    /// The packet image of one bound descriptor, looked up by its exact provenance (guest
+    /// descriptor address and the eight words, whose format word carries the location), or
+    /// `None` when the caller has none. The image must already be in `builder` (the caller may
+    /// add it now). Nothing near a match may stand in for it.
+    fn texture_image(
+        &mut self,
+        builder: &mut SceneBuilder,
+        request: &TextureRequest,
+    ) -> Option<u32> {
+        let _ = (builder, request);
+        None
+    }
+}
+
+/// One texture binding of an item's material (`scene-plan.md` §7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MaterialTextureBinding {
+    /// The fragment texture unit; 16 or more is refused by the binding.
+    pub unit: u32,
+    pub selection: Selection,
+    /// The guest address of the descriptor (its provenance).
+    pub address: u32,
+    /// The compact descriptor `w[0..7]` (`texture-unit-controls.md`).
+    pub descriptor: [u32; 8],
+    /// The border colour inherited with the binding, if any.
+    pub inherited_border: Option<u32>,
+}
+
+/// An item's texture sources (`scene-plan.md`, "Material sources").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ItemTextureSources {
+    /// Bound in record order when the item's binding action is not "unchanged" (§5 step 3).
+    pub ordinary: Vec<MaterialTextureBinding>,
+    /// Always bound (§5 step 4).
+    pub producer: Vec<MaterialTextureBinding>,
+    /// The geometry attribute-6 source, or the reason it was refused (§5 step 5).
+    pub attribute6: Result<Attribute6Source, String>,
+}
+
+/// A request for the packet image of one bound descriptor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextureRequest {
+    pub unit: u32,
+    pub selection: Selection,
+    /// The guest address of the descriptor.
+    pub address: u32,
+    pub descriptor: [u32; 8],
 }
 
 impl<F> MainTargets for F
@@ -269,8 +350,30 @@ pub enum MainDeclineReason {
     MaterialValues,
     /// The technique's programs could not be decoded.
     Technique,
-    /// The item's fragment program samples texture units.
+    /// The item's fragment program samples texture units, and the caller supplied no texture
+    /// sources for it or for an earlier prepared item, so the units are unknown.
     TexturedMaterial,
+    /// The caller could not produce an item's texture sources.
+    TextureSources,
+    /// A texture binding or the attachment of its packet image failed (`scene-plan.md` §7).
+    MaterialTexture,
+    /// A sampled unit has no image: the caller has none for its provenance, or the unit carries
+    /// words no binding of this window associated with an image.
+    TextureImageUnavailable,
+    /// A sampled unit's request is depth-classified: a depth descriptor format (`0x90..=0x93`)
+    /// or a depth packet image (formats 2, 15 and 16).
+    DepthTexture,
+    /// A sampled unit's packet image has a format outside the planner's list (`scene-plan.md`
+    /// §8 step 6).
+    UnsupportedTextureFormat,
+    /// The planner refuses a sampled unit's controls: disabled, alpha kill or a dimension other
+    /// than 2 (`scene-plan.md` §6).
+    UnsupportedTexture,
+    /// A sampled unit fails to decode, or its native sampler is refused
+    /// (`texture-unit-controls.md`).
+    TextureSampler,
+    /// The item's attribute-6 source was refused (`scene-plan.md` §5 step 5).
+    GeometryCurrentSix,
     /// The item draws direct geometry.
     DirectGeometry,
     /// The item's group and geometry source need a preparation this builder does not run.
@@ -425,15 +528,19 @@ fn complete_raster(state: &PipelineState) -> Result<RasterState, MainDecline> {
 /// A technique's static vertex constant rows: `(slot, words)`.
 type StaticRows = Vec<(u32, [u32; 4])>;
 
-/// One fragment texture: its unit and packet image format.
+/// One fragment texture: its unit, packet image format and view dimension.
 #[derive(Clone, Copy)]
 struct SampledUnit {
     unit: u32,
     format: u32,
+    dimension: u32,
 }
 
-/// Adds the compiled programs and a pipeline. Sampled units use texture and sampler slot `u`
-/// in the fragment stage (`scene-plan.md` §8 step 6).
+/// Adds the compiled programs and a pipeline. The fragment program declares exactly the sampled
+/// units, each with texture slot = sampler slot = unit, and the pipeline has one fragment
+/// texture layout per unit in the same slots (`scene-plan.md` §8 step 6,
+/// `behavior-integration.md`, "`ProgramTranslator`"). Depth comparison happens in the shader, so
+/// no layout compares (`texture-unit-controls.md`, "Native sampler").
 fn add_pipeline(
     builder: &mut SceneBuilder,
     pair: &CompiledPair,
@@ -472,7 +579,7 @@ fn add_pipeline(
             .iter()
             .map(|s| TextureSlotRecord {
                 slot: s.unit,
-                dimension: DIMENSION_2D,
+                dimension: s.dimension,
                 sample_kind: 0,
             })
             .collect(),
@@ -513,6 +620,121 @@ fn uniforms(builder: &mut SceneBuilder, pair: &CompiledPair) -> Vec<(u32, u32, u
         (0, 0, vu, 0, pair.vertex_uniform.len() as u64),
         (1, 1, fu, 0, pair.fragment_uniform.len() as u64),
     ]
+}
+
+// --- Texture units ----------------------------------------------------------------------------
+
+/// Why a bound request has no packet image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ImageBlock {
+    /// The caller has no image for the provenance.
+    Unavailable,
+    /// The descriptor format or the image's packet format is a depth format.
+    Depth,
+    /// The image's packet format is outside the planner's list.
+    Format(u32),
+}
+
+/// One unit's image association, beside its carried words (`scene-plan.md`, "Initial state").
+#[derive(Clone, Debug, Default)]
+struct UnitImage {
+    cpu_image: Option<Result<CpuImage, CpuImageError>>,
+    packet_image: Option<PacketImageBinding>,
+    selection: Option<Selection>,
+    /// Why the last binding of the unit has no image, with the descriptor it bound.
+    blocked: Option<(ImageBlock, [u32; 8])>,
+}
+
+/// Packet image format codes a draw may sample (`scene-plan.md` §8 step 6).
+fn sampled_format(code: u32) -> Option<ImageFormat> {
+    Some(match code {
+        1 => ImageFormat::Rgba8,
+        4 => ImageFormat::R8,
+        5 => ImageFormat::Rg8,
+        6 => ImageFormat::Bc1,
+        7 => ImageFormat::Bc2,
+        8 => ImageFormat::Bc3,
+        9 => ImageFormat::R16,
+        10 => ImageFormat::Rg16,
+        11 => ImageFormat::Rgba16f,
+        12 => ImageFormat::Rgba32f,
+        13 => ImageFormat::R32f,
+        14 => ImageFormat::Rg16f,
+        _ => return None,
+    })
+}
+
+/// Packet depth formats: D32, D24S8 and D32S8 (`main-producer-inputs.md`, "Producer texture
+/// bindings").
+fn is_depth_packet_format(code: u32) -> bool {
+    matches!(code, 2 | 15 | 16)
+}
+
+/// Whether a descriptor's format, without its linear and unnormalised bits, is a depth format
+/// (`texture-unit-controls.md`, `base`; `scene-plan.md` §5, "texture capability").
+fn is_depth_descriptor(descriptor: &[u32; 8]) -> bool {
+    matches!((descriptor[1] >> 8) & 0x9f, 0x90..=0x93)
+}
+
+/// The packet images as the planner's resolve check sees them. An image no draw may sample
+/// keeps its index with zero samples, so it never resolves.
+fn packet_images(images: &[OwnedImage]) -> Vec<PacketImage> {
+    images
+        .iter()
+        .map(|image| PacketImage {
+            format: sampled_format(image.format).unwrap_or(ImageFormat::Rgba8),
+            samples: if sampled_format(image.format).is_some() {
+                image.samples
+            } else {
+                0
+            },
+            depth: image.depth,
+            dimension: image.dimension,
+            layers: image.layers,
+            mip_count: image.mip_count,
+            width: image.width,
+            height: image.height,
+        })
+        .collect()
+}
+
+/// One sampled unit of an item's draws: its view, native sampler and layout.
+#[derive(Clone, Copy)]
+struct ItemTexture {
+    unit: u32,
+    view: ImageView,
+    dimension: u32,
+    sampler: Sampler,
+    format: u32,
+}
+
+/// The decline of a shader-controls refusal (`scene-plan.md` §6).
+fn controls_decline(error: PlanError) -> MainDecline {
+    let reason = match error {
+        PlanError::Unsupported(
+            "sampled disabled texture" | "texture alpha kill" | "texture dimension",
+        ) => R::UnsupportedTexture,
+        PlanError::Sampler(_) => R::TextureSampler,
+        _ => R::Programs,
+    };
+    MainDecline::new(reason, format!("{error:?}"))
+}
+
+/// The decline of a texture-unit refusal by the planner.
+fn texture_decline(unit: Option<u32>, error: PlanError) -> MainDecline {
+    let reason = match &error {
+        PlanError::Unsupported("producer texture requires native image")
+        | PlanError::Source("texture image carry" | "texture payload") => {
+            R::TextureImageUnavailable
+        }
+        PlanError::Unsupported(_) => R::UnsupportedTexture,
+        PlanError::Sampler(_) => R::TextureSampler,
+        _ => R::MaterialTexture,
+    };
+    match unit {
+        Some(unit) => MainDecline::new(reason, format!("unit {unit}: {error:?}")),
+        None => MainDecline::new(reason, format!("{error:?}")),
+    }
 }
 
 // --- The window's fixed inputs ----------------------------------------------------------------
@@ -570,8 +792,14 @@ struct Frame<'w, 'c, T: ProgramTranslator> {
     constants: ViewportConstants,
     compiler: &'c mut ProgramCompiler<T>,
     store: &'c mut DeformationStore,
+    targets: &'c mut dyn MainTargets,
     pipeline: PipelineState,
     units: [TextureUnitRecord; 16],
+    /// Each unit's image association; the words are `units`.
+    unit_images: [UnitImage; 16],
+    /// An earlier prepared item's texture sources were not supplied, so the carried units are
+    /// unknown to every later draw.
+    units_unknown: bool,
     values: MaterialValueState,
 }
 
@@ -715,8 +943,12 @@ pub fn build_main_packet<T: ProgramTranslator>(
         constants,
         compiler,
         store,
+        targets,
         pipeline: window.pipeline,
         units: window.units,
+        // Units inherited from before Main carry no image of this packet.
+        unit_images: Default::default(),
+        units_unknown: false,
         values,
     };
 
@@ -1049,6 +1281,7 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
             .map(|t| SampledUnit {
                 unit: t.unit,
                 format: t.format,
+                dimension: DIMENSION_2D,
             })
             .collect();
         // The producer vertex layout: position at byte 0 and texture coordinate (input 8) at
@@ -1126,6 +1359,177 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
         }
     }
 
+    /// The planner's view of the sixteen units: carried words and image associations.
+    fn unit_states(&self) -> [UnitState; 16] {
+        std::array::from_fn(|u| UnitState {
+            record: self.units[u],
+            cpu_image: self.unit_images[u].cpu_image.clone(),
+            packet_image: self.unit_images[u].packet_image,
+            selection: self.unit_images[u].selection,
+        })
+    }
+
+    fn store_units(&mut self, states: [UnitState; 16]) {
+        for (u, state) in states.into_iter().enumerate() {
+            self.units[u] = state.record;
+            let image = &mut self.unit_images[u];
+            image.cpu_image = state.cpu_image;
+            image.packet_image = state.packet_image;
+            image.selection = state.selection;
+        }
+    }
+
+    /// This packet as the planner's resolve check sees it: the window's publication and cohort
+    /// identify the packet and its source, so no binding crosses windows.
+    fn packet_context(&self, builder: &SceneBuilder) -> PacketContext {
+        PacketContext {
+            packet: self.window.source.publication,
+            source: self.window.source.cohort,
+            images: packet_images(&builder.images),
+        }
+    }
+
+    /// Binds one material texture binding (`scene-plan.md` §7) and attaches the caller's image
+    /// for its exact provenance. A depth-classified descriptor is never looked up. The decline
+    /// of a missing image waits for a draw that samples the unit.
+    fn bind_texture(
+        &mut self,
+        builder: &mut SceneBuilder,
+        binding: &MaterialTextureBinding,
+    ) -> Result<(), MainDecline> {
+        let fail = |error: PlanError| {
+            MainDecline::new(
+                R::MaterialTexture,
+                format!("unit {}: {error:?}", binding.unit),
+            )
+        };
+        let resolved: Result<(u32, ImageFormat), ImageBlock> =
+            if is_depth_descriptor(&binding.descriptor) {
+                Err(ImageBlock::Depth)
+            } else {
+                let request = TextureRequest {
+                    unit: binding.unit,
+                    selection: binding.selection,
+                    address: binding.address,
+                    descriptor: binding.descriptor,
+                };
+                match self.targets.texture_image(builder, &request) {
+                    None => Err(ImageBlock::Unavailable),
+                    Some(index) => {
+                        let format = builder
+                            .images
+                            .get(index as usize)
+                            .ok_or_else(|| fail(PlanError::Association))?
+                            .format;
+                        match sampled_format(format) {
+                            Some(sampled) => Ok((index, sampled)),
+                            None if is_depth_packet_format(format) => Err(ImageBlock::Depth),
+                            None => Err(ImageBlock::Format(format)),
+                        }
+                    }
+                }
+            };
+        // A producer selection carries a native-producer payload; every other selection the
+        // caller's image as its image result (`scene-plan.md` §7).
+        let payload = if binding.selection == Selection::Producer {
+            BindingPayload::NativeProducer
+        } else {
+            BindingPayload::Cpu(match resolved {
+                Ok((index, format)) => Ok(CpuImage {
+                    descriptor: binding.descriptor,
+                    format,
+                    packet_image: Some(index),
+                }),
+                Err(_) => Err(CpuImageError::MissingSource),
+            })
+        };
+        let mut states = self.unit_states();
+        bind(
+            &mut states,
+            TextureBindingRequest {
+                unit: binding.unit,
+                selection: binding.selection,
+                descriptor: binding.descriptor,
+                inherited_border: binding.inherited_border,
+                payload,
+            },
+        )
+        .map_err(fail)?;
+        if let Ok((index, _)) = resolved {
+            let packet = self.packet_context(builder);
+            bind_packet_image(
+                &mut states,
+                binding.unit,
+                &packet,
+                &binding.descriptor,
+                index,
+            )
+            .map_err(fail)?;
+        }
+        self.store_units(states);
+        // `bind` refused units of 16 or more.
+        self.unit_images[binding.unit as usize].blocked =
+            resolved.err().map(|block| (block, binding.descriptor));
+        Ok(())
+    }
+
+    /// The textures of the item's draws for the units in `used` (`scene-plan.md` §8 step 6), in
+    /// ascending unit order.
+    fn item_textures(
+        &self,
+        builder: &SceneBuilder,
+        used: u16,
+    ) -> Result<Vec<ItemTexture>, MainDecline> {
+        if used == 0 {
+            return Ok(Vec::new());
+        }
+        let states = self.unit_states();
+        let packet = self.packet_context(builder);
+        let mut out = Vec::new();
+        for unit in 0..16u32 {
+            if used & (1 << unit) == 0 {
+                continue;
+            }
+            let state = &states[unit as usize];
+            if state.packet_image.is_none()
+                && let Some((block, descriptor)) = self.unit_images[unit as usize].blocked
+                && state.record.compact == Some(descriptor)
+            {
+                let (reason, what) = match block {
+                    ImageBlock::Unavailable => (R::TextureImageUnavailable, "no caller image"),
+                    ImageBlock::Depth => (R::DepthTexture, "depth-classified request"),
+                    ImageBlock::Format(_) => (R::UnsupportedTextureFormat, "packet image format"),
+                };
+                return Err(MainDecline::new(
+                    reason,
+                    format!("unit {unit}: {what} ({block:?})"),
+                ));
+            }
+            let texture = draw_textures(&states, 1 << unit, &packet)
+                .map_err(|e| texture_decline(Some(unit), e))?
+                .pop()
+                .ok_or_else(|| missing(R::MaterialTexture, "draw texture"))?;
+            let image = match texture.image {
+                DrawImage::Packet(image) => image,
+                DrawImage::Cpu(_) => {
+                    return Err(MainDecline::new(
+                        R::MaterialTexture,
+                        format!("unit {unit}: image not attached to the packet"),
+                    ));
+                }
+            };
+            let cube = state.record.compact.is_some_and(|w| w[1] & 4 != 0);
+            out.push(ItemTexture {
+                unit,
+                view: texture.view.to_packet(image),
+                dimension: if cube { DIMENSION_CUBE } else { DIMENSION_2D },
+                sampler: texture.sampler,
+                format: texture.layout.3,
+            });
+        }
+        Ok(out)
+    }
+
     /// The technique's programs (`material-sources.md`, `program-compilation.md`): the decoded
     /// chunk with the item's fragment microcode, whose asset-bank reference must name it.
     fn technique(
@@ -1190,15 +1594,10 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
             .transform
             .ok_or_else(|| missing(R::ItemSources, "transform"))?;
 
-        // Material texture binding (`scene-plan.md` §7) is not built yet: decline any item whose
-        // fragment program samples a unit.
-        let usage = program_usage(&source.microcode).or_decline(R::Programs)?;
-        if usage.sampled_units != 0 {
-            return Err(MainDecline::new(
-                R::TexturedMaterial,
-                format!("fragment samples units {:#06x}", usage.sampled_units),
-            ));
-        }
+        // The fragment texture units the technique samples (`scene-plan.md` §5 step 6).
+        let used = program_usage(&source.microcode)
+            .or_decline(R::Programs)?
+            .sampled_units;
         // Geometry (`geometry-streams.md`) from the source the dispatch chose.
         let (first, palette_base) = match source.geometry {
             GeometrySource::GroupZero { first } | GeometrySource::Static { first } => (first, 0),
@@ -1262,29 +1661,72 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
             .values
             .compose(&item_inputs, memory)
             .or_decline(R::MaterialValues)?;
-        // A changed binding applies the primary material state with the window's render mode
-        // (`scene-plan.md` §5 step 3, `main-group-transitions.md`, "Per primary material").
-        if composition.action != BindingAction::Unchanged {
+        let textures = self
+            .targets
+            .item_textures(item, source)
+            .transpose()
+            .map_err(|e| MainDecline::new(R::TextureSources, e))?;
+        // A changed binding applies the primary material state with the window's render mode,
+        // then binds the ordinary texture bindings in record order (`scene-plan.md` §5 step 3,
+        // `main-group-transitions.md`, "Per primary material").
+        let changed = composition.action != BindingAction::Unchanged;
+        if changed {
             let mode = u32::try_from(self.pass_sources.render_mode)
                 .map_err(|_| missing(R::MaterialValues, "negative render mode"))?;
             primary(&mut self.pipeline, source.flags, source.alpha, mode)
                 .or_decline(R::MaterialValues)?;
         }
+        let attribute6 = match &textures {
+            Some(textures) => {
+                if changed {
+                    for binding in &textures.ordinary {
+                        self.bind_texture(builder, binding)?;
+                    }
+                }
+                // Producer texture bindings, always (§5 step 4).
+                for binding in &textures.producer {
+                    self.bind_texture(builder, binding)?;
+                }
+                // A known attribute-6 value becomes the carried current value (§5 step 5).
+                let attribute6 = textures
+                    .attribute6
+                    .clone()
+                    .map_err(|e| MainDecline::new(R::GeometryCurrentSix, e))?;
+                if let Attribute6Source::Known(value) = attribute6 {
+                    self.values.current[6] = Some(value);
+                }
+                attribute6
+            }
+            None => {
+                // Not supplied: the bindings this item would have made are unknown from here on;
+                // the carried attribute-6 value stays as it is.
+                self.units_unknown = true;
+                Attribute6Source::None
+            }
+        };
+        if used != 0 && self.units_unknown {
+            return Err(MainDecline::new(
+                R::TexturedMaterial,
+                format!("fragment samples units {used:#06x}; texture sources not supplied"),
+            ));
+        }
 
-        // Shader controls for an untextured item (`scene-plan.md` §6) and its raster state
-        // (§5 step 9).
+        // Shader controls for the sampled units (`scene-plan.md` §6), the raster state (§5 step
+        // 9) and the textures every draw of the item uses (§8 step 6; the units do not change
+        // between partitions).
         let controls = scene_plan::shader_controls(
             &self.pipeline,
             &self.units,
-            0,
+            used,
             self.window.sample_grid,
             self.source_colour_format(),
             self.window.alpha_window_tail,
             0,
             &alpha_reference,
         )
-        .or_decline(R::Programs)?;
+        .map_err(controls_decline)?;
         let raster = complete_raster(&self.pipeline)?;
+        let item_textures = self.item_textures(builder, used)?;
 
         let chain = partition_chain(memory, first, self.window.budgets.partitions)
             .or_decline(R::Geometry)?;
@@ -1304,6 +1746,8 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
                     technique: &technique,
                     controls: &controls,
                     raster,
+                    textures: &item_textures,
+                    attribute6,
                 },
             )
             .map_err(|d| d.at_partition(ordinal))?;
@@ -1433,6 +1877,18 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
         let array_mask = effective_array_mask(&draw).or_decline(R::VertexInputs)?;
         let mut shader_controls = d.controls.controls.clone();
         shader_controls.enabled_arrays = array_mask;
+        // Attribute 6 (`scene-plan.md` §8 step 2): a stream source without array 6 leaves the
+        // compile view's current value unknown; the carried value is not changed. Reduced
+        // fidelity is off, so the default never applies.
+        let mut current = self.values.current;
+        current[6] = attribute6_view(
+            current[6],
+            d.attribute6,
+            array_mask & (1 << 6) != 0,
+            false,
+            false,
+        )
+        .0;
         let (scale, offset) = shader_viewport(&self.main_viewport);
         let pair = self
             .compiler
@@ -1444,7 +1900,7 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
                     vertex_bank: (0..512).map(|r| self.values.bank.row(r)).collect(),
                     viewport_scale: scale,
                     viewport_offset: offset,
-                    current: self.values.current,
+                    current,
                     fragment_writes: self.values.fragment_writes.clone(),
                     alpha_window: d.controls.alpha_constant,
                 },
@@ -1476,10 +1932,19 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
                 reserved: 0,
             })
             .collect();
+        let sampled: Vec<SampledUnit> = d
+            .textures
+            .iter()
+            .map(|t| SampledUnit {
+                unit: t.unit,
+                format: t.format,
+                dimension: t.dimension,
+            })
+            .collect();
         let pipeline = add_pipeline(
             builder,
             &pair,
-            &[],
+            &sampled,
             packed.stride,
             attributes,
             (
@@ -1491,6 +1956,16 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
         let vb = builder.add_buffer(OwnedBuffer::Bytes(packed.vertices.clone()));
         let ib = builder.add_buffer(OwnedBuffer::Bytes(ne(&packed.indices)));
         let buffers = uniforms(builder, &pair);
+        // Views and native samplers, de-duplicated by the packet (`scene-plan.md` §8 step 6).
+        let textures = d
+            .textures
+            .iter()
+            .map(|t| {
+                let view = builder.add_view(t.view, t.dimension);
+                let sampler = builder.add_sampler(t.sampler);
+                (1, t.unit, t.unit, view, sampler)
+            })
+            .collect();
         assembler
             .add_draw(OwnedDraw {
                 source_item: d.item as u64,
@@ -1501,7 +1976,7 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
                 vertices: (vb, 0, packed.vertices.len() as u64),
                 indices: (ib, 0, 4 * packed.indices.len() as u64),
                 buffers,
-                textures: Vec::new(),
+                textures,
             })
             .or_decline(R::Packet)
     }
@@ -1714,6 +2189,8 @@ struct PartitionDraw<'a> {
     technique: &'a TechniqueSource,
     controls: &'a scene_plan::ControlsWithAlpha,
     raster: RasterState,
+    textures: &'a [ItemTexture],
+    attribute6: Attribute6Source,
 }
 
 #[cfg(test)]
@@ -1731,6 +2208,30 @@ mod tests {
             decline.to_string(),
             "Main declined (Geometry, item 5, partition 2): semantic 1"
         );
+    }
+
+    #[test]
+    fn texture_formats_follow_the_planner_list() {
+        // `scene-plan.md` §8 step 6: RGBA8 1, R8 4 … RG16F 14; nothing else is sampled.
+        for code in [1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14] {
+            assert_eq!(sampled_format(code).map(|f| f as u32), Some(code));
+        }
+        for code in [0, 2, 3, 15, 16, 17] {
+            assert_eq!(sampled_format(code), None);
+        }
+        assert!([2, 15, 16].iter().all(|&c| is_depth_packet_format(c)));
+        // Depth descriptor formats are 0x90..=0x93 without the linear (0x20) and unnormalised
+        // (0x40) bits.
+        let words = |format: u32| [0, 0x0001_0021 | (format << 8), 0, 0, 0, 0, 0, 0];
+        assert!(is_depth_descriptor(&words(0x92)));
+        assert!(is_depth_descriptor(&words(0xb0)));
+        assert!(is_depth_descriptor(&words(0xd3)));
+        assert!(!is_depth_descriptor(&words(0x85)));
+        assert!(!is_depth_descriptor(&words(0x94)));
+        // An image no draw may sample never resolves.
+        let image = |format| OwnedImage::attachment(format, 8, 8);
+        let images = packet_images(&[image(1), image(15)]);
+        assert_eq!((images[0].samples, images[1].samples), (1, 0));
     }
 
     #[test]
