@@ -11,7 +11,7 @@ it reads at run time and CMake options it reads at configure time. This page lis
 mag-recomp sets, with the value, the platforms, the file that sets it, the reason and how to turn
 it off for a comparison. It applies to the runtime pinned in
 [`profiles/framework.json`](../profiles/framework.json) (`mag-recomp/runtime-2026.11.27-depthsnap`, `e01945ed`);
-retail 2.12 builds use the `runtime-v212` source commit (`ec154993`, [v212-reviewed-runtime.md](v212-reviewed-runtime.md)).
+retail 2.12 builds use the `runtime-v212` source commit (`3da18cab`, [v212-reviewed-runtime.md](v212-reviewed-runtime.md)).
 
 `tools/check_ps3recomp_flags.py` extracts the switches from the sources and fails when this page
 is missing one, lists one nothing sets any more, or gives a value or file the sources no longer
@@ -171,7 +171,7 @@ variables, so it reaches a packaged engine.
 
 ### Retail 2.12 A/B switches mag-recomp does not set
 
-The `runtime-v212` pin (`ec154993`) adds opt-in runtime switches for pricing two retail 2.12
+The `runtime-v212` pin (`3da18cab`) adds opt-in runtime switches for pricing two retail 2.12
 costs: the semaphore wait `GCM_SEMA_ACQUIRE=1` adds, and the SPU Edge MLAA jobs it waits for
 (fork [#213](https://github.com/tekulvw/ps3recomp/pull/213) and
 [#214](https://github.com/tekulvw/ps3recomp/pull/214)), and two audio switches for the
@@ -257,6 +257,39 @@ and macOS set `SPURS_JOB_FAST=1` ([compiled defaults](#compiled-runtime-defaults
   takes the line only when a writer owns it or its count moves, so SPU `PUTLLC`s and PPU stores no
   longer wait or fail for PPU loads. It reaches only an engine started with it in its own
   environment (the supervisor clears `PS3RECOMP_` variables).
+
+Fork [#224](https://github.com/tekulvw/ps3recomp/pull/224) scales the VMX int/float conversions
+(`vcfux`, `vcfsx`, `vctsxs`, `vctuxs`) with the runtime's own `vmx_ldexpf` instead of the C
+library's `ldexpf`, whose FP-status save and restore showed on the 2.12 main thread. The result
+is bit-identical to the library for every input, so it has no switch and is active in every 2.12
+build at this pin. Forks [#225](https://github.com/tekulvw/ps3recomp/pull/225),
+[#226](https://github.com/tekulvw/ps3recomp/pull/226) and
+[#227](https://github.com/tekulvw/ps3recomp/pull/227) add the opt-in switches below. All are off
+by default and mag-recomp sets none of them; each needs a measured A/B before it becomes a 2.12
+default. Their names avoid the prefixes the packaged Windows supervisor clears, so they reach a
+packaged Windows engine.
+
+- `LWMUTEX_FAST=1`: `sys_lwmutex` locks and unlocks with an atomic state word, with no kernel
+  call when the mutex is uncontended; a contended lock sleeps on the slot's semaphore. Owner
+  stamps, recursion, unlock from any thread, timeouts and errors are unchanged. Unlike the default,
+  an unlock no longer hands the mutex straight to a sleeping waiter, so a running thread can take
+  it first.
+- `LWMUTEX_SPIN=<n>`: with `LWMUTEX_FAST=1`, a contended lock spins up to `n` pause iterations
+  (default 0, at most 1,000,000) for the mutex to come free before it sleeps.
+- `LWMUTEX_STATS=1`: an `[lwmutex-stats]` line every 5 s with how many acquires were fast, spun
+  or blocked, and the timeouts and wakes, for pricing the contention in an A/B.
+- `USLEEP_TSC=1`: Windows on x86-64 with an invariant TSC only. A sub-millisecond
+  `sys_timer_usleep` still sets its deadline from `QueryPerformanceCounter`, then waits on the
+  TSC, calibrated against QPC, instead of reading QPC on every pass. Other CPUs log that they keep
+  QPC. It makes each pass of the poll cheaper, not shorter.
+- `PAD_FILE_POLL_MS=<n>`: **lab mailboxes only.** With `PAD_FILE` set (the
+  [owned controller harness](#owned-212-controller-harness)), the pad mailbox is opened at most once
+  every `n` ms instead of on every pad read; a press can wait up to `n` ms longer. Default 0, every
+  read. Player sessions do not set `PAD_FILE`.
+- `OSK_NATIVE_CONTROL_IDLE_SKIP=1`: **lab mailboxes only.** With `OSK_NATIVE_CONTROL_FILE` set, the
+  dialog mailbox is read only while a native dialog is loading or open, not on every sysutil
+  callback check. A command left while no dialog is open is consumed, and rejected as stale, at
+  the next dialog's first tick.
 
 The runtime's own description of these switches is in its `docs/GCM_SEMAPHORE_ACQUIRE.md`,
 `docs/SPURS_NATIVE_WWSJM.md`, `docs/audio-pacing.md` and `docs/SPURS_JOB_LATENCY.md`.
