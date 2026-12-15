@@ -58,13 +58,29 @@ uint32_t marker_base(uint64_t toc){const uint64_t a=uint64_t(int64_t(toc)+S.mark
 // The seam trace (mag_render_seam_trace.h): each cohort seam's return address, r1-r7 and, at a
 // submission, r14-r31.
 bool seam_trace_enabled()noexcept{return mag_render_seam_trace_enabled();}
+// Records per role: more for the roles that run several times per update.
+unsigned seam_trace_cap(MagRenderCohortRole role)noexcept{
+ using R=MagRenderCohortRole;return role==R::Submit||role==R::Allocate||role==R::Barrier||role==R::Join?256:32;}
+void seam_trace_callee_saved(unsigned r,const ppu_context*c)noexcept;
 void seam_trace(MagRenderCohortRole role,const ppu_context*c)noexcept{
  static std::atomic<unsigned> counts[16]{};const unsigned r=unsigned(role);
- if(!seam_trace_enabled()||!c||r>=16||counts[r].fetch_add(1,std::memory_order_relaxed)>=32)return;
+ if(!seam_trace_enabled()||!c||r>=16||counts[r].fetch_add(1,std::memory_order_relaxed)>=seam_trace_cap(role))return;
  std::fprintf(stderr,"[mag-render-seam] role=%u lr=0x%llx r1=0x%llx r2=0x%llx r3=0x%llx r4=0x%llx r5=0x%llx r6=0x%llx r7=0x%llx\n",r,
   (unsigned long long)c->lr,(unsigned long long)c->gpr[1],(unsigned long long)c->gpr[2],(unsigned long long)c->gpr[3],
   (unsigned long long)c->gpr[4],(unsigned long long)c->gpr[5],(unsigned long long)c->gpr[6],(unsigned long long)c->gpr[7]);
  if(role!=MagRenderCohortRole::Submit)return;
+ seam_trace_callee_saved(r,c);
+}
+// At a seam's return: r3 as the call left it and, for a submission, the job's type and ticket.
+void seam_trace_exit(MagRenderCohortRole role,uint64_t caller,const ppu_context*c,uint64_t job)noexcept{
+ static std::atomic<unsigned> counts[16]{};const unsigned r=unsigned(role);
+ if(!seam_trace_enabled()||!c||r>=16||counts[r].fetch_add(1,std::memory_order_relaxed)>=seam_trace_cap(role))return;
+ uint32_t type=0,ticket=0;const bool submission=role==MagRenderCohortRole::Submit&&job<=UINT32_MAX&&range(job,0x2a8);
+ if(submission){type=vm_read32(job+0x288);ticket=vm_read16(job+0x2a0);}
+ std::fprintf(stderr,"[mag-render-seam] exit role=%u lr=0x%llx r1=0x%llx r3=0x%llx job=0x%llx type=0x%x ticket=%u\n",r,
+  (unsigned long long)caller,(unsigned long long)c->gpr[1],(unsigned long long)c->gpr[3],(unsigned long long)(submission?job:0),type,ticket);
+}
+void seam_trace_callee_saved(unsigned r,const ppu_context*c)noexcept{
  char line[512];int n=std::snprintf(line,sizeof line,"[mag-render-seam] role=%u lr=0x%llx callee-saved",r,(unsigned long long)c->lr);
  for(unsigned i=14;i<32&&n>0&&unsigned(n)<sizeof line;++i)n+=std::snprintf(line+n,sizeof line-n," r%u=0x%llx",i,(unsigned long long)c->gpr[i]);
  std::fprintf(stderr,"%s\n",line);
@@ -399,6 +415,7 @@ struct MagRenderCohortScope::Impl {
   if(role==MagRenderCohortRole::Submit&&caller==S.flush_submit_lr){if(S.flush_main_type&&args[3]==S.flush_main_type)capture(c);else if(S.flush_depth_type&&args[3]==S.flush_depth_type)capture_depth(c);}
  }
  ~Impl(){try{
+  if(c)seam_trace_exit(role,caller,c,args[4]);
   if(!c||!vm)return;std::lock_guard lock(mutex);
   if(vm!=stats.vm)return;
   const bool normal=exceptions==std::uncaught_exceptions()&&owner_id==c->thread_id&&host==std::this_thread::get_id();
