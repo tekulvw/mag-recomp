@@ -16,7 +16,9 @@
 //!    Inputs whose 2.12 location is not established are explicit ([`V212FrameInputs`]); while
 //!    one is absent the window declines with a named reason instead of guessing a v1.0 location.
 //!    The inherited state is a prediction ([`V212FrameInputs::inherited`]) that the host
-//!    verifies at the boundary ([`verify_inherited`]) before it commits the packet.
+//!    verifies at the boundary ([`verify_inherited`]) before it commits the packet. The
+//!    producer-generation flag comes from the copied renderer, and the colour-target selector
+//!    from the prediction.
 //! 5. [`build_v212_main`]: the four steps, then `main_packet::build_main_packet`, and the
 //!    surfaces the packet imports ([`V212Targets`]). A cohort copied before Main's sort jobs are
 //!    known to have completed is checked and then declined
@@ -691,6 +693,14 @@ pub fn copy_setup(
 
 /// The inputs of a [`MainWindow`] that are not read from the copy. Those whose 2.12 location is
 /// not established are options or flags: the window declines while one is absent.
+///
+/// Two invocation values are not inputs here, because the window reads them
+/// (`docs/render-frontend/retail-v2.12.md`, "Main's invocation values"):
+///
+/// - the producer-generation flag, which the planner reads from the copied renderer's selection
+///   controls (`producers::GenerationSource::RendererSelection`);
+/// - the colour-target selector, which is the prediction's (`InheritedMainState::colour_target`,
+///   method `0x220` of the boundary snapshot), checked at the boundary with the rest of it.
 pub struct V212FrameInputs<'a> {
     /// The TOC the producer inputs are read from, with the 2.12 producer layout
     /// (`producers::RETAIL_V212`, whose `toc` is the executable's).
@@ -701,9 +711,10 @@ pub struct V212FrameInputs<'a> {
     pub inherited: Option<InheritedMainState>,
     pub address_map: &'a dyn RsxAddressMap,
     pub sample_grid: (u32, u32),
+    /// The Main target index `k` (`main-producer-inputs.md`, "Invocation values"). The 2.12
+    /// Main phase generates the producer banks for the current index, which it sets to 0 just
+    /// before, so the host passes 0.
     pub target_index: u32,
-    pub colour_target: Option<u32>,
-    pub generation: Option<u32>,
     pub alpha_window_tail: [u32; 3],
     pub budgets: MainBudgets,
 }
@@ -746,8 +757,11 @@ pub fn main_window<'a>(
         address_map: inputs.address_map,
         sample_grid: inputs.sample_grid,
         target_index: inputs.target_index,
-        colour_target: inputs.colour_target,
-        generation: inputs.generation,
+        // In effect where Main's stream begins: Main's stream never writes it, and neither does
+        // the game's surface setting (retail-v2.12.md, "Main's invocation values").
+        colour_target: Some(inherited.colour_target),
+        // Read from the copied renderer by the planner (`GenerationSource::RendererSelection`).
+        generation: None,
         alpha_window_tail: inputs.alpha_window_tail,
         budgets: inputs.budgets,
     })
@@ -775,15 +789,17 @@ pub fn decode_boundary(values: &[u32]) -> Result<InheritedMainState, SnapshotErr
 }
 
 /// Checks the state observed at the boundary (`values`, as [`decode_boundary`] takes them)
-/// against the prediction a packet was planned with. The plan used the decoded pipeline state
-/// and the sixteen texture units, so those must be equal; the other snapshot words are not
-/// compared.
+/// against the prediction a packet was planned with. The plan used the decoded pipeline state,
+/// the sixteen texture units and the colour-target selector, so those must be equal; the other
+/// snapshot words (the vertex bases and the blend constant) are not compared.
 pub fn verify_inherited(
     predicted: &InheritedMainState,
     values: &[u32],
 ) -> Result<(), InheritedCheck> {
     let observed = decode_boundary(values).map_err(InheritedCheck::Unreadable)?;
-    if observed.pipeline != predicted.pipeline || observed.texture_units != predicted.texture_units
+    if observed.pipeline != predicted.pipeline
+        || observed.texture_units != predicted.texture_units
+        || observed.colour_target != predicted.colour_target
     {
         return Err(InheritedCheck::Mismatch);
     }

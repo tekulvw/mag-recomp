@@ -33,7 +33,7 @@ use mag_render_behavior::pass_layout::{
     PassLayout, RETAIL_V1 as PASS_V1, RETAIL_V212 as PASS_V212,
 };
 use mag_render_behavior::producers::{
-    ProducerLayout, RETAIL_V1, RETAIL_V212, RendererObject, acquire, renderer,
+    GenerationSource, ProducerLayout, RETAIL_V1, RETAIL_V212, RendererObject, acquire, renderer,
 };
 use mag_render_behavior::program_compilation::{
     CompileError, FragmentTranslation, NativeProgram, ProgramCompiler, ProgramTranslator,
@@ -753,7 +753,9 @@ fn window_with<'a>(
         sample_grid: (1, 1),
         target_index: 0,
         colour_target: Some(1),
-        generation: Some(1),
+        // Supplied on v1.0; 2.12 reads it from the renderer, whose selection controls are clear
+        // here, so it is enabled on both.
+        generation: (layout.generation == GenerationSource::Supplied).then_some(1),
         alpha_window_tail: [0; 3],
         budgets: MainBudgets::default(),
     }
@@ -1084,6 +1086,27 @@ fn one_main_frame_from_a_retail_v212_image() {
     assert_eq!(packet.builder.programs, reference.builder.programs);
     assert_eq!(item_draws(&packet.builder), item_draws(&reference.builder));
     validate(&packet.builder);
+
+    // 2.12 reads the generation flag from the renderer and refuses a supplied one.
+    let memory = SnapshotMemory(GuestSnapshot::new(BASE, &guest.0).unwrap());
+    let cohort = cohort(&SOURCE);
+    let map = address_map();
+    let mut supplied = window_with(&memory, &cohort, &map, SOURCE, &RETAIL_V212, &PASS_V1);
+    supplied.generation = Some(1);
+    let mut targets = targets;
+    let decline = build_main_packet(
+        &supplied,
+        &mut targets,
+        &mut ProgramCompiler::new(RsxTranslator, true),
+        &mut DeformationStore::new(),
+    )
+    .unwrap_err();
+    assert_eq!(decline.reason, MainDeclineReason::ProducerInputs);
+    assert!(
+        decline.detail.contains("generation flag"),
+        "{}",
+        decline.detail
+    );
 
     // Each build reads only its own layout: neither image is read through the other's.
     for (guest, layout) in [(&guest, &RETAIL_V1), (&build_guest(), &RETAIL_V212)] {

@@ -30,8 +30,11 @@
 //! (`producers::RETAIL_V212`), and the setup from the copied user block and pass record
 //! ([`crate::v212_main_window::copy_setup`]). The inherited state is the host's prediction: the
 //! boundary state it last observed ([`V212MainInput::inherited`], in the order of
-//! [`mag_render_adapter_v212_inherited_methods`]). The planner reads the pass record with the
-//! 2.12 pass layout (`pass_layout::RETAIL_V212`). Main's sort completion is not established
+//! [`mag_render_adapter_v212_inherited_methods`]). Its colour-target selector (method `0x220`) is
+//! the one Main's pass opens with, and the boundary check compares it too. The producer-generation
+//! flag is read from the copied renderer (`producers::GenerationSource::RendererSelection`), and
+//! the target index is 0. The planner reads the pass record with the 2.12 pass layout
+//! (`pass_layout::RETAIL_V212`). Main's sort completion is not established
 //! unless the host sets [`FLAG_SORT_COMPLETE`], which it does only after it has seen this
 //! update's sort tickets complete; otherwise the window declines with `SortUnconfirmed`. The
 //! surface identity is established: the targets read the renderer's surface table at
@@ -107,7 +110,8 @@ pub mod code {
     pub const BUSY: u32 = 4;
     /// The handle names no outstanding packet.
     pub const UNKNOWN_HANDLE: u32 = 5;
-    /// The observed boundary state differs from the prediction (pipeline or texture units).
+    /// The observed boundary state differs from the prediction (pipeline, texture units or
+    /// colour-target selector).
     pub const INHERITED_MISMATCH: u32 = 6;
     /// The observed boundary state, or the packet's prediction, is missing or does not decode.
     pub const INHERITED_UNREADABLE: u32 = 7;
@@ -507,9 +511,8 @@ fn prepare(
         inherited: inherited.and_then(|values| decode_boundary(values).ok()),
         address_map: &map,
         sample_grid: (1, 1),
+        // The 2.12 Main phase generates the producer banks for index 0.
         target_index: 0,
-        colour_target: None,
-        generation: None,
         alpha_window_tail: [0; 3],
         budgets: MainBudgets::default(),
     };

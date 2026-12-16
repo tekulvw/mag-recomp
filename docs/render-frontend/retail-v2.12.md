@@ -367,13 +367,14 @@ boundary, as the design asks ([design/main-cutover.md](design/main-cutover.md#pe
   counted with its status.
 - **Prediction.** The last snapshot read in the same VM is kept and passed to the next
   preparation as the prediction (`V212MainInput::inherited`). The window plans with its decoded
-  pipeline state and texture units. With no snapshot yet (the first owned update of a VM), the
+  pipeline state and texture units, and opens Main's pass with its colour-target selector
+  ("Main's invocation values"). With no snapshot yet (the first owned update of a VM), the
   window declines with `InheritedStateUnavailable`. The setup banks' own effects are not part of
   the prediction: the planner applies the initial banks' producers and the group transitions
   itself.
-- **Verification.** On arrival, the registers read there must decode to the same pipeline state
-  and the same sixteen texture units the packet was planned with. Words the plan does not use
-  (the vertex bases, the blend constant, the colour-target selector) are not compared. A
+- **Verification.** On arrival, the registers read there must decode to the same pipeline state,
+  the same sixteen texture units and the same colour-target selector the packet was planned with.
+  Words the plan does not use (the vertex bases, the blend constant) are not compared. A
   difference declines the position (`inherited_mismatch`); a failed read or a snapshot that does
   not decode declines it as well (`inherited_unreadable`).
 - **Measuring before any packet.** Each snapshot is also compared, the same way, with the
@@ -539,7 +540,7 @@ Four runs, each a Training session of a few minutes, then the same in 256-bot Do
 | 0, control | arm A | `MAG_RENDER_ADAPTER=1 MAG_RENDER_ADAPTER_SEAM_TRACE=1` | `cutover_off` equals `calls`; the game as before |
 | A, decision only | arm A | as 0, plus `MAG_RENDER_MAIN_CUTOVER=1` | `compiled_out` about once per update, every other decline near 0; the game as before |
 | B, empty Main | arm B | as A | `owned` about once per update, `jobs_returned` equal to it; no Main pass on screen; no hang |
-| C, with packet | arm C | as A | as B, and a `[mag-render-main-packet]` line after each counter line. Expected now: `sort=` mostly `confirmed`; `prepared=0`; `codes` at 30 (`InheritedStateUnavailable`) on the first owned update of a VM and mostly at 32 (`Packet`, packet reason 10 `Producer`: the window has no producer-generation flag, and the walk starts with the setup's initial producer events; reason 7 `Target` instead is a surface finding, see `[mag-render-main-surfaces]`) after it, each after a full cohort copy, and at 27 (`SortUnconfirmed`) for each update whose sort was not confirmed; another packet reason, or code 33, is a finding about the pass record ("The pass record") or a specification to re-verify; `items` the cohort size; `commits=0`. Any code from 16 to 26, or 28, is a finding about the cohort or setup inputs ("Assumptions a PC run could overturn"). `boundary` should count one read per owned update with no failures, and `boundary_compare` how often the state at Main's boundary repeats. `[mag-render-main-textures]`: `windows` near the owned count, `maps` equal to it on the local side (a smaller local count means the runtime served no local memory), and `uploaded=0` with no `declines` while windows stop before their items (reason 10) |
+| C, with packet | arm C | as A | as B, and a `[mag-render-main-packet]` line after each counter line. Expected now: `sort=` mostly `confirmed`; `prepared=0`; `codes` at 30 (`InheritedStateUnavailable`) on the first owned update of a VM and mostly at 32 (`Packet`, packet reason 8 `UnsupportedProducerEvent`: the window reads an enabled producer-generation flag, runs the stencil mask and stops at the lighting producer, "The producers the builder does not run"; reason 10 `Producer` instead is the stencil mask declining, reason 30 `Packet` a colour-target selector other than 1, reason 1 `ProducerInputs` a renderer or selection read that failed, and reason 7 `Target` a surface finding, see `[mag-render-main-surfaces]`) after it, each after a full cohort copy, and at 27 (`SortUnconfirmed`) for each update whose sort was not confirmed; another packet reason, or code 33, is a finding about the pass record ("The pass record") or a specification to re-verify; `items` the cohort size; `commits=0`. Any code from 16 to 26, or 28, is a finding about the cohort or setup inputs ("Assumptions a PC run could overturn"). `boundary` should count one read per owned update with no failures, and `boundary_compare` how often the state at Main's boundary repeats. `[mag-render-main-textures]`: `windows` near the owned count, `maps` equal to it on the local side (a smaller local count means the runtime served no local memory), and `uploaded=0` with no `declines` while windows stop before their items (reason 8). `inherited=mismatch` now also counts a colour-target selector that changed between the prediction and the boundary |
 
 Collect from each run:
 - the `[mag-render-main-submission]` lines, and the `[mag-render-seam]` and
@@ -680,6 +681,26 @@ Domination only, and no recording shows the job's own reads of the record:
     output on in every recorded Main run. Another value is planned as read, but no recording has
     shown its stream. Overturned: frame dumps differ in stencil or sRGB state.
 
+Main's invocation values ("Main's invocation values") rest on these:
+
+23. **The renderer's selection controls at the flush submission are the ones the banks were
+    generated with.** The window reads `+0x3174` and `+0x317C` when the submission is held, after
+    the generator ran. Overturned: a seam trace of the generator's flag (the low byte of r6 at the
+    call into `0x001BD278`) that differs from the window's reading in the same update; or
+    `SetupRecordUnqualified` (28) windows with lists disabled while the flag the window reads is
+    enabled.
+24. **Nothing between Main's opening and its draws changes the colour-target selector.** Main's
+    streams do not write it, and the game's surface setting does not; a setup bank could, but
+    bank contents are not in the recordings. Overturned: committed packets whose colour output is
+    missing or lands in the wrong target in frame dumps, while the boundary confirmed the
+    prediction.
+25. **The selector repeats from one update to the next,** like the rest of the prediction (item
+    16). Overturned: `inherited=mismatch` counts that appear only now that the selector is
+    compared (a mismatch the previous rule would have accepted).
+26. **Main's target index is 0.** The Main phase sets it just before generating the banks.
+    Overturned: `Packet`/`Target` declines, or a packet drawing into the other index's target in
+    frame dumps.
+
 ## The 2.12 Main window
 
 Stage 1 copies Main's sources at the flush submission, while the submission holds the frame
@@ -815,6 +836,30 @@ input. The fields the 2.12 Main path does not read are not established: v1.0 `+0
 (2.12 `+0x108..+0x110`) and `+0x21C`, which only the v1.0 adapter's texture capture reads; on 2.12
 the item texture sources come from [material-textures.md](behavior/material-textures.md) instead.
 
+### Main's invocation values
+
+Besides its sources, a Main invocation has two values of its own
+([behavior/main-producer-inputs.md](behavior/main-producer-inputs.md), "Invocation values"): the
+producer-generation flag ([behavior/main-effects.md](behavior/main-effects.md), "Generation
+guard") and the target index `k`. Main's pass also needs the colour-target selector in effect
+(main-effects.md, "Supplied associations"). On v1.0 all three are observed values. On 2.12 the
+window reads them; none is a host input:
+
+| Value | 2.12 source | Evidence |
+|---|---|---|
+| Producer-generation flag | the copied renderer: 1 when its role-forcing word `+0x3174` is zero or its word `+0x317C` is nonzero, otherwise 0 (`producers::GenerationSource::RendererSelection`, `RendererObject::selection_generation_flag`). The planner refuses a flag a caller supplies for 2.12 | lift: the Main phase's preparation `0x001B3114`, called from `0x001B7DDC` just before the Main phase `0x001B7518` (whose root call at `0x001B7A88` submits the flush), forms the value from those two words of the renderer it works on and passes its low byte to the bank generator `0x001BD278`. The generator runs the per-bank producer dispatch `0x001BCD7C` for each of the seventeen setup banks; with the value 0, banks 0 to 11 get no producer work. Neither word is written between there and the flush submission: their only writers are setters (`0x0021A880`, `0x0021AAF8`) that neither the preparation nor the Main phase reaches. Recordings: lists were enabled in all 48 Main runs, and the Main phase enables the lists exactly when `+0x3174` is zero (its other operand is the constant 0), so role forcing was off and the flag enabled in every recorded run |
+| Target index `k` | 0 (`V212FrameInputs::target_index`, which the C ABI sets) | lift: just before the bank generator, the preparation makes the index-0 record current (role 1 when bank zero is enabled and role forcing is off, otherwise role 2; the record `select(0, 1)` names either way), stores index 0 at renderer `+0x2FB0`, and asks the generator for the current index, which it then reads from `+0x2FB0` |
+| Colour-target selector | the predicted boundary state's method `0x220` (`InheritedMainState::colour_target`), checked at the boundary with the pipeline state and the texture units ("The inherited state") | recordings: none of the 48 Main streams writes method `0x220`. Lift: the game's surface setting (`0x001AED48`, through the GCM surface writer `0x0077CA68`) writes the clip, format, pitches and offsets, window offset, shader window, DMA contexts, anti-aliasing control and scissor, never the colour target. The only writer of that method is a graphics-library routine (`0x0077C90C`), reached from renderer functions (`0x001B2624`, `0x001B3B5C`) that neither the preparation, the bank generator nor the Main phase reaches by direct calls. So nothing between Main's opening and its draws is known to change it; a setup bank that did would be visible only in bank contents |
+
+The selector is the only value Main's pass opening needs from it: colour target A (1) opens, any
+other selector declines with the builder's `Packet` (packet reason 30,
+`Unsupported("colour target")`).
+
+A disabled flag does not reach the planner on 2.12 in a consistent guest: it needs role forcing
+on and `+0x317C` clear, and with role forcing on the Main phase disables the lists, which the window
+declines as `SetupRecordUnqualified` ("Main's setup on 2.12"). So every window that reaches the
+planner plans with the flag enabled, and its walk starts with the initial producers.
+
 ### Not established: named declines
 
 | Input | Decline | Why |
@@ -822,8 +867,7 @@ the item texture sources come from [material-textures.md](behavior/material-text
 | Main's sort completion | `SortUnconfirmed` | the sort jobs write the lists and the marker block. The Main phase orders them before the flush job only inside the job queue (its barrier), so at the submission they may still run. The packet arm's host sets `FLAG_SORT_COMPLETE` only after it has seen this update's four sort tickets complete ("Main's sort completion"). Otherwise the cohort is copied and checked, then the window declines |
 | Setup sources with a value 2.12 was not observed with | `SetupRecordUnqualified` | lists disabled, a nonzero depth control, or a reference that is unresolved, zero, unaligned or outside IO memory ("Main's setup on 2.12") |
 | Inherited pipeline state and texture units | `InheritedStateUnavailable` | the host gives no prediction until it has read a boundary in the VM ("The inherited state"); a prediction that does not decode is none |
-| The producer-generation flag | `Packet` with the builder's `Producer` (`GenerationFlag`) | the flag says whether the game generates the initial producer banks for this Main ([main-effects.md](behavior/main-effects.md), "Generation guard"); its 2.12 source is not established, so the window has none. A 2.12 setup resolves all three initial references, so the walk starts with their producer events and the first one declines, before the Main pass opens or any item is prepared |
-| The colour-target selector | `Packet` with the builder's `Packet` (`ColourTarget`) | its 2.12 source is not established; the Main pass cannot open without it |
+| The lighting producer | `Packet` with the builder's `UnsupportedProducerEvent` (`initial slot 1 routes to Lighting`) | the flag is enabled ("Main's invocation values") and a 2.12 setup resolves all three initial references, so the walk starts with the initial producers. The stencil mask runs; the second initial event routes to the lighting producer, which the builder does not run, before the Main pass opens or any item is prepared ("The producers the builder does not run") |
 | The finish's producers | `Packet` with the builder's `UnsupportedProducerEvent` (`Group13 … in the finish`) | a 2.12 setup resolves the group-13 and group-15 references, so the finish raises the fog producer (and the group-15 ones after it), which the builder does not run |
 
 Asset textures are no longer a decline of their own: the window uploads them ("Asset textures").
@@ -834,25 +878,59 @@ object, for example) decline with `TextureSources` (15).
 
 So on 2.12 a window that copies its cohort declines at `SortUnconfirmed` when its sort was not
 confirmed, and at `InheritedStateUnavailable` on a VM's first owned update. Otherwise it reaches the
-planner, which reads the pass record with the 2.12 layout ("The pass record") and then its targets;
-the surfaces are established ("Surface identities"). The next decline expected there is `Packet`
-(32) with the builder's `Producer` (packet reason 10), at the first initial producer event. The
-ladder after it, each step reached only once the one before is established:
+planner, which reads the pass record with the 2.12 layout ("The pass record"), its invocation
+values ("Main's invocation values") and then its targets; the surfaces are established ("Surface
+identities"). The ladder from there, each step reached only once the one before is passed:
 
-1. reason 10 `Producer` (`GenerationFlag`): no generation flag. With an enabled flag the second
-   initial event routes to the lighting producer instead, reason 8 `UnsupportedProducerEvent`;
-   a disabled flag makes the initial events do nothing;
-2. reason 30 `Packet` (`ColourTarget`): no colour-target selector, at the Main pass's opening;
-3. the items, with their textures uploaded; a texture that cannot be uploaded is reason 17, named
+1. *passed:* reason 10 `Producer` (`GenerationFlag`), which a window without a flag hit at the
+   first initial event. The flag is read from the renderer now;
+2. the stencil-mask producer (initial slot 0), when bank zero is enabled and its programs are
+   registered: it runs, or declines with reason 10 and its own error;
+3. reason 8 `UnsupportedProducerEvent` (`initial slot 1 routes to Lighting`): the lighting
+   producer, which the builder does not run. **This is the next decline of a real 2.12 window;**
+4. *passed once the producers before it run:* reason 30 `Packet` (`ColourTarget`), which a window
+   without a selector hit at the Main pass's opening. The selector is the prediction's now, and
+   anything but colour target A still declines there;
+5. the items, with their textures uploaded; a texture that cannot be uploaded is reason 17, named
    in `[mag-render-main-textures]`;
-4. reason 8 `UnsupportedProducerEvent` (`Group13 … in the finish`): the finish's producers.
+6. reason 8 `UnsupportedProducerEvent` (`Group13 … in the finish`): the finish's producers.
 
 The synthetic tests run that ladder over one generated 2.12 image
-(`crates/mag-render-adapter-scene/tests/v212_main_packet.rs`): with a disabled flag and a colour
-target, the whole window uploads a DXT1, a DXT5 and a cube texture from local memory, keeps a
-render-target texture imported, and declines in the finish; with the finish references cleared,
-the same window plans a packet the native validator accepts. The planned packet, its imports and
+(`crates/mag-render-adapter-scene/tests/v212_main_packet.rs`). With role forcing off, as recorded,
+the window reads an enabled flag, runs the stencil mask and declines at the lighting producer, before
+any item. With role forcing on and `+0x317C` clear the flag is disabled (an image the game would not
+plan, see above): the whole window then uploads a DXT1, a DXT5 and a cube texture from local
+memory, keeps a render-target texture imported, and declines in the finish; with the finish
+references cleared, the same window plans a packet the native validator accepts; and a predicted
+selector other than 1 declines at the Main pass's opening. The planned packet, its imports and
 the commit are also exercised by `v212_main_window.rs` and `v212_main_targets.rs`.
+
+### The producers the builder does not run
+
+The lighting (initial slot 1), fog (group 13), quincunx (group 15 slot 0) and downsample (group 15
+slot 1) producers are specified for v1.0 and implemented in `mag-render-behavior` (`lighting`,
+`fog`, `quincunx`, `downsample`), but the packet builder routes to them and declines. Three of them
+need what a packet cannot express yet:
+
+- **A colour image derived from a depth plane.** Lighting's unit 0 is the lighting source
+  descriptor at renderer `+0x3120` (bank zero enabled) or `+0x3140`, which is a packed alias of a
+  Z24S8 depth plane or a native depth descriptor (main-producer-inputs.md, "Depth classification
+  of the lighting source"). It binds to a colour image derived from that depth plane ("Producer
+  texture bindings"), and the derivation ("the existing depth-to-colour encoding") is not
+  specified, and no packet step makes such an image: an imported depth plane is a depth format,
+  which no draw may sample as colour. Fog binds the same source to its unit 1, and the downsample
+  samples it as its depth source, so all three wait for it.
+- **A colour snapshot** before fog's first draw, when its program samples unit 0 (main-fog.md,
+  "Scene-colour feedback"): a packet step that copies the current colour target into a packet
+  image.
+- **Fog's prepared rows** (main-fog-values.md, "Prepared rows"): seven rows the game computes from
+  an object whose 2.12 layout differs from v1.0's. They are not a window input yet; a window could
+  read them from the group-13 setup bank's own constant writes, once a bank's contents are known.
+
+The quincunx resolve needs none of these: it samples the current colour target and writes the
+partner role-2 target. A real window reaches it only after lighting and fog run.
+
+
 
 The producer inputs are established ("Producer inputs"): the window reads them with
 `producers::RETAIL_V212`, and the C ABI passes the engine TOC. `ProducerLayoutUnqualified` remains
@@ -972,9 +1050,9 @@ is at `renderer + 0x2C10 + 84·position`. A table anywhere else declines (`Table
   the table. Its colour plane is colour A of the record (offset `+0x20`, pitch `+0x10`, DMA
   `+0x30`, format bits 0 to 4 of `+0x0C`); its depth plane is the record's depth (offset `+0x40`,
   pitch `+0x44`, DMA `+0x48`, format bits 5 to 7). DMA `0xFEED0000` is local memory (key
-  location 0) and `0xFEED0001` main memory (1). The target index `k` is still a window input
-  (`V212FrameInputs::target_index`, 0 from the host): it is an invocation value on v1.0 too
-  ("Open questions" of that document).
+  location 0) and `0xFEED0001` main memory (1). The target index `k` is a window input
+  (`V212FrameInputs::target_index`): 0, which the Main phase sets just before it generates the
+  banks ("Main's invocation values").
 - **Binding.** Main's record must bind completely: its colour, and its depth (with stencil for
   Z24S8) when the record has one. Every other table record is bound when all its planes resolve,
   and left unbound, by name, otherwise; a producer that needs an unbound record then declines in
@@ -1079,3 +1157,8 @@ builder's `Target`; a texture's is the builder's `TextureImageUnavailable` once 
 6. **End-of-Main banks.** Done: the 2.12 terminal writes Main's closing state with the restore
    and end-of-Main banks in the recorded order, and the owned path passes them. Still open: a PC
    run of items 18–21 ("Assumptions a PC run could overturn"), and drawing the auxiliary records.
+7. **Main's invocation values.** Done: the window reads the producer-generation flag from the
+   renderer, takes the colour-target selector from the prediction and uses target index 0 ("Main's
+   invocation values"). Still open: a PC run of items 23–26.
+8. **The remaining producers.** A depth-derived colour image and a colour snapshot as packet steps,
+   and fog's prepared rows on 2.12 ("The producers the builder does not run").

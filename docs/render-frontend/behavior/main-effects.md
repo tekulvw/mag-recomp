@@ -148,7 +148,11 @@ Besides guest memory, the planner receives from its caller:
   surface. Otherwise the whole plan fails.
 - **The current Main surface**: the surface-record address the Main geometry currently renders to.
 - **The active colour-target selector** (RSX `SET_SURFACE_COLOR_TARGET` value currently in
-  effect). Only the value 1 (colour target A alone) is supported.
+  effect). Only the value 1 (colour target A alone) is supported. On retail 2.12 (lab only) it is
+  the value of method `0x220` in the state inherited from before Main: Main's own commands and the
+  game's surface setting never write it
+  ([../retail-v2.12.md](../retail-v2.12.md#mains-invocation-values)). A replacement that plans
+  with a predicted inherited state must confirm the selector with the rest of the prediction.
 - **Producer texture bindings**: at most 5 entries, each associating a guest texture descriptor
   (its guest address and its eight words) with a packet image, packet format and dimensions.
 - **The producer-generation flag** for this Main invocation (see "Generation guard").
@@ -185,6 +189,11 @@ The producer-generation flag says whether the game generates the initial produce
 Main invocation. Its low 8 bits non-zero means *enabled*. The flag must be supplied together with
 `R` and `T` that match the producer inputs and a non-zero source-window token; otherwise the plan
 fails.
+
+On retail 2.12 (lab only) the flag is not supplied: it is 1 when `u32 R+0x3174` is zero or
+`u32 R+0x317C` is non-zero, and 0 otherwise, read with the producer inputs
+([main-producer-inputs.md](main-producer-inputs.md), "Invocation values"). A supplied flag is then
+an error, so the plan has one source for it.
 
 When the flag is enabled, the current viewport is initialised to the jittered surface viewport of
 the current surface (`main-producer-inputs.md`, "Surface viewport").
@@ -499,10 +508,10 @@ Common fixture: `R = 0x30000`, `T = 0x20000`, `L = -0.75`, `H = 0.5`, `F = 2.5`,
 
 ## Open questions
 
-1. **Generation flag source.** The flag is currently obtained by observing a value the game
-   passes when it begins producer generation. The guest-memory datum it is derived from has not
-   been identified as a data fact. Until it is, the flag must come from an observer at that
-   point, and the replacement cannot compute it from memory alone.
+1. **Generation flag source.** On retail v1.0 the flag is currently obtained by observing a value
+   the game passes when it begins producer generation. The guest-memory datum it is derived from
+   has not been identified there. Until it is, a v1.0 flag must come from an observer at that
+   point. Retail 2.12 derives it from two renderer words ("Generation guard").
 2. **`T`.** The table-of-contents base is a property of the retail module; it is currently taken
    from the same observation. If it is constant for retail v1.0 it could be fixed in the build
    identity instead.

@@ -8,6 +8,13 @@
 //! surface table (unit 2, still imported) and a cube in local memory (unit 14, the producer
 //! binding from the item's lighting object `C`).
 //!
+//! The window's invocation values are read, not supplied: the producer-generation flag from the
+//! renderer's selection controls and the colour-target selector from the predicted boundary
+//! state (`retail-v2.12.md`, "Main's invocation values"). With role forcing off, as in every
+//! recorded run, the flag is enabled: the stencil-mask producer runs and the window declines at
+//! the lighting producer. With role forcing on and `+0x317C` clear, the flag is disabled and the
+//! initial producers do nothing.
+//!
 //! A 2.12 setup resolves all seventeen bank references, so its finish raises the group-13 and
 //! group-15 producers, which the builder does not run yet. The validated packet is therefore
 //! planned over the 2.12 window (`main_window` over the held copy) with those finish references
@@ -640,6 +647,8 @@ fn boundary() -> Vec<u32> {
         pairs.iter_mut().find(|(m, _)| *m == method).unwrap().1 = value;
     };
     for (method, value) in [
+        // Colour target A, the only selector a Main pass opens with.
+        (0x220, 1),
         (0x1834, 0x901),
         (0x1830, 0x405),
         (0x314, 0x0001_0001),
@@ -695,9 +704,8 @@ fn local_map() -> FixedAddressMap {
     }
 }
 
-/// The window's inputs with the colour target and the producer-generation flag supplied: the
-/// generation flag disabled, so the setup banks' producers do nothing (`main-effects.md`,
-/// "Generation guard"). The C ABI supplies neither yet.
+/// The window's inputs: everything the host passes. The generation flag and the colour target
+/// are read by the window itself.
 fn inputs(map: &FixedAddressMap) -> V212FrameInputs<'_> {
     V212FrameInputs {
         toc: Some(TOC),
@@ -705,11 +713,24 @@ fn inputs(map: &FixedAddressMap) -> V212FrameInputs<'_> {
         address_map: map,
         sample_grid: (1, 1),
         target_index: 0,
-        colour_target: Some(1),
-        generation: Some(0),
         alpha_window_tail: [0; 3],
         budgets: MainBudgets::default(),
     }
+}
+
+/// Role forcing on (`+0x3174`) with `+0x317C` clear: the 2.12 rule disables the producer-generation
+/// flag, so the setup banks' producers do nothing (`main-effects.md`, "Generation guard"). Every
+/// surface selection is forced to role 2, so Main draws into the role-2 record of index 0.
+fn without_generation(g: &mut Guest) {
+    g.u32(RENDERER + renderer::SELECTION_CONTROLS, 1);
+    g.u32(RENDERER + renderer::SELECTION_CONTROLS + 8, 0);
+}
+
+/// The guest with the generation flag disabled ([`without_generation`]).
+fn build_guest_without_generation() -> Guest {
+    let mut g = build_guest();
+    without_generation(&mut g);
+    g
 }
 
 type Decline = mag_render_adapter_scene::v212_main_window::V212MainDecline;
@@ -804,7 +825,7 @@ fn validate(builder: &SceneBuilder) {
 
 #[test]
 fn a_textured_window_uploads_its_asset_textures_and_validates() {
-    let guest = build_guest();
+    let guest = build_guest_without_generation();
     let map = local_map();
     let mut cache = TextureUploadCache::new(UploadLimits::default());
     let ((packet, imports), (declines, uploaded)) =
@@ -877,7 +898,7 @@ fn a_textured_window_uploads_its_asset_textures_and_validates() {
 fn the_whole_window_uploads_its_textures_then_declines_in_the_finish() {
     // With every setup reference resolved, as on 2.12, the finish raises the group-13 producer,
     // which the builder does not run: the window gets past its textures and declines there.
-    let guest = build_guest();
+    let guest = build_guest_without_generation();
     let map = local_map();
     let mut cache = TextureUploadCache::new(UploadLimits::default());
     let (built, (declines, uploaded)) = build(&guest, &inputs(&map), &mut cache);
@@ -897,7 +918,7 @@ fn the_whole_window_uploads_its_textures_then_declines_in_the_finish() {
 
 #[test]
 fn asset_textures_decline_by_name_without_a_map() {
-    let guest = build_guest();
+    let guest = build_guest_without_generation();
     // No local mapping: the asset textures cannot be read, and the window declines at the first.
     let map = FixedAddressMap::default();
     let mut cache = TextureUploadCache::new(UploadLimits::default());
@@ -932,40 +953,97 @@ fn asset_textures_decline_by_name_without_a_map() {
 }
 
 #[test]
-fn the_host_inputs_stop_the_window_before_its_textures() {
-    // With the inputs the C ABI gives today (no producer-generation flag, no colour target), the
-    // first producer event of the setup declines the window: the setup's initial references are
-    // all resolved on 2.12, so the walk starts with them, before any item is prepared.
-    let guest = build_guest();
+fn the_window_reads_its_generation_flag_and_colour_target() {
     let map = local_map();
     let mut cache = TextureUploadCache::new(UploadLimits::default());
-    let host = V212FrameInputs {
-        colour_target: None,
-        generation: None,
-        ..inputs(&map)
-    };
-    let (built, (declines, uploaded)) = build(&guest, &host, &mut cache);
+
+    // Role forcing off, as in every recorded run: the flag is enabled, so the walk starts with
+    // the initial producers. The stencil mask runs (bank zero is enabled and its programs are
+    // registered), and the second initial event routes to the lighting producer, which the
+    // builder does not run: the window declines there, before any item or texture.
+    let guest = build_guest();
+    let (built, (declines, uploaded)) = build(&guest, &inputs(&map), &mut cache);
     let decline = built.unwrap_err();
     assert_eq!(
         (decline.reason, decline.packet),
-        (D::Packet, Some(MainDeclineReason::Producer))
+        (D::Packet, Some(MainDeclineReason::UnsupportedProducerEvent))
     );
-    assert_eq!(packet_reason_code(MainDeclineReason::Producer), 10);
+    assert_eq!(
+        packet_reason_code(MainDeclineReason::UnsupportedProducerEvent),
+        8
+    );
+    assert!(decline.detail.contains("Lighting"), "{}", decline.detail);
+    assert!(declines.is_empty() && uploaded == 0);
+
+    // Role forcing on keeps the flag enabled while `+0x317C` is set. The stencil mask then
+    // samples the role-2 record of index 0, so its descriptor is the one written here.
+    let mut forced = build_guest();
+    without_generation(&mut forced);
+    forced.u32(RENDERER + renderer::SELECTION_CONTROLS + 8, 1);
+    let sampled = table_position(2, 0) as u32;
+    forced.words(
+        RENDERER + renderer::SURFACE_DESCRIPTORS + 32 * sampled,
+        &descriptor(colour_offset(sampled), 0x85, false, (W, H), 4 * W),
+    );
+    let (built, _) = build(&forced, &inputs(&map), &mut cache);
+    let decline = built.unwrap_err();
+    assert!(decline.detail.contains("Lighting"), "{decline:?}");
+
+    // With it clear the flag is disabled: the initial events do nothing, and the Main pass opens
+    // with the predicted boundary's colour-target selector. Any selector but colour target A
+    // declines there (packet reason 30), before the first draw.
+    let guest = build_guest_without_generation();
+    for selector in [0, 2, 0x13] {
+        let mut values = boundary();
+        let at = inherited_snapshot_methods()
+            .iter()
+            .position(|m| *m == 0x220)
+            .unwrap();
+        values[at] = selector;
+        let predicted = decode_boundary(&values).unwrap();
+        assert_eq!(predicted.colour_target, selector);
+        let host = V212FrameInputs {
+            inherited: Some(predicted),
+            ..inputs(&map)
+        };
+        let (built, _) = build(&guest, &host, &mut cache);
+        let decline = built.unwrap_err();
+        assert_eq!(
+            (decline.reason, decline.packet),
+            (D::Packet, Some(MainDeclineReason::Packet)),
+            "selector {selector:#x}"
+        );
+        assert!(
+            decline.detail.contains("colour target"),
+            "{}",
+            decline.detail
+        );
+        assert_eq!(packet_reason_code(MainDeclineReason::Packet), 30);
+    }
+
+    // A 2.12 window reads the flag: one supplied by a caller is refused rather than preferred.
+    let budgets = V212CopyBudgets::default();
+    let copy = HeldCopy::new(&guest, budgets.copy_bytes);
+    let cohort = copy_cohort(&copy, &SUBMISSION, &budgets).unwrap();
+    let (_, record) = copy_setup(&copy, &SUBMISSION, &cohort).unwrap();
+    let inputs = inputs(&map);
+    let mut window = main_window(&copy, &cohort, &IDENTITY, record, &inputs).unwrap();
+    assert_eq!(window.colour_target, Some(1));
+    window.generation = Some(1);
+    let mut host = resolve;
+    let decline = build_main_packet(
+        &window,
+        &mut V212Surfaces::retail_v212(Some(&mut host)),
+        &mut ProgramCompiler::new(RsxTranslator, true),
+        &mut DeformationStore::new(),
+    )
+    .unwrap_err();
+    assert_eq!(decline.reason, MainDeclineReason::ProducerInputs);
     assert!(
-        decline.detail.contains("GenerationFlag"),
+        decline.detail.contains("generation flag"),
         "{}",
         decline.detail
     );
-    assert!(declines.is_empty() && uploaded == 0);
-    // With the generation flag but no colour target, the Main pass does not open.
-    let host = V212FrameInputs {
-        colour_target: None,
-        ..inputs(&map)
-    };
-    let (built, _) = build(&guest, &host, &mut cache);
-    let decline = built.unwrap_err();
-    assert_eq!(decline.packet, Some(MainDeclineReason::Packet));
-    assert_eq!(packet_reason_code(MainDeclineReason::Packet), 30);
 }
 
 // --- The C ABI ---------------------------------------------------------------------------------
@@ -1060,8 +1138,8 @@ fn the_c_abi_takes_the_address_map_and_counts_the_window() {
     };
 
     // A version-3 input with local memory and two mapped I/O pages. The window reaches the
-    // planner and its targets, and declines at the first producer event: the C ABI gives no
-    // producer-generation flag yet.
+    // planner and its targets, reads its generation flag (enabled) and colour target, runs the
+    // stencil mask and declines at the lighting producer (packet reason 8).
     let mut io = vec![IO_PAGE_UNMAPPED; 8];
     io[2] = 0x3020_0000;
     let mut input = host_input(&io);
@@ -1070,7 +1148,7 @@ fn the_c_abi_takes_the_address_map_and_counts_the_window() {
     let before = stats();
     let mut out = V212MainResult::default();
     let status = prepare(&input, &mut out);
-    assert_eq!((status, out.packet_reason), (D::Packet.code(), 10));
+    assert_eq!((status, out.packet_reason), (D::Packet.code(), 8));
     assert_eq!(
         (out.abi_version, out.cohort_items, out.handle),
         (V212_MAIN_ABI, 1, 0)
