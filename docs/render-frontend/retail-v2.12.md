@@ -520,20 +520,31 @@ cargo fetch --manifest-path crates/mag-render-adapter-link/Cargo.toml --locked
 #   -DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET=ON
 ```
 
-The owned arms (B and C) borrow the runtime's native owner, which the runtime enables only with
-`PS3RECOMP_RSX_NATIVE_OWNER=1` before its backend starts. A build with
-`MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=ON` sets it itself, before `main()`, when the run sets
-`MAG_RENDER_MAIN_CUTOVER=1` and the variable is absent ([ps3recomp-flags.md](../ps3recomp-flags.md#retail-212-render-adapter-lab));
-an explicit value wins. Builds from before this change need it in the environment. Without it
-every owner create fails: the counter line shows `owner=` rising with last status 8
-(`BorrowOwnerFailed`) and `owned=0`. Every failed create (at most eight per process) also prints,
-with or without the seam trace,
+The owned arms (B and C) need two switches that are read once, before the owned path runs:
+
+- `PS3RECOMP_RSX_NATIVE_OWNER=1`: the runtime's native owner, read when its backend starts. Without
+  it every owner create fails: the counter line shows `owner=` rising with last status 8
+  (`BorrowOwnerFailed`), `owner_detail=-2` and `owned=0`.
+- `MAG_RENDER_VULKAN_RESERVED_COMMIT=1` (Vulkan: Windows and Linux): the native backend's reserved
+  queue order, read when the worker's device is created, using the runtime's queue order (which
+  needs the native owner). Without it every position reservation is unsupported: `reserve=` rises
+  with last status 12 (`Refused`), `owner_detail=-2` and `owned=0`, and every Main runs the
+  original submit. Metal reserves positions without a switch.
+
+A build with `MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=ON` sets both itself, before `main()`, when the
+run sets `MAG_RENDER_MAIN_CUTOVER=1` and the variable is absent
+([ps3recomp-flags.md](../ps3recomp-flags.md#retail-212-render-adapter-lab)); an explicit value wins.
+Builds from before this change need both in the environment. With or without the seam trace, every
+failed owner create (at most eight per process) and the first eight refused reservations, then each
+at a power of two of the count, print
 
 ```text
 [mag-render-main-owner] create failed: attempt=<n>/8 status=<status> detail=<native status> PS3RECOMP_RSX_NATIVE_OWNER=<value or (unset)>
+[mag-render-main-owner] reserve refused: count=<n> status=<status> detail=<native status> MAG_RENDER_VULKAN_RESERVED_COMMIT=<value or (unset)>
 ```
 
-and status 8 with detail -2 adds a line naming the switch.
+and detail -2 in either adds a line naming the switch. The counter line ends with `owner_detail=`,
+the native status behind the last owner or reservation failure.
 
 Four runs, each a Training session of a few minutes, then the same in 256-bot Domination:
 

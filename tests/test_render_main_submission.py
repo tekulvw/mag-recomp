@@ -400,7 +400,8 @@ int main(int argc, char** argv) {
         CHECK(mag_render_main_submission_stats().not_armed == 2);
     } else if (scenario == "native-owner-env") {
         const char* value = std::getenv("PS3RECOMP_RSX_NATIVE_OWNER");
-        std::fprintf(stderr, "native-owner=%s\n", value ? value : "(unset)");
+        const char* order = std::getenv("MAG_RENDER_VULKAN_RESERVED_COMMIT");
+        std::fprintf(stderr, "native-owner=%s reserved-commit=%s\n", value ? value : "(unset)", order ? order : "(unset)");
 #ifndef OWN
     } else if (scenario == "compiled-out") {
         build();
@@ -517,6 +518,13 @@ int main(int argc, char** argv) {
         CHECK(!armed_submit());
         const auto s = mag_render_main_submission_stats();
         CHECK(s.reserve == 1 && !contains("terminal") && vm_read32(JOB + 0x288) == MAIN);
+        CHECK(s.last_owner_status == uint32_t(MagRenderMainStatus::Refused) && s.last_owner_detail == -4);
+    } else if (scenario == "reserve-unsupported") {
+        build();
+        reserve_status = -2;
+        for (int i = 0; i < 20; ++i) CHECK(!armed_submit());
+        const auto s = mag_render_main_submission_stats();
+        CHECK(s.reserve == 20 && s.last_owner_detail == -2);
 #endif
 #ifdef PACKET
     } else if (scenario == "packet-commit") {
@@ -804,7 +812,7 @@ class MainSubmission(unittest.TestCase):
     def run_scenario(self, binary, name, cutover=True, trace=False, prepare=None, extra=None):
         env = {key: value for key, value in os.environ.items()
                if key not in ('MAG_RENDER_MAIN_CUTOVER', 'MAG_RENDER_ADAPTER_SEAM_TRACE', 'PREPARE_CODE',
-                              'PS3RECOMP_RSX_NATIVE_OWNER')}
+                              'PS3RECOMP_RSX_NATIVE_OWNER', 'MAG_RENDER_VULKAN_RESERVED_COMMIT')}
         env.update(extra or {})
         if prepare is not None:
             env['PREPARE_CODE'] = str(prepare)
@@ -864,14 +872,26 @@ class MainSubmission(unittest.TestCase):
         self.assertIn('needs PS3RECOMP_RSX_NATIVE_OWNER=1', stderr)
 
     def test_the_cutover_selects_the_native_owner_in_owned_builds_only(self):
-        def native_owner(binary, cutover, preset=None):
-            extra = {} if preset is None else {'PS3RECOMP_RSX_NATIVE_OWNER': preset}
-            return self.run_scenario(binary, 'native-owner-env', cutover=cutover, extra=extra).strip()
-        self.assertEqual(native_owner('own', True), 'native-owner=1')
-        self.assertEqual(native_owner('packet', True), 'native-owner=1')
-        self.assertEqual(native_owner('own', True, '0'), 'native-owner=0')  # an explicit value wins
-        self.assertEqual(native_owner('own', False), 'native-owner=(unset)')
-        self.assertEqual(native_owner('observe', True), 'native-owner=(unset)')
+        def switches(binary, cutover, **preset):
+            return self.run_scenario(binary, 'native-owner-env', cutover=cutover, extra=preset).strip()
+        both = 'native-owner=1 reserved-commit=1'
+        self.assertEqual(switches('own', True), both)
+        self.assertEqual(switches('packet', True), both)
+        # An explicit value wins, each switch on its own.
+        self.assertEqual(switches('own', True, PS3RECOMP_RSX_NATIVE_OWNER='0'), 'native-owner=0 reserved-commit=1')
+        self.assertEqual(switches('own', True, MAG_RENDER_VULKAN_RESERVED_COMMIT='0'),
+                         'native-owner=1 reserved-commit=0')
+        unset = 'native-owner=(unset) reserved-commit=(unset)'
+        self.assertEqual(switches('own', False), unset)
+        self.assertEqual(switches('observe', True), unset)
+
+    def test_a_refused_reservation_is_named_in_the_log(self):
+        lines = self.run_scenario('own', 'reserve-unsupported').splitlines()
+        refused = [line for line in lines if line.startswith('[mag-render-main-owner] reserve refused: ')]
+        # The first eight, then 16: bounded.
+        self.assertEqual([line.split()[3] for line in refused], [f'count={n}' for n in (1, 2, 3, 4, 5, 6, 7, 8, 16)])
+        self.assertTrue(all(' status=12 detail=-2 ' in line for line in refused), refused)
+        self.assertEqual(sum('needs MAG_RENDER_VULKAN_RESERVED_COMMIT=1' in line for line in lines), 1)
 
     def test_a_declined_window_keeps_every_owned_run_of_the_own_build(self):
         # The packet build with every window declined (28: a setup 2.12 was not observed with)

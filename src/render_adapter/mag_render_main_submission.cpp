@@ -96,20 +96,38 @@ bool cutover() noexcept {
     return on;
 }
 #if defined(MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN) && MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN
-/* The owned path borrows the runtime's native owner, which the runtime enables
- * only with PS3RECOMP_RSX_NATIVE_OWNER=1, read once at backend initialization
- * (libs/video/rsx_native_owner.h). Without it every owner create fails with
- * BorrowOwnerFailed. A lab build with the cutover on selects it before main()
- * unless the environment already names a value (an explicit 0 wins); with the
- * cutover off, or in any other build, nothing is set. Documented in
- * docs/ps3recomp-flags.md. */
-[[maybe_unused]] const bool native_owner_selected = [] {
-    if (!cutover() || std::getenv("PS3RECOMP_RSX_NATIVE_OWNER")) return false;
+/* The owned path needs two opt-ins that are read once, before it runs:
+ * - the runtime's native owner (PS3RECOMP_RSX_NATIVE_OWNER=1, read at backend
+ *   initialization, libs/video/rsx_native_owner.h). Without it every owner
+ *   create fails with BorrowOwnerFailed (detail -2);
+ * - the native Vulkan backend's reserved queue order
+ *   (MAG_RENDER_VULKAN_RESERVED_COMMIT=1, read when the worker's device is
+ *   created, crates/mag-render-native/native/mag_render_vulkan.c). Without it
+ *   every position reservation is UNSUPPORTED (Refused, detail -2), so nothing
+ *   is owned. Metal reserves positions without a switch.
+ * A lab build with the cutover on selects both before main(), each unless the
+ * environment already names a value (an explicit 0 wins); with the cutover
+ * off, or in any other build, nothing is set. Documented in
+ * docs/ps3recomp-flags.md and docs/render-frontend/retail-v2.12.md. */
+bool select_switch(const char* name) noexcept {
+    if (std::getenv(name)) return false;
 #ifdef _WIN32
-    return _putenv_s("PS3RECOMP_RSX_NATIVE_OWNER", "1") == 0;
+    return _putenv_s(name, "1") == 0;
 #else
-    return setenv("PS3RECOMP_RSX_NATIVE_OWNER", "1", 0) == 0;
+    return setenv(name, "1", 0) == 0;
 #endif
+}
+[[maybe_unused]] const bool native_owner_selected = [] {
+    if (!cutover()) return false;
+    // Spelled out for tools/check_ps3recomp_flags.py, which lists the switches set here.
+    if (!std::getenv("PS3RECOMP_RSX_NATIVE_OWNER")) {
+#ifdef _WIN32
+        (void)_putenv_s("PS3RECOMP_RSX_NATIVE_OWNER", "1");
+#else
+        (void)setenv("PS3RECOMP_RSX_NATIVE_OWNER", "1", 0);
+#endif
+    }
+    return select_switch("MAG_RENDER_VULKAN_RESERVED_COMMIT");
 }();
 #endif
 bool range(uint64_t address, uint64_t bytes) noexcept {
@@ -132,14 +150,14 @@ void trace_locked() noexcept {
                  " terminal_declined=%" PRIu64 " terminal_waiting=%" PRIu64 " terminal_failed=%" PRIu64
                  " detail=%u step=%u owned=%" PRIu64 " jobs_returned=%" PRIu64 " job_return_failed=%" PRIu64
                  " watch=%" PRIu64 "/%" PRIu64 "/%" PRIu64 "/%" PRIu64 "/%" PRIu64 "/%" PRIu64
-                 " declines=%" PRIu64 "/%" PRIu64 " abandons=%" PRIu64 "/%" PRIu64 " session_latched=%u\n",
+                 " declines=%" PRIu64 "/%" PRIu64 " abandons=%" PRIu64 "/%" PRIu64 " session_latched=%u owner_detail=%d\n",
                  s.arms, s.calls, s.cutover_off, s.not_armed, s.toc, s.job_range, s.job_type, s.not_main, s.user_range,
                  s.root_input, s.last_root_refusal, s.latched, s.compiled_out, s.no_vm, s.owner, s.last_owner_status,
                  s.reserve, s.slots, s.terminal_declined, s.terminal_waiting, s.terminal_failed, s.last_terminal_detail,
                  s.last_terminal_step, s.owned, s.jobs_returned, s.job_return_failed, s.watch_arrived,
                  s.watch_mismatch, s.watch_skipped, s.watch_expired, s.watch_vm_retired, s.watch_other,
                  s.position_declines, s.position_decline_failed, s.position_abandons, s.position_abandon_failed,
-                 unsigned(s.session_latched));
+                 unsigned(s.session_latched), s.last_owner_detail);
 #if MAG_MAIN_PACKET
     // Codes and builder reasons with a nonzero count, as code:count.
     char codes[512], reasons[512];
@@ -412,6 +430,21 @@ void report_owner_failure(const MagRenderMainOutcome& created) noexcept {
         std::fprintf(stderr,
                      "[mag-render-main-owner] the runtime's native owner is off: it needs "
                      "PS3RECOMP_RSX_NATIVE_OWNER=1 before backend initialization\n");
+}
+
+/* A refused reservation, with its native detail: the first eight, then at
+ * powers of two of the count, whether or not the seam trace is on. */
+void report_reserve_refusal(const MagRenderMainOutcome& reserved, uint64_t refusals) noexcept {
+    if (refusals > 8 && (refusals & (refusals - 1))) return;
+    const char* order = std::getenv("MAG_RENDER_VULKAN_RESERVED_COMMIT");
+    std::fprintf(stderr,
+                 "[mag-render-main-owner] reserve refused: count=%" PRIu64 " status=%u detail=%d"
+                 " MAG_RENDER_VULKAN_RESERVED_COMMIT=%s\n",
+                 refusals, unsigned(reserved.status), reserved.detail, order ? order : "(unset)");
+    if (reserved.status == MagRenderMainStatus::Refused && reserved.detail == -2 && refusals == 1)
+        std::fprintf(stderr,
+                     "[mag-render-main-owner] the native backend reserves no positions: Vulkan needs "
+                     "MAG_RENDER_VULKAN_RESERVED_COMMIT=1 and the runtime's queue order (native owner on)\n");
 }
 
 /* The worker owner for the cohort's VM lifetime, created on first use. Called
@@ -712,7 +745,9 @@ bool own(ppu_context* ctx, uint32_t job, uint32_t user, const uint8_t (&block)[0
                 packet = ticket = 0;
                 std::lock_guard lock(mutex);
                 stats.last_owner_status = uint32_t(reserved.status);
+                stats.last_owner_detail = reserved.detail;
                 count(stats.import_reserve_refused);
+                report_reserve_refusal(reserved, stats.import_reserve_refused);
                 count(stats.packets_released);
             }
         }
@@ -725,7 +760,9 @@ bool own(ppu_context* ctx, uint32_t job, uint32_t user, const uint8_t (&block)[0
         if (reserved.status != MagRenderMainStatus::Ok) {
             std::lock_guard lock(mutex);
             stats.last_owner_status = uint32_t(reserved.status);
+            stats.last_owner_detail = reserved.detail;
             count(stats.reserve);
+            report_reserve_refusal(reserved, stats.reserve);
             trace_locked();
             return false;
         }
