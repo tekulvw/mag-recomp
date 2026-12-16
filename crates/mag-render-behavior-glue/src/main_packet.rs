@@ -85,7 +85,9 @@ use mag_render_behavior::material_values::{
 use mag_render_behavior::noninstanced::{
     DeformationAdmission, DeformationInputs, admit_noninstanced,
 };
-use mag_render_behavior::producers::{ProducerInputs, RendererObject, acquire};
+use mag_render_behavior::producers::{
+    DEFAULT_READ_BUDGET, ProducerInputs, ProducerLayout, RendererObject, acquire_with_layout,
+};
 use mag_render_behavior::program_compilation::{
     CompiledPair, EffectiveValues, ProgramCompiler, ProgramTranslator, ShaderControls,
     TechniqueSource, Variant,
@@ -264,8 +266,11 @@ pub struct MainWindow<'a> {
     /// A view over the caller's owned copy of guest memory, never live memory (for example a
     /// [`SnapshotMemory`](crate::SnapshotMemory)).
     pub memory: &'a dyn GuestMemory,
-    /// The table-of-contents base the producer inputs are read from (`main-producer-inputs.md`).
+    /// The table-of-contents base the producer inputs are read from (`material-producers.md`).
     pub toc: u32,
+    /// Where the window's build keeps the producer inputs: `producers::RETAIL_V1`, or
+    /// `producers::RETAIL_V212` for the lab-only 2.12 window.
+    pub producer_layout: &'a ProducerLayout,
     /// The Main pass object.
     pub pass: u32,
     /// The Main setup record (`material-setup.md`).
@@ -819,7 +824,13 @@ pub fn build_main_packet<T: ProgramTranslator>(
     let memory = window.memory;
 
     // Producer inputs and the Main setup record (`main-producer-inputs.md`, `material-setup.md`).
-    let inputs = acquire(memory, window.toc).or_decline(R::ProducerInputs)?;
+    let inputs = acquire_with_layout(
+        memory,
+        window.toc,
+        window.producer_layout,
+        DEFAULT_READ_BUDGET,
+    )
+    .or_decline(R::ProducerInputs)?;
     let setup = MainSetupRecord::decode(&read_exact(
         memory,
         window.setup_record,

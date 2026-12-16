@@ -27,7 +27,7 @@ use mag_render_adapter_core::guest_memory::GuestSnapshot;
 use mag_render_behavior::effects::SurfaceBinding;
 use mag_render_behavior::guest::{GuestMemory, SourceError};
 use mag_render_behavior::material_sources::ItemSources;
-use mag_render_behavior::producers::RendererObject;
+use mag_render_behavior::producers::{RETAIL_V212, RendererObject};
 use mag_render_behavior::program_compilation::{ProgramCompiler, ProgramTranslator};
 use mag_render_behavior::rsx_location::RsxAddressMap;
 use mag_render_behavior::scene_plan::SourceIdentity;
@@ -124,7 +124,8 @@ pub enum V212MainDeclineReason {
     SortUnconfirmed,
     /// The 2.12 location of Main's setup record is not established.
     SetupRecordUnqualified,
-    /// The 2.12 TOC displacements of the producer inputs are not established.
+    /// No TOC was given for the producer inputs. (Their 2.12 layout itself is established:
+    /// `producers::RETAIL_V212`.)
     ProducerLayoutUnqualified,
     /// The pipeline state and texture units inherited at Main's position are not known.
     InheritedStateUnavailable,
@@ -639,8 +640,8 @@ pub struct V212FrameInputs<'a> {
     /// Main's setup record. Not established on 2.12: the v1.0 record is Main's user block, whose
     /// 2.12 layout carries the ring fields instead.
     pub setup_record: Option<u32>,
-    /// The TOC the producer inputs are read from. Their displacements are v1.0's
-    /// (`mag-render-behavior` producers); not established on 2.12.
+    /// The TOC the producer inputs are read from, with the 2.12 producer layout
+    /// (`producers::RETAIL_V212`, whose `toc` is the executable's).
     pub toc: Option<u32>,
     /// The pipeline state and texture units inherited at Main's position.
     pub inherited: Option<(PipelineState, [TextureUnitRecord; 16])>,
@@ -669,7 +670,7 @@ pub fn main_window<'a>(
     let toc = inputs.toc.ok_or_else(|| {
         V212MainDecline::new(
             D::ProducerLayoutUnqualified,
-            "the 2.12 producer-input displacements are not established",
+            "no TOC was given for the producer inputs",
         )
     })?;
     let (pipeline, units) = inputs.inherited.ok_or_else(|| {
@@ -681,6 +682,7 @@ pub fn main_window<'a>(
     Ok(MainWindow {
         memory: copy,
         toc,
+        producer_layout: &RETAIL_V212,
         pass: cohort.pass,
         setup_record,
         cohort: &cohort.cohort,
