@@ -158,5 +158,7 @@ struct MagRenderMainSubmissionStats {
     uint64_t boundary_snapshots, boundary_snapshot_failed, boundary_same, boundary_changed, boundary_unreadable;
     uint64_t predictions_given, predictions_missing, inherited_mismatch, inherited_unreadable;
     int32_t last_snapshot_status;
+    // The native status behind the last owner create failure (MagRenderMainOutcome::detail).
+    int32_t last_owner_detail;
 };
 MagRenderMainSubmissionStats mag_render_main_submission_stats() noexcept;

@@ -773,10 +773,18 @@ static int vulkan_create(const MagRenderHostOwner *host,uint64_t known,uint64_t 
      * otherwise reservations stay UNSUPPORTED and the reserved-order commit
      * falls back to the synchronous one, as before. */
     const char *reserved = getenv("MAG_RENDER_VULKAN_RESERVED_COMMIT");
-    if (reserved && !strcmp(reserved, "1") && mag_render_host_vulkan_queue_order) {
-        c->order = (MagRenderVulkanQueueOrder){.abi_version = MAG_RENDER_HOST_QUEUE_ORDER_ABI, .struct_size = sizeof(c->order)};
-        c->order_ok = mag_render_host_vulkan_queue_order(&c->order) == 0 && c->order.lifetime == host->lifetime &&
-                      c->order.reserve && c->order.submit;
+    if (reserved && !strcmp(reserved, "1")) {
+        /* Requested: say once per device whether the host's order was obtained, so
+         * a run can tell an unresolved provider from a refused or mismatched one. */
+        int order_status = -2;
+        if (mag_render_host_vulkan_queue_order) {
+            c->order = (MagRenderVulkanQueueOrder){.abi_version = MAG_RENDER_HOST_QUEUE_ORDER_ABI, .struct_size = sizeof(c->order)};
+            order_status = mag_render_host_vulkan_queue_order(&c->order);
+            c->order_ok = order_status == 0 && c->order.lifetime == host->lifetime && c->order.reserve && c->order.submit;
+        }
+        fprintf(stderr, "[mag native vulkan] reserved queue order %s: provider=%s status=%d lifetime=%s\n",
+                c->order_ok ? "on" : "unavailable", mag_render_host_vulkan_queue_order ? "linked" : "unresolved",
+                order_status, order_status ? "-" : c->order.lifetime == host->lifetime ? "match" : "mismatch");
     }
     { const char *resident=getenv("MAG_RENDER_VULKAN_RESIDENT_IMAGES"); c->resident_enabled=resident&&!strcmp(resident,"1");
       const char *report=getenv("MAG_RENDER_FIFO_TIMING"); c->resident_report=report&&!strcmp(report,"1"); }
