@@ -14,7 +14,7 @@ base and the official update PKG and four PSARCs
 unqualified and are not release targets. The combined main-integration candidate was
 PR429. The following historical foundation describes how the branch was isolated;
 current runtime authority is [the reviewed runtime record](v212-reviewed-runtime.md).
-The reviewed runtime is `0109e38bdb2ebd6b4d09febecf16698065f0e518` (SDK PRs 212–230).
+The reviewed runtime is `a9a3c96eabb942ad94624e998b156aea25ffab9a` (SDK PRs 212–231).
 On its disc-protection predecessor `13d8e43` (merged SDK PR212), installer-built Windows tests passed required-ticket protocol1793
 unlinked refusal → normal link with the same installation → native creation/login →
 separate saved-character relogin. All450 original base/additional-package files
@@ -246,11 +246,12 @@ seam below pins the same function.
 
 `byte-idioms`, `inline-machstat` and `lean-calls` are further opt-ins that the default does not
 select (for example `MAG_V212_SPU_LIFT=v1,const-indirect,byte-idioms`), for raw job modules only.
-The `runtime-v212` pin (`0109e38b`) has them (ps3recomp fork #229 for the first two, #230 for
+The `runtime-v212` pin (`a9a3c96e`) has them (ps3recomp fork #229 for the first two, #230 for
 `lean-calls`); a pin before those fails the lift. `inline-machstat` also needs `inline-channels`,
 and `lean-calls` needs `promote-regs`. Without them the pin's lifter gives the same output as
 before: a relift of the default `v1,const-indirect` at `0109e38b` matches the ones at `d0aef7cd`
-and `0a4e6044` byte for byte in all 92 generated sources. With `v1,const-indirect,byte-idioms`
+and `0a4e6044` byte for byte in all 92 generated sources, and `a9a3c96e` (fork #231, a Windows
+audio fix) changes no lifter source after `0109e38b`. With `v1,const-indirect,byte-idioms`
 the same inputs prepare and pass `--check`; 13,934 shufbs in the 33 raw job modules lift as
 insertions. Adding `lean-calls`, 2,645 calls store and re-read only their callees' registers; the
 WWS policy and the embedded ELFs are unchanged.

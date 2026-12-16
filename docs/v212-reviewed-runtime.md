@@ -3,7 +3,7 @@
 Native builds for the explicit `retail-v2.12` target select the optional
 `runtime-v212` role in `profiles/framework.json`:
 
-- Source commit: `0109e38bdb2ebd6b4d09febecf16698065f0e518`
+- Source commit: `a9a3c96eabb942ad94624e998b156aea25ffab9a`
 - Checkout: `local/ps3recomp-runtime-v212`
 - Fetch explicitly: `python3 tools/fetch_ps3recomp.py --role runtime-v212`
 
@@ -31,8 +31,9 @@ The source commit also carries fork PRs
 [226](https://github.com/tekulvw/ps3recomp/pull/226),
 [227](https://github.com/tekulvw/ps3recomp/pull/227),
 [228](https://github.com/tekulvw/ps3recomp/pull/228),
-[229](https://github.com/tekulvw/ps3recomp/pull/229) and
-[230](https://github.com/tekulvw/ps3recomp/pull/230). PR215's PPU hot-path fixes, PR221's
+[229](https://github.com/tekulvw/ps3recomp/pull/229),
+[230](https://github.com/tekulvw/ps3recomp/pull/230) and
+[231](https://github.com/tekulvw/ps3recomp/pull/231). PR215's PPU hot-path fixes, PR221's
 indirect-call fast path and PR224's library-free VMX conversion scaling (`vmx_ldexpf`, bit-identical
 to the C library's `ldexpf`) have no switch and are active in every 2.12 build at this pin. PRs 213,
 214, 216, 219, 220 and 222 add opt-in semaphore, MLAA-pricing, audio, PPU read snapshot, SPU job
@@ -61,6 +62,15 @@ call frame; nothing changes for a lift without the option. A relift of the defau
 files), so the default 2.12 SPU lift output is unchanged. PRs 222, 224–227, 229 and 230 touch none
 of the coherent-read SDK semantic sources.
 PRs 215, 219, 221 and 228 change them; their review is in [retail-v2.12-branch.md](retail-v2.12-branch.md#reviewed-inline-coherent-reads).
+PR231 changes only the Windows WASAPI audio backend (`libs/audio/cellAudio.c`), with no switch: the
+mixing thread reopens the default output after Windows invalidates the stream (a device removed or
+disabled, its format changed, a virtual mixer such as Voicemeeter restarting its engine) or when it
+failed to open at `cellAudioInit`, at once and then every 2 s, where before the game stayed silent
+for the rest of the session. The engine log now names the output it opened, the output's mix format
+and the stream (`[cellAudio] WASAPI output "<name>", mix format ...`), and a failed open names the
+failing step, its HRESULT, the output and its mix format. It changes no SPU lifter source (`tools/`
+gains only its test) and none of the coherent-read SDK semantic sources, so the 2.12 SPU lift
+output is unchanged.
 
 This is a full source commit pin without a tag or release. Fetching it produces
 a clean detached checkout. The default fetch continues to fetch the original
