@@ -23,6 +23,17 @@ This section is written before the code. The code implements only this section.
   `storage + n * stride`.
 - Every element starts with an identity block. It holds the element's packed object ID,
   `type << 24 | 0x800000 | slot`, and the 32-bit name token of the level instance that created it.
+  - The token is the authored instance name hash. The engine copies it from the creating
+    ObjectCreationInfo's name, which is set by a one-word name setter at 0x25dbd0, into the element
+    at +0x14. The creation code is at 0x25ebb0.
+  - The identity block holds no other authored name or hash.
+- When a creator asks for any slot (low half of the requested ID 0xFFFF), the entity manager's
+  create path at 0x25ed84 takes the lowest clear bit of the pool bitmap. It scans words 0..31 and,
+  within each word, starts at the least significant bit. A creator that names an explicit slot gets
+  that slot.
+  - So in a pool whose slots are exactly 0..n-1, allocation order is slot order, as long as nothing
+    was freed and re-used during the load.
+  - A hole means the order cannot be recovered from one snapshot.
 
 The guest addresses and offsets are in `profiles/retail-v2.12-pool-census.json`, together with
 SHA-256 and FNV-1a 64 identities of the code spans that establish them. They are identities, not
@@ -100,9 +111,17 @@ so they stay in the private run directory and never enter Git (AGENTS.md).
 
 It groups snapshots by label and compares the token-to-slot map of every selected family across
 repeated joins. It then writes one `mag_v212_pool_census_bindings` file per label (see the tool's
-`--help`). Each file lists, per family, every `{slot, packed_id, token}`, and states whether all
-the joins agreed. Joining tokens to authored level data, and so naming roles, is left to the
-consumer.
+`--help`). Each file contains:
+- per family: its number and known kind, and every `{family, slot, packed_id, token,
+  allocation_ordinal}`;
+- per family: the allocation-order evidence (`allocation`: rule, `contiguous_from_zero`, and the
+  order: `ascending_slot` or `not_derivable_from_one_snapshot`);
+- whether all the joins agreed;
+- the label parsed into a structured `row`: mode, map, profile id, and attacking and defending
+  faction. Factions are Valor 0, Raven 1, SVER 2. Sabotage and Acquisition ids are
+  `modeN-attackA-defendD`. Domination ids are `<map>-<attacker>`; their defender is the map's owner.
+
+Joining tokens to authored level data, and so naming roles, is left to the consumer.
 
 ## Running it
 

@@ -22,6 +22,21 @@ and one `mag_v212_pool_census_bindings` file is written per label:
 
 `rows` is null for an inconsistent family; `variants` then lists each distinct table with the
 snapshots that produced it. Joining tokens to authored level data is left to the consumer.
+
+Further fields:
+- `row`: the label `<mode>/<map>/<profile_id>` as structured fields (mode, map, profile_id,
+  attack_faction, defend_faction and their names; factions Valor 0, Raven 1, SVER 2). It is null,
+  with `row_error`, when the label does not parse.
+- `token_semantics`: every `token` is the authored instance name token. The engine copies the name
+  token of the creating ObjectCreationInfo into the element (+0x14). No other authored name or hash
+  is kept in the element identity block.
+- Per row, `family`, and `allocation_ordinal` where the order is derivable.
+- Per family, `kind` for known families, and `allocation`. The 2.12 entity manager gives an element
+  the lowest clear slot of its pool (bitmap words 0..31, least significant bit first) unless its
+  creator names an explicit slot. A pool whose slots are exactly 0..n-1 therefore has allocation
+  order equal to slot order, provided nothing was freed and re-used during the load and no explicit
+  slots were requested. Any hole proves otherwise, and the order is then reported as not derivable
+  from one snapshot.
 """
 import argparse
 import hashlib
@@ -35,6 +50,22 @@ ELF_SHA256='705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3'
 OBJECT_ID_TAG=0x800000
 HEX32=re.compile(r'0x[0-9a-f]{8}\Z')
 DEFAULT_FAMILIES=(13,39,45,14,2,1,21)
+FAMILY_KINDS={1:'ground_vehicle',2:'helo_vehicle',3:'character',13:'objective',14:'defensive_emplacement',
+    21:'turret',39:'spawn_point',45:'supply_point'}
+FACTIONS={'Valor':0,'Raven':1,'SVER':2}
+FACTION_NAMES={v:k for k,v in FACTIONS.items()}
+MODES={'sab':0,'acq':1,'dom':2}
+# The defending (owning) faction of each Sabotage/Acquisition/Domination map, as the server's row ids
+# name it (modeN-attackA-defendD; Domination rows name only the attacker).
+MAP_OWNER={'mag_kennicott_final':0,'mag_remote_comms_final':1,'mag_cosmodrome_final':2,
+    'mag_alaska_subpen_final':0,'mag_panama_military_base_final':1,'mag_voz_final':2,
+    'mag_unalaska_final':0,'mag_canal_final':1,'mag_baku_final':2}
+TOKEN_SEMANTICS=('authored instance name token (util::Token hash of the level instance name), copied by the '
+    'engine from the creating ObjectCreationInfo name into element +0x14; the element identity block holds '
+    'no other authored name or hash')
+ALLOCATION_RULE=('lowest clear slot (bitmap words 0..31, least significant bit first) unless the creator names '
+    'an explicit slot')
+PROFILE=re.compile(r'mode([0-9])-attack([0-2])-defend([0-2])\Z')
 MAX_SNAPSHOT_BYTES=64*1024*1024
 
 
@@ -94,6 +125,44 @@ def _label_name(label):
     return re.sub(r'[^A-Za-z0-9._-]+','_',label).strip('_') or 'unlabelled'
 
 
+def parse_row(label):
+    """Structured row fields for a `<mode>/<map>/<profile_id>` label. Raises ValueError if it does not parse."""
+    parts=label.split('/')
+    if len(parts)!=3 or not all(parts):raise ValueError('label is not <mode>/<map>/<profile_id>')
+    mode,map_name,profile=parts
+    if mode not in MODES:raise ValueError(f'unknown mode {mode!r}')
+    if not re.fullmatch(r'mag_[a-z0-9_]+_final',map_name):raise ValueError(f'unknown map name form {map_name!r}')
+    owner=MAP_OWNER.get(map_name)
+    match=PROFILE.match(profile)
+    if match:
+        mode_enum,attack,defend=map(int,match.groups())
+        if mode_enum!=MODES[mode]:raise ValueError('profile mode differs from the label mode')
+        if owner is not None and defend!=owner:raise ValueError('profile defender is not the map owner')
+    elif profile.startswith(map_name+'-') and profile[len(map_name)+1:] in FACTIONS:
+        attack,defend=FACTIONS[profile[len(map_name)+1:]],owner
+        if defend is None:raise ValueError('no known owner for this map')
+        if attack==defend:raise ValueError('attacker is the map owner')
+    else:raise ValueError(f'unknown profile id form {profile!r}')
+    if attack==defend:raise ValueError('attacker and defender are the same faction')
+    return dict(mode=mode,mode_enum=MODES[mode],map=map_name,profile_id=profile,
+        attack_faction=attack,attack_faction_name=FACTION_NAMES[attack],
+        defend_faction=defend,defend_faction_name=FACTION_NAMES[defend])
+
+
+def allocation(rows):
+    """Allocation order evidence for one family's rows (in slot order)."""
+    slots=[r['slot'] for r in rows]
+    contiguous=slots==list(range(len(slots)))
+    return dict(rule=ALLOCATION_RULE,contiguous_from_zero=contiguous,
+        order='ascending_slot' if contiguous else 'not_derivable_from_one_snapshot')
+
+
+def _with_ordinals(t,rows):
+    contiguous=allocation(rows)['contiguous_from_zero']
+    return [dict(family=t,slot=r['slot'],packed_id=r['packed_id'],token=r['token'],
+                 allocation_ordinal=i if contiguous else None) for i,r in enumerate(rows)]
+
+
 def normalise(paths,families=DEFAULT_FAMILIES,trigger='settled'):
     """Returns {label: bindings document} for the snapshots at `paths`."""
     groups={}
@@ -108,7 +177,9 @@ def normalise(paths,families=DEFAULT_FAMILIES,trigger='settled'):
             source_image_sha256=ELF_SHA256,trigger=trigger,
             snapshots=[dict(file=p.name,sha256=d,sequence=s['sequence'],utc=s.get('utc'),trigger=s['trigger'])
                        for p,s,d,_ in members],
-            families={},consistent=True,excluded=[])
+            families={},consistent=True,excluded=[],token_semantics=TOKEN_SEMANTICS)
+        try:doc.update(row=parse_row(label),row_error=None)
+        except ValueError as error:doc.update(row=None,row_error=str(error))
         selected=sorted(set(families) if families else {t for *_,f in members for t in f})
         for t in selected:
             variants=[]
@@ -122,10 +193,12 @@ def normalise(paths,families=DEFAULT_FAMILIES,trigger='settled'):
                 else:variants.append(dict(rows=rows,snapshots=[path.name]))
             if not variants:continue
             consistent=len(variants)==1
-            doc['families'][str(t)]=dict(consistent=consistent,
+            doc['families'][str(t)]=dict(family=t,kind=FAMILY_KINDS.get(t),consistent=consistent,
                 observations=sum(len(v['snapshots']) for v in variants),
-                rows=variants[0]['rows'] if consistent else None,
-                variants=[] if consistent else variants)
+                rows=_with_ordinals(t,variants[0]['rows']) if consistent else None,
+                allocation=allocation(variants[0]['rows']) if consistent else None,
+                variants=[] if consistent else [dict(rows=_with_ordinals(t,v['rows']),allocation=allocation(v['rows']),
+                                                     snapshots=v['snapshots']) for v in variants])
             doc['consistent']=doc['consistent'] and consistent
         out[label]=doc
     return out
