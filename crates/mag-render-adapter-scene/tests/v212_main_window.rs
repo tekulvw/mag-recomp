@@ -1,0 +1,731 @@
+//! The retail 2.12 Main window over a generated guest image: the cohort copy from the root
+//! input, every named decline, the held copy's rules and the window's explicit inputs. Every
+//! byte is synthetic.
+use mag_render_adapter_scene::v212_main_window::{
+    HeldCopy, PacketImport, UnqualifiedSurfaces, V212CopyBudgets, V212FrameInputs,
+    V212MainDeclineReason as D, V212MainIdentity, V212MainSubmission, build_v212_main,
+    check_imports, copy_cohort, layout as L, packet_reason_code, transform_slot,
+};
+use mag_render_behavior::guest::{GuestMemory, SourceError, SparseMemory};
+use mag_render_behavior::program_compilation::ProgramCompiler;
+use mag_render_behavior::rsx_location::FixedAddressMap;
+use mag_render_behavior::setup::{decode_inherited_snapshot, inherited_snapshot_methods};
+use mag_render_behavior_glue::abi::{OwnedImage, SceneBuilder};
+use mag_render_behavior_glue::deformation::DeformationStore;
+use mag_render_behavior_glue::main_packet::{MainBudgets, MainDeclineReason};
+use mag_render_behavior_glue::programs::RsxTranslator;
+use std::cell::Cell;
+
+// Layout of the generated image.
+const USER: u32 = 0x0010_0050;
+const COMMAND: u32 = USER - 0x50;
+const RECORD: u32 = 0x0010_1000;
+const LISTS: u32 = 0x0011_0000;
+const MARKER: u32 = 0x0020_0000;
+const PASS_INDEX: u32 = 2;
+const PASS: u32 = MARKER + L::PASS_FIRST + PASS_INDEX * L::PASS_BYTES;
+const ITEMS: u32 = 0x0030_0000;
+const TRANSFORMS: u32 = 0x0040_0000;
+const CAMERA: u16 = 1;
+
+const IDENTITY: V212MainIdentity = V212MainIdentity {
+    vm: 7,
+    invocation: 11,
+    ppu_owner: 3,
+    pass_occurrence: 5,
+    execution_update: 13,
+    publication: 17,
+};
+const SUBMISSION: V212MainSubmission = V212MainSubmission {
+    user_block: USER,
+    marker_base: MARKER,
+    pass: PASS,
+    identity: IDENTITY,
+    sort_complete: true,
+};
+
+fn list(shard: u32) -> u32 {
+    LISTS + shard * 0x2000
+}
+
+/// One item: (shard, source index, group, order byte, has a transform for the camera).
+const COHORT: [(u32, u16, u8, u8, bool); 6] = [
+    (0, 4, 1, 1, true),
+    (0, 9, 1, 2, false),
+    (0, 2, 3, 1, true),
+    (1, 7, 0, 1, true),
+    (1, 1, 1, 0, true),
+    (3, 12, 12, 5, true),
+];
+
+struct Image {
+    memory: SparseMemory,
+}
+
+impl Image {
+    fn word(&mut self, address: u32, value: u32) {
+        self.memory.put(address, &value.to_be_bytes());
+    }
+    fn half(&mut self, address: u32, value: u16) {
+        self.memory.put(address, &value.to_be_bytes());
+    }
+    fn zero(&mut self, address: u32, bytes: u32) {
+        self.memory.put(address, &vec![0; bytes as usize]);
+    }
+
+    fn new() -> Self {
+        let mut image = Self {
+            memory: SparseMemory::new(),
+        };
+        image.zero(COMMAND, 0x50 + 0xA0);
+        image.word(COMMAND + L::COHORT_RECORD_WORD, RECORD);
+        image.zero(RECORD, L::COHORT_RECORD_BYTES);
+        image.word(RECORD, 0x0430_0400);
+        for shard in 0..4 {
+            let entry = RECORD + L::SHARD_ENTRIES + 16 * shard;
+            image.word(entry, list(shard));
+            image.word(entry + 4, 16 * shard);
+            image.word(entry + 8, L::LIST_BYTES);
+            image.word(entry + 12, 0x0008_0002);
+            image.zero(list(shard), L::LIST_BYTES);
+        }
+        image.zero(MARKER, L::MARKER_BLOCK + 4 * L::MARKER_SHARD_BYTES);
+        image.word(MARKER + L::MARKER_ITEMS, ITEMS);
+        image.word(MARKER + L::MARKER_TRANSFORMS, TRANSFORMS);
+        image.word(PASS + L::PASS_SELF, PASS);
+        image.word(PASS + L::PASS_ITEMS, ITEMS);
+        image.word(PASS + L::PASS_TRANSFORMS, TRANSFORMS);
+        image.half(PASS + L::PASS_CAMERA, CAMERA);
+        let mut counts = [[0u32; 16]; 4];
+        let mut fill = [0u32; 4];
+        for (n, &(shard, index, group, order, transform)) in COHORT.iter().enumerate() {
+            counts[shard as usize][group as usize] += 1;
+            image.half(
+                list(shard) + L::LIST_FIRST_INDEX + 2 * fill[shard as usize],
+                index,
+            );
+            fill[shard as usize] += 1;
+            let item = ITEMS + L::ITEM_BYTES * u32::from(index);
+            image.zero(item, L::ITEM_BYTES);
+            image.memory.put(item, &[group << 4]);
+            image.memory.put(item + 4, &[order]);
+            // Camera 1 is bit 2 of word +0x14; one earlier camera bit is set in word +0x10.
+            image.word(item + 0x10, 0b0001);
+            image.word(item + 0x14, if transform { 0b0110 } else { 0b0010 });
+            image.half(item + 0x1C, 3 * n as u16);
+            if transform {
+                let slot = 3 * n as u32 + 1;
+                let at = TRANSFORMS + L::TRANSFORM_BYTES * slot;
+                image.memory.put(at, &[n as u8 + 1; 112]);
+            }
+        }
+        for shard in 0..4u32 {
+            let block = MARKER + L::MARKER_BLOCK + L::MARKER_SHARD_BYTES * shard;
+            for group in 0..16u32 {
+                image.word(block + 4 * group, counts[shard as usize][group as usize]);
+            }
+            image.word(block + L::MARKER_TOTAL, fill[shard as usize]);
+        }
+        image
+    }
+}
+
+fn budgets() -> V212CopyBudgets {
+    V212CopyBudgets::default()
+}
+
+fn reason(image: &Image, submission: &V212MainSubmission) -> D {
+    let copy = HeldCopy::new(&image.memory, budgets().copy_bytes);
+    copy_cohort(&copy, submission, &budgets())
+        .unwrap_err()
+        .reason
+}
+
+#[test]
+fn the_cohort_is_copied_from_the_root_input() {
+    let image = Image::new();
+    let copy = HeldCopy::new(&image.memory, budgets().copy_bytes);
+    let cohort = copy_cohort(&copy, &SUBMISSION, &budgets()).unwrap();
+    assert_eq!((cohort.pass, cohort.camera), (PASS, u32::from(CAMERA)));
+    assert_eq!(cohort.lists, [list(0), list(1), list(2), list(3)]);
+    assert_eq!(cohort.populations, [3, 2, 0, 1]);
+    let header = cohort.cohort.header();
+    assert_eq!(
+        (
+            header.vm,
+            header.source_invocation,
+            header.ppu_owner,
+            header.pass_occurrence,
+            header.execution_update,
+            header.camera
+        ),
+        (7, 11, 3, 5, 13, 1)
+    );
+    let items = cohort.cohort.items();
+    assert_eq!(items.len(), COHORT.len());
+    // The shards are merged in key order: group first.
+    let order: Vec<(u8, u16)> = items.iter().map(|i| (i.shard, i.source_index)).collect();
+    assert_eq!(order, [(1, 7), (1, 1), (0, 4), (0, 9), (0, 2), (3, 12)]);
+    for item in items {
+        let n = COHORT
+            .iter()
+            .position(|c| c.1 == item.source_index)
+            .unwrap();
+        assert_eq!(item.mbi[0] >> 4, COHORT[n].2);
+        assert_eq!(
+            item.transform.map(|t| t[0]),
+            COHORT[n].4.then_some(n as u8 + 1)
+        );
+    }
+    // Everything read is in the copy, and nothing more is read once it is sealed.
+    copy.seal();
+    assert_eq!(copy.read(PASS, L::PASS_BYTES).unwrap().len(), 0x2F0);
+    assert!(copy.read(PASS + L::PASS_BYTES, 4).is_err());
+}
+
+#[test]
+fn every_inconsistent_source_declines_by_name() {
+    let base = Image::new;
+    let mut cases: Vec<(D, Image, V212MainSubmission)> = Vec::new();
+    cases.push((
+        D::CommandList,
+        base(),
+        V212MainSubmission {
+            user_block: 0x40,
+            ..SUBMISSION
+        },
+    ));
+    let mut image = base();
+    image.word(COMMAND + L::COHORT_RECORD_WORD, 0x0FF0_0000);
+    cases.push((D::CohortRecord, image, SUBMISSION));
+    let mut image = base();
+    image.word(RECORD + L::SHARD_ENTRIES + 16 * 2 + 8, 0x800);
+    cases.push((D::CohortRecord, image, SUBMISSION));
+    cases.push((
+        D::PassObject,
+        base(),
+        V212MainSubmission {
+            pass: PASS + 0x10,
+            ..SUBMISSION
+        },
+    ));
+    cases.push((
+        D::PassObject,
+        base(),
+        V212MainSubmission {
+            pass: MARKER + L::PASS_FIRST + L::PASS_RECORDS * L::PASS_BYTES,
+            ..SUBMISSION
+        },
+    ));
+    let mut image = base();
+    image.word(PASS + L::PASS_SELF, PASS + 4);
+    cases.push((D::PassObject, image, SUBMISSION));
+    let mut image = base();
+    image.half(PASS + L::PASS_CAMERA, 4);
+    cases.push((D::Camera, image, SUBMISSION));
+    let mut image = base();
+    image.word(MARKER + L::MARKER_TRANSFORMS, TRANSFORMS + 0x100);
+    cases.push((D::ItemBases, image, SUBMISSION));
+    let mut image = base();
+    image.word(MARKER + L::MARKER_BLOCK + L::MARKER_TOTAL, 4);
+    cases.push((D::MarkerBlock, image, SUBMISSION));
+    let mut image = base();
+    let block = MARKER + L::MARKER_BLOCK + L::MARKER_SHARD_BYTES * 2;
+    image.word(block, L::LIST_CAPACITY + 1);
+    image.word(block + L::MARKER_TOTAL, L::LIST_CAPACITY + 1);
+    cases.push((D::MarkerBlock, image, SUBMISSION));
+    let mut image = base();
+    image.word(RECORD + L::SHARD_ENTRIES + 16 * 3, 0x0FF0_0000);
+    cases.push((D::Lists, image, SUBMISSION));
+    let mut image = base();
+    image.half(list(3) + L::LIST_FIRST_INDEX, 0x7000);
+    cases.push((D::ItemRecords, image, SUBMISSION));
+    let mut image = base();
+    image.half(ITEMS + L::ITEM_BYTES * 12 + 0x1C, 0x7000);
+    cases.push((D::Transforms, image, SUBMISSION));
+    // Two items of one shard out of key order.
+    let mut image = base();
+    image.half(list(0) + L::LIST_FIRST_INDEX, 9);
+    image.half(list(0) + L::LIST_FIRST_INDEX + 2, 4);
+    cases.push((D::Cohort, image, SUBMISSION));
+    // An item whose group the marker block does not count.
+    let mut image = base();
+    image.memory.put(ITEMS + L::ITEM_BYTES * 12, &[13 << 4]);
+    cases.push((D::Cohort, image, SUBMISSION));
+    cases.push((
+        D::Cohort,
+        base(),
+        V212MainSubmission {
+            identity: V212MainIdentity {
+                invocation: 0,
+                ..IDENTITY
+            },
+            ..SUBMISSION
+        },
+    ));
+    for (n, (expected, image, submission)) in cases.iter().enumerate() {
+        assert_eq!(reason(image, submission), *expected, "case {n}");
+    }
+}
+
+#[test]
+fn the_copy_budget_is_its_own_decline() {
+    let image = Image::new();
+    let budgets = V212CopyBudgets {
+        copy_bytes: 0x400,
+        ..budgets()
+    };
+    let copy = HeldCopy::new(&image.memory, budgets.copy_bytes);
+    let decline = copy_cohort(&copy, &SUBMISSION, &budgets).unwrap_err();
+    assert_eq!(decline.reason, D::CopyBudget);
+    assert!(copy.over_budget() && copy.copied_bytes() <= 0x400);
+}
+
+/// A source that counts reads and whose bytes change after the first one.
+struct Changing {
+    reads: Cell<u32>,
+}
+
+impl GuestMemory for Changing {
+    fn read(&self, address: u32, length: u32) -> Result<Vec<u8>, SourceError> {
+        self.reads.set(self.reads.get() + 1);
+        let mut bytes = vec![self.reads.get() as u8; length as usize];
+        if let Some(first) = bytes.first_mut() {
+            *first ^= address as u8;
+        }
+        Ok(bytes)
+    }
+}
+
+#[test]
+fn a_held_copy_reads_each_range_once_and_never_after_it_is_sealed() {
+    let source = Changing {
+        reads: Cell::new(0),
+    };
+    let copy = HeldCopy::new(&source, 64);
+    let first = copy.read(0x1000, 16).unwrap();
+    // A read inside the copied range is served from the copy.
+    assert_eq!(copy.read(0x1004, 8).unwrap(), first[4..12]);
+    assert_eq!(source.reads.get(), 1);
+    // A read past it copies again, within the budget.
+    copy.read(0x100C, 8).unwrap();
+    assert_eq!(
+        (source.reads.get(), copy.regions(), copy.copied_bytes()),
+        (2, 2, 24)
+    );
+    assert_eq!(copy.read(0x2000, 48).unwrap_err().reason, "copy budget");
+    assert!(copy.over_budget());
+    copy.seal();
+    assert!(copy.read(0x3000, 4).is_err());
+    assert_eq!(copy.read(0x1000, 16).unwrap(), first);
+    assert_eq!(source.reads.get(), 2);
+}
+
+#[test]
+fn the_transform_slot_counts_the_earlier_cameras() {
+    let mut item = [0u8; 32];
+    item[0x14..0x18].copy_from_slice(&0b1010u32.to_be_bytes());
+    item[0x10..0x14].copy_from_slice(&0b1111u32.to_be_bytes());
+    item[0x1C..0x1E].copy_from_slice(&0x8005u16.to_be_bytes());
+    assert_eq!(transform_slot(&item, 0), Some(5 + 3));
+    assert_eq!(transform_slot(&item, 1), None);
+    assert_eq!(transform_slot(&item, 2), Some(5 + 1));
+    assert_eq!(transform_slot(&item, 3), None);
+}
+
+fn inherited() -> (
+    mag_render_behavior::setup::PipelineState,
+    [mag_render_behavior::texture::TextureUnitRecord; 16],
+) {
+    // A fully known inherited state (the values `main_frame.rs` uses).
+    let values = [
+        (0x1834, 0x901),
+        (0x1830, 0x405),
+        (0x314, 0x0001_0001),
+        (0x320, 0x8006_8006),
+        (0xa6c, 0x203),
+        (0x308, 0x207),
+        (0x324, 0x0101_0101),
+        (0x370, 0xffff),
+        (0x388, 0x3f80_0000),
+    ];
+    let mut pairs: Vec<(u32, u32)> = inherited_snapshot_methods()
+        .into_iter()
+        .map(|m| (m, 0))
+        .collect();
+    let mut set = |method: u32, value: u32| {
+        pairs.iter_mut().find(|(m, _)| *m == method).unwrap().1 = value;
+    };
+    for (method, value) in values {
+        set(method, value);
+    }
+    for base in [0x32c, 0x34c] {
+        for (i, value) in [0xff, 0x207, 0, 0xff, 0x1e00, 0x1e00, 0x1e00]
+            .into_iter()
+            .enumerate()
+        {
+            set(base + 4 * i as u32, value);
+        }
+    }
+    let state = decode_inherited_snapshot(&pairs).unwrap();
+    (state.pipeline, state.texture_units)
+}
+
+fn build(
+    image: &Image,
+    submission: &V212MainSubmission,
+    setup: Option<u32>,
+    toc: Option<u32>,
+    with_state: bool,
+) -> mag_render_adapter_scene::v212_main_window::V212MainDecline {
+    let map = FixedAddressMap {
+        local: None,
+        io_pages: Vec::new(),
+    };
+    let inputs = V212FrameInputs {
+        setup_record: setup,
+        toc,
+        inherited: with_state.then(inherited),
+        address_map: &map,
+        sample_grid: (1, 1),
+        target_index: 0,
+        colour_target: None,
+        generation: None,
+        alpha_window_tail: [0; 3],
+        budgets: MainBudgets::default(),
+    };
+    let mut compiler = ProgramCompiler::new(RsxTranslator, true);
+    let mut store = DeformationStore::new();
+    build_v212_main(
+        &image.memory,
+        submission,
+        &inputs,
+        &budgets(),
+        &mut UnqualifiedSurfaces,
+        &mut compiler,
+        &mut store,
+    )
+    .unwrap_err()
+}
+
+#[test]
+fn unestablished_window_inputs_decline_by_name_after_the_cohort() {
+    let image = Image::new();
+    let decline = build(&image, &SUBMISSION, None, Some(0x1000), true);
+    assert_eq!(decline.reason, D::SetupRecordUnqualified);
+    assert_eq!(decline.cohort_items, Some(COHORT.len()));
+    assert!(decline.copied_bytes > 0);
+    assert_eq!(
+        build(&image, &SUBMISSION, Some(0x5000), None, true).reason,
+        D::ProducerLayoutUnqualified
+    );
+    assert_eq!(
+        build(&image, &SUBMISSION, Some(0x5000), Some(0x1000), false).reason,
+        D::InheritedStateUnavailable
+    );
+    // Lists copied before Main's sort is known to have completed are checked, then declined,
+    // before any other window input.
+    let unsorted = V212MainSubmission {
+        sort_complete: false,
+        ..SUBMISSION
+    };
+    let decline = build(&image, &unsorted, Some(0x5000), Some(0x1000), true);
+    assert_eq!(
+        (decline.reason, decline.cohort_items),
+        (D::SortUnconfirmed, Some(COHORT.len()))
+    );
+    // A cohort decline comes first and says the cohort was not reached.
+    let mut broken = Image::new();
+    broken.half(PASS + L::PASS_CAMERA, 9);
+    let decline = build(&broken, &SUBMISSION, None, None, false);
+    assert_eq!((decline.reason, decline.cohort_items), (D::Camera, None));
+}
+
+#[test]
+fn a_complete_window_reaches_the_packet_builder() {
+    // With every input supplied, the builder runs over the copy; the producer inputs are not in
+    // this image, so it declines there, by its own reason.
+    let image = Image::new();
+    let decline = build(&image, &SUBMISSION, Some(0x5000), Some(0x1000), true);
+    assert_eq!(decline.reason, D::Packet);
+    assert_eq!(decline.packet, Some(MainDeclineReason::ProducerInputs));
+    assert_eq!(packet_reason_code(MainDeclineReason::ProducerInputs), 1);
+    assert_eq!(packet_reason_code(MainDeclineReason::Packet), 30);
+}
+
+#[test]
+fn decline_codes_are_stable_and_distinct() {
+    let all = [
+        D::CommandList,
+        D::CohortRecord,
+        D::PassObject,
+        D::Camera,
+        D::ItemBases,
+        D::MarkerBlock,
+        D::Lists,
+        D::ItemRecords,
+        D::Transforms,
+        D::Cohort,
+        D::CopyBudget,
+        D::SortUnconfirmed,
+        D::SetupRecordUnqualified,
+        D::ProducerLayoutUnqualified,
+        D::InheritedStateUnavailable,
+        D::Imports,
+        D::Packet,
+    ];
+    let codes: Vec<u32> = all.iter().map(|r| r.code()).collect();
+    assert_eq!(codes, (16..33).collect::<Vec<_>>());
+}
+
+#[test]
+fn imports_must_name_distinct_packet_images_with_keys() {
+    let mut builder = SceneBuilder::new(mag_render_abi::Source {
+        engine_update: 1,
+        cohort: 1,
+        publication: 1,
+        pass_occurrence: 1,
+    });
+    builder.add_image(OwnedImage::attachment(1, 4, 4));
+    builder.add_image(OwnedImage::attachment(15, 4, 4));
+    let import = |image, key| PacketImport {
+        image,
+        required_planes: 1,
+        source_key: key,
+        surface: 3,
+        reserved: 0,
+    };
+    assert!(check_imports(&builder, &[import(0, 1), import(1, 2)]).is_ok());
+    for bad in [
+        vec![import(2, 1)],
+        vec![import(0, 0)],
+        vec![import(0, 1), import(0, 2)],
+        vec![PacketImport {
+            required_planes: 8,
+            ..import(0, 1)
+        }],
+    ] {
+        assert_eq!(
+            check_imports(&builder, &bad).unwrap_err().reason,
+            D::Imports
+        );
+    }
+}
+
+// --- The C ABI --------------------------------------------------------------------------------
+
+mod ffi {
+    use super::*;
+    use core::ffi::c_void;
+    use mag_render_adapter_scene::v212_main_ffi::{
+        FLAG_SORT_COMPLETE, MAX_PACKETS, V212_MAIN_ABI, V212MainInput, V212MainResult, code,
+        keep_packet, kept_packets, mag_render_adapter_v212_main_commit,
+        mag_render_adapter_v212_main_imports, mag_render_adapter_v212_main_prepare,
+        mag_render_adapter_v212_main_release,
+    };
+    use mag_render_adapter_scene::v212_main_window::V212MainPacket;
+    use std::sync::Mutex;
+
+    // The packet table is process-wide: these tests take turns.
+    static TURN: Mutex<()> = Mutex::new(());
+
+    unsafe extern "C" fn read_image(
+        userdata: *mut c_void,
+        address: u32,
+        bytes: u32,
+        out: *mut u8,
+    ) -> i32 {
+        // SAFETY: the tests pass a live `SparseMemory` and the callee's buffer.
+        let memory = unsafe { &*userdata.cast::<SparseMemory>() };
+        match memory.read(address, bytes) {
+            Ok(copy) => {
+                // SAFETY: `out` has `bytes` writable bytes.
+                unsafe { core::ptr::copy_nonoverlapping(copy.as_ptr(), out, copy.len()) };
+                0
+            }
+            Err(_) => -1,
+        }
+    }
+
+    unsafe extern "C" fn refuse(_: *mut c_void, _: u32, _: u32, _: *mut u8) -> i32 {
+        -2
+    }
+
+    unsafe extern "C" fn commit(userdata: *mut c_void, desc: *const c_void) -> i32 {
+        // SAFETY: the tests pass a live counter.
+        let calls = unsafe { &*userdata.cast::<Cell<u32>>() };
+        calls.set(calls.get() + 1);
+        assert!(!desc.is_null());
+        // SAFETY: the descriptor begins with its version and size words.
+        let version = unsafe { desc.cast::<u32>().read() };
+        assert_eq!(version, 3);
+        -7
+    }
+
+    fn input() -> V212MainInput {
+        V212MainInput {
+            abi_version: V212_MAIN_ABI,
+            struct_bytes: size_of::<V212MainInput>() as u32,
+            user_block: USER,
+            marker_base: MARKER,
+            pass: PASS,
+            flags: FLAG_SORT_COMPLETE,
+            vm: IDENTITY.vm,
+            invocation: IDENTITY.invocation,
+            ppu_owner: IDENTITY.ppu_owner,
+            pass_occurrence: IDENTITY.pass_occurrence,
+            execution_update: IDENTITY.execution_update,
+            publication: IDENTITY.publication,
+            copy_budget: 0,
+        }
+    }
+
+    fn packet(imports: Vec<PacketImport>) -> V212MainPacket {
+        let mut builder = SceneBuilder::new(mag_render_abi::Source {
+            engine_update: 1,
+            cohort: 1,
+            publication: 1,
+            pass_occurrence: 1,
+        });
+        builder.add_image(OwnedImage::attachment(1, 4, 4));
+        V212MainPacket {
+            builder,
+            imports,
+            items: 0,
+            draws: 0,
+            copied_bytes: 0,
+        }
+    }
+
+    #[test]
+    fn a_prepared_window_declines_by_name_and_keeps_nothing() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        mag_render_adapter_core::runtime::enable();
+        let mut image = Image::new();
+        let mut out = V212MainResult::default();
+        let kept = kept_packets();
+        let userdata = (&mut image.memory as *mut SparseMemory).cast::<c_void>();
+        let status = unsafe {
+            mag_render_adapter_v212_main_prepare(&input(), Some(read_image), userdata, &mut out)
+        };
+        assert_eq!(status, D::SetupRecordUnqualified.code());
+        assert_eq!(D::SetupRecordUnqualified.code(), 28);
+        assert_eq!((out.code, out.handle, out.packet_reason), (status, 0, 0));
+        assert_eq!((out.abi_version, out.struct_bytes), (V212_MAIN_ABI, 48));
+        assert_eq!(
+            (out.cohort_items, out.item),
+            (COHORT.len() as u32, u32::MAX)
+        );
+        assert!(out.copied_bytes > 0);
+        assert_eq!(kept_packets(), kept);
+
+        // Without the sort flag the window stops at the sort.
+        let mut unsorted = input();
+        unsorted.flags = 0;
+        let status = unsafe {
+            mag_render_adapter_v212_main_prepare(&unsorted, Some(read_image), userdata, &mut out)
+        };
+        assert_eq!(
+            (status, out.cohort_items),
+            (D::SortUnconfirmed.code(), COHORT.len() as u32)
+        );
+
+        // A guest the host cannot read declines at the command list.
+        let status = unsafe {
+            mag_render_adapter_v212_main_prepare(&input(), Some(refuse), userdata, &mut out)
+        };
+        assert_eq!(status, D::CommandList.code());
+        assert_eq!(out.cohort_items, u32::MAX);
+
+        // Bad records are refused before any read.
+        let mut bad = input();
+        bad.struct_bytes -= 8;
+        let mut flags = input();
+        flags.flags = 2;
+        for (record, reader) in [
+            (&bad as *const V212MainInput, Some(read_image as _)),
+            (&flags as *const V212MainInput, Some(read_image as _)),
+            (std::ptr::null(), Some(read_image as _)),
+            (&input() as *const V212MainInput, None),
+        ] {
+            let status =
+                unsafe { mag_render_adapter_v212_main_prepare(record, reader, userdata, &mut out) };
+            assert_eq!(status, code::INPUT);
+        }
+    }
+
+    #[test]
+    fn a_packet_is_committed_or_released_once() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        mag_render_adapter_core::runtime::enable();
+        let import = PacketImport {
+            image: 0,
+            required_planes: 1,
+            source_key: 9,
+            surface: 4,
+            reserved: 0,
+        };
+        let handle = keep_packet(packet(vec![import])).unwrap();
+        let mut imports = [PacketImport::default(); 2];
+        let count =
+            unsafe { mag_render_adapter_v212_main_imports(handle, imports.as_mut_ptr(), 2) };
+        assert_eq!((count, imports[0]), (1, import));
+        assert_eq!(
+            unsafe { mag_render_adapter_v212_main_imports(handle, std::ptr::null_mut(), 0) },
+            1
+        );
+
+        let calls = Cell::new(0u32);
+        let userdata = (&calls as *const Cell<u32>).cast_mut().cast::<c_void>();
+        let mut status = 0;
+        let used = unsafe {
+            mag_render_adapter_v212_main_commit(handle, Some(commit), userdata, &mut status)
+        };
+        assert_eq!((used, status, calls.get()), (code::PREPARED, -7, 1));
+        // Never twice: the handle is gone.
+        let again = unsafe {
+            mag_render_adapter_v212_main_commit(handle, Some(commit), userdata, &mut status)
+        };
+        assert_eq!((again, calls.get()), (code::UNKNOWN_HANDLE, 1));
+        assert_eq!(mag_render_adapter_v212_main_release(handle), 0);
+        assert_eq!(
+            unsafe { mag_render_adapter_v212_main_imports(handle, imports.as_mut_ptr(), 2) },
+            0
+        );
+
+        // A released packet cannot be committed.
+        let handle = keep_packet(packet(Vec::new())).unwrap();
+        assert_eq!(mag_render_adapter_v212_main_release(handle), 1);
+        let late = unsafe {
+            mag_render_adapter_v212_main_commit(handle, Some(commit), userdata, &mut status)
+        };
+        assert_eq!((late, calls.get()), (code::UNKNOWN_HANDLE, 1));
+
+        // A commit without a callback still consumes the handle.
+        let handle = keep_packet(packet(Vec::new())).unwrap();
+        let none = unsafe {
+            mag_render_adapter_v212_main_commit(handle, None, std::ptr::null_mut(), &mut status)
+        };
+        assert_eq!(none, code::INPUT);
+        assert_eq!(mag_render_adapter_v212_main_release(handle), 0);
+    }
+
+    #[test]
+    fn outstanding_packets_are_bounded() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let start = kept_packets();
+        let handles: Vec<u64> = (start..MAX_PACKETS)
+            .map(|_| keep_packet(packet(Vec::new())).unwrap())
+            .collect();
+        assert!(keep_packet(packet(Vec::new())).is_none());
+        let mut distinct = handles.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(distinct.len(), handles.len());
+        assert!(handles.iter().all(|&h| h != 0));
+        for handle in handles {
+            assert_eq!(mag_render_adapter_v212_main_release(handle), 1);
+        }
+        assert_eq!(kept_packets(), start);
+    }
+}

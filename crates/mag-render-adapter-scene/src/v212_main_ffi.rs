@@ -1,0 +1,398 @@
+//! The retail 2.12 Main window ([`crate::v212_main_window`]) behind a C ABI, for the
+//! submission-level cutover's packet arm (`src/render_adapter/mag_render_main_submission.cpp`).
+//!
+//! - [`mag_render_adapter_v212_main_prepare`] copies one Main run's sources through the host's
+//!   guest reader, synchronously, while the host holds the submission, and plans the packet. A
+//!   planned packet is kept under a handle; nothing in it refers to guest memory.
+//! - [`mag_render_adapter_v212_main_imports`] lists the host surfaces the packet imports, for
+//!   the position's reservation.
+//! - [`mag_render_adapter_v212_main_commit`] hands the packet's descriptor to the host's commit
+//!   callback once, then drops the packet. It is called from the ring watch's *arrived* report.
+//! - [`mag_render_adapter_v212_main_release`] drops a packet that will not be committed.
+//!
+//! A handle is used at most once: commit and release both consume it, so a packet can never be
+//! committed twice. Every entry point declines while the adapter core's master switch is off.
+//!
+//! The host passes no setup record, producer TOC, inherited state or surface identity: none is
+//! established on 2.12 yet, so every prepared window declines with a named reason once its
+//! cohort is copied ([`crate::v212_main_window::V212FrameInputs`]). The same holds for Main's
+//! sort completion unless the host sets [`FLAG_SORT_COMPLETE`].
+use crate::v212_main_window::{
+    PacketImport, UnqualifiedSurfaces, V212CopyBudgets, V212FrameInputs, V212MainDecline,
+    V212MainIdentity, V212MainPacket, V212MainSubmission, build_v212_main, packet_reason_code,
+};
+use mag_render_behavior::guest::{GuestMemory, SourceError};
+use mag_render_behavior::program_compilation::ProgramCompiler;
+use mag_render_behavior::rsx_location::RsxAddressMap;
+use mag_render_behavior_glue::deformation::DeformationStore;
+use mag_render_behavior_glue::main_packet::MainBudgets;
+use mag_render_behavior_glue::programs::RsxTranslator;
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
+/// Version of [`V212MainInput`] and [`V212MainResult`].
+pub const V212_MAIN_ABI: u32 = 1;
+
+/// Result codes below the window's own decline codes
+/// ([`crate::v212_main_window::V212MainDeclineReason::code`], 16 and up).
+pub mod code {
+    /// Prepared: the result names a packet handle.
+    pub const PREPARED: u32 = 0;
+    /// The adapter core's master switch is off.
+    pub const SWITCH_OFF: u32 = 1;
+    /// A null pointer, a bad version or a bad size.
+    pub const INPUT: u32 = 2;
+    /// The preparation panicked; nothing is kept.
+    pub const PANIC: u32 = 3;
+    /// Too many packets are outstanding.
+    pub const BUSY: u32 = 4;
+    /// The handle names no outstanding packet.
+    pub const UNKNOWN_HANDLE: u32 = 5;
+}
+
+/// [`V212MainInput::flags`]: the host has seen Main's sort jobs complete
+/// ([`V212MainSubmission::sort_complete`]).
+pub const FLAG_SORT_COMPLETE: u32 = 1;
+
+/// Packets kept at once. A position resolves within a few updates, so more means a leak.
+pub const MAX_PACKETS: usize = 8;
+
+/// One Main submission as the host sees it (see [`V212MainSubmission`] and
+/// [`V212MainIdentity`]). `copy_budget` 0 takes the default.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct V212MainInput {
+    pub abi_version: u32,
+    pub struct_bytes: u32,
+    pub user_block: u32,
+    pub marker_base: u32,
+    pub pass: u32,
+    /// [`FLAG_SORT_COMPLETE`]; other bits are refused.
+    pub flags: u32,
+    pub vm: u64,
+    pub invocation: u64,
+    pub ppu_owner: u64,
+    pub pass_occurrence: u64,
+    pub execution_update: u64,
+    pub publication: u64,
+    pub copy_budget: u64,
+}
+
+/// The outcome of a preparation. `code` is [`code::PREPARED`] with a nonzero `handle`, or why
+/// not; `packet_reason` is the packet builder's reason (from 1) for a packet decline, and
+/// `item` the item a decline belongs to (`u32::MAX`: none). `cohort_items` is the copied
+/// cohort's size (`u32::MAX`: not reached).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct V212MainResult {
+    pub abi_version: u32,
+    pub struct_bytes: u32,
+    pub code: u32,
+    pub packet_reason: u32,
+    pub item: u32,
+    pub cohort_items: u32,
+    pub imports: u32,
+    pub draws: u32,
+    pub handle: u64,
+    pub copied_bytes: u64,
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(size_of::<V212MainInput>() == 80);
+    assert!(size_of::<V212MainResult>() == 48);
+    assert!(size_of::<PacketImport>() == 24);
+};
+
+/// The host's guest reader: copies `bytes` bytes at guest `address` into `out` and returns 0,
+/// or returns nonzero and leaves the copy undefined.
+pub type GuestRead = unsafe extern "C" fn(*mut c_void, u32, u32, *mut u8) -> i32;
+/// The host's commit: receives the packet's `MagRenderScenePacketV3Desc`, valid only during the
+/// call, and returns the host's status.
+pub type PacketCommit = unsafe extern "C" fn(*mut c_void, *const c_void) -> i32;
+
+struct HostReader {
+    read: GuestRead,
+    userdata: *mut c_void,
+}
+
+impl GuestMemory for HostReader {
+    fn read(&self, address: u32, length: u32) -> Result<Vec<u8>, SourceError> {
+        let mut bytes = vec![0u8; length as usize];
+        // SAFETY: the host's reader writes at most `length` bytes into `bytes`, per
+        // `mag_render_adapter_v212_main_prepare`'s contract.
+        let status = unsafe { (self.read)(self.userdata, address, length, bytes.as_mut_ptr()) };
+        if status != 0 {
+            return Err(SourceError {
+                address,
+                length,
+                reason: format!("host read {status}"),
+            });
+        }
+        Ok(bytes)
+    }
+}
+
+/// No RSX location is mapped until the 2.12 GCM address map is supplied.
+struct Unmapped;
+
+impl RsxAddressMap for Unmapped {
+    fn local_memory(&self) -> Option<(u32, u32)> {
+        None
+    }
+    fn io_page(&self, _page: u32) -> Option<u32> {
+        None
+    }
+}
+
+struct Session {
+    compiler: ProgramCompiler<RsxTranslator>,
+    store: DeformationStore,
+}
+
+#[derive(Default)]
+struct Packets {
+    next: u64,
+    kept: HashMap<u64, V212MainPacket>,
+}
+
+fn session() -> MutexGuard<'static, Session> {
+    static SESSION: OnceLock<Mutex<Session>> = OnceLock::new();
+    SESSION
+        .get_or_init(|| {
+            Mutex::new(Session {
+                compiler: ProgramCompiler::new(RsxTranslator, true),
+                store: DeformationStore::new(),
+            })
+        })
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn packets() -> MutexGuard<'static, Packets> {
+    static PACKETS: OnceLock<Mutex<Packets>> = OnceLock::new();
+    PACKETS
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Keeps `packet` under a new nonzero handle, or returns `None` when [`MAX_PACKETS`] are kept.
+pub fn keep_packet(packet: V212MainPacket) -> Option<u64> {
+    let mut packets = packets();
+    if packets.kept.len() >= MAX_PACKETS {
+        return None;
+    }
+    packets.next = packets.next.wrapping_add(1).max(1);
+    let handle = packets.next;
+    packets.kept.insert(handle, packet);
+    Some(handle)
+}
+
+/// Packets kept now.
+pub fn kept_packets() -> usize {
+    packets().kept.len()
+}
+
+fn take_packet(handle: u64) -> Option<V212MainPacket> {
+    packets().kept.remove(&handle)
+}
+
+fn declined(result: &mut V212MainResult, decline: &V212MainDecline) {
+    result.code = decline.reason.code();
+    result.packet_reason = decline.packet.map_or(0, packet_reason_code);
+    result.item = decline
+        .item
+        .and_then(|item| u32::try_from(item).ok())
+        .unwrap_or(u32::MAX);
+    result.cohort_items = decline.cohort_items.map_or(u32::MAX, |items| {
+        u32::try_from(items).unwrap_or(u32::MAX - 1)
+    });
+    result.copied_bytes = decline.copied_bytes;
+}
+
+fn prepare(input: &V212MainInput, reader: &HostReader, result: &mut V212MainResult) -> u32 {
+    let submission = V212MainSubmission {
+        user_block: input.user_block,
+        marker_base: input.marker_base,
+        pass: input.pass,
+        identity: V212MainIdentity {
+            vm: input.vm,
+            invocation: input.invocation,
+            ppu_owner: input.ppu_owner,
+            pass_occurrence: input.pass_occurrence,
+            execution_update: input.execution_update,
+            publication: input.publication,
+        },
+        sort_complete: input.flags & FLAG_SORT_COMPLETE != 0,
+    };
+    let mut budgets = V212CopyBudgets::default();
+    if input.copy_budget != 0 {
+        budgets.copy_bytes = input.copy_budget;
+    }
+    let inputs = V212FrameInputs {
+        setup_record: None,
+        toc: None,
+        inherited: None,
+        address_map: &Unmapped,
+        sample_grid: (1, 1),
+        target_index: 0,
+        colour_target: None,
+        generation: None,
+        alpha_window_tail: [0; 3],
+        budgets: MainBudgets::default(),
+    };
+    let built = {
+        let mut session = session();
+        let Session { compiler, store } = &mut *session;
+        build_v212_main(
+            reader,
+            &submission,
+            &inputs,
+            &budgets,
+            &mut UnqualifiedSurfaces,
+            compiler,
+            store,
+        )
+    };
+    match built {
+        Ok(packet) => {
+            result.cohort_items = u32::try_from(packet.items).unwrap_or(u32::MAX - 1);
+            result.imports = packet.imports.len() as u32;
+            result.draws = packet.draws;
+            result.copied_bytes = packet.copied_bytes;
+            match keep_packet(packet) {
+                Some(handle) => {
+                    result.handle = handle;
+                    code::PREPARED
+                }
+                None => code::BUSY,
+            }
+        }
+        Err(decline) => {
+            declined(result, &decline);
+            result.code
+        }
+    }
+}
+
+/// Copies one Main run's sources through `read` and plans its packet, writing the outcome to
+/// `out`. Returns `out.code` (see [`code`] and the window's decline codes). The host must call
+/// it while the submission is held.
+///
+/// # Safety
+///
+/// `input` is null or points to a readable [`V212MainInput`] that begins with its version and
+/// size; `out` is null or points to a writable [`V212MainResult`]. `read` must be safe to call
+/// with `userdata` for the duration of the call, write at most the requested bytes, and not
+/// unwind.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mag_render_adapter_v212_main_prepare(
+    input: *const V212MainInput,
+    read: Option<GuestRead>,
+    userdata: *mut c_void,
+    out: *mut V212MainResult,
+) -> u32 {
+    if !mag_render_adapter_core::runtime::enabled() {
+        return code::SWITCH_OFF;
+    }
+    let (Some(read), false, false) = (read, input.is_null(), out.is_null()) else {
+        return code::INPUT;
+    };
+    // SAFETY: a non-null `input` is readable for its record, per this function's contract.
+    let input = unsafe { input.read() };
+    if input.abi_version != V212_MAIN_ABI
+        || input.struct_bytes as usize != size_of::<V212MainInput>()
+        || input.flags & !FLAG_SORT_COMPLETE != 0
+    {
+        return code::INPUT;
+    }
+    let mut result = V212MainResult {
+        abi_version: V212_MAIN_ABI,
+        struct_bytes: size_of::<V212MainResult>() as u32,
+        item: u32::MAX,
+        cohort_items: u32::MAX,
+        ..V212MainResult::default()
+    };
+    let reader = HostReader { read, userdata };
+    result.code = catch_unwind(AssertUnwindSafe(|| prepare(&input, &reader, &mut result)))
+        .unwrap_or(code::PANIC);
+    if result.code != code::PREPARED {
+        result.handle = 0;
+    }
+    // SAFETY: a non-null `out` is writable, per this function's contract.
+    unsafe { out.write(result) };
+    result.code
+}
+
+/// Writes up to `capacity` of the packet's imports to `out` and returns how many the packet has
+/// (0 for an unknown handle). Does not consume the handle.
+///
+/// # Safety
+///
+/// `out` is null or writable for `capacity` [`PacketImport`] records.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mag_render_adapter_v212_main_imports(
+    handle: u64,
+    out: *mut PacketImport,
+    capacity: u32,
+) -> u32 {
+    if !mag_render_adapter_core::runtime::enabled() {
+        return 0;
+    }
+    let packets = packets();
+    let Some(packet) = packets.kept.get(&handle) else {
+        return 0;
+    };
+    if !out.is_null() {
+        for (n, import) in packet.imports.iter().take(capacity as usize).enumerate() {
+            // SAFETY: `n < capacity`, and a non-null `out` is writable for `capacity` records.
+            unsafe { out.add(n).write(*import) };
+        }
+    }
+    packet.imports.len() as u32
+}
+
+/// Consumes the handle: calls `commit` once with the packet's descriptor and `userdata`, stores
+/// its status in `status`, and drops the packet. Returns [`code::PREPARED`] when `commit` was
+/// called, or why not (the handle is consumed unless it was unknown).
+///
+/// # Safety
+///
+/// `status` is null or writable; `commit` must be safe to call with `userdata` and must not keep
+/// the descriptor past the call or unwind.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mag_render_adapter_v212_main_commit(
+    handle: u64,
+    commit: Option<PacketCommit>,
+    userdata: *mut c_void,
+    status: *mut i32,
+) -> u32 {
+    if !mag_render_adapter_core::runtime::enabled() {
+        return code::SWITCH_OFF;
+    }
+    let Some(packet) = take_packet(handle) else {
+        return code::UNKNOWN_HANDLE;
+    };
+    let Some(commit) = commit else {
+        return code::INPUT;
+    };
+    let view = packet.builder.view();
+    let desc: *const c_void = (view.desc() as *const mag_render_abi::packet::DescV3).cast();
+    // SAFETY: the descriptor points into `packet` and `view`, both alive and unchanged for the
+    // call; `commit` keeps nothing past it, per this function's contract.
+    let committed = unsafe { commit(userdata, desc) };
+    if !status.is_null() {
+        // SAFETY: a non-null `status` is writable.
+        unsafe { status.write(committed) };
+    }
+    code::PREPARED
+}
+
+/// Consumes the handle and drops its packet. Returns 1 when a packet was dropped, else 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn mag_render_adapter_v212_main_release(handle: u64) -> u32 {
+    u32::from(take_packet(handle).is_some())
+}

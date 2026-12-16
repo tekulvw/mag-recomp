@@ -66,20 +66,24 @@
 //! - the input and the parameters ([`StreamTerminal::prepare`]);
 //! - the consumer reference, read once ([`Wait::Reference`]);
 //! - the fence table: every earlier slot must read done ([`Wait::Fence`]), and
-//!   the run's own slot must hold its start offset marked in progress.
+//!   the run's own slot must hold its start offset marked in progress;
+//! - Depth only: its arrival gate must be open, the countdown (the big-endian
+//!   halfword at `+4` of the record its input names) reading 0
+//!   ([`Wait::DepthGate`]).
 //!
 //! Then, in order ([`StreamTerminal::effects`]):
 //!
 //! 1. arm the ring watch at the opening marker (when asked for);
-//! 2. Depth only: the record its input names, the halfword at `+4`, then the
-//!    word at `+8`;
+//! 2. Depth only: re-arm its gate, the countdown at `+4` back to the bias,
+//!    then the arrivals word at `+8`;
 //! 3. the opening chunk;
 //! 4. after a wrap: the put after the wrap marker;
 //! 5. the terminal chunk;
-//! 6. Main only: its two counter additions;
+//! 6. Main only: its two counter additions, when the caller names them;
 //! 7. the final put: the closing marker's offset + 16;
 //! 8. the run's fence slot: the final put marked done (`| 2`);
-//! 9. the job-chain wake, when the caller names one;
+//! 9. the child-job wake, when the caller names one: one SPURS ready-count
+//!    byte;
 //! 10. the epoch word: the generation the next stream starts with;
 //! 11. the 16-byte writer-state record: next, next + limit, next, `0xFFFFFFFF`,
 //!     where next is the address just after the terminal chunk.
@@ -106,7 +110,31 @@
 //! retried up to [`ATOMIC_ATTEMPTS`] times. The original updates Depth's
 //! halfword at `+4` and word at `+8` in one line-atomic store; here they are
 //! two word updates in that order, because the transport has no 16-byte
-//! atomic. Their readers are not yet identified.
+//! atomic. That is safe only with the gate open: then nothing else writes the
+//! record until it comes round again, two updates later. The countdown update
+//! itself also refuses to store over a non-zero countdown
+//! ([`StepError::GateClosed`]).
+//!
+//! ## Main's reference effects
+//!
+//! The original Main adds 1 to the renderer's RSX reference counter, adds
+//! 1,000 to the word holding the last Main reference, and writes a *set
+//! reference* command with the counter + 1 just before its final report pair.
+//! The three belong together: the increment reserves the value the command
+//! carries. This writer emits no *set reference* command, so an owned Main
+//! passes no counters and reproduces none of the three, which is consistent
+//! with every reader found (`docs/render-frontend/behavior/material-flush-job-v212.md`,
+//! "Readers of the other effects").
+//! The counter additions stay an option for a later writer that also emits
+//! the command.
+//!
+//! ## The child-job wake
+//!
+//! The wake stores the ready count of the workload that runs the children: one
+//! byte of the SPURS instance's per-workload ready counts. It is a
+//! compare-exchange on the containing word that keeps the other three bytes,
+//! which are other workloads' counts. An owned run enqueues no children and
+//! passes no wake.
 //!
 //! Nothing here runs unless a host calls it.
 use crate::ring_writer::{IoError, POSITION, TerminalIo, advance_epoch, reusable};
@@ -137,30 +165,36 @@ const DONE: u32 = 2;
 /// The values the 2.12 specification records. They are observations, so a
 /// caller passes them explicitly in [`StreamParameters`].
 pub mod recorded {
-    use super::{CounterAdd, DepthRecordUpdate, WordStore};
+    use super::{CounterAdd, DepthRecordUpdate, ReadyCountStore};
     /// Largest chunk a run writes (8 KiB).
     pub const CHUNK_LIMIT: u32 = 8192;
     /// Bytes left before the ring end below which a chunk wraps (8 KiB + 128).
     pub const WRAP_THRESHOLD: u32 = 8320;
     /// The writer-state record's limit above its next position (8 KiB − 20).
     pub const STATE_LIMIT: u32 = 0x1fec;
-    /// The job-chain wake: the word at `+8` of the chain's control line.
-    pub const JOB_CHAIN_WAKE: WordStore = WordStore {
-        address: 0x1578_0108,
-        value: 0x500,
+    /// The child-job wake: the SPURS ready count of the `RendererRing`
+    /// workload (10), the byte at `+0xA` of the SPURS instance.
+    pub const JOB_CHAIN_WAKE: ReadyCountStore = ReadyCountStore {
+        address: 0x1578_010a,
+        value: 5,
     };
-    /// Main's two end-of-run counter additions, in order.
+    /// Main's two end-of-run counter additions, in order: the renderer's RSX
+    /// reference counter, and the word holding the last Main reference.
+    /// Owned runs pass none: they go with a *set reference* command this
+    /// writer does not emit (module documentation, "Main's reference
+    /// effects").
     pub const MAIN_COUNTERS: [CounterAdd; 2] = [
         CounterAdd {
             address: 0x0178_8648,
             increment: 1,
         },
         CounterAdd {
-            address: 0x0162_427c,
+            address: 0x0162_42bc,
             increment: 1000,
         },
     ];
-    /// Depth's update of the record its input names at user `+0x48`.
+    /// Depth's re-arm of the gate its input names at user `+0x48`: the
+    /// countdown back to the bias, no arrivals.
     pub const DEPTH_RECORD: DepthRecordUpdate = DepthRecordUpdate {
         halfword_at_4: 0xffff,
         word_at_8: 0,
@@ -252,7 +286,7 @@ pub struct RootInput {
     pub fence_table_address: u32,
     /// Depth and Main only.
     pub reports: Option<ReportPair>,
-    /// Depth only: the 16-byte record Depth updates first.
+    /// Depth only: the 16-byte arrival gate Depth re-arms first.
     pub depth_record_address: Option<u32>,
 }
 
@@ -308,8 +342,6 @@ pub enum Refusal {
     StateLimit(u32),
     /// A ring watch must expire after at least one flip.
     WatchFlips,
-    /// Main needs its counter additions as an input.
-    MissingCounters,
     /// Only Main adds to counters.
     UnexpectedCounters,
     /// Depth needs its record update as an input.
@@ -326,6 +358,13 @@ pub enum Refusal {
 pub struct WordStore {
     pub address: u32,
     pub value: u32,
+}
+/// An atomic store of one byte: the rest of its word is kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadyCountStore {
+    /// The byte's guest address (any alignment).
+    pub address: u32,
+    pub value: u8,
 }
 /// An atomic addition to a guest word (wrapping).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -352,10 +391,10 @@ pub struct StreamParameters {
     pub state_limit: u32,
     /// Watch the opening marker with the ring hand-off, or `None`.
     pub handoff: Option<HandoffWatch>,
-    /// The job-chain wake, or `None` (an owned run enqueues no children).
-    pub job_chain_wake: Option<WordStore>,
-    /// Main's counter additions, in order. Required for Main, refused for the
-    /// other runs.
+    /// The child-job wake, or `None` (an owned run enqueues no children).
+    pub job_chain_wake: Option<ReadyCountStore>,
+    /// Main's counter additions, in order, or `None` (an owned Main: see
+    /// "Main's reference effects"). Refused for the other runs.
     pub main_counters: Option<[CounterAdd; 2]>,
     /// Depth's record update. Required for Depth, refused for the other runs.
     pub depth_record: Option<DepthRecordUpdate>,
@@ -379,6 +418,8 @@ pub enum Step {
     JobChainWake,
     Epoch,
     WriterState,
+    /// Depth only: the read of its gate's countdown, a check.
+    ReadDepthGate,
 }
 
 /// One guest effect, in the order the run applies them.
@@ -386,7 +427,7 @@ pub enum Step {
 pub enum Effect {
     WatchRing(RingWatch),
     /// Atomically replace the big-endian halfword at `address` (the high half
-    /// of the word there).
+    /// of the word there), only while it reads 0.
     DepthRecordHalfword {
         address: u32,
         value: u16,
@@ -407,7 +448,7 @@ pub enum Effect {
     },
     FinalPut(WordStore),
     FenceSlot(WordStore),
-    JobChainWake(WordStore),
+    JobChainWake(ReadyCountStore),
     Epoch(WordStore),
     WriterState {
         address: u32,
@@ -444,6 +485,9 @@ pub enum StepError {
     Contention,
     /// A compare-exchange reported a store with an unexpected old value.
     CompareExchange,
+    /// Depth's gate countdown was no longer 0 when it was re-armed; nothing
+    /// was stored.
+    GateClosed,
 }
 impl From<IoError> for StepError {
     fn from(error: IoError) -> Self {
@@ -458,6 +502,8 @@ pub enum Wait {
     Reference { observed: u32 },
     /// An earlier fence slot is not done.
     Fence { slot: u16, observed: u32 },
+    /// Depth's arrival gate is still closed: its countdown is not 0.
+    DepthGate { observed: u16 },
 }
 
 /// A run that changed nothing and can be run again later.
@@ -741,7 +787,6 @@ impl StreamTerminal {
             return Err(Refusal::RingTooSmall);
         }
         match (input.kind, p.main_counters) {
-            (RunKind::Main, None) => return Err(Refusal::MissingCounters),
             (RunKind::Main, Some(counters)) => {
                 for (index, counter) in counters.iter().enumerate() {
                     word_address(counter.address, Field::Counter(index as u8))?;
@@ -755,8 +800,8 @@ impl StreamTerminal {
             (RunKind::Depth, Some(_)) | (_, None) => {}
             (_, Some(_)) => return Err(Refusal::UnexpectedDepthRecord),
         }
-        if let Some(wake) = p.job_chain_wake {
-            word_address(wake.address, Field::JobChainWake)?;
+        if p.job_chain_wake.is_some_and(|wake| wake.address == 0) {
+            return Err(Refusal::Null(Field::JobChainWake));
         }
         if p.handoff.is_some_and(|watch| watch.max_flips == 0) {
             return Err(Refusal::WatchFlips);
@@ -878,6 +923,13 @@ impl StreamTerminal {
     pub fn input(&self) -> &RootInput {
         &self.input
     }
+    /// The word holding Depth's gate countdown, when the run re-arms it.
+    fn gate_address(&self) -> Option<u32> {
+        self.effects.iter().find_map(|effect| match *effect {
+            Effect::DepthRecordHalfword { address, .. } => Some(address),
+            _ => None,
+        })
+    }
     /// The planned effects, in the order [`Self::run`] applies them.
     pub fn effects(&self) -> &[Effect] {
         &self.effects
@@ -932,6 +984,20 @@ impl StreamTerminal {
                 observed: table[own],
             }));
         }
+        if let Some(address) = self.gate_address() {
+            let countdown = match io.read_word(address) {
+                Ok(word) => (word >> 16) as u16,
+                Err(error) => return declined(Step::ReadDepthGate, error.into()),
+            };
+            if countdown != 0 {
+                return Outcome::Waiting(Waiting {
+                    terminal: self,
+                    reason: Wait::DepthGate {
+                        observed: countdown,
+                    },
+                });
+            }
+        }
         let mut cookie = 0;
         for (completed, effect) in self.effects.iter().enumerate() {
             if let Err(error) = apply(io, effect, &mut cookie) {
@@ -964,14 +1030,15 @@ fn bytes(words: &[u32]) -> Vec<u8> {
 }
 
 /// Replaces the word at `address` with `update(old)` by compare-exchange.
+/// `update` returns an error to store nothing.
 fn atomic_update(
     io: &mut impl TerminalIo,
     address: u32,
-    update: impl Fn(u32) -> u32,
+    update: impl Fn(u32) -> Result<u32, StepError>,
 ) -> Result<(), StepError> {
     let mut current = io.read_word(address)?;
     for _ in 0..ATOMIC_ATTEMPTS {
-        let result = io.compare_exchange(address, current, update(current))?;
+        let result = io.compare_exchange(address, current, update(current)?)?;
         if result.stored {
             return if result.observed == current {
                 Ok(())
@@ -994,7 +1061,12 @@ fn apply(io: &mut impl WatchIo, effect: &Effect, cookie: &mut u64) -> Result<(),
             *cookie = armed;
         }
         Effect::DepthRecordHalfword { address, value } => {
-            atomic_update(io, address, |old| (old & 0xffff) | (u32::from(value) << 16))?;
+            atomic_update(io, address, |old| {
+                if old >> 16 != 0 {
+                    return Err(StepError::GateClosed);
+                }
+                Ok((old & 0xffff) | (u32::from(value) << 16))
+            })?;
         }
         Effect::OpeningChunk { address, words } | Effect::TerminalChunk { address, words } => {
             io.copy_bytes(address, &bytes(&words))?;
@@ -1003,12 +1075,18 @@ fn apply(io: &mut impl WatchIo, effect: &Effect, cookie: &mut u64) -> Result<(),
             io.publish_put(store.address, store.value)?;
         }
         Effect::Counter { add, .. } => {
-            atomic_update(io, add.address, |old| old.wrapping_add(add.increment))?;
+            atomic_update(io, add.address, |old| Ok(old.wrapping_add(add.increment)))?;
         }
-        Effect::DepthRecordWord(store)
-        | Effect::FenceSlot(store)
-        | Effect::JobChainWake(store)
-        | Effect::Epoch(store) => io.write_word(store.address, store.value)?,
+        Effect::JobChainWake(store) => {
+            // Big-endian: the byte at offset 0 of a word is its high byte.
+            let shift = 8 * (3 - (store.address & 3));
+            atomic_update(io, store.address & !3, |old| {
+                Ok((old & !(0xff << shift)) | (u32::from(store.value) << shift))
+            })?;
+        }
+        Effect::DepthRecordWord(store) | Effect::FenceSlot(store) | Effect::Epoch(store) => {
+            io.write_word(store.address, store.value)?
+        }
         Effect::WriterState { address, words } => io.copy_bytes(address, &bytes(&words))?,
     }
     Ok(())

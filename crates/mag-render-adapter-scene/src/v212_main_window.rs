@@ -1,0 +1,859 @@
+//! Retail 2.12 Main window at the material flush submission
+//! (`docs/render-frontend/design/main-cutover.md`, "Reading the scene" and "Interfaces to build"
+//! item 3; `docs/render-frontend/retail-v2.12.md`, "The 2.12 Main window").
+//!
+//! While the frame build is held inside Main's flush submission, the submission-level cutover
+//! copies Main's sources into memory the adapter owns and plans the Main packet over that copy:
+//!
+//! 1. [`HeldCopy`]: an owned copy of guest memory. It is filled from the guest only while the
+//!    submission is held, and every byte the window reads comes out of it.
+//! 2. [`copy_cohort`]: the run's cohort, from its root input, its cohort input record, its pass
+//!    record and the cohort marker block, into an [`OwnedVisibilityCohort`].
+//! 3. [`main_window`]: a [`MainWindow`] over the copy. Inputs whose 2.12 location is not
+//!    established are explicit ([`V212FrameInputs`]); while one is absent the window declines
+//!    with a named reason instead of guessing a v1.0 location.
+//! 4. [`build_v212_main`]: the three steps, then `main_packet::build_main_packet`, and the
+//!    surfaces the packet imports ([`V212Targets`]). A cohort copied before Main's sort jobs are
+//!    known to have completed is checked and then declined
+//!    ([`V212MainSubmission::sort_complete`]).
+//!
+//! Every failure is a typed [`V212MainDecline`]; no partial packet escapes. The guest-data
+//! offsets used here are interface facts listed in [`layout`], each with its evidence in the
+//! document above. Nothing here writes guest memory.
+use mag_render_adapter_core::cohort::{
+    CohortBuilder, CohortError, CohortHeader, OwnedVisibilityCohort,
+};
+use mag_render_adapter_core::guest_memory::GuestSnapshot;
+use mag_render_behavior::effects::SurfaceBinding;
+use mag_render_behavior::guest::{GuestMemory, SourceError};
+use mag_render_behavior::material_sources::ItemSources;
+use mag_render_behavior::producers::RendererObject;
+use mag_render_behavior::program_compilation::{ProgramCompiler, ProgramTranslator};
+use mag_render_behavior::rsx_location::RsxAddressMap;
+use mag_render_behavior::scene_plan::SourceIdentity;
+use mag_render_behavior::setup::PipelineState;
+use mag_render_behavior::surfaces::SelectedSurface;
+use mag_render_behavior::texture::TextureUnitRecord;
+use mag_render_behavior_glue::abi::SceneBuilder;
+use mag_render_behavior_glue::deformation::DeformationStore;
+use mag_render_behavior_glue::main_packet::{
+    ItemTextureSources, MainBudgets, MainDeclineReason, MainTargets, MainWindow, TextureRequest,
+    build_main_packet,
+};
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::fmt;
+
+/// Guest-data offsets of the 2.12 Main window. Identities and interface facts only; the
+/// evidence for each is in `docs/render-frontend/retail-v2.12.md`, "The 2.12 Main window".
+pub mod layout {
+    /// Main's user block follows its job command list of ten 8-byte commands.
+    pub const COMMAND_TO_USER: u32 = 0x50;
+    /// The command-list word that holds the cohort input record's guest address.
+    pub const COHORT_RECORD_WORD: u32 = 0x1C;
+    /// Bytes of the cohort input record.
+    pub const COHORT_RECORD_BYTES: u32 = 80;
+    /// The first shard entry of the record, and the bytes of each.
+    pub const SHARD_ENTRIES: u32 = 0x10;
+    pub const SHARD_ENTRY_BYTES: u32 = 0x10;
+    /// Bytes delivered from each shard list.
+    pub const LIST_BYTES: u32 = 0x1000;
+    /// Where a list's 16-bit item indices begin.
+    pub const LIST_FIRST_INDEX: u32 = 0x10;
+    /// The most item indices one list can hold.
+    pub const LIST_CAPACITY: u32 = (LIST_BYTES - LIST_FIRST_INDEX) / 2;
+    /// Main's cohort marker block, from the marker base. Its block index is 0.
+    pub const MARKER_BLOCK: u32 = 0x2FB0;
+    /// Per shard in the marker block: sixteen u32 group counts, then the shard's total.
+    pub const MARKER_SHARD_BYTES: u32 = 80;
+    pub const MARKER_TOTAL: u32 = 64;
+    /// The marker base's words holding the item-record base and the transform base.
+    pub const MARKER_ITEMS: u32 = 0x4;
+    pub const MARKER_TRANSFORMS: u32 = 0xC;
+    /// Pass records: the first at the marker base + this, then one every [`PASS_BYTES`].
+    pub const PASS_FIRST: u32 = 0xB0;
+    /// Bytes of a 2.12 pass record (v1.0: 0x2B0).
+    pub const PASS_BYTES: u32 = 0x2F0;
+    /// Pass records one update can use.
+    pub const PASS_RECORDS: u32 = 15;
+    /// The pass record's word that holds its own address.
+    pub const PASS_SELF: u32 = 0x1FC;
+    /// The pass record's transform base and item-record base words.
+    pub const PASS_TRANSFORMS: u32 = 0xE0;
+    pub const PASS_ITEMS: u32 = 0xE4;
+    /// The pass record's camera (u16, 0..=3).
+    pub const PASS_CAMERA: u32 = 0x19A;
+    /// Bytes of an item record and of a transform.
+    pub const ITEM_BYTES: u32 = 32;
+    pub const TRANSFORM_BYTES: u32 = 112;
+}
+
+use layout as L;
+
+// --- Declines ---------------------------------------------------------------------------------
+
+/// Why a 2.12 Main window was declined. Each has a stable code for the host's counters
+/// ([`V212MainDeclineReason::code`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum V212MainDeclineReason {
+    /// The user block is not where a command list can precede it, or the command list's
+    /// cohort-record word could not be read.
+    CommandList,
+    /// The cohort input record could not be read, or a shard entry is not a list delivery.
+    CohortRecord,
+    /// The pass record is not on the pass-record grid or does not name itself.
+    PassObject,
+    /// The pass record's camera is outside 0..=3.
+    Camera,
+    /// The pass record's item or transform base differs from the marker base's.
+    ItemBases,
+    /// The marker block could not be read, its counts do not add up, or a shard's total exceeds
+    /// what its list can hold.
+    MarkerBlock,
+    /// A list's item indices could not be read.
+    Lists,
+    /// An item record could not be read.
+    ItemRecords,
+    /// A transform could not be read.
+    Transforms,
+    /// The cohort builder refused (identity, budget, group population or order).
+    Cohort,
+    /// The copy reached its byte budget.
+    CopyBudget,
+    /// Main's sort jobs are not known to have completed, so the copied lists may be torn.
+    SortUnconfirmed,
+    /// The 2.12 location of Main's setup record is not established.
+    SetupRecordUnqualified,
+    /// The 2.12 TOC displacements of the producer inputs are not established.
+    ProducerLayoutUnqualified,
+    /// The pipeline state and texture units inherited at Main's position are not known.
+    InheritedStateUnavailable,
+    /// The packet's imports are inconsistent with its images.
+    Imports,
+    /// `build_main_packet` declined; [`V212MainDecline::packet`] says why.
+    Packet,
+}
+
+impl V212MainDeclineReason {
+    /// The stable code of this reason (16 and up; lower codes are the host ABI's).
+    pub fn code(self) -> u32 {
+        16 + match self {
+            Self::CommandList => 0,
+            Self::CohortRecord => 1,
+            Self::PassObject => 2,
+            Self::Camera => 3,
+            Self::ItemBases => 4,
+            Self::MarkerBlock => 5,
+            Self::Lists => 6,
+            Self::ItemRecords => 7,
+            Self::Transforms => 8,
+            Self::Cohort => 9,
+            Self::CopyBudget => 10,
+            Self::SortUnconfirmed => 11,
+            Self::SetupRecordUnqualified => 12,
+            Self::ProducerLayoutUnqualified => 13,
+            Self::InheritedStateUnavailable => 14,
+            Self::Imports => 15,
+            Self::Packet => 16,
+        }
+    }
+}
+
+/// The stable code of a packet decline reason, from 1, in declaration order.
+pub fn packet_reason_code(reason: MainDeclineReason) -> u32 {
+    use MainDeclineReason as R;
+    1 + match reason {
+        R::ProducerInputs => 0,
+        R::SetupRecord => 1,
+        R::PassObject => 2,
+        R::Association => 3,
+        R::ItemSources => 4,
+        R::Plan => 5,
+        R::Target => 6,
+        R::UnsupportedProducerEvent => 7,
+        R::UnsupportedStep => 8,
+        R::Producer => 9,
+        R::Transition => 10,
+        R::MaterialValues => 11,
+        R::Technique => 12,
+        R::TexturedMaterial => 13,
+        R::TextureSources => 14,
+        R::MaterialTexture => 15,
+        R::TextureImageUnavailable => 16,
+        R::DepthTexture => 17,
+        R::UnsupportedTextureFormat => 18,
+        R::UnsupportedTexture => 19,
+        R::TextureSampler => 20,
+        R::GeometryCurrentSix => 21,
+        R::DirectGeometry => 22,
+        R::UnsupportedGeometry => 23,
+        R::Geometry => 24,
+        R::DeformationRefused => 25,
+        R::Programs => 26,
+        R::VertexInputs => 27,
+        R::RasterState => 28,
+        R::Packet => 29,
+    }
+}
+
+/// A typed decline with its context.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct V212MainDecline {
+    pub reason: V212MainDeclineReason,
+    /// The packet builder's own reason, for [`V212MainDeclineReason::Packet`].
+    pub packet: Option<MainDeclineReason>,
+    /// The cohort item, when the decline belongs to one.
+    pub item: Option<usize>,
+    /// Items of the copied cohort, when the decline came after it was copied.
+    pub cohort_items: Option<usize>,
+    /// Bytes copied before the decline (set by [`build_v212_main`]).
+    pub copied_bytes: u64,
+    pub detail: String,
+}
+
+impl V212MainDecline {
+    pub fn new(reason: V212MainDeclineReason, detail: impl Into<String>) -> Self {
+        Self {
+            reason,
+            packet: None,
+            item: None,
+            cohort_items: None,
+            copied_bytes: 0,
+            detail: detail.into(),
+        }
+    }
+}
+
+impl fmt::Display for V212MainDecline {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "2.12 Main declined ({:?}", self.reason)?;
+        if let Some(packet) = self.packet {
+            write!(f, ", {packet:?}")?;
+        }
+        if let Some(item) = self.item {
+            write!(f, ", item {item}")?;
+        }
+        write!(f, "): {}", self.detail)
+    }
+}
+
+impl std::error::Error for V212MainDecline {}
+
+use V212MainDeclineReason as D;
+
+fn decline(reason: D, error: impl fmt::Debug) -> V212MainDecline {
+    V212MainDecline::new(reason, format!("{error:?}"))
+}
+
+// --- The held copy ----------------------------------------------------------------------------
+
+/// An owned copy of guest memory, filled from `source` only while the submission is held.
+///
+/// A read inside a range already copied is served from that copy. Any other read copies the
+/// range from the source first, unless the copy is sealed or the byte budget would be exceeded;
+/// then it fails. So two reads of one address in a window always agree, and nothing is read from
+/// the guest after [`HeldCopy::seal`].
+pub struct HeldCopy<'s> {
+    source: Cell<Option<&'s dyn GuestMemory>>,
+    regions: RefCell<BTreeMap<u32, Vec<u8>>>,
+    copied: Cell<u64>,
+    budget: u64,
+    over_budget: Cell<bool>,
+}
+
+impl<'s> HeldCopy<'s> {
+    /// A copy of at most `budget` bytes from `source`, which must be read only while the
+    /// submission is held.
+    pub fn new(source: &'s dyn GuestMemory, budget: u64) -> Self {
+        Self {
+            source: Cell::new(Some(source)),
+            regions: RefCell::new(BTreeMap::new()),
+            copied: Cell::new(0),
+            budget,
+            over_budget: Cell::new(false),
+        }
+    }
+
+    /// Ends copying: every later read is served from the copy or fails.
+    pub fn seal(&self) {
+        self.source.set(None);
+    }
+
+    /// Bytes copied so far.
+    pub fn copied_bytes(&self) -> u64 {
+        self.copied.get()
+    }
+
+    /// Ranges copied so far.
+    pub fn regions(&self) -> usize {
+        self.regions.borrow().len()
+    }
+
+    /// Whether a read was refused for the byte budget.
+    pub fn over_budget(&self) -> bool {
+        self.over_budget.get()
+    }
+
+    fn cached(&self, address: u32, length: u32) -> Option<Vec<u8>> {
+        let regions = self.regions.borrow();
+        let (&base, bytes) = regions.range(..=address).next_back()?;
+        let snapshot = GuestSnapshot::new(base, bytes).ok()?;
+        snapshot
+            .copy_bytes(u64::from(address), length as usize)
+            .ok()
+    }
+
+    fn refuse(address: u32, length: u32, reason: &str) -> SourceError {
+        SourceError {
+            address,
+            length,
+            reason: reason.into(),
+        }
+    }
+}
+
+impl GuestMemory for HeldCopy<'_> {
+    fn read(&self, address: u32, length: u32) -> Result<Vec<u8>, SourceError> {
+        if let Some(bytes) = self.cached(address, length) {
+            return Ok(bytes);
+        }
+        let Some(source) = self.source.get() else {
+            return Err(Self::refuse(address, length, "outside the sealed copy"));
+        };
+        let total = self.copied.get().saturating_add(u64::from(length));
+        if total > self.budget {
+            self.over_budget.set(true);
+            return Err(Self::refuse(address, length, "copy budget"));
+        }
+        let bytes = source.read(address, length)?;
+        if bytes.len() != length as usize {
+            return Err(Self::refuse(address, length, "short guest read"));
+        }
+        self.copied.set(total);
+        let mut regions = self.regions.borrow_mut();
+        let keep = regions
+            .get(&address)
+            .is_none_or(|existing| existing.len() < bytes.len());
+        if keep {
+            regions.insert(address, bytes.clone());
+        }
+        Ok(bytes)
+    }
+}
+
+// --- The cohort -------------------------------------------------------------------------------
+
+/// The identity of one owned Main window: the cohort header's identities and the packet's
+/// source. Every field but `execution_update` must be nonzero.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct V212MainIdentity {
+    pub vm: u64,
+    pub invocation: u64,
+    pub ppu_owner: u64,
+    pub pass_occurrence: u64,
+    /// The accepted update this submission belongs to; zero when unassociated.
+    pub execution_update: u64,
+    pub publication: u64,
+}
+
+impl V212MainIdentity {
+    /// The packet source of this window.
+    pub fn source(&self) -> SourceIdentity {
+        SourceIdentity {
+            engine_update: self.execution_update,
+            cohort: self.invocation,
+            publication: self.publication,
+            pass_occurrence: self.pass_occurrence,
+        }
+    }
+}
+
+/// What the PPU holds at Main's flush submission: the job's user block (job `+0x28C`), the
+/// cohort marker base (r25) and the run's pass record (r19).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct V212MainSubmission {
+    pub user_block: u32,
+    pub marker_base: u32,
+    pub pass: u32,
+    pub identity: V212MainIdentity,
+    /// The host has seen Main's sort jobs complete. The sort jobs write the lists and the
+    /// marker block and may still run at the submission; until the host can wait for them, the
+    /// cohort is copied for its checks and the window then declines.
+    pub sort_complete: bool,
+}
+
+/// Item and byte budgets of the cohort and of the whole copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct V212CopyBudgets {
+    pub items: usize,
+    pub cohort_bytes: usize,
+    pub copy_bytes: u64,
+}
+
+impl Default for V212CopyBudgets {
+    fn default() -> Self {
+        Self {
+            items: 4 * L::LIST_CAPACITY as usize,
+            cohort_bytes: 8 << 20,
+            copy_bytes: 32 << 20,
+        }
+    }
+}
+
+/// The copied cohort of one Main run.
+#[derive(Debug)]
+pub struct V212MainCohort {
+    pub cohort: OwnedVisibilityCohort,
+    /// The pass record (its 0x2F0 bytes are in the copy).
+    pub pass: u32,
+    pub camera: u32,
+    /// Per shard: the list address and the number of items.
+    pub lists: [u32; 4],
+    pub populations: [u32; 4],
+}
+
+fn word(bytes: &[u8], at: u32) -> u32 {
+    let at = at as usize;
+    u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+fn half(bytes: &[u8], at: u32) -> u16 {
+    let at = at as usize;
+    u16::from_be_bytes([bytes[at], bytes[at + 1]])
+}
+
+fn add(base: u32, offset: u64, reason: D) -> Result<u32, V212MainDecline> {
+    u32::try_from(u64::from(base) + offset)
+        .map_err(|_| V212MainDecline::new(reason, format!("{base:#x} + {offset:#x} overflows")))
+}
+
+fn read(
+    copy: &HeldCopy<'_>,
+    address: u32,
+    length: u32,
+    reason: D,
+) -> Result<Vec<u8>, V212MainDecline> {
+    copy.read(address, length).map_err(|error| {
+        if copy.over_budget() {
+            V212MainDecline::new(D::CopyBudget, error.to_string())
+        } else {
+            V212MainDecline::new(reason, error.to_string())
+        }
+    })
+}
+
+/// The transform slot of an item for `camera`, if the item has one (the rule the v1.0 cohort
+/// observer reads, `src/render_adapter/mag_render_cohort_bridge.cpp`): an item carries a
+/// transform for camera `c` when bit `3 − c` of its word `+0x14` is set. Its slot is the low 15
+/// bits of its half-word `+0x1C`, plus the number of set bits of word `+0x10` below that bit.
+pub fn transform_slot(item: &[u8; 32], camera: u32) -> Option<u32> {
+    let bit = 1u32 << (3 - camera.min(3));
+    if word(item, 0x14) & bit == 0 {
+        return None;
+    }
+    let earlier = (word(item, 0x10) & 0xF & (bit - 1)).count_ones();
+    Some(u32::from(half(item, 0x1C) & 0x7FFF) + earlier)
+}
+
+/// Copies the cohort of one Main run, from its root input onward, into `copy`. See the module
+/// documentation and [`layout`].
+pub fn copy_cohort(
+    copy: &HeldCopy<'_>,
+    submission: &V212MainSubmission,
+    budgets: &V212CopyBudgets,
+) -> Result<V212MainCohort, V212MainDecline> {
+    // The command list before the user block names the cohort input record.
+    let command = submission
+        .user_block
+        .checked_sub(L::COMMAND_TO_USER)
+        .filter(|&c| c != 0)
+        .ok_or_else(|| V212MainDecline::new(D::CommandList, "user block below its command list"))?;
+    let record_word = read(copy, command + L::COHORT_RECORD_WORD, 4, D::CommandList)?;
+    let record = word(&record_word, 0);
+    let record = read(copy, record, L::COHORT_RECORD_BYTES, D::CohortRecord)?;
+    let mut lists = [0u32; 4];
+    for (shard, list) in lists.iter_mut().enumerate() {
+        let entry = L::SHARD_ENTRIES + L::SHARD_ENTRY_BYTES * shard as u32;
+        let (address, placement, bytes) = (
+            word(&record, entry),
+            word(&record, entry + 4),
+            word(&record, entry + 8),
+        );
+        if address == 0
+            || placement != L::SHARD_ENTRY_BYTES * shard as u32
+            || bytes != L::LIST_BYTES
+        {
+            return Err(V212MainDecline::new(
+                D::CohortRecord,
+                format!("shard {shard}: entry {address:#x} {placement:#x} {bytes:#x}"),
+            ));
+        }
+        *list = address;
+    }
+
+    // The pass record: on the grid after the marker base, naming itself.
+    let first = add(
+        submission.marker_base,
+        u64::from(L::PASS_FIRST),
+        D::PassObject,
+    )?;
+    let index = submission
+        .pass
+        .checked_sub(first)
+        .filter(|offset| offset % L::PASS_BYTES == 0)
+        .map(|offset| offset / L::PASS_BYTES)
+        .filter(|&index| index < L::PASS_RECORDS)
+        .ok_or_else(|| {
+            V212MainDecline::new(
+                D::PassObject,
+                format!("{:#x} is not a pass record", submission.pass),
+            )
+        })?;
+    let pass = read(copy, submission.pass, L::PASS_BYTES, D::PassObject)?;
+    if word(&pass, L::PASS_SELF) != submission.pass {
+        return Err(V212MainDecline::new(
+            D::PassObject,
+            format!("pass record {index} does not name itself"),
+        ));
+    }
+    let camera = u32::from(half(&pass, L::PASS_CAMERA));
+    if camera > 3 {
+        return Err(V212MainDecline::new(D::Camera, format!("camera {camera}")));
+    }
+    let (items, transforms) = (word(&pass, L::PASS_ITEMS), word(&pass, L::PASS_TRANSFORMS));
+    let bases = read(copy, submission.marker_base, 0x10, D::ItemBases)?;
+    if items != word(&bases, L::MARKER_ITEMS) || transforms != word(&bases, L::MARKER_TRANSFORMS) {
+        return Err(V212MainDecline::new(
+            D::ItemBases,
+            "the pass record's item bases differ from the marker base's",
+        ));
+    }
+
+    // The marker block's group counts give each list's population.
+    let block = add(
+        submission.marker_base,
+        u64::from(L::MARKER_BLOCK),
+        D::MarkerBlock,
+    )?;
+    let block = read(copy, block, 4 * L::MARKER_SHARD_BYTES, D::MarkerBlock)?;
+    let mut group_counts = [[0u32; 16]; 4];
+    let mut populations = [0u32; 4];
+    for shard in 0..4 {
+        let base = L::MARKER_SHARD_BYTES * shard as u32;
+        let mut sum = 0u64;
+        for (group, count) in group_counts[shard].iter_mut().enumerate() {
+            *count = word(&block, base + 4 * group as u32);
+            sum += u64::from(*count);
+        }
+        let total = word(&block, base + L::MARKER_TOTAL);
+        if sum != u64::from(total) || total > L::LIST_CAPACITY {
+            return Err(V212MainDecline::new(
+                D::MarkerBlock,
+                format!("shard {shard}: counts {sum}, total {total}"),
+            ));
+        }
+        populations[shard] = total;
+    }
+
+    let identity = &submission.identity;
+    let header = CohortHeader {
+        vm: identity.vm,
+        source_invocation: identity.invocation,
+        ppu_owner: identity.ppu_owner,
+        pass_occurrence: identity.pass_occurrence,
+        execution_update: identity.execution_update,
+        camera,
+        group_counts,
+    };
+    let mut builder =
+        CohortBuilder::new(header, budgets.items, budgets.cohort_bytes).map_err(cohort_error)?;
+    let mut ordinal = 0usize;
+    for shard in 0..4 {
+        let count = populations[shard];
+        if count == 0 {
+            continue;
+        }
+        let indices = read(
+            copy,
+            add(lists[shard], u64::from(L::LIST_FIRST_INDEX), D::Lists)?,
+            2 * count,
+            D::Lists,
+        )?;
+        for i in 0..count {
+            let index = half(&indices, 2 * i);
+            let at = |reason| V212MainDecline {
+                item: Some(ordinal),
+                ..V212MainDecline::new(reason, format!("shard {shard} index {index}"))
+            };
+            let address = add(
+                items,
+                u64::from(L::ITEM_BYTES) * u64::from(index),
+                D::ItemRecords,
+            )?;
+            let mbi: [u8; 32] = read(copy, address, L::ITEM_BYTES, D::ItemRecords)?
+                .try_into()
+                .map_err(|_| at(D::ItemRecords))?;
+            let transform = match transform_slot(&mbi, camera) {
+                Some(slot) => {
+                    let address = add(
+                        transforms,
+                        u64::from(L::TRANSFORM_BYTES) * u64::from(slot),
+                        D::Transforms,
+                    )?;
+                    let bytes: [u8; 112] = read(copy, address, L::TRANSFORM_BYTES, D::Transforms)?
+                        .try_into()
+                        .map_err(|_| at(D::Transforms))?;
+                    Some(bytes)
+                }
+                None => None,
+            };
+            builder
+                .push(shard as u8, index, mbi, transform)
+                .map_err(|error| V212MainDecline {
+                    item: Some(ordinal),
+                    ..cohort_error(error)
+                })?;
+            ordinal += 1;
+        }
+    }
+    let cohort = builder.finish().map_err(cohort_error)?;
+    Ok(V212MainCohort {
+        cohort,
+        pass: submission.pass,
+        camera,
+        lists,
+        populations,
+    })
+}
+
+fn cohort_error(error: CohortError) -> V212MainDecline {
+    decline(D::Cohort, error)
+}
+
+// --- The window -------------------------------------------------------------------------------
+
+/// The inputs of a [`MainWindow`] that are not read from the copy. Those whose 2.12 location is
+/// not established are options: the window declines while one is `None`.
+pub struct V212FrameInputs<'a> {
+    /// Main's setup record. Not established on 2.12: the v1.0 record is Main's user block, whose
+    /// 2.12 layout carries the ring fields instead.
+    pub setup_record: Option<u32>,
+    /// The TOC the producer inputs are read from. Their displacements are v1.0's
+    /// (`mag-render-behavior` producers); not established on 2.12.
+    pub toc: Option<u32>,
+    /// The pipeline state and texture units inherited at Main's position.
+    pub inherited: Option<(PipelineState, [TextureUnitRecord; 16])>,
+    pub address_map: &'a dyn RsxAddressMap,
+    pub sample_grid: (u32, u32),
+    pub target_index: u32,
+    pub colour_target: Option<u32>,
+    pub generation: Option<u32>,
+    pub alpha_window_tail: [u32; 3],
+    pub budgets: MainBudgets,
+}
+
+/// The Main window over `copy`, or the first input that is not established.
+pub fn main_window<'a>(
+    copy: &'a HeldCopy<'_>,
+    cohort: &'a V212MainCohort,
+    identity: &V212MainIdentity,
+    inputs: &V212FrameInputs<'a>,
+) -> Result<MainWindow<'a>, V212MainDecline> {
+    let setup_record = inputs.setup_record.ok_or_else(|| {
+        V212MainDecline::new(
+            D::SetupRecordUnqualified,
+            "the 2.12 location of Main's setup record is not established",
+        )
+    })?;
+    let toc = inputs.toc.ok_or_else(|| {
+        V212MainDecline::new(
+            D::ProducerLayoutUnqualified,
+            "the 2.12 producer-input displacements are not established",
+        )
+    })?;
+    let (pipeline, units) = inputs.inherited.ok_or_else(|| {
+        V212MainDecline::new(
+            D::InheritedStateUnavailable,
+            "the state inherited at Main's position is not known",
+        )
+    })?;
+    Ok(MainWindow {
+        memory: copy,
+        toc,
+        pass: cohort.pass,
+        setup_record,
+        cohort: &cohort.cohort,
+        source: identity.source(),
+        pipeline,
+        units,
+        address_map: inputs.address_map,
+        sample_grid: inputs.sample_grid,
+        target_index: inputs.target_index,
+        colour_target: inputs.colour_target,
+        generation: inputs.generation,
+        alpha_window_tail: inputs.alpha_window_tail,
+        budgets: inputs.budgets,
+    })
+}
+
+// --- Targets and imports ----------------------------------------------------------------------
+
+/// Planes of an import the commit requires initialized (the host owner's import record).
+pub const PLANE_COLOUR: u32 = 1;
+pub const PLANE_DEPTH: u32 = 2;
+pub const PLANE_STENCIL: u32 = 4;
+
+/// One host surface the packet imports: the packet image, the planes the commit requires
+/// initialized, the packet's opaque nonzero source key and the host surface key borrowed for it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PacketImport {
+    pub image: u32,
+    pub required_planes: u32,
+    pub source_key: u64,
+    pub surface: u32,
+    pub reserved: u32,
+}
+
+/// [`MainTargets`] that also report the host surfaces they imported.
+pub trait V212Targets: MainTargets {
+    /// The imports of the images `bind` added, in any order.
+    fn imports(&self) -> Vec<PacketImport>;
+}
+
+/// The 2.12 targets until the 2.12 surface identity is established: binding declines, so no
+/// guest image is ever invented.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UnqualifiedSurfaces;
+
+impl MainTargets for UnqualifiedSurfaces {
+    fn bind(
+        &mut self,
+        _builder: &mut SceneBuilder,
+        _renderer: &RendererObject,
+        _main: &SelectedSurface,
+    ) -> Result<Vec<SurfaceBinding>, String> {
+        Err("the 2.12 surface identity is not established".into())
+    }
+
+    fn item_textures(
+        &mut self,
+        _item: usize,
+        _source: &ItemSources,
+    ) -> Option<Result<ItemTextureSources, String>> {
+        None
+    }
+
+    fn texture_image(
+        &mut self,
+        _builder: &mut SceneBuilder,
+        _request: &TextureRequest,
+    ) -> Option<u32> {
+        None
+    }
+}
+
+impl V212Targets for UnqualifiedSurfaces {
+    fn imports(&self) -> Vec<PacketImport> {
+        Vec::new()
+    }
+}
+
+// --- The packet -------------------------------------------------------------------------------
+
+/// A planned 2.12 Main packet, owned: nothing in it refers to guest memory.
+pub struct V212MainPacket {
+    pub builder: SceneBuilder,
+    pub imports: Vec<PacketImport>,
+    pub items: usize,
+    pub draws: u32,
+    pub copied_bytes: u64,
+}
+
+impl fmt::Debug for V212MainPacket {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("V212MainPacket")
+            .field("passes", &self.builder.passes.len())
+            .field("images", &self.builder.images.len())
+            .field("imports", &self.imports)
+            .field("items", &self.items)
+            .field("draws", &self.draws)
+            .field("copied_bytes", &self.copied_bytes)
+            .finish()
+    }
+}
+
+/// Checks that every import names one packet image once, with a nonzero source key.
+pub fn check_imports(
+    builder: &SceneBuilder,
+    imports: &[PacketImport],
+) -> Result<(), V212MainDecline> {
+    for (n, import) in imports.iter().enumerate() {
+        let valid = (import.image as usize) < builder.images.len()
+            && import.source_key != 0
+            && import.reserved == 0
+            && import.required_planes & !(PLANE_COLOUR | PLANE_DEPTH | PLANE_STENCIL) == 0
+            && imports[..n].iter().all(|other| other.image != import.image);
+        if !valid {
+            return Err(V212MainDecline::new(
+                D::Imports,
+                format!("import {n}: {import:?}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Copies one Main run's sources from `guest` and plans its packet. `guest` is read only during
+/// this call, which the host makes while the submission is held. The deformation store is
+/// cleared at the end of the window either way.
+pub fn build_v212_main<T: ProgramTranslator>(
+    guest: &dyn GuestMemory,
+    submission: &V212MainSubmission,
+    inputs: &V212FrameInputs<'_>,
+    budgets: &V212CopyBudgets,
+    targets: &mut dyn V212Targets,
+    compiler: &mut ProgramCompiler<T>,
+    store: &mut DeformationStore,
+) -> Result<V212MainPacket, V212MainDecline> {
+    let copy = HeldCopy::new(guest, budgets.copy_bytes);
+    let mut cohort_items = None;
+    let result = (|| {
+        let cohort = copy_cohort(&copy, submission, budgets)?;
+        cohort_items = Some(cohort.cohort.items().len());
+        if !submission.sort_complete {
+            return Err(V212MainDecline::new(
+                D::SortUnconfirmed,
+                "Main's sort jobs are not known to have completed",
+            ));
+        }
+        let window = main_window(&copy, &cohort, &submission.identity, inputs)?;
+        let packet = build_main_packet(&window, targets, compiler, store).map_err(|decline| {
+            if copy.over_budget() {
+                V212MainDecline::new(D::CopyBudget, decline.to_string())
+            } else {
+                V212MainDecline {
+                    packet: Some(decline.reason),
+                    item: decline.item,
+                    ..V212MainDecline::new(D::Packet, decline.detail)
+                }
+            }
+        })?;
+        let imports = targets.imports();
+        check_imports(&packet.builder, &imports)?;
+        Ok(V212MainPacket {
+            draws: packet.stats.draws,
+            builder: packet.builder,
+            imports,
+            items: cohort.cohort.items().len(),
+            copied_bytes: copy.copied_bytes(),
+        })
+    })();
+    copy.seal();
+    store.clear();
+    result.map_err(|decline| V212MainDecline {
+        cohort_items,
+        copied_bytes: copy.copied_bytes(),
+        ..decline
+    })
+}
