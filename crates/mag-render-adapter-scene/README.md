@@ -62,6 +62,10 @@ Current contents:
   of an owned material flush run, which watches its opening marker with the
   runtime's ring watch, and its C entry points (root-input decode and one
   owned run through the host table);
+- `v212_depth_reports`: DepthNormal's retail 2.12 occlusion reports: each
+  cohort item's report record, the ABI4 query table of the Depth packet (one
+  query per drawn item) and the report writes from a terminal receipt's
+  counts, per-item records before the final pair. No host calls it yet;
 - `client_scene`: a position-only client scene prepared from the captured
   geometry, with every omission kept explicit;
 - `fragment_builtin_rows`: fragment constant rows for a material's decoded

@@ -247,6 +247,7 @@ dependencies = [
 name = "mag-render-adapter-scene"
 version = "0.1.0"
 dependencies = [
+ "mag-render",
  "mag-render-abi",
  "mag-render-adapter-core",
  "mag-render-behavior",
