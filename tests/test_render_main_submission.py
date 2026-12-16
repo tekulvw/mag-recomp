@@ -338,6 +338,11 @@ extern "C" uint32_t mag_render_adapter_v212_main_prepare_with_surfaces(const Mag
     out->handle = prepare_code ? 0 : HANDLE;
     return prepare_code;
 }
+extern "C" uint32_t mag_render_adapter_v212_main_last_decline(char* out, uint32_t capacity) {
+    static const char detail[] = "2.12 Main declined (Stub): record word +0x1c = 0x0";
+    if (out && capacity) std::snprintf(out, capacity, "%s", detail);
+    return sizeof detail - 1;
+}
 extern "C" uint32_t mag_render_adapter_v212_main_imports(uint64_t handle, void* out, uint32_t capacity) {
     CHECK(handle == HANDLE);
     const MagRenderMainImport import{0, 1, 5, 3, 0};
@@ -956,6 +961,16 @@ class MainSubmission(unittest.TestCase):
                      'failed-while-reported', 'failed-report-running', 'owner-refusals', 'reserve-refused'):
             with self.subTest(scenario=name):
                 self.run_scenario('packet', name, prepare=28)
+
+    def test_a_window_decline_prints_its_detail_bounded(self):
+        lines = self.run_scenario('packet', 'owned', prepare=28).splitlines()
+        self.assertTrue(lines)
+        for n, line in enumerate(lines, 1):  # one per preparation here: under the bound of four
+            self.assertRegex(line, rf'^\[mag-render-main-decline\] code=28 count={n} job=0x[0-9a-f]+ user=0x[0-9a-f]+ '
+                                   r'commands=0x[0-9a-f]+/\d+/\d+ '
+                                   r'2\.12 Main declined \(Stub\): record word \+0x1c = 0x0$')
+        # A prepared packet prints nothing.
+        self.assertNotIn('[mag-render-main-decline]', self.run_scenario('packet', 'packet-commit'))
 
     def test_an_arrived_packet_is_committed_once(self):
         self.run_scenario('packet', 'packet-commit')
