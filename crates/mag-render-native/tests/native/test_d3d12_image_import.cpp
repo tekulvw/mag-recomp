@@ -368,16 +368,24 @@ struct Cpu3D12Resource final : ID3D12Resource {
   }
   ID3D12Device *device = nullptr;
   D3D12_RESOURCE_DESC desc = {};
+  // Only a READBACK stand-in (occlusion counts) may be mapped, for reading.
+  void *mapped = nullptr;
+  unsigned maps = 0, unmaps = 0;
   HRESULT STDMETHODCALLTYPE Map(UINT sub_resource,
                                 const D3D12_RANGE *read_range,
                                 void **data) override {
-    assert(!"unexpected CPU COM call");
-    return {};
+    assert(mapped && "unexpected CPU COM call");
+    assert(!sub_resource && read_range && !read_range->Begin && data);
+    *data = mapped;
+    ++maps;
+    return S_OK;
   }
 
   void STDMETHODCALLTYPE Unmap(UINT sub_resource,
                                const D3D12_RANGE *written_range) override {
-    assert(!"unexpected CPU COM call");
+    assert(mapped && !sub_resource && written_range &&
+           written_range->Begin == written_range->End);
+    ++unmaps;
   }
 
 #ifdef WIDL_EXPLICIT_AGGREGATE_RETURNS
@@ -467,6 +475,109 @@ struct Cpu3D12Fence final : ID3D12Fence {
   }
 };
 
+struct CpuQueryHeap final : ID3D12QueryHeap {
+  ULONG refs = 1;
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **out) override {
+    *out = this;
+    AddRef();
+    return S_OK;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+  ULONG STDMETHODCALLTYPE Release() override {
+    assert(refs);
+    return --refs;
+  }
+  HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID, UINT *, void *) override {
+    return E_NOTIMPL;
+  }
+  HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, UINT,
+                                           const void *) override {
+    return E_NOTIMPL;
+  }
+  HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID,
+                                                    const IUnknown *) override {
+    return E_NOTIMPL;
+  }
+  HRESULT STDMETHODCALLTYPE SetName(LPCWSTR) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE GetDevice(REFIID, void **) override {
+    assert(!"unexpected CPU COM call");
+    return E_NOTIMPL;
+  }
+};
+// Records the query calls of the actual V6 cursor between stand-in draws.
+struct QueryRecorder {
+  enum Kind : uint32_t { Begin = 1, End = 2, Draw = 3, Resolve = 4 };
+  int *heap = nullptr, *readback = nullptr;
+  std::vector<std::array<uint32_t, 3>> calls;
+  void BeginQuery(int *h, D3D12_QUERY_TYPE type, UINT slot) {
+    assert(h == heap && type == D3D12_QUERY_TYPE_OCCLUSION);
+    calls.push_back({Begin, slot, 0});
+  }
+  void EndQuery(int *h, D3D12_QUERY_TYPE type, UINT slot) {
+    assert(h == heap && type == D3D12_QUERY_TYPE_OCCLUSION);
+    calls.push_back({End, slot, 0});
+  }
+  void ResolveQueryData(int *h, D3D12_QUERY_TYPE type, UINT start, UINT count,
+                        int *destination, UINT64 offset) {
+    assert(h == heap && type == D3D12_QUERY_TYPE_OCCLUSION && !start &&
+           destination == readback && !offset);
+    calls.push_back({Resolve, count, 0});
+  }
+};
+// Encoding order of scene_execute: each draw between begin_at and end_after,
+// a skipped (empty-scissor) pass through skip_pass, the resolve last.
+static void occlusion_cursor_brackets_exact_draw_ranges() {
+  mag_native_scene_draw draws[5] = {};
+  mag_native_scene_pass passes[3] = {};
+  passes[0].draws = draws;
+  passes[0].draw_count = 3;
+  passes[1].draws = draws + 3;
+  passes[1].draw_count = 2;
+  passes[2].draws = draws + 5;
+  mag_native_scene scene = {};
+  scene.passes = passes;
+  scene.pass_count = 3;
+  const mag_native_occlusion_query queries[] = {
+      {0, 0, 0, 0}, {0, 0, 2, 1}, {0, 2, 0, 2}, {0, 2, 1, 3},
+      {0, 3, 0, 4}, {1, 0, 2, 5}, {1, 2, 0, 6}, {2, 0, 0, 7}};
+  assert(!mag_native_occlusion_validate(&scene, queries, 8, 0));
+  int heap_token = 0, readback = 0;
+  QueryRecorder list;
+  list.heap = &heap_token;
+  list.readback = &readback;
+  OcclusionCursor cursor;
+  cursor.queries = queries;
+  cursor.count = 8;
+  for (uint32_t n = 0; n < scene.pass_count; ++n) {
+    if (n == 1) {
+      cursor.skip_pass(&list, &heap_token, n);
+      continue;
+    }
+    for (uint32_t j = 0; j < passes[n].draw_count; ++j) {
+      cursor.begin_at(&list, &heap_token, n, j);
+      list.calls.push_back({QueryRecorder::Draw, n, j});
+      cursor.end_after(&list, &heap_token, j);
+    }
+    cursor.begin_at(&list, &heap_token, n, passes[n].draw_count);
+  }
+  cursor.resolve(&list, &heap_token, &readback);
+  using R = QueryRecorder;
+  const std::vector<std::array<uint32_t, 3>> expected = {
+      {R::Begin, 0, 0}, {R::End, 0, 0},  {R::Begin, 1, 0}, {R::Draw, 0, 0},
+      {R::Draw, 0, 1},  {R::End, 1, 0},  {R::Begin, 2, 0}, {R::End, 2, 0},
+      {R::Begin, 3, 0}, {R::Draw, 0, 2}, {R::End, 3, 0},   {R::Begin, 4, 0},
+      {R::End, 4, 0},   {R::Begin, 5, 0}, {R::End, 5, 0},  {R::Begin, 6, 0},
+      {R::End, 6, 0},   {R::Begin, 7, 0}, {R::End, 7, 0},  {R::Resolve, 8, 0}};
+  assert(list.calls == expected);
+  assert(cursor.next == cursor.count && !cursor.active);
+  // No queries: nothing is recorded, not even a resolve.
+  QueryRecorder none;
+  OcclusionCursor empty;
+  empty.begin_at(&none, &heap_token, 0, 0);
+  empty.skip_pass(&none, &heap_token, 0);
+  empty.resolve(&none, &heap_token, &readback);
+  assert(none.calls.empty());
+}
 struct CpuHost {
   unsigned pins = 0, releases = 0;
   uint64_t id = 3, generation = 9;
@@ -664,10 +775,78 @@ int main() {
   assert(!fresh.pins && fresh_resource.refs == 1 && gated_releases == 1);
   end_owner(nullptr, 17);
   assert(operations.image_import == image_import &&
-         operations.submit_scene_v5 == submit_scene_v5);
+         operations.submit_scene_v5 == submit_scene_v5 &&
+         operations.submit_scene_v6 == submit_scene_v6 &&
+         operations.scene_query_results == scene_query_results);
+  occlusion_cursor_brackets_exact_draw_ranges();
+  {
+    // A V6 slot's resolved counts are held at its poll, then taken once.
+    Cpu3D12Resource counts;
+    counts.device = &device;
+    uint64_t resolved[3] = {7, 0, 42};
+    counts.mapped = resolved;
+    CpuQueryHeap query_heap;
+    auto &slot = c.slots[0];
+    slot.occupied = true;
+    slot.fence = 8;
+    slot.ticket = {1, 8};
+    slot.query_heap.p = &query_heap;
+    query_heap.AddRef();
+    slot.query_readback.p = &counts;
+    counts.AddRef();
+    slot.query_count = 3;
+    slot.query_counts.assign(3, 0);
+    uint64_t out[3] = {};
+    fence.completed = 7;
+    assert(!poll(&c, events, 2, &count) && !count && !counts.maps);
+    assert(scene_query_results(&c, {1, 8}, out, 3) == MAG_NATIVE_STALE);
+    fence.completed = 8;
+    assert(!poll(&c, events, 2, &count) && count == 1 &&
+           events[0].ticket.submission_id == 8);
+    // The slot released its heap and READBACK buffer at the terminal.
+    assert(counts.maps == 1 && counts.unmaps == 1 && query_heap.refs == 1 &&
+           counts.refs == 1 && !slot.query_count);
+    assert(scene_query_results(&c, {1, 8}, out, 2) == MAG_NATIVE_INVALID);
+    assert(!scene_query_results(&c, {1, 8}, out, 3) && out[0] == 7 &&
+           !out[1] && out[2] == 42);
+    assert(scene_query_results(&c, {1, 8}, out, 3) == MAG_NATIVE_STALE);
+    // Bounded: the oldest untaken set is dropped first.
+    for (uint64_t i = 0; i <= MAG_NATIVE_OCCLUSION_HELD; ++i) {
+      slot.ticket = {1, 100 + i};
+      slot.query_readback.p = &counts;
+      counts.AddRef();
+      slot.query_count = 1;
+      slot.query_counts.assign(1, 0);
+      resolved[0] = 100 + i;
+      hold_slot_queries(&c, slot);
+      clear_slot(slot);
+    }
+    assert(scene_query_results(&c, {1, 100}, out, 1) == MAG_NATIVE_STALE);
+    assert(!scene_query_results(&c, {1, 101}, out, 1) && out[0] == 101);
+    assert(!scene_query_results(&c, {1, 100 + MAG_NATIVE_OCCLUSION_HELD}, out,
+                                1) &&
+           out[0] == 100 + MAG_NATIVE_OCCLUSION_HELD);
+    // A failed context holds nothing it cannot vouch for.
+    c.failed = true;
+    slot.ticket = {1, 200};
+    slot.query_readback.p = &counts;
+    counts.AddRef();
+    slot.query_count = 1;
+    slot.query_counts.assign(1, 0);
+    const unsigned maps = counts.maps;
+    hold_slot_queries(&c, slot);
+    clear_slot(slot);
+    c.failed = false;
+    assert(counts.maps == maps &&
+           scene_query_results(&c, {1, 200}, out, 1) == MAG_NATIVE_STALE);
+    assert(counts.refs == 1 && query_heap.refs == 1);
+    for (auto &held : c.held_queries)
+      held = HeldQueries{};
+  }
   c.fence = {};
   c.device = {};
   assert(device.refs == 1 && foreign.refs == 1 && fence.refs == 1);
   puts("PASS D3D12 CPU COM import: retain-before-read, same-device/metadata, "
-       "one V5 lease, two-fence slot retirement; no runtime/device/queue/GPU");
+       "one V5 lease, two-fence slot retirement; V6 occlusion query order, "
+       "held counts and take-once; no runtime/device/queue/GPU");
 }

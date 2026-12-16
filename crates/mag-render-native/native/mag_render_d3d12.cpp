@@ -125,6 +125,12 @@ struct Slot {
   std::vector<std::shared_ptr<Pipeline>> scene_programs;
   Resource sampler_indices;
   std::shared_ptr<ImageReadback> scene_readback;
+  // Scene V6 occlusion queries: one heap and one READBACK buffer of
+  // query_count counts per submission, resolved at the end of its list.
+  Ref<ID3D12QueryHeap> query_heap;
+  Resource query_readback;
+  uint32_t query_count = 0;
+  std::vector<uint64_t> query_counts; // sized at encode, filled at poll
   bool occupied = false;
   uint64_t fence = 0;
   mag_native_ticket ticket = {};
@@ -144,6 +150,13 @@ struct Read {
   Resource staging;
   Ref<ID3D12CommandAllocator> allocator;
   Ref<ID3D12GraphicsCommandList> list;
+};
+// The counts of a completed V6 submission, held from its poll until taken.
+struct HeldQueries {
+  bool used = false;
+  uint64_t order = 0;
+  mag_native_ticket ticket = {};
+  std::vector<uint64_t> counts;
 };
 struct Context {
   mag_native_sampler_registry samplers={};
@@ -165,6 +178,8 @@ struct Context {
   std::map<uint64_t, std::shared_ptr<Pipeline>> pipelines;
   std::map<uint64_t, std::shared_ptr<ImportedImage>> images;
   std::array<Slot, 2> slots;
+  std::array<HeldQueries, MAG_NATIVE_OCCLUSION_HELD> held_queries;
+  uint64_t next_held = 0;
   Read read;
   UINT descriptor_step = 0, rtv_step = 0, dsv_step = 0,sampler_step=0;
 };
@@ -257,6 +272,10 @@ static void clear_slot(Slot &slot) {
   for (auto &t : slot.targets)
     t = Attachment{};
   slot.scene_images.clear();slot.scene_programs.clear();slot.sampler_indices={};slot.scene_readback.reset();
+  slot.query_heap = {};
+  slot.query_readback = {};
+  slot.query_count = 0;
+  slot.query_counts.clear();
   std::fill(slot.writes.begin(),slot.writes.end(),0);
   slot.resources = slot.pipelines = slot.attachments = 0;
   slot.occupied = false;
@@ -1159,6 +1178,53 @@ static int submit_batch(void *opaque, const mag_native_batch *batch,
     return MAG_NATIVE_ALLOCATION_FAILED;
   }
 }
+// Copy a completed slot's resolved occlusion counts into the held store,
+// dropping the oldest held set when it is full. The GPU already resolved them
+// into the READBACK buffer before the slot's fence; nothing waits here.
+// Unreadable counts are not held (taking them is then STALE).
+static void hold_slot_queries(Context *c, Slot &slot) {
+  if (!slot.query_count || !slot.query_readback || c->failed ||
+      slot.query_counts.size() != slot.query_count)
+    return;
+  void *mapped = nullptr;
+  const D3D12_RANGE range = {0, SIZE_T(slot.query_count) * sizeof(uint64_t)};
+  if (FAILED(slot.query_readback->Map(0, &range, &mapped)) || !mapped)
+    return;
+  std::memcpy(slot.query_counts.data(), mapped, range.End);
+  const D3D12_RANGE none = {0, 0};
+  slot.query_readback->Unmap(0, &none);
+  HeldQueries *target = nullptr;
+  for (auto &held : c->held_queries)
+    if (!held.used) {
+      target = &held;
+      break;
+    }
+  if (!target) {
+    target = &c->held_queries[0];
+    for (auto &held : c->held_queries)
+      if (held.order < target->order)
+        target = &held;
+  }
+  target->used = true;
+  target->order = ++c->next_held;
+  target->ticket = slot.ticket;
+  target->counts = std::move(slot.query_counts);
+}
+// The held counts of a V6 submission, taken once, in slot order.
+static int scene_query_results(void *opaque, mag_native_ticket ticket,
+                               uint64_t *out, uint32_t count) {
+  auto *c = static_cast<Context *>(opaque);
+  for (auto &held : c->held_queries)
+    if (held.used && held.ticket.device_generation == ticket.device_generation &&
+        held.ticket.submission_id == ticket.submission_id) {
+      if (held.counts.size() != count)
+        return MAG_NATIVE_INVALID;
+      std::memcpy(out, held.counts.data(), size_t(count) * sizeof(uint64_t));
+      held = HeldQueries{};
+      return MAG_NATIVE_OK;
+    }
+  return MAG_NATIVE_STALE;
+}
 static int poll(void *opaque, mag_native_event *events, uint32_t capacity,
                 uint32_t *count) {
   auto *c = static_cast<Context *>(opaque);
@@ -1173,6 +1239,7 @@ static int poll(void *opaque, mag_native_event *events, uint32_t capacity,
   for (auto &slot : c->slots)
     if (slot.occupied && slot.fence <= completed && *count < capacity) {
       events[(*count)++] = {sizeof(*events), 1, slot.ticket, 1, 1, 0, 0};
+      hold_slot_queries(c, slot);
       clear_slot(slot);
     }
   // Already genuine once-only receipts are delivered even if a later error
@@ -1349,8 +1416,7 @@ static const mag_native_ops operations={caps,buffer_create,buffer_release,buffer
  /* reserve_scene, abandon_scene_reservation, buffer_write, scene_chunk_stats,
     memory_stats: not implemented on D3D12 (callers treat NULL as unsupported). */
  nullptr,nullptr,nullptr,nullptr,nullptr,
- /* submit_scene_v6, scene_query_results: occlusion queries not implemented yet. */
- nullptr,nullptr};
+ submit_scene_v6,scene_query_results};
 static int compiler_path(std::string &out) {
   DWORD count = GetEnvironmentVariableW(L"PS3RECOMP_DXC_LIBRARY", nullptr, 0);
   if (!count)

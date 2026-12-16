@@ -375,6 +375,56 @@ struct ScenePlan {
   mag_native_scene_usage usage = {};
   uint32_t descriptors = 0, sampler_records = 0;
   uint64_t bytes = 0;
+  // Scene V6 occlusion queries (checked by the common entry).
+  const mag_native_occlusion_query *queries = nullptr;
+  uint32_t query_count = 0;
+};
+// Scene V6 occlusion queries over the passes' draws, in encoding order.
+// Queries are sorted by pass then first draw and never overlap, so at most
+// one ranged query is open at a time. D3D12 occlusion counts are exact.
+struct OcclusionCursor {
+  const mag_native_occlusion_query *queries = nullptr;
+  uint32_t count = 0, next = 0;
+  const mag_native_occlusion_query *active = nullptr;
+  // Begin the queries of `pass` that start at draw `position`: a zero-draw
+  // query begins and ends at once; a ranged one stays open.
+  template <class List, class Heap>
+  void begin_at(List *list, Heap *heap, uint32_t pass, uint32_t position) {
+    while (!active && next < count && queries[next].pass == pass &&
+           queries[next].first_draw == position) {
+      const auto &q = queries[next++];
+      list->BeginQuery(heap, D3D12_QUERY_TYPE_OCCLUSION, q.slot);
+      if (q.draw_count)
+        active = &q;
+      else
+        list->EndQuery(heap, D3D12_QUERY_TYPE_OCCLUSION, q.slot);
+    }
+  }
+  // End the open query whose last draw is `draw`.
+  template <class List, class Heap>
+  void end_after(List *list, Heap *heap, uint32_t draw) {
+    if (active && active->first_draw + active->draw_count == draw + 1) {
+      list->EndQuery(heap, D3D12_QUERY_TYPE_OCCLUSION, active->slot);
+      active = nullptr;
+    }
+  }
+  // A pass whose draws are all skipped (empty scissor): its queries still
+  // begin and end, and count zero.
+  template <class List, class Heap>
+  void skip_pass(List *list, Heap *heap, uint32_t pass) {
+    while (next < count && queries[next].pass == pass) {
+      const auto &q = queries[next++];
+      list->BeginQuery(heap, D3D12_QUERY_TYPE_OCCLUSION, q.slot);
+      list->EndQuery(heap, D3D12_QUERY_TYPE_OCCLUSION, q.slot);
+    }
+  }
+  // After every pass: resolve all slots into the READBACK buffer.
+  template <class List, class Heap, class Destination>
+  void resolve(List *list, Heap *heap, Destination *readback) const {
+    if (count)
+      list->ResolveQueryData(heap, D3D12_QUERY_TYPE_OCCLUSION, 0, count,
+                             readback, 0);
+  }
 };
 static int scene_buffer_info(void *opaque, mag_native_buffer ref,
                              mag_native_scene_buffer_info *out) {
@@ -758,6 +808,22 @@ static int scene_reserve(Context *c, Slot &slot, const mag_native_scene *scene,
     if (FAILED(result))
       return failure(c, result);
   }
+  if (plan.query_count) {
+    D3D12_QUERY_HEAP_DESC desc = {};
+    desc.Type = D3D12_QUERY_HEAP_TYPE_OCCLUSION;
+    desc.Count = plan.query_count;
+    HRESULT result = c->device->CreateQueryHeap(
+        &desc, __uuidof(ID3D12QueryHeap),
+        reinterpret_cast<void **>(slot.query_heap.put()));
+    if (SUCCEEDED(result))
+      result = allocation(c, D3D12_HEAP_TYPE_READBACK,
+                          uint64_t(plan.query_count) * sizeof(uint64_t),
+                          D3D12_RESOURCE_STATE_COPY_DEST, slot.query_readback);
+    if (FAILED(result))
+      return failure(c, result);
+    slot.query_counts.assign(plan.query_count, 0);
+    slot.query_count = plan.query_count;
+  }
   if (plan.sampler_records) {
     HRESULT result = allocation(
         c, D3D12_HEAP_TYPE_UPLOAD, uint64_t(plan.sampler_records) * 64,
@@ -906,6 +972,10 @@ static int scene_execute(Context *c, const mag_native_scene *scene,
       list->ResourceBarrier(1, &barrier);
     }
     uint32_t draw_index = 0;
+    OcclusionCursor occlusion;
+    occlusion.queries = plan.queries;
+    occlusion.count = plan.query_count;
+    auto *query_heap = slot->query_heap.p;
     for (uint32_t n = 0; n < scene->pass_count; ++n) {
       const auto &pass = scene->passes[n];
       const uint32_t extent = pass.color.image != MAG_NATIVE_SCENE_NONE
@@ -965,11 +1035,12 @@ static int scene_execute(Context *c, const mag_native_scene *scene,
         const auto &v=plan.extended->viewports[n];
         viewport={v.x,v.y,v.width,v.height,v.min_depth,v.max_depth};
         scissor={LONG(v.scissor_x),LONG(v.scissor_y),LONG(v.scissor_x+v.scissor_width),LONG(v.scissor_y+v.scissor_height)};
-        if(!v.scissor_width || !v.scissor_height) {draw_index+=pass.draw_count;continue;}
+        if(!v.scissor_width || !v.scissor_height) {draw_index+=pass.draw_count;occlusion.skip_pass(list,query_heap,n);continue;}
       }
       list->RSSetViewports(1, &viewport);
       list->RSSetScissorRects(1, &scissor);
       for (uint32_t j = 0; j < pass.draw_count; ++j) {
+        occlusion.begin_at(list, query_heap, n, j);
         const uint32_t flat = draw_index;
         const auto &record = plan.draws[draw_index++];
         const auto &draw = *record.source;
@@ -1054,10 +1125,13 @@ static int scene_execute(Context *c, const mag_native_scene *scene,
         list->IASetIndexBuffer(&ib);
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         list->DrawIndexedInstanced(draw.index_count, 1, 0, 0, 0);
+        occlusion.end_after(list, query_heap, j);
       }
+      occlusion.begin_at(list, query_heap, n, pass.draw_count);
       // Discard remains a logical initialization contract enforced by the
       // validator; it need not destroy bytes or issue a CPU operation.
     }
+    occlusion.resolve(list, query_heap, slot->query_readback.p);
     if (slot->scene_readback) {
       auto &image = slot->scene_images[scene->output_image];
       const auto &im = scene->images[scene->output_image];
@@ -1147,10 +1221,11 @@ static int submit_scene_v4(void *opaque,const mag_native_scene_v4 *desc,const ma
  return submit_scene_impl(opaque,desc->base.base.scene,out,desc->base.base.samplers,desc->base.base.sampler_count,&desc->base,desc);
 }
 
-static int submit_scene_v5(void *opaque, const mag_native_scene_v5 *desc,
-                           const mag_native_image *target,
-                           const MagRenderHostFrame *frame,
-                           mag_native_ticket *out) {
+static int submit_scene_imported(void *opaque, const mag_native_scene_v5 *desc,
+                                 const mag_native_image *target,
+                                 const MagRenderHostFrame *frame,
+                                 mag_native_ticket *out,
+                                 const mag_native_scene_v6 *queried) {
   if (target || frame)
     return MAG_NATIVE_UNSUPPORTED;
   auto *c = static_cast<Context *>(opaque);
@@ -1164,8 +1239,26 @@ static int submit_scene_v5(void *opaque, const mag_native_scene_v5 *desc,
     const auto *v3 = &desc->base.base;
     status = scene_prepare(c, v3->base.scene, plan, v3->base.samplers,
                            v3->base.sampler_count, v3, &desc->base, desc);
+    if (queried) {
+      plan.queries = queried->queries;
+      plan.query_count = queried->query_count;
+    }
     return status ? status : scene_execute(c, v3->base.scene, plan, out, true);
   } catch (const std::bad_alloc &) {
     return MAG_NATIVE_ALLOCATION_FAILED;
   }
+}
+static int submit_scene_v5(void *opaque, const mag_native_scene_v5 *desc,
+                           const mag_native_image *target,
+                           const MagRenderHostFrame *frame,
+                           mag_native_ticket *out) {
+  return submit_scene_imported(opaque, desc, target, frame, out, nullptr);
+}
+// V5 plus occlusion queries. D3D12 occlusion queries count exactly, so the
+// precise flag needs no device feature.
+static int submit_scene_v6(void *opaque, const mag_native_scene_v6 *desc,
+                           const mag_native_image *target,
+                           const MagRenderHostFrame *frame,
+                           mag_native_ticket *out) {
+  return submit_scene_imported(opaque, &desc->base, target, frame, out, desc);
 }
