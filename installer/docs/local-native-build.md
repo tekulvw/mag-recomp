@@ -99,6 +99,32 @@ The player installer always writes `game_controls` (the pinned Rust `cargo` and 
 downloads, [native-controls.md](../../docs/native-controls.md) section 10), unless
 `MAG_GAME_CONTROLS=0` is set in its own environment.
 
+`v212_render_adapter_lab` (lab only, retail 2.12 only) builds the engine with the render frontend
+and its observer adapter, to qualify the 2.12 seam table
+([Lab build](../../docs/render-frontend/retail-v2.12.md#lab-build)). It is
+`{"cargo": "...", "rustc": "..."}`, the pinned Rust toolchain, and needs
+`"build_options": {"v212_render_adapter_lab": true}` with it; the packaged app records that option
+as a lab build. On Windows it also needs `managed_prefix`, whose Vulkan headers the frontend uses.
+With it the build:
+
+- copies `crates/mag-render*` and `shaders/` into the workspace as well, and preflight checks the
+  hook tools, CMake modules, bridges and crates it needs;
+- prepares `generated/retail-v2.12/mage_g-render` with `tools/v212_render_hooks.py --candidate-seams`
+  and the configuration, shadow-view, update-loop and cohort stages, on the controls lift when
+  `game_controls` is set;
+- fetches the adapter link crate's locked dependencies into the build's own Cargo home
+  (`cargo fetch --locked`), then configures the engine from that lift with
+  `-DMAG_V212_RENDER_ADAPTER_LAB=ON`, the frontend and adapter options and the toolchain
+  (`MAG_RENDER_CARGO`, `MAG_RENDER_RUSTC`); Cargo builds offline;
+- accepts the engine only if its receipt binds that lift, the hook tool's review and every frontend
+  and adapter input of the source tree.
+
+It refuses retail 1.0 and the UI handoff stage. With `game_controls` as well, it warns: the Rust
+input library linked beside the adapter's is untested. Player builds set it only from a lab kit
+(`installer/scripts/prepare_player_kit.py --v212-render-adapter-lab`) with
+`MAG_V212_RENDER_ADAPTER_LAB=1` in the installer's environment; a release installer refuses it, and
+a tagged release refuses a lab kit.
+
 ## Result
 
 The workspace must stay at the chosen path: receipts record absolute paths. Completion means both

@@ -221,6 +221,7 @@ def _load_kit(root, record, destination, cache, token, events):
         metadata = json.loads((destination / 'KIT.json').read_text(encoding='utf-8'))
         kit = {key: metadata[key] for key in ('schema_version', 'source_tree', 'sdks', 'jobs', 'native_graphics')}
         if 'retail_target' in metadata: kit['retail_target'] = metadata['retail_target']
+        if 'v212_render_adapter_lab' in metadata: kit['v212_render_adapter_lab'] = metadata['v212_render_adapter_lab']
         for item in metadata['source_inventory']:
             path = contained(contained(destination, kit['source_tree']), item['path'])
             found_size, found_hash = file_digest(path, token, item['size'])
@@ -684,6 +685,8 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
     spu_lift = spu_lift_option(environ.get('MAG_V212_SPU_LIFT'))
     if spu_lift and not v212:
         raise InstallerError('MAG_V212_SPU_LIFT applies only to retail 2.12 builds; unset it')
+    # Lab only: the 2.12 render adapter engine (MAG_V212_RENDER_ADAPTER_LAB=1, from a lab kit).
+    render_lab = render_adapter_lab_enabled(environ, v212)
     # The per-user build cache (build_cache.py) unless MAG_BUILD_CACHE=0; also checked before downloads.
     from . import build_cache as build_caches
     reuse = build_caches.enabled(os.environ)
@@ -748,6 +751,9 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
                     _verify_hash(identity['path'], identities[key], token)
             kit = _load_kit(root, record['kit'], kit_root, cache, token, events)
             validate_target_kit(kit, kit_root, retail_target)
+            if render_lab and kit.get('v212_render_adapter_lab') is not True:
+                raise InstallerError('MAG_V212_RENDER_ADAPTER_LAB needs a lab kit (installer/scripts/prepare_player_kit.py '
+                                     '--v212-render-adapter-lab); this installer\'s kit has no render adapter sources.')
             source_tree = contained(kit_root, kit['source_tree'])
             # Hash-check prepared inputs before fetching or compiling tools.
             if v212:
@@ -783,7 +789,9 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
                       'build_options': {'voice': bool(voice), 'game_controls': bool(controls),
                                         'x86_level': environ.get('MAG_X86_LEVEL') or None,
                                         # 2.12: an explicit SPU lift selection, kept by in-place updates.
-                                        **({'v212_spu_lift': spu_lift} if spu_lift else {})},
+                                        **({'v212_spu_lift': spu_lift} if spu_lift else {}),
+                                        # Lab only: marks the app as a render adapter lab build.
+                                        **({'v212_render_adapter_lab': True} if render_lab else {})},
                       **({'host': host, 'linux_toolchain': {key: toolchain[key] for key in ('cc', 'cxx')}} if linux else {}),
                       'sdks': {role: {'path': str(contained(kit_root, item['path'])), 'revision': item['revision']}
                                for role, item in kit['sdks'].items()}}
@@ -796,6 +804,11 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
                 # The pinned Rust toolchain, beside the other managed tools.
                 from .managed_tools import rust_toolchain
                 config['game_controls'] = rust_toolchain(managed['root'], cache=cache, token=token, events=events)
+            if render_lab:
+                # The same pinned Rust toolchain, for the render frontend and adapter crates.
+                from .managed_tools import rust_toolchain
+                config['v212_render_adapter_lab'] = dict(config.get('game_controls') or rust_toolchain(
+                    managed['root'], cache=cache, token=token, events=events))
             if voice:
                 # The pinned static Opus, beside the other managed tools; -DMAG_VOICE=ON for both images
                 # (the launcher image's settings windows show the Voice rows; only the engine links Opus).
@@ -947,6 +960,27 @@ def _update_keys(records):
             raise InstallerError('An update signing key is not a minisign public key')
         keys.append(key)
     return keys
+
+
+def render_adapter_lab_enabled(environ, v212, provenance=None):
+    """Whether this build makes the lab render adapter engine (docs/render-frontend/retail-v2.12.md, "Lab build").
+
+    Off unless MAG_V212_RENDER_ADAPTER_LAB=1 is set in the installer's environment. It applies to retail 2.12
+    only, needs a lab kit (checked once the kit is open) and is refused by a release installer. The app records
+    it (build_options.v212_render_adapter_lab); an update does not keep it unless the variable is set again.
+    """
+    value = environ.get('MAG_V212_RENDER_ADAPTER_LAB', '')
+    if value not in ('', '0', '1'):
+        raise InstallerError(f'MAG_V212_RENDER_ADAPTER_LAB must be 0 or 1, not {value!r}')
+    if value != '1':
+        return False
+    if not v212:
+        raise InstallerError('MAG_V212_RENDER_ADAPTER_LAB applies only to retail 2.12 builds; unset it')
+    provenance = installer_provenance() if provenance is None else provenance
+    if isinstance(provenance, dict) and provenance.get('kind') == 'release':
+        raise InstallerError('A release installer refuses MAG_V212_RENDER_ADAPTER_LAB; lab builds use a lab kit '
+                             'from a preview or source installer')
+    return True
 
 
 def update_channel(source_tree, environ=None, provenance=None):

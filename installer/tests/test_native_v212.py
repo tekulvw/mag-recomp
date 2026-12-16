@@ -557,6 +557,17 @@ class NativeV212Tests(unittest.TestCase):
                           'build_options': {'game_controls': True}}
                 json_file(binary.with_suffix('.receipt.json'), selected)
                 self.assertEqual(native_v212.validate_receipts(root, runtime, 'MagRecomp', config=config), binaries)
+                # The lab render adapter engine is built from, and its receipt binds, the render lift.
+                lab_config = {**config, native_v212.RENDER_LAB: {'cargo': '/cargo', 'rustc': '/rustc'},
+                              'build_options': {'game_controls': True, native_v212.RENDER_LAB: True}}
+                json_file(binary.with_suffix('.receipt.json'),
+                          v212_recipe_fixture.recipe(root, good, controls=True, render_lab=True))
+                self.assertEqual(native_v212.validate_receipts(root, runtime, 'MagRecomp', config=lab_config), binaries)
+                with self.assertRaisesRegex(InstallerError, 'output receipt'):
+                    native_v212.validate_receipts(root, runtime, 'MagRecomp', config=config)
+                json_file(binary.with_suffix('.receipt.json'), selected)
+                with self.assertRaisesRegex(InstallerError, 'output receipt'):
+                    native_v212.validate_receipts(root, runtime, 'MagRecomp', config=lab_config)
                 json_file(binary.with_suffix('.receipt.json'), good)
                 with self.assertRaisesRegex(InstallerError, 'output receipt'):
                     native_v212.validate_receipts(root, runtime, 'MagRecomp', config=config)
