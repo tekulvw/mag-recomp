@@ -315,16 +315,20 @@ adds the packet to the owned path. Before step 1, on the PPU thread, inside the 
 1. **Prepare.** It confirms Main's sort completion ("Main's sort completion"), then copies Main's
    sources and plans the packet ("The 2.12 Main window"), through
    `mag_render_adapter_v212_main_prepare`. The guest reader copies only from inside the guest. The
-   host passes the user block, r25 (marker base) and r19 (pass record). It sets
-   `FLAG_SORT_COMPLETE` only when the sort is confirmed; otherwise the window copies and checks the
-   cohort and declines with `SortUnconfirmed` (27).
+   host passes the user block, r25 (marker base) and r19 (pass record), and the predicted
+   inherited state ("The inherited state"). It sets `FLAG_SORT_COMPLETE` only when the sort is
+   confirmed; otherwise the window copies and checks the cohort and declines with
+   `SortUnconfirmed` (27).
 2. **Reserve.** A prepared packet's position is reserved with its imports (`borrow_image` by
    surface key). If that is refused, the packet is dropped and the position is reserved
    position-only, as in the empty Main.
 3. **Terminal.** The terminal runs as before, and the slot carries the packet's handle.
-4. **Commit.** On the command consumer, an *arrived* report hands the packet to the owner's
-   commit, once: the handle is consumed. Every other report declines the position and drops the
-   packet. A commit refusal or failure is handled as follows:
+4. **Commit.** On the command consumer, an *arrived* report reads the boundary registers and
+   checks them against the packet's prediction (`mag_render_adapter_v212_main_verify`). If they
+   confirm it, it hands the packet to the owner's commit, once: the handle is consumed. A boundary
+   that differs, or that could not be read, declines the position and drops the packet. Every
+   other report declines the position and drops the packet. A commit refusal or failure is
+   handled as follows:
    - a definite refusal: the owner declines the position itself;
    - an indeterminate result: it latches the owner and is never replayed;
    - any other failure, or a packet already gone: the position is declined, as an empty Main.
@@ -332,12 +336,47 @@ adds the packet to the owned path. Before step 1, on the PPU thread, inside the 
    exactly the empty-Main behaviour above. A position that is never committed is declined (or, for
    an unpublished run, abandoned), and its packet is dropped.
 
+#### The inherited state
+
+The planner starts from the RSX pipeline state and texture units in force where Main's stream
+begins: what the writers before it left. That state is only known when the command consumer gets
+there, long after the submission. The arm therefore plans with a prediction and checks it at the
+boundary, as the design asks ([design/main-cutover.md](design/main-cutover.md#per-frame-fallback)):
+
+- **Reading the boundary.** Every *arrived* report, with or without a packet, reads the RSX
+  registers the plan depends on through the runtime's bounded register snapshot
+  (`rsx_draw_engine_native_registers` in `libs/video/rsx_native_handoff.h`, "Bounded original
+  register words at a caller-qualified FIFO boundary"). The method list is
+  `setup::inherited_snapshot_methods` (218 registers, under the call's limit of 256), which the
+  host gets from `mag_render_adapter_v212_inherited_methods`. The report runs on the serialized
+  command consumer before the opening marker is decoded. The runtime takes its own dispatch-target
+  snapshot at that same point, with the same owner gate, so the call is allowed there. It does not
+  mutate, allocate or wait. A failed read (inactive, busy inside a primitive, or failed) is
+  counted with its status.
+- **Prediction.** The last snapshot read in the same VM is kept and passed to the next
+  preparation as the prediction (`V212MainInput::inherited`). The window plans with its decoded
+  pipeline state and texture units. With no snapshot yet (the first owned update of a VM), the
+  window declines with `InheritedStateUnavailable`. The setup banks' own effects are not part of
+  the prediction: the planner applies the initial banks' producers and the group transitions
+  itself.
+- **Verification.** On arrival, the registers read there must decode to the same pipeline state
+  and the same sixteen texture units the packet was planned with. Words the plan does not use
+  (the vertex bases, the blend constant, the colour-target selector) are not compared. A
+  difference declines the position (`inherited_mismatch`); a failed read or a snapshot that does
+  not decode declines it as well (`inherited_unreadable`).
+- **Measuring before any packet.** Each snapshot is also compared, the same way, with the
+  previous one of its VM (`mag_render_adapter_v212_inherited_same`). Until a window prepares a
+  packet, `boundary_compare` shows how often a prediction would have held.
+
+The plan is made at the submission, so the report's work stays small: one register read, one
+decode and one comparison.
+
 With the seam trace, each counter line is followed by a `[mag-render-main-packet]` line:
 
 | Field | Meaning |
 |---|---|
 | `prepared`, `declined` | windows that produced a packet, and windows that did not |
-| `codes=code:count,…` | every preparation's code: 0 prepared, then the window's declines (16 `CommandList` … 27 `SortUnconfirmed`, 28 `SetupRecordUnqualified`, … 32 `Packet`), and 33 for any other code |
+| `codes=code:count,…` | every preparation's code: 0 prepared, then the window's declines (16 `CommandList` … 27 `SortUnconfirmed`, 28 `SetupRecordUnqualified`, … 32 `Packet`, 33 `PassLayoutUnqualified`), and 34 for any other code |
 | `reasons=reason:count,…` | the packet builder's reasons behind code 32 (`packet_reason_code`, from 1) |
 | `last=code/reason`, `items` | the last preparation's code and builder reason, and its copied cohort's size (4294967295: not reached) |
 | `import_reserve_refused`, `released` | imported reservations refused; packets dropped uncommitted |
@@ -345,6 +384,10 @@ With the seam trace, each counter line is followed by a `[mag-render-main-packet
 | `sort=confirmed/shape/stale/wake_failed/timeout/stopped` | the sort confirmation's outcomes ("Main's sort completion") |
 | `sort_recorded`, `sort_rejected`, `sort_resets` | sort submissions recorded and rejected in armed phases, and queue resets that made a recorded ticket stale |
 | `sort_wait_us=last/max/total/waits`, `sort_wait_buckets` | wait times of the updates that waited, in microseconds, and how many waited under 0.1 ms, 1 ms, 4 ms, 16 ms and longer |
+| `boundary=read/failed/status` | arrivals whose boundary registers were read, reads that failed, and the last read's status (0, or the runtime's −3 inactive, −4 busy, −6 failed) |
+| `boundary_compare=same/changed/unreadable` | each read against the previous one of its VM: how often a prediction would have held |
+| `predictions=given/missing` | preparations given a predicted inherited state, and those with none yet |
+| `inherited=mismatch/unreadable` | packets whose boundary did not confirm the prediction, or could not be read; each declined |
 
 ### Main's sort completion
 
@@ -470,7 +513,7 @@ Four runs, each a Training session of a few minutes, then the same in 256-bot Do
 | 0, control | arm A | `MAG_RENDER_ADAPTER=1 MAG_RENDER_ADAPTER_SEAM_TRACE=1` | `cutover_off` equals `calls`; the game as before |
 | A, decision only | arm A | as 0, plus `MAG_RENDER_MAIN_CUTOVER=1` | `compiled_out` about once per update, every other decline near 0; the game as before |
 | B, empty Main | arm B | as A | `owned` about once per update, `jobs_returned` equal to it; no Main pass on screen; no hang |
-| C, with packet | arm C | as A | as B, and a `[mag-render-main-packet]` line after each counter line. Expected now: `sort=` mostly `confirmed`; `prepared=0`; `codes` mostly at 28 (`SetupRecordUnqualified`, after a full cohort copy), at 27 (`SortUnconfirmed`) for each update whose sort was not confirmed; `items` the cohort size; `commits=0`. Any code from 16 to 26 is a finding about the cohort inputs ("Assumptions a PC run could overturn") |
+| C, with packet | arm C | as A | as B, and a `[mag-render-main-packet]` line after each counter line. Expected now: `sort=` mostly `confirmed`; `prepared=0`; `codes` at 30 (`InheritedStateUnavailable`) on the first owned update of a VM and mostly at 33 (`PassLayoutUnqualified`) after it, each after a full cohort copy, and at 27 (`SortUnconfirmed`) for each update whose sort was not confirmed; `items` the cohort size; `commits=0`. Any code from 16 to 26, or 28, is a finding about the cohort or setup inputs ("Assumptions a PC run could overturn"). `boundary` should count one read per owned update with no failures, and `boundary_compare` how often the state at Main's boundary repeats |
 
 Collect from each run:
 - the `[mag-render-main-submission]` lines, and the `[mag-render-seam]` and
@@ -485,8 +528,9 @@ Collect from each run:
 - in arm B, whether the next update's runs still start (the cohort records keep arriving): that
   shows the next writer got a valid writer state after an owned Main;
 - in arm C, the `[mag-render-main-packet]` lines: the `codes` and `items` distribution, the
-  `sort=` outcomes and wait times, and the frame-time cost of the wait and the copy against arm B
-  (both run on the PPU thread inside the submission);
+  `sort=` outcomes and wait times, the `boundary`, `boundary_compare` and `predictions` counts,
+  and the frame-time cost of the wait and the copy against arm B (both run on the PPU thread
+  inside the submission);
 - in arm C, the `[mag-render-main-sort]` lines: the wait per update, and the outcome of each
   update that was not confirmed;
   The `[mag-render-seam]` `callee-saved` records at `0x001AD8BC` under the Main root show r19 and
@@ -516,7 +560,7 @@ codes show which one failed:
    transforms per update). Overturned: arm C is clearly slower than arm B.
 8. **The ring watch's *arrived* report can run the owner's commit** on the command consumer
    without stalling it. This is untested in a game until a packet is prepared: no 2.12 window gets
-   past `SetupRecordUnqualified` yet.
+   past `PassLayoutUnqualified` yet.
 
 The sort confirmation ("Main's sort completion") rests on these. Each one makes it decline rather
 than confirm, and its counters show which one failed:
@@ -541,6 +585,32 @@ than confirm, and its counters show which one failed:
     after the flush submission. Overturned: every wait ends in `timeout`, each costing 2 s, until
     three in a row stop the waits (`stopped`).
 
+The setup and the inherited state ("Main's setup on 2.12", "The inherited state") rest on these:
+
+14. **Main's setup sources are where "Main's setup on 2.12" says,** for every Main run, not only
+   the recorded Training and Domination ones: lists enabled, depth control 0, and seventeen
+   resolved references in the pass record. Overturned: `SetupRecordUnqualified` (28) after a
+   confirmed sort.
+15. **The reference slots keep v1.0's roles.** The recorded streams call them where v1.0's roles
+    put them, but a bank's content is not visible to job recordings. If a 2.12 bank does other
+    work (for example the empty-looking first initial bank, whose producer the planner routes to
+    the stencil mask), a packet would draw a producer the original does not. Overturned: frame
+    dumps of a committed packet differ from the original around the producers.
+16. **The state at Main's boundary repeats from one update to the next.** The prediction is the
+    previous boundary. Overturned: `boundary_compare` shows mostly *changed*; every packet would
+    then be declined at arrival, and the prediction needs another source (for example the
+    previous writers' final state).
+17. **The bounded register snapshot is current at the arrived report.** The runtime decodes every
+    earlier command before it reports, and its own dispatch-target snapshot relies on that. If
+    the draw engine batched register writes past that point, the snapshot would lag. Overturned:
+    `boundary` reads fail (status −4 inside a primitive) or a committed packet's state differs
+    from the original's in frame dumps.
+18. **An owned Main may leave out the original's setup-bank calls.** The empty Main and the
+    terminal call none of the seventeen banks, including the nine end-of-Main banks
+    ("Main's setup on 2.12"). Whatever those banks set for the work after Main is missing.
+    Overturned: arm B or C shows wrong rendering after Main (post-processing, UI) or a hang that
+    arm A does not.
+
 ## The 2.12 Main window
 
 Stage 1 copies Main's sources at the flush submission, while the submission holds the frame
@@ -551,9 +621,12 @@ build, and plans the Main packet over the copy ([design/main-cutover.md](design/
    during the call the host makes while the submission is held, and is sealed after it.
 2. **The cohort.** `copy_cohort` follows the run's own inputs from its root input (below) into an
    `OwnedVisibilityCohort`, through the adapter core's cohort builder.
-3. **The window.** `main_window` builds a `MainWindow` over the copy. Inputs whose 2.12 location is
-   not established are explicit options, and each one that is absent declines by name.
-4. **The packet.** `build_v212_main` runs the three steps, then `main_packet::build_main_packet`,
+3. **The setup.** `copy_setup` reads Main's setup sources from the copied user block and pass
+   record ("Main's setup on 2.12") and qualifies them for the planner, or declines by name.
+4. **The window.** `main_window` builds a `MainWindow` over the copy. Inputs whose 2.12 location is
+   not established are explicit options, and each one that is absent declines by name. The
+   inherited state is the host's prediction ("The inherited state").
+5. **The packet.** `build_v212_main` runs the four steps, then `main_packet::build_main_packet`,
    and lists the surfaces the packet imports. `src/render_adapter`'s host reaches it through
    `v212_main_ffi.rs`, which keeps a planned packet under a handle until it is committed once or
    released.
@@ -578,6 +651,7 @@ Identities and offsets only. "Lift" is a static reading of the 2.12 lift of the 
 | Item-record and transform bases | pass `+0xE4` and `+0xE0`, equal to the marker base's `+0x4` and `+0xC` | lift: the chunk copies them from the bucket, which is the marker base on 2.12 (v1.0 makes the same check against its bucket) |
 | Camera | pass u16 `+0x19A`, at most 3 | lift: the chunk stores the camera as the word at `+0x198`, after checking that it is at most 3 |
 | Item records, transforms | 32 bytes at items + 32 × index; 112 bytes at transforms + 112 × slot, with v1.0's slot rule (`transform_slot`) | recordings: the runs read 32-byte item records and 112-byte transforms; slot rule from v1.0 |
+| Setup sources | user block `+0x40`, `u8 +0x44`, `u16 +0x4E`; pass `+0x208`, seventeen references | "Main's setup on 2.12" |
 
 Each check that fails declines the window with its own reason: `CommandList`, `CohortRecord`,
 `PassObject` (off the grid, or not naming itself), `Camera`, `ItemBases`, `MarkerBlock` (counts not
@@ -585,17 +659,66 @@ adding up to the total, or a total over a list's capacity), `Lists`, `ItemRecord
 `Cohort` (the cohort builder's identity, budget, group-population and order checks) and
 `CopyBudget`.
 
+### Main's setup on 2.12
+
+On v1.0 Main's 160-byte setup record is its user block
+([behavior/material-setup.md](behavior/material-setup.md)). On 2.12 the user block holds the ring
+fields at those offsets, and the setup is split between a few user-block fields and a table in the
+pass record. The behaviour is specified in
+[behavior/material-setup.md](behavior/material-setup.md#retail-212); the evidence:
+
+| Field | 2.12 location | Evidence |
+|---|---|---|
+| Group-enable word | user `+0x40` (u32) | lift: the flush chunk stores the root call's group argument there; the Main root passes a constant whose low half enables all sixteen groups. Recordings: the same word in all 48 Main runs |
+| Lists enabled | user `u8 +0x44` | lift: the chunk stores the root call's lists argument as one byte; the Main phase passes 1 exactly when the word at `+0x3174` of the object it works on (its first argument) is zero. The three bytes after it are not written for the run. Recordings: 1 in all 48 Main runs, and every stream behaves as v1.0's lists-enabled rule says (bank calls, depth-bounds transitions) |
+| Depth control | user `u16 +0x4E` | lift: the chunk stores the root call's depth-control byte there as a halfword; the Main root always passes 0. Recordings: 0 in all 48 runs, and group 1 switches the depth comparison to *equal*, v1.0's rule for depth control 0 |
+| Setup-bank references | pass `+0x208`, seventeen u32 IO offsets | lift: before the submit call the chunk fills the table through `0x001BC808`, which resolves seventeen handles of a double-buffered table (the update's set) into IO offsets, or `0xFFFFFFFF` for a handle it cannot resolve. Recordings: in every Main run all seventeen resolved, and the stream calls each of them (below) |
+
+The seventeen references are v1.0's setup-record references in v1.0's order: three initial
+banks, the group-13 bank, two group-15 banks, the auxiliary bank, the restore bank, and the nine
+end-of-Main banks (v1.0 user `+0x70` to `+0x90`). The recorded streams place each call where v1.0's
+role for that slot puts it, in all 48 runs:
+
+- slots 0–2 at the start of the stream, before the first item, right after the sRGB output write;
+- slot 3 where the group-13 transition is written;
+- slots 4 and 5 where the group-15 transition begins;
+- slot 6 after the group-15 work, followed by the auxiliary records (with slot 7 between them in
+  half the runs, as v1.0's per-record choice between the auxiliary and restore sets allows);
+- slot 7 again just before Main's *set reference* command and report pair, and once more after
+  them;
+- then the terminal render state (sRGB off, all colour channels, depth write on, blend off,
+  texture units 11 and 15 disabled) and a vertex-array reset, slots 8–11, another vertex-array
+  reset, and slots 12, 15, 16, 13, 14 in that order: v1.0's order for `+0x80`, `+0x8C`, `+0x90`,
+  `+0x84`, `+0x88` with the optional `+0x90` taken.
+
+One group-transition constant differs from v1.0: the depth-bounds range is `[0.55, 1.0]`
+(`setup::v212::BOUNDS_RANGE`), at the start of the walk and at group 3, in every run. Every other
+transition the streams show (groups 1, 3, 5, 8 to 11, 13 and 15) writes v1.0's values.
+
+The window qualifies the setup for the planner only with values 2.12 was observed with: lists
+enabled, depth control 0, and all seventeen references resolved, nonzero, aligned and inside IO
+memory. Anything else declines with `SetupRecordUnqualified` and the decode's reason in the
+detail. The planner then reads the record (`MainSetupSource::Decoded`) with 2.12's depth-bounds
+range.
+
+The window carries the end-of-Main references in the packet (`V212MainSetup::terminal_targets`).
+The 2.12 stream terminal calls none of the seventeen banks yet, so an owned Main still leaves out
+what the end-of-Main banks do for the work after it ("Assumptions a PC run could overturn",
+item 18).
+
 ### Not established: named declines
 
 | Input | Decline | Why |
 |---|---|---|
 | Main's sort completion | `SortUnconfirmed` | the sort jobs write the lists and the marker block. The Main phase orders them before the flush job only inside the job queue (its barrier), so at the submission they may still run. The packet arm's host sets `FLAG_SORT_COMPLETE` only after it has seen this update's four sort tickets complete ("Main's sort completion"). Otherwise the cohort is copied and checked, then the window declines |
-| Setup record | `SetupRecordUnqualified` | on v1.0 it is Main's user block; the 2.12 user block carries the ring fields at the offsets the v1.0 fields used |
-| Inherited pipeline state and texture units | `InheritedStateUnavailable` | the state at Main's reserved position is not known at the submission |
+| Setup sources with a value 2.12 was not observed with | `SetupRecordUnqualified` | lists disabled, a nonzero depth control, or a reference that is unresolved, zero, unaligned or outside IO memory ("Main's setup on 2.12") |
+| Inherited pipeline state and texture units | `InheritedStateUnavailable` | the host gives no prediction until it has read a boundary in the VM ("The inherited state"); a prediction that does not decode is none |
+| The planner's pass-record fields | `PassLayoutUnqualified` | the planner reads the pass record at v1.0 offsets (among them `+0x114` stencil use, `+0x144` control, `+0x220` shader packer, `+0x22C`, `+0x230` render mode, `+0x238` and `+0x284`). Several lie inside the 2.12 reference table (`+0x220`, `+0x22C`, `+0x230`, `+0x238`), so the 2.12 layout differs there. The host passes the layout as unqualified until it is established |
 | Surfaces (Main colour and depth, textures) | `Packet` with the builder's `Target` | `UnqualifiedSurfaces` declines every bind until the 2.12 surface identity, for `borrow_image` by surface key, is established |
 
 So on 2.12 every window that copies its cohort declines: at `SortUnconfirmed` when its sort was not
-confirmed, otherwise at `SetupRecordUnqualified`, until these are established. The planned packet, its imports and the commit are exercised by the synthetic tests
+confirmed, otherwise at `InheritedStateUnavailable` (a VM's first owned update) or
+`PassLayoutUnqualified`. The planned packet, its imports and the commit are exercised by the synthetic tests
 (`crates/mag-render-adapter-scene/tests/v212_main_window.rs`).
 
 The producer inputs are established ("Producer inputs"): the window reads them with
@@ -607,9 +730,11 @@ for a caller that gives no TOC.
 `V212MainDeclineReason::code` numbers the reasons from 16 in declaration order: the checks above
 (`CommandList` 16 to `CopyBudget` 26), then `SortUnconfirmed` 27, `SetupRecordUnqualified` 28,
 `ProducerLayoutUnqualified` 29, `InheritedStateUnavailable` 30, `Imports` 31 (the imports do not
-match the packet's images) and `Packet` 32. `packet_reason_code` numbers `MainDeclineReason` from 1
-in declaration order. The C ABI uses 1 (switch off), 2 (input), 3 (panic), 4 (too many packets kept)
-and 5 (unknown handle).
+match the packet's images), `Packet` 32 and `PassLayoutUnqualified` 33. `packet_reason_code` numbers
+`MainDeclineReason` from 1 in declaration order. The C ABI (version 2) uses 1 (switch off), 2
+(input), 3 (panic), 4 (too many packets kept), 5 (unknown handle), and for the boundary checks 6
+(the boundary differs from the prediction) and 7 (a boundary or prediction that is missing or does
+not decode).
 
 ## Producer inputs
 
@@ -667,3 +792,7 @@ the vertex and fragment object headers were not re-derived), and the producers' 
 3. **Game-run qualification on Windows.** Run the observer stages to confirm the candidate seams, the
    job-type records and the corner block.
 4. **Re-verification.** Re-verify the specifications from the recordings.
+5. **The planner's pass record on 2.12.** Establish the 2.12 offsets of the pass-record fields the
+   planner reads, then pass a 2.12 pass layout instead of `PassLayoutUnqualified`.
+6. **End-of-Main banks.** Have the 2.12 terminal call the end-of-Main setup banks (and the restore
+   bank) in the recorded order, or show they are not needed after a native Main.

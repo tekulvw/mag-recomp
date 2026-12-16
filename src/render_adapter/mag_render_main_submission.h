@@ -20,8 +20,10 @@
  *
  * With MAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET as well, the owned path first
  * copies Main's sources and plans its packet (the 2.12 Main window,
- * mag_render_v212_main.h), reserves the position with the packet's imports, and
- * commits the packet when the ring watch reports arrival. Any decline or
+ * mag_render_v212_main.h) with a predicted inherited state, reserves the position
+ * with the packet's imports, and commits the packet when the ring watch reports
+ * arrival and the boundary registers read there confirm the prediction. The
+ * prediction is the boundary state the previous arrival read. Any decline or
  * failure before the commit leaves the empty Main above unchanged: the position
  * is declined, the submission still owned. Nothing is replayed after a commit.
  *
@@ -144,5 +146,15 @@ struct MagRenderMainSubmissionStats {
     uint64_t sort_waits, sort_wait_us_total, sort_wait_us_max;
     uint64_t sort_wait_buckets[5];  // under 0.1 ms, 1 ms, 4 ms, 16 ms, and longer
     uint32_t sort_last_wait_us, sort_last_pending, sort_timeouts_in_row;
+    // The inherited state (packet arm). Every arrived report reads the boundary registers:
+    // boundary_snapshots, or boundary_snapshot_failed with last_snapshot_status. A snapshot after
+    // one of the same VM is compared with it: boundary_same, boundary_changed or
+    // boundary_unreadable (how often a prediction would have held). Each preparation is given the
+    // last snapshot as its prediction (predictions_given) or none (predictions_missing). A packet
+    // whose prediction the arrival does not confirm is declined: inherited_mismatch, or
+    // inherited_unreadable when the snapshot failed or does not decode.
+    uint64_t boundary_snapshots, boundary_snapshot_failed, boundary_same, boundary_changed, boundary_unreadable;
+    uint64_t predictions_given, predictions_missing, inherited_mismatch, inherited_unreadable;
+    int32_t last_snapshot_status;
 };
 MagRenderMainSubmissionStats mag_render_main_submission_stats() noexcept;

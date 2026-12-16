@@ -99,8 +99,12 @@ layout is in "Root input on 2.12"):
 
 - a family and bucket. **Changed:** not in the 2.12 root input. The run's cohort arrives already
   resolved, as four list addresses in a separate 80-byte input record.
-- an enabled-group mask (Shadow: `0xFE`, groups 1–7). **Open:** a word at user `+0x40` holds a
-  plausible mask (Shadow `0xFE`), but its use is not yet shown.
+- an enabled-group mask (Shadow: `0xFE`, groups 1–7). **Changed:** the group-enable word is at
+  user `+0x40`, stored there from the root call's group argument ("Root input on 2.12"). Its use by
+  the run is not yet shown.
+- Main's setup record (lists enabled, depth control, setup-bank references). **Changed:** lists
+  enabled is user `u8 +0x44`, depth control user `u16 +0x4E`, and the seventeen setup-bank
+  references are in the pass record at `+0x208` ("Main's setup on 2.12").
 - the run's pass object (render mode, technique override mask, geometry resource base). **Open:**
   the 2.12 root input names no pass object.
 - the run's progress semaphore offset. **Changed:** every 2.12 run uses offset `0x480`; there is no
@@ -322,15 +326,19 @@ User block fields (offsets from the start of the user block, big-endian):
 | `+0x26` | u16 | fence slot: the run's place among the update's writers, handed out by the PPU in submission order. In the recorded updates: Depth 0, Other 1, Shadow 2 and 3 (one per cascade), Main 5 (slot 4: another writer). The seam trace also shows Main with slot 0 when it runs alone, and with slot 4 after Depth, both Shadow runs and one other writer | the run's only fence-table write; the order rule is from the seam trace ("Submission on 2.12") |
 | `+0x28` | u32 | address of the fence table (u32 entries; read as one 128-byte line) | read twice, written once |
 | `+0x30` | u16 | report index *A*: the run's last report goes to offset `16 × A` | Depth and Main; 48 of 48 runs each |
+| `+0x40` | u32 | group-enable word, from the root call's group argument | lift: the flush chunk stores it; values below |
+| `+0x44` | u8 | Main: lists enabled, from the root call's lists argument. The three bytes after it are not part of the field | lift: the chunk stores one byte; 1 in all 48 Main runs ("Main's setup on 2.12") |
 | `+0x48` | u32 | Depth only: address of the 16-byte arrival gate that Depth re-arms first ("Readers of the other effects") | 48 of 48 runs |
 | `+0x4C` | u16 | report index *B*: the report before *A* goes to offset `16 × B` | Depth and Main; 48 of 48 runs each |
+| `+0x4E` | u16 | Main: depth control, the root call's depth-control byte as a halfword | lift: the chunk stores it, and the Main root always passes 0; 0 in all 48 Main runs |
 
 - **Observed, use not shown.** The u32 at `+0x40` was `0x0CFE` (Depth), `0x0002` (Other), `0xFE`
   (Shadow) and `0x0001FFFF` (Main) in every run. Its low half is the best candidate for the
-  enabled-group mask; Shadow's value equals v1.0's. The top byte of `+0x44` was 1 in every run.
+  enabled-group mask; Shadow's value equals v1.0's. The byte at `+0x44` was 1 in every run.
 - **Not part of the 2.12 contract as seen.** `+0x2C`, the v1.0 continuation offset, held values with
   no relation to the stream, and no run jumps to a continuation. The remaining bytes, from `+0x50`
-  on, are not established.
+  on, are not established; Main's setup-bank references, which v1.0 kept there, are in the pass
+  record.
 - **Per-update values.** Main's index *B* alternated between `0x8001` and `0x8002` from one update
   to the next. Depth's *B* was `0x8000`, and *A* was `0x8016` in every run of all four modules.
   Depth's record address at `+0x48` alternated between two neighbouring 16-byte records.
@@ -690,6 +698,31 @@ themselves belong to.
   SPURS kernel. Writing the whole word `0x500` at `0x15780108` would clear the ready counts of
   workloads 8, 9 and 11.
 
+### Main's setup on 2.12
+
+Main's v1.0 setup record ([material-setup.md](material-setup.md)) has moved: the flag fields to
+the user block (`+0x40`, `+0x44`, `+0x4E` above), the seventeen setup-bank references to the
+`0x2F0`-byte pass record the run receives, at `+0x208`. The flush chunk fills that table before the
+submit call, from a double-buffered set of handles, so consecutive updates name alternating banks.
+The slots keep v1.0's order (three initial, group 13, two group 15, auxiliary, restore, nine
+end-of-Main banks), and every recorded Main stream calls them where those roles put them. The
+behaviour is in [material-setup.md](material-setup.md#retail-212) and the evidence in
+[../retail-v2.12.md](../retail-v2.12.md#mains-setup-on-212).
+
+Main's command content around the calls, as far as it bears on the setup (all 48 runs):
+
+- the stream opens with the progress marker, sRGB output on, the three initial calls, then the
+  start-of-walk state (v1.0's `MAIN_DEFAULTS` with depth bounds on);
+- the group transitions write v1.0's values, except the depth-bounds range, which is
+  `[0.55, 1.0]` instead of v1.0's `[0.46, 1.0]`;
+- after the last group: the auxiliary call and the auxiliary records, the restore call, the
+  *set reference* command and the report pair, the restore call again, the terminal render state,
+  and the nine end-of-Main calls in v1.0's order, with two vertex-array resets between them.
+
+A replacement that skips Main must account for the nine end-of-Main calls and the restore call:
+they run work the job does not see (the banks are read by the RSX). The 2.12 stream terminal calls
+none of them yet ("What a skipped run must still produce").
+
 ### Differences from v1.0
 
 - **Slot and semaphore.** Every run writes as slot 0, with semaphore offset `0x480`. v1.0 Shadow
@@ -704,6 +737,8 @@ themselves belong to.
 - **Order.** Other runs between Depth and the Shadow cascades.
 - **Report offsets** come from two 16-bit indices in the root input. Main writes two reports as well
   as Depth.
+- **Main's setup** is split between the user block and the pass record ("Main's setup on 2.12"),
+  and the group transitions' depth-bounds range is `[0.55, 1.0]`.
 
 ### What a skipped run must still produce
 
@@ -718,7 +753,10 @@ have consumers:
   - for Depth and Main, the two final `GET_REPORT` commands at `16 × B` and `16 × A`. For Depth,
     also the per-item clears and reports, or their result values written where the reports land;
   - for Main, its *set reference* command, if it also takes the counter value ("Readers of the
-    other effects").
+    other effects");
+  - for Main, whatever its setup-bank calls do for later work: the restore bank and the nine
+    end-of-Main banks ("Main's setup on 2.12"). What they hold is not established; the owned
+    Main's terminal calls none of them.
 - **Read by code other than the RSX:**
   - the fence slot (put | 2), read by the next writers;
   - the epoch word and the writer-state record. The next run's root input carries the same epoch,
@@ -834,8 +872,9 @@ Each step is independently useful behind its own switch, as native Edge was.
 1. **Root input on 2.12. Settled; it changed.** The writer fields keep v1.0's layout, but every run
    is writer slot 0 with semaphore offset `0x480`. Runs differ by job type and fence slot. No continuation is
    used. The cohort arrives as list addresses in a separate input record, and the report offsets
-   come from two 16-bit indices ("Root input on 2.12"). Still open: the enabled-group mask's use,
-   the pass object and an empty run.
+   come from two 16-bit indices ("Root input on 2.12"). Main's setup is located: user `+0x40`,
+   `+0x44` and `+0x4E`, and pass `+0x208` ("Main's setup on 2.12"). Still open: the enabled-group
+   mask's use, the setup banks' contents, the pass object's other fields and an empty run.
 2. **Command output on 2.12. Settled.**
    - Confirmed: the marker, the generation, the wrap, the publication order and the fence rules.
    - Different: the stream is contiguous with no per-segment jumps or descriptors, holes park the

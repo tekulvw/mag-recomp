@@ -2,14 +2,17 @@
 //! input, every named decline, the held copy's rules and the window's explicit inputs. Every
 //! byte is synthetic.
 use mag_render_adapter_scene::v212_main_window::{
-    HeldCopy, PacketImport, UnqualifiedSurfaces, V212CopyBudgets, V212FrameInputs,
+    HeldCopy, InheritedCheck, PacketImport, UnqualifiedSurfaces, V212CopyBudgets, V212FrameInputs,
     V212MainDeclineReason as D, V212MainIdentity, V212MainSubmission, build_v212_main,
-    check_imports, copy_cohort, layout as L, packet_reason_code, transform_slot,
+    check_imports, copy_cohort, copy_setup, decode_boundary, layout as L, packet_reason_code,
+    transform_slot, verify_inherited,
 };
 use mag_render_behavior::guest::{GuestMemory, SourceError, SparseMemory};
 use mag_render_behavior::program_compilation::ProgramCompiler;
 use mag_render_behavior::rsx_location::FixedAddressMap;
-use mag_render_behavior::setup::{decode_inherited_snapshot, inherited_snapshot_methods};
+use mag_render_behavior::setup::{
+    InheritedMainState, MainSetupRecord, SnapshotError, inherited_snapshot_methods, v212,
+};
 use mag_render_behavior_glue::abi::{OwnedImage, SceneBuilder};
 use mag_render_behavior_glue::deformation::DeformationStore;
 use mag_render_behavior_glue::main_packet::{MainBudgets, MainDeclineReason};
@@ -119,6 +122,7 @@ impl Image {
                 image.memory.put(at, &[n as u8 + 1; 112]);
             }
         }
+        image.setup();
         for shard in 0..4u32 {
             let block = MARKER + L::MARKER_BLOCK + L::MARKER_SHARD_BYTES * shard;
             for group in 0..16u32 {
@@ -128,6 +132,23 @@ impl Image {
         }
         image
     }
+
+    /// Main's setup sources as 2.12 places them: the group word, lists enabled and depth control
+    /// in the user block, and seventeen resolved references at pass `+0x208`.
+    fn setup(&mut self) {
+        self.word(USER + 0x40, 0x0001_ffff);
+        self.word(USER + 0x44, 0x015a_5a5a);
+        self.half(USER + 0x4c, 0x8001);
+        self.half(USER + 0x4e, 0);
+        for slot in 0..v212::REFERENCES as u32 {
+            self.word(PASS + L::PASS_SETUP_REFERENCES + 4 * slot, reference(slot));
+        }
+    }
+}
+
+/// The IO offset of setup-bank reference `slot` in the generated image.
+fn reference(slot: u32) -> u32 {
+    0x0012_0400 + 0x80 * slot
 }
 
 fn budgets() -> V212CopyBudgets {
@@ -333,10 +354,9 @@ fn the_transform_slot_counts_the_earlier_cameras() {
     assert_eq!(transform_slot(&item, 3), None);
 }
 
-fn inherited() -> (
-    mag_render_behavior::setup::PipelineState,
-    [mag_render_behavior::texture::TextureUnitRecord; 16],
-) {
+/// The values of a fully known boundary snapshot, in method order (the values `main_frame.rs`
+/// uses).
+fn boundary() -> Vec<u32> {
     // A fully known inherited state (the values `main_frame.rs` uses).
     let values = [
         (0x1834, 0x901),
@@ -367,25 +387,36 @@ fn inherited() -> (
             set(base + 4 * i as u32, value);
         }
     }
-    let state = decode_inherited_snapshot(&pairs).unwrap();
-    (state.pipeline, state.texture_units)
+    pairs.into_iter().map(|(_, value)| value).collect()
+}
+
+fn inherited() -> InheritedMainState {
+    decode_boundary(&boundary()).unwrap()
+}
+
+fn set_boundary(values: &mut [u32], method: u32, value: u32) {
+    let at = inherited_snapshot_methods()
+        .iter()
+        .position(|m| *m == method)
+        .unwrap();
+    values[at] = value;
 }
 
 fn build(
     image: &Image,
     submission: &V212MainSubmission,
-    setup: Option<u32>,
     toc: Option<u32>,
     with_state: bool,
+    pass_layout: bool,
 ) -> mag_render_adapter_scene::v212_main_window::V212MainDecline {
     let map = FixedAddressMap {
         local: None,
         io_pages: Vec::new(),
     };
     let inputs = V212FrameInputs {
-        setup_record: setup,
         toc,
         inherited: with_state.then(inherited),
+        pass_layout_qualified: pass_layout,
         address_map: &map,
         sample_grid: (1, 1),
         target_index: 0,
@@ -409,19 +440,84 @@ fn build(
 }
 
 #[test]
-fn unestablished_window_inputs_decline_by_name_after_the_cohort() {
+fn the_setup_is_read_from_the_user_block_and_the_pass_record() {
     let image = Image::new();
-    let decline = build(&image, &SUBMISSION, None, Some(0x1000), true);
+    let copy = HeldCopy::new(&image.memory, budgets().copy_bytes);
+    let cohort = copy_cohort(&copy, &SUBMISSION, &budgets()).unwrap();
+    let (setup, record) = copy_setup(&copy, &SUBMISSION, &cohort).unwrap();
+    assert_eq!(
+        record,
+        MainSetupRecord {
+            enabled_group_mask: 0xffff,
+            lists_enabled: true,
+            depth_control: 0,
+            initial: [reference(0), reference(1), reference(2)],
+            group_thirteen: reference(3),
+            group_fifteen: [reference(4), reference(5)],
+            auxiliary: reference(6),
+            restore: reference(7),
+        }
+    );
+    assert_eq!(
+        setup.terminal_targets(),
+        std::array::from_fn(|i| reference(8 + i as u32))
+    );
+    // Both sources stay in the copy.
+    copy.seal();
+    assert!(copy.read(USER + 0x40, 0x10).is_ok());
+    assert!(
+        copy.read(PASS + L::PASS_SETUP_REFERENCES, L::SETUP_REFERENCE_BYTES)
+            .is_ok()
+    );
+
+    // Every value 2.12 was not observed with declines by name.
+    type Change = fn(&mut Image);
+    let cases: [(&str, Change); 5] = [
+        ("ListsDisabled", |i| i.memory.put(USER + 0x44, &[0])),
+        ("DepthControl", |i| i.half(USER + 0x4e, 1)),
+        ("Reference { slot: 16", |i| {
+            i.word(PASS + L::PASS_SETUP_REFERENCES + 64, v212::UNRESOLVED)
+        }),
+        ("Reference { slot: 7", |i| {
+            i.word(PASS + L::PASS_SETUP_REFERENCES + 28, 0)
+        }),
+        ("Reference { slot: 3", |i| {
+            i.word(PASS + L::PASS_SETUP_REFERENCES + 12, reference(3) + 2)
+        }),
+    ];
+    for (detail, change) in cases {
+        let mut image = Image::new();
+        change(&mut image);
+        let copy = HeldCopy::new(&image.memory, budgets().copy_bytes);
+        let cohort = copy_cohort(&copy, &SUBMISSION, &budgets()).unwrap();
+        let decline = copy_setup(&copy, &SUBMISSION, &cohort).unwrap_err();
+        assert_eq!(decline.reason, D::SetupRecordUnqualified, "{detail}");
+        assert!(decline.detail.starts_with(detail), "{}", decline.detail);
+    }
+}
+
+#[test]
+fn unestablished_window_inputs_decline_by_name_after_the_cohort() {
+    let mut image = Image::new();
+    image.memory.put(USER + 0x44, &[0]);
+    let decline = build(&image, &SUBMISSION, Some(0x1000), true, true);
     assert_eq!(decline.reason, D::SetupRecordUnqualified);
     assert_eq!(decline.cohort_items, Some(COHORT.len()));
     assert!(decline.copied_bytes > 0);
+    let image = Image::new();
     assert_eq!(
-        build(&image, &SUBMISSION, Some(0x5000), None, true).reason,
+        build(&image, &SUBMISSION, None, true, true).reason,
         D::ProducerLayoutUnqualified
     );
     assert_eq!(
-        build(&image, &SUBMISSION, Some(0x5000), Some(0x1000), false).reason,
+        build(&image, &SUBMISSION, Some(0x1000), false, true).reason,
         D::InheritedStateUnavailable
+    );
+    // With every other input present, the pass layout is the last decline before the planner.
+    let decline = build(&image, &SUBMISSION, Some(0x1000), true, false);
+    assert_eq!(
+        (decline.reason, decline.cohort_items),
+        (D::PassLayoutUnqualified, Some(COHORT.len()))
     );
     // Lists copied before Main's sort is known to have completed are checked, then declined,
     // before any other window input.
@@ -429,7 +525,7 @@ fn unestablished_window_inputs_decline_by_name_after_the_cohort() {
         sort_complete: false,
         ..SUBMISSION
     };
-    let decline = build(&image, &unsorted, Some(0x5000), Some(0x1000), true);
+    let decline = build(&image, &unsorted, Some(0x1000), true, true);
     assert_eq!(
         (decline.reason, decline.cohort_items),
         (D::SortUnconfirmed, Some(COHORT.len()))
@@ -437,7 +533,7 @@ fn unestablished_window_inputs_decline_by_name_after_the_cohort() {
     // A cohort decline comes first and says the cohort was not reached.
     let mut broken = Image::new();
     broken.half(PASS + L::PASS_CAMERA, 9);
-    let decline = build(&broken, &SUBMISSION, None, None, false);
+    let decline = build(&broken, &SUBMISSION, None, false, false);
     assert_eq!((decline.reason, decline.cohort_items), (D::Camera, None));
 }
 
@@ -446,11 +542,43 @@ fn a_complete_window_reaches_the_packet_builder() {
     // With every input supplied, the builder runs over the copy; the producer inputs are not in
     // this image, so it declines there, by its own reason.
     let image = Image::new();
-    let decline = build(&image, &SUBMISSION, Some(0x5000), Some(0x1000), true);
+    let decline = build(&image, &SUBMISSION, Some(0x1000), true, true);
     assert_eq!(decline.reason, D::Packet);
     assert_eq!(decline.packet, Some(MainDeclineReason::ProducerInputs));
     assert_eq!(packet_reason_code(MainDeclineReason::ProducerInputs), 1);
     assert_eq!(packet_reason_code(MainDeclineReason::Packet), 30);
+}
+
+#[test]
+fn the_boundary_state_confirms_or_refutes_the_prediction() {
+    let predicted = inherited();
+    assert_eq!(verify_inherited(&predicted, &boundary()), Ok(()));
+    // A word the plan does not use: the vertex base offset.
+    let mut values = boundary();
+    set_boundary(&mut values, 0x1738, 0x40);
+    assert_eq!(verify_inherited(&predicted, &values), Ok(()));
+    // A pipeline field and a texture unit word the plan used.
+    for (method, value) in [(0xa6c, 0x201), (0x1834, 0x900), (0x1a0c, 0x8000)] {
+        let mut values = boundary();
+        set_boundary(&mut values, method, value);
+        assert_eq!(
+            verify_inherited(&predicted, &values),
+            Err(InheritedCheck::Mismatch),
+            "{method:#x}"
+        );
+    }
+    // A snapshot that is short or does not decode cannot confirm anything.
+    let short = &boundary()[1..];
+    assert_eq!(
+        verify_inherited(&predicted, short),
+        Err(InheritedCheck::Unreadable(SnapshotError::Shape))
+    );
+    let mut invalid = boundary();
+    set_boundary(&mut invalid, 0x1834, 0);
+    assert!(matches!(
+        verify_inherited(&predicted, &invalid),
+        Err(InheritedCheck::Unreadable(SnapshotError::State(_)))
+    ));
 }
 
 #[test]
@@ -473,9 +601,10 @@ fn decline_codes_are_stable_and_distinct() {
         D::InheritedStateUnavailable,
         D::Imports,
         D::Packet,
+        D::PassLayoutUnqualified,
     ];
     let codes: Vec<u32> = all.iter().map(|r| r.code()).collect();
-    assert_eq!(codes, (16..33).collect::<Vec<_>>());
+    assert_eq!(codes, (16..34).collect::<Vec<_>>());
 }
 
 #[test]
@@ -519,9 +648,10 @@ mod ffi {
     use core::ffi::c_void;
     use mag_render_adapter_scene::v212_main_ffi::{
         FLAG_SORT_COMPLETE, MAX_PACKETS, V212_MAIN_ABI, V212MainInput, V212MainResult, code,
-        keep_packet, kept_packets, mag_render_adapter_v212_main_commit,
+        keep_packet, kept_packets, mag_render_adapter_v212_inherited_methods,
+        mag_render_adapter_v212_inherited_same, mag_render_adapter_v212_main_commit,
         mag_render_adapter_v212_main_imports, mag_render_adapter_v212_main_prepare,
-        mag_render_adapter_v212_main_release,
+        mag_render_adapter_v212_main_release, mag_render_adapter_v212_main_verify,
     };
     use mag_render_adapter_scene::v212_main_window::V212MainPacket;
     use std::sync::Mutex;
@@ -576,7 +706,7 @@ mod ffi {
             pass_occurrence: IDENTITY.pass_occurrence,
             execution_update: IDENTITY.execution_update,
             publication: IDENTITY.publication,
-            copy_budget: 0,
+            ..V212MainInput::default()
         }
     }
 
@@ -594,6 +724,8 @@ mod ffi {
             items: 0,
             draws: 0,
             copied_bytes: 0,
+            setup: None,
+            inherited: Some(inherited()),
         }
     }
 
@@ -605,13 +737,47 @@ mod ffi {
         let mut out = V212MainResult::default();
         let kept = kept_packets();
         let userdata = (&mut image.memory as *mut SparseMemory).cast::<c_void>();
+        // Without a prediction of the inherited state the window stops there.
         let status = unsafe {
             mag_render_adapter_v212_main_prepare(&input(), Some(read_image), userdata, &mut out)
         };
-        assert_eq!(status, D::SetupRecordUnqualified.code());
-        assert_eq!(D::SetupRecordUnqualified.code(), 28);
+        assert_eq!(status, D::InheritedStateUnavailable.code());
+        assert_eq!(D::InheritedStateUnavailable.code(), 30);
         assert_eq!((out.code, out.handle, out.packet_reason), (status, 0, 0));
         assert_eq!((out.abi_version, out.struct_bytes), (V212_MAIN_ABI, 48));
+        // A prediction of the wrong length, or one that does not decode, is none.
+        let mut values = boundary();
+        let mut predicted = input();
+        predicted.inherited = values.as_ptr();
+        predicted.inherited_count = values.len() as u32 - 1;
+        let status = unsafe {
+            mag_render_adapter_v212_main_prepare(&predicted, Some(read_image), userdata, &mut out)
+        };
+        assert_eq!(status, D::InheritedStateUnavailable.code());
+        set_boundary(&mut values, 0x1834, 0);
+        predicted.inherited = values.as_ptr();
+        predicted.inherited_count = values.len() as u32;
+        let status = unsafe {
+            mag_render_adapter_v212_main_prepare(&predicted, Some(read_image), userdata, &mut out)
+        };
+        assert_eq!(status, D::InheritedStateUnavailable.code());
+        // With one, the setup decoded from the copy and the 2.12 TOC, the window stops at the
+        // planner's pass layout.
+        let values = boundary();
+        predicted.inherited = values.as_ptr();
+        let status = unsafe {
+            mag_render_adapter_v212_main_prepare(&predicted, Some(read_image), userdata, &mut out)
+        };
+        assert_eq!(status, D::PassLayoutUnqualified.code());
+        assert_eq!(D::PassLayoutUnqualified.code(), 33);
+        // A setup 2.12 was not observed with stops the window before the prediction is used.
+        image.memory.put(USER + 0x44, &[0]);
+        let userdata = (&mut image.memory as *mut SparseMemory).cast::<c_void>();
+        let status = unsafe {
+            mag_render_adapter_v212_main_prepare(&predicted, Some(read_image), userdata, &mut out)
+        };
+        assert_eq!(status, D::SetupRecordUnqualified.code());
+        assert_eq!(D::SetupRecordUnqualified.code(), 28);
         assert_eq!(
             (out.cohort_items, out.item),
             (COHORT.len() as u32, u32::MAX)
@@ -642,9 +808,15 @@ mod ffi {
         bad.struct_bytes -= 8;
         let mut flags = input();
         flags.flags = 2;
+        let mut old = input();
+        old.abi_version = 1;
+        let mut reserved = input();
+        reserved.reserved = 1;
         for (record, reader) in [
             (&bad as *const V212MainInput, Some(read_image as _)),
             (&flags as *const V212MainInput, Some(read_image as _)),
+            (&old as *const V212MainInput, Some(read_image as _)),
+            (&reserved as *const V212MainInput, Some(read_image as _)),
             (std::ptr::null(), Some(read_image as _)),
             (&input() as *const V212MainInput, None),
         ] {
@@ -708,6 +880,59 @@ mod ffi {
         };
         assert_eq!(none, code::INPUT);
         assert_eq!(mag_render_adapter_v212_main_release(handle), 0);
+    }
+
+    #[test]
+    fn the_host_checks_the_boundary_against_the_prediction() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        mag_render_adapter_core::runtime::enable();
+        let methods = inherited_snapshot_methods();
+        let mut listed = vec![0u32; 300];
+        let count = unsafe { mag_render_adapter_v212_inherited_methods(listed.as_mut_ptr(), 300) };
+        assert_eq!(count as usize, methods.len());
+        assert_eq!(listed[..methods.len()], methods[..]);
+        assert_eq!(
+            unsafe { mag_render_adapter_v212_inherited_methods(std::ptr::null_mut(), 0) },
+            count
+        );
+
+        // A packet's prediction against what the boundary shows; the handle stays.
+        let handle = keep_packet(packet(Vec::new())).unwrap();
+        let same = boundary();
+        let mut other = boundary();
+        set_boundary(&mut other, 0xa6c, 0x201);
+        let verify = |values: &[u32], count: u32| unsafe {
+            mag_render_adapter_v212_main_verify(handle, values.as_ptr(), count)
+        };
+        assert_eq!(verify(&same, count), code::PREPARED);
+        assert_eq!(verify(&other, count), code::INHERITED_MISMATCH);
+        assert_eq!(verify(&same, count - 1), code::INHERITED_UNREADABLE);
+        assert_eq!(
+            unsafe { mag_render_adapter_v212_main_verify(handle, std::ptr::null(), count) },
+            code::INHERITED_UNREADABLE
+        );
+        assert_eq!(mag_render_adapter_v212_main_release(handle), 1);
+        assert_eq!(verify(&same, count), code::UNKNOWN_HANDLE);
+        // A packet without a prediction cannot be confirmed.
+        let mut bare = packet(Vec::new());
+        bare.inherited = None;
+        let handle = keep_packet(bare).unwrap();
+        assert_eq!(
+            unsafe { mag_render_adapter_v212_main_verify(handle, same.as_ptr(), count) },
+            code::INHERITED_UNREADABLE
+        );
+        assert_eq!(mag_render_adapter_v212_main_release(handle), 1);
+
+        // Two observed boundaries, compared the same way.
+        let compare = |a: &[u32], b: &[u32]| unsafe {
+            mag_render_adapter_v212_inherited_same(a.as_ptr(), b.as_ptr(), count)
+        };
+        assert_eq!(compare(&same, &same), code::PREPARED);
+        assert_eq!(compare(&same, &other), code::INHERITED_MISMATCH);
+        let mut invalid = boundary();
+        set_boundary(&mut invalid, 0x1834, 0);
+        assert_eq!(compare(&invalid, &same), code::INHERITED_UNREADABLE);
+        assert_eq!(compare(&same, &invalid), code::INHERITED_UNREADABLE);
     }
 
     #[test]

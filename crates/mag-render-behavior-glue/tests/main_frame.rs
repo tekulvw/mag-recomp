@@ -41,12 +41,13 @@ use mag_render_behavior::program_compilation::{
 use mag_render_behavior::rsx_location::FixedAddressMap;
 use mag_render_behavior::scene_plan::{Attribute6Source, Selection, SourceIdentity};
 use mag_render_behavior::setup::{
-    PipelineState, decode_inherited_snapshot, inherited_snapshot_methods,
+    MainSetupRecord, PipelineState, decode_inherited_snapshot, inherited_snapshot_methods, v212,
 };
 use mag_render_behavior::surfaces::{
     SelectedSurface, ViewportConstants, map_viewport, select, source_viewport, table_position,
 };
 use mag_render_behavior::texture::TextureUnitRecord;
+use mag_render_behavior::transitions::BOUNDS_RANGE;
 use mag_render_behavior_glue::SnapshotMemory;
 use mag_render_behavior_glue::abi::{
     DIMENSION_2D, DIMENSION_CUBE, OwnedBuffer, OwnedImage, OwnedSubresource, SceneBuilder,
@@ -54,8 +55,8 @@ use mag_render_behavior_glue::abi::{
 };
 use mag_render_behavior_glue::deformation::{DeformationKey, DeformationStore};
 use mag_render_behavior_glue::main_packet::{
-    ItemTextureSources, MainBudgets, MainDecline, MainDeclineReason, MainPacket, MainTargets,
-    MainWindow, MaterialTextureBinding, TextureRequest, build_main_packet,
+    ItemTextureSources, MainBudgets, MainDecline, MainDeclineReason, MainPacket, MainSetupSource,
+    MainTargets, MainWindow, MaterialTextureBinding, TextureRequest, build_main_packet,
 };
 use mag_render_behavior_glue::packet::PRODUCER_IDENTITY;
 use mag_render_behavior_glue::programs::RsxTranslator;
@@ -719,7 +720,7 @@ fn window_for<'a>(
         toc: TOC,
         producer_layout: layout,
         pass: PASS,
-        setup_record: SETUP_RECORD,
+        setup: MainSetupSource::Record(SETUP_RECORD),
         cohort,
         source,
         pipeline,
@@ -1058,6 +1059,51 @@ fn one_main_frame_from_a_retail_v212_image() {
         .unwrap_err();
         assert_eq!(decline.reason, MainDeclineReason::ProducerInputs);
     }
+}
+
+#[test]
+fn a_decoded_setup_plans_like_its_record_with_the_builds_bounds_range() {
+    let guest = build_guest();
+    let reference = build(
+        &guest,
+        SOURCE,
+        &mut ProgramCompiler::new(RsxTranslator, true),
+        &mut DeformationStore::new(),
+    )
+    .unwrap();
+    let start = (SETUP_RECORD - BASE) as usize;
+    let record = MainSetupRecord::decode(&guest.0[start..start + 160]).unwrap();
+    let decoded = |bounds_range| {
+        let memory = SnapshotMemory(GuestSnapshot::new(BASE, &guest.0).unwrap());
+        let cohort = cohort(&SOURCE);
+        let map = address_map();
+        let mut targets = targets;
+        let window = MainWindow {
+            setup: MainSetupSource::Decoded {
+                record,
+                bounds_range,
+            },
+            ..window(&memory, &cohort, &map, SOURCE)
+        };
+        build_main_packet(
+            &window,
+            &mut targets,
+            &mut ProgramCompiler::new(RsxTranslator, true),
+            &mut DeformationStore::new(),
+        )
+        .unwrap()
+    };
+    // With v1.0's range the decoded record gives the record's packet.
+    let same = decoded(BOUNDS_RANGE);
+    assert_eq!(same.stats, reference.stats);
+    assert_eq!(same.carried.pipeline, reference.carried.pipeline);
+    assert_eq!(item_draws(&same.builder), item_draws(&reference.builder));
+    // With 2.12's range the walk crosses group 3 with that range instead.
+    let v212 = decoded(v212::BOUNDS_RANGE);
+    assert_eq!(v212.stats, reference.stats);
+    assert_eq!(reference.carried.pipeline.depth_bounds, Some(BOUNDS_RANGE));
+    assert_eq!(v212.carried.pipeline.depth_bounds, Some(v212::BOUNDS_RANGE));
+    validate(&v212.builder);
 }
 
 // --- Declines --------------------------------------------------------------------------------
