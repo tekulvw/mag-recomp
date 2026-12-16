@@ -79,7 +79,17 @@ typedef struct frontend_vk_slot {
     VkImage color,depth;VkDeviceMemory color_memory,depth_memory;VkDeviceSize color_bytes,depth_bytes;
     VkImageView color_view,depth_view;VkFramebuffer framebuffer;
     VkQueryPool timestamps; int timed;   /* MAG_RENDER_NATIVE_GPU_TIMING: scene start/end */
+    /* Scene V6 occlusion queries: a pool of `occlusion_capacity` queries and a
+     * host-visible coherent buffer the GPU copies 64-bit counts into, kept for
+     * this slot and grown on demand; `occlusion_count` is the current
+     * submission's query count (0: none). */
+    VkQueryPool occlusion; uint32_t occlusion_capacity, occlusion_count;
+    VkBuffer occlusion_results; VkDeviceMemory occlusion_memory; VkDeviceSize occlusion_bytes; void *occlusion_mapped;
 } frontend_vk_slot;
+/* Counts of a terminal V6 submission, held from poll until taken. */
+typedef struct frontend_vk_occlusion_held {
+    mag_native_ticket ticket; uint32_t count; uint64_t *counts;
+} frontend_vk_occlusion_held;
 typedef struct frontend_vk {
     mag_native_vulkan_owner owner;
     mag_native_sampler_registry samplers;
@@ -106,6 +116,13 @@ typedef struct frontend_vk {
     PFN_vkCreateQueryPool vkCreateQueryPool; PFN_vkDestroyQueryPool vkDestroyQueryPool;
     PFN_vkCmdResetQueryPool vkCmdResetQueryPool; PFN_vkCmdWriteTimestamp vkCmdWriteTimestamp;
     PFN_vkGetQueryPoolResults vkGetQueryPoolResults;
+    /* Occlusion queries (scene V6); occlusion_ok only when every entry point
+     * loaded. The pool entry points above are shared with timing. */
+    PFN_vkCmdBeginQuery vkCmdBeginQuery; PFN_vkCmdEndQuery vkCmdEndQuery;
+    PFN_vkCmdCopyQueryPoolResults vkCmdCopyQueryPoolResults;
+    int occlusion_ok;
+    frontend_vk_occlusion_held occlusion_held[MAG_NATIVE_OCCLUSION_HELD];
+    uint32_t occlusion_held_count;
     /* Reserved-order submission (reserve_scene): the host's queue order, and
      * the one outstanding reservation's imports, validated under the lease. */
     MagRenderVulkanQueueOrder order;
@@ -161,8 +178,23 @@ static void buffer_pool_disable(frontend_vk *c){
     c->buffer_pool_configured=1;c->buffer_pool_enabled=0;
     while(c->buffer_pool)buffer_pool_drop_oldest(c);
 }
+static void occlusion_slot_destroy(frontend_vk *c,frontend_vk_slot *slot){
+    if(slot->occlusion)c->vkDestroyQueryPool(c->owner.device,slot->occlusion,NULL);
+    if(slot->occlusion_mapped)c->vkUnmapMemory(c->owner.device,slot->occlusion_memory);
+    if(slot->occlusion_results)c->vkDestroyBuffer(c->owner.device,slot->occlusion_results,NULL);
+    native_memory_free(c,slot->occlusion_memory,&slot->occlusion_bytes);
+    slot->occlusion=VK_NULL_HANDLE;slot->occlusion_results=VK_NULL_HANDLE;slot->occlusion_memory=VK_NULL_HANDLE;
+    slot->occlusion_mapped=NULL;slot->occlusion_capacity=slot->occlusion_count=0;
+}
+static void occlusion_held_clear(frontend_vk *c){
+    for(uint32_t i=0;i<c->occlusion_held_count;++i)free(c->occlusion_held[i].counts);
+    c->occlusion_held_count=0;
+}
 static void mark_device_failed(frontend_vk *c){
     c->failed=1;buffer_pool_disable(c);
+    /* Nothing more is admitted: idle query storage goes now, a pending slot's
+     * at close; held counts were read from completed work and stay takeable. */
+    for(unsigned i=0;i<2;++i)if(!c->slots[i].occupied)occlusion_slot_destroy(c,&c->slots[i]);
 }
 static void buffer_pool_configure(frontend_vk *c){
     if(c->buffer_pool_configured)return;
@@ -249,7 +281,7 @@ static void slot_release(frontend_vk *c, frontend_vk_slot *slot) {
     }
     if (slot->pipeline && !--slot->pipeline->references && !slot->pipeline->public_ref)
         pipeline_dispose(c, slot->pipeline);
-    slot->occupied = slot->count = 0; slot->pipeline = NULL;
+    slot->occupied = slot->count = 0; slot->pipeline = NULL; slot->occlusion_count = 0;
 }
 static int caps(void *opaque, mag_native_caps_desc *out) {
     frontend_vk *c = opaque;
@@ -533,6 +565,34 @@ static int submit(void *opaque,const mag_native_frame *frame,mag_native_ticket *
     c->owner.host.end(c->owner.host.userdata,c->owner.host.lifetime);return result;
 }
 static void timing_report(frontend_vk *c,frontend_vk_slot *slot,VkResult status);
+/* A completed V6 slot: copy its slot-ordered counts out of the coherent
+ * buffer the GPU resolved them into, keyed by ticket, before its terminal
+ * event. At most MAG_NATIVE_OCCLUSION_HELD sets wait; the oldest goes first.
+ * An allocation failure holds nothing (the caller then sees STALE). */
+static void occlusion_hold(frontend_vk *c,frontend_vk_slot *slot){
+    const uint32_t n=slot->occlusion_count;slot->occlusion_count=0;
+    uint64_t *counts=malloc((size_t)n*sizeof(*counts));
+    if(!counts)return;
+    memcpy(counts,slot->occlusion_mapped,(size_t)n*sizeof(*counts));
+    if(c->occlusion_held_count==MAG_NATIVE_OCCLUSION_HELD){
+        free(c->occlusion_held[0].counts);
+        memmove(c->occlusion_held,c->occlusion_held+1,(MAG_NATIVE_OCCLUSION_HELD-1)*sizeof(*c->occlusion_held));
+        --c->occlusion_held_count;
+    }
+    c->occlusion_held[c->occlusion_held_count++]=(frontend_vk_occlusion_held){slot->ticket,n,counts};
+}
+static int scene_query_results(void *opaque,mag_native_ticket ticket,uint64_t *out,uint32_t count){
+    frontend_vk *c=opaque;
+    for(uint32_t i=0;i<c->occlusion_held_count;++i){
+        frontend_vk_occlusion_held *h=&c->occlusion_held[i];
+        if(h->ticket.device_generation!=ticket.device_generation||h->ticket.submission_id!=ticket.submission_id)continue;
+        if(h->count!=count)return MAG_NATIVE_INVALID;
+        memcpy(out,h->counts,(size_t)count*sizeof(*out));free(h->counts);
+        memmove(h,h+1,(size_t)(c->occlusion_held_count-i-1)*sizeof(*h));--c->occlusion_held_count;
+        return MAG_NATIVE_OK;
+    }
+    return MAG_NATIVE_STALE;
+}
 static int poll(void *opaque, mag_native_event *events, uint32_t capacity, uint32_t *count) {
     frontend_vk *c = opaque; int fault = 0;
     for (unsigned i = 0; i < 2; ++i) {
@@ -541,6 +601,7 @@ static int poll(void *opaque, mag_native_event *events, uint32_t capacity, uint3
         if (result == VK_NOT_READY) continue;
         if (result != VK_SUCCESS) { mark_device_failed(c);fault=1;continue; }
         if (*count == capacity) continue;
+        if (slot->occlusion_count) occlusion_hold(c, slot);
         events[(*count)++] = (mag_native_event){sizeof(*events), 1, slot->ticket, 1, 1, VK_SUCCESS, 0};
         timing_report(c, slot, result);
         slot_release(c, slot);
@@ -561,7 +622,9 @@ static int close_context(void *opaque) {
         if (slot->pool) c->vkDestroyCommandPool(c->owner.device, slot->pool, NULL);
         if (slot->fence) c->vkDestroyFence(c->owner.device, slot->fence, NULL);
         if (slot->timestamps) c->vkDestroyQueryPool(c->owner.device, slot->timestamps, NULL);
+        occlusion_slot_destroy(c, slot);
     }
+    occlusion_held_clear(c);
     int sampler_status=mag_native_sampler_registry_close(&c->samplers);if(sampler_status)return sampler_status;
     buffer_pool_disable(c);
     while (c->buffers) buffer_dispose(c, c->buffers);
@@ -614,6 +677,7 @@ VK_REPORTED(submit_scene_v2, (void *o, const mag_native_scene_v2 *d, const mag_n
 VK_REPORTED(submit_scene_v3, (void *o, const mag_native_scene_v3 *d, const mag_native_image *i, const MagRenderHostFrame *f, mag_native_ticket *t), (o, d, i, f, t))
 VK_REPORTED(submit_scene_v4, (void *o, const mag_native_scene_v4 *d, const mag_native_image *i, const MagRenderHostFrame *f, mag_native_ticket *t), (o, d, i, f, t))
 VK_REPORTED(submit_scene_v5, (void *o, const mag_native_scene_v5 *d, const mag_native_image *i, const MagRenderHostFrame *f, mag_native_ticket *t), (o, d, i, f, t))
+VK_REPORTED(submit_scene_v6, (void *o, const mag_native_scene_v6 *d, const mag_native_image *i, const MagRenderHostFrame *f, mag_native_ticket *t), (o, d, i, f, t))
 VK_REPORTED(reserve_scene, (void *o, const mag_native_scene_import *im, uint32_t n, mag_native_ticket *t), (o, im, n, t))
 VK_REPORTED(sampler_create, (void *o, const mag_native_sampler_desc *d, mag_native_sampler *s), (o, d, s))
 VK_REPORTED(image_import, (void *o, const MagRenderHostImage *h, mag_native_image *i), (o, h, i))
@@ -635,7 +699,7 @@ static const mag_native_ops operations = {
     .image_import_certified = reported_image_import_certified, .scene_graphics_create_aux = NULL,
     .submit_scene_v5 = reported_submit_scene_v5, .reserve_scene = reported_reserve_scene, .abandon_scene_reservation = abandon_scene_reservation,
     .buffer_write = buffer_write, .scene_chunk_stats = NULL, .memory_stats = memory_stats,
-    .submit_scene_v6 = NULL, .scene_query_results = NULL};
+    .submit_scene_v6 = reported_submit_scene_v6, .scene_query_results = scene_query_results};
 /* Opt-in GPU timing. Unavailable timing is said once, never silently absent. */
 static void timing_setup(frontend_vk *c,const MagRenderHostOwner *host){
     const char *timing=getenv("MAG_RENDER_NATIVE_GPU_TIMING");
@@ -683,6 +747,16 @@ static void timing_report(frontend_vk *c,frontend_vk_slot *slot,VkResult status)
         (unsigned long long)slot->ticket.device_generation,(unsigned long long)slot->ticket.submission_id,(unsigned)status,
         available,start,end,available?(end-start)*1000.0:-1.0);
 }
+/* Occlusion queries are core Vulkan 1.0; a host whose loader lacks any entry
+ * point leaves scene V6 refused (UNSUPPORTED), never half-recorded. */
+static void occlusion_setup(frontend_vk *c,const MagRenderHostOwner *host){
+#define OCCLUSION_LOAD(name) if(!c->name)c->name=(PFN_##name)host->get_device_proc(host->device,#name);
+    OCCLUSION_LOAD(vkCreateQueryPool) OCCLUSION_LOAD(vkDestroyQueryPool) OCCLUSION_LOAD(vkCmdResetQueryPool)
+    OCCLUSION_LOAD(vkCmdBeginQuery) OCCLUSION_LOAD(vkCmdEndQuery) OCCLUSION_LOAD(vkCmdCopyQueryPoolResults)
+#undef OCCLUSION_LOAD
+    c->occlusion_ok=c->vkCreateQueryPool&&c->vkDestroyQueryPool&&c->vkCmdResetQueryPool&&
+                    c->vkCmdBeginQuery&&c->vkCmdEndQuery&&c->vkCmdCopyQueryPoolResults;
+}
 static int vulkan_create(const MagRenderHostOwner *host,uint64_t known,uint64_t enabled,mag_native_device **out) {
     if (!host || !out || host->backend!=MAG_RENDER_HOST_VULKAN) return MAG_NATIVE_INVALID;
     *out=NULL;int status=host->retain(host->userdata,host->lifetime);
@@ -729,6 +803,7 @@ static int vulkan_create(const MagRenderHostOwner *host,uint64_t known,uint64_t 
         if(result!=VK_SUCCESS) {close_context(c);return MAG_NATIVE_ALLOCATION_FAILED;}
     }
     timing_setup(c,host);
+    occlusion_setup(c,host);
     *out=mag_native_wrap(&operations,c);if(!*out) {close_context(c);return MAG_NATIVE_ALLOCATION_FAILED;}
     return MAG_NATIVE_OK;
 }

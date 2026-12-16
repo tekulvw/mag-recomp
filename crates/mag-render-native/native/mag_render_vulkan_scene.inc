@@ -725,7 +725,51 @@ static int scene_descriptor_capacity(frontend_vk *c, frontend_vk_slot *slot, con
 static int scene_raster_info(void *opaque,mag_native_pipeline ref,const mag_native_raster_state **out){
  frontend_vk_pipeline *p=pipeline_find(opaque,ref);if(!p)return MAG_NATIVE_STALE;if(!p->scene)return VK_REFUSE(MAG_NATIVE_INVALID);*out=p->explicit_raster?&p->raster:NULL;return MAG_NATIVE_OK;
 }
-static int submit_scene_owned(frontend_vk *c, const mag_native_scene *scene, mag_native_ticket *out,const mag_native_sampler *sampler_table,uint32_t sampler_count,const mag_native_scene_v3 *v3,const mag_native_scene_v4 *v4,const mag_native_scene_v5 *v5) {
+/* This slot's query pool and coherent result buffer, grown to hold `count`
+ * queries before anything is recorded (so a failure leaves no queue effect). */
+static int occlusion_reserve(frontend_vk *c,frontend_vk_slot *slot,uint32_t count){
+    if(slot->occlusion_capacity>=count)return MAG_NATIVE_OK;
+    occlusion_slot_destroy(c,slot);
+    VkQueryPoolCreateInfo pool={.sType=VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,.queryType=VK_QUERY_TYPE_OCCLUSION,.queryCount=count};
+    if(c->vkCreateQueryPool(c->owner.device,&pool,NULL,&slot->occlusion)!=VK_SUCCESS){slot->occlusion=VK_NULL_HANDLE;return MAG_NATIVE_ALLOCATION_FAILED;}
+    VkBufferCreateInfo info={.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,.size=(VkDeviceSize)count*8u,
+        .usage=VK_BUFFER_USAGE_TRANSFER_DST_BIT,.sharingMode=VK_SHARING_MODE_EXCLUSIVE};
+    if(c->vkCreateBuffer(c->owner.device,&info,NULL,&slot->occlusion_results)!=VK_SUCCESS){slot->occlusion_results=VK_NULL_HANDLE;occlusion_slot_destroy(c,slot);return MAG_NATIVE_ALLOCATION_FAILED;}
+    VkMemoryRequirements requirements;c->vkGetBufferMemoryRequirements(c->owner.device,slot->occlusion_results,&requirements);
+    const VkMemoryPropertyFlags host=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    uint32_t type;
+    for(type=0;type<c->owner.memory.memoryTypeCount;++type)
+        if((requirements.memoryTypeBits&(1u<<type))&&(c->owner.memory.memoryTypes[type].propertyFlags&host)==host)break;
+    if(type==c->owner.memory.memoryTypeCount){occlusion_slot_destroy(c,slot);return VK_REFUSE(MAG_NATIVE_UNSUPPORTED);}
+    VkMemoryAllocateInfo allocation={.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,.allocationSize=requirements.size,.memoryTypeIndex=type};
+    if(native_memory_allocate(c,&allocation,&slot->occlusion_memory,&slot->occlusion_bytes)!=VK_SUCCESS){slot->occlusion_memory=VK_NULL_HANDLE;occlusion_slot_destroy(c,slot);return MAG_NATIVE_ALLOCATION_FAILED;}
+    if(c->vkBindBufferMemory(c->owner.device,slot->occlusion_results,slot->occlusion_memory,0)!=VK_SUCCESS||
+       c->vkMapMemory(c->owner.device,slot->occlusion_memory,0,VK_WHOLE_SIZE,0,&slot->occlusion_mapped)!=VK_SUCCESS){
+        slot->occlusion_mapped=NULL;occlusion_slot_destroy(c,slot);return MAG_NATIVE_ALLOCATION_FAILED;
+    }
+    slot->occlusion_capacity=count;
+    return MAG_NATIVE_OK;
+}
+/* Queries open and close at draw positions of their pass: at position j
+ * (before draw j, or the pass end when j is its draw count), first close the
+ * open query that ends there, then open every query that starts there. A
+ * zero-draw query opens and closes at once. Queries are sorted and disjoint
+ * (shared check), so at most one is open, always inside one render pass
+ * instance, also when an empty scissor skips the draws themselves. */
+typedef struct scene_occlusion_cursor {
+    const mag_native_scene_v6 *v6;uint32_t next;int open;uint32_t open_end;VkQueryControlFlags flags;
+} scene_occlusion_cursor;
+static void scene_occlusion_at(frontend_vk *c,frontend_vk_slot *slot,scene_occlusion_cursor *q,uint32_t pass,uint32_t j){
+    if(!q->v6)return;
+    if(q->open&&q->open_end==j){c->vkCmdEndQuery(slot->command,slot->occlusion,(uint32_t)q->open-1u);q->open=0;}
+    while(!q->open&&q->next<q->v6->query_count&&q->v6->queries[q->next].pass==pass&&q->v6->queries[q->next].first_draw==j){
+        const mag_native_occlusion_query *query=&q->v6->queries[q->next++];
+        c->vkCmdBeginQuery(slot->command,slot->occlusion,query->slot,q->flags);
+        if(!query->draw_count)c->vkCmdEndQuery(slot->command,slot->occlusion,query->slot);
+        else{q->open=(int)query->slot+1;q->open_end=j+query->draw_count;}
+    }
+}
+static int submit_scene_owned(frontend_vk *c, const mag_native_scene *scene, mag_native_ticket *out,const mag_native_sampler *sampler_table,uint32_t sampler_count,const mag_native_scene_v3 *v3,const mag_native_scene_v4 *v4,const mag_native_scene_v5 *v5,const mag_native_scene_v6 *v6) {
     if (c->failed || c->next_submission == UINT64_MAX)
         return MAG_NATIVE_DEVICE_FAILED;
     if (c->reserved && !c->reserved_encoding)
@@ -788,6 +832,16 @@ static int submit_scene_owned(frontend_vk *c, const mag_native_scene *scene, mag
     if(status)return status;
     status=scene_viewport_capabilities(c,scene,v3);
     if(status)return status;
+    /* Occlusion: exact counts only with the owner's enabled precise-query
+     * fact; storage reserved before any recording. */
+    if(v6){
+        if(!c->occlusion_ok)return VK_REFUSE(MAG_NATIVE_UNSUPPORTED);
+        if((v6->flags&MAG_NATIVE_OCCLUSION_PRECISE)&&!(c->enabled_features&MAG_RENDER_HOST_FEATURE_OCCLUSION_PRECISE))
+            return VK_REFUSE(MAG_NATIVE_UNSUPPORTED);
+        status=occlusion_reserve(c,slot,v6->query_count);
+        if(status)return status;
+    }
+    scene_occlusion_cursor occlusion={v6,0,0,0,v6&&(v6->flags&MAG_NATIVE_OCCLUSION_PRECISE)?VK_QUERY_CONTROL_PRECISE_BIT:0};
     uint32_t total_draws = 0;
     for (uint32_t i = 0; i < scene->pass_count; ++i)
         total_draws += scene->passes[i].draw_count;
@@ -949,6 +1003,8 @@ static int submit_scene_owned(frontend_vk *c, const mag_native_scene *scene, mag
         c->vkCmdResetQueryPool(slot->command, slot->timestamps, 0, 2);
         c->vkCmdWriteTimestamp(slot->command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, slot->timestamps, 0);
     }
+    if (v6)   /* outside any render pass */
+        c->vkCmdResetQueryPool(slot->command, slot->occlusion, 0, v6->query_count);
     VkMemoryBarrier host = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
                             .srcAccessMask = VK_ACCESS_HOST_WRITE_BIT,
                             .dstAccessMask = VK_ACCESS_UNIFORM_READ_BIT | VK_ACCESS_SHADER_READ_BIT |
@@ -1040,6 +1096,7 @@ static int submit_scene_owned(frontend_vk *c, const mag_native_scene *scene, mag
         c->vkCmdSetViewport(slot->command, 0, 1, &viewport);
         c->vkCmdSetScissor(slot->command, 0, 1, &scissor);
         for (uint32_t j = 0; j < p->draw_count; ++j) {
+            scene_occlusion_at(c, slot, &occlusion, n, j);
             if(!visible){++draw_count;continue;}
             const mag_native_scene_draw *d = &p->draws[j];
             frontend_vk_pipeline *pipeline = pipeline_find(c, d->pipeline);
@@ -1055,7 +1112,19 @@ static int submit_scene_owned(frontend_vk *c, const mag_native_scene *scene, mag
                                     VK_INDEX_TYPE_UINT32);
             c->vkCmdDrawIndexed(slot->command, d->index_count, 1, 0, 0, 0);
         }
+        scene_occlusion_at(c, slot, &occlusion, n, p->draw_count);
         c->vkCmdEndRenderPass(slot->command);
+    }
+    if (v6) {
+        /* Every slot, 64-bit, once available on the GPU; the host reads the
+         * coherent buffer only after the fence (poll). No CPU wait here. */
+        c->vkCmdCopyQueryPoolResults(slot->command, slot->occlusion, 0, v6->query_count, slot->occlusion_results, 0,
+                                     sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+        VkMemoryBarrier resolved = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                                    .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                                    .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
+        c->vkCmdPipelineBarrier(slot->command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1,
+                                &resolved, 0, NULL, 0, NULL);
     }
     if (scene->diagnostic_readback.id) {
         const mag_native_scene_image *im = &scene->images[scene->output_image];
@@ -1105,6 +1174,7 @@ static int submit_scene_owned(frontend_vk *c, const mag_native_scene *scene, mag
         ++used[i]->references;
     }
     slot->occupied = 1;
+    slot->occlusion_count = v6 ? v6->query_count : 0;
     slot->ticket = c->reserved_encoding ? c->reserved_ticket : (mag_native_ticket){c->generation, ++c->next_submission};
     VkSubmitInfo submit = {
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &slot->command};
@@ -1152,7 +1222,7 @@ static int submit_scene(void *opaque, const mag_native_scene *scene, mag_native_
     int status = c->owner.host.try_begin(c->owner.host.userdata, c->owner.host.lifetime);
     if (status)
         return status < 0 ? status : MAG_NATIVE_DEVICE_FAILED;
-    int result = submit_scene_owned(c, scene, out,NULL,0,NULL,NULL,NULL);
+    int result = submit_scene_owned(c, scene, out,NULL,0,NULL,NULL,NULL,NULL);
     c->owner.host.end(c->owner.host.userdata, c->owner.host.lifetime);
     return result;
 }
@@ -1161,7 +1231,7 @@ static int submit_scene_v2(void *opaque,const mag_native_scene_v2 *desc,const ma
     if(target||frame)return VK_REFUSE(MAG_NATIVE_UNSUPPORTED);
     frontend_vk *c=opaque;int status=c->owner.host.try_begin(c->owner.host.userdata,c->owner.host.lifetime);
     if(status)return status<0?status:MAG_NATIVE_DEVICE_FAILED;
-    int result=submit_scene_owned(c,desc->scene,out,desc->samplers,desc->sampler_count,NULL,NULL,NULL);
+    int result=submit_scene_owned(c,desc->scene,out,desc->samplers,desc->sampler_count,NULL,NULL,NULL,NULL);
     c->owner.host.end(c->owner.host.userdata,c->owner.host.lifetime);return result;
 }
 
@@ -1169,14 +1239,14 @@ static int submit_scene_v3(void *opaque,const mag_native_scene_v3 *desc,const ma
     if(target||frame)return VK_REFUSE(MAG_NATIVE_UNSUPPORTED);
     frontend_vk *c=opaque;int status=c->owner.host.try_begin(c->owner.host.userdata,c->owner.host.lifetime);
     if(status)return status<0?status:MAG_NATIVE_DEVICE_FAILED;
-    int result=submit_scene_owned(c,desc->base.scene,out,desc->base.samplers,desc->base.sampler_count,desc,NULL,NULL);
+    int result=submit_scene_owned(c,desc->base.scene,out,desc->base.samplers,desc->base.sampler_count,desc,NULL,NULL,NULL);
     c->owner.host.end(c->owner.host.userdata,c->owner.host.lifetime);return result;
 }
 
 static int submit_scene_v4(void *opaque,const mag_native_scene_v4 *desc,const mag_native_image *target,const MagRenderHostFrame *frame,mag_native_ticket *out){
  if(target||frame)return VK_REFUSE(MAG_NATIVE_UNSUPPORTED);
  frontend_vk *c=opaque;int status=c->owner.host.try_begin(c->owner.host.userdata,c->owner.host.lifetime);if(status)return status<0?status:MAG_NATIVE_DEVICE_FAILED;
- int result=submit_scene_owned(c,desc->base.base.scene,out,desc->base.base.samplers,desc->base.base.sampler_count,&desc->base,desc,NULL);
+ int result=submit_scene_owned(c,desc->base.base.scene,out,desc->base.base.samplers,desc->base.base.sampler_count,&desc->base,desc,NULL,NULL);
  c->owner.host.end(c->owner.host.userdata,c->owner.host.lifetime);return result;
 }
 /* Release a reservation that will not be encoded, so the original work held
@@ -1218,7 +1288,8 @@ static int abandon_scene_reservation(void *opaque){
  frontend_vk *c=opaque;if(!c->reserved)return MAG_NATIVE_STALE;
  reservation_release(c);return MAG_NATIVE_OK;
 }
-static int submit_scene_v5(void *opaque,const mag_native_scene_v5 *desc,const mag_native_image *target,const MagRenderHostFrame *frame,mag_native_ticket *out){
+/* V5 and V6 share one path: target/frame refusal, reservations and imports. */
+static int submit_scene_v5_v6(void *opaque,const mag_native_scene_v5 *desc,const mag_native_scene_v6 *v6,const mag_native_image *target,const MagRenderHostFrame *frame,mag_native_ticket *out){
  if(target||frame)return VK_REFUSE(MAG_NATIVE_UNSUPPORTED);
  frontend_vk *c=opaque;
  if(c->reserved){
@@ -1226,7 +1297,7 @@ static int submit_scene_v5(void *opaque,const mag_native_scene_v5 *desc,const ma
    * the position so the held original work proceeds. */
   const mag_native_scene_v3 *v3=&desc->base.base;
   c->reserved_encoding=1;
-  int result=submit_scene_owned(c,v3->base.scene,out,v3->base.samplers,v3->base.sampler_count,v3,&desc->base,desc);
+  int result=submit_scene_owned(c,v3->base.scene,out,v3->base.samplers,v3->base.sampler_count,v3,&desc->base,desc,v6);
   c->reserved_encoding=0;
   if(c->reserved)reservation_release(c);
   return result;
@@ -1234,6 +1305,13 @@ static int submit_scene_v5(void *opaque,const mag_native_scene_v5 *desc,const ma
  int status=c->owner.host.try_begin(c->owner.host.userdata,c->owner.host.lifetime);
  if(status)return status<0?status:MAG_NATIVE_DEVICE_FAILED;
  const mag_native_scene_v3 *v3=&desc->base.base;
- int result=submit_scene_owned(c,v3->base.scene,out,v3->base.samplers,v3->base.sampler_count,v3,&desc->base,desc);
+ int result=submit_scene_owned(c,v3->base.scene,out,v3->base.samplers,v3->base.sampler_count,v3,&desc->base,desc,v6);
  c->owner.host.end(c->owner.host.userdata,c->owner.host.lifetime);return result;
+}
+static int submit_scene_v5(void *opaque,const mag_native_scene_v5 *desc,const mag_native_image *target,const MagRenderHostFrame *frame,mag_native_ticket *out){
+ return submit_scene_v5_v6(opaque,desc,NULL,target,frame,out);
+}
+/* The common entry already checked the query table against the scene. */
+static int submit_scene_v6(void *opaque,const mag_native_scene_v6 *desc,const mag_native_image *target,const MagRenderHostFrame *frame,mag_native_ticket *out){
+ return submit_scene_v5_v6(opaque,&desc->base,desc,target,frame,out);
 }

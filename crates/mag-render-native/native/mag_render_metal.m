@@ -52,9 +52,18 @@
      * incomplete marks a submission whose encoding failed after an earlier
      * chunk was committed; its terminal event always reports failure. */
     NSArray<id<MTLCommandBuffer>> *chunks;int incomplete;
+    /* Scene V6: the query table and, per pass, its visibility result buffer
+     * (NSNull for passes without a counted range). Read after completion. */
+    NSData *queries;NSArray *visibility;
 }
 @end
 @implementation MagRenderSubmission @end
+/* Slot-ordered occlusion counts of a terminal V6 submission, until taken. */
+@interface MagRenderQueryCounts : NSObject {
+@public mag_native_ticket ticket;NSData *counts;
+}
+@end
+@implementation MagRenderQueryCounts @end
 /* Lifetime witness attached to every scene command buffer: counts command
  * buffers not yet deallocated (process-wide), so finished GPU work that
  * something still retains (with every resource it referenced) is visible. */
@@ -105,6 +114,10 @@ static void metal_witness(id<MTLCommandBuffer> command) {
     int timing_enabled;uint32_t timing_samples;
     mag_native_sampler_registry samplers;
     MagRenderHostOwner host;
+    /* The V6 query set of the scene being encoded (only during that call),
+     * and the counts of terminal V6 submissions not yet taken. */
+    const mag_native_scene_v6 *encoding_queries;
+    NSMutableArray<MagRenderQueryCounts *> *held_queries;
 }
 @end
 @implementation MagRenderMetal @end
@@ -339,6 +352,7 @@ static int metal_poll(void *opaque, mag_native_event *events, uint32_t capacity,
                 (unsigned long long)submission->ticket.submission_id,(unsigned)status,available,start,end,
                 available?(end-start)*1000.0:-1.0);
         }
+        if(!failed && submission->queries)metal_hold_query_counts(c,submission);
         events[(*count)++] = (mag_native_event){sizeof(*events), MAG_NATIVE_ABI_VERSION, submission->ticket,
             !failed, 1, (uint32_t)status, 0};
         release_uses(submission); [c->pending removeObjectAtIndex:i];
@@ -426,6 +440,8 @@ static int metal_pooled_abandon_scene_reservation(void *a0){@autoreleasepool{ret
 static int metal_pooled_buffer_write(void *a0, mag_native_buffer a1, uint64_t a2, const void *a3, uint64_t a4){@autoreleasepool{return metal_buffer_write(a0,a1,a2,a3,a4);}}
 static int metal_pooled_scene_chunk_stats(void *a0, uint64_t *a1, uint32_t a2){@autoreleasepool{return metal_scene_chunk_stats(a0,a1,a2);}}
 static int metal_pooled_memory_stats(void *a0, uint64_t *a1, uint32_t a2){@autoreleasepool{return metal_memory_stats(a0,a1,a2);}}
+static int metal_pooled_submit_scene_v6(void *a0, const mag_native_scene_v6 *a1, const mag_native_image *a2, const MagRenderHostFrame *a3, mag_native_ticket *a4){@autoreleasepool{return metal_submit_scene_v6(a0,a1,a2,a3,a4);}}
+static int metal_pooled_scene_query_results(void *a0, mag_native_ticket a1, uint64_t *a2, uint32_t a3){@autoreleasepool{return metal_scene_query_results(a0,a1,a2,a3);}}
 static const mag_native_ops metal_ops = {
     metal_pooled_caps,
     metal_pooled_buffer_create,
@@ -459,8 +475,8 @@ static const mag_native_ops metal_ops = {
     metal_pooled_buffer_write,
     metal_pooled_scene_chunk_stats,
     metal_pooled_memory_stats,
-    NULL, /* submit_scene_v6: occlusion queries not implemented yet */
-    NULL};
+    metal_pooled_submit_scene_v6,
+    metal_pooled_scene_query_results};
 int mag_native_metal_create(const MagRenderHostOwner *owner,mag_native_device **out) {
     if (!owner || !out || owner->backend!=MAG_RENDER_HOST_METAL) return MAG_NATIVE_INVALID;
     *out=NULL;int status=owner->retain(owner->userdata,owner->lifetime);
@@ -481,7 +497,7 @@ int mag_native_metal_create(const MagRenderHostOwner *owner,mag_native_device **
     const char *memory=getenv("MAG_RENDER_GPU_MEMORY_REPORT");c->memory_report_every=memory&&!strcmp(memory,"0")?0u:120u;
     const char *chunked=getenv("MAG_RENDER_MAIN_CHUNKED_COMMIT");
     if(chunked&&!strcmp(chunked,"1")){const char *n=getenv("MAG_RENDER_MAIN_CHUNKS");long slots=n?strtol(n,NULL,10):4;c->chunk_slots=(uint32_t)(slots<2?2:slots>8?8:slots);}
-    c->pipelines=[NSMutableDictionary new];c->pending=[NSMutableArray new];c->images=[NSMutableDictionary new];
+    c->pipelines=[NSMutableDictionary new];c->pending=[NSMutableArray new];c->images=[NSMutableDictionary new];c->held_queries=[NSMutableArray new];
     void *opaque=(__bridge_retained void *)c;
     *out=mag_native_wrap(&metal_ops,opaque);
     if (!*out) {metal_close(opaque);return MAG_NATIVE_ALLOCATION_FAILED;}

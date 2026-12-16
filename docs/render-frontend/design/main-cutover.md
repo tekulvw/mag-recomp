@@ -120,7 +120,7 @@ Every output of a skipped job has a consumer, and each must be satisfied:
 | Progress semaphore `0x480` (ring offset and 2-bit generation), shared by every run | RSX waits and ring-space readers | written by the terminal with the recorded generation rule |
 | Draws, from the flush job and its children | the pass's render targets, which later passes read | the native packet, drawn into the same targets (imported surface images) at the reserved position |
 | Child jobs (material binding, Edge geometry), created into a shared 1,024-slot descriptor pool and job list that later runs of the update continue | the pool and job-list position read by later runs | not created; an owned pass adds no children, so the pool count and list position carry over unchanged to later runs |
-| Reports: DepthNormal's per-item report clears and reports and its final report pair; Main's final report pair | the game's visibility next update, and readers of the final pair | native occlusion queries for DepthNormal, with results written where the original reports land once the GPU completes; Main's final pair written by its terminal. Until native queries exist, DepthNormal is not owned. |
+| Reports: DepthNormal's per-item report clears and reports and its final report pair; Main's final report pair | the game's visibility next update, and readers of the final pair | native occlusion queries for DepthNormal, with results written where the original reports land once the GPU completes; Main's final pair written by its terminal. The native queries exist (packet ABI4, see [../../render-frontend.md](../../render-frontend.md#full-scene-transport-and-native-resources)) but are not wired to DepthNormal's reports yet, so DepthNormal is not owned. |
 | Main's RSX reference: its *set reference* command (counter + 1, just before the final report pair), the increment of the renderer's reference counter `0x01788648` and 1,000 added to `0x016242BC` (the last Main reference) | the RSX's reference register (polled by the PPU wait `0x001AE344`), the PPU's reference issuer `0x001AE568` and the per-update rebase `0x001B2624`; no reader of `0x016242BC` found | all three together or none ([material-flush-job-v212.md](../behavior/material-flush-job-v212.md#readers-of-the-other-effects)). The terminal writes no *set reference* command, so an owned Main passes no counter additions and reproduces none of the three (#521). Before #521 the stage-1 hook added 1,000 to `0x0162427C`, a wrong address that holds an unrelated word. |
 | DepthNormal's re-arm of its arrival gate (the record at root input `+0x48`: countdown back to `0xFFFF`, arrivals back to 0) | the PPU's next use of the record two updates later (arrival registration `0x001C552C`, bias removal in the depth root `0x001B2ACC`), the arrivals and the barrier on the countdown; the gate wakes the flush runs' own workload | required, and only once the countdown reads 0. Without it the gate never opens again. The terminal waits, with no write, until the countdown reads 0, and its re-arm refuses to store over a non-zero countdown (#521). |
 | Terminal render state | the original passes after it | written by the terminal ([main-finish.md](../behavior/main-finish.md)) |
@@ -253,7 +253,14 @@ A stage becomes a lab default only after its exit holds, and a player default on
 5. **The host terminal.** A 2.12 stream terminal writer from the recorded contract, over the host
    terminal I/O table (#499) built into the adapter, with the ring watch's *arrived* report
    committing the reserved position ("The ring position").
-6. **Native occlusion reports** for DepthNormal.
+6. **Native occlusion reports** for DepthNormal. The native half is done: ABI4 packets bracket
+   draw ranges with queries, Metal, Vulkan and D3D12 count them on the GPU, the counts arrive with the
+   terminal receipt, and `mag_render::occlusion::write_rsx_report` formats the RSX report record. Still
+   to do:
+   - bracket each item's draws and the final pair in the DepthNormal packet;
+   - write the counts at the root input's report offsets once the receipt is terminal;
+   - on Vulkan, have the SDK owner report `occlusionQueryPrecise`
+     (`MAG_RENDER_HOST_FEATURE_OCCLUSION_PRECISE`); until it does, precise queries are refused there.
 7. **Removal accounting events.**
 
 ## Evidence needed from 2.12
