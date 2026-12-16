@@ -10,21 +10,26 @@ following the native Edge geometry precedent ([edge-geometry-job.md](edge-geomet
 [edge-geometry-job-v212.md](edge-geometry-job-v212.md)). It covers:
 
 - the identity of the four 2.12 modules and how they are entered;
-- the guest-visible contract the family has, as far as the retail v1.0 specifications already
-  establish it, with each item marked as v1.0 evidence until 2.12 recordings confirm it;
+- the guest-visible contract the family has as the retail v1.0 specifications establish it, with
+  each item marked established, changed or open on 2.12;
 - ordering and dependencies between the four runs, and whether they can run concurrently;
-- the black-box capture that confirms or corrects the above for 2.12 ("Capture");
+- the black-box capture ("Capture") and the 2.12 job interface it establishes ("The interface on
+  2.12");
 - a feasibility estimate and a qualification plan for a native implementation.
 
-It contains no original code, layout or constant beyond the identities below. Nothing here was
-derived from reading the 2.12 modules' code. The structural counts quoted under "Feasibility" come
+It contains no original code, layout or constant beyond the identities below and the guest
+interface facts the recordings show. Nothing here was derived from reading the 2.12 modules' code,
+and nothing here describes their local-store layout or step order. The structural counts quoted under "Feasibility" come
 from the lift's own statistics ([retail-v2.12-branch.md](../../retail-v2.12-branch.md)).
 
-**Status: groundwork.** The identity and the job interface are established. The input and output
-contract is established for v1.0 Shadow ([shadow-pass.md](shadow-pass.md)) and in part for v1.0
-Depth and Main. For 2.12 it is a hypothesis until the recordings described in "Capture" are
-analysed. No native implementation exists, and none may start until "Open questions" 1–4 are
-settled.
+**Status: 2.12 job interface established from recordings; no native implementation.** The
+identity and the job interface are established. The Training and Domination recordings ("Capture")
+establish, for all four runs, the root input's writer fields, the command-output framing, the
+publication, the report placement, how child jobs are created and how much of a run is waiting
+("The interface on 2.12"). Several v1.0 rules do not hold on 2.12 ("Differences from v1.0").
+Open questions 1, 2 and 4 are settled; 3, 5 and 6 are narrowed but still open. The item-level
+command content (what each draw emits) is not yet specified for 2.12. No native implementation
+exists.
 
 ## Identity
 
@@ -79,21 +84,33 @@ interface is the job manager's, the same as for the Edge geometry job
 The v1.0 family was studied for the render frontend, which replaces whole passes with native
 rendering. Those specifications describe the passes' guest data in detail. A native *job*, as
 opposed to a native pass, must reproduce the job's guest-visible output instead. The items below
-are what those specifications establish about that output. Each is v1.0 evidence. The capture
-confirms or corrects it for 2.12 ("Open questions").
+are what those specifications establish about that output. Each is v1.0 evidence, now marked with
+its 2.12 status from the recordings:
+
+- **established**: holds on 2.12;
+- **changed**: 2.12 differs, and "The interface on 2.12" gives the 2.12 rule;
+- **open**: the recordings do not settle it.
 
 ### Root input
 
 Main, Depth and Shadow are built by one job constructor and share one root input format
-([shadow-pass.md](shadow-pass.md), "Invocation"). Its fields:
+([shadow-pass.md](shadow-pass.md), "Invocation"). Its fields, with their 2.12 status (the 2.12
+layout is in "Root input on 2.12"):
 
-- a family and bucket;
-- an enabled-group mask (Shadow: `0xFE`, groups 1–7);
-- the run's pass object (render mode, technique override mask, geometry resource base);
-- the run's progress semaphore offset;
-- the writer slot and the continuation offset into the shared command ring.
+- a family and bucket. **Changed:** not in the 2.12 root input. The run's cohort arrives already
+  resolved, as four list addresses in a separate 80-byte input record.
+- an enabled-group mask (Shadow: `0xFE`, groups 1–7). **Open:** a word at user `+0x40` holds a
+  plausible mask (Shadow `0xFE`), but its use is not yet shown.
+- the run's pass object (render mode, technique override mask, geometry resource base). **Open:**
+  the 2.12 root input names no pass object.
+- the run's progress semaphore offset. **Changed:** every 2.12 run uses offset `0x480`; there is no
+  per-run semaphore field.
+- the writer slot and the continuation offset into the shared command ring. **Changed:** the writer
+  slot is 0 in every run, and no run jumps to a continuation. Runs are told apart by their fence
+  slot.
 
-A mask of 0 is a legitimate empty run that still meets its terminal obligations.
+A mask of 0 is a legitimate empty run that still meets its terminal obligations. **Open:** no
+recorded run was empty.
 
 ### Item lists
 
@@ -103,46 +120,64 @@ item the run locates the mesh record, primary material, technique, fragment micr
 streams ([material-sources.md](material-sources.md), [geometry-streams.md](geometry-streams.md)).
 Items are visited in cohort order: ascending group, then sorted order within the group.
 
+**2.12:** 32-byte item records and 112-byte transforms are **established**. The list format is
+**changed** in form: four per-shard lists of 16-bit item indices, named by the input record
+("Cohort input record"). The visiting order and the group selection are **open**.
+
 ### Command output
 
 Each run writes RSX commands into one command ring shared by every run
 ([shadow-pass.md](shadow-pass.md), "Command output"; `crates/mag-render-adapter-scene` ring writer):
 
 1. **Segments.** Commands go in segments of at most 8 KiB, each ending in a jump to the next, with
-   one 32-byte segment descriptor per segment.
+   one 32-byte segment descriptor per segment. **Changed:** a 2.12 run writes one contiguous stream
+   in chunks of at most 8 KiB, with no jump between chunks and no segment descriptor.
 2. **Opening.** A progress marker: the run's semaphore offset, then a semaphore release. The
    release value is the ring offset of the following word, with the 2-bit ring generation in bits
-   30–31.
+   30–31. **Established,** with semaphore offset `0x480` for every run. The offset in the value is
+   that of the release's own data word, as the native ring writer computes it.
 3. **Pass state, vertex arrays, per-draw constants.** Shadow sets these once per run. Each draw then
    gets a vertex array 0 offset and format, and transform rows. Main and Depth also emit setup
    banks, group transitions and texture units
    ([material-setup.md](material-setup.md), [main-group-transitions.md](main-group-transitions.md)).
+   **Open** for 2.12: the item-level command content is not yet specified.
 4. **Holes and child jobs.** Each drawn item gets a reserved command region that the run jumps over,
    and a 464-byte child descriptor, of one of two kinds. The child jobs (material binding, Edge
    geometry) fill the hole. For a minority of items the run writes the draw itself: an indexed
-   triangle draw from local memory.
+   triangle draw from local memory. **Established** for the descriptors and the two kinds.
+   **Changed** in detail: the hole begins with a jump to itself, which parks the consumer until the
+   child overwrites it ("Holes"). Direct draws are **open**.
 5. **Closing.** A 128-byte terminal segment: a progress marker, then a jump to the continuation.
    Slot 0 (Main) runs on into its next segment. The side slots (Depth, Shadow) always return through
-   the continuation their input names.
+   the continuation their input names. **Changed:** every 2.12 run ends with a 128-byte terminal
+   chunk whose last command is the progress marker. There is no jump, and the published put ends
+   the run's stream.
 6. **Publication.** After each batch of segments the run writes:
    - the ring put offset;
    - the writer slot word;
    - the epoch word;
    - a 16-byte next-writer-state record.
 
-   Depth also writes report clears and reports.
+   **Established** in content and order, with a 2.12 schedule: the put is written about every
+   32 KiB, while the fence word, the epoch and the state record are written once, at the end
+   ("Publication on 2.12").
+
+   Depth also writes report clears and reports. **Established;** Main also writes two reports
+   ("Reports").
 
 ### Side effects and completion
 
 - **Child jobs.** The runs create work for other workers. In Training, about 278 material-bind jobs
   and about 3,400 Edge geometry invocations per update run alongside them. Which run creates which
   child is open question 2. A native run must create the same child work with the same
-  descriptors, or own the children's work too.
+  descriptors, or own the children's work too. **Established:** every run creates both kinds,
+  through a shared descriptor pool and job list ("Child jobs").
 - **Progress semaphores** tell the RSX consumer how far each run has got. Readers compare both the
-  offset and the ring generation.
+  offset and the ring generation. **Established.**
 - **Completion.** The run's completion is the job manager's: the job returns, and the manager
   retires it and applies its dependency decrements. A native job keeps that contract, as native
-  Edge geometry does: *finish* is called once, after every output is visible.
+  Edge geometry does: *finish* is called once, after every output is visible. **Established:**
+  *finish* is the last service call, after the last publication write.
 
 ## Ordering and dependencies between the four runs
 
@@ -158,27 +193,39 @@ Each run writes RSX commands into one command ring shared by every run
 - The last job to retire before a wait ends is never a flush job. It is a short tail job, `0x0140CA00`
   or `0x01418580`.
 
+**Observed on 2.12 (recordings):** each update runs Depth, Other, Shadow cascade 0, Shadow cascade 1,
+then Main, in that order. Their fence slots are 0, 1, 2, 3 and 5. Fence slot 4 belongs to another
+writer, which writes between the second Shadow run and Main.
+
 **v1.0 frame order:** scene depth and normal, then Shadow cascade 0, then cascade 1, then the
 shadow-resolve pass, then Main ([shadow-pass.md](shadow-pass.md)).
 
-**Dependencies (v1.0 evidence, to be confirmed on 2.12):**
+**Dependencies (v1.0 evidence, with 2.12 status):**
 
 1. **Shared ring writer state.** Every run allocates its segments from one ring and publishes the
    ring position, epoch and next-writer state that the next run starts from. Run *n+1* therefore
    reads what run *n* wrote. That is a data dependency, not just a scheduling choice.
+   **Changed in form, same effect:** no run reads the state record, the epoch word or the put word.
+   Run *n+1* receives its start position and generation in its root input. That position lies
+   after run *n*'s published next position plus other writers' commands. So the root input of run
+   *n+1* cannot be final before run *n* has published. Within a run, the only ring state read back is
+   the fence table, where every earlier fence slot must already read "done".
 2. **Command order is frame order.** The side runs (Depth, Shadow) are entered from the main
    command stream through their continuations. The RSX consumer must see Depth before Shadow,
-   before the resolve, before Main. Their segments are chained, not independent.
+   before the resolve, before Main. Their segments are chained, not independent. **Changed in
+   form, same effect:** on 2.12 the runs are consecutive stretches of one stream, with other
+   writers' commands between them. There are no continuations.
 3. **Shadow before Main.** Main's lighting samples the shadow map that the Shadow runs' draws
    produce. On the RSX side that is ordered by the texture-read semaphores. On the SPU side it
-   needs no ordering beyond point 2.
+   needs no ordering beyond point 2. **Established** as far as the stream order goes.
 
 **Can the four run concurrently on separate workers?** Not as the game drives them. Points 1
 and 2 serialize them through the ring writer. Running them concurrently would need each run to
 write a ring region reserved in advance, with the continuations stitched afterwards. That changes
 the game's protocol, and no PPU-side switch provides it. Whether the job list also orders them
 explicitly with gates or dependency counters is open question 3. Either way the cheap parallel win
-is not available.
+is not available. The child-job pool and list add a further shared state: each run continues the
+descriptor pool and the job list where the run before it stopped ("Child jobs").
 
 The dependency does not reach *inside* a run. A native implementation may prepare a run's items in
 parallel on several host threads, then write the ring segments in order. Rule 7 of the method
@@ -229,6 +276,316 @@ The first capture requested:
 Because the recordings are consecutive on one worker, each set contains complete per-update
 chains.
 
+**Taken and analysed (December 2026).** Two sets were recorded: Training at a static spawn, and
+Domination. Each holds 24 recordings of each of Main, DepthNormal, Shadow, Other and the
+material-bind child module `0x013AB880`. All are full recordings, with none truncated. That gives
+192 flush runs: 24 per module and scene, with Shadow's 24 covering both cascades of 12 updates.
+The analysis used only the recordings, their service sidecars and the three `tools/jobio*.py`
+readers. The results are in "The interface on 2.12". The recordings and the analysis notes stay in
+the private lab.
+
+## The interface on 2.12
+
+Every rule below held in every recorded run of the module it names, unless a count is given.
+"Offset" means a ring offset: a guest address minus the address base of the root input.
+
+### Root input on 2.12
+
+The PPU builds each run's job command in guest memory (job `+0x280` header, `+0x28C` user
+pointer). The command starts with the job manager's command list, which is ten 8-byte commands
+(80 bytes) for Main and Shadow. Depth and Other carry two more commands (96 bytes). The run's
+parameter block, the *user block*, follows the list. As delivered to the job, it starts at command
+`+80` for Main and Shadow, matching the PPU-side user pointer, and at command `+96` for Depth and
+Other. One command of the list names the cohort input
+record ("Cohort input record"): its guest address is the word at command `+0x1C`.
+
+User block fields (offsets from the start of the user block, big-endian):
+
+| Offset | Type | Field | Evidence |
+|---|---|---|---|
+| `+0x00` | u32 | ring start (guest address) | a wrap jumps to its offset |
+| `+0x04` | u32 | cursor: where this run's stream starts | first ring write of every run |
+| `+0x08` | u32 | ring size in bytes; ring end = start + size | the wrap rule |
+| `+0x0C` | u32 | address of the put word | every put write |
+| `+0x10` | u32 | address of the consumer reference (the RSX progress semaphore at semaphore offset `0x480`) | read once per run, at the start |
+| `+0x14` | u32 | address of the 16-byte writer-state record | written once, at the end |
+| `+0x18` | u32 | address of the epoch word | written once, at the end |
+| `+0x1C` | u32 | epoch: the ring generation in bits 30–31 | carried by every release before a wrap |
+| `+0x20` | u32 | address base: ring offsets are guest addresses minus this | every release and put value |
+| `+0x24` | u16 | writer slot: 0 in every run | the native ring writer's slot field |
+| `+0x26` | u16 | fence slot: Depth 0, Other 1, Shadow 2 and 3 (one per cascade), Main 5 | the run's only fence-table write |
+| `+0x28` | u32 | address of the fence table (u32 entries; read as one 128-byte line) | read twice, written once |
+| `+0x30` | u16 | report index *A*: the run's last report goes to offset `16 × A` | Depth and Main; 48 of 48 runs each |
+| `+0x48` | u32 | Depth only: address of a 16-byte record that Depth updates first ("Other effects") | 48 of 48 runs |
+| `+0x4C` | u16 | report index *B*: the report before *A* goes to offset `16 × B` | Depth and Main; 48 of 48 runs each |
+
+- **Observed, use not shown.** The u32 at `+0x40` was `0x0CFE` (Depth), `0x0002` (Other), `0xFE`
+  (Shadow) and `0x0001FFFF` (Main) in every run. Its low half is the best candidate for the
+  enabled-group mask; Shadow's value equals v1.0's. The top byte of `+0x44` was 1 in every run.
+- **Not part of the 2.12 contract as seen.** `+0x2C`, the v1.0 continuation offset, held values with
+  no relation to the stream, and no run jumps to a continuation. The remaining bytes, from `+0x50`
+  on, are not established.
+- **Per-update values.** Main's index *B* alternated between `0x8001` and `0x8002` from one update
+  to the next. Depth's *B* was `0x8000`, and *A* was `0x8016` in every run of all four modules.
+  Depth's record address at `+0x48` alternated between two neighbouring 16-byte records.
+
+### Cohort input record
+
+The job manager delivers an 80-byte record with the job, from the guest address the command list
+names. The record changes from run to run.
+
+| Offset | Content |
+|---|---|
+| `+0x00` | `0x04300400` in every run |
+| `+0x04`–`+0x0F` | not established; looks uninitialised |
+| `+0x10 + 16k`, k = 0–3 | shard *k*: list address, then `16k`, `0x1000`, `0x00080002` |
+
+- **Lists.** A list holds 16-bit item indices from list `+0x10` on. The run reads them 16 bytes at a
+  time and does not read the list's first 16 bytes. How a run finds the end of a list is not
+  established.
+- **One list set per run kind.** Depth, cascade 0, cascade 1 and Main each have their own four lists,
+  8 KiB apart. Other's four lists are 160 bytes apart in a separate area. This is where v1.0's
+  family and bucket have gone: the PPU resolves them into these addresses.
+
+### Command output on 2.12
+
+The hypothesis was the native ring writer (`crates/mag-render-adapter-scene/src/ring_writer.rs`).
+Rule by rule:
+
+1. **Contiguous stream. Different.** A run writes one contiguous stream from its cursor, in chunks
+   of at most 8 KiB (mostly 8,192 or 8,064 bytes). Chunks start on 128-byte boundaries and are
+   multiples of 128 bytes. No chunk ends in a jump, except at a wrap. No run
+   writes a 32-byte segment descriptor, or any other 32-byte record. The ring writer's
+   descriptor-ring reservation has no 2.12 counterpart in these runs.
+2. **Progress marker. Confirmed.** It is four words: method `0x1D6C` with value `0x480`, then method
+   `0x1D74` with the release value. The release value is the offset of that value word itself,
+   that is the marker's offset + 12, ORed with the ring generation in bits 30–31. Every run's
+   stream opens with a marker at its cursor. Every run uses semaphore offset `0x480`, which is
+   writer slot 0 under the native writer's `(72 + slot) × 16`.
+3. **Periodic markers. 2.12 schedule.** About every 32 KiB of stream (spacing mostly 28–32 KiB,
+   31 KiB typical, shorter next to a wrap), the run ends a chunk with a progress marker. After that
+   chunk is written, the run writes the put word with the offset just after the release word, that
+   is the marker's offset + 16. Every put write in the recordings follows this rule. The opening marker is the only one
+   with no put.
+4. **Generation. Confirmed.** Every release carries the generation in force when it is written: the
+   root input's epoch, then one more (mod 4) after a wrap. The wrap's own marker still carries the
+   old generation. 2,789 releases were checked, with no exception.
+5. **Wrap. Confirmed, at chunk granularity.** After writing a chunk, the run checks the bytes left
+   before the ring end. If fewer than 8,320 (8 KiB + 128) remain, it closes the chunk with a
+   progress marker and a jump to the ring start's offset, and publishes the put after the marker.
+   It then continues at the ring start with the next generation. In 37 recorded wraps the bytes
+   left were 128–7,296. After every chunk that did not wrap, at least 8,320 bytes were left. This
+   matches the native writer's rule for slot 0, which jumps to the ring start only on a wrap.
+6. **Terminal. Different.** The last chunk is 128 bytes: a no-operation (method `0x100`, value 0),
+   then, in Depth only, the two final reports ("Reports"), then the closing progress marker. The
+   rest is zero. There is no jump or continuation. The final put is the marker's offset + 16. The
+   next writer may start at the end of this 128-byte chunk.
+7. **Publication order. Confirmed.** At the end of every run, in this order:
+   1. read the fence table;
+   2. write the final put;
+   3. write the run's fence slot with the final put ORed with 2 ("done");
+   4. wake the job chain ("Child jobs");
+   5. write the epoch word: the generation the next stream starts with, advanced if the run wrapped;
+   6. write the writer-state record: next position, next position + `0x1FEC` (8 KiB − 20, the
+      native writer's limit), next position, `0xFFFFFFFF`. The next position is the guest address
+      just after the terminal chunk;
+   7. call *finish*.
+8. **Fence table. Confirmed where observed.** At the run's start, its own slot already holds its
+   start offset ORed with 1 ("in progress"). Something other than the run writes that value before
+   the run starts. Every earlier
+   slot reads "done", and every later slot is zero. The run writes only its own slot, once, after
+   the final put. It also reads the table before its first periodic put. In every recorded run the
+   run was the oldest writer in progress, so it published the put itself. The native writer's
+   other case, an older writer still in progress, was never observed.
+9. **Mid-run publication.** Only the put word is written mid-run. The fence word, the epoch and the
+   state record are written once, at the end.
+
+### Holes
+
+Each child job gets a hole in the stream, and its 464-byte descriptor names the hole's guest
+address. That held for all 208,368 children of the 192 runs, as did the self-jump rules below.
+
+- The hole starts on a 16-byte boundary with a jump to itself.
+- Every 128-byte line inside the hole also starts with a jump to itself.
+- The other bytes of the hole are unspecified, and they hold stale data from the run's staging,
+  including stale copies of earlier markers.
+- The run's commands continue after the hole, so the consumer stops at the hole until the child has
+  replaced the self-jump.
+- A replacement that owns the children's work need not reproduce the hole bytes. One that creates
+  the children must reproduce the self-jumps.
+
+### Reports
+
+- **Depth.** For a drawn item, the run writes these commands in this order:
+  1. a zpass report clear (`CLEAR_REPORT_VALUE` 1) after the previous hole;
+  2. the item's hole;
+  3. a `GET_REPORT` of type 1 at the item's report offset, before the next hole.
+
+  Over all 48 Depth runs (84,881 holes), 98.7 % of holes had the clear before them and 99.3 % the
+  report after them. Per-item report offsets were within `0x80000`–`0x8BFFF`.
+- **Depth's terminal.** It adds `GET_REPORT` type 1 at `16 × B`, then at `16 × A`, immediately
+  before the closing progress marker, so before the final put.
+- **Main.** It writes no clear. It writes the same pair, `16 × B` then `16 × A`, 452–588 bytes
+  before its terminal chunk.
+- **Shadow and Other** emit no report method.
+
+The RSX writes the report values when it executes these commands. Other code reads them, not the
+flush jobs.
+
+### Inputs read
+
+Per run, the median GETs (Training and Domination together):
+
+| Input | Depth | Other | Shadow | Main |
+|---|---|---|---|---|
+| Cohort lists (16 B) | 246 | 7 | 46 | 250 |
+| Item records (32 B) | 1,978 | 74 | 386 | 2,021 |
+| Transforms (112 B) | 1,581 | 73 | 256 | 1,882 |
+| Records past the ring end in the ring's address area (`0x70200000` up; mostly 544 B) | 1,134 (602 KiB) | 78 | 185 | 672 (357 KiB) |
+| Other records of 96 bytes or less | 4,871 | 2,386 | 1,293 | 38,470 |
+| Other records over 96 bytes | 1,715 (871 KiB) | 143 | 242 | 1,475 (569 KiB) |
+| Consumer reference | 1 | 1 | 1 | 1 |
+| Fence table | 2 | 2 | 2 | 2 |
+
+- **Where the addresses come from.**
+  - The list addresses come from the input record.
+  - The reference and fence-table addresses come from the user block.
+  - The item, transform and other record addresses were not traced. By the v1.0 specifications
+    they are the mesh, material, technique and partition records of the items.
+
+- **Fixed objects.** At its start every run reads a few small records at fixed guest addresses that
+  the root input does not name. All runs read 32-byte records at `0x15E80CE0` and `0x15E80D50`.
+  Main and Other also read `0x15E80DC0` and `0x15E80E30`, and runs read one to three more records
+  near `0x01788000` and `0x01791000`.
+- **Re-reads.** Main's many small reads are mostly repeated reads of the same records: one record
+  pair was read over 2,000 times in one run.
+- **Previous runs' outputs.** Read back only through the fence table, which holds the done values of
+  the earlier runs, and the consumer reference. For Other, Shadow and Main, the reference at the
+  run's start equalled the last release of the writer in the fence slot before it in 136 of 144
+  runs, so the RSX had already caught up. At Depth's start it varied. No run reads the state record,
+  the epoch word or the put word. The descriptor pool and the job list continue from the previous
+  run ("Child jobs").
+
+### Child jobs
+
+Children per run (minimum–maximum over the recordings; Bind is `0x013AB880`, Edge is `0x013C1880`):
+
+| Run | Training: Bind + Edge | Domination: Bind + Edge |
+|---|---|---|
+| Depth | 35 + 1,700–1,712 | 45 + 1,747–1,753 |
+| Other | 65 + 77 | 65 + 77 |
+| Shadow cascade 0 | 16 + 277–284 | 12 + 147–150 |
+| Shadow cascade 1 | 21 + 627–633 | 23 + 355–359 |
+| Main | 183 + 1,725 | 376 + 1,832–1,835 |
+
+- **Descriptors.** A child descriptor is a 464-byte job command for its module, and it names the
+  hole's guest address. The run writes it into a pool of 1,024 slots of 464 bytes.
+- **The pool.** The pool's control line (guest `0x01768E00` in both sets) holds a claimed count at
+  `+4`, the capacity (1,024) at `+8` and the base address at `+0xC`. A run claims slots 32 at a
+  time with a line-atomic update of the count. Within an update each run continues the count where
+  the previous run stopped. The count is zero again at the start of the next update's Depth run.
+- **No services.** The service calls per run are three *get buffer*, two *release buffer* and one
+  *finish*. No service creates a child.
+- **Enqueueing.** Children are enqueued in the job list of a job-chain object (guest `0x01768E80`;
+  list base `0x15A28A00`, 1,024 entries per 8 KiB block). Each entry is 8 bytes, added with
+  line-atomic updates:
+  - `0x00800001` and the descriptor address: a material-bind child;
+  - `0x01000001` and the descriptor address: an Edge child;
+  - `3, 0`: padding;
+  - `4, n`: a block switch.
+- **Block switch.** When the list moves to the next block, the run:
+  1. reads the chain's state line (`0x01768F00`) three times;
+  2. clears the next 8 KiB block;
+  3. writes `0, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF` at `0x01768F40 + 16 × block`.
+- **Wake-up.** After appending, the run sets the word at `+8` of the job chain's control line
+  (`0x15780100`) to `0x500` with a line-atomic update. It does this once more in the end-of-run
+  publication.
+
+### Waiting (open question 4)
+
+A *poll* here is a line read that repeats the previous read of the same line unchanged.
+
+| Run | Polls per run | Note |
+|---|---|---|
+| Depth | 6–10 | repeated reads of job-chain lines, mostly at list block switches |
+| Other | 1 | |
+| Shadow | 1–5 | |
+| Main | 10–14 | one run excepted |
+
+- **The exception.** One Main run, the first recorded after the 24 recorded material-bind
+  children, read the chain state line 55,059 times waiting for a free list block. It took 13.0 ms
+  against the 7.8 ms median.
+- **No ring-space wait.** Every run reads the consumer reference exactly once.
+- **Steady state.** No time is spent waiting. Waits happen only when the child-job chain falls
+  behind the list, and the recording itself slows the children. So the 2.12 run time is work,
+  apart from the recorder's own cost. Median recorded times were Depth 5.5/6.7 ms, Other 0.8,
+  Shadow 1.1 and 2.2 / 0.8 and 1.6, and Main 7.8/9.3 (Training/Domination). Unrecorded runs take
+  less ("Identity").
+
+### MaterialFlushOther (open question 5)
+
+- **Order and slot.** Other runs second in the update, after Depth, with fence slot 1.
+- **Root input.** It uses the same root input layout, with `+0x40` = `0x0002`.
+- **Cohort.** Its own four lists are 160 bytes apart, outside the main cohort area. They name 74
+  item records, 73 of them with transforms, in every run of both scenes.
+- **Reads.** It reads the same kinds of records as the other runs, by size and area, at about a
+  ninth of Depth's bytes read.
+- **Writes.**
+  - 10–11 chunks, about 75–80 KiB of stream;
+  - an opening marker, then two periodic markers and the closing one (one more with a wrap);
+  - 142 children (65 material-bind, 77 Edge) in every run;
+  - no reports;
+  - no list block switch;
+  - the standard publication.
+- **Still open:** which objects these 74 items are.
+
+### Other effects
+
+- **Depth, first.** Before anything else, Depth updates the 16-byte record named by user `+0x48`
+  with a line-atomic store: the halfword at `+4` becomes `0xFFFF`, and the word at `+8` becomes 0.
+  The record's word 0 holds the job-chain control address.
+- **Main, last.** Just before its final publication, Main adds 1 to the word at `0x01788648`, and
+  1,000 to the word at `0x0162427C`, each with a line-atomic update. Their readers are not
+  established.
+
+### Differences from v1.0
+
+- **Slot and semaphore.** Every run writes as slot 0, with semaphore offset `0x480`. v1.0 Shadow
+  used `0x490` and `0x4A0`, and Depth `0x4B0`. Runs are told apart by their fence slot.
+- **No continuation.** No run, Depth and Shadow included, returns through a continuation. Each run
+  ends at its final put, and other writers continue the stream.
+- **No segment descriptors and no per-segment jumps.**
+- **Holes** begin with a jump to themselves.
+- **Root input.** The family, bucket and pass object are not in the root input. The cohort comes
+  resolved in the input record.
+- **Order.** Other runs between Depth and the Shadow cascades.
+- **Report offsets** come from two 16-bit indices in the root input. Main writes two reports as well
+  as Depth.
+
+### What a skipped run must still produce
+
+If the PPU-side submission owns a run and never kicks the job, the following guest effects still
+have consumers:
+
+- **For the RSX consumer:**
+  - the stream from the cursor: the opening marker, the run's commands, a progress marker about
+    every 32 KiB, a wrap marker and jump when fewer than 8,320 bytes remain, and the 128-byte
+    terminal chunk;
+  - the put word, each time after the stream it covers is written;
+  - for Depth and Main, the two final `GET_REPORT` commands at `16 × B` and `16 × A`. For Depth,
+    also the per-item clears and reports, or their result values written where the reports land.
+- **Read by code other than the RSX:**
+  - the fence slot (put | 2), read by the next writers;
+  - the epoch word and the writer-state record. The next run's root input carries the same epoch,
+    and a cursor at or after the record's next position, so the PPU side evidently reads them;
+  - the report values the RSX writes;
+  - Depth's record update at user `+0x48`;
+  - Main's two counter updates;
+  - the job-chain wake-up, if any child is enqueued.
+- **Pool and list state.** If the skipped run creates no children, the pool count and the list
+  position stay where the previous run left them. The later runs continue from there. That is
+  consistent, because they read both atomically.
+
 ## Feasibility of a native implementation
 
 ### Size and complexity
@@ -258,8 +615,8 @@ and needs neither. Expect 5–15× on the work itself, which would bring 4.6 ms 
 The frame gains only the part of the run time that is work and not waiting:
 
 - If a run waits inside itself (for ring space the RSX consumer has not freed yet, or for child
-  completion), native code does not shorten the wait. Open question 4 measures this from the
-  recordings.
+  completion), native code does not shorten the wait. The recordings show no such wait in steady
+  state ("Waiting"). A run waits only when the child-job chain falls behind its job list.
 - Once the chain shrinks, the next limits are the RSX walker thread (69 % busy in Training) and
   the tail jobs.
 
@@ -274,22 +631,23 @@ less in proportion, because more of their frame is elsewhere.
    update (about 1.1 ms per frame).
 2. **DepthNormal next.**
 3. **Main last.**
-4. **Other:** decide after the capture.
+4. **Other:** small (about 0.45 ms per update unrecorded) and fixed in size, so it can come at any
+   point ("MaterialFlushOther").
 
 Each step is independently useful behind its own switch, as native Edge was.
 
 ### Risks
 
-- **2.12 is not v1.0.** The modules are separate builds. Edge's contract did not change, but there
-  is no such evidence yet for the flush family. Every v1.0 fact above must be re-confirmed
-  black-box.
+- **2.12 is not v1.0.** The modules are separate builds. Edge's contract did not change, but the
+  flush family's did: see "Differences from v1.0". Specifications for a native run must start from
+  "The interface on 2.12", not from the v1.0 documents.
 - **Output volume and exactness.** One wrong word corrupts a frame or hangs the RSX consumer.
   Refusals must be decided before the first guest write. Since a run can be several milliseconds
   of output, a native run should read and plan first and write last.
 - **Concurrency.** The runs read data that other jobs and the PPU write, and the RSX consumer reads
   the ring while it is written. A native run must keep the original's publication order:
   segments before the put offset, descriptors before their consumers.
-- **Waiting share.** If much of the 4.6 ms is waiting, native gains shrink (open question 4).
+- **Waiting share.** Settled: in steady state the recorded runs do not wait ("Waiting").
 - **Clean-room discipline.** Only behaviour may be specified, never the original's local-store
   layout or step order.
 - **Overlap with lifter work.** Better lifted code for these modules (another track) narrows the
@@ -298,11 +656,14 @@ Each step is independently useful behind its own switch, as native Edge was.
 ### Qualification plan
 
 1. **Black-box census** of the recordings (`tools/jobio.py`, `tools/jobio_provenance.py`,
-   `tools/jobio_rules.py`):
+   `tools/jobio_rules.py`). **Done** for the framing, publication, reports, children and waiting
+   ("The interface on 2.12"):
    - transfers per run;
    - output ranges and their sources;
    - polling (repeated reads of the same line);
    - cross-run provenance: what run *n+1* reads that run *n* wrote.
+
+   The item-level command content (pass state, per-draw state, direct draws) is still to do.
 2. **Specification** of each run, in our own words, starting with Shadow (a 2.12 addendum to
    [shadow-pass.md](shadow-pass.md)'s "Outputs").
 3. **Replay.** The recorded entry state, transfers and service answers are replayed against the
@@ -325,16 +686,25 @@ Each step is independently useful behind its own switch, as native Edge was.
 
 ## Open questions
 
-1. **Root input on 2.12.** Is it the v1.0 format? Check the job record and parameter data in each
-   recording against "Root input": mask, slot, continuation and semaphore offset per run.
-2. **Command output on 2.12.** Are the segment, framing, publication and child-descriptor rules the
-   v1.0 ones? Run the native ring writer's rules over the recorded PUTs.
-3. **Why one worker.** Is the order enforced by the job list (gates or dependency counters in the
-   job records)? Or only by the writer-state dependency, with a single lane claiming them? The job
-   records' dependency commands and the recordings' start and end times answer this.
-4. **Waiting share.** How much of each run's time is spent polling? Count repeated reads of the same
-   guest line in each recording, and compare an interpreter replay's instruction count with the
-   recorded wall time.
-5. **Other.** What MaterialFlushOther draws, and from which input. Nothing in v1.0 covers it.
-6. **Main's extra producers.** Which of Main's producer events (lighting, fog, group 12, 13 and 15
-   work) are in MaterialFlushMain's own output on 2.12, and which come from other jobs.
+1. **Root input on 2.12. Settled; it changed.** The writer fields keep v1.0's layout, but every run
+   is writer slot 0 with semaphore offset `0x480`. Runs differ by fence slot. No continuation is
+   used. The cohort arrives as list addresses in a separate input record, and the report offsets
+   come from two 16-bit indices ("Root input on 2.12"). Still open: the enabled-group mask's use,
+   the pass object and an empty run.
+2. **Command output on 2.12. Settled.**
+   - Confirmed: the marker, the generation, the wrap, the publication order and the fence rules.
+   - Different: the stream is contiguous with no per-segment jumps or descriptors, holes park the
+     consumer with self-jumps, and the terminal has no continuation.
+
+   See "Command output on 2.12", "Holes" and "Child jobs".
+3. **Why one worker. Narrowed, still open.** The writer-state dependency is real, but it runs
+   through the PPU. Each run's root input carries a start position that lies after the previous
+   run's published end and other writers' commands, so it cannot be final before the previous run
+   has published. Depth and Other carry two job-manager commands that Main and Shadow lack. Whether
+   those commands are gates or dependency counters is not established.
+4. **Waiting share. Settled.** In steady state, none ("Waiting").
+5. **Other. Narrowed, still open.** Its inputs and outputs are in "MaterialFlushOther". Which
+   objects it draws is not established.
+6. **Main's extra producers. Narrowed, still open.** MaterialFlushMain's own output includes the two
+   final reports and per-item children. Main's lighting, fog and group 12, 13 and 15 work has not yet
+   been looked for in its command content.

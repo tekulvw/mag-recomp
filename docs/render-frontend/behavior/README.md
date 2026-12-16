@@ -67,7 +67,7 @@ supply their guest inputs.
 | Specification | Behaviour | Status |
 | --- | --- | --- |
 | [edge-geometry-job.md](edge-geometry-job.md) | Edge geometry child job: decode, deform, cull, output ring, command hole, completion; integration contract and performance plan | Partial: the Depth pass needs recordings; wind uses the game's values |
-| [material-flush-job-v212.md](material-flush-job-v212.md) | Retail 2.12 material flush jobs (Main, DepthNormal, Shadow, Other): identity, job interface, v1.0 contract to confirm, ordering, capture, native feasibility | Groundwork: 2.12 contract pending recordings |
+| [material-flush-job-v212.md](material-flush-job-v212.md) | Retail 2.12 material flush jobs (Main, DepthNormal, Shadow, Other): identity, job interface, v1.0 contract with its 2.12 status, the 2.12 root input, framing, publication, reports and children from recordings, ordering, native feasibility | 2.12 job interface established; item-level command content open |
 
 ### Passes
 
