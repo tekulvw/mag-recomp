@@ -228,7 +228,7 @@ class StagingTests(unittest.TestCase):
         on = native_build._environment({**config, LAB: {'cargo': '/rust/cargo/bin/cargo', 'rustc': '/rust/bin/rustc'}}, home)
         self.assertNotIn('CARGO_HOME', off)
         self.assertEqual(on.pop('CARGO_HOME'), str(home / 'cargo'))
-        self.assertEqual(on.pop('PATH').split(os.pathsep)[0], '/rust/bin')
+        self.assertEqual(Path(on.pop('PATH').split(os.pathsep)[0]), Path('/rust/bin'))
         off.pop('PATH')
         self.assertEqual(on, off)
 
