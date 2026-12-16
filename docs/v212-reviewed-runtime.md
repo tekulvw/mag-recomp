@@ -3,7 +3,7 @@
 Native builds for the explicit `retail-v2.12` target select the optional
 `runtime-v212` role in `profiles/framework.json`:
 
-- Source commit: `3242c9a8d048c9672e7b63c22a86417ac24f77e8`
+- Source commit: `f4afd6b58df13fbe02e1f3c7df7f412642139f42`
 - Checkout: `local/ps3recomp-runtime-v212`
 - Fetch explicitly: `python3 tools/fetch_ps3recomp.py --role runtime-v212`
 
@@ -33,8 +33,9 @@ The source commit also carries fork PRs
 [228](https://github.com/tekulvw/ps3recomp/pull/228),
 [229](https://github.com/tekulvw/ps3recomp/pull/229),
 [230](https://github.com/tekulvw/ps3recomp/pull/230),
-[231](https://github.com/tekulvw/ps3recomp/pull/231) and
-[232](https://github.com/tekulvw/ps3recomp/pull/232). PR215's PPU hot-path fixes, PR221's
+[231](https://github.com/tekulvw/ps3recomp/pull/231),
+[232](https://github.com/tekulvw/ps3recomp/pull/232) and
+[233](https://github.com/tekulvw/ps3recomp/pull/233). PR215's PPU hot-path fixes, PR221's
 indirect-call fast path and PR224's library-free VMX conversion scaling (`vmx_ldexpf`, bit-identical
 to the C library's `ldexpf`) have no switch and are active in every 2.12 build at this pin. PRs 213,
 214, 216, 219, 220 and 222 add opt-in semaphore, MLAA-pricing, audio, PPU read snapshot, SPU job
@@ -79,8 +80,19 @@ about each add-on pack's licence file, so a pack that is not installed is no lon
 ([retail-v2.12-branch.md](retail-v2.12-branch.md#entitlements)). The other paths 2.12 asks about
 (the engine SELF, the PACE PRX) exist in every installation. It changes no SPU lifter source and
 none of the coherent-read SDK semantic sources.
+PR233 (tag `mag-recomp/runtime-2026.12.16-arrival`) adds an opt-in Vulkan queue order v2
+(`rsx_vulkan_backend_queue_order_v2`, `rsx_native_owner.h`): the runtime starts the queue-order
+hold when an armed ring watch reports arrival (`arm_arrival`/`take_arrival`), so a native batch
+takes the exact position without the hold spanning the FIFO consumer's own progress, and every
+hold then has a deadline (`hold_timeout_ms`) after which the held work is released in order, a late
+native submit is refused and further reservations are refused for the owner lifetime. It also
+adds a ring-watch observer hook (`cellGcm_native_handoff_set_watch_observer`) and the opt-in
+`PS3RECOMP_VK_ORDER_HOLD_TIMEOUT_MS` for v1 hosts, which mag-recomp does not set. With none of
+them used, the hold waits are the untimed waits as before; D3D12 and Metal report v2 unsupported.
+Design: the fork's `docs/native-queue-order-at-arrival.md`. It changes no SPU lifter source
+(`tools/` gains only its test) and none of the coherent-read SDK semantic sources.
 
-This is a full source commit pin without a tag or release. Fetching it produces
+The profile pins the full source commit, with no tag field and no release. Fetching it produces
 a clean detached checkout. The default fetch continues to fetch the original
 four roles and skips optional roles.
 
