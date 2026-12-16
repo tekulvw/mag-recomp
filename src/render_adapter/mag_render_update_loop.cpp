@@ -2,13 +2,32 @@
  * adapter's master switch is off. */
 #include "mag_render_update_loop.h"
 #include "mag_render_adapter_switch.h"
+#include "mag_render_seam_trace.h"
 #include <atomic>
+#include <cstdio>
+#include <limits>
 
 namespace {
 std::atomic<uint64_t> sequence{};
 thread_local const void* current_context{};
 thread_local uint64_t current_id{};
 thread_local bool accepted{};
+
+// Seam trace (a candidate seam on 2.12): the thread's update identity (0: outside an update
+// scope for this context) and the seam's call count within that update, so a run shows whether
+// the accepted step fires once per update.
+void trace_accepted(uint64_t update) noexcept {
+    thread_local uint64_t traced_update{};
+    thread_local unsigned calls{};
+    if (update != traced_update) {
+        traced_update = update;
+        calls = 0;
+    }
+    if (calls < std::numeric_limits<unsigned>::max()) ++calls;
+    static std::atomic<unsigned> records{};
+    if (records.fetch_add(1, std::memory_order_relaxed) < 32)
+        std::fprintf(stderr, "[mag-render-seam] update-accepted update=%llu call=%u\n", (unsigned long long)update, calls);
+}
 }  // namespace
 
 MagRenderUpdateLoopScope::MagRenderUpdateLoopScope(ppu_context* c) noexcept {
@@ -30,7 +49,9 @@ MagRenderUpdateLoopScope::~MagRenderUpdateLoopScope() noexcept {
 }
 
 void mag_render_update_accepted(ppu_context* c, double) noexcept {
-    if (c && c == current_context && current_id) accepted = true;
+    const bool in_update = c && c == current_context && current_id;
+    if (in_update) accepted = true;
+    if (c && mag_render_hooks_enabled() && mag_render_seam_trace_enabled()) trace_accepted(in_update ? current_id : 0);
 }
 
 uint64_t mag_render_update_current(const ppu_context* c) noexcept {

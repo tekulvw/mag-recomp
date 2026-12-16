@@ -39,6 +39,8 @@ uint64_t bucket_reg(const ppu_context*c){return c->gpr[S.reg_bucket<0?0:S.reg_bu
 uint64_t pass_reg(const ppu_context*c){return c->gpr[S.reg_pass<0?0:S.reg_pass];}
 uint64_t marker_reg(const ppu_context*c){return c->gpr[S.reg_marker<0?0:S.reg_marker];}
 bool sort_submission(uint64_t lr){for(auto v:S.sort_submit_lr)if(v&&v==lr)return true;return false;}
+// One of the target's listed sort job types (used only without a sort-selection seam).
+bool listed_sort_type(uint64_t type){for(auto v:S.sort_types)if(v&&v==type)return true;return false;}
 static_assert(sizeof(MagRenderDepthSourceInput)==80,"Depth source ABI");
 static_assert(sizeof(MagRenderCohortResourceInput)==40&&sizeof(MagRenderCohortResourceResult)==32,"resource ABI");
 static_assert(sizeof(MagRenderCohortResourceInputV3)==56,"located resource ABI");
@@ -456,9 +458,9 @@ struct MagRenderCohortScope::Impl {
   case MagRenderCohortRole::Submit:{
    if(!sort_source.valid)break;
    auto p=sort_source.family==3?regular:main_phase;if(!p)break;const auto job=args[4];const uint32_t bucket=entry_bucket;
-   // Without a sort-selection seam the sort job type is one of the target's listed types,
-   // the same for every submission of the sort.
-   if(!S.sort_selected_seam&&!sort_source.module&&args[3]&&(args[3]==S.sort_types[0]||args[3]==S.sort_types[1]))
+   // Without a sort-selection seam the sort job type is one of the target's listed types. The
+   // first submission fixes it, and every later submission of the sort must have the same type.
+   if(!S.sort_selected_seam&&!sort_source.module&&listed_sort_type(args[3]))
     sort_source.module=uint32_t(args[3]);
    if(!normal||!owner(p,c)||p->sealed||sort_source.context!=c||args[3]!=sort_source.module||bucket!=sort_source.bucket||!range(job,0x2a8)
      ||!sort_submission(caller)){p->valid=false;break;}
@@ -479,8 +481,20 @@ MagRenderCohortScope::MagRenderCohortScope(ppu_context*c,MagRenderCohortRole r)n
 MagRenderCohortScope::~MagRenderCohortScope()noexcept{try{impl.reset();}catch(...){std::lock_guard lock(mutex);fail();}}
 // The fog camera now arrives with the producer sources, and the prepared fog
 // rows are not acquired yet, so this seam has nothing to observe. The hook stays
-// so the cohort stage keeps its pinned shape; it does no work.
-void mag_render_cohort_fog_parameters(ppu_context*) noexcept {}
+// so the cohort stage keeps its pinned shape; apart from the seam trace it does no work.
+// The trace record (a candidate seam on 2.12) gives the return address, the thread's
+// accepted update identity (0: none) and the seam's call count within that update, to
+// show whether the seam fires once per update.
+void mag_render_cohort_fog_parameters(ppu_context*c) noexcept {
+ if(!c||!mag_render_hooks_enabled()||!seam_trace_enabled())return;
+ thread_local uint64_t traced_update{};thread_local unsigned calls{};
+ const uint64_t update=mag_render_update_current(c);
+ if(update!=traced_update){traced_update=update;calls=0;}
+ if(calls<std::numeric_limits<unsigned>::max())++calls;
+ static std::atomic<unsigned> records{};
+ if(records.fetch_add(1,std::memory_order_relaxed)<32)
+  std::fprintf(stderr,"[mag-render-seam] fog-parameters lr=0x%llx update=%llu call=%u\n",(unsigned long long)c->lr,(unsigned long long)update,calls);
+}
 void mag_render_cohort_vm(uint64_t vm)noexcept{if(!mag_render_hooks_enabled())return;try{std::unique_lock pin(source_gate);
  std::lock_guard lock(mutex);if(active_main)active_main->valid=false;if(active_regular)active_regular->valid=false;active_main.reset();active_regular.reset();allocations.clear();resets.clear();stats={};stats.vm=vm;(void)mag_render_adapter_cohort_vm(vm);}catch(...){std::lock_guard lock(mutex);fail();}}
 void mag_render_cohort_sort_selected(ppu_context*c)noexcept{if(!mag_render_hooks_enabled())return;try{std::lock_guard lock(mutex);auto phase=sort_source.family==3?regular:main_phase;if(!S.sort_selected_seam||!owner(phase,c))return;const auto toc=c->gpr[2];
