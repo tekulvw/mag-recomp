@@ -171,5 +171,15 @@ struct MagRenderMainSubmissionStats {
     // The job queue's wake after each returned owned Main (stored, failed with the last status).
     uint64_t queue_wakes, queue_wake_failed;
     int32_t last_wake_status;
+    // The arrival commit (packet arm, MAG_RENDER_MAIN_ARRIVAL_COMMIT=1 with the runtime's version-2
+    // Vulkan queue order; zero otherwise). A packet position's watch cookie is armed when the watch
+    // is (arrival_armed, or arrival_arm_refused). An arrived report takes the hold the runtime
+    // started there before it commits (arrival_taken, or arrival_take_refused, which declines);
+    // a packet whose watch was not armed is declined at arrival (arrival_unarmed). A watch
+    // cancelled before it could report is disarmed (arrival_disarmed). last_arrival_status: the
+    // last refusal.
+    uint64_t arrival_armed, arrival_arm_refused, arrival_taken, arrival_take_refused, arrival_unarmed;
+    uint64_t arrival_disarmed;
+    int32_t last_arrival_status;
 };
 MagRenderMainSubmissionStats mag_render_main_submission_stats() noexcept;

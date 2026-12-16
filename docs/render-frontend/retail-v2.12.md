@@ -562,19 +562,42 @@ blocks until then, which can be never (PC arm B4: the present thread parked in
 `vk_hold_wait_locked`, the FIFO stopped, "Not Responding"). Its slot is resolved locally when the
 watch reports (`local=` on the counter line).
 
-**A packet commit (arm C) still reserves** its imported position, which on Vulkan needs
-`MAG_RENDER_VULKAN_RESERVED_COMMIT=1` set explicitly (no build sets it) and carries the same hold.
-Until the runtime can take the position at the watch's arrival, run arm C on Vulkan *prepare-only*:
-leave the switch unset, so the imported reservation is unsupported, the packet is released and the
-run stays an empty Main. When the switch is set, each native device prints once
-`[mag native vulkan] reserved queue order on|unavailable: provider=linked|unresolved status=… lifetime=…`.
+**A packet commit (arm C) on Vulkan uses the arrival order**, an explicit lab switch:
+`MAG_RENDER_MAIN_ARRIVAL_COMMIT=1` (no build sets it). It needs the runtime's version-2 Vulkan
+queue order (`runtime-v212` from tekulvw/ps3recomp#233). The packet's reservation then validates
+its imports under a lease of their own and only names its position: nothing is held, so a present
+or fence wait before Main's arrival cannot block. When the ring watch is armed, its cookie is
+armed for arrival. At the arrival the runtime puts every earlier original submission on the queue
+and starts the hold on the command consumer, before the report; the arrived report takes that hold
+and binds it to the position, and the native worker submits the batch with it, without the lease.
+The bridge asks for a 250 ms hold deadline. A hold that passes it ends itself: the held work goes
+on in order, the batch is refused as expired (`[mag-render-arrival] hold expired, batch not
+submitted`; the position completes declined), and the runtime refuses further queue-order
+reservations for the rest of that owner lifetime. Only queue-order reservations latch: the owner
+itself is not marked failed. A position whose watch could not be armed, or whose hold could not be
+taken, is declined at arrival; any other watch outcome starts no hold; a hold not taken is
+abandoned by the runtime when the report returns; and a watch cancelled before it could report is
+disarmed.
+
+When the switch is set, each native device prints once
+`[mag native vulkan] arrival queue order on|unavailable: status=… lifetime=…`. A runtime without
+version 2 prints `[mag-render-arrival] MAG_RENDER_MAIN_ARRIVAL_COMMIT=1 has no effect: …` once, and
+arm C then stays prepare-only, as before. The packet counter line ends with
+`arrival=armed/arm_refused/taken/take_refused/unarmed/disarmed/last_status`.
+
+The older reserved order (`MAG_RENDER_VULKAN_RESERVED_COMMIT=1`) is unchanged. It holds from the
+reservation on the PPU thread until the arrival, the hold PC arm B4 deadlocked on, so do not use it
+for arm C. The arrival order takes precedence when both are set. Without either switch, arm C on
+Vulkan is *prepare-only*: the imported reservation is unsupported, the packet is released and the
+run stays an empty Main. On Metal the commit keeps its own reservation path; neither switch
+applies there.
 
 With or without the seam trace, every failed owner create (at most eight per process) and the first
 eight refused imported reservations, then each at a power of two of the count, print
 
 ```text
 [mag-render-main-owner] create failed: attempt=<n>/8 status=<status> detail=<native status> PS3RECOMP_RSX_NATIVE_OWNER=<value or (unset)>
-[mag-render-main-owner] reserve refused: count=<n> status=<status> detail=<native status> MAG_RENDER_VULKAN_RESERVED_COMMIT=<value or (unset)>
+[mag-render-main-owner] reserve refused: count=<n> status=<status> detail=<native status> MAG_RENDER_VULKAN_RESERVED_COMMIT=<value or (unset)> MAG_RENDER_MAIN_ARRIVAL_COMMIT=<value or (unset)>
 ```
 
 and detail -2 in either adds a line naming the switch. The counter line ends with `owner_detail=`,
@@ -605,7 +628,8 @@ Four runs, each a Training session of a few minutes, then the same in 256-bot Do
 | 0, control | arm A | `MAG_RENDER_ADAPTER=1 MAG_RENDER_ADAPTER_SEAM_TRACE=1` | `cutover_off` equals `calls`; the game as before |
 | A, decision only | arm A | as 0, plus `MAG_RENDER_MAIN_CUTOVER=1` | `compiled_out` about once per update, every other decline near 0; the game as before |
 | B, empty Main | arm B | as A, plus `MAG_RENDER_MAIN_CUTOVER_ARM=<file>` created in-world | `unarmed` until the file exists, then `owned` about once per update, `jobs_returned` and `local` equal to it, `reserve=0`; no Main pass on screen; no hang |
-| C, with packet | arm C | as B (prepare-only on Vulkan: `MAG_RENDER_VULKAN_RESERVED_COMMIT` unset) | as B, and a `[mag-render-main-packet]` line after each counter line. Expected now: `sort=` mostly `confirmed`; `prepared=0`; `codes` at 30 (`InheritedStateUnavailable`) on the first owned update of a VM and mostly at 32 (`Packet`, packet reason 8 `UnsupportedProducerEvent`: the window reads an enabled producer-generation flag, runs the stencil mask and stops at the lighting producer, "The producers the builder does not run"; reason 10 `Producer` instead is the stencil mask declining, reason 30 `Packet` a colour-target selector other than 1, reason 1 `ProducerInputs` a renderer or selection read that failed, and reason 7 `Target` a surface finding, see `[mag-render-main-surfaces]`) after it, each after a full cohort copy, and at 27 (`SortUnconfirmed`) for each update whose sort was not confirmed; another packet reason, or code 33, is a finding about the pass record ("The pass record") or a specification to re-verify; `items` the cohort size; `commits=0`. Any code from 16 to 26, or 28, is a finding about the cohort or setup inputs ("Assumptions a PC run could overturn"). `boundary` should count one read per owned update with no failures, and `boundary_compare` how often the state at Main's boundary repeats. `[mag-render-main-textures]`: `windows` near the owned count, `maps` equal to it on the local side (a smaller local count means the runtime served no local memory), and `uploaded=0` with no `declines` while windows stop before their items (reason 8). `inherited=mismatch` now also counts a colour-target selector that changed between the prediction and the boundary |
+| C, with packet | arm C | as B (prepare-only on Vulkan: `MAG_RENDER_MAIN_ARRIVAL_COMMIT` and `MAG_RENDER_VULKAN_RESERVED_COMMIT` unset) | as B, and a `[mag-render-main-packet]` line after each counter line. Expected now: `sort=` mostly `confirmed`; `prepared=0`; `codes` at 30 (`InheritedStateUnavailable`) on the first owned update of a VM and mostly at 32 (`Packet`, packet reason 8 `UnsupportedProducerEvent`: the window reads an enabled producer-generation flag, runs the stencil mask and stops at the lighting producer, "The producers the builder does not run"; reason 10 `Producer` instead is the stencil mask declining, reason 30 `Packet` a colour-target selector other than 1, reason 1 `ProducerInputs` a renderer or selection read that failed, and reason 7 `Target` a surface finding, see `[mag-render-main-surfaces]`) after it, each after a full cohort copy, and at 27 (`SortUnconfirmed`) for each update whose sort was not confirmed; another packet reason, or code 33, is a finding about the pass record ("The pass record") or a specification to re-verify; `items` the cohort size; `commits=0`. Any code from 16 to 26, or 28, is a finding about the cohort or setup inputs ("Assumptions a PC run could overturn"). `boundary` should count one read per owned update with no failures, and `boundary_compare` how often the state at Main's boundary repeats. `[mag-render-main-textures]`: `windows` near the owned count, `maps` equal to it on the local side (a smaller local count means the runtime served no local memory), and `uploaded=0` with no `declines` while windows stop before their items (reason 8). `inherited=mismatch` now also counts a colour-target selector that changed between the prediction and the boundary |
+| C, arrival commit (Vulkan) | arm C | as C, plus `MAG_RENDER_MAIN_ARRIVAL_COMMIT=1` | the native device's `arrival queue order on` line, then as C. While windows stop before their items (`prepared=0`) nothing is reserved or armed: `arrival=0/0/0/0/0/0/0`. Once windows prepare packets: `arrival` armed and taken near `prepared`, `commits` equal to taken, no `hold expired` or `reserved batch not submitted` line, and no hang |
 
 Collect from each run:
 - the `[mag-render-main-submission]` lines, and the `[mag-render-seam]` and
@@ -631,6 +655,9 @@ Collect from each run:
   keys resolve.
 - in arm C, the `[mag-render-main-textures]` lines: the `maps` counts and, once windows reach
   their items, `uploaded`, the cache counters and the decline names.
+- in arm C with the arrival commit: the `arrival=` counts, every `[mag-render-arrival]` and
+  `[mag native vulkan] reserved batch not submitted` line, and whether a present or the FIFO ever
+  stalls (a hold now lasts from Main's arrival to the worker's submit, at most 250 ms).
   The `[mag-render-seam]` `callee-saved` records at `0x001AD8BC` under the Main root show r19 and
   r25 for Main's own submissions.
 

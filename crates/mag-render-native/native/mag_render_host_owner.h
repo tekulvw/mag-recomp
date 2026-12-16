@@ -76,6 +76,31 @@ typedef struct MagRenderVulkanQueueOrder {
     int (*submit)(void *userdata,uint64_t lifetime,uint64_t token,const void *submit_info,void *fence);
 } MagRenderVulkanQueueOrder;
 int mag_render_host_vulkan_queue_order(MagRenderVulkanQueueOrder *out);
+/* submit's status for a position that no longer has a place in the order (its
+ * hold expired, or never started): the batch was NOT submitted. The SDK's
+ * RSX_NATIVE_QUEUE_ORDER_EXPIRED. */
+#define MAG_RENDER_HOST_QUEUE_ORDER_EXPIRED (-5)
+/* Optional arrival queue order (lab, Vulkan): the same descriptor, but the
+ * position starts where the producer's ring watch arrives, not at reserve.
+ * reserve, under the lease, only names the position (nothing is held yet);
+ * the host starts the hold at the arrival and binds it to that name; submit,
+ * on the encoding thread without the lease, puts the batch at the arrival, or
+ * returns MAG_RENDER_HOST_QUEUE_ORDER_EXPIRED without submitting it. A host
+ * provides it through mag_render_host_vulkan_queue_order_arrival, a weak
+ * symbol the Vulkan backend looks up first when a device is created; nonzero
+ * means not offered, and the backend falls back to the version above. */
+int mag_render_host_vulkan_queue_order_arrival(MagRenderVulkanQueueOrder *out);
+/* The SDK's version-2 queue order (rsx_native_queue_order_v2, layout-
+ * identical), which an arrival provider adapts. */
+#define MAG_RENDER_HOST_QUEUE_ORDER_V2_ABI 2u
+typedef struct MagRenderVulkanQueueOrderV2 {
+    uint32_t abi_version,struct_size;
+    MagRenderVulkanQueueOrder base;
+    uint32_t hold_timeout_ms,reserved;
+    int (*arm_arrival)(void *userdata,uint64_t lifetime,uint64_t watch_cookie);
+    int (*take_arrival)(void *userdata,uint64_t lifetime,uint64_t watch_cookie,uint64_t *token);
+    int (*stats)(void *userdata,uint64_t lifetime,void *out);
+} MagRenderVulkanQueueOrderV2;
 
 #ifdef __cplusplus
 }

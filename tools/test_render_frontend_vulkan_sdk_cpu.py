@@ -134,7 +134,8 @@ class Checks:
             # Compile the real POSIX branch on this host after system headers
             # selected their platform ABI. This is not a Linux target build.
             prelude = args.output_dir / "posix-prelude.h"
-            prelude.write_text("#include <cstdint>\n#include <cstddef>\n#include <cstring>\n#undef __APPLE__\n")
+            prelude.write_text("#include <cstdint>\n#include <cstddef>\n#include <cstdio>\n#include <cstdlib>\n"
+                               "#include <cstring>\n#include <mutex>\n#undef __APPLE__\n")
             bridge_flags += ["-include", str(prelude)]
         for kind, expected in (("new", True), ("old", False)):
             obj = args.output_dir / ("bridge-" + kind + ".o")

@@ -480,7 +480,14 @@ selects the cutover (`MAG_RENDER_MAIN_CUTOVER=1`). Player builds, other lab buil
 without the cutover never set it ([render-frontend/retail-v2.12.md](render-frontend/retail-v2.12.md#main-submission-lab-arm)).
 They do not set mag-recomp's own `MAG_RENDER_VULKAN_RESERVED_COMMIT`: on Vulkan a held queue position
 holds the runtime's original submissions until the ring watch reports, which deadlocked a present
-in a lab run. An empty Main takes no position; a packet commit needs that switch set explicitly.
+in a lab run. An empty Main takes no position. A packet commit on Vulkan needs an explicit switch;
+the lab uses mag-recomp's `MAG_RENDER_MAIN_ARRIVAL_COMMIT=1`, which nothing sets. With it, the host
+bridge (`src/mag_render_host_bridge.cpp`) requests the `runtime-v212` pin's version-2 Vulkan queue
+order (`rsx_vulkan_backend_queue_order_v2`, an API call, not an environment switch) with
+`hold_timeout_ms` 250. That turns on, for the process, the runtime's hold deadline and its ring-watch
+observer, as `PS3RECOMP_VK_ORDER_HOLD_TIMEOUT_MS=250` would turn on the deadline alone; the call wins
+over that variable. Without the switch neither is requested
+([render-frontend/design/main-cutover.md](render-frontend/design/main-cutover.md#the-queue-position-on-vulkan-held-from-the-arrival)).
 
 | Switch | Kind | Value | Platforms | Set in | Why | Opt out |
 |---|---|---|---|---|---|---|

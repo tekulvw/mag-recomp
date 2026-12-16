@@ -1146,9 +1146,6 @@ static int submit_scene_owned(frontend_vk *c, const mag_native_scene *scene, mag
     for(uint32_t i=0;i<slot->scene_image_count;++i)if(slot->scene_images[i].borrowed)
         scene_image_transition(c,slot,i,VK_IMAGE_LAYOUT_GENERAL,
             VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
-    /* A resident image's next use starts from the layout this one leaves. */
-    for(uint32_t i=0;i<slot->scene_image_count;++i)if(slot->scene_images[i].resident_hit)
-        slot->scene_images[i].resident->layout=slot->scene_images[i].layout;
     if (timed)
         c->vkCmdWriteTimestamp(slot->command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, slot->timestamps, 1);
     if (c->vkEndCommandBuffer(slot->command) != VK_SUCCESS) {
@@ -1184,6 +1181,17 @@ static int submit_scene_owned(frontend_vk *c, const mag_native_scene *scene, mag
          * work it held behind the reservation. */
         const int submitted = c->order.submit(c->order.userdata, c->order.lifetime, c->reserved_token, &submit, (void *)slot->fence);
         c->reserved = 0;
+        if (submitted == MAG_RENDER_HOST_QUEUE_ORDER_EXPIRED) {
+            /* The position lost its place (its hold expired, or never
+             * started): the host submitted nothing and held work went on in
+             * order. A definite refusal, not a device failure. */
+            if (c->order_expired != UINT64_MAX) ++c->order_expired;
+            if (c->order_expired <= 8 || !(c->order_expired & (c->order_expired - 1)))
+                fprintf(stderr, "[mag native vulkan] reserved batch not submitted: position expired count=%llu\n",
+                        (unsigned long long)c->order_expired);
+            slot_release(c, slot);
+            return VK_REFUSE(MAG_NATIVE_STALE);
+        }
         result = submitted < 0 ? VK_ERROR_DEVICE_LOST : (VkResult)submitted;
     } else
         result = c->vkQueueSubmit(c->owner.queue, 1, &submit, slot->fence);
@@ -1197,6 +1205,10 @@ static int submit_scene_owned(frontend_vk *c, const mag_native_scene *scene, mag
         return MAG_NATIVE_INDETERMINATE;
     }
     slot->timed = timed;
+    /* A resident image's next use starts from the layout this one leaves,
+     * once it is on the queue (a batch not submitted leaves it unchanged). */
+    for(uint32_t i=0;i<slot->scene_image_count;++i)if(slot->scene_images[i].resident_hit)
+        slot->scene_images[i].resident->layout=slot->scene_images[i].layout;
     /* Accepted by the queue: the images it uploads may now be reused. */
     for (uint32_t i = 0; i < slot->scene_image_count; ++i)
         if (slot->scene_images[i].resident_candidate) {

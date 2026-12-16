@@ -111,6 +111,11 @@ extern "C" int cellGcm_native_handoff_ring_watch(const rsx_native_handoff_ring_w
 extern "C" int cellGcm_native_handoff_cancel(uint64_t cookie) { cancelled = cookie; return cancel_status; }
 static void consume(void*, const rsx_native_handoff_ring_event*) {}
 static void watched(void*, const rsx_native_handoff_ring_event*, int32_t) {}
+// The optional armed callback: the cookie and userdata it was told, and whether the watch's
+// publish could already have happened (it must not).
+static uint64_t armed_seen = 0;
+static void* armed_user = nullptr;
+static void armed(void* user, uint64_t cookie) { armed_user = user; armed_seen = cookie; }
 static int failures = 0;
 #define CHECK(x) do { if (!(x)) { std::printf("failed: %s (line %d)\n", #x, __LINE__); ++failures; } } while (0)
 extern "C" MagRenderMainTerminalResult mag_render_adapter_main_terminal(const MagRenderMainTerminalInput* input,
@@ -241,6 +246,20 @@ int main() {
         CHECK(cancelled == (scenario == 10 ? 0u : 88u));
         CHECK(pending == (scenario == 10));
     }
+    CHECK(armed_seen == 0);  // no armed callback bound
+    // With an armed callback, the runtime's cookie is handed over as soon as the watch is armed,
+    // with the binding's userdata; a run that then fails still cancels that watch.
+    int slot = 0;
+    const MagRenderTerminalBinding arming{5, 6, nullptr, &slot, watched, armed};
+    scenario = 11;
+    cancelled = 0;
+    CHECK(mag_render_terminal_io_run_v212(arming, stream).status == MAG_RENDER_TERMINAL_FAILED);
+    CHECK(armed_seen == 88 && armed_user == &slot && cancelled == 88);
+    armed_seen = 0;
+    scenario = 13;  // a refused watch is never reported as armed
+    CHECK(mag_render_terminal_io_run_v212(MagRenderTerminalBinding{5, 6, nullptr, &slot, nullptr, armed}, stream)
+              .detail == MAG_RENDER_TERMINAL_DETAIL_INPUT);
+    CHECK(armed_seen == 0);
     // A cancel refused while the report runs is reported, not retried; the report is pending.
     scenario = 11;
     cancel_status = -4;
