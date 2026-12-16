@@ -97,6 +97,21 @@ pub struct ProducerLayout {
     pub renderer: RendererLayout,
     pub params: ParamsLayout,
     pub registry: RegistryLayout,
+    /// Where a Main invocation's producer-generation flag comes from on this build
+    /// (`main-effects.md`, "Generation guard").
+    pub generation: GenerationSource,
+}
+
+/// Where a build's Main invocation gets its producer-generation flag (`main-effects.md`,
+/// "Generation guard"; `main-producer-inputs.md`, "Invocation values").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GenerationSource {
+    /// The caller observes the value the game passes when it generates the producer banks
+    /// (retail v1.0: its guest-memory origin is not established).
+    Supplied,
+    /// The flag is a function of the renderer's selection controls
+    /// ([`RendererObject::selection_generation_flag`]; retail 2.12).
+    RendererSelection,
 }
 
 /// Signed byte displacements of the producer globals from `TOC`: each global is the word at
@@ -297,12 +312,14 @@ pub const RETAIL_V1: ProducerLayout = ProducerLayout {
         fog_untinted: registry::FOG_UNTINTED,
         fog_tinted: registry::FOG_TINTED,
     },
+    generation: GenerationSource::Supplied,
 };
 
 /// Retail 2.12. Lab only: established by matching the 2.12 twins of the v1.0 functions that
 /// read each input (`docs/render-frontend/retail-v2.12.md`, "Producer inputs"). The globals sit
 /// above `TOC`; the renderer offsets are v1.0's; the lighting unit-1 descriptor, the parameter
-/// read extent and three fragment and one vertex registry index differ.
+/// read extent and three fragment and one vertex registry index differ. The producer-generation
+/// flag is read from the renderer ([`GenerationSource::RendererSelection`]).
 pub const RETAIL_V212: ProducerLayout = ProducerLayout {
     target: "retail 2.12",
     toc: 0x015e_ca10,
@@ -353,6 +370,7 @@ pub const RETAIL_V212: ProducerLayout = ProducerLayout {
         fog_untinted: 3,
         fog_tinted: 4,
     },
+    generation: GenerationSource::RendererSelection,
 };
 
 impl ProducerLayout {
@@ -424,6 +442,13 @@ impl RendererObject {
     /// Word `+0x3174` nonzero.
     pub fn role_forcing(&self) -> bool {
         self.selection_controls[0] != 0
+    }
+
+    /// The producer-generation flag of a build whose flag comes from the selection controls
+    /// ([`GenerationSource::RendererSelection`], retail 2.12): 1 when role forcing is off (word
+    /// `+0x3174` zero) or the word `+0x317C` is nonzero, otherwise 0.
+    pub fn selection_generation_flag(&self) -> u32 {
+        u32::from(!self.role_forcing() || self.selection_controls[2] != 0)
     }
 
     /// The compact lighting source descriptor: `+0x3120` with bank zero, `+0x3140` without.
@@ -1541,6 +1566,34 @@ pub(crate) mod tests {
             acquire_with_layout(&m, TOC, &l, DEFAULT_READ_BUDGET),
             Err(AcquisitionError::NullPointer { global: "PARAMS" })
         );
+    }
+
+    #[test]
+    fn retail_v212_generation_flag_follows_the_selection_controls() {
+        assert_eq!(RETAIL_V1.generation, GenerationSource::Supplied);
+        assert_eq!(RETAIL_V212.generation, GenerationSource::RendererSelection);
+        let l = RETAIL_V212;
+        let mut m = image_for(&l);
+        let flag = |m: &SparseMemory| {
+            acquire_with_layout(m, TOC, &l, DEFAULT_READ_BUDGET)
+                .unwrap()
+                .renderer
+                .selection_generation_flag()
+        };
+        // Role forcing off: the banks are generated, whatever +0x317C holds.
+        assert_eq!(flag(&m), 1);
+        m.put_u32(RENDERER + 0x317c, 7);
+        assert_eq!(flag(&m), 1);
+        // Role forcing on: generated only while +0x317C is nonzero.
+        m.put_u32(RENDERER + 0x3174, 2);
+        assert_eq!(flag(&m), 1);
+        m.put_u32(RENDERER + 0x317c, 0);
+        assert_eq!(flag(&m), 0);
+        // +0x3178 plays no part.
+        m.put_u32(RENDERER + 0x3178, 0xffff_ffff);
+        assert_eq!(flag(&m), 0);
+        m.put_u32(RENDERER + 0x3174, 0);
+        assert_eq!(flag(&m), 1);
     }
 
     #[test]

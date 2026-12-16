@@ -269,7 +269,10 @@ this document differ there:
   quincunx fragment `0x43`; the others are unchanged.
 
 The renderer object offsets, the projection fields, the parameter transforms and the fog camera's
-fields are the same as on v1.0.
+fields are the same as on v1.0. The producer-generation flag is not an invocation input on 2.12: it
+is formed from the selection controls read at `+0x3174` (the first and third words), as
+[main-producer-inputs.md](main-producer-inputs.md) ("Invocation values") says, so the layout table
+names that rule (`GenerationSource::RendererSelection`) and v1.0's names a supplied flag.
 
 ## Open questions
 

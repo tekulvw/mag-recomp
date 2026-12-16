@@ -450,8 +450,6 @@ fn build(
         address_map: &map,
         sample_grid: (1, 1),
         target_index: 0,
-        colour_target: None,
-        generation: None,
         alpha_window_tail: [0; 3],
         budgets: MainBudgets::default(),
     };
@@ -579,14 +577,20 @@ fn a_complete_window_reaches_the_packet_builder() {
         address_map: &map,
         sample_grid: (1, 1),
         target_index: 0,
-        colour_target: None,
-        generation: None,
         alpha_window_tail: [0; 3],
         budgets: MainBudgets::default(),
     };
     let window = main_window(&copy, &cohort, &IDENTITY, record, &inputs).unwrap();
     assert_eq!(*window.pass_layout, pass_layout::RETAIL_V212);
     assert_eq!(*window.producer_layout, producers::RETAIL_V212);
+    // The colour-target selector is the prediction's (method 0x220), and the generation flag is
+    // left to the planner, which reads it from the copied renderer.
+    assert_eq!(window.colour_target, Some(inherited().colour_target));
+    assert_eq!(window.generation, None);
+    assert_eq!(
+        window.producer_layout.generation,
+        producers::GenerationSource::RendererSelection
+    );
     assert_eq!(window.pass, PASS);
     // The pass record the planner reads is the whole 2.12 record, inside the copy.
     assert_eq!(L::PASS_BYTES, pass_layout::RETAIL_V212.bytes);
@@ -608,12 +612,19 @@ fn a_complete_window_reaches_the_packet_builder() {
 fn the_boundary_state_confirms_or_refutes_the_prediction() {
     let predicted = inherited();
     assert_eq!(verify_inherited(&predicted, &boundary()), Ok(()));
-    // A word the plan does not use: the vertex base offset.
-    let mut values = boundary();
-    set_boundary(&mut values, 0x1738, 0x40);
-    assert_eq!(verify_inherited(&predicted, &values), Ok(()));
-    // A pipeline field and a texture unit word the plan used.
-    for (method, value) in [(0xa6c, 0x201), (0x1834, 0x900), (0x1a0c, 0x8000)] {
+    // Words the plan does not use: the vertex base offset and the blend constant.
+    for (method, value) in [(0x1738, 0x40), (0x31c, 0x0102_0304)] {
+        let mut values = boundary();
+        set_boundary(&mut values, method, value);
+        assert_eq!(verify_inherited(&predicted, &values), Ok(()), "{method:#x}");
+    }
+    // A pipeline field, a texture unit word and the colour-target selector, which the plan used.
+    for (method, value) in [
+        (0xa6c, 0x201),
+        (0x1834, 0x900),
+        (0x1a0c, 0x8000),
+        (0x220, 0x13),
+    ] {
         let mut values = boundary();
         set_boundary(&mut values, method, value);
         assert_eq!(

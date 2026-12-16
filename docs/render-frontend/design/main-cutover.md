@@ -295,16 +295,18 @@ A stage becomes a lab default only after its exit holds, and a player default on
    [material-textures.md](../behavior/material-textures.md), and asset textures are uploaded
    through the RSX address map the host passes, into a cache kept with the window's compiler
    ([../retail-v2.12.md](../retail-v2.12.md#asset-textures)). The planner reads the pass record
-   with the 2.12 pass layout ([../retail-v2.12.md](../retail-v2.12.md#the-pass-record)). Still
-   needed:
+   with the 2.12 pass layout ([../retail-v2.12.md](../retail-v2.12.md#the-pass-record)), and
+   reads Main's producer-generation flag from the renderer and its colour-target selector from the
+   predicted boundary state, which the boundary check confirms
+   ([../retail-v2.12.md](../retail-v2.12.md#mains-invocation-values)). Still needed:
    - a PC run of Main's sort confirmation at the submission, which the packet arm does;
    - a PC run of Main's closing state (the 2.12 terminal writes it with the restore and end-of-Main
      banks), and the auxiliary records, which neither the terminal nor the packet draws;
-   - the producer-generation flag and the colour-target selector on 2.12, which the window does
-     not have: without the flag it declines at the setup's first producer event, before any item
-     ([../retail-v2.12.md](../retail-v2.12.md#not-established-named-declines));
-   - the remaining producers (lighting, fog, quincunx, downsample): a 2.12 setup resolves every
-     bank reference, so the finish raises the fog producer even when the items plan;
+   - the remaining producers (lighting, fog, quincunx, downsample): with the flag enabled, as in
+     every recorded run, the walk runs the stencil mask and then declines at the lighting
+     producer, before any item; lighting, fog and the downsample need a colour image derived from
+     a depth plane, fog also a colour snapshot and its prepared rows on 2.12
+     ([../retail-v2.12.md](../retail-v2.12.md#the-producers-the-builder-does-not-run));
    - a texture write watch, so uploaded images are reused by version instead of a counted
      snapshot read of every span, and native residency keys, so a packet need not carry every
      image's bytes.

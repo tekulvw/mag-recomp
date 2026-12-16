@@ -88,7 +88,8 @@ use mag_render_behavior::noninstanced::{
 };
 use mag_render_behavior::pass_layout::PassLayout;
 use mag_render_behavior::producers::{
-    DEFAULT_READ_BUDGET, ProducerInputs, ProducerLayout, RendererObject, acquire_with_layout,
+    DEFAULT_READ_BUDGET, GenerationSource, ProducerInputs, ProducerLayout, RendererObject,
+    acquire_with_layout,
 };
 use mag_render_behavior::program_compilation::{
     CompiledPair, EffectiveValues, ProgramCompiler, ProgramTranslator, ShaderControls,
@@ -320,7 +321,10 @@ pub struct MainWindow<'a> {
     pub target_index: u32,
     /// The active colour-target selector (`main-effects.md`, "Supplied associations").
     pub colour_target: Option<u32>,
-    /// The producer-generation flag (`main-effects.md`, "Generation guard").
+    /// The producer-generation flag the caller observed (`main-effects.md`, "Generation guard"),
+    /// for a build whose flag is supplied (`GenerationSource::Supplied`, retail v1.0). A build
+    /// that reads it from the renderer (`GenerationSource::RendererSelection`, retail 2.12) takes
+    /// it from the window's producer inputs, and a supplied value is refused.
     pub generation: Option<u32>,
     /// Words 1..3 of the fragment alpha constant (`scene-plan.md`, "Plan inputs").
     pub alpha_window_tail: [u32; 3],
@@ -826,6 +830,9 @@ impl PassObject {
 struct Frame<'w, 'c, T: ProgramTranslator> {
     window: &'w MainWindow<'w>,
     inputs: ProducerInputs,
+    /// The producer-generation flag: supplied, or read from the renderer
+    /// ([`generation_flag`]).
+    generation: Option<u32>,
     setup: MainSetupRecord,
     references: SetupReferences,
     pass: PassObject,
@@ -874,6 +881,7 @@ pub fn build_main_packet<T: ProgramTranslator>(
         DEFAULT_READ_BUDGET,
     )
     .or_decline(R::ProducerInputs)?;
+    let generation = generation_flag(window, &inputs.renderer)?;
     let (setup, bounds_range) = match window.setup {
         MainSetupSource::Record(address) => (
             MainSetupRecord::decode(&read_exact(
@@ -1001,6 +1009,7 @@ pub fn build_main_packet<T: ProgramTranslator>(
     let mut frame = Frame {
         window,
         inputs,
+        generation,
         setup,
         references,
         pass,
@@ -1041,7 +1050,7 @@ pub fn build_main_packet<T: ProgramTranslator>(
                 let routed = effects::route_event(
                     ProducerEvent::Initial { slot, target },
                     &frame.references,
-                    window.generation,
+                    frame.generation,
                 )
                 .or_decline(R::Producer)?;
                 match routed {
@@ -1139,6 +1148,29 @@ pub fn build_main_packet<T: ProgramTranslator>(
         last_group,
         main_viewport: frame.main_viewport,
     })
+}
+
+/// The window's producer-generation flag (`main-effects.md`, "Generation guard"): the caller's
+/// for a build that supplies it, or the renderer's selection rule for a build that reads it
+/// (`main-producer-inputs.md`, "Invocation values"). A deriving build refuses a supplied value,
+/// so the flag has one source.
+fn generation_flag(
+    window: &MainWindow<'_>,
+    renderer: &RendererObject,
+) -> Result<Option<u32>, MainDecline> {
+    match (window.producer_layout.generation, window.generation) {
+        (GenerationSource::Supplied, supplied) => Ok(supplied),
+        (GenerationSource::RendererSelection, None) => {
+            Ok(Some(renderer.selection_generation_flag()))
+        }
+        (GenerationSource::RendererSelection, Some(flag)) => Err(MainDecline::new(
+            R::ProducerInputs,
+            format!(
+                "{} reads the generation flag from the renderer; {flag:#x} was supplied",
+                window.producer_layout.target
+            ),
+        )),
+    }
 }
 
 /// Writes the two water-constant rows into vertex constant rows 46 and 47 (`scene-plan.md` §4,
@@ -1239,7 +1271,7 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
             finish(
                 previous_group,
                 Some(&self.finish_sources),
-                self.window.generation,
+                self.generation,
                 &self.inputs.renderer,
                 &self.bindings,
                 &self.constants,

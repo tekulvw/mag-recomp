@@ -73,6 +73,19 @@ Two values come with each Main invocation:
 - the *target index*: a signed value; negative means "use the current index", the `u32` at
   `RENDERER+0x2FB0`.
 
+The initial-producer enable is the *producer-generation flag* of
+[main-effects.md](main-effects.md) ("Generation guard").
+
+**Retail 2.12** (lab only). Both values are known from guest data
+([../retail-v2.12.md](../retail-v2.12.md#mains-invocation-values)):
+
+- the enable is 1 when the role-forcing word `u32 RENDERER+0x3174` is zero or the word
+  `u32 RENDERER+0x317C` (the third selection-control word) is nonzero, and 0 otherwise. The game
+  forms it from those two words just before it generates the banks, and neither changes before
+  Main's flush is submitted, so a replacement reads them with the other renderer fields;
+- the target index is 0: the game makes the index-0 record current, stores 0 at `+0x2FB0` and asks
+  for the current index.
+
 ## Behaviour
 
 ### Surface selection
@@ -307,8 +320,10 @@ not on computed values.
 
 ## Open questions
 
-1. The two invocation values (initial-producer enable and target index) are currently observed as
-   values passed into the game's Main preparation. Their guest-memory origin has not been
-   established as a data fact. Until it is, a replacement must receive them with the invocation.
+1. On retail v1.0 the two invocation values (initial-producer enable and target index) are
+   currently observed as values passed into the game's Main preparation. Their guest-memory
+   origin has not been established as a data fact there. Until it is, a v1.0 replacement must
+   receive them with the invocation. Retail 2.12 reads them from guest data (see "Invocation
+   values"); whether v1.0 forms them the same way has not been checked.
 2. The packed-alias rule ties the `+0x3120` descriptor to the role 1, index 0 record without role
    forcing. That matches all observed frames but has not been proven for every mode.
