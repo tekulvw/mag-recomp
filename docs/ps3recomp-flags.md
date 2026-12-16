@@ -11,7 +11,7 @@ it reads at run time and CMake options it reads at configure time. This page lis
 mag-recomp sets, with the value, the platforms, the file that sets it, the reason and how to turn
 it off for a comparison. It applies to the runtime pinned in
 [`profiles/framework.json`](../profiles/framework.json) (`mag-recomp/runtime-2026.11.27-depthsnap`, `e01945ed`);
-retail 2.12 builds use the `runtime-v212` source commit (`d0aef7cd`, [v212-reviewed-runtime.md](v212-reviewed-runtime.md)).
+retail 2.12 builds use the `runtime-v212` source commit (`0109e38b`, [v212-reviewed-runtime.md](v212-reviewed-runtime.md)).
 
 `tools/check_ps3recomp_flags.py` extracts the switches from the sources and fails when this page
 is missing one, lists one nothing sets any more, or gives a value or file the sources no longer
@@ -199,7 +199,7 @@ and v1.0 builds are not measured and keep the runtime defaults. `LWMUTEX_FAST=0`
 
 ### Retail 2.12 A/B switches mag-recomp does not set
 
-The `runtime-v212` pin (`d0aef7cd`) adds opt-in runtime switches for pricing two retail 2.12
+The `runtime-v212` pin (`0109e38b`) adds opt-in runtime switches for pricing two retail 2.12
 costs: the semaphore wait `GCM_SEMA_ACQUIRE=1` adds, and the SPU Edge MLAA jobs it waits for
 (fork [#213](https://github.com/tekulvw/ps3recomp/pull/213) and
 [#214](https://github.com/tekulvw/ps3recomp/pull/214)), and two audio switches for the
@@ -356,7 +356,10 @@ SPU_RdMachStat` is read in the lifted code while `PS3RECOMP_SPU_CHANNEL_INLINE=1
 above, with no runtime call). Retail 2.12 builds select them with the `byte-idioms` and
 `inline-machstat` tokens of `MAG_V212_SPU_LIFT` (installer) or `v212_spu_prepare.py
 --lift-options`; the default `v1,const-indirect` selects neither, so mag-recomp sets none of them
-([retail-v2.12-branch.md](retail-v2.12-branch.md#spu-lift-options)).
+([retail-v2.12-branch.md](retail-v2.12-branch.md#spu-lift-options)). Fork
+[#230](https://github.com/tekulvw/ps3recomp/pull/230) adds no runtime switch either: its opt-in
+lifter option `--lean-calls` (token `lean-calls`, with `promote-regs`) stores and re-reads around a
+direct call only the registers the callee can touch; the default does not select it.
 
 The runtime's own description of these switches is in its `docs/GCM_SEMAPHORE_ACQUIRE.md`,
 `docs/SPURS_NATIVE_WWSJM.md`, `docs/audio-pacing.md` and `docs/SPURS_JOB_LATENCY.md`.

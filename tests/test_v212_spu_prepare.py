@@ -212,6 +212,11 @@ class PreparationTests(unittest.TestCase):
         # The SDK lifter reads the machine status inline only with inline channels.
         with self.assertRaisesRegex(ValueError, 'inline-machstat requires inline-channels'):
             prepare.parse_lift_options('v1,-inline-channels,inline-machstat')
+        self.assertNotIn('lean-calls', prepare.parse_lift_options('v1,const-indirect'))
+        self.assertEqual(prepare.parse_lift_options('v1,const-indirect,byte-idioms,lean-calls'),
+                         frozenset(prepare.V1_LIFT_OPTIONS) | {'const-indirect', 'byte-idioms', 'lean-calls'})
+        with self.assertRaisesRegex(ValueError, 'lean-calls requires promote-regs'):
+            prepare.parse_lift_options('v1,-promote-regs,lean-calls')
         for bad in ('fast', 'v1,-v1', '--promote-regs', 'promote_regs'):
             with self.assertRaises(ValueError):
                 prepare.parse_lift_options(bad)
@@ -229,10 +234,10 @@ class PreparationTests(unittest.TestCase):
                          (('--promote-regs', '--inline-channels', '--merge-chunks', '--const-indirect'), True))
         self.assertEqual(prepare.program_lift(program('known_policy'), extra),
                          (('--promote-regs', '--inline-channels'), False))
-        idioms = extra | {'byte-idioms', 'inline-machstat'}
+        idioms = extra | {'byte-idioms', 'inline-machstat', 'lean-calls'}
         self.assertEqual(prepare.program_lift(program('raw_wws'), idioms),
                          (('--promote-regs', '--inline-channels', '--merge-chunks', '--const-indirect',
-                           '--byte-idioms', '--inline-machstat'), True))
+                           '--byte-idioms', '--inline-machstat', '--lean-calls'), True))
         # The WWS policy (the native Edge geometry seam pins its payload function) and the embedded
         # ELFs lift as before.
         self.assertEqual(prepare.program_lift(program('known_policy'), idioms),

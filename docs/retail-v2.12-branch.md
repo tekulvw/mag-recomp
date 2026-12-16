@@ -14,7 +14,7 @@ base and the official update PKG and four PSARCs
 unqualified and are not release targets. The combined main-integration candidate was
 PR429. The following historical foundation describes how the branch was isolated;
 current runtime authority is [the reviewed runtime record](v212-reviewed-runtime.md).
-The reviewed runtime is `d0aef7cdb97b387bf5bed3ebaae8526fd9d0e47f` (SDK PRs 212–229).
+The reviewed runtime is `0109e38bdb2ebd6b4d09febecf16698065f0e518` (SDK PRs 212–230).
 On its disc-protection predecessor `13d8e43` (merged SDK PR212), installer-built Windows tests passed required-ticket protocol1793
 unlinked refusal → normal link with the same installation → native creation/login →
 separate saved-character relogin. All450 original base/additional-package files
@@ -182,9 +182,10 @@ and [performance-findings.md](development/performance-findings.md).
 same kinds (`raw_wws`: all of them; `known_policy`: register promotion and inline
 channels; `embedded_elf`: none). `SPEC` is applied left to right: `v1` (the four v1.0 uses),
 `none`, an option name (`promote-regs`, `inline-channels`, `merge-chunks`,
-`static-indirect`, `const-indirect`, `byte-idioms`, `inline-machstat`), or `-name`, to remove
-one. For example, `v1,-merge-chunks` selects v1's options except chunk merging. `v1` does not
-include `const-indirect`, `byte-idioms` or `inline-machstat`, which v1.0 does not use. The tool's own default is `none`, which
+`static-indirect`, `const-indirect`, `byte-idioms`, `inline-machstat`, `lean-calls`), or `-name`,
+to remove one. For example, `v1,-merge-chunks` selects v1's options except chunk merging. `v1`
+does not include `const-indirect`, `byte-idioms`, `inline-machstat` or `lean-calls`, which v1.0
+does not use. The tool's own default is `none`, which
 gives the same generated sources and receipt as a preparation without the options. A
 selection is recorded as `lift_options` in `provenance.json`.
 
@@ -243,29 +244,49 @@ except where the drain would take an interrupt at it. In the fork's synthetic DM
 44.5 ns. The WWS policy and the embedded SPU ELFs lift as with `v1`, so the native Edge geometry
 seam below pins the same function.
 
-`byte-idioms` and `inline-machstat` are further opt-ins that the default does not select (for
-example `MAG_V212_SPU_LIFT=v1,const-indirect,byte-idioms,inline-machstat`), for raw job modules
-only. The `runtime-v212` pin (`d0aef7cd`) has them (ps3recomp fork #229); a pin before it fails the
-lift. `inline-machstat` also needs `inline-channels`. Without either option the pin's lifter
-gives the same output as before: a relift of the default `v1,const-indirect` at `d0aef7cd`
-matches the one at `0a4e6044` byte for byte in all 92 generated sources. With
-`v1,const-indirect,byte-idioms,inline-machstat` the same inputs prepare and pass `--check`;
-13,934 shufbs in the 33 raw job modules lift as insertions and 1,705 machine-status reads are
-inline, while the WWS policy and the embedded ELFs are unchanged.
+`byte-idioms`, `inline-machstat` and `lean-calls` are further opt-ins that the default does not
+select (for example `MAG_V212_SPU_LIFT=v1,const-indirect,byte-idioms`), for raw job modules only.
+The `runtime-v212` pin (`0109e38b`) has them (ps3recomp fork #229 for the first two, #230 for
+`lean-calls`); a pin before those fails the lift. `inline-machstat` also needs `inline-channels`,
+and `lean-calls` needs `promote-regs`. Without them the pin's lifter gives the same output as
+before: a relift of the default `v1,const-indirect` at `0109e38b` matches the ones at `d0aef7cd`
+and `0a4e6044` byte for byte in all 92 generated sources. With `v1,const-indirect,byte-idioms`
+the same inputs prepare and pass `--check`; 13,934 shufbs in the 33 raw job modules lift as
+insertions. Adding `lean-calls`, 2,645 calls store and re-read only their callees' registers; the
+WWS policy and the embedded ELFs are unchanged.
 
 - `byte-idioms`: the material flush jobs write each scalar field as
   `lqd` / `cwd` / `shufb` / `stqd`. The `shufb` takes a mask from `cwd` (or `cbd`, `chd`, `cdd`)
   in 827 of the 1409 shufbs of module `0x01362900`, and the lift ran it as a general byte shuffle
   of about 15 x86-64-v3 instructions. With the option, such a `shufb` (generator in the same
   straight-line run, mask register not written since) is the insertion, about 3 instructions,
-  and `rotqby`/`shlqby` by a register is one table-driven permute. The fork's synthetic store loop
-  (`tools/test_spu_byte_idioms.py --bench`, Mac M4 Pro) is 1.34x faster on arm64 and 1.11x as
-  x86-64-v3 under Rosetta. The module's x86-64-v3 code is 3.8% shorter.
+  and `rotqby`/`shlqby` by a register is one table-driven permute.
 - `inline-machstat`: `rdch SPU_RdMachStat` (the interrupt-enable bit, read around every
   interrupt window) is read in the lifted code under `PS3RECOMP_SPU_CHANNEL_INLINE`, with no
-  runtime call and no register store and reload around it.
+  runtime call and no register store and reload around it. **Not recommended**: it measured slower
+  (below). The registers it leaves dirty are stored at the next call instead.
+- `lean-calls`: a direct call stores and re-reads only the registers its callee names, and those of
+  everything the callee can call or branch to, instead of every dirty and live one. If the callee
+  can reach an indirect branch with a computed target, a stop or code outside the lift, the call
+  keeps the full store and reload.
 
-Not yet measured in the game.
+**Replay measurements.** These are Mac (M4 Pro) replays of 240 recorded job runs (job I/O
+recordings, 24 each of Main, DepthNormal, Shadow, Other and the material bind job `0x013AB880`, in
+Training and 256-bot Domination). Each replay supplies the recorded entry state, transfer inputs and
+service answers, forces the recorded lost reservations, and uses a deterministic decrementer. Every
+arm reproduced the same transfers and exit state as `v1,const-indirect` in all 240. Mean per job
+against `v1,const-indirect`, Training / Domination:
+
+| Module | `+byte-idioms` arm64 | `+byte-idioms,lean-calls` arm64 | `+byte-idioms` x86-64-v3 (Rosetta) | `+byte-idioms,lean-calls` x86-64-v3 (Rosetta) |
+|---|---|---|---|---|
+| Main `0x01362900` | −2.9% / −2.5% | −2.9% / −2.6% | −4.9% / −4.8% | −4.2% / −5.1% |
+| DepthNormal `0x01378F00` | −3.2% / −2.5% | −3.7% / −3.6% | −4.0% / −3.9% | −7.0% / −5.9% |
+| Shadow `0x01389B00` | −2.1% / −1.7% | −4.2% / −3.8% | −6.9% / −7.1% | −9.6% / −10.2% |
+| Other `0x0139A780` | −3.6% / −3.1% | −4.3% / −4.2% | −4.7% / −4.7% | −6.6% / −6.7% |
+
+`inline-machstat` alone, on three Main recordings: +8% on x86-64-v3 under Rosetta and +0–2% on
+arm64. With `byte-idioms` (`+byte-idioms,inline-machstat`), Main was 14% slower on x86-64-v3 under
+Rosetta across all 48 recordings. Not yet measured in the game.
 
 A/B of `const-indirect` on Windows (RTX 5090 PC, the 2.12 player build at main `15ceffa` with
 the `runtime-v212` pin `ec154993`), with A (`v1`, the default then) and B
