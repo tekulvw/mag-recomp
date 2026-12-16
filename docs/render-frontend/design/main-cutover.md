@@ -109,12 +109,13 @@ Every output of a skipped job has a consumer, and each must be satisfied:
 
 | Output | Consumer | How it is satisfied |
 |---|---|---|
-| Command-ring segments for the pass, with progress markers, terminal render state and the continuation | the RSX consumer, which reaches them through the shared ring | The terminal writers (`TerminalJob`/`TerminalWriter`, `EmptyPassWriter`) write the pass's minimal segment on the host through the host terminal I/O table (#499). Its ring hand-off arms at the terminal header, so the native packet is committed into the reserved position when the FIFO reaches it. |
-| Writer publication: put word, writer slot, epoch, next-writer record | the next run in the ring, and the PPU's ring-space accounting | The same writers, in ring order. A pass's terminal is written only once the run before it in the ring has published. The writer's "waiting" state retries off the PPU thread. |
-| Progress semaphores (offset and ring generation) | RSX waits and ring-space readers | written by the terminal, with the generation rules of [shadow-pass.md](../behavior/shadow-pass.md#command-output) |
+| The pass's command stream in the shared ring: one contiguous stream from the run's cursor, an opening progress marker, a marker about every 32 KiB, a wrap marker and jump to the ring start when less than a chunk's room is left, and a 128-byte terminal chunk (no continuation jump) | the RSX consumer | A 2.12 stream terminal writer emits the pass's minimal stream: the opening marker, any reports, and the terminal chunk. It goes through the host terminal I/O table (#499) and arms the ring hand-off at the terminal, so the native packet is committed into the reserved position when the FIFO reaches it. The existing writers model the v1.0 contract (segment descriptors, continuations, per-slot semaphores) and are not used for 2.12 ([material-flush-job-v212.md](../behavior/material-flush-job-v212.md)). |
+| Publication: put writes after the stream they cover; then the run's own fence slot (`put\|2`), the job-chain wake, the epoch word and the 16-byte writer-state record | the RSX consumer (put), the next writer (fence table, epoch, state) and the code that builds the next run's root input | The 2.12 terminal writer, in the recorded order. A pass waits until every earlier fence slot is done before it publishes, off the PPU thread. |
+| Progress semaphore `0x480` (ring offset and 2-bit generation), shared by every run | RSX waits and ring-space readers | written by the terminal with the recorded generation rule |
 | Draws, from the flush job and its children | the pass's render targets, which later passes read | the native packet, drawn into the same targets (imported surface images) at the reserved position |
-| Child jobs (material binding, Edge geometry for the pass's items) | nothing outside the pass | not created; their work is in the native draw |
-| Report clears and reports (DepthNormal) | the game's visibility next update | native occlusion queries, with results written where the original reports land, only once the GPU completes. Until that exists, DepthNormal is not owned. |
+| Child jobs (material binding, Edge geometry), created into a shared 1,024-slot descriptor pool and job list that later runs of the update continue | the pool and job-list position read by later runs | not created; an owned pass adds no children, so the pool count and list position carry over unchanged to later runs |
+| Reports: DepthNormal's per-item report clears and reports and its final report pair; Main's final report pair | the game's visibility next update, and readers of the final pair | native occlusion queries for DepthNormal, with results written where the original reports land once the GPU completes; Main's final pair written by its terminal. Until native queries exist, DepthNormal is not owned. |
+| Main's two end-of-run counters and DepthNormal's update of its job-chain record (root input `+0x48`) | readers not yet identified | reproduced exactly by the terminal writer; their readers are identified before the pass is owned in a player build |
 | Terminal render state | the original passes after it | written by the terminal ([main-finish.md](../behavior/main-finish.md)) |
 | Job completion | the PPU's waits on the pass (barriers, joins, job return to the pool) | "Completion and waits" below |
 
@@ -195,7 +196,8 @@ A stage becomes a lab default only after its exit holds, and a player default on
    - the remaining producers (lighting, fog, quincunx, downsample).
 4. **Game-side worker owner.** Create the scene worker on the borrowed Vulkan device, reserve and
    commit, and drain receipts off the FIFO thread.
-5. **The host terminal.** The host terminal I/O table (#499) built into the adapter, with the ring
+5. **The host terminal.** A 2.12 stream terminal writer from the recorded contract, over the host
+   terminal I/O table (#499) built into the adapter, with the ring
    hand-off's consume callback committing the reserved position.
 6. **Native occlusion reports** for DepthNormal.
 7. **Removal accounting events.**
@@ -210,11 +212,15 @@ A stage becomes a lab default only after its exit holds, and a player default on
   - the candidate seams.
 - **Submission return value.** A trace that records the submit's return value and the waits that
   follow it in an update.
-- **Material flush job-I/O recordings** (taken; Training and Domination). They give:
-  - Main's and DepthNormal's root input;
-  - the terminal and publication words;
-  - the report writes;
-  - which inputs each job reads.
+- **Material flush job-I/O recordings.** Analysed in
+  [material-flush-job-v212.md](../behavior/material-flush-job-v212.md): the root input, the stream and
+  publication contract, reports, children and inputs, for Training and Domination. In each update the
+  runs go Depth, Other, Shadow cascade 0, Shadow cascade 1, Main, each with its own fence slot.
+- **Where a run's cursor and epoch come from.** Each run's root input already holds its cursor and
+  epoch, which follow the previous writer's end. Which code fills them in (the PPU at submission, or the
+  job chain when the run starts) decides where a skipped pass's terminal must begin. It also shows that
+  the next update's first run still gets a valid writer state after an owned Main. The seam trace's
+  submission records, together with the recorded root inputs, answer this.
 
 ## Appendix: the job-level proving step
 
