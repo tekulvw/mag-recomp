@@ -96,9 +96,9 @@ constexpr MagRenderCohortSeams mag_render_cohort_seams_v212{
 };
 
 #if defined(MAG_RETAIL_V212) && MAG_RETAIL_V212
-constexpr const MagRenderCohortSeams& mag_render_cohort_seams = mag_render_cohort_seams_v212;
+inline constexpr const MagRenderCohortSeams& mag_render_cohort_seams = mag_render_cohort_seams_v212;
 #else
-constexpr const MagRenderCohortSeams& mag_render_cohort_seams = mag_render_cohort_seams_v1;
+inline constexpr const MagRenderCohortSeams& mag_render_cohort_seams = mag_render_cohort_seams_v1;
 #endif
 
 // True when `lr` is one of a seam's nonzero return addresses.
