@@ -5,6 +5,7 @@
 #include "mag_render_scene_validate.h"
 #include "mag_render_stencil_validate.h"
 #include "mag_render_image_validate.h"
+#include "mag_render_occlusion.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -533,4 +534,24 @@ int mag_native_scene_validate_v5(const mag_native_scene_v5 *v5,const mag_native_
  uint32_t draws=0;for(uint32_t i=0;i<s->pass_count;++i){if(s->passes[i].draw_count>MAG_NATIVE_SCENE_MAX_DRAWS-draws)return MAG_NATIVE_INVALID;draws+=s->passes[i].draw_count;}
  if(v5->bounds_count&&(v5->bounds_count!=draws||!v5->bounds))return MAG_NATIVE_INVALID;
  return scene_validate_extended(&v4->base,registry->base->base,usage,v4,registry->base,v5,registry);
+}
+
+int mag_native_occlusion_validate(const mag_native_scene *scene,const mag_native_occlusion_query *queries,
+                                  uint32_t query_count,uint32_t flags){
+    if(!scene||!queries||!query_count||query_count>MAG_NATIVE_MAX_OCCLUSION_QUERIES||
+       (flags&~MAG_NATIVE_OCCLUSION_PRECISE)||(scene->pass_count&&!scene->passes))return MAG_NATIVE_INVALID;
+    unsigned char used[MAG_NATIVE_MAX_OCCLUSION_QUERIES/8u];
+    memset(used,0,sizeof(used));
+    uint32_t pass=0;uint64_t after=0;
+    for(uint32_t i=0;i<query_count;++i){
+        const mag_native_occlusion_query *q=&queries[i];
+        if(q->pass>=scene->pass_count)return MAG_NATIVE_INVALID;
+        uint64_t end=(uint64_t)q->first_draw+q->draw_count;
+        if(end>scene->passes[q->pass].draw_count)return MAG_NATIVE_INVALID;
+        if(i&&(q->pass<pass||(q->pass==pass&&q->first_draw<after)))return MAG_NATIVE_INVALID;
+        pass=q->pass;after=end;
+        if(q->slot>=query_count||(used[q->slot/8u]&(1u<<(q->slot%8u))))return MAG_NATIVE_INVALID;
+        used[q->slot/8u]|=(unsigned char)(1u<<(q->slot%8u));
+    }
+    return MAG_NATIVE_OK;
 }

@@ -43,6 +43,10 @@ pub struct HostOwnerV2 {
 pub const FEATURE_BC: u64 = 1;
 pub const FEATURE_ANISOTROPY: u64 = 2;
 pub const FEATURE_DEPTH_BOUNDS: u64 = 4;
+/// Vulkan occlusionQueryPrecise is enabled: exact occlusion sample counts.
+/// Known but not enabled records that precise occlusion queries are refused.
+pub const FEATURE_OCCLUSION_PRECISE: u64 = 8;
+pub const FEATURE_ALL: u64 = 15;
 unsafe extern "C" {
     fn mag_native_create_v2(owner: *const HostOwnerV2, out: *mut *mut c_void) -> i32;
     fn mag_native_owner_v2_layout(out: *mut u32, words: u32) -> i32;
@@ -88,16 +92,17 @@ impl NativeContext {
             FEATURE_BC as u32,
             FEATURE_ANISOTROPY as u32,
             FEATURE_DEPTH_BOUNDS as u32,
+            FEATURE_OCCLUSION_PRECISE as u32,
         ];
-        let mut actual = [0; 8];
-        let status = unsafe { mag_native_owner_v2_layout(actual.as_mut_ptr(), 8) };
+        let mut actual = [0; 9];
+        let status = unsafe { mag_native_owner_v2_layout(actual.as_mut_ptr(), 9) };
         if status != 0 {
             return Err(status);
         }
         if actual != expected
             || owner.abi_version != 2
             || owner.struct_size as usize != size_of::<HostOwnerV2>()
-            || owner.known_features & !7 != 0
+            || owner.known_features & !FEATURE_ALL != 0
             || owner.enabled_features & !owner.known_features != 0
         {
             return Err(-1);

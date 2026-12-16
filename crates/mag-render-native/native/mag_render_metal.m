@@ -458,7 +458,9 @@ static const mag_native_ops metal_ops = {
     metal_pooled_abandon_scene_reservation,
     metal_pooled_buffer_write,
     metal_pooled_scene_chunk_stats,
-    metal_pooled_memory_stats};
+    metal_pooled_memory_stats,
+    NULL, /* submit_scene_v6: occlusion queries not implemented yet */
+    NULL};
 int mag_native_metal_create(const MagRenderHostOwner *owner,mag_native_device **out) {
     if (!owner || !out || owner->backend!=MAG_RENDER_HOST_METAL) return MAG_NATIVE_INVALID;
     *out=NULL;int status=owner->retain(owner->userdata,owner->lifetime);

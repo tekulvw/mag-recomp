@@ -291,6 +291,21 @@ physical Vulkan format support does not itself authorize BC compression or aniso
 metadata does not create a device or enable additional features. The SDK bridge is restricted to
 borrowing lifetime/ordering metadata; rendering commands belong to the frontend.
 
+Packet ABI4 (`MagRenderScenePacketV4Desc`, the `_v4` worker entries) adds an opt-in occlusion
+query set to an ABI3 packet. A query brackets a draw range of one pass with a caller-chosen result
+slot; queries are sorted, never overlap, and their slots are exactly `0..query_count`.
+`MAG_RENDER_PACKET_QUERY_PRECISE` asks for exact sample counts. The native scene V6
+(`mag_render_occlusion.h`) records each query around its draws and resolves every slot into
+host-visible memory at the end of the submission, so nothing waits in the submit path. The counts
+are read once the submission is terminal: its receipt then carries `MAG_RENDER_CLIENT_QUERY_RESULTS`
+and `mag_render_client_worker_take_query_results` returns one plain sample count per slot
+(`MAG_RENDER_CLIENT_QUERY_LOST` when they could not be read). A backend without query support
+refuses the whole packet before any queue effect. On Vulkan, exact counts also need the owner fact
+`MAG_RENDER_HOST_FEATURE_OCCLUSION_PRECISE` (the device's enabled `occlusionQueryPrecise`); known
+but not enabled refuses precise queries. `mag_render::occlusion::write_rsx_report` formats a count
+as the public 16-byte RSX report record through a caller-supplied writer. Nothing connects any of
+this to the game yet.
+
 Current capability limits are explicit: original image/frame import is connected only on Metal;
 Metal host-uploaded D32 textures need a staging path; D3D12 cannot expose a cube face as a plain
 Texture2D view without an additional copy. Unsupported viewport, view, sampler or format cases

@@ -1,7 +1,7 @@
 #include "../../../src/mag_render_scene_packet.h"
 #include <cstddef>
 #include <stddef.h>
-#include "mag_render_imported_image.h"
+#include "mag_render_occlusion.h"
 static_assert(MAG_NATIVE_PROGRAM_STORED_DEPTH_AUX == MAG_RENDER_PROGRAM_STORED_DEPTH_AUX,"aux flag must match both public boundaries");
 // The handed-over packet owner record matches the Rust PacketOwner (repr(C)).
 static_assert(sizeof(MagRenderPacketOwner) == 8 + 2 * sizeof(void *) &&
@@ -285,7 +285,8 @@ extern "C" int mag_native_owner_v2_layout(uint32_t *out, uint32_t words) {
                                  offsetof(MagRenderHostOwnerV2, enabled_features),
                                  uint32_t(MAG_RENDER_HOST_FEATURE_BC),
                                  uint32_t(MAG_RENDER_HOST_FEATURE_ANISOTROPY),
-                                 uint32_t(MAG_RENDER_HOST_FEATURE_DEPTH_BOUNDS)};
+                                 uint32_t(MAG_RENDER_HOST_FEATURE_DEPTH_BOUNDS),
+                                 uint32_t(MAG_RENDER_HOST_FEATURE_OCCLUSION_PRECISE)};
     if (!out || words != sizeof(expected) / sizeof(expected[0]))
         return -1;
     for (uint32_t i = 0; i < words; ++i) {
@@ -311,4 +312,34 @@ extern "C" int mag_native_packet_import_layout(uint32_t *out,uint32_t words){
  const uint32_t expected[]={sizeof(MagRenderPacketImageRequirement),alignof(MagRenderPacketImageRequirement),offsetof(MagRenderPacketImageRequirement,image),offsetof(MagRenderPacketImageRequirement,required_initialized_planes),offsetof(MagRenderPacketImageRequirement,source_key),sizeof(MagRenderPacketImageBinding),alignof(MagRenderPacketImageBinding),offsetof(MagRenderPacketImageBinding,image),offsetof(MagRenderPacketImageBinding,reserved),offsetof(MagRenderPacketImageBinding,source_key),offsetof(MagRenderPacketImageBinding,host),offsetof(MagRenderPacketImageBinding,validate_planes),MAG_RENDER_PROGRAM_STORED_DEPTH_AUX};
  if(!out||words!=sizeof(expected)/sizeof(expected[0]))return -1;
  for(uint32_t i=0;i<words;++i){out[i]=expected[i];}return 0;
+}
+
+static_assert(MAG_RENDER_PACKET_QUERY_PRECISE == MAG_NATIVE_OCCLUSION_PRECISE &&
+                  MAG_RENDER_PACKET_MAX_OCCLUSION_QUERIES == MAG_NATIVE_MAX_OCCLUSION_QUERIES &&
+                  sizeof(MagRenderPacketOcclusionQuery) == sizeof(mag_native_occlusion_query),
+              "packet and native occlusion queries must match");
+extern "C" int mag_native_packet_v4_layout(uint32_t *out, uint32_t words) {
+    const uint32_t expected[] = {sizeof(MagRenderPacketOcclusionQuery),
+                                 alignof(MagRenderPacketOcclusionQuery),
+                                 offsetof(MagRenderPacketOcclusionQuery, pass),
+                                 offsetof(MagRenderPacketOcclusionQuery, first_draw),
+                                 offsetof(MagRenderPacketOcclusionQuery, draw_count),
+                                 offsetof(MagRenderPacketOcclusionQuery, slot),
+                                 sizeof(MagRenderScenePacketV4Desc),
+                                 alignof(MagRenderScenePacketV4Desc),
+                                 offsetof(MagRenderScenePacketV4Desc, abi_version),
+                                 offsetof(MagRenderScenePacketV4Desc, struct_size),
+                                 offsetof(MagRenderScenePacketV4Desc, base),
+                                 offsetof(MagRenderScenePacketV4Desc, queries),
+                                 offsetof(MagRenderScenePacketV4Desc, query_count),
+                                 offsetof(MagRenderScenePacketV4Desc, query_flags),
+                                 MAG_RENDER_PACKET_QUERY_PRECISE,
+                                 MAG_RENDER_PACKET_MAX_OCCLUSION_QUERIES,
+                                 MAG_RENDER_CLIENT_QUERY_RESULTS,
+                                 MAG_RENDER_CLIENT_QUERY_LOST};
+    if (!out || words != sizeof(expected) / sizeof(expected[0]))
+        return -1;
+    for (uint32_t i = 0; i < words; ++i)
+        out[i] = expected[i];
+    return 0;
 }

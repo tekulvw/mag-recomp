@@ -80,6 +80,12 @@ unsafe extern "C" {
         out: *mut Pipeline,
     ) -> i32;
     fn mag_native_submit_batch(context: *mut c_void, batch: *const Batch, out: *mut Ticket) -> i32;
+    fn mag_native_scene_query_results(
+        context: *mut c_void,
+        ticket: Ticket,
+        out: *mut u64,
+        count: u32,
+    ) -> i32;
 }
 #[derive(Clone, Copy)]
 /// Logical live submission bytes including optional diagnostic staging.
@@ -101,7 +107,13 @@ struct Pending {
     rust: SubmissionTicket,
     buffers: Vec<Buffer>,
     readback: Option<(Buffer, usize)>,
+    /// Occlusion query slots of a V6 scene submission (0: none).
+    queries: u32,
 }
+/// One submission's slot-ordered occlusion counts, or the native read error.
+type QueryCounts = Result<Vec<u64>, i32>;
+/// Occlusion counts of terminal submissions not yet taken, oldest first.
+const HELD_QUERY_RESULTS: usize = 16;
 struct Completed {
     rust: SubmissionTicket,
     readback: Buffer,
@@ -116,6 +128,13 @@ pub struct BatchDevice<'owner> {
     pending: Vec<Pending>,
     completed: VecDeque<Completed>,
     ready: VecDeque<BackendEvent>,
+    /// Occlusion counts read at each queried submission's terminal event
+    /// (`Err`: the native read failed), until taken by ticket.
+    query_results: std::cell::RefCell<VecDeque<(SubmissionTicket, QueryCounts)>>,
+    /// Test hook: read occlusion counts from a CPU recording owner instead.
+    #[cfg(test)]
+    pub(crate) query_reader:
+        Option<unsafe extern "C" fn(*mut c_void, Ticket, *mut u64, u32) -> i32>,
     resident: std::cell::RefCell<scene_buffer_cache::Cache>,
     arenas: std::cell::RefCell<scene_arena_pool::Pool>,
     _owner: PhantomData<&'owner mut NativeContext>,
@@ -180,6 +199,9 @@ impl<'owner> BatchDevice<'owner> {
             pending,
             completed,
             ready,
+            query_results: std::cell::RefCell::new(VecDeque::new()),
+            #[cfg(test)]
+            query_reader: None,
             // Only scene devices keep resident immutable uploads, and only
             // when explicitly enabled; zero capacity is the inert default.
             resident: std::cell::RefCell::new(
@@ -383,6 +405,45 @@ impl BatchDevice<'_> {
         let mut out = Buffer::default();
         let status = unsafe { self.api.buffer_create.unwrap()(self.api.device, &desc, &mut out) };
         if status == 0 { Ok(out) } else { Err(status) }
+    }
+    /// The native occlusion counts of a terminal V6 submission, read once
+    /// right after its terminal event (the GPU already resolved them into
+    /// host-visible memory; nothing waits here).
+    fn read_query_results(&self, native: Ticket, count: u32) -> Result<Vec<u64>, i32> {
+        let mut counts = Vec::new();
+        counts.try_reserve_exact(count as usize).map_err(|_| -5)?;
+        counts.resize(count as usize, 0);
+        #[cfg(test)]
+        let read = self.query_reader.unwrap_or(mag_native_scene_query_results);
+        #[cfg(not(test))]
+        let read = mag_native_scene_query_results;
+        let status = unsafe { read(self.api.device, native, counts.as_mut_ptr(), count) };
+        if status == 0 { Ok(counts) } else { Err(status) }
+    }
+    fn hold_query_results(&mut self, ticket: SubmissionTicket, counts: Result<Vec<u64>, i32>) {
+        let held = self.query_results.get_mut();
+        if held.len() == HELD_QUERY_RESULTS {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static DROPPED: AtomicU64 = AtomicU64::new(0);
+            let dropped = DROPPED.fetch_add(1, Ordering::Relaxed) + 1;
+            let (old, _) = held.pop_front().unwrap();
+            eprintln!(
+                "[mag native occlusion] dropped untaken query results submission={} dropped={dropped}",
+                old.submission_id
+            );
+        }
+        held.push_back((ticket, counts));
+    }
+    /// Take the occlusion counts read at `ticket`'s terminal event: None when
+    /// it had no queries, failed, is not terminal yet, or they were taken or
+    /// dropped; `Err` when the native read failed.
+    pub(crate) fn take_query_results(
+        &self,
+        ticket: SubmissionTicket,
+    ) -> Option<Result<Vec<u64>, i32>> {
+        let mut held = self.query_results.borrow_mut();
+        let index = held.iter().position(|(t, _)| *t == ticket)?;
+        held.remove(index).map(|(_, counts)| counts)
     }
     /// Final diagnostic readback only. No output is CPU-readable until actual
     /// terminal polling has completed every compute and draw consumer.
@@ -661,6 +722,7 @@ impl RenderDevice for BatchDevice<'_> {
             rust,
             buffers,
             readback,
+            queries: 0,
         });
         if status == 0 && native.device_generation == self.generation && native.submission_id != 0 {
             SubmitDisposition::Accepted
@@ -741,6 +803,10 @@ impl RenderDevice for BatchDevice<'_> {
                     length,
                     succeeded: event.succeeded == 1,
                 });
+            }
+            if pending.queries != 0 && event.succeeded == 1 {
+                let counts = self.read_query_results(event.ticket, pending.queries);
+                self.hold_query_results(pending.rust, counts);
             }
             self.ready.push_back(BackendEvent::Terminal {
                 ticket: pending.rust,

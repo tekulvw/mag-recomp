@@ -750,3 +750,67 @@ fn bgra_target_preserves_declared_format_and_requires_matching_pipeline() {
         Err(SceneError::InvalidBindings)
     ));
 }
+#[test]
+fn occlusion_queries_reach_the_commands_and_bad_sets_are_refused() {
+    use mag_render::occlusion::{OcclusionError, OcclusionQuery, QUERY_PRECISE};
+    let (mut s, v, i) = builder();
+    let c = s
+        .image(ImageDesc {
+            width: 8,
+            height: 8,
+            format: ImageFormat::Rgba8,
+        })
+        .unwrap();
+    let d = s
+        .image(ImageDesc {
+            width: 8,
+            height: 8,
+            format: ImageFormat::Depth32,
+        })
+        .unwrap();
+    let mut first = pass(c, d, v, i);
+    first.draws.push(draw(v, i));
+    let values = s.render_pass(first).unwrap();
+    let q = |first_draw, draw_count, slot| OcclusionQuery {
+        pass: 0,
+        first_draw,
+        draw_count,
+        slot,
+    };
+    assert_eq!(
+        s.occlusion_queries(vec![q(1, 2, 0)], 0),
+        Err(SceneError::Occlusion(OcclusionError::Range { index: 0 }))
+    );
+    assert_eq!(
+        s.occlusion_queries(vec![q(0, 1, 1), q(1, 1, 1)], 0),
+        Err(SceneError::Occlusion(OcclusionError::Slot { index: 1 }))
+    );
+    s.occlusion_queries(vec![q(0, 1, 1), q(1, 1, 0)], QUERY_PRECISE)
+        .unwrap();
+    s.output(values[0], false).unwrap();
+    let (commands, _) = s.prepare(&Catalog).unwrap().into_submission();
+    let set = commands.occlusion().unwrap();
+    assert!(set.precise());
+    assert_eq!(set.queries(), &[q(0, 1, 1), q(1, 1, 0)]);
+}
+#[test]
+fn a_scene_without_queries_has_no_query_set() {
+    let (mut s, v, i) = builder();
+    let c = s
+        .image(ImageDesc {
+            width: 8,
+            height: 8,
+            format: ImageFormat::Rgba8,
+        })
+        .unwrap();
+    let d = s
+        .image(ImageDesc {
+            width: 8,
+            height: 8,
+            format: ImageFormat::Depth32,
+        })
+        .unwrap();
+    let values = s.render_pass(pass(c, d, v, i)).unwrap();
+    s.output(values[0], false).unwrap();
+    assert!(s.prepare(&Catalog).unwrap().occlusion().is_none());
+}

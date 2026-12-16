@@ -652,3 +652,55 @@ pub struct ImageBinding {
 
 /// Program.reserved flags: checked compiler-injected Metal stored-depth input.
 pub const PROGRAM_STORED_DEPTH_AUX: u32 = 1;
+
+/// One occlusion query of an ABI4 packet: the samples that pass the depth and
+/// stencil tests over draws `first_draw .. first_draw + draw_count` of pass
+/// `pass` (packet-local indices) are counted and delivered in result slot
+/// `slot`. A zero `draw_count` brackets no draw and counts zero.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OcclusionQuery {
+    pub pass: u32,
+    pub first_draw: u32,
+    pub draw_count: u32,
+    pub slot: u32,
+}
+/// DescV4.query_flags: every count must be exact (a precise sample count, not
+/// only zero versus nonzero). Backends that cannot count exactly refuse it.
+pub const QUERY_PRECISE: u32 = 1;
+/// Most queries in one packet: one per draw at most.
+pub const MAX_OCCLUSION_QUERIES: u32 = 16384;
+/// ABI4 adds a packet-wide occlusion query set to ABI3. Queries are sorted by
+/// pass and first draw and never overlap; their slots are exactly
+/// `0 .. query_count`. A zero `query_count` (with zero flags and a null table)
+/// is the ABI3 packet. Results arrive with the submission's terminal receipt.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DescV4 {
+    pub abi_version: u32,
+    pub struct_size: u32,
+    pub base: DescV3,
+    pub queries: *const OcclusionQuery,
+    pub query_count: u32,
+    pub query_flags: u32,
+}
+pub fn v4_layout() -> Vec<u32> {
+    vec![
+        size_of::<OcclusionQuery>() as u32,
+        align_of::<OcclusionQuery>() as u32,
+        offset_of!(OcclusionQuery, pass) as u32,
+        offset_of!(OcclusionQuery, first_draw) as u32,
+        offset_of!(OcclusionQuery, draw_count) as u32,
+        offset_of!(OcclusionQuery, slot) as u32,
+        size_of::<DescV4>() as u32,
+        align_of::<DescV4>() as u32,
+        offset_of!(DescV4, abi_version) as u32,
+        offset_of!(DescV4, struct_size) as u32,
+        offset_of!(DescV4, base) as u32,
+        offset_of!(DescV4, queries) as u32,
+        offset_of!(DescV4, query_count) as u32,
+        offset_of!(DescV4, query_flags) as u32,
+        QUERY_PRECISE,
+        MAX_OCCLUSION_QUERIES,
+    ]
+}

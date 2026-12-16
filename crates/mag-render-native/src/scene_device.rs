@@ -667,6 +667,14 @@ impl SceneDevice<'_> {
     pub fn readback(&self, ticket: SubmissionTicket) -> Result<Vec<u8>, i32> {
         self.inner.readback(ticket)
     }
+    /// The occlusion counts of a terminal submission with queries (see
+    /// BatchDevice::take_query_results).
+    pub(crate) fn take_query_results(
+        &self,
+        ticket: SubmissionTicket,
+    ) -> Option<Result<Vec<u64>, i32>> {
+        self.inner.take_query_results(ticket)
+    }
     fn allocate_scene(
         &self,
         commands: &scene::SceneCommands,
@@ -1139,6 +1147,7 @@ impl RenderDevice for SceneDevice<'_> {
             rust,
             buffers,
             readback,
+            queries: commands.occlusion().map_or(0, |q| q.slots() as u32),
         });
         if status == 0
             && native.device_generation == self.inner.generation

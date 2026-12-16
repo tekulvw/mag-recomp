@@ -8,6 +8,7 @@
 #include "mag_render_scene_extended.h"
 #include "mag_render_stencil.h"
 #include "mag_render_imported_image.h"
+#include "mag_render_occlusion.h"
 typedef struct mag_native_ops {
     int (*caps)(void *, mag_native_caps_desc *);
     int (*buffer_create)(void *, mag_native_buffer, const mag_native_buffer_desc *, mag_native_buffer *);
@@ -44,6 +45,10 @@ typedef struct mag_native_ops {
     int (*scene_chunk_stats)(void *, uint64_t *, uint32_t);
     /* Optional diagnostic; NULL reports UNSUPPORTED. */
     int (*memory_stats)(void *, uint64_t *, uint32_t);
+    /* Optional occlusion queries (mag_render_occlusion.h); NULL reports
+     * UNSUPPORTED, so a V6 scene is refused before any queue effect. */
+    int (*submit_scene_v6)(void *,const mag_native_scene_v6 *,const mag_native_image *,const MagRenderHostFrame *,mag_native_ticket *);
+    int (*scene_query_results)(void *,mag_native_ticket,uint64_t *,uint32_t);
 } mag_native_ops;
 mag_native_device *mag_native_wrap(const mag_native_ops *, void *);
 int mag_native_close(mag_native_device *);

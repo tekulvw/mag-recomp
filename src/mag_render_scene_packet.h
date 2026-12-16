@@ -338,6 +338,47 @@ int mag_render_client_worker_submit_scene_subgraph_imported_v3_owned(uint64_t,co
  * imported packet without validating it; the worker validates it once, at
  * admission, which the caller still waits for. A refused packet is refused
  * before any effect, as before. */
+/* ABI4 (abi_version 4) adds one opt-in occlusion query set to an ABI3 packet.
+ * A query brackets draws first_draw..first_draw+draw_count-1 of pass `pass`
+ * (packet-local) and counts the samples that pass the depth and stencil tests
+ * over them; zero draws count zero. Queries are sorted by pass, then first
+ * draw, and never overlap; slots are exactly 0..query_count-1. QUERY_PRECISE
+ * asks for exact counts: a backend that cannot count exactly refuses the
+ * packet (-2) before any queue effect (Vulkan without an enabled
+ * MAG_RENDER_HOST_FEATURE_OCCLUSION_PRECISE). Without it a count is only zero
+ * versus nonzero. query_count 0 (null table, zero flags) is the ABI3 packet.
+ * Results are resolved on the GPU into host-visible memory and read only after
+ * the submission is terminal: nothing waits in the submit path. */
+#define MAG_RENDER_PACKET_QUERY_PRECISE 1u
+#define MAG_RENDER_PACKET_MAX_OCCLUSION_QUERIES 16384u
+typedef struct MagRenderPacketOcclusionQuery {
+    uint32_t pass, first_draw, draw_count, slot;
+} MagRenderPacketOcclusionQuery;
+typedef struct MagRenderScenePacketV4Desc {
+    uint32_t abi_version, struct_size; /* 4, sizeof(MagRenderScenePacketV4Desc) */
+    MagRenderScenePacketV3Desc base;
+    const MagRenderPacketOcclusionQuery *queries;
+    uint32_t query_count, query_flags;
+} MagRenderScenePacketV4Desc;
+/* The ABI3 worker entries above, for ABI4 packets. Status meanings, imports,
+ * positions and handover are those of the matching ABI3 entry. */
+int mag_render_client_worker_submit_scene_v4(uint64_t,const MagRenderScenePacketV4Desc*,MagRenderClientReceipt*);
+int mag_render_client_worker_prepare_scene_imported_v4(uint64_t,const MagRenderScenePacketV4Desc*,const MagRenderPacketImageRequirement*,uint32_t,MagRenderSceneAdmission*);
+int mag_render_client_worker_prepare_scene_imported_v4_owned(uint64_t,const MagRenderScenePacketV4Desc*,const MagRenderPacketImageRequirement*,uint32_t,const MagRenderPacketOwner*,MagRenderSceneAdmission*);
+int mag_render_client_worker_submit_scene_subgraph_imported_v4(uint64_t,const MagRenderScenePacketV4Desc*,const MagRenderPacketImageRequirement*,uint32_t,const MagRenderPacketImageBinding*,uint32_t,MagRenderClientReceipt*);
+int mag_render_client_worker_submit_scene_subgraph_imported_v4_owned(uint64_t,const MagRenderScenePacketV4Desc*,const MagRenderPacketImageRequirement*,uint32_t,const MagRenderPacketImageBinding*,uint32_t,const MagRenderPacketOwner*,MagRenderClientReceipt*);
+int mag_render_client_worker_submit_scene_subgraph_imported_v4_at(uint64_t,const MagRenderScenePacketV4Desc*,const MagRenderPacketImageRequirement*,uint32_t,const MagRenderPacketImageBinding*,uint32_t,uint64_t,MagRenderClientReceipt*);
+/* Query results travel with the terminal receipt: a succeeded receipt of a
+ * packet with queries carries MAG_RENDER_CLIENT_QUERY_RESULTS, and its counts
+ * (one uint64_t sample count per slot, in slot order) are then taken once by
+ * the receipt's ticket. A terminal receipt whose counts could not be read
+ * carries MAG_RENDER_CLIENT_QUERY_LOST instead; a failed one carries neither.
+ * Returns 0 and the counts; -4 none held for this ticket (not terminal yet,
+ * no queries, already taken, or dropped: at most 16 sets wait, oldest dropped
+ * first, each drop logged); -1 when capacity is too small (*count is set to the
+ * slot count and the set stays held). Never waits and never reaches the
+ * worker's actor. */
+int mag_render_client_worker_take_query_results(uint64_t worker,uint64_t ticket,uint64_t *samples,uint32_t capacity,uint32_t *count);
 /* Uses the SAME persistent worker/session/SceneDevice and genuine ticket path.
  * Negative is definitely uncommitted; caller owns early frame cancellation.
  * Positive indeterminate must not be replayed. Physical present remains separate.

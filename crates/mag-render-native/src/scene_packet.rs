@@ -486,6 +486,14 @@ pub struct ScenePacket {
     pub passes: Vec<PacketPass>,
     pub items: Vec<raw::Item>,
     pub output: u32,
+    /// ABI4 occlusion query set (None for ABI1-3 packets and empty sets).
+    pub queries: Option<PacketQueries>,
+}
+/// An ABI4 packet's occlusion queries, as copied (validated with the packet).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PacketQueries {
+    pub queries: Vec<raw::OcclusionQuery>,
+    pub flags: u32,
 }
 /// Failure-only private runtime evidence. Status values/admission remain exact;
 /// neither shader bytes nor resource payloads are printed. One process emits
@@ -570,6 +578,71 @@ impl ScenePacket {
     /// full-write flags require concrete producer coverage qualification.
     pub unsafe fn copy_v3(d: &raw::DescV3, max_draws: usize, max_bytes: u64) -> Result<Self, i32> {
         unsafe { Self::copy_v3_with(d, max_draws, max_bytes, None, true) }
+    }
+    /// # Safety
+    /// All V4/V3/V2 ranges, including the query table, remain readable through
+    /// the synchronous copy.
+    pub unsafe fn copy_v4(d: &raw::DescV4, max_draws: usize, max_bytes: u64) -> Result<Self, i32> {
+        unsafe { Self::copy_imported_v4_with(d, &[], max_draws, max_bytes, None, true) }
+    }
+    /// The ABI4 header and query table, copied. An empty set is the ABI3 packet.
+    /// # Safety
+    /// `d.queries` is readable for `d.query_count` records.
+    unsafe fn copy_queries(d: &raw::DescV4) -> Result<Option<PacketQueries>, i32> {
+        checked_v4_layout()?;
+        if d.abi_version != 4
+            || d.struct_size as usize != size_of::<raw::DescV4>()
+            || d.query_count > raw::MAX_OCCLUSION_QUERIES
+            || d.query_count == 0 && (d.query_flags != 0 || !d.queries.is_null())
+        {
+            return Err(packet_failure(
+                d.base.base.base.source,
+                "copy/v4",
+                None,
+                (d.abi_version, d.query_count, d.query_flags),
+                -1,
+            ));
+        }
+        if d.query_count == 0 {
+            return Ok(None);
+        }
+        let queries = unsafe { slice(d.queries, d.query_count as usize) }?.to_vec();
+        Ok(Some(PacketQueries {
+            queries,
+            flags: d.query_flags,
+        }))
+    }
+    /// copy_imported_v3_with for an ABI4 packet: the same copy, plus its
+    /// query set, whose table counts against the byte budget.
+    /// # Safety
+    /// Same copy contract as copy_imported_v3_with; the query table is readable.
+    pub unsafe fn copy_imported_v4_with(
+        d: &raw::DescV4,
+        requirements: &[raw::ImageRequirement],
+        max_draws: usize,
+        max_bytes: u64,
+        handoff: Option<&std::sync::Arc<Handoff>>,
+        validate_here: bool,
+    ) -> Result<Self, i32> {
+        let queries = unsafe { Self::copy_queries(d) }?;
+        let table = u64::from(d.query_count) * size_of::<raw::OcclusionQuery>() as u64;
+        let mut packet = unsafe {
+            Self::copy_imported_v3_with(
+                &d.base,
+                requirements,
+                max_draws,
+                max_bytes.checked_sub(table).ok_or(-5)?,
+                handoff,
+                false,
+            )
+        }?;
+        packet.queries = queries;
+        if validate_here {
+            packet.validate(max_draws, max_bytes).map_err(|status| {
+                packet_failure(packet.source, "copy/validate", None, "owned-packet", status)
+            })?;
+        }
+        Ok(packet)
     }
     /// copy_v3, optionally borrowing the large byte ranges of a handed-over
     /// packet instead of copying them, and optionally leaving the owned-packet
@@ -1116,6 +1189,7 @@ impl ScenePacket {
             passes,
             items,
             output: d.output_image,
+            queries: None,
         };
         if validate_here {
             packet.validate(max_draws, max_bytes).map_err(|status| {
@@ -1216,6 +1290,16 @@ impl ScenePacket {
             ($stage:literal, $index:expr, $($reason:tt)*) => {
                 packet_failure(self.source, concat!("validate/", $stage), $index, format_args!($($reason)*), -1)
             };
+        }
+        if let Some(q) = &self.queries {
+            let draws = self
+                .passes
+                .iter()
+                .map(|p| p.draws.len())
+                .collect::<Vec<_>>();
+            if let Err(error) = mag_render::occlusion::validate(&q.queries, q.flags, &draws) {
+                return Err(invalid!("occlusion-queries", None, "{error:?}"));
+            }
         }
         if self.items.len() as u64 != self.intended
             || self.images.get(self.output as usize).is_none()
@@ -2806,6 +2890,13 @@ impl ScenePacket {
                     )
                 })?;
         }
+        if let Some(q) = &self.queries {
+            scene
+                .occlusion_queries(q.queries.clone(), q.flags)
+                .map_err(|error| {
+                    packet_failure(self.source, "scene/occlusion-queries", None, error, -1)
+                })?;
+        }
         scene
             .output(
                 scene
@@ -4364,6 +4455,7 @@ pub(crate) mod packet_tests {
             view_dimensions: vec![Dimension::D2],
             viewports: None,
             stencils: None,
+            queries: None,
             views: vec![raw::ImageView {
                 image: 1,
                 base_mip: 0,
@@ -5549,6 +5641,79 @@ pub(crate) mod packet_tests {
         assert_eq!(compiler.creates, 4);
     }
     #[test]
+    fn v4_copies_the_query_set_and_refuses_bad_tables_and_budgets() {
+        checked_v4_layout().unwrap();
+        let packet = v3_fixture();
+        let draws = packet.passes[0].draws.len() as u32;
+        let q = |first_draw, draw_count, slot| raw::OcclusionQuery {
+            pass: 0,
+            first_draw,
+            draw_count,
+            slot,
+        };
+        let copy = |table: &[raw::OcclusionQuery], flags, bytes| {
+            with_raw_v3(&packet, |base| {
+                let desc = raw::DescV4 {
+                    abi_version: 4,
+                    struct_size: size_of::<raw::DescV4>() as u32,
+                    base: *base,
+                    queries: if table.is_empty() {
+                        std::ptr::null()
+                    } else {
+                        table.as_ptr()
+                    },
+                    query_count: table.len() as u32,
+                    query_flags: flags,
+                };
+                unsafe { ScenePacket::copy_v4(&desc, 32, bytes) }
+            })
+        };
+        let table = [q(0, 0, 1), q(0, draws, 0)];
+        let copied = copy(&table, raw::QUERY_PRECISE, 1 << 20).unwrap();
+        assert_eq!(
+            copied.queries,
+            Some(PacketQueries {
+                queries: table.to_vec(),
+                flags: raw::QUERY_PRECISE,
+            })
+        );
+        // The copied set reaches the prepared scene unchanged.
+        let prepared = copied
+            .prepare(&Catalog(&copied), &[1], 32, 1 << 20)
+            .unwrap();
+        let set = prepared.occlusion().unwrap();
+        assert!(set.precise());
+        assert_eq!(set.queries(), &table);
+        // An empty set is the ABI3 packet.
+        assert_eq!(copy(&[], 0, 1 << 20).unwrap().queries, None);
+        assert_eq!(copy(&[q(0, draws + 1, 0)], 0, 1 << 20).err(), Some(-1));
+        assert_eq!(copy(&[q(0, 0, 1)], 0, 1 << 20).err(), Some(-1));
+        assert_eq!(copy(&[], raw::QUERY_PRECISE, 1 << 20).err(), Some(-1));
+        // The table counts against the byte budget like every other copy.
+        let mut budget = 1u64 << 10;
+        while copy(&[], 0, budget).is_err() {
+            budget *= 2;
+        }
+        while copy(&[], 0, budget - 1).is_ok() {
+            budget -= 1;
+        }
+        assert!(copy(&table, 0, budget).is_err());
+        assert!(copy(&table, 0, budget + 32).is_ok());
+        // A mismatched header is refused.
+        let refused = with_raw_v3(&packet, |base| {
+            let desc = raw::DescV4 {
+                abi_version: 4,
+                struct_size: size_of::<raw::DescV4>() as u32 - 8,
+                base: *base,
+                queries: std::ptr::null(),
+                query_count: 0,
+                query_flags: 0,
+            };
+            unsafe { ScenePacket::copy_v4(&desc, 32, 1 << 20) }.err()
+        });
+        assert_eq!(refused, Some(-1));
+    }
+    #[test]
     fn v3_copies_independent_stencil_without_inventing_depth_clear() {
         checked_v3_layout().unwrap();
         let mut packet = fixture();
@@ -5746,6 +5911,22 @@ pub(crate) mod packet_tests {
     }
 }
 
+fn checked_v4_layout() -> Result<(), i32> {
+    unsafe extern "C" {
+        fn mag_native_packet_v4_layout(out: *mut u32, words: u32) -> i32;
+    }
+    let mut expected = raw::v4_layout();
+    expected.extend([crate::client::QUERY_RESULTS, crate::client::QUERY_LOST]);
+    let mut actual = vec![0; expected.len()];
+    let status = unsafe { mag_native_packet_v4_layout(actual.as_mut_ptr(), actual.len() as u32) };
+    if status != 0 {
+        return Err(status);
+    }
+    if actual != expected {
+        return Err(-1);
+    }
+    Ok(())
+}
 fn checked_v3_layout() -> Result<(), i32> {
     unsafe extern "C" {
         fn mag_native_packet_v3_layout(out: *mut u32, words: u32) -> i32;

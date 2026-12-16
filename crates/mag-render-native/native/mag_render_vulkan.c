@@ -634,7 +634,8 @@ static const mag_native_ops operations = {
     .submit_scene_v3 = reported_submit_scene_v3, .submit_scene_v4 = reported_submit_scene_v4,
     .image_import_certified = reported_image_import_certified, .scene_graphics_create_aux = NULL,
     .submit_scene_v5 = reported_submit_scene_v5, .reserve_scene = reported_reserve_scene, .abandon_scene_reservation = abandon_scene_reservation,
-    .buffer_write = buffer_write, .scene_chunk_stats = NULL, .memory_stats = memory_stats};
+    .buffer_write = buffer_write, .scene_chunk_stats = NULL, .memory_stats = memory_stats,
+    .submit_scene_v6 = NULL, .scene_query_results = NULL};
 /* Opt-in GPU timing. Unavailable timing is said once, never silently absent. */
 static void timing_setup(frontend_vk *c,const MagRenderHostOwner *host){
     const char *timing=getenv("MAG_RENDER_NATIVE_GPU_TIMING");

@@ -777,6 +777,9 @@ struct Worker {
     /// Scene workers: terminal receipts the session already published. The
     /// host poll takes them directly, without the actor or the serial lock.
     outbox: Option<client::Outbox>,
+    /// Scene workers: occlusion counts of terminal receipts, taken by ticket
+    /// the same way (never through the actor).
+    queries: Option<client::QueryStore>,
 }
 impl Worker {
     fn start<D: Driver + 'static, F: FnOnce() -> Result<D, i32> + Send + 'static>(
@@ -1021,6 +1024,7 @@ impl Worker {
                 max_draws,
                 max_bytes,
                 outbox: None,
+                queries: None,
             }),
             other => {
                 let _ = join.join();
@@ -1281,7 +1285,7 @@ pub unsafe extern "C" fn mag_render_client_worker_create_scene_v2(
             let host = *unsafe { checked_ref(owner) }?;
             if host.abi_version != 2
                 || host.struct_size as usize != size_of::<crate::HostOwnerV2>()
-                || host.known_features & !7 != 0
+                || host.known_features & !crate::FEATURE_ALL != 0
                 || host.enabled_features & !host.known_features != 0
             {
                 return Err(-1);
@@ -1338,6 +1342,8 @@ fn start_scene(
         .map_err(|_| -5)?;
     let outbox = client::Outbox::default();
     let session_outbox = Arc::clone(&outbox);
+    let queries = client::QueryStore::default();
+    let session_queries = Arc::clone(&queries);
     let mut worker = Worker::start(
         move || {
             let context = if let Some((known_features, enabled_features)) = pin.1 {
@@ -1373,13 +1379,14 @@ fn start_scene(
                         )
                     })?;
             drop(pin);
-            client::set_session_outbox(session, session_outbox)?;
+            client::set_session_outbox(session, session_outbox, session_queries)?;
             Ok(ClientDriver { session })
         },
         max_draws,
         max_bytes,
     )?;
     worker.outbox = Some(outbox);
+    worker.queries = Some(queries);
     all().lock().map_err(|_| -6)?.insert(id, Arc::new(worker));
     unsafe { *out = id };
     std::mem::forget(reservation);
@@ -1559,6 +1566,53 @@ pub unsafe extern "C" fn mag_render_client_worker_submit_scene_v3(
     input: *const client::scene_packet::raw::DescV3,
     out: *mut client::Receipt,
 ) -> i32 {
+    unsafe { submit_scene_packet(id, PacketPtr::V3(input), out) }
+}
+/// mag_render_client_worker_submit_scene_v3 for an ABI4 packet (with its
+/// occlusion query set).
+/// # Safety
+/// V4 packet, nested tables and receipt storage are valid synchronous ranges.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mag_render_client_worker_submit_scene_v4(
+    id: u64,
+    input: *const client::scene_packet::raw::DescV4,
+    out: *mut client::Receipt,
+) -> i32 {
+    unsafe { submit_scene_packet(id, PacketPtr::V4(input), out) }
+}
+/// A packet entry's input: ABI3, or ABI4 with occlusion queries.
+#[derive(Clone, Copy)]
+enum PacketPtr {
+    V3(*const client::scene_packet::raw::DescV3),
+    V4(*const client::scene_packet::raw::DescV4),
+}
+#[derive(Clone, Copy)]
+enum PacketIn<'a> {
+    V3(&'a client::scene_packet::raw::DescV3),
+    V4(&'a client::scene_packet::raw::DescV4),
+}
+impl PacketPtr {
+    /// # Safety
+    /// A non-null pointer is a readable, aligned record of its version.
+    unsafe fn get<'a>(self) -> Result<PacketIn<'a>, i32> {
+        Ok(match self {
+            PacketPtr::V3(p) => PacketIn::V3(unsafe { checked_ref(p) }?),
+            PacketPtr::V4(p) => PacketIn::V4(unsafe { checked_ref(p) }?),
+        })
+    }
+}
+impl PacketIn<'_> {
+    /// The ABI3 record (the whole packet, or the ABI4 packet's base).
+    fn v3(&self) -> &client::scene_packet::raw::DescV3 {
+        match self {
+            PacketIn::V3(d) => d,
+            PacketIn::V4(d) => &d.base,
+        }
+    }
+}
+/// # Safety
+/// As mag_render_client_worker_submit_scene_v3, for either packet version.
+unsafe fn submit_scene_packet(id: u64, input: PacketPtr, out: *mut client::Receipt) -> i32 {
     if out.is_null() {
         return -1;
     }
@@ -1574,14 +1628,17 @@ pub unsafe extern "C" fn mag_render_client_worker_submit_scene_v3(
         || {
             let worker = get(id)?;
             let _serial = worker.serial.try_lock().map_err(|_| -4)?;
-            let input = unsafe { checked_ref(input) }?;
-            let packet = unsafe {
-                client::scene_packet::ScenePacket::copy_v3(
-                    input,
-                    worker.max_draws as usize,
-                    worker.max_bytes,
-                )
+            let packet_in = unsafe { input.get() }?;
+            let limits = (worker.max_draws as usize, worker.max_bytes);
+            let packet = match packet_in {
+                PacketIn::V3(d) => unsafe {
+                    client::scene_packet::ScenePacket::copy_v3(d, limits.0, limits.1)
+                },
+                PacketIn::V4(d) => unsafe {
+                    client::scene_packet::ScenePacket::copy_v4(d, limits.0, limits.1)
+                },
             }?;
+            let input = packet_in.v3();
             let target = unsafe { TargetPin::copy(input.base.base.target, input.base.base.frame) }?;
             unsafe {
                 (*out).source = packet.source;
@@ -1633,7 +1690,47 @@ pub unsafe extern "C" fn mag_render_client_worker_prepare_scene_imported_v3(
     count: u32,
     out: *mut mag_render_abi::packet::Admission,
 ) -> i32 {
-    unsafe { prepare_imported_v3(id, input, requirements, count, out, None) }
+    unsafe { prepare_imported_v3(id, PacketPtr::V3(input), requirements, count, out, None) }
+}
+/// prepare_scene_imported_v3 for an ABI4 packet.
+/// # Safety
+/// As prepare_scene_imported_v3; the query table is readable too.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mag_render_client_worker_prepare_scene_imported_v4(
+    id: u64,
+    input: *const client::scene_packet::raw::DescV4,
+    requirements: *const mag_render_abi::packet::ImageRequirement,
+    count: u32,
+    out: *mut mag_render_abi::packet::Admission,
+) -> i32 {
+    unsafe { prepare_imported_v3(id, PacketPtr::V4(input), requirements, count, out, None) }
+}
+/// prepare_scene_imported_v3_owned for an ABI4 packet.
+/// # Safety
+/// As prepare_scene_imported_v3_owned; the query table is readable too.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mag_render_client_worker_prepare_scene_imported_v4_owned(
+    id: u64,
+    input: *const client::scene_packet::raw::DescV4,
+    requirements: *const mag_render_abi::packet::ImageRequirement,
+    count: u32,
+    owner: *const client::scene_packet::PacketOwner,
+    out: *mut mag_render_abi::packet::Admission,
+) -> i32 {
+    let handoff = match unsafe { adopt_owner(owner) } {
+        Ok(h) => h,
+        Err(status) => return status,
+    };
+    unsafe {
+        prepare_imported_v3(
+            id,
+            PacketPtr::V4(input),
+            requirements,
+            count,
+            out,
+            Some(&handoff),
+        )
+    }
 }
 /// Adopt a handed-over packet's owner record. Null, or without `release`:
 /// nothing to release (-1). Otherwise it is released exactly once, in every
@@ -1669,11 +1766,20 @@ pub unsafe extern "C" fn mag_render_client_worker_prepare_scene_imported_v3_owne
         Ok(h) => h,
         Err(status) => return status,
     };
-    unsafe { prepare_imported_v3(id, input, requirements, count, out, Some(&handoff)) }
+    unsafe {
+        prepare_imported_v3(
+            id,
+            PacketPtr::V3(input),
+            requirements,
+            count,
+            out,
+            Some(&handoff),
+        )
+    }
 }
 unsafe fn prepare_imported_v3(
     id: u64,
-    input: *const client::scene_packet::raw::DescV3,
+    input: PacketPtr,
     requirements: *const mag_render_abi::packet::ImageRequirement,
     count: u32,
     out: *mut mag_render_abi::packet::Admission,
@@ -1691,7 +1797,8 @@ unsafe fn prepare_imported_v3(
             client::scene_admission::checked_import_layout()?;
             let worker = get(id)?;
             let _serial = worker.serial.try_lock().map_err(|_| -4)?;
-            let input = unsafe { checked_ref(input) }?;
+            let packet_in = unsafe { input.get() }?;
+            let input = packet_in.v3();
             if !input.base.base.target.is_null() || !input.base.base.frame.is_null() {
                 return Err(-1);
             }
@@ -1702,7 +1809,7 @@ unsafe fn prepare_imported_v3(
             let timed = fifo_timing();
             let mut timing = CallerTiming::default();
             let copy_start = Instant::now();
-            let admit = unsafe { copy_admit_input(&worker, id, input, requirements, handoff) }?;
+            let admit = unsafe { copy_admit_input(&worker, id, packet_in, requirements, handoff) }?;
             timing.copy_ns = elapsed_ns(copy_start);
             let single = admit.prevalidated.is_some();
             if timed {
@@ -1741,21 +1848,35 @@ unsafe fn prepare_imported_v3(
 unsafe fn copy_admit_input(
     worker: &Worker,
     id: u64,
-    input: &client::scene_packet::raw::DescV3,
+    packet_in: PacketIn<'_>,
     requirements: &[mag_render_abi::packet::ImageRequirement],
     handoff: Option<&std::sync::Arc<client::scene_packet::Handoff>>,
 ) -> Result<AdmitInput, i32> {
     let limits = (worker.max_draws as usize, worker.max_bytes);
     let here = !validate_on_worker();
-    let packet = unsafe {
-        client::scene_packet::ScenePacket::copy_imported_v3_with(
-            input,
-            requirements,
-            limits.0,
-            limits.1,
-            handoff.filter(|_| packet_handoff()),
-            here,
-        )
+    let handoff = handoff.filter(|_| packet_handoff());
+    let input = packet_in.v3();
+    let packet = match packet_in {
+        PacketIn::V3(d) => unsafe {
+            client::scene_packet::ScenePacket::copy_imported_v3_with(
+                d,
+                requirements,
+                limits.0,
+                limits.1,
+                handoff,
+                here,
+            )
+        },
+        PacketIn::V4(d) => unsafe {
+            client::scene_packet::ScenePacket::copy_imported_v4_with(
+                d,
+                requirements,
+                limits.0,
+                limits.1,
+                handoff,
+                here,
+            )
+        },
     }
     .inspect_err(|&status| {
         if status < 0 {
@@ -1798,7 +1919,34 @@ pub unsafe extern "C" fn mag_render_client_worker_submit_scene_subgraph_imported
     unsafe {
         submit_subgraph_imported_v3(
             id,
-            input,
+            PacketPtr::V3(input),
+            requirements,
+            count,
+            bindings,
+            binding_count,
+            out,
+            None,
+            None,
+        )
+    }
+}
+/// submit_scene_subgraph_imported_v3 for an ABI4 packet.
+/// # Safety
+/// As submit_scene_subgraph_imported_v3; the query table is readable too.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mag_render_client_worker_submit_scene_subgraph_imported_v4(
+    id: u64,
+    input: *const client::scene_packet::raw::DescV4,
+    requirements: *const mag_render_abi::packet::ImageRequirement,
+    count: u32,
+    bindings: *const mag_render_abi::packet::ImageBinding,
+    binding_count: u32,
+    out: *mut client::Receipt,
+) -> i32 {
+    unsafe {
+        submit_subgraph_imported_v3(
+            id,
+            PacketPtr::V4(input),
             requirements,
             count,
             bindings,
@@ -1905,7 +2053,39 @@ pub unsafe extern "C" fn mag_render_client_worker_submit_scene_subgraph_imported
     unsafe {
         submit_subgraph_imported_v3(
             id,
-            input,
+            PacketPtr::V3(input),
+            requirements,
+            count,
+            bindings,
+            binding_count,
+            out,
+            None,
+            Some(ticket),
+        )
+    }
+}
+/// submit_scene_subgraph_imported_v3_at for an ABI4 packet.
+/// # Safety
+/// As submit_scene_subgraph_imported_v3_at; the query table is readable too.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn mag_render_client_worker_submit_scene_subgraph_imported_v4_at(
+    id: u64,
+    input: *const client::scene_packet::raw::DescV4,
+    requirements: *const mag_render_abi::packet::ImageRequirement,
+    count: u32,
+    bindings: *const mag_render_abi::packet::ImageBinding,
+    binding_count: u32,
+    ticket: u64,
+    out: *mut client::Receipt,
+) -> i32 {
+    if ticket == 0 {
+        return -1;
+    }
+    unsafe {
+        submit_subgraph_imported_v3(
+            id,
+            PacketPtr::V4(input),
             requirements,
             count,
             bindings,
@@ -1976,7 +2156,40 @@ pub unsafe extern "C" fn mag_render_client_worker_submit_scene_subgraph_imported
     unsafe {
         submit_subgraph_imported_v3(
             id,
-            input,
+            PacketPtr::V3(input),
+            requirements,
+            count,
+            bindings,
+            binding_count,
+            out,
+            Some(&handoff),
+            None,
+        )
+    }
+}
+/// submit_scene_subgraph_imported_v3_owned for an ABI4 packet.
+/// # Safety
+/// As submit_scene_subgraph_imported_v3_owned; the query table is readable too.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn mag_render_client_worker_submit_scene_subgraph_imported_v4_owned(
+    id: u64,
+    input: *const client::scene_packet::raw::DescV4,
+    requirements: *const mag_render_abi::packet::ImageRequirement,
+    count: u32,
+    bindings: *const mag_render_abi::packet::ImageBinding,
+    binding_count: u32,
+    owner: *const client::scene_packet::PacketOwner,
+    out: *mut client::Receipt,
+) -> i32 {
+    let handoff = match unsafe { adopt_owner(owner) } {
+        Ok(h) => h,
+        Err(status) => return status,
+    };
+    unsafe {
+        submit_subgraph_imported_v3(
+            id,
+            PacketPtr::V4(input),
             requirements,
             count,
             bindings,
@@ -1990,7 +2203,7 @@ pub unsafe extern "C" fn mag_render_client_worker_submit_scene_subgraph_imported
 #[allow(clippy::too_many_arguments)]
 unsafe fn submit_subgraph_imported_v3(
     id: u64,
-    input: *const client::scene_packet::raw::DescV3,
+    input: PacketPtr,
     requirements: *const mag_render_abi::packet::ImageRequirement,
     count: u32,
     bindings: *const mag_render_abi::packet::ImageBinding,
@@ -2023,7 +2236,8 @@ unsafe fn submit_subgraph_imported_v3(
             } else {
                 worker.serial.try_lock().map_err(|_| -4)?
             };
-            let input = unsafe { checked_ref(input) }?;
+            let packet_in = unsafe { input.get() }?;
+            let input = packet_in.v3();
             if !input.base.base.target.is_null() || !input.base.base.frame.is_null() {
                 return Err(-1);
             }
@@ -2036,7 +2250,7 @@ unsafe fn submit_subgraph_imported_v3(
             let timed = fifo_timing();
             let mut timing = CallerTiming::default();
             let copy_start = Instant::now();
-            let admit = unsafe { copy_admit_input(&worker, id, input, requirements, handoff) }?;
+            let admit = unsafe { copy_admit_input(&worker, id, packet_in, requirements, handoff) }?;
             timing.copy_ns = elapsed_ns(copy_start);
             let single = admit.prevalidated.is_some();
             let pin_start = Instant::now();
@@ -2223,6 +2437,48 @@ pub unsafe extern "C" fn mag_render_client_worker_take_receipt(
             let receipt = get(id)?.take_published()?.ok_or(-4)?;
             unsafe { *out = receipt };
             Ok(0)
+        },
+        -6,
+    )
+}
+/// Takes the occlusion counts held for the terminal receipt `ticket` (flag
+/// MAG_RENDER_CLIENT_QUERY_RESULTS): one sample count per slot, in slot order.
+/// 0: copied and released; -4: none held for this ticket; -1: `capacity` is
+/// too small (`*count` is the slot count and the set stays held) or a null
+/// pointer. Never waits and never reaches the actor.
+/// # Safety
+/// `samples` is writable for `capacity` counts; `count` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mag_render_client_worker_take_query_results(
+    id: u64,
+    ticket: u64,
+    samples: *mut u64,
+    capacity: u32,
+    count: *mut u32,
+) -> i32 {
+    if count.is_null() || capacity != 0 && (samples.is_null() || !samples.is_aligned()) {
+        return -1;
+    }
+    unsafe { *count = 0 };
+    ffi(
+        || {
+            let worker = get(id)?;
+            let store = worker.queries.as_ref().ok_or(-4)?;
+            let out: &mut [u64] = if capacity == 0 {
+                &mut []
+            } else {
+                unsafe { std::slice::from_raw_parts_mut(samples, capacity as usize) }
+            };
+            match client::take_query_set(store, ticket, out) {
+                Ok(n) => {
+                    unsafe { *count = n as u32 };
+                    Ok(0)
+                }
+                Err((status, n)) => {
+                    unsafe { *count = n as u32 };
+                    Err(status)
+                }
+            }
         },
         -6,
     )
@@ -2741,6 +2997,7 @@ mod tests {
             max_draws: 4,
             max_bytes: 1024,
             outbox: None,
+            queries: None,
         };
         with_input(|input, _, _| {
             let owned = unsafe { OwnedInput::copy(input, 4, 1024) }.unwrap();
@@ -3773,6 +4030,139 @@ mod tests {
         fn close(&mut self) -> i32 {
             0
         }
+    }
+    /// Records the occlusion query set of every packet it admits.
+    struct QueryDriver {
+        seen: Arc<Mutex<Vec<Option<client::scene_packet::PacketQueries>>>>,
+    }
+    impl Driver for QueryDriver {
+        fn admit(
+            &mut self,
+            _: u64,
+            packet: client::scene_packet::ScenePacket,
+            _: Option<(usize, u64)>,
+        ) -> Result<mag_render_abi::packet::Admission, i32> {
+            self.seen.lock().unwrap().push(packet.queries.clone());
+            Ok(mag_render_abi::packet::Admission {
+                source: packet.source,
+                ..Default::default()
+            })
+        }
+        fn submit(&mut self, _: OwnedInput) -> Reply {
+            (-2, client::Receipt::default())
+        }
+        fn poll(&mut self) -> Reply {
+            (-4, client::Receipt::default())
+        }
+        fn close(&mut self) -> i32 {
+            0
+        }
+    }
+    /// ABI4 packets reach the actor with their query set; malformed sets are
+    /// refused before it; held counts are taken once by receipt ticket.
+    #[test]
+    fn occlusion_packets_and_counts_through_the_c_abi() {
+        use mag_render_abi::packet::{DescV4, OcclusionQuery, QUERY_PRECISE};
+        let seen = Arc::new(Mutex::new(vec![]));
+        let actor_seen = seen.clone();
+        let mut worker = Worker::start_with(
+            move || Ok(QueryDriver { seen: actor_seen }),
+            32,
+            1 << 20,
+            false,
+        )
+        .unwrap();
+        let queries = client::QueryStore::default();
+        worker.queries = Some(queries.clone());
+        let id = register(worker);
+        let packet = client::scene_packet::packet_tests::v3_fixture();
+        let q = |first_draw, draw_count, slot| OcclusionQuery {
+            pass: 0,
+            first_draw,
+            draw_count,
+            slot,
+        };
+        let prepare = |table: &[OcclusionQuery], flags: u32, abi: u32| {
+            client::scene_packet::packet_tests::with_raw_v3(&packet, |base| {
+                let desc = DescV4 {
+                    abi_version: abi,
+                    struct_size: size_of::<DescV4>() as u32,
+                    base: *base,
+                    queries: if table.is_empty() {
+                        std::ptr::null()
+                    } else {
+                        table.as_ptr()
+                    },
+                    query_count: table.len() as u32,
+                    query_flags: flags,
+                };
+                let mut admission = mag_render_abi::packet::Admission::default();
+                unsafe {
+                    mag_render_client_worker_prepare_scene_imported_v4(
+                        id,
+                        &desc,
+                        std::ptr::null(),
+                        0,
+                        &mut admission,
+                    )
+                }
+            })
+        };
+        let draws = packet.passes[0].draws.len() as u32;
+        let good = [q(0, draws, 1), q(draws, 0, 0)];
+        assert_eq!(prepare(&good, QUERY_PRECISE, 4), 0);
+        assert_eq!(prepare(&[], 0, 4), 0);
+        // Refused before the actor: wrong version, flags without queries,
+        // unknown flags, a range past the pass, overlap and a reused slot.
+        assert!(prepare(&good, 0, 3) < 0);
+        assert!(prepare(&[], QUERY_PRECISE, 4) < 0);
+        assert!(prepare(&good, 2, 4) < 0);
+        assert!(prepare(&[q(0, draws + 1, 0)], 0, 4) < 0);
+        assert!(prepare(&[q(0, draws, 0), q(0, 1, 1)], 0, 4) < 0);
+        assert!(prepare(&[q(0, 0, 0), q(0, draws, 0)], 0, 4) < 0);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                Some(client::scene_packet::PacketQueries {
+                    queries: good.to_vec(),
+                    flags: QUERY_PRECISE,
+                }),
+                None
+            ]
+        );
+        // Counts held for receipt ticket 5, taken once, by ticket only.
+        client::hold_query_set(&queries, 5, vec![3, 4]).unwrap();
+        let mut out = [0u64; 2];
+        let mut count = 99;
+        let take = |out: &mut [u64], count: &mut u32, ticket| unsafe {
+            mag_render_client_worker_take_query_results(
+                id,
+                ticket,
+                out.as_mut_ptr(),
+                out.len() as u32,
+                count,
+            )
+        };
+        assert_eq!(take(&mut out[..1], &mut count, 5), -1);
+        assert_eq!(count, 2);
+        assert_eq!(take(&mut out, &mut count, 6), -4);
+        assert_eq!(count, 0);
+        assert_eq!(take(&mut out, &mut count, 5), 0);
+        assert_eq!((out, count), ([3, 4], 2));
+        assert_eq!(take(&mut out, &mut count, 5), -4);
+        assert_eq!(
+            unsafe {
+                mag_render_client_worker_take_query_results(
+                    id,
+                    5,
+                    std::ptr::null_mut(),
+                    2,
+                    &mut count,
+                )
+            },
+            -1
+        );
+        assert_eq!(mag_render_client_worker_close(id), 0);
     }
     /// Registers a stand-in actor as a C ABI worker, as start_scene does.
     fn register(worker: Worker) -> u64 {
