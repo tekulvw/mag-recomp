@@ -4899,7 +4899,7 @@ pub(crate) mod packet_tests {
         }
     }
     /// The fixture as a V3 packet (one viewport, an absent stencil).
-    fn v3_fixture() -> ScenePacket {
+    pub(crate) fn v3_fixture() -> ScenePacket {
         let mut packet = fixture();
         packet.viewports = Some(vec![Viewport {
             x: 0.,
@@ -5085,6 +5085,42 @@ pub(crate) mod packet_tests {
         dispatches: &[raw::Dispatch],
         produced: &[u32],
     ) -> ScenePacket {
+        with_raw_view(packet, dispatches, produced, |view| match view {
+            RawView::V3(v3) => {
+                let (draws, bytes) = TEST_LIMITS.with(|l| *l.borrow());
+                match TEST_HANDOFF.with(|h| h.borrow().clone()) {
+                    Some((owner, validate)) => unsafe {
+                        ScenePacket::copy_v3_with(v3, draws, bytes, Some(&owner), validate)
+                    },
+                    None => unsafe { ScenePacket::copy_v3(v3, draws, bytes) },
+                }
+                .unwrap()
+            }
+            RawView::V2(desc) => unsafe { ScenePacket::copy_v2(desc, 32, 1 << 20) }.unwrap(),
+            RawView::V1(desc) => unsafe { ScenePacket::copy(desc, 32, 1 << 20) }.unwrap(),
+        })
+    }
+    /// The packet's caller-side (raw ABI) view, as the newest descriptor
+    /// version its optional tables allow.
+    pub(crate) enum RawView<'a> {
+        V1(&'a raw::Desc),
+        V2(&'a raw::DescV2),
+        V3(&'a raw::DescV3),
+    }
+    /// Calls `f` with the packet's raw ABI3 view (it must carry viewports
+    /// and stencils), valid for the call, as a C caller would pass it.
+    pub(crate) fn with_raw_v3<R>(packet: &ScenePacket, f: impl FnOnce(&raw::DescV3) -> R) -> R {
+        with_raw_view(packet, &[], &[], |view| match view {
+            RawView::V3(v3) => f(v3),
+            _ => panic!("packet has no ABI3 view"),
+        })
+    }
+    pub(crate) fn with_raw_view<R>(
+        packet: &ScenePacket,
+        dispatches: &[raw::Dispatch],
+        produced: &[u32],
+        f: impl FnOnce(RawView<'_>) -> R,
+    ) -> R {
         let programs: Vec<_> = packet
             .programs
             .iter()
@@ -5308,19 +5344,12 @@ pub(crate) mod packet_tests {
                     stencil_count: stencils.len() as u32,
                     reserved: 0,
                 };
-                let (draws, bytes) = TEST_LIMITS.with(|l| *l.borrow());
-                match TEST_HANDOFF.with(|h| h.borrow().clone()) {
-                    Some((owner, validate)) => unsafe {
-                        ScenePacket::copy_v3_with(&v3, draws, bytes, Some(&owner), validate)
-                    },
-                    None => unsafe { ScenePacket::copy_v3(&v3, draws, bytes) },
-                }
-                .unwrap()
+                f(RawView::V3(&v3))
             } else {
-                unsafe { ScenePacket::copy_v2(&desc, 32, 1 << 20) }.unwrap()
+                f(RawView::V2(&desc))
             }
         } else {
-            unsafe { ScenePacket::copy(&desc, 32, 1 << 20) }.unwrap()
+            f(RawView::V1(&desc))
         }
     }
     #[test]
