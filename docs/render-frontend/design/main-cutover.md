@@ -109,7 +109,7 @@ Every output of a skipped job has a consumer, and each must be satisfied:
 
 | Output | Consumer | How it is satisfied |
 |---|---|---|
-| The pass's command stream in the shared ring: one contiguous stream from the run's cursor, an opening progress marker, a marker about every 32 KiB, a wrap marker and jump to the ring start when less than a chunk's room is left, and a 128-byte terminal chunk (no continuation jump) | the RSX consumer | A 2.12 stream terminal writer emits the pass's minimal stream: the opening marker, any reports, and the terminal chunk. It goes through the host terminal I/O table (#499) and arms the ring hand-off at the terminal, so the native packet is committed into the reserved position when the FIFO reaches it. The existing writers model the v1.0 contract (segment descriptors, continuations, per-slot semaphores) and are not used for 2.12 ([material-flush-job-v212.md](../behavior/material-flush-job-v212.md)). |
+| The pass's command stream in the shared ring: one contiguous stream from the run's cursor, an opening progress marker, a marker about every 32 KiB, a wrap marker and jump to the ring start when less than a chunk's room is left, and a 128-byte terminal chunk (no continuation jump) | the RSX consumer | A 2.12 stream terminal writer emits the pass's minimal stream: the opening marker, any reports, and the terminal chunk. It goes through the host terminal I/O table (#499) and watches its opening marker with the runtime's ring watch ("The ring position"), so the native packet is committed into the reserved position when the FIFO reaches it. The existing writers model the v1.0 contract (segment descriptors, continuations, per-slot semaphores) and are not used for 2.12 ([material-flush-job-v212.md](../behavior/material-flush-job-v212.md)). |
 | Publication: put writes after the stream they cover; then the run's own fence slot (`put\|2`), the job-chain wake, the epoch word and the 16-byte writer-state record | the RSX consumer (put), the next writer (fence table, epoch, state) and the code that builds the next run's root input | The 2.12 terminal writer, in the recorded order. A pass waits until every earlier fence slot is done before it publishes, off the PPU thread. |
 | Progress semaphore `0x480` (ring offset and 2-bit generation), shared by every run | RSX waits and ring-space readers | written by the terminal with the recorded generation rule |
 | Draws, from the flush job and its children | the pass's render targets, which later passes read | the native packet, drawn into the same targets (imported surface images) at the reserved position |
@@ -124,6 +124,47 @@ Inputs the native pass needs from passes that are still original reach it throug
 - the shadow map, while Shadow is original.
 
 They are imported RSX surfaces, ordered by the position reservation at the pass's terminal.
+
+## The ring position
+
+The native pass is committed into its reserved position when the command consumer reaches the
+run's stream. The runtime offers two hand-off primitives
+(`libs/video/rsx_native_handoff.h` in the pinned runtimes, the same in the v1.0 and 2.12 pins):
+
+- **The source-owned ring arm** (`cellGcm_native_handoff_ring_arm`, then `_ring_publish`) reads
+  the writer-state record when it is armed and admits the header only at that record's next
+  position (or the one wrapped-tail shape). Publishing checks that the four state words are
+  unchanged and the header words are in place, and the consumer waits at an armed, unpublished
+  header. It fits a writer that owns the state record and writes at its next position, as the
+  v1.0 slot-0 transport does.
+- **The ring watch** (`cellGcm_native_handoff_ring_watch`) reads nothing when it is armed and has no
+  publish step. When the consumer reaches the header it compares the header and argument, and up
+  to two more words under masks, and reports exactly once, outside the registry lock: *arrived*
+  (before the header is decoded, with the dispatch target), *mismatch*, *skipped* (a jump inside
+  the ring passed over the header, or the consumer resynchronised), *expired* (after a given number
+  of flips) or *VM retired*. The consumer never waits for a watch. A watch can be cancelled until
+  its report starts; after that the report runs to the end.
+
+A 2.12 run starts at the cursor its root input names. That cursor follows the previous writers'
+commands, other writers included (the job submitted from the call returning to `0x001A5E20` takes a
+fence slot before Main in traced updates), so in general it is not the writer-state record's next
+position. The arm therefore refuses a 2.12 cursor, and it cannot be used without a runtime change.
+
+The watch meets every need of the 2.12 stream terminal:
+
+| Need | How the watch meets it |
+|---|---|
+| Consume before decode | the *arrived* report runs before the opening marker is decoded, on the consumer, with the actual dispatch target |
+| Commit into the reserved position | only an *arrived* report may commit the native packet; every other report declines the position |
+| No arm-time position rule | the watch reads nothing when armed; the terminal checks the cursor itself (inside the ring, aligned, reusable by the consumer reference, own fence slot in progress) |
+| Tie to this stream | every progress marker starts with the same two words, so the watch also compares the release method and the release value, which carries the ring offset and generation: a stale marker from an earlier lap carries another generation |
+| Armed before exposure | the watch is the terminal's first effect, before any guest write; the consumer cannot reach the header before a put past it, and the first such put is the terminal's own |
+| Cancel | the host cancels the watch of a run that did not publish, so a later writer's put cannot make it arrive. A cancel fails only while the report runs, which needs a put of this run past the header; that report's decision stands, as an owned run is never replayed |
+| Expiry | the terminal refuses a watch that never expires. A watch whose header is never reached (a resynchronisation, or a jump into the ring from outside it, which the runtime does not judge) expires after the given flips and declines its position |
+
+The terminal (`crates/mag-render-adapter-scene/src/v212_stream_terminal.rs`) and the host terminal
+I/O (`src/render_adapter/mag_render_terminal_io.cpp`, host table version 2) use the watch. Main's
+v1.0 terminal keeps the arm. No runtime change is needed.
 
 ## Completion and waits
 
@@ -197,8 +238,8 @@ A stage becomes a lab default only after its exit holds, and a player default on
 4. **Game-side worker owner.** Create the scene worker on the borrowed Vulkan device, reserve and
    commit, and drain receipts off the FIFO thread.
 5. **The host terminal.** A 2.12 stream terminal writer from the recorded contract, over the host
-   terminal I/O table (#499) built into the adapter, with the ring
-   hand-off's consume callback committing the reserved position.
+   terminal I/O table (#499) built into the adapter, with the ring watch's *arrived* report
+   committing the reserved position ("The ring position").
 6. **Native occlusion reports** for DepthNormal.
 7. **Removal accounting events.**
 

@@ -7,6 +7,7 @@ use core::ffi::c_void;
 use mag_render_adapter_scene::{
     ring_writer::{PAYLOAD, RingHeader, STAGING},
     terminal_io_ffi::*,
+    v212_stream_terminal::RingWatch,
 };
 use std::collections::BTreeMap;
 
@@ -322,7 +323,13 @@ fn table(m: &mut Model) -> TerminalHost {
         arm_ring: Some(arm_ring),
         publish_ring: Some(publish_ring),
         publish_put: Some(publish_put),
+        watch_ring: Some(unwatched),
     }
+}
+
+/// Main's v1.0 terminal never watches; a watch here is a test failure.
+unsafe extern "C" fn unwatched(_: *mut c_void, _: *const RingWatch, _: *mut u64) -> i32 {
+    panic!("the v1.0 Main terminal armed a ring watch")
 }
 
 /// A Main setup record at `cursor` in generation `epoch`.
@@ -770,8 +777,9 @@ fn a_spent_step_budget_after_an_effect_is_final() {
 #[test]
 fn refused_tables_and_inputs_make_no_call() {
     let request = input(RING, 0, true);
-    let cases: [fn(&mut TerminalHost); 11] = [
-        |t| t.abi_version = 2,
+    let cases: [fn(&mut TerminalHost); 13] = [
+        |t| t.abi_version = 1,
+        |t| t.abi_version = 3,
         |t| t.struct_bytes -= 8,
         |t| t.struct_bytes += 8,
         |t| t.read_word = None,
@@ -782,6 +790,7 @@ fn refused_tables_and_inputs_make_no_call() {
         |t| t.arm_ring = None,
         |t| t.publish_ring = None,
         |t| t.publish_put = None,
+        |t| t.watch_ring = None,
     ];
     mag_render_adapter_core::runtime::enable();
     for (index, change) in cases.into_iter().enumerate() {

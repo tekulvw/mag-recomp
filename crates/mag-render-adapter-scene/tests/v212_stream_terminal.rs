@@ -1,8 +1,7 @@
 //! The 2.12 stream terminal against a synthetic model ring: guest words in a
 //! map, a fence table, the put and epoch words, the writer-state record and a
-//! model of the runtime's ring hand-off (arm admits only the writer state's
-//! next position and records the state and header; publish succeeds only while
-//! both are unchanged). No game data.
+//! model of the runtime's ring watch (armed once per header, reading nothing;
+//! the source-owned arm and publish are never called). No game data.
 use mag_render_adapter_scene::{
     ring_writer::{CasResult, IoError, RingHeader, TerminalIo},
     v212_stream_terminal::*,
@@ -89,7 +88,7 @@ fn parameters(kind: RunKind) -> StreamParameters {
         chunk_limit: recorded::CHUNK_LIMIT,
         wrap_threshold: recorded::WRAP_THRESHOLD,
         state_limit: recorded::STATE_LIMIT,
-        handoff: true,
+        handoff: Some(HandoffWatch { max_flips: 4 }),
         job_chain_wake: None,
         main_counters: (kind == RunKind::Main).then_some(recorded::MAIN_COUNTERS),
         depth_record: (kind == RunKind::Depth).then_some(recorded::DEPTH_RECORD),
@@ -103,17 +102,9 @@ enum Call {
     Copy(u32, Vec<u32>),
     Write(u32, u32),
     Cas(u32, u32, u32, bool),
-    Arm(RingHeader),
-    Publish(u64),
+    Watch(RingWatch),
     Put(u32, u32),
     Refused(usize),
-}
-
-struct Handoff {
-    cookie: u64,
-    header: RingHeader,
-    state: [u32; 4],
-    published: bool,
 }
 
 #[derive(Default)]
@@ -126,7 +117,8 @@ struct Model {
     /// Compare-exchanges that lose to another writer adding 5 first.
     contention: usize,
     zero_cookie: bool,
-    handoff: Option<Handoff>,
+    /// Headers already watched (the runtime refuses a second watch there).
+    watched: Vec<u32>,
 }
 impl Model {
     fn word(&self, address: u32) -> u32 {
@@ -219,53 +211,29 @@ impl TerminalIo for Model {
             stored,
         })
     }
-    fn arm_ring(&mut self, header: RingHeader) -> Result<u64, IoError> {
-        self.enter()?;
-        self.calls.push(Call::Arm(header));
-        let state: [u32; 4] = self
-            .words(header.writer_state_address, 4)
-            .try_into()
-            .unwrap();
-        if self.handoff.is_some()
-            || state[2] != header.header_address
-            || state[0] > header.header_address
-            || state[1] < header.header_address + 8
-        {
-            return Err(IoError::Stale);
-        }
-        let cookie = if self.zero_cookie { 0 } else { 77 };
-        self.handoff = Some(Handoff {
-            cookie,
-            header,
-            state,
-            published: false,
-        });
-        Ok(cookie)
+    fn arm_ring(&mut self, _: RingHeader) -> Result<u64, IoError> {
+        unreachable!("the 2.12 terminal never uses the source-owned ring arm")
     }
-    fn publish_ring(&mut self, cookie: u64) -> Result<(), IoError> {
-        self.enter()?;
-        self.calls.push(Call::Publish(cookie));
-        let state = self.words(STATE, 4);
-        let words = self.words(
-            self.handoff.as_ref().map_or(0, |h| h.header.header_address),
-            2,
-        );
-        let handoff = self.handoff.as_mut().ok_or(IoError::Stale)?;
-        if handoff.cookie != cookie
-            || handoff.published
-            || state != handoff.state
-            || words != [handoff.header.header, handoff.header.argument]
-        {
-            return Err(IoError::Stale);
-        }
-        handoff.published = true;
-        Ok(())
+    fn publish_ring(&mut self, _: u64) -> Result<(), IoError> {
+        unreachable!("the 2.12 terminal never uses the source-owned ring arm")
     }
     fn publish_put(&mut self, address: u32, value: u32) -> Result<(), IoError> {
         self.enter()?;
         self.set(address, value);
         self.calls.push(Call::Put(address, value));
         Ok(())
+    }
+}
+
+impl WatchIo for Model {
+    fn watch_ring(&mut self, watch: RingWatch) -> Result<u64, IoError> {
+        self.enter()?;
+        self.calls.push(Call::Watch(watch));
+        if self.watched.contains(&watch.header_address) {
+            return Err(IoError::Busy);
+        }
+        self.watched.push(watch.header_address);
+        Ok(if self.zero_cookie { 0 } else { 77 })
     }
 }
 
@@ -320,13 +288,16 @@ fn main_writes_its_minimal_stream_and_publishes_in_order() {
     let next = terminal + 128;
     let opening = [marker(cursor, g), reports()].concat();
     let closing = [&[NOP, 0][..], &marker(terminal + 8, g)].concat();
-    let header = RingHeader {
+    let watch = RingWatch {
         writer_state_address: STATE,
         ring_begin: RING,
         ring_bytes: RING_BYTES,
         header_address: cursor,
         header: SEMAPHORE,
         argument: 0x480,
+        tail: [RELEASE, (offset(cursor) + 12) | g],
+        tail_mask: [u32::MAX; 2],
+        max_flips: 4,
     };
     let [first, second] = recorded::MAIN_COUNTERS;
     assert_eq!(
@@ -334,9 +305,8 @@ fn main_writes_its_minimal_stream_and_publishes_in_order() {
         vec![
             Call::Read(REFERENCE),
             Call::Fences(FENCES),
-            Call::Arm(header),
+            Call::Watch(watch),
             Call::Copy(cursor, chunk(&opening)),
-            Call::Publish(77),
             Call::Copy(terminal, chunk(&closing)),
             Call::Read(first.address),
             Call::Cas(first.address, 41, 42, true),
@@ -374,7 +344,7 @@ fn depth_updates_its_record_first_and_reports_in_the_terminal_chunk() {
     let closing = [&[NOP, 0][..], &reports(), &marker(terminal + 24, g)].concat();
     let put = offset(terminal) + 40;
     let calls: Vec<_> = m.calls[2..].to_vec();
-    assert!(matches!(calls[0], Call::Arm(_)));
+    assert!(matches!(calls[0], Call::Watch(_)));
     assert_eq!(
         calls[1..],
         [
@@ -382,7 +352,6 @@ fn depth_updates_its_record_first_and_reports_in_the_terminal_chunk() {
             Call::Cas(DEPTH_RECORD + 4, 0x1234_5678, 0xffff_5678, true),
             Call::Write(DEPTH_RECORD + 8, 0),
             Call::Copy(cursor, chunk(&marker(cursor, g))),
-            Call::Publish(77),
             Call::Copy(terminal, chunk(&closing)),
             Call::Put(PUT, put),
             Call::Write(FENCES, put | 2),
@@ -500,7 +469,6 @@ fn every_release_carries_the_generation_and_a_wrap_advances_it() {
         m.calls[3..],
         [
             Call::Copy(cursor, chunk(&opening)),
-            Call::Publish(77),
             Call::Put(PUT, wrap_put),
             Call::Copy(RING, chunk(&closing)),
             Call::Put(PUT, put),
@@ -693,26 +661,59 @@ fn a_job_chain_wake_is_written_after_the_fence_and_before_the_epoch() {
 }
 
 #[test]
-fn without_a_hand_off_nothing_is_armed_or_published() {
+fn without_a_hand_off_nothing_is_watched() {
     let p = StreamParameters {
-        handoff: false,
+        handoff: None,
         ..parameters(RunKind::Main)
     };
     let (outcome, m) = run(RunKind::Main, RING + 0x400, 0, p);
-    assert!(
-        !m.calls
-            .iter()
-            .any(|c| matches!(c, Call::Arm(_) | Call::Publish(_)))
-    );
+    assert!(!m.calls.iter().any(|c| matches!(c, Call::Watch(_))));
     assert_eq!(published(outcome).ring_cookie, 0);
 }
 
 #[test]
-fn a_refused_or_zero_cookie_arm_declines_without_writing() {
+fn a_cursor_after_other_writers_commands_is_watched() {
+    // Another writer's commands sit between the writer state's next position
+    // and the cursor. The source-owned arm would refuse this cursor; the watch
+    // reads nothing and only names it.
     let cursor = RING + 0x400;
-    // The writer state names another position: the runtime refuses the arm.
     let mut m = model(RunKind::Main, cursor, 0);
-    m.set(STATE + 8, cursor - 128);
+    for (i, w) in [
+        cursor - 0x180,
+        cursor - 0x180 + 0x1fec,
+        cursor - 0x180,
+        u32::MAX,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        m.set(STATE + 4 * i as u32, w);
+    }
+    let outcome =
+        StreamTerminal::prepare(input(RunKind::Main, cursor, 0), parameters(RunKind::Main))
+            .unwrap()
+            .run(&mut m);
+    assert_eq!(published(outcome).ring_cookie, 77);
+    let Call::Watch(watch) = m.calls[2] else {
+        panic!("not watched first: {:?}", m.calls[2]);
+    };
+    assert_eq!(watch.header_address, cursor);
+    // The four words of the opening marker, as written.
+    assert_eq!(
+        [watch.header, watch.argument, watch.tail[0], watch.tail[1]],
+        marker(cursor, 0)
+    );
+    assert_eq!(m.words(cursor, 4), marker(cursor, 0));
+    // The writer state is reported back, never read.
+    assert!(!m.calls.iter().any(|c| matches!(c, Call::Read(STATE))));
+}
+
+#[test]
+fn a_refused_or_zero_cookie_watch_declines_without_writing() {
+    let cursor = RING + 0x400;
+    // A watch already waits at this header: the runtime refuses a second one.
+    let mut m = model(RunKind::Main, cursor, 0);
+    m.watched.push(cursor);
     let outcome =
         StreamTerminal::prepare(input(RunKind::Main, cursor, 0), parameters(RunKind::Main))
             .unwrap()
@@ -720,8 +721,8 @@ fn a_refused_or_zero_cookie_arm_declines_without_writing() {
     assert_eq!(
         outcome,
         Outcome::Declined(Decline::Step {
-            step: Step::ArmHandoff,
-            error: StepError::Io(IoError::Stale)
+            step: Step::WatchRing,
+            error: StepError::Io(IoError::Busy)
         })
     );
     assert_eq!(m.writes(), 0);
@@ -734,11 +735,23 @@ fn a_refused_or_zero_cookie_arm_declines_without_writing() {
     assert_eq!(
         outcome,
         Outcome::Declined(Decline::Step {
-            step: Step::ArmHandoff,
+            step: Step::WatchRing,
             error: StepError::ZeroCookie
         })
     );
     assert_eq!(m.writes(), 0);
+}
+
+#[test]
+fn a_watch_that_never_expires_is_refused() {
+    let p = StreamParameters {
+        handoff: Some(HandoffWatch { max_flips: 0 }),
+        ..parameters(RunKind::Main)
+    };
+    assert_eq!(
+        StreamTerminal::prepare(input(RunKind::Main, RING + 0x400, 0), p),
+        Err(Refusal::WatchFlips)
+    );
 }
 
 /// Callbacks each step makes on success.
@@ -789,11 +802,11 @@ fn a_failure_at_any_callback_stops_and_names_the_step() {
                         assert_eq!(outcome, Outcome::Declined(Decline::Step { step, error }));
                         assert_eq!(m.writes(), 0);
                     }
-                    Some((_, Step::ArmHandoff)) => {
+                    Some((_, Step::WatchRing)) => {
                         assert_eq!(
                             outcome,
                             Outcome::Declined(Decline::Step {
-                                step: Step::ArmHandoff,
+                                step: Step::WatchRing,
                                 error
                             })
                         );
@@ -837,7 +850,7 @@ fn counters_retry_lost_compare_exchanges_and_report_contention() {
         outcome,
         Outcome::Failed(Failure {
             step: Step::FirstCounter,
-            completed: 4,
+            completed: 3,
             error: StepError::Contention
         })
     );
@@ -1112,11 +1125,10 @@ fn the_planned_effects_match_the_specified_order() {
     assert_eq!(
         steps(RunKind::Depth, RING_END - 256, wake(RunKind::Depth)),
         vec![
-            ArmHandoff,
+            WatchRing,
             DepthRecordHalfword,
             DepthRecordWord,
             OpeningChunk,
-            PublishHandoff,
             WrapPut,
             TerminalChunk,
             FinalPut,
@@ -1129,9 +1141,8 @@ fn the_planned_effects_match_the_specified_order() {
     assert_eq!(
         steps(RunKind::Main, RING + 0x400, parameters(RunKind::Main)),
         vec![
-            ArmHandoff,
+            WatchRing,
             OpeningChunk,
-            PublishHandoff,
             TerminalChunk,
             FirstCounter,
             SecondCounter,

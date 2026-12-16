@@ -187,9 +187,10 @@ It hands the adapter's terminal writer (`mag_render_adapter_main_terminal`,
 `crates/mag-render-adapter-scene/src/terminal_io_ffi.rs`) a versioned table of guest services:
 word reads, writes and copies through the runtime's accessors, compare-exchange through its
 load-reserve and store-conditional pair, the put word through the store that wakes the command
-consumer, and arm and publish through the runtime's ring hand-off
-(`cellGcm_native_handoff_ring_arm` and `_ring_publish`). It cancels a hand-off it armed but did
-not publish. The result says whether the guest saw nothing (declined, or waiting for the consumer
+consumer, arm and publish through the runtime's ring hand-off
+(`cellGcm_native_handoff_ring_arm` and `_ring_publish`), and, since host table version 2, the
+runtime's ring watch (`cellGcm_native_handoff_ring_watch`). It cancels a hand-off it armed but did
+not publish, and a watch whose run did not publish. The result says whether the guest saw nothing (declined, or waiting for the consumer
 to free the ring span), the complete publication, or a final failure after a possible effect. The
 entry point declines while the master switch is off. No CMake target builds the bridge yet:
 `tests/test_render_terminal_io.py` compiles it against stand-in headers, and the crate's
@@ -200,9 +201,14 @@ Those writers model the retail v1.0 contract. For retail 2.12,
 run must leave behind ([material-flush-job-v212.md](render-frontend/behavior/material-flush-job-v212.md),
 "What a skipped run must still produce"): the opening marker, the final report pair for Depth and
 Main, the 128-byte terminal chunk with the wrap rule, and the publication in the recorded order. It
-runs over the same `TerminalIo` services. Values the specification gives only as recordings (the
-wrap threshold, the writer-state limit, the job-chain wake, Main's counters and Depth's record
-values) are caller inputs. It has no C entry point yet.
+runs over the same `TerminalIo` services, and hands the run's position to the native pass with the
+runtime's ring watch at its opening marker rather than the source-owned ring arm: a 2.12 cursor
+can follow other writers' commands, and the arm admits only the writer state's next position
+([main-cutover.md](render-frontend/design/main-cutover.md#the-ring-position)). Values the
+specification gives only as recordings (the wrap threshold, the writer-state limit, the job-chain
+wake, Main's counters and Depth's record values) are caller inputs. Its C entry points
+(`crates/mag-render-adapter-scene/src/v212_stream_ffi.rs`) decode a run's root input and run one
+owned run through the host table; the host side is `mag_render_terminal_io_run_v212`.
 
 ### Main's worker owner (built, not called yet)
 

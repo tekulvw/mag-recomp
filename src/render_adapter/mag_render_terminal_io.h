@@ -1,8 +1,11 @@
 #pragma once
-/* Host terminal I/O for Main's terminal transport: a table of guest services the
- * adapter's terminal writer runs on (crates/mag-render-adapter-scene,
- * src/terminal_io_ffi.rs), built here on the runtime's guest-memory accessors and
- * its ring hand-off (libs/video/rsx_native_handoff.h).
+/* Host terminal I/O for the adapter's terminal writers: a table of guest services
+ * they run on (crates/mag-render-adapter-scene, src/terminal_io_ffi.rs), built here
+ * on the runtime's guest-memory accessors and its ring hand-off
+ * (libs/video/rsx_native_handoff.h). Two writers use it: Main's v1.0 terminal
+ * (mag_render_terminal_io_run, the source-owned ring arm and publish) and the
+ * retail 2.12 stream terminal (mag_render_terminal_io_run_v212, src/v212_stream_ffi.rs,
+ * the ring watch).
  *
  * Not built by any target yet. A later change adds it to the adapter build behind
  * its own switches; until then nothing calls it, and every build is unchanged. */
@@ -38,12 +41,20 @@ enum : uint32_t {
     MAG_RENDER_TERMINAL_DETAIL_TABLE = 2,
     MAG_RENDER_TERMINAL_DETAIL_INPUT = 3,
 };
-enum : uint32_t { MAG_RENDER_TERMINAL_HOST_ABI = 1, MAG_RENDER_MAIN_TERMINAL_INPUT_ABI = 1 };
+enum : uint32_t { MAG_RENDER_TERMINAL_HOST_ABI = 2, MAG_RENDER_MAIN_TERMINAL_INPUT_ABI = 1 };
 
 /* The ring header a terminal segment hands off: the writer's four-word state
  * record, the ring span, and the header's address and expected two words. */
 struct MagRenderRingHeader {
     uint32_t writer_state_address, ring_begin, ring_bytes, header_address, header, argument;
+};
+/* A ring watch (cellGcm_native_handoff_ring_watch): the ring, the writer-state
+ * record (reported back, never read), the header's address and the four words
+ * expected there (tail words under their masks), and the flips after which it
+ * expires. */
+struct MagRenderRingWatch {
+    uint32_t writer_state_address, ring_begin, ring_bytes, header_address, header, argument;
+    uint32_t tail[2], tail_mask[2], max_flips;
 };
 /* Words are host-order values of big-endian guest words; copy_bytes takes
  * guest-order bytes. read_words fills `count` consecutive words. stored is 0 or 1. */
@@ -55,6 +66,7 @@ using MagRenderTerminalCompareExchange = int32_t (*)(void*, uint32_t address, ui
                                                      uint32_t* observed, uint32_t* stored);
 using MagRenderTerminalArmRing = int32_t (*)(void*, const MagRenderRingHeader*, uint64_t* cookie);
 using MagRenderTerminalPublishRing = int32_t (*)(void*, uint64_t cookie);
+using MagRenderTerminalWatchRing = int32_t (*)(void*, const MagRenderRingWatch*, uint64_t* cookie);
 struct MagRenderTerminalHost {
     uint32_t abi_version, struct_bytes;
     void* context;
@@ -66,6 +78,7 @@ struct MagRenderTerminalHost {
     MagRenderTerminalArmRing arm_ring;
     MagRenderTerminalPublishRing publish_ring;
     MagRenderTerminalWriteWord publish_put;
+    MagRenderTerminalWatchRing watch_ring; /* version 2 */
 };
 /* One Main terminal: its 160-byte setup record and finish words, an optional
  * auxiliary table (big-endian 8-byte records, null for none) and the job's step
@@ -88,6 +101,55 @@ struct MagRenderMainTerminalResult {
  * the table while the adapter's master switch is off. */
 MagRenderMainTerminalResult mag_render_adapter_main_terminal(const MagRenderMainTerminalInput*,
                                                              const MagRenderTerminalHost*);
+
+/* The retail 2.12 stream terminal (src/v212_stream_ffi.rs). */
+enum : uint32_t { MAG_RENDER_V212_STREAM_INPUT_ABI = 1, MAG_RENDER_V212_ROOT_INPUT_ABI = 1 };
+enum : uint32_t {
+    MAG_RENDER_V212_RUN_DEPTH = 0,
+    MAG_RENDER_V212_RUN_OTHER = 1,
+    MAG_RENDER_V212_RUN_SHADOW = 2,
+    MAG_RENDER_V212_RUN_MAIN = 3,
+};
+enum : uint32_t {
+    MAG_RENDER_V212_FLAG_WATCH = 1,
+    MAG_RENDER_V212_FLAG_JOB_CHAIN_WAKE = 2,
+    MAG_RENDER_V212_FLAG_MAIN_COUNTERS = 4,
+    MAG_RENDER_V212_FLAG_DEPTH_RECORD = 8,
+};
+/* Result details beyond the shared ones (v212_stream_ffi.rs, `detail`). */
+enum : uint32_t {
+    MAG_RENDER_V212_DETAIL_WAIT_REFERENCE = 56,
+    MAG_RENDER_V212_DETAIL_WAIT_FENCE = 57,
+    MAG_RENDER_V212_DETAIL_REFUSAL = 64,
+};
+/* One owned 2.12 run: its kind, its 0x50-byte user block as the PPU wrote it, and
+ * the stream parameters; optional parts are used only under their flag. */
+struct MagRenderV212StreamInput {
+    uint32_t abi_version, struct_bytes, kind, flags;
+    uint8_t user_block[0x50];
+    uint32_t chunk_limit, wrap_threshold, state_limit, max_flips;
+    uint32_t job_chain_wake[2];   /* address, value */
+    uint32_t main_counters[4];    /* address, increment, twice */
+    uint32_t depth_record_halfword, depth_record_word;
+};
+/* status: MAG_RENDER_TERMINAL_*. step: the failed or declined step (1-based), else 0.
+ * completed: effects before a failure, or the fence slot a WAIT_FENCE waits for. */
+struct MagRenderV212StreamResult {
+    uint32_t status, detail, step, completed, next, epoch, put, wrapped;
+    uint64_t ring_cookie;
+};
+struct MagRenderV212RootInput {
+    uint32_t abi_version, struct_bytes, kind, refusal;
+    uint32_t ring_start, cursor, ring_bytes, put_address, reference_address, state_address, epoch_address;
+    uint32_t epoch, address_base, writer_slot, fence_slot, fence_table_address;
+    uint32_t has_reports, report_a, report_b, has_depth_record, depth_record_address;
+};
+MagRenderV212StreamResult mag_render_adapter_v212_stream_terminal(const MagRenderV212StreamInput*,
+                                                                  const MagRenderTerminalHost*);
+/* 0 when the block decoded into *out; else the refusal detail (1: switch off and
+ * 3: bad kind or pointer leave *out untouched). */
+uint32_t mag_render_adapter_v212_root_input(uint32_t kind, const uint8_t* block, uint32_t bytes,
+                                            MagRenderV212RootInput* out);
 }
 
 /* What the host table needs from its caller.
@@ -101,6 +163,11 @@ struct MagRenderTerminalBinding {
     uint64_t vm_identity, source_observation;
     void (*consume)(void*, const rsx_native_handoff_ring_event*);
     void* consume_userdata;
+    /* The 2.12 stream terminal's ring watch report (the runtime's watch rules: it
+     * reports exactly once, on the FIFO consumer, before the header is decoded
+     * when the words arrived; any other status declines the position). Uses
+     * consume_userdata. */
+    void (*watched)(void*, const rsx_native_handoff_ring_event*, int32_t status);
 };
 /* Runs one Main terminal through the runtime's guest memory and ring hand-off.
  * A hand-off it armed but did not publish is cancelled before it returns; a
@@ -108,3 +175,11 @@ struct MagRenderTerminalBinding {
  * switch is off. */
 MagRenderMainTerminalResult mag_render_terminal_io_run(const MagRenderTerminalBinding&,
                                                        const MagRenderMainTerminalInput&) noexcept;
+/* Runs one owned 2.12 stream terminal through the runtime's guest memory and ring
+ * watch (binding.watched, not consume). A watch armed by a run that did not
+ * publish is cancelled before this returns. Cancelling fails only while its
+ * report runs, which needs a put of this run past the header; that report's
+ * decision stands (an owned run is never replayed). A published run's watch
+ * belongs to the consumer. Declines while the adapter's master switch is off. */
+MagRenderV212StreamResult mag_render_terminal_io_run_v212(const MagRenderTerminalBinding&,
+                                                          const MagRenderV212StreamInput&) noexcept;
