@@ -322,7 +322,7 @@ User block fields (offsets from the start of the user block, big-endian):
 | `+0x26` | u16 | fence slot: the run's place among the update's writers, handed out by the PPU in submission order. In the recorded updates: Depth 0, Other 1, Shadow 2 and 3 (one per cascade), Main 5 (slot 4: another writer). The seam trace also shows Main with slot 0 when it runs alone, and with slot 4 after Depth, both Shadow runs and one other writer | the run's only fence-table write; the order rule is from the seam trace ("Submission on 2.12") |
 | `+0x28` | u32 | address of the fence table (u32 entries; read as one 128-byte line) | read twice, written once |
 | `+0x30` | u16 | report index *A*: the run's last report goes to offset `16 × A` | Depth and Main; 48 of 48 runs each |
-| `+0x48` | u32 | Depth only: address of a 16-byte record that Depth updates first ("Other effects") | 48 of 48 runs |
+| `+0x48` | u32 | Depth only: address of the 16-byte arrival gate that Depth re-arms first ("Readers of the other effects") | 48 of 48 runs |
 | `+0x4C` | u16 | report index *B*: the report before *A* goes to offset `16 × B` | Depth and Main; 48 of 48 runs each |
 
 - **Observed, use not shown.** The u32 at `+0x40` was `0x0CFE` (Depth), `0x0002` (Other), `0xFE`
@@ -390,7 +390,7 @@ Rule by rule:
    1. read the fence table;
    2. write the final put;
    3. write the run's fence slot with the final put ORed with 2 ("done");
-   4. wake the job chain ("Child jobs");
+   4. wake the child-job workload ("Child jobs");
    5. write the epoch word: the generation the next stream starts with, advanced if the run wrapped;
    6. write the writer-state record: next position, next position + `0x1FEC` (8 KiB − 20, the
       native writer's limit), next position, `0xFFFFFFFF`. The next position is the guest address
@@ -528,9 +528,13 @@ Children per run (minimum–maximum over the recordings; Bind is `0x013AB880`, E
   1. reads the chain's state line (`0x01768F00`) three times;
   2. clears the next 8 KiB block;
   3. writes `0, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF` at `0x01768F40 + 16 × block`.
-- **Wake-up.** After appending, the run sets the word at `+8` of the job chain's control line
-  (`0x15780100`) to `0x500` with a line-atomic update. It does this once more in the end-of-run
-  publication.
+- **Wake-up.** After appending, the run sets the SPURS ready count of the workload that runs the
+  children to 5, with a line-atomic update. It does this once more in the end-of-run publication.
+  The job-chain object names that workload: its word `+4` is the SPURS instance (`0x15780100`), its
+  word `+8` the workload id (10), its word `+0xC` the ready count (5), and it is named
+  `RendererRing`. The instance's first 16 bytes hold one ready-count byte per workload (the SDK's
+  `cellSpursReadyCountStore` interface), so the update is the byte at `0x1578010A`. Seen as a word,
+  `+8` of the instance becomes `0x500` ("Readers of the other effects").
 
 ### Waiting (open question 4)
 
@@ -575,10 +579,116 @@ A *poll* here is a line read that repeats the previous read of the same line unc
 
 - **Depth, first.** Before anything else, Depth updates the 16-byte record named by user `+0x48`
   with a line-atomic store: the halfword at `+4` becomes `0xFFFF`, and the word at `+8` becomes 0.
-  The record's word 0 holds the job-chain control address.
+  The record's word 0 holds the SPURS instance address (`0x15780100`).
 - **Main, last.** Just before its final publication, Main adds 1 to the word at `0x01788648`, and
-  1,000 to the word at `0x0162427C`, each with a line-atomic update. Their readers are not
-  established.
+  1,000 to the word at `0x016242BC`, each with a line-atomic update (48 of 48 runs each). Earlier
+  revisions of this document named `0x0162427C` for the second word. No run touches that address,
+  which holds an unrelated initialised value.
+- **Main's reference command.** Main's stream carries exactly one RSX *set reference* command
+  (method `0x0050`; the word `0x00040050` and one value), in 48 of 48 runs. It sits 8 bytes before
+  the first of the two final `GET_REPORT` commands, in the chunk before the terminal chunk. Its value
+  is the word at `0x01788648` before Main's increment, plus 1.
+
+### Readers of the other effects
+
+The readers were found from the ELF's TOC slots and the lifted PPU functions (identities below), from
+all 240 job recordings (Main, Depth, Shadow, Other and the material-bind child; the Edge child and
+the sort jobs were not recorded), from the seam trace, and from the runtime's SPURS implementation.
+"Strong" means code or every recorded run shows it; "inferred" means it follows from the protocol
+but the reading code or job was not observed.
+
+**Main's first word: the renderer's RSX reference sequence.** `0x01788648` is a field of the
+renderer object (`0x01785480` + `0x31C8`). It holds the last *set reference* value handed out.
+
+| Reader | What it does with the value | Evidence |
+|---|---|---|
+| PPU `0x001AE568` (called from `0x0021A880` and `0x0021CB80`) | adds 1 (plain read and write), writes a *set reference* command with the new value into the PPU's command buffer (`0x0077D680`), and returns the value | strong |
+| PPU `0x001AE344` (after `0x0021A880`) | sleeps in 10 µs steps until the RSX's reference register (the GCM control register's reference word) has reached that value. This is a wait on GPU progress | strong |
+| PPU `0x001B2624`, once per update from the update function (`0x000190D4`) | starts the update's block of reference values: the new base is the old base (renderer `+0x31C4`) + 1,000, or the counter + 1 if that is larger; base and counter both take it | strong |
+| Main (SPU) | takes the counter + 1 for its own *set reference* command and publishes it with the increment | strong (48 of 48) |
+| The RSX | sets its reference register from Main's command, not from the counter | strong |
+
+In every recorded update the counter at Main's run still equalled the update's base, and
+consecutive Main runs read values exactly 1,000 apart. So in these updates the PPU handed out no
+reference between the start of the update and Main. The PPU's waits only wait for values the PPU
+handed out itself, which come after Main's. No other recorded job touches the counter.
+
+**Main's second word: the reference value of the last Main pass.** `0x016242BC` is a standalone
+initialised global (initial value 1). Main adds 1,000. The value after the addition equalled this
+Main's reference value in 48 of 48 runs, and the value before it equalled the previous Main's in
+every pair of consecutive recorded runs.
+
+| Reader | Evidence |
+|---|---|
+| PPU: none found. The only code that names the address is an accessor (`0x00B22ED0`, through the stub `0x00B7FA64`) called by the flush submission (`0x001AC8C4`). The submission writes this address and the first word's address into the job it submits (job parameters `+0x138` and `+0x134`) | strong for the address paths; no read of the value was found |
+| SPU: only Main's own read-modify-write. Depth, Shadow, Other and the material-bind child never touch it, and no child descriptor carries the address | strong for the recorded modules |
+| RSX: none | no recorded stream names the address |
+
+**Depth's record: an arrival gate in front of the pass.** The record at user `+0x48` alternates
+between `0x0176A890` and `0x0176A8A0`, one per update. Its layout:
+
+| Offset | Content |
+|---|---|
+| `+0x0` | SPURS instance (`0x15780100`) |
+| `+0x4` | u16 countdown |
+| `+0x6` | u8 workload id (6 in the recordings) |
+| `+0x7` | u8 ready count to store when the gate opens (5) |
+| `+0x8` | u32 number of arrivals registered (5 at Depth's start) |
+
+The protocol, in our words: the countdown starts at a bias (`0xFFFF`) and each arrival takes one
+off. Once the PPU knows how many arrivals it registered, it removes the rest of the bias,
+`0xFFFF` − arrivals. Whoever brings the countdown to zero stores the record's ready count for its
+workload, which wakes that workload. Depth's update re-arms the gate: countdown back to the bias,
+arrivals back to 0.
+
+| Reader | What it does | Evidence |
+|---|---|---|
+| PPU `0x001C552C` (record TOC slots `0x24F4` and `0x2504`, TOC `0x015ECA10`) | registers arrivals: adds 1 to `+8` once per arrival, atomically; then removes the bias | strong |
+| PPU depth root `0x001B2ACC` (TOC slots `0x1FC4` and `0x1FC8`; the per-update choice is the word at `0x01688290`) | reads `+8`, removes the bias from the countdown atomically (`0x00801320`), and if that opens the gate, calls `cellSpursReadyCountStore` itself (import stub `0x0115F2AC`). It then registers a barrier on the countdown's address (`0x00802688`, chain object `0x01768C00`; the seam trace's barrier at return `0x001B2D74`) and submits Depth with the same record at `+0x48` | strong (code and seam trace) |
+| PPU `0x001B3B5C` | initialises records of this kind: bias, no arrivals, workload and ready count | strong |
+| The arrivals and the barrier on the countdown (SPU side) | take one off the countdown each, the last one storing the ready count; the barrier waits for zero | inferred: not recorded |
+
+Depth found the countdown at 0 with 5 arrivals in 48 of 48 runs. So Depth ran only after the gate
+had opened. That is consistent with the barrier holding it, and with the gate's workload being the
+one the flush runs belong to ("The child-job wake" below). The re-armed state is next read when
+the record comes round again, two updates later.
+
+**The child-job wake.** The byte at `0x1578010A` is the SPURS ready count of workload 10, the
+`RendererRing` workload that runs the children ("Child jobs"). Its readers are the SPURS kernel,
+which runs a workload while its ready count is non-zero, and that workload's own scheduling, which
+lowers the count as it runs out of work. Before the update the count read 0 in most appends (Depth
+3,626 of 3,800, Main 5,221 of 5,694), and 1 to 5 in the rest. The neighbouring ready-count
+bytes (workloads 8, 9 and 11) read 0 in every update. The runs' own updates never changed another
+byte of the line, though other workloads' counts in it (workloads 1 and 6) were non-zero at times.
+The only other change came in the job manager's finish step after 7 runs, which lowered workload
+6's count from 4 to 0. So workload 6, the workload of Depth's gate, is the one the flush runs
+themselves belong to.
+
+**Whether a skipped run must reproduce each effect:**
+
+- **Main's two words and its reference command: together or not at all.** The increment reserves
+  the value that Main's own *set reference* command carries, and the second word records it. A
+  native Main reproduces all three: the command with the counter + 1 immediately before its final
+  report pair, the line-atomic increment of `0x01788648`, and 1,000 added to `0x016242BC`. Leaving
+  out all three is also consistent with every reader found: the update's base and the PPU's next
+  value still come after every value already handed out, and nothing found waits for Main's value.
+  Doing only part breaks that pairing. An increment without the command hands out a value the RSX
+  never sees. None of the readers found waits for it, but the second word would then name a
+  reference that never arrives. A command without the increment repeats a value the PPU hands out
+  next. Adding 1,000 to `0x0162427C`, the address earlier revisions gave, corrupts an unrelated
+  word.
+- **Depth's gate update: must be reproduced, after the gate has opened.** Without it, the record
+  keeps a countdown of 0 and its arrivals. Two updates later, more arrivals are registered and the
+  bias removal leaves a non-zero countdown that the arrivals can never bring to zero. The gate's
+  workload is then never woken, and the barrier never opens. Re-arming before the countdown has
+  reached zero loses the arrivals still in flight in the same way. So a native Depth re-arms only
+  when the countdown reads 0, before the record comes round again. The original's single line-atomic
+  store may be split (countdown, then arrivals): with the countdown at 0, nothing else writes the
+  record until its next use.
+- **The child-job wake: only with children.** A run that enqueues no children has no wake to give.
+  A writer that does wake must change only the byte at `0x1578010A` (to 5), atomically against the
+  SPURS kernel. Writing the whole word `0x500` at `0x15780108` would clear the ready counts of
+  workloads 8, 9 and 11.
 
 ### Differences from v1.0
 
@@ -606,15 +716,17 @@ have consumers:
     terminal chunk;
   - the put word, each time after the stream it covers is written;
   - for Depth and Main, the two final `GET_REPORT` commands at `16 × B` and `16 × A`. For Depth,
-    also the per-item clears and reports, or their result values written where the reports land.
+    also the per-item clears and reports, or their result values written where the reports land;
+  - for Main, its *set reference* command, if it also takes the counter value ("Readers of the
+    other effects").
 - **Read by code other than the RSX:**
   - the fence slot (put | 2), read by the next writers;
   - the epoch word and the writer-state record. The next run's root input carries the same epoch,
     and a cursor at or after the record's next position, so the PPU side evidently reads them;
   - the report values the RSX writes;
-  - Depth's record update at user `+0x48`;
-  - Main's two counter updates;
-  - the job-chain wake-up, if any child is enqueued.
+  - Depth's gate update at user `+0x48`: required, and only after the gate's countdown reads 0;
+  - Main's two counter updates: together with its *set reference* command, or none of the three;
+  - the child-job wake (the ready-count byte at `0x1578010A`), only if a child is enqueued.
 - **Pool and list state.** If the skipped run creates no children, the pool count and the list
   position stay where the previous run left them. The later runs continue from there. That is
   consistent, because they read both atomically.
