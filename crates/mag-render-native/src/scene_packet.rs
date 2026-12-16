@@ -4,6 +4,8 @@
 use super::*;
 #[path = "scene_packet_compute.rs"]
 pub(crate) mod compute;
+#[path = "scene_packet_depth_colour.rs"]
+pub(crate) mod depth_colour;
 use crate::{
     batch_device::{
         ShaderStage,
@@ -488,6 +490,8 @@ pub struct ScenePacket {
     pub output: u32,
     /// ABI4 occlusion query set (None for ABI1-3 packets and empty sets).
     pub queries: Option<PacketQueries>,
+    /// ABI5 depth-colour steps, sorted by the pass they precede (empty before ABI5).
+    pub derives: Vec<raw::DepthColourStep>,
 }
 /// An ABI4 packet's occlusion queries, as copied (validated with the packet).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -584,6 +588,68 @@ impl ScenePacket {
     /// the synchronous copy.
     pub unsafe fn copy_v4(d: &raw::DescV4, max_draws: usize, max_bytes: u64) -> Result<Self, i32> {
         unsafe { Self::copy_imported_v4_with(d, &[], max_draws, max_bytes, None, true) }
+    }
+    /// # Safety
+    /// All V5/V4/V3/V2 ranges, including the query and step tables, remain readable through
+    /// the synchronous copy.
+    pub unsafe fn copy_v5(d: &raw::DescV5, max_draws: usize, max_bytes: u64) -> Result<Self, i32> {
+        unsafe { Self::copy_imported_v5_with(d, &[], max_draws, max_bytes, None, true) }
+    }
+    /// The ABI5 header and step table, copied. An empty table is the ABI4 packet.
+    /// # Safety
+    /// `d.steps` is readable for `d.step_count` records.
+    unsafe fn copy_steps(d: &raw::DescV5) -> Result<Vec<raw::DepthColourStep>, i32> {
+        checked_v5_layout()?;
+        if d.abi_version != 5
+            || d.struct_size as usize != size_of::<raw::DescV5>()
+            || d.reserved != 0
+            || d.step_count > raw::MAX_DEPTH_COLOUR_STEPS
+            || d.step_count == 0 && !d.steps.is_null()
+        {
+            return Err(packet_failure(
+                d.base.base.base.base.source,
+                "copy/v5",
+                None,
+                (d.abi_version, d.step_count, d.reserved),
+                -1,
+            ));
+        }
+        if d.step_count == 0 {
+            return Ok(Vec::new());
+        }
+        Ok(unsafe { slice(d.steps, d.step_count as usize) }?.to_vec())
+    }
+    /// copy_imported_v4_with for an ABI5 packet: the same copy, plus its depth-colour steps,
+    /// whose table counts against the byte budget.
+    /// # Safety
+    /// Same copy contract as copy_imported_v4_with; the step table is readable.
+    pub unsafe fn copy_imported_v5_with(
+        d: &raw::DescV5,
+        requirements: &[raw::ImageRequirement],
+        max_draws: usize,
+        max_bytes: u64,
+        handoff: Option<&std::sync::Arc<Handoff>>,
+        validate_here: bool,
+    ) -> Result<Self, i32> {
+        let steps = unsafe { Self::copy_steps(d) }?;
+        let table = u64::from(d.step_count) * size_of::<raw::DepthColourStep>() as u64;
+        let mut packet = unsafe {
+            Self::copy_imported_v4_with(
+                &d.base,
+                requirements,
+                max_draws,
+                max_bytes.checked_sub(table).ok_or(-5)?,
+                handoff,
+                false,
+            )
+        }?;
+        packet.derives = steps;
+        if validate_here {
+            packet.validate(max_draws, max_bytes).map_err(|status| {
+                packet_failure(packet.source, "copy/validate", None, "owned-packet", status)
+            })?;
+        }
+        Ok(packet)
     }
     /// The ABI4 header and query table, copied. An empty set is the ABI3 packet.
     /// # Safety
@@ -1190,6 +1256,7 @@ impl ScenePacket {
             items,
             output: d.output_image,
             queries: None,
+            derives: Vec::new(),
         };
         if validate_here {
             packet.validate(max_draws, max_bytes).map_err(|status| {
@@ -1316,6 +1383,7 @@ impl ScenePacket {
                 self.passes.len()
             ));
         }
+        self.validate_depth_colour()?;
         for (program_index, p) in self.programs.iter().enumerate() {
             if p.flags & !raw::PROGRAM_STORED_DEPTH_AUX != 0
                 || p.flags != 0 && (p.stage != 1 || p.language != 1)
@@ -2392,10 +2460,22 @@ impl ScenePacket {
         ids: &[u64],
         max_draws: usize,
         max_bytes: u64,
+        resident: Option<&mut super::scene_upload_cache::UploadCache>,
+    ) -> Result<PreparedScene, i32> {
+        self.prepare_scene(device, ids, max_draws, max_bytes, resident, false)
+    }
+    /// prepare_with; `readback` also asks for the output's bytes (diagnostic probes only).
+    pub(crate) fn prepare_scene(
+        &self,
+        device: &impl SceneCatalog,
+        ids: &[u64],
+        max_draws: usize,
+        max_bytes: u64,
         mut resident: Option<&mut super::scene_upload_cache::UploadCache>,
+        readback: bool,
     ) -> Result<PreparedScene, i32> {
         let mut store = ResourceStore::new(ResourceLimits {
-            max_resources: self.buffers.len() + self.images.len(),
+            max_resources: self.buffers.len() + self.images.len() + self.derives.len(),
             max_bytes: max_bytes as usize,
         })
         .map_err(|error| packet_failure(self.source, "scene/resource-store", None, error, -5))?;
@@ -2456,7 +2536,7 @@ impl ScenePacket {
                 max_commands: 32,
                 max_gpu_buffers: self.produced.len().max(1),
                 max_gpu_bytes: max_bytes,
-                max_uploads: self.buffers.len().max(1),
+                max_uploads: (self.buffers.len() + self.derives.len()).max(1),
             },
         )
         .map_err(|error| {
@@ -2489,6 +2569,26 @@ impl ScenePacket {
                 ));
             }
         }
+        // Each depth-colour step's corners and indices, after the packet's own buffers.
+        let mut step_geometry = Vec::new();
+        for (index, step) in self.derives.iter().enumerate() {
+            let source = self.images.get(step.source_image as usize).ok_or(-1)?.desc;
+            let target = self.images.get(step.target_image as usize).ok_or(-1)?.desc;
+            let bytes = depth_colour::geometry(
+                (target.width, target.height),
+                (source.width, source.height),
+            );
+            step_geometry.push(ReadSource::Upload(
+                batch
+                    .upload(lease(&bytes, None, "depth-colour", index)?)
+                    .map_err(|_| -5)?,
+            ));
+        }
+        let step_ids = ids
+            .len()
+            .checked_sub(self.derives.len())
+            .map(|base| &ids[base..])
+            .ok_or(-1)?;
         self.prepare_compute_prefix(&mut batch, &mut sources, &allocations, ids)?;
         let prefix = batch
             .prepare_scene_prefix(device)
@@ -2497,7 +2597,7 @@ impl ScenePacket {
             prefix,
             SceneLimits {
                 max_images: self.images.len(),
-                max_passes: self.passes.len(),
+                max_passes: self.passes.len() + self.derives.len(),
                 max_draws,
                 max_bytes,
             },
@@ -2633,7 +2733,20 @@ impl ScenePacket {
             };
             images.push(i)
         }
+        // Depth-colour steps become scene passes before the packet pass they name, so packet
+        // pass `p` is scene pass `p + steps_up_to(p)`.
+        let mut scene_pass = 0;
         for (pass_index, pass) in self.passes.iter().enumerate() {
+            for step in self.steps_before(pass_index) {
+                self.depth_colour_pass(
+                    &mut scene,
+                    &images,
+                    step,
+                    step_ids[step],
+                    step_geometry[step],
+                )?;
+                scene_pass += 1;
+            }
             let color = if pass.color.image == u32::MAX {
                 None
             } else {
@@ -2865,7 +2978,7 @@ impl ScenePacket {
                 })?;
             scene
                 .draw_depth_bounds(
-                    pass_index,
+                    scene_pass,
                     self.passes[pass_index]
                         .draws
                         .iter()
@@ -2889,13 +3002,30 @@ impl ScenePacket {
                         -1,
                     )
                 })?;
+            scene_pass += 1;
+        }
+        for step in self.steps_before(self.passes.len()) {
+            self.depth_colour_pass(
+                &mut scene,
+                &images,
+                step,
+                step_ids[step],
+                step_geometry[step],
+            )?;
         }
         if let Some(q) = &self.queries {
-            scene
-                .occlusion_queries(q.queries.clone(), q.flags)
-                .map_err(|error| {
-                    packet_failure(self.source, "scene/occlusion-queries", None, error, -1)
-                })?;
+            // Queries name packet passes; steps shift the scene passes after them.
+            let queries = q
+                .queries
+                .iter()
+                .map(|query| raw::OcclusionQuery {
+                    pass: query.pass + self.steps_up_to(query.pass),
+                    ..*query
+                })
+                .collect();
+            scene.occlusion_queries(queries, q.flags).map_err(|error| {
+                packet_failure(self.source, "scene/occlusion-queries", None, error, -1)
+            })?;
         }
         scene
             .output(
@@ -2910,7 +3040,7 @@ impl ScenePacket {
                             -1,
                         )
                     })?,
-                false,
+                readback,
             )
             .map_err(|error| {
                 packet_failure(
@@ -3099,11 +3229,41 @@ impl PipelineCache {
         key.insert(0, 0); // Disjoint graphics/compute cache namespaces.
         Ok(key)
     }
+    /// The pipeline ids of `packet`: its graphics pipelines, then its compute programs, then
+    /// one internal pipeline per depth-colour step in the backend's `language` (1 MSL,
+    /// 3 SPIR-V; D3D12's HLSL (2) refuses steps as unsupported).
     fn resolve(
         &mut self,
         device: &mut impl PipelineCompiler,
         packet: &ScenePacket,
+        language: u32,
     ) -> Result<Vec<u64>, i32> {
+        let mut steps = Vec::new();
+        for (index, step) in packet.derives.iter().enumerate() {
+            if !matches!(language, 1 | 3) {
+                return Err(packet_failure(
+                    packet.source,
+                    "cache/depth-colour-backend",
+                    Some(index),
+                    language,
+                    -2,
+                ));
+            }
+            let source = packet
+                .images
+                .get(step.source_image as usize)
+                .ok_or(-1)?
+                .desc
+                .format
+                .native_id();
+            let (programs, pipeline) = depth_colour::internal_pipeline(step, source, language)?;
+            let key = Self::pipeline_key(
+                &pipeline,
+                self.intern(&programs[0])?,
+                self.intern(&programs[1])?,
+            )?;
+            steps.push((programs, pipeline, key));
+        }
         self.epoch = self.epoch.checked_add(1).ok_or(-5)?;
         let epoch = self.epoch;
         let mut programs = Vec::new();
@@ -3135,6 +3295,7 @@ impl PipelineCache {
             .iter()
             .cloned()
             .chain(compute_keys.iter().map(|(_, key)| key.clone()))
+            .chain(steps.iter().map(|(_, _, key)| key.clone()))
             .collect();
         if required.len() > MAX_PIPELINES {
             return Err(-5);
@@ -3201,6 +3362,35 @@ impl PipelineCache {
                         status,
                     )
                 })?;
+            self.pipelines.insert(key, (id, epoch));
+            result.push(id);
+        }
+        for (index, (programs, pipeline, key)) in steps.into_iter().enumerate() {
+            if let Some((id, last)) = self.pipelines.get_mut(&key) {
+                *last = epoch;
+                result.push(*id);
+                continue;
+            }
+            if self.pipelines.len() >= MAX_PIPELINES {
+                let old = self
+                    .pipelines
+                    .iter()
+                    .filter(|(k, (id, _))| !required.contains(*k) && !self.pins.contains_key(id))
+                    .min_by_key(|(_, (_, age))| *age)
+                    .map(|(k, (id, _))| (k.clone(), *id))
+                    .ok_or(-5)?;
+                device.release(old.1)?;
+                self.pipelines.remove(&old.0);
+            }
+            let id = device.compile(&pipeline, &programs).map_err(|status| {
+                packet_failure(
+                    packet.source,
+                    "cache/compile-depth-colour",
+                    Some(index),
+                    (pipeline.color, pipeline.textures[0].format),
+                    status,
+                )
+            })?;
             self.pipelines.insert(key, (id, epoch));
             result.push(id);
         }
@@ -3356,7 +3546,7 @@ pub(crate) fn admit(
         }
         let ids = s
             .packet_cache
-            .resolve(&mut *s.backend.device().0.borrow_mut(), &packet)
+            .resolve(&mut *s.backend.device().0.borrow_mut(), &packet, language)
             .map_err(|status| {
                 packet_failure(
                     packet.source,
@@ -4180,7 +4370,7 @@ pub(crate) fn submit(
             }
             let ids = s
                 .packet_cache
-                .resolve(&mut *s.backend.device().0.borrow_mut(), &packet)
+                .resolve(&mut *s.backend.device().0.borrow_mut(), &packet, language)
                 .map_err(|status| {
                     packet_failure(
                         packet.source,
@@ -4492,6 +4682,7 @@ pub(crate) mod packet_tests {
             }],
             output: 0,
             imports: Vec::new(),
+            derives: Vec::new(),
         }
     }
     pub(crate) struct Catalog<'a>(pub(crate) &'a ScenePacket);
@@ -4710,10 +4901,10 @@ pub(crate) mod packet_tests {
         }
         let packet = fixture();
         let mut cache = PipelineCache::default();
-        assert_eq!(cache.resolve(&mut Rejected, &packet), Err(-2));
+        assert_eq!(cache.resolve(&mut Rejected, &packet, 1), Err(-2));
         assert!(cache.pipelines.is_empty());
         let mut compiler = Compiler::default();
-        assert_eq!(cache.resolve(&mut compiler, &packet).unwrap(), vec![1]);
+        assert_eq!(cache.resolve(&mut compiler, &packet, 1).unwrap(), vec![1]);
         assert_eq!(compiler.creates, 1);
     }
     #[test]
@@ -4756,15 +4947,15 @@ pub(crate) mod packet_tests {
         let mut packet = fixture();
         let mut compiler = Compiler::default();
         let mut cache = PipelineCache::default();
-        let first = cache.resolve(&mut compiler, &packet).unwrap();
+        let first = cache.resolve(&mut compiler, &packet, 1).unwrap();
         packet.buffers[2][0] = 77;
-        assert_eq!(cache.resolve(&mut compiler, &packet).unwrap(), first);
+        assert_eq!(cache.resolve(&mut compiler, &packet, 1).unwrap(), first);
         assert_eq!(compiler.creates, 1);
         packet.programs[0].source.push(b'x');
-        assert_ne!(cache.resolve(&mut compiler, &packet).unwrap(), first);
+        assert_ne!(cache.resolve(&mut compiler, &packet, 1).unwrap(), first);
         assert_eq!(compiler.creates, 2);
         packet.programs[0].buffers[0].minimum_bytes = 32;
-        cache.resolve(&mut compiler, &packet).unwrap();
+        cache.resolve(&mut compiler, &packet, 1).unwrap();
         assert_eq!(compiler.creates, 3);
     }
     #[test]
@@ -4778,16 +4969,16 @@ pub(crate) mod packet_tests {
         packet.pipelines[0].state.src_alpha = 6;
         packet.pipelines[0].state.dst_alpha = 7;
         packet.validate(32, 1 << 20).unwrap();
-        let first = cache.resolve(&mut compiler, &packet).unwrap();
+        let first = cache.resolve(&mut compiler, &packet, 1).unwrap();
         packet.pipelines[0].state.src_alpha = 1;
-        assert_ne!(cache.resolve(&mut compiler, &packet).unwrap(), first);
+        assert_ne!(cache.resolve(&mut compiler, &packet, 1).unwrap(), first);
         packet.pipelines[0].state.cull_mode = 2;
-        cache.resolve(&mut compiler, &packet).unwrap();
+        cache.resolve(&mut compiler, &packet, 1).unwrap();
         packet.pipelines[0].state.depth_enabled = 1;
         packet.pipelines[0].state.depth_compare = 6;
-        cache.resolve(&mut compiler, &packet).unwrap();
+        cache.resolve(&mut compiler, &packet, 1).unwrap();
         assert_eq!(compiler.creates, 4);
-        assert_eq!(cache.resolve(&mut compiler, &packet).unwrap(), vec![4]);
+        assert_eq!(cache.resolve(&mut compiler, &packet, 1).unwrap(), vec![4]);
     }
     #[test]
     fn unsupported_or_ambiguous_raster_state_never_becomes_a_preset() {
@@ -4836,7 +5027,7 @@ pub(crate) mod packet_tests {
         let mut cache = PipelineCache::default();
         for i in 0..=MAX_PIPELINES {
             packet.programs[0].source = i.to_le_bytes().to_vec();
-            cache.resolve(&mut compiler, &packet).unwrap();
+            cache.resolve(&mut compiler, &packet, 1).unwrap();
         }
         assert_eq!(cache.pipelines.len(), MAX_PIPELINES);
         assert_eq!(compiler.released, vec![1]);
@@ -4912,16 +5103,16 @@ pub(crate) mod packet_tests {
         let mut packet = fixture();
         let mut cache = PipelineCache::default();
         let mut compiler = Compiler::default();
-        let first = cache.resolve(&mut compiler, &packet).unwrap();
+        let first = cache.resolve(&mut compiler, &packet, 1).unwrap();
         cache.pin(&first).unwrap();
         for i in 0..256u32 {
             packet.programs[0].source = i.to_le_bytes().to_vec();
-            cache.resolve(&mut compiler, &packet).unwrap();
+            cache.resolve(&mut compiler, &packet, 1).unwrap();
         }
         assert!(!compiler.released.contains(&first[0]));
         cache.unpin(&first).unwrap();
         packet.programs[0].source = b"aftercancel".to_vec();
-        cache.resolve(&mut compiler, &packet).unwrap();
+        cache.resolve(&mut compiler, &packet, 1).unwrap();
         assert!(compiler.released.contains(&first[0]));
     }
     #[test]
@@ -4931,11 +5122,11 @@ pub(crate) mod packet_tests {
         let mut compiler = Compiler::default();
         for i in 0..256u32 {
             packet.programs[0].source = i.to_le_bytes().to_vec();
-            let ids = cache.resolve(&mut compiler, &packet).unwrap();
+            let ids = cache.resolve(&mut compiler, &packet, 1).unwrap();
             cache.pin(&ids).unwrap();
         }
         packet.programs[0].source = b"overflow".to_vec();
-        assert_eq!(cache.resolve(&mut compiler, &packet), Err(-5));
+        assert_eq!(cache.resolve(&mut compiler, &packet, 1), Err(-5));
         assert!(compiler.released.is_empty());
     }
     fn copy_view(packet: &ScenePacket) -> ScenePacket {
@@ -5631,13 +5822,13 @@ pub(crate) mod packet_tests {
         let mut compiler = Compiler::default();
         packet.pipelines[0].depth = 15;
         packet.pipelines[0].state.stencil_enabled = 1;
-        let initial = cache.resolve(&mut compiler, &packet).unwrap();
+        let initial = cache.resolve(&mut compiler, &packet, 1).unwrap();
         packet.pipelines[0].state.front_stencil.reference = 0x81;
-        assert_ne!(cache.resolve(&mut compiler, &packet).unwrap(), initial);
+        assert_ne!(cache.resolve(&mut compiler, &packet, 1).unwrap(), initial);
         packet.pipelines[0].state.back_stencil.write_mask = 255;
-        cache.resolve(&mut compiler, &packet).unwrap();
+        cache.resolve(&mut compiler, &packet, 1).unwrap();
         packet.pipelines[0].state.back_stencil.pass = 2;
-        cache.resolve(&mut compiler, &packet).unwrap();
+        cache.resolve(&mut compiler, &packet, 1).unwrap();
         assert_eq!(compiler.creates, 4);
     }
     #[test]
@@ -5903,14 +6094,29 @@ pub(crate) mod packet_tests {
         let mut packet = bounds_fixture();
         let mut cache = PipelineCache::default();
         let mut compiler = Compiler::default();
-        let first = cache.resolve(&mut compiler, &packet).unwrap();
+        let first = cache.resolve(&mut compiler, &packet, 1).unwrap();
         packet.pipelines[0].state.depth_bounds_max = 0.9;
-        assert_eq!(cache.resolve(&mut compiler, &packet).unwrap(), first);
+        assert_eq!(cache.resolve(&mut compiler, &packet, 1).unwrap(), first);
         packet.programs[1].source.push(9);
-        assert_ne!(cache.resolve(&mut compiler, &packet).unwrap(), first);
+        assert_ne!(cache.resolve(&mut compiler, &packet, 1).unwrap(), first);
     }
 }
 
+fn checked_v5_layout() -> Result<(), i32> {
+    unsafe extern "C" {
+        fn mag_native_packet_v5_layout(out: *mut u32, words: u32) -> i32;
+    }
+    let expected = raw::v5_layout();
+    let mut actual = vec![0; expected.len()];
+    let status = unsafe { mag_native_packet_v5_layout(actual.as_mut_ptr(), actual.len() as u32) };
+    if status != 0 {
+        return Err(status);
+    }
+    if actual != expected {
+        return Err(-1);
+    }
+    Ok(())
+}
 fn checked_v4_layout() -> Result<(), i32> {
     unsafe extern "C" {
         fn mag_native_packet_v4_layout(out: *mut u32, words: u32) -> i32;

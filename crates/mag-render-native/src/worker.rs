@@ -1580,16 +1580,30 @@ pub unsafe extern "C" fn mag_render_client_worker_submit_scene_v4(
 ) -> i32 {
     unsafe { submit_scene_packet(id, PacketPtr::V4(input), out) }
 }
-/// A packet entry's input: ABI3, or ABI4 with occlusion queries.
+/// mag_render_client_worker_submit_scene_v3 for an ABI5 packet (with its
+/// occlusion query set and depth-colour steps).
+/// # Safety
+/// V4 packet, nested tables and receipt storage are valid synchronous ranges.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mag_render_client_worker_submit_scene_v5(
+    id: u64,
+    input: *const client::scene_packet::raw::DescV5,
+    out: *mut client::Receipt,
+) -> i32 {
+    unsafe { submit_scene_packet(id, PacketPtr::V5(input), out) }
+}
+/// A packet entry's input: ABI3, ABI4 with occlusion queries, or ABI5 with depth-colour steps.
 #[derive(Clone, Copy)]
 enum PacketPtr {
     V3(*const client::scene_packet::raw::DescV3),
     V4(*const client::scene_packet::raw::DescV4),
+    V5(*const client::scene_packet::raw::DescV5),
 }
 #[derive(Clone, Copy)]
 enum PacketIn<'a> {
     V3(&'a client::scene_packet::raw::DescV3),
     V4(&'a client::scene_packet::raw::DescV4),
+    V5(&'a client::scene_packet::raw::DescV5),
 }
 impl PacketPtr {
     /// # Safety
@@ -1598,6 +1612,7 @@ impl PacketPtr {
         Ok(match self {
             PacketPtr::V3(p) => PacketIn::V3(unsafe { checked_ref(p) }?),
             PacketPtr::V4(p) => PacketIn::V4(unsafe { checked_ref(p) }?),
+            PacketPtr::V5(p) => PacketIn::V5(unsafe { checked_ref(p) }?),
         })
     }
 }
@@ -1607,6 +1622,7 @@ impl PacketIn<'_> {
         match self {
             PacketIn::V3(d) => d,
             PacketIn::V4(d) => &d.base,
+            PacketIn::V5(d) => &d.base.base,
         }
     }
 }
@@ -1636,6 +1652,9 @@ unsafe fn submit_scene_packet(id: u64, input: PacketPtr, out: *mut client::Recei
                 },
                 PacketIn::V4(d) => unsafe {
                     client::scene_packet::ScenePacket::copy_v4(d, limits.0, limits.1)
+                },
+                PacketIn::V5(d) => unsafe {
+                    client::scene_packet::ScenePacket::copy_v5(d, limits.0, limits.1)
                 },
             }?;
             let input = packet_in.v3();
@@ -1705,6 +1724,19 @@ pub unsafe extern "C" fn mag_render_client_worker_prepare_scene_imported_v4(
 ) -> i32 {
     unsafe { prepare_imported_v3(id, PacketPtr::V4(input), requirements, count, out, None) }
 }
+/// prepare_scene_imported_v3 for an ABI5 packet.
+/// # Safety
+/// As prepare_scene_imported_v3; the query and step tables are readable too.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mag_render_client_worker_prepare_scene_imported_v5(
+    id: u64,
+    input: *const client::scene_packet::raw::DescV5,
+    requirements: *const mag_render_abi::packet::ImageRequirement,
+    count: u32,
+    out: *mut mag_render_abi::packet::Admission,
+) -> i32 {
+    unsafe { prepare_imported_v3(id, PacketPtr::V5(input), requirements, count, out, None) }
+}
 /// prepare_scene_imported_v3_owned for an ABI4 packet.
 /// # Safety
 /// As prepare_scene_imported_v3_owned; the query table is readable too.
@@ -1725,6 +1757,33 @@ pub unsafe extern "C" fn mag_render_client_worker_prepare_scene_imported_v4_owne
         prepare_imported_v3(
             id,
             PacketPtr::V4(input),
+            requirements,
+            count,
+            out,
+            Some(&handoff),
+        )
+    }
+}
+/// prepare_scene_imported_v3_owned for an ABI5 packet.
+/// # Safety
+/// As prepare_scene_imported_v3_owned; the query and step tables are readable too.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mag_render_client_worker_prepare_scene_imported_v5_owned(
+    id: u64,
+    input: *const client::scene_packet::raw::DescV5,
+    requirements: *const mag_render_abi::packet::ImageRequirement,
+    count: u32,
+    owner: *const client::scene_packet::PacketOwner,
+    out: *mut mag_render_abi::packet::Admission,
+) -> i32 {
+    let handoff = match unsafe { adopt_owner(owner) } {
+        Ok(h) => h,
+        Err(status) => return status,
+    };
+    unsafe {
+        prepare_imported_v3(
+            id,
+            PacketPtr::V5(input),
             requirements,
             count,
             out,
@@ -1877,6 +1936,16 @@ unsafe fn copy_admit_input(
                 here,
             )
         },
+        PacketIn::V5(d) => unsafe {
+            client::scene_packet::ScenePacket::copy_imported_v5_with(
+                d,
+                requirements,
+                limits.0,
+                limits.1,
+                handoff,
+                here,
+            )
+        },
     }
     .inspect_err(|&status| {
         if status < 0 {
@@ -1947,6 +2016,33 @@ pub unsafe extern "C" fn mag_render_client_worker_submit_scene_subgraph_imported
         submit_subgraph_imported_v3(
             id,
             PacketPtr::V4(input),
+            requirements,
+            count,
+            bindings,
+            binding_count,
+            out,
+            None,
+            None,
+        )
+    }
+}
+/// submit_scene_subgraph_imported_v3 for an ABI5 packet.
+/// # Safety
+/// As submit_scene_subgraph_imported_v3; the query and step tables are readable too.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mag_render_client_worker_submit_scene_subgraph_imported_v5(
+    id: u64,
+    input: *const client::scene_packet::raw::DescV5,
+    requirements: *const mag_render_abi::packet::ImageRequirement,
+    count: u32,
+    bindings: *const mag_render_abi::packet::ImageBinding,
+    binding_count: u32,
+    out: *mut client::Receipt,
+) -> i32 {
+    unsafe {
+        submit_subgraph_imported_v3(
+            id,
+            PacketPtr::V5(input),
             requirements,
             count,
             bindings,
@@ -2096,6 +2192,38 @@ pub unsafe extern "C" fn mag_render_client_worker_submit_scene_subgraph_imported
         )
     }
 }
+/// submit_scene_subgraph_imported_v3_at for an ABI5 packet.
+/// # Safety
+/// As submit_scene_subgraph_imported_v3_at; the query and step tables are readable too.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn mag_render_client_worker_submit_scene_subgraph_imported_v5_at(
+    id: u64,
+    input: *const client::scene_packet::raw::DescV5,
+    requirements: *const mag_render_abi::packet::ImageRequirement,
+    count: u32,
+    bindings: *const mag_render_abi::packet::ImageBinding,
+    binding_count: u32,
+    ticket: u64,
+    out: *mut client::Receipt,
+) -> i32 {
+    if ticket == 0 {
+        return -1;
+    }
+    unsafe {
+        submit_subgraph_imported_v3(
+            id,
+            PacketPtr::V5(input),
+            requirements,
+            count,
+            bindings,
+            binding_count,
+            out,
+            None,
+            Some(ticket),
+        )
+    }
+}
 /// Declines the position reservation `ticket` after the host published its
 /// receipt: released empty, and a completed terminal receipt for its ticket is
 /// published so nothing waits on that ticket.
@@ -2190,6 +2318,39 @@ pub unsafe extern "C" fn mag_render_client_worker_submit_scene_subgraph_imported
         submit_subgraph_imported_v3(
             id,
             PacketPtr::V4(input),
+            requirements,
+            count,
+            bindings,
+            binding_count,
+            out,
+            Some(&handoff),
+            None,
+        )
+    }
+}
+/// submit_scene_subgraph_imported_v3_owned for an ABI5 packet.
+/// # Safety
+/// As submit_scene_subgraph_imported_v3_owned; the query and step tables are readable too.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn mag_render_client_worker_submit_scene_subgraph_imported_v5_owned(
+    id: u64,
+    input: *const client::scene_packet::raw::DescV5,
+    requirements: *const mag_render_abi::packet::ImageRequirement,
+    count: u32,
+    bindings: *const mag_render_abi::packet::ImageBinding,
+    binding_count: u32,
+    owner: *const client::scene_packet::PacketOwner,
+    out: *mut client::Receipt,
+) -> i32 {
+    let handoff = match unsafe { adopt_owner(owner) } {
+        Ok(h) => h,
+        Err(status) => return status,
+    };
+    unsafe {
+        submit_subgraph_imported_v3(
+            id,
+            PacketPtr::V5(input),
             requirements,
             count,
             bindings,

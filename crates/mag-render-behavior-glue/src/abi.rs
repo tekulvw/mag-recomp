@@ -9,9 +9,9 @@
 
 use crate::packet::{OwnedAttachment, OwnedItem, OwnedPass, PacketAssembler};
 use mag_render_abi::packet::{
-    Binding, Buffer, BufferUse, Desc, DescV2, DescV3, Dispatch, Draw, Image, ImageView, Item, Pass,
-    Pipeline, Program, RasterState, Sampler, SamplerSlot, StencilAttachment, Subresource,
-    TextureSlot, TextureUse, Viewport,
+    Binding, Buffer, BufferUse, DEPTH_COLOUR_NORMALISED, DepthColourStep, Desc, DescV2, DescV3,
+    DescV4, DescV5, Dispatch, Draw, Image, ImageView, Item, Pass, Pipeline, Program, RasterState,
+    Sampler, SamplerSlot, StencilAttachment, Subresource, TextureSlot, TextureUse, Viewport,
 };
 use mag_render_abi::{
     Attachment, BindingLayout, ShaderStage, Source, TextureLayout, VertexAttribute,
@@ -240,6 +240,9 @@ pub struct SceneBuilder {
     pub passes: Vec<OwnedPassRecord>,
     pub items: Vec<Item>,
     pub output_image: u32,
+    /// ABI5 depth-colour steps (`depth-as-colour.md`, "The packet step"), sorted by the pass
+    /// they precede. Only [`PacketView::desc_v5`] carries them.
+    pub depth_colour: Vec<DepthColourStep>,
 }
 
 fn index(len: usize) -> u32 {
@@ -294,7 +297,38 @@ impl SceneBuilder {
             passes: Vec::new(),
             items: Vec::new(),
             output_image: 0,
+            depth_colour: Vec::new(),
         }
+    }
+
+    /// Adds a fresh image derived from the depth image `source` with `encoding`
+    /// (`DEPTH_COLOUR_PACKED_Z24S8` into RGBA8, `DEPTH_COLOUR_NORMALISED` into R32F) before
+    /// packet pass `before_pass`, and returns it. `width` and `height` are the derived image's
+    /// size (the descriptor's `IMAGE_RECT`); the source must be at least that large. Steps must
+    /// be added in pass order; the native validator checks every rule.
+    pub fn add_depth_colour_step(
+        &mut self,
+        before_pass: u32,
+        source: u32,
+        encoding: u32,
+        width: u32,
+        height: u32,
+    ) -> u32 {
+        let format = if encoding == DEPTH_COLOUR_NORMALISED {
+            13
+        } else {
+            1
+        };
+        let target = self.add_image(OwnedImage::attachment(format, width, height));
+        self.depth_colour.push(DepthColourStep {
+            before_pass,
+            source_image: source,
+            target_image: target,
+            encoding,
+            flags: 0,
+            reserved: 0,
+        });
+        target
     }
 
     pub fn add_program(&mut self, program: OwnedProgram) -> u32 {
@@ -418,6 +452,7 @@ pub struct PacketView<'a> {
     _dispatches: Vec<Dispatch>,
     _viewports: Vec<Viewport>,
     _stencils: Vec<StencilAttachment>,
+    _steps: Vec<DepthColourStep>,
     desc: DescV3,
     _arena: PhantomData<&'a SceneBuilder>,
 }
@@ -767,15 +802,41 @@ impl<'a> PacketView<'a> {
             _dispatches: dispatches,
             _viewports: viewports,
             _stencils: stencils,
+            _steps: b.depth_colour.clone(),
             desc,
             _arena: PhantomData,
         }
     }
 
     /// The packet descriptor. Every pointer in it refers to memory owned by this view or by the
-    /// builder it borrows.
+    /// builder it borrows. It has no depth-colour steps: a packet with steps needs
+    /// [`desc_v5`](Self::desc_v5).
     pub fn desc(&self) -> &DescV3 {
         &self.desc
+    }
+
+    /// The ABI5 descriptor: the ABI3 packet with no occlusion queries and the builder's
+    /// depth-colour steps. Its pointers refer to this view, so it is valid while the view lives.
+    pub fn desc_v5(&self) -> DescV5 {
+        DescV5 {
+            abi_version: 5,
+            struct_size: size_of::<DescV5>() as u32,
+            base: DescV4 {
+                abi_version: 4,
+                struct_size: size_of::<DescV4>() as u32,
+                base: self.desc,
+                queries: std::ptr::null(),
+                query_count: 0,
+                query_flags: 0,
+            },
+            steps: if self._steps.is_empty() {
+                std::ptr::null()
+            } else {
+                self._steps.as_ptr()
+            },
+            step_count: self._steps.len() as u32,
+            reserved: 0,
+        }
     }
 }
 

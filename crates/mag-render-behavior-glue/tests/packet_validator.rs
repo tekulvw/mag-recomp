@@ -502,6 +502,105 @@ fn textured_draw_round_trips_through_the_validator() {
     assert!(validate(&bad).is_err());
 }
 
+/// A draw that samples an image a depth-colour step derives from a D32S8 image
+/// (`depth-as-colour.md`, "The packet step"), through the ABI5 descriptor.
+#[test]
+fn depth_colour_step_round_trips_through_the_validator() {
+    let build = |derived: (u32, u32)| {
+        let mut builder = SceneBuilder::new(SOURCE);
+        let target = builder.add_image(OwnedImage::attachment(1, 64, 64));
+        builder.output_image = target;
+        let depth = builder.add_image(OwnedImage::attachment(16, 4, 4));
+        let image = builder.add_depth_colour_step(
+            0,
+            depth,
+            mag_render_abi::packet::DEPTH_COLOUR_PACKED_Z24S8,
+            derived.0,
+            derived.1,
+        );
+        let (pipeline, vertex_uniform, fragment_uniform) =
+            add_compiled(&mut builder, texture_fragment(), true);
+        let unit = TextureUnitRecord {
+            compact: Some([
+                0,
+                0x0001_a521,
+                0x0003_0303,
+                0x8000_0000,
+                0xaae4,
+                0x0101_0000,
+                (derived.0 << 16) | derived.1,
+                4 * derived.0,
+            ]),
+            ..Default::default()
+        };
+        let DecodedUnit::Enabled(controls) = decode(&unit).unwrap() else {
+            panic!("enabled unit")
+        };
+        let view = builder.add_view(view_parameters(&controls).to_packet(image), DIMENSION_2D);
+        let sampler = builder.add_sampler(native_sampler(&controls).unwrap());
+        let vertices: Vec<u8> = POSITIONS
+            .iter()
+            .flatten()
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
+        let vb = builder.add_buffer(OwnedBuffer::Bytes(vertices));
+        let ib = builder.add_buffer(OwnedBuffer::Bytes(ne_indices(&[0, 1, 2])));
+        let vu = builder.add_buffer(OwnedBuffer::Bytes(vertex_uniform.clone()));
+        let fu = builder.add_buffer(OwnedBuffer::Bytes(fragment_uniform.clone()));
+        let mut assembler = PacketAssembler::<OwnedDraw>::new();
+        assembler
+            .apply(PlanStep::OpenPass, &main_binding(target), Some(1))
+            .unwrap();
+        assembler
+            .apply(
+                PlanStep::Prepare { item: 0, group: 2 },
+                &main_binding(target),
+                Some(1),
+            )
+            .unwrap();
+        assembler
+            .add_draw(OwnedDraw {
+                source_item: 0,
+                source_partition: 0,
+                obligations: 0,
+                pipeline,
+                index_count: 3,
+                vertices: (vb, 0, 48),
+                indices: (ib, 0, 12),
+                buffers: vec![
+                    (0, 0, vu, 0, vertex_uniform.len() as u64),
+                    (1, 1, fu, 0, fragment_uniform.len() as u64),
+                ],
+                textures: vec![(1, 0, 0, view, sampler)],
+            })
+            .unwrap();
+        builder
+            .add_assembled(assembler, &[viewport(64, 64)])
+            .unwrap();
+        builder
+    };
+    let validate_v5 = |builder: &SceneBuilder| {
+        let view = builder.view();
+        let desc = view.desc_v5();
+        // SAFETY: every range in the descriptor points into `builder` or `view`, both alive and
+        // unchanged for the synchronous call.
+        unsafe { mag_render_native::validate_scene_packet_v5(&desc) }
+    };
+    let builder = build((2, 2));
+    assert_eq!(builder.depth_colour.len(), 1);
+    assert_eq!(
+        builder.images[builder.depth_colour[0].target_image as usize].format,
+        1
+    );
+    assert_eq!(validate_v5(&builder), Ok(()));
+    // A derived image larger than its depth source is refused.
+    assert!(validate_v5(&build((8, 2))).is_err());
+    // A step whose source is not a depth image is refused.
+    let mut colour_source = build((2, 2));
+    colour_source.depth_colour[0].source_image = colour_source.output_image;
+    assert!(validate_v5(&colour_source).is_err());
+}
+
 /// A textured draw whose image is uploaded from synthetic guest memory by the texture upload
 /// cache (`texture-upload.md`), with a BC1 mip chain and an RGBA8 cube beside it.
 #[test]

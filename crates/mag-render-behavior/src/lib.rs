@@ -13,6 +13,7 @@
 //! | [`setup`] | `material-setup.md` |
 //! | [`producers`] | `material-producers.md` |
 //! | [`surfaces`] | `main-producer-inputs.md` |
+//! | [`depth_colour`] | `depth-as-colour.md` |
 //! | [`lighting`] | `main-lighting.md` |
 //! | [`group_twelve`] | `main-group-twelve.md` |
 //! | [`fog_values`] | `main-fog-values.md` (the specified parts) |
@@ -47,6 +48,7 @@
 // Matrix and lane arithmetic reads more clearly with explicit indices.
 #![allow(clippy::needless_range_loop)]
 
+pub mod depth_colour;
 pub mod downsample;
 pub mod effects;
 pub mod finish;

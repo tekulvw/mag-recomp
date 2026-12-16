@@ -34,6 +34,25 @@ typedef struct DrawProbeReport {
 int mag_render_native_draw_probe(const MagRenderHostOwner *, const mag_native_pipeline_desc *,
                                  const mag_native_pipeline_desc *, const mag_native_graphics_desc *, uint32_t,
                                  void (*)(void *), void *, DrawProbeReport *);
+typedef struct DepthColourProbeReport {
+    uint32_t abi_version, struct_size, cases, texels, mismatches;
+    uint32_t first_case, first_texel, first_expected, first_actual;
+} DepthColourProbeReport;
+int mag_render_native_depth_colour_probe(const MagRenderHostOwner *, DepthColourProbeReport *);
+/* The ABI5 depth-colour step on the GPU (docs/render-frontend/behavior/depth-as-colour.md):
+ * six cleared D32S8 depths, each with a drawn quadrant, derived into RGBA8 and read back;
+ * every texel must carry Z24 of the stored depth (the drawn quadrant within one step). */
+static void check_depth_colour(const MagRenderHostOwner *owner) {
+    DepthColourProbeReport r = {.abi_version = 1, .struct_size = sizeof(r)};
+    const int status = mag_render_native_depth_colour_probe(owner, &r);
+    if (status != 0 || r.cases != 6u || r.mismatches != 0u)
+        fprintf(stderr,
+                "depth-colour probe: status=%d cases=%u texels=%u mismatches=%u first: case=%u "
+                "texel=%u expected=%06x actual=%08x\n",
+                status, r.cases, r.texels, r.mismatches, r.first_case, r.first_texel, r.first_expected,
+                r.first_actual);
+    assert(status == 0 && r.cases == 6u && r.texels == 6u * 48u * 24u && r.mismatches == 0u);
+}
 static mag_native_pipeline_desc compute(const mag_native_fixture_shader *source) {
     mag_native_pipeline_desc out = {.struct_size = sizeof(out),
                                     .abi_version = 1,
@@ -498,6 +517,7 @@ int main(int argc, char **argv) {
     }
     if (!strcmp(argv[1], "draw")) check_depth_bounds();
     if (!strcmp(argv[1], "draw")) check_anisotropic_sampler();
+    if (!strcmp(argv[1], "draw")) check_depth_colour(&owner);
     if (mag_render_test_owner_gate()) {
         mag_render_test_owner_close(1);
         return 3;

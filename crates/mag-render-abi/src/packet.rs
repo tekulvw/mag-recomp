@@ -704,3 +704,58 @@ pub fn v4_layout() -> Vec<u32> {
         MAX_OCCLUSION_QUERIES,
     ]
 }
+/// One depth-colour step of an ABI5 packet (`depth-as-colour.md`, "The packet step"): before
+/// pass `before_pass` (or after the last pass when it equals the pass count), every texel of
+/// `target_image` is derived from the same texel of the depth image `source_image` with
+/// `encoding`. `flags` and `reserved` are zero.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DepthColourStep {
+    pub before_pass: u32,
+    pub source_image: u32,
+    pub target_image: u32,
+    pub encoding: u32,
+    pub flags: u32,
+    pub reserved: u32,
+}
+/// DepthColourStep.encoding: the A8R8G8B8 lanes of the Z24S8 word into an RGBA8 target.
+pub const DEPTH_COLOUR_PACKED_Z24S8: u32 = 1;
+/// DepthColourStep.encoding: the clamped depth value into an R32F target.
+pub const DEPTH_COLOUR_NORMALISED: u32 = 2;
+/// Most depth-colour steps in one packet (each runs as one native pass).
+pub const MAX_DEPTH_COLOUR_STEPS: u32 = 16;
+/// ABI5 adds depth-colour steps to an ABI4 packet. A zero `step_count` (with a null table) is
+/// the ABI4 packet.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DescV5 {
+    pub abi_version: u32,
+    pub struct_size: u32,
+    pub base: DescV4,
+    pub steps: *const DepthColourStep,
+    pub step_count: u32,
+    pub reserved: u32,
+}
+pub fn v5_layout() -> Vec<u32> {
+    vec![
+        size_of::<DepthColourStep>() as u32,
+        align_of::<DepthColourStep>() as u32,
+        offset_of!(DepthColourStep, before_pass) as u32,
+        offset_of!(DepthColourStep, source_image) as u32,
+        offset_of!(DepthColourStep, target_image) as u32,
+        offset_of!(DepthColourStep, encoding) as u32,
+        offset_of!(DepthColourStep, flags) as u32,
+        offset_of!(DepthColourStep, reserved) as u32,
+        size_of::<DescV5>() as u32,
+        align_of::<DescV5>() as u32,
+        offset_of!(DescV5, abi_version) as u32,
+        offset_of!(DescV5, struct_size) as u32,
+        offset_of!(DescV5, base) as u32,
+        offset_of!(DescV5, steps) as u32,
+        offset_of!(DescV5, step_count) as u32,
+        offset_of!(DescV5, reserved) as u32,
+        DEPTH_COLOUR_PACKED_Z24S8,
+        DEPTH_COLOUR_NORMALISED,
+        MAX_DEPTH_COLOUR_STEPS,
+    ]
+}

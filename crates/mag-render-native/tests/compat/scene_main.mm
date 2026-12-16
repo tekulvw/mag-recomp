@@ -229,6 +229,22 @@ static void check_reservation_queue_order(const MagRenderHostOwner *owner,const 
  * - a late thread commits a packet into the position (or declines it);
  * - the later work completes, and the position's ticket reaches a terminal.
  * A clear-only packet on the imported target stands in for Main. */
+struct DepthColourProbeReport {
+    uint32_t abi_version, struct_size, cases, texels, mismatches;
+    uint32_t first_case, first_texel, first_expected, first_actual;
+};
+extern "C" int mag_render_native_depth_colour_probe(const MagRenderHostOwner *, DepthColourProbeReport *);
+/* The ABI5 depth-colour step on the GPU (docs/render-frontend/behavior/depth-as-colour.md):
+ * six cleared D32S8 depths, each with a drawn quadrant, derived into RGBA8 and read back;
+ * every texel must carry Z24 of the stored depth (the drawn quadrant within one step). */
+static void check_depth_colour(const MagRenderHostOwner *owner){
+    DepthColourProbeReport r{};r.abi_version=1;r.struct_size=sizeof(r);
+    const int status=mag_render_native_depth_colour_probe(owner,&r);
+    if(status!=0||r.cases!=6u||r.mismatches!=0u)
+        fprintf(stderr,"depth-colour probe: status=%d cases=%u texels=%u mismatches=%u first: case=%u texel=%u expected=%06x actual=%08x\n",
+                status,r.cases,r.texels,r.mismatches,r.first_case,r.first_texel,r.first_expected,r.first_actual);
+    assert(status==0&&r.cases==6u&&r.texels==6u*48u*24u&&r.mismatches==0u);
+}
 struct HarnessPacket {
     MagRenderPacketImage image{};
     MagRenderPacketPass pass{};
@@ -504,6 +520,7 @@ int mag_render_scene_target_main(const char *directory, bool diagnostic,bool imp
         if(imported)check_reserved_submission(&owner,&target);
         if(imported)check_position_reservation(&owner,&target);
         if(imported)check_reservation_queue_order(&owner,&target);
+        check_depth_colour(&owner);
         if (mag_render_test_owner_gate()) {
             mag_render_test_owner_close(1);
             return 3;

@@ -22,14 +22,30 @@ fn main() {
             mag_render_shaders::Stage::Fragment,
             "FRAGMENT",
         ),
+        // The depth-colour step's internal programs (depth-as-colour.md, "The packet step").
+        (
+            "depth_colour_vertex",
+            mag_render_shaders::Stage::Vertex,
+            "DEPTH_COLOUR_VERTEX",
+        ),
+        (
+            "depth_colour_packed",
+            mag_render_shaders::Stage::Fragment,
+            "DEPTH_COLOUR_PACKED",
+        ),
+        (
+            "depth_colour_normalised",
+            mag_render_shaders::Stage::Fragment,
+            "DEPTH_COLOUR_NORMALISED",
+        ),
     ] {
         let path = root
             .join("../../shaders/render_frontend")
             .join(format!("{name}.wgsl"));
         println!("cargo:rerun-if-changed={}", path.display());
-        let text = std::fs::read_to_string(&path).expect("read authored diagnostic shader");
+        let text = std::fs::read_to_string(&path).expect("read authored shader");
         let compiled = mag_render_shaders::compile_stage(&text, stage)
-            .expect("validate and translate authored diagnostic shader");
+            .expect("validate and translate authored shader");
         for (backend, source) in [("MSL", &compiled.msl), ("HLSL", &compiled.hlsl)] {
             let entry = compiled.manifest["targets"][backend.to_lowercase()]["entry_point"]
                 .as_str()

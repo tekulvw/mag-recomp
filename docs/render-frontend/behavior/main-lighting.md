@@ -122,7 +122,8 @@ triangle list of these three vertices. The constants are copied bit for bit.
   descriptor's size and mip count. Binding is purely by provenance: the producer does not classify
   depth itself. The list of producer texture bindings already contains, for a depth-classified
   request, a colour image derived from the depth plane ("Producer texture bindings" in
-  [main-producer-inputs.md](main-producer-inputs.md)). This applies to both units, including unit
+  [main-producer-inputs.md](main-producer-inputs.md); the values are specified in
+  [depth-as-colour.md](depth-as-colour.md)). This applies to both units, including unit
   1's full descriptor, which is matched by its compact form. A binding whose image has a depth
   packet format is a decline.
 - The lighting fragment program may sample only units 0 and 1. It may not discard fragments, and

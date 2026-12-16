@@ -1123,7 +1123,9 @@ identities"). The ladder from there, each step reached only once the one before 
 2. the stencil-mask producer (initial slot 0), when bank zero is enabled and its programs are
    registered: it runs, or declines with reason 10 and its own error;
 3. reason 8 `UnsupportedProducerEvent` (`initial slot 1 routes to Lighting`): the lighting
-   producer, which the builder does not run. **This is the next decline of a real 2.12 window;**
+   producer, which the builder does not run. Its depth-derived inputs are specified and a packet
+   can express them ("The producers the builder does not run"); running it is what remains ("What
+   lighting still needs"). **This is still the next decline of a real 2.12 window;**
 4. *passed once the producers before it run:* reason 30 `Packet` (`ColourTarget`), which a window
    without a selector hit at the Main pass's opening. The selector is the prediction's now, and
    anything but colour target A still declines there;
@@ -1148,17 +1150,20 @@ the commit are also exercised by `v212_main_window.rs` and `v212_main_targets.rs
 
 The lighting (initial slot 1), fog (group 13), quincunx (group 15 slot 0) and downsample (group 15
 slot 1) producers are specified for v1.0 and implemented in `mag-render-behavior` (`lighting`,
-`fog`, `quincunx`, `downsample`), but the packet builder routes to them and declines. Three of them
-need what a packet cannot express yet:
+`fog`, `quincunx`, `downsample`), but the packet builder routes to them and declines. They need:
 
 - **A colour image derived from a depth plane.** Lighting's unit 0 is the lighting source
   descriptor at renderer `+0x3120` (bank zero enabled) or `+0x3140`, which is a packed alias of a
   Z24S8 depth plane or a native depth descriptor (main-producer-inputs.md, "Depth classification
   of the lighting source"). It binds to a colour image derived from that depth plane ("Producer
-  texture bindings"), and the derivation ("the existing depth-to-colour encoding") is not
-  specified, and no packet step makes such an image: an imported depth plane is a depth format,
-  which no draw may sample as colour. Fog binds the same source to its unit 1, and the downsample
-  samples it as its depth source, so all three wait for it.
+  texture bindings"). Fog binds the same source to its unit 1, and the downsample samples it as its
+  depth source; lighting's unit 1, the shadow map, is a native-depth descriptor and binds to a
+  derived image too. **Specified and expressible, not wired:** the derivation is
+  [behavior/depth-as-colour.md](behavior/depth-as-colour.md) (the packed alias gives an RGBA8 image
+  of the Z24S8 words' A8R8G8B8 lanes with a zero stencil lane, native depth an R32F image of the
+  depth), and a packet makes it with an ABI5 depth-colour step that runs before the pass it names
+  (Metal and Vulkan; D3D12 refuses). The builder does not plan steps yet: that comes with running
+  the producers (below, "What lighting still needs").
 - **A colour snapshot** before fog's first draw, when its program samples unit 0 (main-fog.md,
   "Scene-colour feedback"): a packet step that copies the current colour target into a packet
   image.
@@ -1168,6 +1173,28 @@ need what a packet cannot express yet:
 
 The quincunx resolve needs none of these: it samples the current colour target and writes the
 partner role-2 target. A real window reaches it only after lighting and fog run.
+
+#### What lighting still needs
+
+With the depth-colour step in place, a window passes the lighting producer once the builder:
+
+1. **Plans the producer texture bindings** before the first producer event:
+   `surfaces::plan_producer_bindings` over lighting units 0 and 1 (and group-twelve units 11 to 13)
+   gives each depth request its derived image. For each derived image the builder adds a step
+   (`SceneBuilder::add_depth_colour_step`) before the next assembled pass, from the bound depth
+   image of the owning record: Main's role-1, index-0 record for `+0x3120`, the downsample record
+   for `+0x3140`. A swizzled depth descriptor declines (depth-as-colour.md, "Layout").
+2. **Imports the shadow map's depth plane.** Lighting's unit 1 names the 2048×1024 Z24S8 surface the
+   Shadow job renders, which is not in Main's surface table. The targets resolve it by its depth
+   surface key (location, offset, pitch, format 2, size) like any other depth plane, with its depth
+   plane required.
+3. **Runs `lighting::run_lighting`** the way it runs the stencil mask: the 2.12 registry entries
+   (vertex `0x13`, fragment `0x4B`), the camera, parameter and module constants, units 0 and 1 bound
+   by provenance to the derived images, and its one or two passes.
+4. **Commits ABI5.** The host's commit takes `MagRenderScenePacketV3Desc` today; a packet with steps
+   needs the ABI5 entries (`..._v5_at`) and `PacketView::desc_v5`.
+
+The same bindings then serve fog's unit 1 and the downsample's unit 0.
 
 
 
@@ -1399,5 +1426,7 @@ builder's `Target`; a texture's is the builder's `TextureImageUnavailable` once 
 7. **Main's invocation values.** Done: the window reads the producer-generation flag from the
    renderer, takes the colour-target selector from the prediction and uses target index 0 ("Main's
    invocation values"). Still open: a PC run of items 23–26.
-8. **The remaining producers.** A depth-derived colour image and a colour snapshot as packet steps,
+8. **The remaining producers.** A depth-derived colour image as a packet step is done
+   ([behavior/depth-as-colour.md](behavior/depth-as-colour.md), packet ABI5); planning it and
+   running lighting are next ("What lighting still needs"). Still open: a colour snapshot as a packet step,
    and fog's prepared rows on 2.12 ("The producers the builder does not run").

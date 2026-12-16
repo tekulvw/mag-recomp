@@ -309,6 +309,25 @@ as the public 16-byte RSX report record through a caller-supplied writer.
 ([render-frontend/behavior/material-flush-job-v212.md](render-frontend/behavior/material-flush-job-v212.md#reports)).
 Nothing connects any of this to the game yet.
 
+Packet ABI5 (`MagRenderScenePacketV5Desc`, the `_v5` worker entries) adds depth-colour steps to an
+ABI4 packet ([render-frontend/behavior/depth-as-colour.md](render-frontend/behavior/depth-as-colour.md),
+"The packet step"). A step derives a fresh colour image from a depth image (D32, D24S8 or D32S8)
+before a named pass: the packed Z24S8 encoding writes an RGBA8 image of each depth word's
+A8R8G8B8 lanes with a zero stencil lane, the normalised encoding an R32F image of the depth. The
+validator refuses steps that are unsorted, read a non-depth or an imported source whose
+requirement lacks the depth plane, or whose target is imported, has bytes or a layout, has the
+other encoding's format, is larger than the source, is derived twice, is attached by any pass or
+is sampled before its step; steps and passes together stay within the 16-pass limit. At
+preparation each step becomes one internal scene pass (a full-screen triangle that reads the
+source's depth aspect with a nearest, non-comparison sampler), with programs authored in
+`shaders/render_frontend/depth_colour_*.wgsl` and translated at build time; receipts, items and
+queries never see it. Metal and Vulkan run it; D3D12 refuses a packet with steps (-2) before any
+queue effect. `mag_render_native_depth_colour_probe`, called by the Metal and Vulkan compat
+fixtures (`scene_main.mm`, `vulkan_main.c` in `draw` mode), checks every derived texel of six
+cleared depths with a drawn quadrant on a real GPU; CI only compiles those fixtures. The Main
+planner does not plan steps yet ([render-frontend/retail-v2.12.md](render-frontend/retail-v2.12.md),
+"What lighting still needs").
+
 The backends:
 - **Metal** counts each range in a per-pass visibility result buffer, in counting mode.
 - **Vulkan** uses an occlusion query pool per submission slot and copies the results with
