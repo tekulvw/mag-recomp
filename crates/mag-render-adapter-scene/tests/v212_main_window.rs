@@ -85,13 +85,24 @@ impl Image {
         image.zero(COMMAND, 0x50 + 0xA0);
         image.word(COMMAND + L::COHORT_RECORD_WORD, RECORD);
         image.zero(RECORD, L::COHORT_RECORD_BYTES);
-        image.word(RECORD, 0x0430_0400);
+        // The record's transfer entries: the job's own 0x100 bytes, the pass record, the marker
+        // block, then each shard list's head.
+        image.word(RECORD, 0x100);
+        image.word(RECORD + 4, COMMAND + 0x180);
+        image.word(RECORD + 8 * L::RECORD_PASS_ENTRY, L::PASS_BYTES);
+        image.word(RECORD + 8 * L::RECORD_PASS_ENTRY + 4, PASS);
+        image.word(
+            RECORD + 8 * L::RECORD_MARKER_ENTRY,
+            4 * L::MARKER_SHARD_BYTES,
+        );
+        image.word(
+            RECORD + 8 * L::RECORD_MARKER_ENTRY + 4,
+            MARKER + L::MARKER_BLOCK,
+        );
         for shard in 0..4 {
-            let entry = RECORD + L::SHARD_ENTRIES + 16 * shard;
-            image.word(entry, list(shard));
-            image.word(entry + 4, 16 * shard);
-            image.word(entry + 8, L::LIST_BYTES);
-            image.word(entry + 12, 0x0008_0002);
+            let entry = RECORD + 8 * (L::RECORD_FIRST_SHARD_ENTRY + shard);
+            image.word(entry, L::LIST_HEAD_BYTES);
+            image.word(entry + 4, list(shard));
             image.zero(list(shard), L::LIST_BYTES);
         }
         image.zero(MARKER, L::MARKER_BLOCK + 4 * L::MARKER_SHARD_BYTES);
@@ -223,24 +234,28 @@ fn every_inconsistent_source_declines_by_name() {
     image.word(COMMAND + L::COHORT_RECORD_WORD, 0x0FF0_0000);
     cases.push((D::CohortRecord, image, SUBMISSION));
     let mut image = base();
-    image.word(RECORD + L::SHARD_ENTRIES + 16 * 2 + 8, 0x800);
+    image.word(RECORD + 8 * (L::RECORD_FIRST_SHARD_ENTRY + 2), 0x800);
     cases.push((D::CohortRecord, image, SUBMISSION));
-    cases.push((
-        D::PassObject,
-        base(),
-        V212MainSubmission {
-            pass: PASS + 0x10,
-            ..SUBMISSION
-        },
-    ));
-    cases.push((
-        D::PassObject,
-        base(),
-        V212MainSubmission {
-            pass: MARKER + L::PASS_FIRST + L::PASS_RECORDS * L::PASS_BYTES,
-            ..SUBMISSION
-        },
-    ));
+    // The record's pass or marker entry naming another record than the submission's.
+    let mut image = base();
+    image.word(RECORD + 8 * L::RECORD_PASS_ENTRY + 4, PASS + L::PASS_BYTES);
+    cases.push((D::CohortRecord, image, SUBMISSION));
+    let mut image = base();
+    image.word(RECORD + 8 * L::RECORD_MARKER_ENTRY, 0x100);
+    cases.push((D::CohortRecord, image, SUBMISSION));
+    // A pass off the grid, or past it, that the record also names.
+    for pass in [
+        PASS + 0x10,
+        MARKER + L::PASS_FIRST + L::PASS_RECORDS * L::PASS_BYTES,
+    ] {
+        let mut image = base();
+        image.word(RECORD + 8 * L::RECORD_PASS_ENTRY + 4, pass);
+        cases.push((
+            D::PassObject,
+            image,
+            V212MainSubmission { pass, ..SUBMISSION },
+        ));
+    }
     let mut image = base();
     image.word(PASS + L::PASS_SELF, PASS + 4);
     cases.push((D::PassObject, image, SUBMISSION));
@@ -259,7 +274,10 @@ fn every_inconsistent_source_declines_by_name() {
     image.word(block + L::MARKER_TOTAL, L::LIST_CAPACITY + 1);
     cases.push((D::MarkerBlock, image, SUBMISSION));
     let mut image = base();
-    image.word(RECORD + L::SHARD_ENTRIES + 16 * 3, 0x0FF0_0000);
+    image.word(
+        RECORD + 8 * (L::RECORD_FIRST_SHARD_ENTRY + 3) + 4,
+        0x0FF0_0000,
+    );
     cases.push((D::Lists, image, SUBMISSION));
     let mut image = base();
     image.half(list(3), 0x7000);
@@ -309,16 +327,27 @@ fn a_cohort_record_decline_names_what_it_read() {
     assert!(text.contains("0ff00000"), "{text}");
     // A shard entry that is not a list delivery: the field, the entry and the record's words.
     let mut image = Image::new();
-    image.word(RECORD + L::SHARD_ENTRIES + 16 * 2 + 8, 0x800);
+    image.word(RECORD + 8 * (L::RECORD_FIRST_SHARD_ENTRY + 2), 0x800);
     let text = detail(&image);
-    assert!(text.contains("shard 2 length (entry +0x30: "), "{text}");
+    assert!(text.contains("shard 2 length (entry 5: 0x800 "), "{text}");
     assert!(text.contains(&format!("record@{RECORD:#x}=[")), "{text}");
     let mut image = Image::new();
-    image.word(RECORD + L::SHARD_ENTRIES + 16, 0);
+    image.word(RECORD + 8 * (L::RECORD_FIRST_SHARD_ENTRY + 1) + 4, 0);
     assert!(detail(&image).contains("shard 1 address"));
+    // The pass and marker entries name what they hold and what the submission names.
     let mut image = Image::new();
-    image.word(RECORD + L::SHARD_ENTRIES + 4, 0x10);
-    assert!(detail(&image).contains("shard 0 placement"));
+    image.word(RECORD + 8 * L::RECORD_PASS_ENTRY + 4, PASS + 4);
+    let text = detail(&image);
+    assert!(
+        text.contains(&format!(
+            "pass entry 0x2f0 {:#x}, not 0x2f0 {PASS:#x}",
+            PASS + 4
+        )),
+        "{text}"
+    );
+    let mut image = Image::new();
+    image.word(RECORD + 8 * L::RECORD_MARKER_ENTRY + 4, MARKER);
+    assert!(detail(&image).contains("marker entry 0x140"));
 }
 
 #[test]

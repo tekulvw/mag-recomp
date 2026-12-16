@@ -346,13 +346,25 @@ User block fields (offsets from the start of the user block, big-endian):
 ### Cohort input record
 
 The job manager delivers an 80-byte record with the job, from the guest address the command list
-names. The record changes from run to run.
+names (its word `+0x1C`). The record changes from run to run, and its two views differ:
 
-| Offset | Content |
-|---|---|
-| `+0x00` | `0x04300400` in every run |
-| `+0x04`–`+0x0F` | not established; looks uninitialised |
-| `+0x10 + 16k`, k = 0–3 | shard *k*: list address, then `16k`, `0x1000`, `0x00080002` |
+- **In guest memory at the submission** (PC arm C6, every Main submission of a Training run): a
+  list of 8-byte transfer entries, each a byte count then a guest address, followed by zeros:
+
+  | Entry | Bytes | Address |
+  |---|---|---|
+  | 0 | `0x100` | inside the job, at job `+0x180` |
+  | 1 | `0x2F0` | the run's pass record (r19 at the submission) |
+  | 2 | `0x140` | the run's marker block (marker base `+0x2FB0`, block 0 for Main) |
+  | 3 + k, k = 0–3 | `0x10` | the head of shard list *k* (lists `0x2000` apart) |
+
+- **As the job receives it** (the recordings): the job manager has carried out those transfers, so
+  the job's copy reads `0x04300400` at `+0x00` and, per shard *k* at `+0x10 + 16k`, the list
+  address then `16k`, `0x1000` and `0x00080002`: where each head landed in the job's memory.
+
+A reader at the submission therefore takes each shard list's address from entry 3 + *k*, and can
+check entries 1 and 2 against the pass record and marker block the submission names. Until C6 the
+2.12 Main window read the job's view in guest memory and declined every run (`CohortRecord`).
 
 - **Lists.** A list holds 16-bit item indices from its first byte on. The job manager delivers
   each list's first 16 bytes (its first eight indices) with the job, and the run reads the rest

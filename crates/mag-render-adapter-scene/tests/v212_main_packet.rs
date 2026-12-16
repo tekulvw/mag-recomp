@@ -474,18 +474,22 @@ fn build_guest() -> Guest {
 
     // The cohort: one item, group 1, in shard 0, for camera 1.
     g.u32(COMMAND + L::COHORT_RECORD_WORD, RECORD);
-    g.u32(RECORD, 0x0430_0400);
+    // The record's transfer entries (the job's own bytes, the pass record, the marker block, then
+    // each shard list's head).
+    g.words(
+        RECORD,
+        &[
+            0x100,
+            COMMAND + 0x180,
+            L::PASS_BYTES,
+            PASS,
+            4 * L::MARKER_SHARD_BYTES,
+            MARKER + L::MARKER_BLOCK,
+        ],
+    );
     for shard in 0..4 {
-        let entry = RECORD + L::SHARD_ENTRIES + 16 * shard;
-        g.words(
-            entry,
-            &[
-                LISTS + 0x2000 * shard,
-                16 * shard,
-                L::LIST_BYTES,
-                0x0008_0002,
-            ],
-        );
+        let entry = RECORD + 8 * (L::RECORD_FIRST_SHARD_ENTRY + shard);
+        g.words(entry, &[L::LIST_HEAD_BYTES, LISTS + 0x2000 * shard]);
         g.reserve(LISTS + 0x2000 * shard, L::LIST_BYTES);
     }
     g.u16(LISTS, ITEM_INDEX);
