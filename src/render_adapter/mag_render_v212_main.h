@@ -54,6 +54,9 @@ uint32_t mag_render_adapter_v212_main_prepare(const MagRenderV212MainInput*, Mag
 uint32_t mag_render_adapter_v212_main_prepare_with_surfaces(const MagRenderV212MainInput*, MagRenderV212GuestRead,
                                                             void*, MagRenderV212SurfaceResolve, void*,
                                                             MagRenderV212MainResult*);
+/* Copies the last declined preparation's detail (the window's reason and what it read) to out,
+ * NUL-terminated and truncated to capacity - 1 bytes; returns its full length (0: none yet). */
+uint32_t mag_render_adapter_v212_main_last_decline(char* out, uint32_t capacity);
 /* Writes up to capacity borrowed generations, in import order, and returns how many imports the
  * packet has. */
 uint32_t mag_render_adapter_v212_main_import_generations(uint64_t handle, uint64_t* out, uint32_t capacity);

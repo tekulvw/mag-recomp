@@ -557,10 +557,31 @@ int32_t read_guest(void*, uint32_t address, uint32_t bytes, uint8_t* out) {
     return 0;
 }
 uint32_t low_word(uint64_t value) noexcept { return value <= UINT32_MAX ? uint32_t(value) : 0; }
+/* The window's own declines start at 16 (lower codes are the host ABI's). */
+constexpr uint32_t kFirstWindowCode = 16;
+/* A window decline with its detail (what the window read), whether or not the seam trace is
+ * on: per code, the first four, then at powers of two of that code's count. Called with mutex
+ * held, after the code is counted. */
+void report_decline(uint32_t code, uint32_t job, uint32_t user) noexcept {
+    const uint64_t n = stats.packet_codes[code < MAG_RENDER_V212_MAIN_CODES ? code : MAG_RENDER_V212_MAIN_CODES - 1];
+    if (n > 4 && (n & (n - 1))) return;
+    char detail[1024];
+    detail[0] = 0;
+    (void)mag_render_adapter_v212_main_last_decline(detail, sizeof detail);
+    // The job's own command-list header (job +0x280: list address, then count and bytes), next
+    // to the user block the window was given, so a decline about the command list or the
+    // cohort record shows where the job says its commands are.
+    const bool readable = range(job + uint64_t(0x280), 8);
+    const uint32_t shape = readable ? vm_read32(job + uint64_t(0x280)) : 0;
+    const uint32_t list = readable ? vm_read32(job + uint64_t(0x284)) : 0;
+    std::fprintf(stderr,
+                 "[mag-render-main-decline] code=%u count=%" PRIu64 " job=0x%x user=0x%x commands=0x%x/%u/%u %s\n",
+                 code, n, job, user, list, shape & 0xFFFF, (shape >> 16) & 0xFFF, detail);
+}
 /* Copies Main's sources and plans its packet, binding its targets through the
  * surface resolver under the owner's lifetime. Returns the packet's handle with
  * its imports and their borrowed generations, or 0 after counting why not. */
-uint64_t prepare_packet(ppu_context* ctx, uint64_t vm, uint64_t source, uint32_t user,
+uint64_t prepare_packet(ppu_context* ctx, uint64_t vm, uint64_t source, uint32_t job, uint32_t user,
                         std::vector<MagRenderMainImport>& imports, std::vector<uint64_t>& generations) noexcept {
     MagRenderV212MainInput input{};
     input.abi_version = MAG_RENDER_V212_MAIN_ABI;
@@ -615,6 +636,7 @@ uint64_t prepare_packet(ppu_context* ctx, uint64_t vm, uint64_t source, uint32_t
     }
     std::lock_guard lock(mutex);
     count(stats.packet_codes[code < MAG_RENDER_V212_MAIN_CODES ? code : MAG_RENDER_V212_MAIN_CODES - 1]);
+    if (code >= kFirstWindowCode) report_decline(code, job, user);
     count(packet ? stats.packets_prepared : stats.packets_declined);
     stats.last_packet_code = code;
     stats.last_packet_reason = result.packet_reason;
@@ -665,7 +687,7 @@ bool own(ppu_context* ctx, uint32_t job, uint32_t user, const uint8_t (&block)[0
         // empty Main: a position-only reservation, as without a packet.
         std::vector<MagRenderMainImport> imports;
         std::vector<uint64_t> generations;
-        packet = prepare_packet(ctx, vm, source, user, imports, generations);
+        packet = prepare_packet(ctx, vm, source, job, user, imports, generations);
         if (packet) {
             const MagRenderMainOutcome reserved =
                 owner.reserve(imports.empty() ? nullptr : imports.data(), uint32_t(imports.size()), &ticket, nullptr,

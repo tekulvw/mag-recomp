@@ -235,6 +235,12 @@ pub struct V212MainDecline {
 }
 
 impl V212MainDecline {
+    /// The same decline, with `context` appended to its detail.
+    pub fn with_context(mut self, context: impl AsRef<str>) -> Self {
+        self.detail = format!("{}; {}", self.detail, context.as_ref());
+        self
+    }
+
     pub fn new(reason: V212MainDeclineReason, detail: impl Into<String>) -> Self {
         Self {
             reason,
@@ -446,6 +452,16 @@ fn half(bytes: &[u8], at: u32) -> u16 {
     u16::from_be_bytes([bytes[at], bytes[at + 1]])
 }
 
+/// Big-endian words as hex, for a decline's detail.
+fn hex_words(bytes: &[u8]) -> String {
+    let (words, _) = bytes.as_chunks::<4>();
+    words
+        .iter()
+        .map(|w| format!("{:08x}", u32::from_be_bytes(*w)))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn add(base: u32, offset: u64, reason: D) -> Result<u32, V212MainDecline> {
     u32::try_from(u64::from(base) + offset)
         .map_err(|_| V212MainDecline::new(reason, format!("{base:#x} + {offset:#x} overflows")))
@@ -492,9 +508,28 @@ pub fn copy_cohort(
         .checked_sub(L::COMMAND_TO_USER)
         .filter(|&c| c != 0)
         .ok_or_else(|| V212MainDecline::new(D::CommandList, "user block below its command list"))?;
-    let record_word = read(copy, command + L::COHORT_RECORD_WORD, 4, D::CommandList)?;
-    let record = word(&record_word, 0);
-    let record = read(copy, record, L::COHORT_RECORD_BYTES, D::CohortRecord)?;
+    // A decline here names the command list it read: on real data the record's location is the
+    // first thing to check.
+    let commands = |copy: &HeldCopy<'_>| match copy.read(command, L::COMMAND_TO_USER) {
+        Ok(bytes) => format!("commands@{command:#x}=[{}]", hex_words(&bytes)),
+        Err(error) => format!("commands@{command:#x} unreadable ({error})"),
+    };
+    let record_word = read(copy, command + L::COHORT_RECORD_WORD, 4, D::CommandList)
+        .map_err(|decline| decline.with_context(commands(copy)))?;
+    let record_address = word(&record_word, 0);
+    let record = read(
+        copy,
+        record_address,
+        L::COHORT_RECORD_BYTES,
+        D::CohortRecord,
+    )
+    .map_err(|decline| {
+        decline.with_context(format!(
+            "record word +{:#x} = {record_address:#x}; {}",
+            L::COHORT_RECORD_WORD,
+            commands(copy)
+        ))
+    })?;
     let mut lists = [0u32; 4];
     for (shard, list) in lists.iter_mut().enumerate() {
         let entry = L::SHARD_ENTRIES + L::SHARD_ENTRY_BYTES * shard as u32;
@@ -507,9 +542,20 @@ pub fn copy_cohort(
             || placement != L::SHARD_ENTRY_BYTES * shard as u32
             || bytes != L::LIST_BYTES
         {
+            let field = if address == 0 {
+                "address"
+            } else if placement != L::SHARD_ENTRY_BYTES * shard as u32 {
+                "placement"
+            } else {
+                "length"
+            };
             return Err(V212MainDecline::new(
                 D::CohortRecord,
-                format!("shard {shard}: entry {address:#x} {placement:#x} {bytes:#x}"),
+                format!(
+                    "shard {shard} {field} (entry +{entry:#x}: {address:#x} {placement:#x} \
+                     {bytes:#x}); record@{record_address:#x}=[{}]",
+                    hex_words(&record)
+                ),
             ));
         }
         *list = address;

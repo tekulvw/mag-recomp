@@ -400,6 +400,15 @@ With the seam trace, each counter line is followed by a `[mag-render-main-packet
 | `predictions=given/missing` | preparations given a predicted inherited state, and those with none yet |
 | `inherited=mismatch/unreadable` | packets whose boundary did not confirm the prediction, or could not be read; each declined |
 
+Each window decline (code 16 and up) also prints, with or without the seam trace, a
+`[mag-render-main-decline] code=<code> count=<n> job=… user=… commands=<address>/<count>/<bytes> <detail>`
+line for the first four of each code and then at powers of two of its count. `commands=` is the
+job's own command-list header (job `+0x280`), to compare with the window's assumption that the
+command list is the ten commands before the user block (address `user − 0x50`, 10, 80). The
+detail is the window's own: what it read and which check failed. A `CohortRecord` (17) decline names the record word (command `+0x1C`) and the command list's
+ten commands, or the shard, the failing field (`address`, `placement` or `length`) and the record's
+twenty words (`mag_render_adapter_v212_main_last_decline`).
+
 ### Main's sort completion
 
 Main's sort jobs write the cohort lists and the marker block. They are submitted inside the Main

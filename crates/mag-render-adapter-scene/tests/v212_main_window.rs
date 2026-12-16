@@ -293,6 +293,35 @@ fn every_inconsistent_source_declines_by_name() {
 }
 
 #[test]
+fn a_cohort_record_decline_names_what_it_read() {
+    let detail = |image: &Image| {
+        let copy = HeldCopy::new(&image.memory, budgets().copy_bytes);
+        let decline = copy_cohort(&copy, &SUBMISSION, &budgets()).unwrap_err();
+        assert_eq!(decline.reason, D::CohortRecord);
+        decline.detail
+    };
+    // An unreadable record: the record word and the command list it came from.
+    let mut image = Image::new();
+    image.word(COMMAND + L::COHORT_RECORD_WORD, 0x0FF0_0000);
+    let text = detail(&image);
+    assert!(text.contains("record word +0x1c = 0xff00000"), "{text}");
+    assert!(text.contains(&format!("commands@{COMMAND:#x}=[")), "{text}");
+    assert!(text.contains("0ff00000"), "{text}");
+    // A shard entry that is not a list delivery: the field, the entry and the record's words.
+    let mut image = Image::new();
+    image.word(RECORD + L::SHARD_ENTRIES + 16 * 2 + 8, 0x800);
+    let text = detail(&image);
+    assert!(text.contains("shard 2 length (entry +0x30: "), "{text}");
+    assert!(text.contains(&format!("record@{RECORD:#x}=[")), "{text}");
+    let mut image = Image::new();
+    image.word(RECORD + L::SHARD_ENTRIES + 16, 0);
+    assert!(detail(&image).contains("shard 1 address"));
+    let mut image = Image::new();
+    image.word(RECORD + L::SHARD_ENTRIES + 4, 0x10);
+    assert!(detail(&image).contains("shard 0 placement"));
+}
+
+#[test]
 fn the_copy_budget_is_its_own_decline() {
     let image = Image::new();
     let budgets = V212CopyBudgets {
@@ -677,9 +706,9 @@ mod ffi {
         keep_packet, kept_packets, mag_render_adapter_v212_inherited_methods,
         mag_render_adapter_v212_inherited_same, mag_render_adapter_v212_main_commit,
         mag_render_adapter_v212_main_import_generations, mag_render_adapter_v212_main_imports,
-        mag_render_adapter_v212_main_prepare, mag_render_adapter_v212_main_prepare_with_surfaces,
-        mag_render_adapter_v212_main_release, mag_render_adapter_v212_main_surface_declines,
-        mag_render_adapter_v212_main_verify,
+        mag_render_adapter_v212_main_last_decline, mag_render_adapter_v212_main_prepare,
+        mag_render_adapter_v212_main_prepare_with_surfaces, mag_render_adapter_v212_main_release,
+        mag_render_adapter_v212_main_surface_declines, mag_render_adapter_v212_main_verify,
     };
     use mag_render_adapter_scene::v212_main_targets::{
         ResolvedSurface, SurfaceDeclineReason, SurfaceKey,
@@ -776,6 +805,26 @@ mod ffi {
         assert_eq!(status, D::InheritedStateUnavailable.code());
         assert_eq!(D::InheritedStateUnavailable.code(), 30);
         assert_eq!((out.code, out.handle, out.packet_reason), (status, 0, 0));
+        // The host reads the decline's detail back, NUL-terminated and truncated to fit.
+        let mut text = [0xAAu8; 256];
+        let full = unsafe { mag_render_adapter_v212_main_last_decline(text.as_mut_ptr(), 256) };
+        let end = text.iter().position(|&b| b == 0).unwrap();
+        let detail = std::str::from_utf8(&text[..end]).unwrap();
+        assert!(
+            detail.starts_with("2.12 Main declined (InheritedStateUnavailable)"),
+            "{detail}"
+        );
+        assert!(full as usize >= end && end > 0);
+        let mut short = [0xAAu8; 8];
+        assert_eq!(
+            unsafe { mag_render_adapter_v212_main_last_decline(short.as_mut_ptr(), 8) },
+            full
+        );
+        assert_eq!(&short, b"2.12 Ma\0");
+        assert_eq!(
+            unsafe { mag_render_adapter_v212_main_last_decline(std::ptr::null_mut(), 0) },
+            full
+        );
         assert_eq!((out.abi_version, out.struct_bytes), (V212_MAIN_ABI, 48));
         // A prediction of the wrong length, or one that does not decode, is none.
         let mut values = boundary();
