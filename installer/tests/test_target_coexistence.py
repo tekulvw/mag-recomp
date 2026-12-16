@@ -65,7 +65,12 @@ int main(void) {
     if (request) {
         static const char *beside[] = {"settings.json", "portal-link.json", "controls.json", "update-state.json"};
         for (int i = 0; i < 4; i++) {
-            char text[256]; snprintf(text, sizeof text, "{\"target\":\"%s\",\"file\":\"%s\"}\n", target, beside[i]);
+            char text[512];
+            if (i == 1)  /* a well-formed account link (the supervisors read it), for a portal that never resolves */
+                snprintf(text, sizeof text, "{\"schema_version\":1,\"portal\":\"https://portal.invalid\",\"device_token\":"
+                         "\"mgd_fixture_%s\",\"player_name\":\"\",\"target\":\"%s\"}\n", getenv("PS3_HDD0_ROOT") ? "v212" : "v1", target);
+            else
+                snprintf(text, sizeof text, "{\"target\":\"%s\",\"file\":\"%s\"}\n", target, beside[i]);
             if (!put(folder, beside[i], text, "w")) return 61;
         }
     }
@@ -218,7 +223,10 @@ class SideBySideTests(unittest.TestCase):
                 folder, supervisor = apps[target]
                 others = {name: tree(other, skip=('logs',)) for name, (other, _) in apps.items() if name != target}
                 result = subprocess.run([str(supervisor), '--no-prompt'], env=env, capture_output=True, text=True, timeout=60)
-                self.assertEqual(result.returncode, 17, f'{target}: {result.stdout}\n{result.stderr}')
+                if result.returncode != 17:  # say why: the supervisor's note and the stand-in's logs
+                    logs = sorted((folder / 'logs').glob('launch-*/*.log')) + [folder / 'launch-error.log']
+                    self.fail(f'{target}: exit {result.returncode}\n{result.stderr}\n' + '\n'.join(
+                        f'{path.name}: {path.read_text(errors="replace")[-2000:]}' for path in logs if path.is_file()))
                 for name, (other, _) in apps.items():
                     if name != target:
                         self.assertEqual(tree(other, skip=('logs',)), others[name], f'{target} changed the {name} MAG folder')
