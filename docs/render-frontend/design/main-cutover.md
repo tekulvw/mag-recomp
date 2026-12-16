@@ -237,7 +237,11 @@ A stage becomes a lab default only after its exit holds, and a player default on
 1. **Submission hook.** The 2.12 hook stage gains the arm scopes and the flush-submission skip, under
    their own guard.
 2. **Completion hooks.** The 2.12 wait and return seams, once the evidence names them.
-3. **Main window from the copy.** The `MainWindow` of `main_packet` over the copied sources, with:
+3. **Main window from the copy.** The `MainWindow` of `main_packet` over the copied sources. The
+   copy, the cohort from the root input and the window with its unestablished inputs as named
+   declines are in `v212_main_window.rs` ([../retail-v2.12.md](../retail-v2.12.md#the-212-main-window)).
+   Still needed:
+   - Main's sort completion at the submission, the setup record and the inherited state;
    - texture bindings and the attribute-6 source, whose guest location still needs a specification
      ([behavior-integration.md](../behavior-integration.md));
    - producer inputs read through the 2.12 TOC and renderer layouts;
