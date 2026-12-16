@@ -53,9 +53,9 @@ Steps run in this order. "Stop" means the producer ends with no further effects.
    here; the lighting producer's own earlier binding is unaffected. Bind it to unit 1 with the image
    whose provenance matches the unmodified (source address, descriptor). A missing image is a
    decline. As for the lighting producer, binding is by provenance only: a depth-classified
-   lighting source already has a derived colour image in the binding list ("Producer texture
-   bindings" in [main-producer-inputs.md](main-producer-inputs.md)), and a binding whose image has a
-   depth packet format is a decline.
+   lighting source already has a derived colour image ([depth-as-colour.md](depth-as-colour.md)) in
+   the binding list ("Producer texture bindings" in [main-producer-inputs.md](main-producer-inputs.md)),
+   and a binding whose image has a depth packet format is a decline.
 9. **Vertex constants.** Apply the fog vertex program's static constants, then write vertex
    constant rows 0 and 1 from the fog values. The fog-value rows win where both write.
 10. The fog fragment program may sample only units 0 and 1; otherwise decline.

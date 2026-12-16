@@ -45,7 +45,8 @@ One pass with one draw, or nothing; plus state changes listed below.
    (error otherwise). Its packet image must have that binding's format and dimensions, be 2D,
    single-sampled, one layer, and not a depth format (packet formats 2, 15 and 16). Otherwise the
    producer is *unsupported*: the fragment program reads the depth source as a floating-point
-   colour value, and a depth-format view would not give that.
+   colour value, and a depth-format view would not give that. The image is the packed-alias
+   derivation of [depth-as-colour.md](depth-as-colour.md).
 8. Texture unit 0 becomes `Dsrc` with min/mag set to NEAREST, and the image from step 7 is
    associated with unit 0.
 9. Apply the programs as in the common contract. The fragment program may sample only unit 0.

@@ -77,3 +77,23 @@ fn graphics_stage_and_layout_mismatches_fail_closed() {
         .is_err()
     );
 }
+#[test]
+fn depth_colour_stages_read_a_depth_texture_with_a_plain_sampler() {
+    let vertex = compile_stage(&fixture("depth_colour_vertex.wgsl"), Stage::Vertex).unwrap();
+    assert_eq!(vertex.manifest["vertex_stride_bytes"], 16);
+    assert!(vertex.manifest["images"].is_null());
+    for name in ["depth_colour_packed.wgsl", "depth_colour_normalised.wgsl"] {
+        let compiled = compile_stage(&fixture(name), Stage::Fragment).unwrap();
+        let images = compiled.manifest["images"].as_array().unwrap();
+        let samplers = compiled.manifest["samplers"].as_array().unwrap();
+        assert_eq!(images.len(), 1, "{name}");
+        assert_eq!(images[0]["binding"], 0);
+        assert_eq!(images[0]["group"], 1);
+        assert_eq!(images[0]["sample_kind"], "depth");
+        assert_eq!(samplers.len(), 1, "{name}");
+        assert_eq!(samplers[0]["binding"], 1);
+        assert_eq!(samplers[0]["comparison"], false);
+        assert!(compiled.msl.contains("depth2d<float"), "{name}");
+        assert!(compiled.manifest["buffers"].as_array().unwrap().is_empty());
+    }
+}

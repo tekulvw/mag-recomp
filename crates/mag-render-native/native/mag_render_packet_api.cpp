@@ -343,3 +343,30 @@ extern "C" int mag_native_packet_v4_layout(uint32_t *out, uint32_t words) {
         out[i] = expected[i];
     return 0;
 }
+
+extern "C" int mag_native_packet_v5_layout(uint32_t *out, uint32_t words) {
+    const uint32_t expected[] = {sizeof(MagRenderPacketDepthColourStep),
+                                 alignof(MagRenderPacketDepthColourStep),
+                                 offsetof(MagRenderPacketDepthColourStep, before_pass),
+                                 offsetof(MagRenderPacketDepthColourStep, source_image),
+                                 offsetof(MagRenderPacketDepthColourStep, target_image),
+                                 offsetof(MagRenderPacketDepthColourStep, encoding),
+                                 offsetof(MagRenderPacketDepthColourStep, flags),
+                                 offsetof(MagRenderPacketDepthColourStep, reserved),
+                                 sizeof(MagRenderScenePacketV5Desc),
+                                 alignof(MagRenderScenePacketV5Desc),
+                                 offsetof(MagRenderScenePacketV5Desc, abi_version),
+                                 offsetof(MagRenderScenePacketV5Desc, struct_size),
+                                 offsetof(MagRenderScenePacketV5Desc, base),
+                                 offsetof(MagRenderScenePacketV5Desc, steps),
+                                 offsetof(MagRenderScenePacketV5Desc, step_count),
+                                 offsetof(MagRenderScenePacketV5Desc, reserved),
+                                 MAG_RENDER_PACKET_DEPTH_COLOUR_PACKED_Z24S8,
+                                 MAG_RENDER_PACKET_DEPTH_COLOUR_NORMALISED,
+                                 MAG_RENDER_PACKET_MAX_DEPTH_COLOUR_STEPS};
+    if (!out || words != sizeof(expected) / sizeof(expected[0]))
+        return -1;
+    for (uint32_t i = 0; i < words; ++i)
+        out[i] = expected[i];
+    return 0;
+}

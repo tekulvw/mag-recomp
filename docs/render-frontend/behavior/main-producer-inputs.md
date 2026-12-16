@@ -212,7 +212,9 @@ texture request: lighting units 0 and 1 and group-twelve units 11, 12 and 13
 2. A depth request (packed alias or native depth) is bound to a colour image derived from the
    depth plane it names, with that case's encoding. Requests with the same depth plane, encoding
    and `IMAGE_RECT` share one derived image. The conversion of depth texels into colour texels is
-   the existing depth-to-colour encoding and is not specified here.
+   specified in [depth-as-colour.md](depth-as-colour.md): the packed alias derives an RGBA8 image
+   holding the A8R8G8B8 lanes of each Z24S8 word, native depth an R32F image holding the depth. A
+   packet makes it with a depth-colour step (ABI5) placed before the first pass that samples it.
 3. Any other request is bound to the guest image the descriptor describes, imported normally.
 4. An unsupported classification is an error for the whole list.
 

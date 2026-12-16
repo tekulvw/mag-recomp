@@ -379,6 +379,39 @@ int mag_render_client_worker_submit_scene_subgraph_imported_v4_at(uint64_t,const
  * slot count and the set stays held). Never waits and never reaches the
  * worker's actor. */
 int mag_render_client_worker_take_query_results(uint64_t worker,uint64_t ticket,uint64_t *samples,uint32_t capacity,uint32_t *count);
+/* ABI5 (abi_version 5) adds depth-colour steps to an ABI4 packet
+ * (docs/render-frontend/behavior/depth-as-colour.md, "The packet step"). A step
+ * derives every texel of target_image from the same texel of the depth image
+ * source_image, before pass before_pass (pass_count: after the last pass):
+ * DEPTH_COLOUR_PACKED_Z24S8 writes the A8R8G8B8 lanes of the Z24S8 word with a
+ * zero stencil into an RGBA8 target (red z[15:8], green z[7:0], blue 0, alpha
+ * z[23:16]); DEPTH_COLOUR_NORMALISED writes clamp(depth, 0, 1) into an R32F
+ * target. The source is a single 2D depth image (an import must require its
+ * depth plane); the target is a fresh owned image no larger than the source,
+ * no pass attaches it and no earlier pass samples it. Steps are sorted by
+ * before_pass, at most 16, and count against the native pass limit. Each runs
+ * as one internal pass on Metal and Vulkan; D3D12 refuses a packet with steps
+ * (-2) before any queue effect. step_count 0 (null table) is the ABI4 packet. */
+#define MAG_RENDER_PACKET_DEPTH_COLOUR_PACKED_Z24S8 1u
+#define MAG_RENDER_PACKET_DEPTH_COLOUR_NORMALISED 2u
+#define MAG_RENDER_PACKET_MAX_DEPTH_COLOUR_STEPS 16u
+typedef struct MagRenderPacketDepthColourStep {
+    uint32_t before_pass, source_image, target_image, encoding, flags, reserved;
+} MagRenderPacketDepthColourStep;
+typedef struct MagRenderScenePacketV5Desc {
+    uint32_t abi_version, struct_size; /* 5, sizeof(MagRenderScenePacketV5Desc) */
+    MagRenderScenePacketV4Desc base;
+    const MagRenderPacketDepthColourStep *steps;
+    uint32_t step_count, reserved;
+} MagRenderScenePacketV5Desc;
+/* The ABI4 worker entries, for ABI5 packets. Status meanings, imports,
+ * positions, handover and query results are those of the matching ABI4 entry. */
+int mag_render_client_worker_submit_scene_v5(uint64_t,const MagRenderScenePacketV5Desc*,MagRenderClientReceipt*);
+int mag_render_client_worker_prepare_scene_imported_v5(uint64_t,const MagRenderScenePacketV5Desc*,const MagRenderPacketImageRequirement*,uint32_t,MagRenderSceneAdmission*);
+int mag_render_client_worker_prepare_scene_imported_v5_owned(uint64_t,const MagRenderScenePacketV5Desc*,const MagRenderPacketImageRequirement*,uint32_t,const MagRenderPacketOwner*,MagRenderSceneAdmission*);
+int mag_render_client_worker_submit_scene_subgraph_imported_v5(uint64_t,const MagRenderScenePacketV5Desc*,const MagRenderPacketImageRequirement*,uint32_t,const MagRenderPacketImageBinding*,uint32_t,MagRenderClientReceipt*);
+int mag_render_client_worker_submit_scene_subgraph_imported_v5_owned(uint64_t,const MagRenderScenePacketV5Desc*,const MagRenderPacketImageRequirement*,uint32_t,const MagRenderPacketImageBinding*,uint32_t,const MagRenderPacketOwner*,MagRenderClientReceipt*);
+int mag_render_client_worker_submit_scene_subgraph_imported_v5_at(uint64_t,const MagRenderScenePacketV5Desc*,const MagRenderPacketImageRequirement*,uint32_t,const MagRenderPacketImageBinding*,uint32_t,uint64_t,MagRenderClientReceipt*);
 /* Uses the SAME persistent worker/session/SceneDevice and genuine ticket path.
  * Negative is definitely uncommitted; caller owns early frame cancellation.
  * Positive indeterminate must not be replayed. Physical present remains separate.

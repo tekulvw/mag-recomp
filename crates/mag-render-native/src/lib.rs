@@ -311,6 +311,17 @@ pub unsafe fn validate_scene_packet_v3(desc: &mag_render_abi::packet::DescV3) ->
         .map(drop)
 }
 
+/// `validate_scene_packet_v3` for an ABI5 packet (its queries and depth-colour steps included).
+///
+/// # Safety
+/// Every nested range declared by `desc` is valid, aligned and readable for the call.
+pub unsafe fn validate_scene_packet_v5(desc: &mag_render_abi::packet::DescV5) -> Result<(), i32> {
+    let limits = client::scene_packet::limits()?;
+    let max_draws = usize::try_from(limits.max_draws).map_err(|_| -5)?;
+    unsafe { client::scene_packet::ScenePacket::copy_v5(desc, max_draws, limits.max_bytes) }
+        .map(drop)
+}
+
 pub mod host_frame;
 
 pub mod thread_stack;

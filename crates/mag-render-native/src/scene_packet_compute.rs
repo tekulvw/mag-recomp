@@ -139,7 +139,8 @@ impl ScenePacket {
         ids: &[u64],
     ) -> Result<(), i32> {
         let programs = self.compute_programs();
-        if ids.len() != self.pipelines.len() + programs.len() {
+        // Depth-colour steps' internal pipelines follow the compute ones.
+        if ids.len() != self.pipelines.len() + programs.len() + self.derives.len() {
             return Err(-1);
         }
         for (node, d) in self.dispatches.iter().enumerate() {
@@ -379,18 +380,18 @@ pub(crate) mod tests {
         let mut packet = copied_fixture();
         let mut cache = PipelineCache::default();
         let mut compiler = Compiler::default();
-        let first = cache.resolve(&mut compiler, &packet).unwrap();
+        let first = cache.resolve(&mut compiler, &packet, 1).unwrap();
         assert_eq!(first.len(), 2);
         assert_eq!((compiler.graphics, compiler.compute), (1, 1));
-        assert_eq!(cache.resolve(&mut compiler, &packet).unwrap(), first);
+        assert_eq!(cache.resolve(&mut compiler, &packet, 1).unwrap(), first);
         assert_eq!((compiler.graphics, compiler.compute), (1, 1));
         cache.pin(&first).unwrap();
         packet.programs[2].threads = [64, 1, 1];
-        let second = cache.resolve(&mut compiler, &packet).unwrap();
+        let second = cache.resolve(&mut compiler, &packet, 1).unwrap();
         assert_eq!(first[0], second[0]);
         assert_ne!(first[1], second[1]);
         packet.programs[2].source.push(b'x');
-        let third = cache.resolve(&mut compiler, &packet).unwrap();
+        let third = cache.resolve(&mut compiler, &packet, 1).unwrap();
         assert_ne!(second[1], third[1]);
         assert!(compiler.released.is_empty());
         cache.unpin(&first).unwrap();
