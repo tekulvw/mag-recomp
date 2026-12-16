@@ -31,7 +31,9 @@ use mag_render_behavior::geometry_streams::{
 use mag_render_behavior::material_sources::{
     GeometrySource, ItemSources, PassSources, item_sources,
 };
-use mag_render_behavior::producers::{RendererObject, acquire, globals, renderer};
+use mag_render_behavior::producers::{
+    ProducerLayout, RETAIL_V1, RETAIL_V212, RendererObject, acquire, renderer,
+};
 use mag_render_behavior::program_compilation::{
     CompileError, FragmentTranslation, NativeProgram, ProgramCompiler, ProgramTranslator,
     ShaderControls, Variant, VertexTranslation,
@@ -219,37 +221,45 @@ const VERTICES: [[f32; 4]; 3] = [
 ];
 
 fn build_guest() -> Guest {
-    let mut g = Guest::new();
+    build_guest_for(&RETAIL_V1)
+}
 
-    // Globals below the TOC.
+/// The frame's guest memory, with the producer globals and registry entries where `layout`
+/// puts them.
+fn build_guest_for(layout: &ProducerLayout) -> Guest {
+    let mut g = Guest::new();
+    let at = |displacement: i32| TOC.wrapping_add_signed(displacement);
+    let slots = &layout.globals;
+
+    // Producer globals around the TOC.
     for (displacement, value) in [
-        (globals::RENDERER, RENDERER),
-        (globals::PARAMS, PARAMS),
-        (globals::JITTER, JITTER),
-        (globals::COMMON_VC, COMMON_VC),
-        (globals::VP_TABLE, VP_TABLE),
-        (globals::FP_TABLE, FP_TABLE),
-        (globals::V_ONE, VECTORS),
-        (globals::S_DEPTH, VECTORS + 0x10),
-        (globals::BASIS_A, VECTORS + 0x20),
-        (globals::BASIS_B, VECTORS + 0x30),
-        (globals::BASIS_C, VECTORS + 0x40),
+        (slots.renderer, RENDERER),
+        (slots.params, PARAMS),
+        (slots.jitter, JITTER),
+        (slots.common_vc, COMMON_VC),
+        (slots.vp_table, VP_TABLE),
+        (slots.fp_table, FP_TABLE),
+        (slots.v_one, VECTORS),
+        (slots.s_depth, VECTORS + 0x10),
+        (slots.basis_a, VECTORS + 0x20),
+        (slots.basis_b, VECTORS + 0x30),
+        (slots.basis_c, VECTORS + 0x40),
     ] {
-        g.u32(TOC - displacement, value);
+        g.u32(at(displacement), value);
     }
     for (displacement, value) in [
-        (globals::Z0, 0.0),
-        (globals::Z1, 1.0),
-        (globals::T_LO, -1.0),
-        (globals::T_HI, 1.0),
-        (globals::T_FAR, 3.0),
-        (globals::T_UVFAR, 2.0),
-        (globals::VP_HX, 0.5),
-        (globals::VP_HY, -0.5),
-        (globals::CLIP_MIN, 0.0),
-        (globals::CLIP_MAX, 1.0),
+        (slots.z0, 0.0),
+        (slots.z1, 1.0),
+        (slots.t_lo, -1.0),
+        (slots.t_hi, 1.0),
+        (slots.t_far, 3.0),
+        (slots.t_uvfar, 2.0),
+        (slots.vp_hx, 0.5),
+        (slots.vp_hy, -0.5),
+        (slots.clip_min, 0.0),
+        (slots.clip_max, 1.0),
     ] {
-        g.f32(TOC - displacement, value);
+        g.f32(at(displacement), value);
     }
 
     // Renderer: surface table, descriptors, bank zero enabled.
@@ -276,12 +286,16 @@ fn build_guest() -> Guest {
     g.u32(RENDERER + renderer::SURFACE_BRANCH, 1);
     g.u8(RENDERER + renderer::STENCIL_BRANCH, 1);
 
-    // Producer programs: stencil mask (vertex 3, fragment 0x41).
-    g.u32(VP_TABLE + 12 * 3 + 4, PRODUCER_VP);
+    // Producer programs: stencil mask (v1.0: vertex 3, fragment 0x41).
+    let (stencil_vertex, stencil_fragment) = layout.registry.stencil;
+    g.u32(VP_TABLE + 12 * stencil_vertex + 4, PRODUCER_VP);
     g.bytes(PRODUCER_VP, &vertex_object());
     let fragment = texture_fragment();
-    g.u32(FP_TABLE + 16 * 0x41 + 4, PRODUCER_FP);
-    g.u32(FP_TABLE + 16 * 0x41 + 8, 24 + fragment.len() as u32);
+    g.u32(FP_TABLE + 16 * stencil_fragment + 4, PRODUCER_FP);
+    g.u32(
+        FP_TABLE + 16 * stencil_fragment + 8,
+        24 + fragment.len() as u32,
+    );
     g.u32(PRODUCER_FP, fragment.len() as u32);
     g.u32(PRODUCER_FP + 8, 0x40);
     g.u32(PRODUCER_FP + 16, 24);
@@ -689,10 +703,21 @@ fn window<'a>(
     map: &'a FixedAddressMap,
     source: SourceIdentity,
 ) -> MainWindow<'a> {
+    window_for(memory, cohort, map, source, &RETAIL_V1)
+}
+
+fn window_for<'a>(
+    memory: &'a SnapshotMemory<'a>,
+    cohort: &'a OwnedVisibilityCohort,
+    map: &'a FixedAddressMap,
+    source: SourceIdentity,
+    layout: &'a ProducerLayout,
+) -> MainWindow<'a> {
     let (pipeline, units) = snapshot_state();
     MainWindow {
         memory,
         toc: TOC,
+        producer_layout: layout,
         pass: PASS,
         setup_record: SETUP_RECORD,
         cohort,
@@ -753,9 +778,20 @@ fn targets(
     Ok(bindings)
 }
 
-/// Builds one frame over `guest` with the caller's caches.
+/// Builds one retail v1.0 frame over `guest` with the caller's caches.
 fn build<T: ProgramTranslator>(
     guest: &Guest,
+    source: SourceIdentity,
+    compiler: &mut ProgramCompiler<T>,
+    store: &mut DeformationStore,
+) -> Result<MainPacket, MainDecline> {
+    build_for(guest, &RETAIL_V1, source, compiler, store)
+}
+
+/// Builds one frame over `guest`, reading the producer inputs with `layout`.
+fn build_for<T: ProgramTranslator>(
+    guest: &Guest,
+    layout: &ProducerLayout,
     source: SourceIdentity,
     compiler: &mut ProgramCompiler<T>,
     store: &mut DeformationStore,
@@ -765,7 +801,7 @@ fn build<T: ProgramTranslator>(
     let map = address_map();
     let mut targets = targets;
     build_main_packet(
-        &window(&memory, &cohort, &map, source),
+        &window_for(&memory, &cohort, &map, source, layout),
         &mut targets,
         compiler,
         store,
@@ -980,6 +1016,48 @@ fn one_main_frame_from_guest_memory() {
     // Five prepared items and one producer item.
     assert_eq!(builder.items.len(), 6);
     validate(builder);
+}
+
+#[test]
+fn one_main_frame_from_a_retail_v212_image() {
+    let reference = build(
+        &build_guest(),
+        SOURCE,
+        &mut ProgramCompiler::new(RsxTranslator, true),
+        &mut DeformationStore::new(),
+    )
+    .unwrap();
+    // The same frame with the producer globals and the stencil-mask programs where 2.12 keeps
+    // them gives the same packet.
+    let guest = build_guest_for(&RETAIL_V212);
+    let packet = build_for(
+        &guest,
+        &RETAIL_V212,
+        SOURCE,
+        &mut ProgramCompiler::new(RsxTranslator, true),
+        &mut DeformationStore::new(),
+    )
+    .unwrap();
+    assert_eq!(packet.stats, reference.stats);
+    assert_eq!(packet.last_group, reference.last_group);
+    assert_eq!(packet.main_viewport, reference.main_viewport);
+    assert_eq!(packet.builder.buffers, reference.builder.buffers);
+    assert_eq!(packet.builder.programs, reference.builder.programs);
+    assert_eq!(item_draws(&packet.builder), item_draws(&reference.builder));
+    validate(&packet.builder);
+
+    // Each build reads only its own layout: neither image is read through the other's.
+    for (guest, layout) in [(&guest, &RETAIL_V1), (&build_guest(), &RETAIL_V212)] {
+        let decline = build_for(
+            guest,
+            layout,
+            SOURCE,
+            &mut ProgramCompiler::new(RsxTranslator, true),
+            &mut DeformationStore::new(),
+        )
+        .unwrap_err();
+        assert_eq!(decline.reason, MainDeclineReason::ProducerInputs);
+    }
 }
 
 // --- Declines --------------------------------------------------------------------------------

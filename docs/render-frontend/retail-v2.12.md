@@ -461,13 +461,16 @@ adding up to the total, or a total over a list's capacity), `Lists`, `ItemRecord
 |---|---|---|
 | Main's sort completion | `SortUnconfirmed` | the sort jobs write the lists and the marker block. The Main phase orders them before the flush job only inside the job queue (its barrier), so at the submission they may still run. The cohort is copied and checked, then the window declines. The host sets `FLAG_SORT_COMPLETE` only once it can wait for the sort jobs, as the v1.0 cohort observer does |
 | Setup record | `SetupRecordUnqualified` | on v1.0 it is Main's user block; the 2.12 user block carries the ring fields at the offsets the v1.0 fields used |
-| Producer inputs | `ProducerLayoutUnqualified` | the producer readers use v1.0 TOC displacements |
 | Inherited pipeline state and texture units | `InheritedStateUnavailable` | the state at Main's reserved position is not known at the submission |
 | Surfaces (Main colour and depth, textures) | `Packet` with the builder's `Target` | `UnqualifiedSurfaces` declines every bind until the 2.12 surface identity, for `borrow_image` by surface key, is established |
 
 So on 2.12 every window that copies its cohort declines at `SortUnconfirmed` until these are
 established. The planned packet, its imports and the commit are exercised by the synthetic tests
 (`crates/mag-render-adapter-scene/tests/v212_main_window.rs`).
+
+The producer inputs are established ("Producer inputs"): the window reads them with
+`producers::RETAIL_V212`, and the C ABI passes the engine TOC. `ProducerLayoutUnqualified` remains
+for a caller that gives no TOC.
 
 ### Codes
 
@@ -482,7 +485,8 @@ and 5 (unknown handle).
 
 The Main producers' inputs ([material-producers.md](behavior/material-producers.md)) are read with
 the 2.12 layout table `RETAIL_V212` in `crates/mag-render-behavior/src/producers.rs`
-(`acquire_with_layout`); the v1.0 table `RETAIL_V1` is unchanged. Each
+(`acquire_with_layout`); `build_main_packet` takes the window's layout, and the v1.0 table
+`RETAIL_V1` is unchanged. Each
 location was established by identity matching: the 2.12 twin of each v1.0 function that reads it
 (call graph and statement similarity), then the TOC loads or field offsets at the aligned
 statements, then the slot's static contents in the 2.12 ELF where it holds an address. Function

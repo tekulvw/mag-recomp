@@ -13,15 +13,17 @@
 //! A handle is used at most once: commit and release both consume it, so a packet can never be
 //! committed twice. Every entry point declines while the adapter core's master switch is off.
 //!
-//! The host passes no setup record, producer TOC, inherited state or surface identity: none is
-//! established on 2.12 yet, so every prepared window declines with a named reason once its
-//! cohort is copied ([`crate::v212_main_window::V212FrameInputs`]). The same holds for Main's
-//! sort completion unless the host sets [`FLAG_SORT_COMPLETE`].
+//! The producer inputs are read at the executable's TOC with the 2.12 producer layout
+//! (`producers::RETAIL_V212`). The host passes no setup record, inherited state or surface
+//! identity: none is established on 2.12 yet, so every prepared window declines with a named
+//! reason once its cohort is copied ([`crate::v212_main_window::V212FrameInputs`]). The same
+//! holds for Main's sort completion unless the host sets [`FLAG_SORT_COMPLETE`].
 use crate::v212_main_window::{
     PacketImport, UnqualifiedSurfaces, V212CopyBudgets, V212FrameInputs, V212MainDecline,
     V212MainIdentity, V212MainPacket, V212MainSubmission, build_v212_main, packet_reason_code,
 };
 use mag_render_behavior::guest::{GuestMemory, SourceError};
+use mag_render_behavior::producers::RETAIL_V212;
 use mag_render_behavior::program_compilation::ProgramCompiler;
 use mag_render_behavior::rsx_location::RsxAddressMap;
 use mag_render_behavior_glue::deformation::DeformationStore;
@@ -234,7 +236,7 @@ fn prepare(input: &V212MainInput, reader: &HostReader, result: &mut V212MainResu
     }
     let inputs = V212FrameInputs {
         setup_record: None,
-        toc: None,
+        toc: Some(RETAIL_V212.toc),
         inherited: None,
         address_map: &Unmapped,
         sample_grid: (1, 1),
