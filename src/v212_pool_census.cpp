@@ -93,6 +93,7 @@ struct Config {
     fs::path dir;
     unsigned poll_ms = 500;
     uint32_t raw_bytes = 0;
+    std::vector<uint32_t> raw_families, followups;
 };
 
 std::string utc_now() {
@@ -151,19 +152,34 @@ void run(Config config) {
     Settler settler(census_stable_polls);
     unsigned snapshots = 0, next_file = 1;
     std::error_code ec;
+    // Follow-up snapshots due after the latest settled one: (due time, delay in seconds).
+    std::vector<std::pair<std::chrono::steady_clock::time_point, uint32_t>> pending;
     while (snapshots < kMaxSnapshots) {
         std::this_thread::sleep_for(std::chrono::milliseconds(config.poll_ms));
         Budget budget(read, UINT64_C(1) << 20);
         const Manager m = read_manager(census_layout, budget, settle, 256);
         uint32_t allocated = 0;
         const uint64_t digest = settle_digest(census_layout, m, &allocated);
+        const bool loaded = m.ready && m.readable && allocated;
         const bool settled = settler.step(m.ready && m.readable, allocated, digest);
+        if (!loaded) pending.clear();
         const fs::path request = config.dir / "census-request";
         const bool requested = fs::exists(request, ec);
-        if (!settled && !requested) continue;
+        const auto now = std::chrono::steady_clock::now();
+        uint32_t followup = 0;
+        bool due = false;
+        if (!settled && !requested)
+            for (auto it = pending.begin(); it != pending.end(); ++it)
+                if (it->first <= now) { followup = it->second; due = true; pending.erase(it); break; }
+        if (!settled && !requested && !due) continue;
         if (requested) fs::remove(request, ec);
+        if (settled) {
+            pending.clear();
+            for (uint32_t delay : config.followups) pending.emplace_back(now + std::chrono::seconds(delay), delay);
+        }
         Meta meta;
-        meta.trigger = requested ? "request" : "settled";
+        meta.trigger = requested ? "request" : settled ? "settled" : "followup";
+        meta.followup_s = followup;
         meta.sequence = ++snapshots;
         meta.has_label = read_label(config.dir, meta.label);
         meta.utc = utc_now();
@@ -172,6 +188,8 @@ void run(Config config) {
             std::chrono::steady_clock::now() - started).count());
         Limits limits;
         limits.raw_bytes = config.raw_bytes;
+        limits.raw_families = config.raw_families;
+        limits.fields.assign(std::begin(census_fields), std::end(census_fields));
         const std::string body = snapshot(census_layout, read, meta, limits);
         fs::path written;
         const bool ok = write_snapshot(config, next_file, body, written);
@@ -213,14 +231,37 @@ int mag_v212_pool_census_init() {
         config.poll_ms = unsigned(value);
     }
     if (const char* raw = std::getenv("MAG_V212_POOL_CENSUS_RAW_BYTES"); raw && *raw) {
-        if (!parse_unsigned(raw, value) || value < 32 || value > 512 || value % 4)
-            return reject("MAG_V212_POOL_CENSUS_RAW_BYTES must be a multiple of 4 from 32 to 512");
+        if (!parse_unsigned(raw, value) || value < 32 || value > 1024 || value % 4)
+            return reject("MAG_V212_POOL_CENSUS_RAW_BYTES must be a multiple of 4 from 32 to 1024");
         config.raw_bytes = uint32_t(value);
+    }
+    // A comma-separated list of unsigned numbers within [low, high]; at most `most` entries.
+    auto parse_list = [](const char* text, unsigned long low, unsigned long high, size_t most, std::vector<uint32_t>& out) {
+        std::string item;
+        const std::string all = std::string(text) + ",";
+        for (char c : all) {
+            if (c != ',') { item += c; continue; }
+            unsigned long value = 0;
+            if (!parse_unsigned(item.c_str(), value) || value < low || value > high || out.size() >= most) return false;
+            out.push_back(uint32_t(value));
+            item.clear();
+        }
+        return !out.empty();
+    };
+    if (const char* list = std::getenv("MAG_V212_POOL_CENSUS_RAW_FAMILIES"); list && *list) {
+        if (!config.raw_bytes) return reject("MAG_V212_POOL_CENSUS_RAW_FAMILIES needs MAG_V212_POOL_CENSUS_RAW_BYTES");
+        if (!parse_list(list, 0, 255, 16, config.raw_families))
+            return reject("MAG_V212_POOL_CENSUS_RAW_FAMILIES must list up to 16 family numbers 0..255");
+    }
+    if (const char* list = std::getenv("MAG_V212_POOL_CENSUS_FOLLOWUP_S"); list && *list) {
+        if (!parse_list(list, 1, 600, 4, config.followups))
+            return reject("MAG_V212_POOL_CENSUS_FOLLOWUP_S must list up to 4 delays of 1..600 seconds");
     }
     if (!guards_match()) return reject("loaded image does not match the 2.12 pool census profile");
     if (started.exchange(true)) return 1;
-    std::fprintf(stderr, "[mag-v212-census] enabled dir=%s poll_ms=%u raw_bytes=%u settle_polls=%u read_only=1\n",
-        config.dir.string().c_str(), config.poll_ms, config.raw_bytes, census_stable_polls);
+    std::fprintf(stderr, "[mag-v212-census] enabled dir=%s poll_ms=%u raw_bytes=%u raw_families=%zu followups=%zu "
+        "settle_polls=%u read_only=1\n", config.dir.string().c_str(), config.poll_ms, config.raw_bytes,
+        config.raw_families.size(), config.followups.size(), census_stable_polls);
     std::fflush(stderr);
     std::thread(run, config).detach();
     return 1;

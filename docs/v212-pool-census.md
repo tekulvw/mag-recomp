@@ -46,7 +46,9 @@ original bytes. `tools/v212_pool_census_profile.py` checks the profile against t
 |---|---|---|
 | `MAG_V212_POOL_CENSUS` | CMake option, default `OFF` | Compiles the observer into a retail 2.12 `mage_g` engine build. It is refused on any other target. With it off, the build and its receipt are unchanged. |
 | `MAG_V212_POOL_CENSUS=<dir>` | environment variable | Turns the observer on in such a build. `<dir>` must be an existing directory. Unset or empty means off. |
-| `MAG_V212_POOL_CENSUS_RAW_BYTES=<n>` | environment variable, optional | Also records the first `n` bytes of each allocated element as hex, for offline field decoding. `n` must be a multiple of 4 from 32 to 512. The default is IDs only. |
+| `MAG_V212_POOL_CENSUS_RAW_BYTES=<n>` | environment variable, optional | Also records the first `n` bytes of each allocated element as hex (at most its stride), for offline field decoding. `n` must be a multiple of 4 from 32 to 1024. The default is IDs only. |
+| `MAG_V212_POOL_CENSUS_RAW_FAMILIES=<list>` | environment variable, optional | Limits raw mode to up to 16 listed family numbers, e.g. `13,9,11,39`. Needs `MAG_V212_POOL_CENSUS_RAW_BYTES`. |
+| `MAG_V212_POOL_CENSUS_FOLLOWUP_S=<list>` | environment variable, optional | Up to 4 delays of 1–600 s, e.g. `15,60`. After each settled snapshot, the observer also writes a *followup* snapshot at each delay, for example to see objective state after mission start. A map unload cancels the pending ones. |
 | `MAG_V212_POOL_CENSUS_POLL_MS=<ms>` | environment variable, optional | Poll interval, 50–5000 ms. The default is 500. |
 
 ### Start-up
@@ -73,6 +75,8 @@ original bytes. `tools/v212_pool_census_profile.py` checks the profile against t
   reloading the same map gives another.
 - **Request snapshot:** if a file named `census-request` exists in `<dir>`, the next poll writes a
   *request* snapshot and deletes the file.
+- **Follow-up snapshots:** when `MAG_V212_POOL_CENSUS_FOLLOWUP_S` is set, each delay after a
+  settled snapshot writes a *followup* snapshot that records its delay.
 - **Cap:** at most 256 snapshots per process.
 
 ### Snapshot content
@@ -90,6 +94,24 @@ contains:
 - `families`: one entry per type, giving type, record address, capacity, stride, allocated count,
   storage address, the allocation bitmap as hex, its population and `rows`. Each row gives `slot`, `object_id` and `token`,
   plus `prefix_hex` only in raw mode. Rows are in slot order.
+- `fields` on each row: the decoded IDs and flags for its family. The profile lists each field with
+  the 2.12 code span that establishes it. A family whose stride is too small for a field reports an
+  error. The fields are:
+
+  | family | field | offset | meaning |
+  |---|---|---|---|
+  | every | `handle` | +4 | the element's own handle: u16 index, u16 salt. The engine's handle lookup checks the salt at +6, and handle release reads the index at +4. |
+  | 13 objective | `state` | +124 | state index 0–13 (the minimap status code switches on it) |
+  | 13 objective | `fsp_type` | +180 | forward-spawn type (the forward-spawn toggle reads it) |
+  | 13 objective | `owner` | +184 | owner team, u16 |
+  | 13 objective | `fsp_handle` | +464 | handle of the objective's forward spawn point |
+  | 39 spawn point | `enabled` | +125 | enabled byte |
+  | 39 spawn point | `spawn_type` | +132 | spawn type; types 4–9 are gated by a linked entity |
+  | 39 spawn point | `linked_handle` | +144 | handle of that gating vehicle or emplacement |
+
+- The client's character spawn selection (message 0x022B, u16) carries the spawn point's family-39
+  pool slot. The sender builds `0x27800000 | slot` from it and checks that the slot is allocated in
+  the family-39 bitmap. There is no separate spawn index.
 - `errors` at the family and the snapshot level. A family whose record names a different type,
   whose capacity exceeds the bitmap, or whose storage cannot be read keeps its header and an
   error, but no rows. A row whose object ID does not encode its type and slot is kept and marked
@@ -117,6 +139,11 @@ repeated joins. It then writes one `mag_v212_pool_census_bindings` file per labe
 - per family: the allocation-order evidence (`allocation`: rule, `contiguous_from_zero`, and the
   order: `ascending_slot` or `not_derivable_from_one_snapshot`);
 - whether all the joins agreed;
+- per row: `fields` (decoded fields other than `handle`) and `links`. Each `<name>_handle` field is
+  resolved to the `{family, slot, token}` of the element whose own handle it is. A link is null for a
+  zero handle and `unresolved` when no element, or more than one, holds that handle. If the
+  snapshots disagree, `fields` and `links` are null and `field_observations` lists each snapshot's
+  values. `--trigger followup` selects the follow-up snapshots.
 - the label parsed into a structured `row`: mode, map, profile id, and attacking and defending
   faction. Factions are Valor 0, Raven 1, SVER 2. Sabotage and Acquisition ids are
   `modeN-attackA-defendD`. Domination ids are `<map>-<attacker>`; their defender is the map's owner.

@@ -24,6 +24,7 @@ namespace fs = std::filesystem;
 constexpr uint32_t kVm = 0x2000000, kRecords = 0x1900000, kTypes = 60;
 void w32(uint32_t ea, uint32_t v) { vm_base[ea] = v >> 24; vm_base[ea+1] = v >> 16; vm_base[ea+2] = v >> 8; vm_base[ea+3] = v; }
 uint32_t rec(uint32_t t) { return kRecords + t * 160; }
+uint32_t handle(uint32_t t, uint32_t slot) { return (0x1000 + t * 0x40 + slot) << 16 | 0x55; }
 void family(uint32_t t, uint32_t capacity, uint32_t stride, uint32_t storage, uint32_t record_type) {
     w32(rec(t) + 12, stride); w32(rec(t) + 16, capacity); w32(rec(t) + 20, record_type); w32(rec(t) + 156, storage);
 }
@@ -37,6 +38,7 @@ void allocate(uint32_t t, uint32_t slot, uint32_t token, uint32_t id) {
     uint32_t storage = uint32_t(vm_base[r+156]) << 24 | uint32_t(vm_base[r+157]) << 16 | uint32_t(vm_base[r+158]) << 8 | vm_base[r+159];
     const uint32_t e = storage + slot * stride;
     w32(e + 20, token); w32(e + 24, id);
+    w32(e + 4, handle(t, slot));
     for (uint32_t i = 28; i < 64; ++i) vm_base[e + i] = uint8_t(0xa0 + i);
 }
 uint32_t pid(uint32_t t, uint32_t slot) { return t << 24 | 0x800000 | slot; }
@@ -44,9 +46,15 @@ void level(bool loaded) {
     for (uint32_t t : {13u, 39u, 45u, 14u}) { std::memset(vm_base + rec(t) + 24, 0, 128); w32(rec(t) + 152, 0); }
     if (!loaded) return;
     for (uint32_t s : {0u, 1u, 5u}) allocate(13, s, 0x13000000 + s, pid(13, s));
+    // Objective 1: state 3, owner 1, forward spawn point = spawn slot 2. Spawn 2 is gated by emplacement 0.
+    w32(0x1a00000 + 1 * 512 + 124, 3); w32(0x1a00000 + 1 * 512 + 180, 1);
+    vm_base[0x1a00000 + 1 * 512 + 184] = 0; vm_base[0x1a00000 + 1 * 512 + 185] = 1;
+    w32(0x1a00000 + 1 * 512 + 464, handle(39, 2));
     for (uint32_t s = 0; s < 5; ++s) allocate(39, s, 0x39000000 + s, pid(39, s));
     for (uint32_t s : {0u, 1u}) allocate(45, s, 0x45000000 + s, pid(45, s));
     allocate(14, 0, 0x14000000, pid(14, 0));
+    vm_base[0x1a10000 + 2 * 192 + 125] = 1; w32(0x1a10000 + 2 * 192 + 132, 8);
+    w32(0x1a10000 + 2 * 192 + 144, handle(14, 0));
 }
 bool wait_for(const fs::path& path, int ms = 6000) {
     for (int i = 0; i < ms / 10; ++i) { if (fs::exists(path)) return true; std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
@@ -65,7 +73,7 @@ int main(int argc, char** argv) {
     w32(0x1784280, mode == "not-ready" ? 1 : 2);
     w32(0x1784290 + 40, kTypes); w32(0x1784290 + 48, kRecords);
     for (uint32_t t = 0; t < kTypes; ++t) w32(rec(t) + 20, 255);
-    family(13, 128, 256, 0x1a00000, 13); family(39, 128, 192, 0x1a10000, 39);
+    family(13, 32, 512, 0x1a00000, 13); family(39, 128, 192, 0x1a10000, 39);
     family(45, 32, 128, 0x1a20000, 45); family(14, 16, 512, 0x1a30000, 14);
     family(2, 8, 256, 0x1a40000, 2);
     allocate(2, 3, 0x02000003, mode == "faults" ? pid(2, 4) : pid(2, 3));
@@ -83,6 +91,10 @@ int main(int argc, char** argv) {
     else setenv("MAG_V212_POOL_CENSUS", (mode == "bad-dir" ? dir / "missing" : dir).c_str(), 1);
     setenv("MAG_V212_POOL_CENSUS_POLL_MS", mode == "bad-poll" ? "10" : "50", 1);
     if (mode == "raw") setenv("MAG_V212_POOL_CENSUS_RAW_BYTES", "64", 1);
+    if (mode == "raw-families") { setenv("MAG_V212_POOL_CENSUS_RAW_BYTES", "1024", 1); setenv("MAG_V212_POOL_CENSUS_RAW_FAMILIES", "13,45", 1); }
+    if (mode == "bad-families") setenv("MAG_V212_POOL_CENSUS_RAW_FAMILIES", "13", 1);
+    if (mode == "followup") setenv("MAG_V212_POOL_CENSUS_FOLLOWUP_S", "1,2", 1);
+    if (mode == "bad-followup") setenv("MAG_V212_POOL_CENSUS_FOLLOWUP_S", "1,0", 1);
     if (mode == "bad-raw") setenv("MAG_V212_POOL_CENSUS_RAW_BYTES", "30", 1);
     const int rc = mag_v212_pool_census_init();
     std::printf("init=%d\n", rc);
@@ -96,6 +108,10 @@ int main(int argc, char** argv) {
         return 0;
     }
     assert(wait_for(dir / "pool-census-001.json"));
+    if (mode == "followup") {
+        assert(wait_for(dir / "pool-census-003.json", 8000));
+        return 0;
+    }
     if (mode != "capture") return 0;
     settle_wait(600);  // unchanged pools: no second settled snapshot
     assert(!fs::exists(dir / "pool-census-002.json"));

@@ -23,7 +23,24 @@ SPANS=(
     ('family_iteration',0x25f9d0,260,'dc917bd51712e43452413e284185f0b40fe7b153ecc345b5bf3198074e1322d9','9fc1a8fd9c3aa622'),
     ('create_entity',0x25ebb0,468,'c69e32f6a5e3dd37f95b4bb0f74d756ba216b6850a76a3ffc87e6473a13b4c39','13ffa0cc165671a4'),
     ('family_configure',0x260158,412,'1ae673985238bb37589242eadc43aa1ee31315f076e822191f71679ca0f0554a','7a26f484912342f4'),
-    ('manager_toc_cells',0x15e70c4,8,'50d3f64a2f55c0a4b80c68d9a0e217429dedd7538f07556e703df8c53cdee3e5','a00cc6afd99c3655'))
+    ('manager_toc_cells',0x15e70c4,8,'50d3f64a2f55c0a4b80c68d9a0e217429dedd7538f07556e703df8c53cdee3e5','a00cc6afd99c3655'),
+    # Spans whose instructions establish the decoded element fields (FIELDS).
+    ('spawn_point_active',0xa8da0,284,'0b826743ad91866a832df4e4a58262dd13a21a4ad46b997b963e8f4030cb51fb','2093b285b28fd431'),
+    ('objective_fsp_toggle',0x4f99f8,184,'0c9d7fa2557a287864b35980c4f19b3c3c25be44cc33c829506b5e819e8b3c07','78ed528eea45a256'),
+    ('objective_map_status',0xbf640,336,'657500fe20ba55c661800b4f7644711b8cd2d06be0dc5d1fe28f51f808d89cfb','9efde65ec450cc08'),
+    ('handle_lookup',0x190b08,168,'c57de0cf92c789fec9fdf5b795f700a7cfc27c267d7f040278c5bed95373ce6b','c0c14189f958151c'),
+    ('spawn_selection',0x4c2970,416,'a11dc9a27d618c26058cf4d639bfbc70ffdce6b804798ba5aa68ca1b1bbe1afe','5b706838639aac83'))
+ALL=0xffffffff
+# Decoded element fields, IDs and flags only: (family or ALL, name, offset, width, evidence).
+FIELDS=(
+    (ALL,'handle',4,4,'own handle: u16 index at +4, u16 salt at +6 (handle_lookup reads +6, release reads +4)'),
+    (13,'state',124,4,'objective state index 0..13 (objective_map_status jump on +124)'),
+    (13,'fsp_type',180,4,'forward-spawn type (objective_fsp_toggle reads +180)'),
+    (13,'owner',184,2,'owner team (objective_map_status: lhz 64 from objective+120)'),
+    (13,'fsp_handle',464,4,'forward spawn point handle, u16 index and u16 salt (objective_fsp_toggle)'),
+    (39,'enabled',125,1,'spawn point enabled byte (spawn_point_active)'),
+    (39,'spawn_type',132,4,'spawn type; 4..9 are entity-linked (spawn_point_active)'),
+    (39,'linked_handle',144,4,'gating vehicle/emplacement handle, u16 index and u16 salt (spawn_point_active)'))
 SETTLE_TYPES=(13,39,45,14)
 
 
@@ -38,6 +55,9 @@ def expected_profile():
         limits=dict(max_types=256,max_snapshots=256,max_raw_read_bytes=16*1024*1024,
             default_poll_ms=500,min_poll_ms=50,max_poll_ms=5000,min_raw_bytes=32,max_raw_bytes=512),
         guard_spans=[dict(name=n,address=a,length=l,sha256=s,fnv64=f) for n,a,l,s,f in SPANS],
+        fields=[dict(family=None if fam==ALL else fam,name=n,offset=o,width=w,evidence=e) for fam,n,o,w,e in FIELDS],
+        spawn_selection=dict(message='CharacterSpawnSelection 0x022B u16',value='family 39 pool slot',
+            evidence='spawn_selection: the u16 forms 0x27800000|slot and is checked against the family 39 bitmap'),
         semantics=dict(read_only=True,guest_writes=False,guest_calls=False,blocks_guest=False,
             concurrent_best_effort=True,default_output='identities and IDs only'),
         runtime_accepted=False)
@@ -72,7 +92,11 @@ def guard_header(profile):
         f"    {r['type_offset']}u, {r['bitmap_offset']}u, {r['bitmap_words']}u, {r['count_offset']}u, {r['storage_offset']}u,",
         f"    {e['token_offset']}u, {e['object_id_offset']}u, 0x{e['object_id_tag']:06x}u}};",
         'static constexpr uint32_t census_settle_types[] = {'+', '.join(f'{t}u' for t in s['types'])+'};',
-        f"static constexpr unsigned census_stable_polls = {s['stable_polls']}u;",'']
+        f"static constexpr unsigned census_stable_polls = {s['stable_polls']}u;",
+        'static constexpr CensusField census_fields[] = {']
+    lines+=[f"    {{0x{(0xffffffff if f['family'] is None else f['family']):08x}u, {f['offset']}u, {f['width']}u, \"{f['name']}\"}},"
+            for f in profile['fields']]
+    lines+=['};','']
     return '\n'.join(lines)
 
 
