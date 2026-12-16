@@ -593,6 +593,9 @@ The flush submit pushes the job into a queue of the job manager named by its mod
 `u32 [block + 0x30 + 4k]` and eight u16 lanes at `block + 0x40 + 16k`: lane 0 the pushed count,
 lanes 1 to 7 per SPU) and wakes the workload named at `queue + 4`/`+ 8`. The PPU's end-of-update
 drain waits until queue 3's lanes 1 to 7 reach its pushed count (PC arm B5 hung there).
+Each returned owned Main now gives the wake its skipped submit would have given (the job queue's
+ready-count store, [behavior/material-flush-job-v212.md](behavior/material-flush-job-v212.md#the-job-queues-wake));
+the counter line ends with `wakes=<stored>/<failed>/<last status>`.
 
 
 Four runs, each a Training session of a few minutes, then the same in 256-bot Domination:

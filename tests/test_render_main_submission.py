@@ -63,7 +63,7 @@ HARNESS = r'''
 #include "mag_render_main_targets.h"
 #endif
 
-static uint8_t memory[0x40000];
+static uint8_t memory[0x1780000];  // reaches Main's module object (0x1769730)
 extern "C" { uint8_t* vm_base = memory; uint32_t ppu_vm_size = sizeof memory; }
 extern "C" { thread_local void (*g_trampoline_fn)(void*) = nullptr; }
 extern "C" uint32_t vm_read32(uint64_t a) {
@@ -217,19 +217,26 @@ static void report_now(int status) { last_binding.watched(last_binding.consume_u
 #endif
 
 #ifdef PACKET
-/* The SPURS ready-count store the sort wait repeats: recorded, scripted, and optionally the
- * sort jobs complete in response. */
+static bool complete_on_wake = false;
+#endif
+#ifdef OWN
+/* The SPURS ready-count store: the sort wait repeats it, and an owned Main gives the job
+ * queue's wake. Recorded, scripted, and optionally (packet builds) the sort jobs complete in
+ * response. */
 struct CellSpurs;
 static int32_t wake_status = 0;
-static bool complete_on_wake = false;
 static unsigned wakes = 0;
 static uint64_t wake_args[3] = {};
 extern "C" int32_t cellSpursReadyCountStore(CellSpurs* spurs, uint32_t workload, uint32_t value) {
     ++wakes;
     wake_args[0] = uint64_t(reinterpret_cast<uintptr_t>(spurs)); wake_args[1] = workload; wake_args[2] = value;
+#ifdef PACKET
     if (complete_on_wake) set_lanes(31, 31);
+#endif
     return wake_status;
 }
+#endif
+#ifdef PACKET
 
 /* The 2.12 Main window's C ABI: a scripted preparation, imports and commit. PREPARE_CODE
  * scripts the first preparations' code (the empty-Main scenarios). */
@@ -582,6 +589,36 @@ int main(int argc, char** argv) {
         CHECK(armed_submit());
         const auto s = mag_render_main_submission_stats();
         CHECK(s.reserve == 0 && s.owned == 1 && !contains("reserve"));
+    } else if (scenario == "queue-wake") {
+        // The skipped push would wake its queue's workload: an owned Main gives that wake, with the
+        // submit's count (r5), for the SPURS and workload its module's queue object names.
+        constexpr uint32_t QUEUE = 0x30000, SPURS = 0x31000;
+        build();
+        put32(MAIN + 0x9c, QUEUE); put32(QUEUE + 4, SPURS); put32(QUEUE + 8, 6);
+        const unsigned before = wakes;
+        CHECK(armed_submit());
+        CHECK(wakes == before + 1 && wake_args[0] == SPURS && wake_args[1] == 6 && wake_args[2] == 5);
+        auto s = mag_render_main_submission_stats();
+        CHECK(s.queue_wakes == 1 && s.queue_wake_failed == 0);
+        // A refused store is counted with its status; an unreadable queue gives no store at all.
+        build();
+        put32(MAIN + 0x9c, QUEUE); put32(QUEUE + 4, SPURS); put32(QUEUE + 8, 6);
+        wake_status = -17;
+        CHECK(armed_submit());
+        build();
+        wake_status = 0;
+        const unsigned stored = wakes;
+        CHECK(armed_submit());
+        CHECK(wakes == stored);
+        s = mag_render_main_submission_stats();
+        CHECK(s.queue_wakes == 1 && s.queue_wake_failed == 2 && s.last_wake_status == 2);
+        // A declined terminal runs the original submit, which gives its own wake: none here.
+        build();
+        put32(MAIN + 0x9c, QUEUE); put32(QUEUE + 4, SPURS); put32(QUEUE + 8, 6);
+        terminal_status = MAG_RENDER_TERMINAL_DECLINED;
+        const unsigned declined = wakes;
+        CHECK(!armed_submit());
+        CHECK(wakes == declined);
     } else if (scenario == "unarmed") {
         // Without its arm file the cutover owns nothing: the original submit runs.
         build();
@@ -985,6 +1022,10 @@ class MainSubmission(unittest.TestCase):
         unset = 'native-owner=(unset) reserved-commit=(unset)'
         self.assertEqual(switches('own', False), unset)
         self.assertEqual(switches('observe', True), unset)
+
+    def test_an_owned_main_gives_its_queues_wake(self):
+        for binary in ('own', 'packet'):
+            self.run_scenario(binary, 'queue-wake')
 
     def test_an_unarmed_cutover_owns_nothing(self):
         for binary in ('own', 'packet'):

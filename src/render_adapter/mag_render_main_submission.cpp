@@ -67,10 +67,10 @@
 #define MAG_MAIN_PACKET 0
 #endif
 extern "C" { extern uint32_t ppu_vm_size; extern uint8_t* vm_base; }
-#if MAG_MAIN_PACKET
-extern "C" uint16_t vm_read16(uint64_t);
 struct CellSpurs;
 extern "C" int32_t cellSpursReadyCountStore(CellSpurs*, uint32_t, uint32_t);
+#if MAG_MAIN_PACKET
+extern "C" uint16_t vm_read16(uint64_t);
 /* The runtime's located-range accessor (libs/video/cellGcmSys.h): the guest address and the
  * contiguous bytes behind an RSX (location, offset, size), or nonzero when it maps none. */
 extern "C" int32_t cellGcmNativeReadLocatedRange(uint32_t location, uint32_t offset, uint32_t requested,
@@ -185,14 +185,15 @@ void print_counters_locked() noexcept {
                  " terminal_declined=%" PRIu64 " terminal_waiting=%" PRIu64 " terminal_failed=%" PRIu64
                  " detail=%u step=%u owned=%" PRIu64 " jobs_returned=%" PRIu64 " job_return_failed=%" PRIu64
                  " watch=%" PRIu64 "/%" PRIu64 "/%" PRIu64 "/%" PRIu64 "/%" PRIu64 "/%" PRIu64
-                 " declines=%" PRIu64 "/%" PRIu64 " abandons=%" PRIu64 "/%" PRIu64 " session_latched=%u owner_detail=%d unarmed=%" PRIu64 " local=%" PRIu64 "\n",
+                 " declines=%" PRIu64 "/%" PRIu64 " abandons=%" PRIu64 "/%" PRIu64 " session_latched=%u owner_detail=%d unarmed=%" PRIu64 " local=%" PRIu64 " wakes=%" PRIu64 "/%" PRIu64 "/%d\n",
                  s.arms, s.calls, s.cutover_off, s.not_armed, s.toc, s.job_range, s.job_type, s.not_main, s.user_range,
                  s.root_input, s.last_root_refusal, s.latched, s.compiled_out, s.no_vm, s.owner, s.last_owner_status,
                  s.reserve, s.slots, s.terminal_declined, s.terminal_waiting, s.terminal_failed, s.last_terminal_detail,
                  s.last_terminal_step, s.owned, s.jobs_returned, s.job_return_failed, s.watch_arrived,
                  s.watch_mismatch, s.watch_skipped, s.watch_expired, s.watch_vm_retired, s.watch_other,
                  s.position_declines, s.position_decline_failed, s.position_abandons, s.position_abandon_failed,
-                 unsigned(s.session_latched), s.last_owner_detail, s.cutover_unarmed, s.local_resolved);
+                 unsigned(s.session_latched), s.last_owner_detail, s.cutover_unarmed, s.local_resolved, s.queue_wakes, s.queue_wake_failed,
+                 s.last_wake_status);
 #if MAG_MAIN_PACKET
     // Codes and builder reasons with a nonzero count, as code:count.
     char codes[512], reasons[512];
@@ -509,6 +510,41 @@ void report_owner_failure(const MagRenderMainOutcome& created) noexcept {
         std::fprintf(stderr,
                      "[mag-render-main-owner] the native backend reserves no positions: Vulkan needs "
                      "MAG_RENDER_VULKAN_RESERVED_COMMIT=1 and the runtime's queue order (native owner on)\n");
+}
+
+/* The wake an owned Main's skipped push would have given (behaviour:
+ * docs/render-frontend/behavior/material-flush-job-v212.md, "The job queue's
+ * wake"). The flush submit pushes the job into its module's job-manager queue
+ * and then stores a ready count for that queue's workload, so idle SPU workers
+ * sweep the queue and every lane passes its trailing marker; the PPU's
+ * end-of-update drain waits for exactly that. An owned Main pushes nothing, but
+ * still gives the wake: the same count (the submit's third argument) for the
+ * same workload (SPURS and workload id at queue object + 4 and + 8). */
+struct QueueWake {
+    uint32_t module, spurs, workload, count;
+    bool valid;
+};
+QueueWake queue_wake(const ppu_context* ctx) noexcept {
+    QueueWake wake{uint32_t(ctx->gpr[3]), 0, 0, uint32_t(ctx->gpr[5]), false};
+    if (!range(uint64_t(wake.module) + 0x9C, 4)) return wake;
+    const uint32_t queue = vm_read32(uint64_t(wake.module) + 0x9C);
+    if (!range(uint64_t(queue) + 4, 8)) return wake;
+    wake.spurs = vm_read32(uint64_t(queue) + 4);
+    wake.workload = vm_read32(uint64_t(queue) + 8);
+    wake.valid = wake.spurs != 0 && range(wake.spurs, 16) && wake.workload < 16;
+    return wake;
+}
+/* 0: stored; otherwise the runtime's status, or 2 when the queue could not be read. */
+int32_t wake_queue(const QueueWake& wake) noexcept {
+    if (!wake.valid) return 2;
+    return cellSpursReadyCountStore(reinterpret_cast<CellSpurs*>(uintptr_t(wake.spurs)), wake.workload, wake.count);
+}
+void count_wake_locked(int32_t status) noexcept {
+    if (status == 0) count(stats.queue_wakes);
+    else {
+        count(stats.queue_wake_failed);
+        stats.last_wake_status = status;
+    }
 }
 
 /* The job manager's queue state an owned Main leaves behind, for the first owned
@@ -864,6 +900,8 @@ void closing_banks(const ppu_context* ctx, uint32_t (&banks)[10]) noexcept {
 /* The owned path. True: skip the submit (the job's record is returned). */
 bool own(ppu_context* ctx, uint32_t job, uint32_t user, const uint8_t (&block)[0x50]) noexcept {
     const uint64_t vm = mag_render_cohort_stats().vm;
+    // Taken now: returning the job runs guest code that changes the registers.
+    const QueueWake wake = queue_wake(ctx);
     {
         std::lock_guard lock(mutex);
         if (!vm) {
@@ -950,12 +988,14 @@ bool own(ppu_context* ctx, uint32_t job, uint32_t user, const uint8_t (&block)[0
     if (result.status == MAG_RENDER_TERMINAL_PUBLISHED) {
         // The watch's report resolves the position from here on.
         const bool returned = return_job(ctx, job);
+        const int32_t woke = returned ? wake_queue(wake) : 1;
         std::lock_guard lock(mutex);
+        count_wake_locked(woke);
         count(stats.owned);
         count(returned ? stats.jobs_returned : stats.job_return_failed);
         if (stats.owned <= kOwnedReported) {
             report_now_locked();
-            report_queue(uint32_t(ctx->gpr[3]), stats.owned);
+            report_queue(wake.module, stats.owned);
         }
         trace_locked();
         return true;
@@ -969,11 +1009,13 @@ bool own(ppu_context* ctx, uint32_t job, uint32_t user, const uint8_t (&block)[0
                                                                      : stats.terminal_declined);
     // A guest effect may have happened: never run the original after it.
     const bool returned = return_job(ctx, job);
+    const int32_t woke = returned ? wake_queue(wake) : 1;
 #if MAG_MAIN_PACKET
     // The session latches: no window follows, so its cached texture images are dropped.
     (void)mag_render_adapter_v212_main_reset_textures();
 #endif
     std::lock_guard lock(mutex);
+    count_wake_locked(woke);
     count(stats.terminal_failed);
     count(returned ? stats.jobs_returned : stats.job_return_failed);
     stats.session_latched = true;

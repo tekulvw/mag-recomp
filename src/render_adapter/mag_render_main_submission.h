@@ -168,5 +168,8 @@ struct MagRenderMainSubmissionStats {
     // Owned-build submissions declined because the cutover's arm file was absent, and empty-Main
     // slots resolved locally (no native position) when their watch reported.
     uint64_t cutover_unarmed, local_resolved;
+    // The job queue's wake after each returned owned Main (stored, failed with the last status).
+    uint64_t queue_wakes, queue_wake_failed;
+    int32_t last_wake_status;
 };
 MagRenderMainSubmissionStats mag_render_main_submission_stats() noexcept;
