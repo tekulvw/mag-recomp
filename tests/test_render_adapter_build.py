@@ -66,7 +66,7 @@ class RenderAdapterBuild(unittest.TestCase):
         cache = (directory / 'build/CMakeCache.txt').read_text()
         for option in ('MAG_RENDER_ADAPTER', 'MAG_RENDER_ADAPTER_SHADOW_VIEW', 'MAG_RENDER_ADAPTER_COHORT',
                        'MAG_RENDER_ADAPTER_UI_HANDOFF', 'MAG_RENDER_ADAPTER_MAIN_SUBMISSION',
-                       'MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN'):
+                       'MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN', 'MAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET'):
             self.assertIn(f'{option}:BOOL=OFF', cache)
 
     def test_prepared_lift_adds_bridge_guards_and_receipts(self):
@@ -165,6 +165,16 @@ class RenderAdapterBuild(unittest.TestCase):
         report = self.report_after(*options, '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=ON')
         self.assertTrue(report['lifted'].endswith('MAG_RENDER_ADAPTER_MAIN_SUBMISSION=1;'
                                                   'MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=1'))
+        report = self.report_after(*options, '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=ON',
+                                   '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET=ON')
+        self.assertTrue(report['lifted'].endswith('MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=1;'
+                                                  'MAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET=1'))
+        self.assertEqual(report['sources'].split(';')[-2:], [
+            str(bridges / 'mag_render_main_submission.cpp'), str(bridges / 'mag_render_terminal_io.cpp')])
+        self.assertIn('MAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET requires MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN',
+                      ' '.join(self.configure(*options, '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=OFF',
+                                              '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET=ON',
+                                              expected=1).stderr.split()))
         # Without the hook stage in the lift, on retail v1.0, or without its options' prerequisites.
         self.record_v212(stages=stages[:-1])
         self.assertIn('without the main-submission render hook stage', self.configure(*options, expected=1).stderr)

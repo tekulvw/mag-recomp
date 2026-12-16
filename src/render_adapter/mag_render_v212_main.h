@@ -1,0 +1,52 @@
+#pragma once
+/* The retail 2.12 Main window's C ABI (crates/mag-render-adapter-scene/src/v212_main_ffi.rs,
+ * docs/render-frontend/retail-v2.12.md, "The 2.12 Main window"). The records match the Rust
+ * ones field for field; the static asserts below pin their sizes. */
+#include <cstdint>
+
+extern "C" {
+/* One Main submission: the job's user block (job +0x28C), the cohort marker base (r25) and the
+ * pass record (r19) at the flush submission, the window's identities, and a copy budget (0: the
+ * default). flags: MAG_RENDER_V212_MAIN_SORT_COMPLETE only. */
+struct MagRenderV212MainInput {
+    uint32_t abi_version, struct_bytes;
+    uint32_t user_block, marker_base, pass, flags;
+    uint64_t vm, invocation, ppu_owner, pass_occurrence, execution_update, publication;
+    uint64_t copy_budget;
+};
+/* code: 0 prepared (handle nonzero), else why not. packet_reason: the packet builder's reason
+ * (from 1) when code is MAG_RENDER_V212_MAIN_PACKET_DECLINED. item and cohort_items: UINT32_MAX
+ * when none or not reached. */
+struct MagRenderV212MainResult {
+    uint32_t abi_version, struct_bytes;
+    uint32_t code, packet_reason, item, cohort_items, imports, draws;
+    uint64_t handle, copied_bytes;
+};
+/* Copies bytes guest bytes at address into out and returns 0, else nonzero. */
+using MagRenderV212GuestRead = int32_t (*)(void* userdata, uint32_t address, uint32_t bytes, uint8_t* out);
+/* Receives the packet's MagRenderScenePacketV3Desc, valid only during the call. */
+using MagRenderV212PacketCommit = int32_t (*)(void* userdata, const void* desc);
+
+uint32_t mag_render_adapter_v212_main_prepare(const MagRenderV212MainInput*, MagRenderV212GuestRead, void*,
+                                              MagRenderV212MainResult*);
+/* Writes up to capacity imports (MagRenderMainImport records) and returns how many the packet has. */
+uint32_t mag_render_adapter_v212_main_imports(uint64_t handle, void* out, uint32_t capacity);
+/* Consumes the handle; calls commit once. Returns 0 when commit was called. */
+uint32_t mag_render_adapter_v212_main_commit(uint64_t handle, MagRenderV212PacketCommit commit, void* userdata,
+                                             int32_t* status);
+/* Consumes the handle; 1 when a packet was dropped. */
+uint32_t mag_render_adapter_v212_main_release(uint64_t handle);
+}
+
+constexpr uint32_t MAG_RENDER_V212_MAIN_ABI = 1;
+constexpr uint32_t MAG_RENDER_V212_MAIN_SORT_COMPLETE = 1;
+/* Result codes: 1 switch off, 2 input, 3 panic, 4 too many packets kept, 5 unknown handle; the
+ * window's declines from 16 (V212MainDeclineReason::code), the last of which is a packet decline. */
+constexpr uint32_t MAG_RENDER_V212_MAIN_UNKNOWN_HANDLE = 5;
+constexpr uint32_t MAG_RENDER_V212_MAIN_PACKET_DECLINED = 32;
+/* Codes the host counts one by one; anything at or past the end lands in the last counter. */
+constexpr uint32_t MAG_RENDER_V212_MAIN_CODES = 34;
+constexpr uint32_t MAG_RENDER_V212_MAIN_PACKET_REASONS = 32;
+
+static_assert(sizeof(MagRenderV212MainInput) == 80, "matches V212MainInput");
+static_assert(sizeof(MagRenderV212MainResult) == 48, "matches V212MainResult");

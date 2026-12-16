@@ -6,7 +6,15 @@
  * position to the ring watch at the run's opening marker. The watch's report,
  * on the command consumer, declines the position: its ticket completes with
  * nothing drawn. Whoever resolves a position first (the report, or the PPU side
- * of a run that did not publish) claims it, so it is released exactly once. */
+ * of a run that did not publish) claims it, so it is released exactly once.
+ *
+ * In a packet build the PPU side first prepares the 2.12 Main window: it copies
+ * Main's sources through the guest reader below, while the submission is held,
+ * and plans the packet, which Rust keeps under a handle. The position is then
+ * reserved with the packet's imports. An *arrived* report, the only one that may
+ * commit, hands the packet to the owner's commit; every other report, and every
+ * position without a packet, is declined as above. The handle is consumed by
+ * the commit or released with the slot, so a packet is committed at most once. */
 #include "mag_render_main_submission.h"
 #include "mag_render_adapter_switch.h"
 #include "mag_render_cohort_bridge.h"
@@ -19,9 +27,19 @@
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
+#include <vector>
 #if defined(MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN) && MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN
 #include "mag_render_main_owner.h"
+#endif
+#if defined(MAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET) && MAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET
+#if !(defined(MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN) && MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN)
+#error "MAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET requires MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN"
+#endif
+#define MAG_MAIN_PACKET 1
+#else
+#define MAG_MAIN_PACKET 0
 #endif
 extern "C" { extern uint32_t ppu_vm_size; extern uint8_t* vm_base; }
 #if defined(MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN) && MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN
@@ -78,6 +96,30 @@ void trace_locked() noexcept {
                  s.watch_mismatch, s.watch_skipped, s.watch_expired, s.watch_vm_retired, s.watch_other,
                  s.position_declines, s.position_decline_failed, s.position_abandons, s.position_abandon_failed,
                  unsigned(s.session_latched));
+#if MAG_MAIN_PACKET
+    // Codes and builder reasons with a nonzero count, as code:count.
+    char codes[512], reasons[512];
+    auto list = [](char* out, size_t size, const uint64_t* counts, unsigned n) {
+        size_t used = 0;
+        out[0] = 0;
+        for (unsigned i = 0; i < n && used + 1 < size; ++i) {
+            if (!counts[i]) continue;
+            const int wrote = std::snprintf(out + used, size - used, "%s%u:%" PRIu64, used ? "," : "", i, counts[i]);
+            if (wrote < 0) break;
+            used += size_t(wrote);
+        }
+    };
+    list(codes, sizeof codes, s.packet_codes, MAG_RENDER_V212_MAIN_CODES);
+    list(reasons, sizeof reasons, s.packet_reasons, MAG_RENDER_V212_MAIN_PACKET_REASONS);
+    std::fprintf(stderr,
+                 "[mag-render-main-packet] prepared=%" PRIu64 " declined=%" PRIu64 " codes=%s reasons=%s"
+                 " last=%u/%u items=%u import_reserve_refused=%" PRIu64 " released=%" PRIu64 " commits=%" PRIu64
+                 " commit_refused=%" PRIu64 " commit_indeterminate=%" PRIu64 " commit_failed=%" PRIu64
+                 " commit_lost=%" PRIu64 " commit_status=%u\n",
+                 s.packets_prepared, s.packets_declined, codes, reasons, s.last_packet_code, s.last_packet_reason,
+                 s.last_cohort_items, s.import_reserve_refused, s.packets_released, s.commits, s.commit_refused,
+                 s.commit_indeterminate, s.commit_failed, s.commit_lost, s.last_commit_status);
+#endif
 }
 bool decline(uint64_t& reason) noexcept {
     std::lock_guard lock(mutex);
@@ -118,6 +160,7 @@ std::atomic<uint64_t> observation{};
 struct Slot {
     std::atomic<uint32_t> state{};
     uint64_t ticket{};
+    std::atomic<uint64_t> packet{};  // the planned packet's handle, or 0 (packet builds only)
 };
 std::array<Slot, 8> slots;
 
@@ -136,6 +179,13 @@ bool claim(Slot& slot) noexcept {
     return slot.state.compare_exchange_strong(pending, 2, std::memory_order_acq_rel);
 }
 void release(Slot& slot) noexcept {
+#if MAG_MAIN_PACKET
+    if (const uint64_t packet = slot.packet.exchange(0, std::memory_order_acq_rel)) {
+        const uint32_t dropped = mag_render_adapter_v212_main_release(packet);
+        std::lock_guard lock(mutex);
+        if (dropped) count(stats.packets_released);
+    }
+#endif
     slot.ticket = 0;
     slot.state.store(0, std::memory_order_release);
 }
@@ -154,6 +204,47 @@ void abandon_position(Slot& slot) noexcept {
     std::lock_guard lock(mutex);
     count(outcome.status == MagRenderMainStatus::Ok ? stats.position_abandons : stats.position_abandon_failed);
 }
+#if MAG_MAIN_PACKET
+/* One commit through the Rust packet handle: the owner's outcome for the ticket. */
+struct Commit {
+    uint64_t ticket;
+    MagRenderMainOutcome outcome;
+    bool called;
+};
+int32_t commit_packet(void* userdata, const void* desc) {
+    auto* commit = static_cast<Commit*>(userdata);
+    commit->called = true;
+    commit->outcome = owner.commit(commit->ticket, static_cast<const MagRenderScenePacketV3Desc*>(desc));
+    return int32_t(commit->outcome.status);
+}
+/* An arrived position with a packet: commit it, once. A definite refusal is
+ * declined by the owner itself; an indeterminate one latches the owner and is
+ * never replayed; any other failure declines the position, as an empty Main. */
+void commit_position(Slot& slot) noexcept {
+    Commit commit{slot.ticket, {MagRenderMainStatus::Error, 0}, false};
+    const uint64_t packet = slot.packet.exchange(0, std::memory_order_acq_rel);
+    int32_t status = 0;
+    (void)mag_render_adapter_v212_main_commit(packet, commit_packet, &commit, &status);
+    bool declined = false, decline_failed = false;
+    if (!commit.called || (commit.outcome.status != MagRenderMainStatus::Ok &&
+                           commit.outcome.status != MagRenderMainStatus::Refused &&
+                           commit.outcome.status != MagRenderMainStatus::Indeterminate)) {
+        const MagRenderMainOutcome outcome = owner.decline(slot.ticket);
+        declined = outcome.status == MagRenderMainStatus::Ok;
+        decline_failed = !declined;
+    }
+    release(slot);
+    std::lock_guard lock(mutex);
+    stats.last_commit_status = uint32_t(commit.outcome.status);
+    if (!commit.called) count(stats.commit_lost);
+    else if (commit.outcome.status == MagRenderMainStatus::Ok) count(stats.commits);
+    else if (commit.outcome.status == MagRenderMainStatus::Refused) count(stats.commit_refused);
+    else if (commit.outcome.status == MagRenderMainStatus::Indeterminate) count(stats.commit_indeterminate);
+    else count(stats.commit_failed);
+    if (declined) count(stats.position_declines);
+    if (decline_failed) count(stats.position_decline_failed);
+}
+#endif
 /* The ring watch's report, on the command consumer. Never waits for the GPU. */
 void watched(void* userdata, const rsx_native_handoff_ring_event*, int32_t status) {
     auto* slot = static_cast<Slot*>(userdata);
@@ -168,7 +259,15 @@ void watched(void* userdata, const rsx_native_handoff_ring_event*, int32_t statu
         default: count(stats.watch_other); break;
         }
     }
-    if (slot && claim(*slot)) decline_position(*slot);
+    if (!slot || !claim(*slot)) return;
+#if MAG_MAIN_PACKET
+    // Only an arrived report may commit.
+    if (status == RSX_NATIVE_WATCH_ARRIVED && slot->packet.load(std::memory_order_acquire)) {
+        commit_position(*slot);
+        return;
+    }
+#endif
+    decline_position(*slot);
 }
 
 /* The worker owner for the cohort's VM lifetime, created on first use. Called
@@ -185,8 +284,69 @@ bool owner_ready_locked(uint64_t vm) noexcept {
     return true;
 }
 
+#if MAG_MAIN_PACKET
+/* The window's guest reader: valid only during the preparation, which runs on
+ * the PPU thread inside the held submission. */
+int32_t read_guest(void*, uint32_t address, uint32_t bytes, uint8_t* out) {
+    if (!out || !range(address, bytes)) return -1;
+    std::memcpy(out, vm_base + address, bytes);
+    return 0;
+}
+uint32_t low_word(uint64_t value) noexcept { return value <= UINT32_MAX ? uint32_t(value) : 0; }
+/* Copies Main's sources and plans its packet. Returns the packet's handle with
+ * its imports, or 0 after counting why not. */
+uint64_t prepare_packet(ppu_context* ctx, uint64_t vm, uint64_t source, uint32_t user,
+                        std::vector<MagRenderMainImport>& imports) noexcept {
+    MagRenderV212MainInput input{};
+    input.abi_version = MAG_RENDER_V212_MAIN_ABI;
+    input.struct_bytes = sizeof input;
+    input.user_block = user;
+    input.marker_base = low_word(ctx->gpr[25]);
+    input.pass = low_word(ctx->gpr[19]);
+    // Main's sort completion is not established at the submission yet.
+    input.flags = 0;
+    input.vm = vm;
+    input.invocation = source;
+    input.ppu_owner = ctx->thread_id;
+    {
+        std::lock_guard lock(mutex);
+        input.pass_occurrence = stats.arms ? stats.arms : 1;
+    }
+    input.execution_update = 0;
+    input.publication = source;
+    MagRenderV212MainResult result{};
+    uint32_t code = mag_render_adapter_v212_main_prepare(&input, read_guest, nullptr, &result);
+    uint64_t packet = code ? 0 : result.handle;
+    if (packet && result.imports) {
+        try {
+            imports.resize(result.imports);
+        } catch (...) {
+            imports.clear();
+        }
+        if (imports.size() != result.imports ||
+            mag_render_adapter_v212_main_imports(packet, imports.data(), result.imports) != result.imports) {
+            (void)mag_render_adapter_v212_main_release(packet);
+            imports.clear();
+            packet = 0;
+            code = MAG_RENDER_V212_MAIN_CODES - 1;
+        }
+    }
+    std::lock_guard lock(mutex);
+    count(stats.packet_codes[code < MAG_RENDER_V212_MAIN_CODES ? code : MAG_RENDER_V212_MAIN_CODES - 1]);
+    count(packet ? stats.packets_prepared : stats.packets_declined);
+    stats.last_packet_code = code;
+    stats.last_packet_reason = result.packet_reason;
+    stats.last_cohort_items = result.cohort_items;
+    if (code == MAG_RENDER_V212_MAIN_PACKET_DECLINED)
+        count(stats.packet_reasons[result.packet_reason < MAG_RENDER_V212_MAIN_PACKET_REASONS
+                                       ? result.packet_reason
+                                       : MAG_RENDER_V212_MAIN_PACKET_REASONS - 1]);
+    return packet;
+}
+#endif
+
 /* The owned path. True: skip the submit (the job's record is returned). */
-bool own(ppu_context* ctx, uint32_t job, const uint8_t (&block)[0x50]) noexcept {
+bool own(ppu_context* ctx, uint32_t job, uint32_t user, const uint8_t (&block)[0x50]) noexcept {
     const uint64_t vm = mag_render_cohort_stats().vm;
     {
         std::lock_guard lock(mutex);
@@ -201,23 +361,55 @@ bool own(ppu_context* ctx, uint32_t job, const uint8_t (&block)[0x50]) noexcept 
             return false;
         }
     }
-    uint64_t ticket = 0;
-    const MagRenderMainOutcome reserved = owner.reserve(nullptr, 0, &ticket);
-    if (reserved.status != MagRenderMainStatus::Ok) {
-        std::lock_guard lock(mutex);
-        stats.last_owner_status = uint32_t(reserved.status);
-        count(stats.reserve);
-        trace_locked();
-        return false;
+    const uint64_t source = observation.fetch_add(1, std::memory_order_relaxed) + 1;
+    uint64_t ticket = 0, packet = 0;
+#if MAG_MAIN_PACKET
+    {
+        // The packet's position is reserved with its imports. A refusal leaves the
+        // empty Main: a position-only reservation, as without a packet.
+        std::vector<MagRenderMainImport> imports;
+        packet = prepare_packet(ctx, vm, source, user, imports);
+        if (packet) {
+            const MagRenderMainOutcome reserved =
+                owner.reserve(imports.empty() ? nullptr : imports.data(), uint32_t(imports.size()), &ticket);
+            if (reserved.status != MagRenderMainStatus::Ok) {
+                (void)mag_render_adapter_v212_main_release(packet);
+                packet = ticket = 0;
+                std::lock_guard lock(mutex);
+                stats.last_owner_status = uint32_t(reserved.status);
+                count(stats.import_reserve_refused);
+                count(stats.packets_released);
+            }
+        }
+    }
+#else
+    (void)user;
+#endif
+    if (!packet) {
+        const MagRenderMainOutcome reserved = owner.reserve(nullptr, 0, &ticket);
+        if (reserved.status != MagRenderMainStatus::Ok) {
+            std::lock_guard lock(mutex);
+            stats.last_owner_status = uint32_t(reserved.status);
+            count(stats.reserve);
+            trace_locked();
+            return false;
+        }
     }
     Slot* slot = take_slot(ticket);
     if (!slot) {
         (void)owner.abandon(ticket);
+#if MAG_MAIN_PACKET
+        if (packet && mag_render_adapter_v212_main_release(packet)) {
+            std::lock_guard lock(mutex);
+            count(stats.packets_released);
+        }
+#endif
         return decline(stats.slots);
     }
+    slot->packet.store(packet, std::memory_order_release);
     MagRenderTerminalBinding binding{};
     binding.vm_identity = vm;
-    binding.source_observation = observation.fetch_add(1, std::memory_order_relaxed) + 1;
+    binding.source_observation = source;
     binding.consume_userdata = slot;
     binding.watched = watched;
     MagRenderV212StreamInput input{};
@@ -325,7 +517,7 @@ bool mag_render_main_submission(ppu_context* ctx) noexcept {
         }
     }
 #if defined(MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN) && MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN
-    return own(ctx, uint32_t(job), block);
+    return own(ctx, uint32_t(job), user, block);
 #else
     return decline(stats.compiled_out);
 #endif

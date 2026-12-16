@@ -160,6 +160,7 @@ and clash at link time.
 | `MAG_RENDER_ADAPTER_UI_HANDOFF` | native scene handoff before the UI (needs `COHORT`) | refused at configure: needs `libs/video/rsx_native_handoff.h`, which the pinned runtime lacks, and its bridge |
 | `MAG_RENDER_ADAPTER_MAIN_SUBMISSION` | retail 2.12 lab only: the stage-1 Main flush submission hook and the host terminal I/O (needs `COHORT`); inert unless `MAG_RENDER_MAIN_CUTOVER=1` | lab only ([render-frontend/retail-v2.12.md](render-frontend/retail-v2.12.md#main-submission-lab-arm)); needs `cellGcm_native_handoff_ring_watch` |
 | `MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN` | lets that hook own Main's flush job (an empty Main: no packet yet) | lab only |
+| `MAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET` | in that owned path, plans Main's packet from the 2.12 Main window and commits it when the ring watch reports arrival; any decline keeps the empty Main (needs `MAIN_SUBMISSION_OWN`) | lab only ([render-frontend/retail-v2.12.md](render-frontend/retail-v2.12.md#packet-arm)) |
 
 At configure time the option reads the `render_adapter_hooks` record in `RECOMP_DIR`. It refuses a
 lift without the record, one prepared without an enabled stage, and one prepared by different

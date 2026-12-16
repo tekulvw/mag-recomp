@@ -18,9 +18,17 @@
  * effect is final as well: the submit is skipped, the record returned, and the
  * hook disarms for the session. Any other refusal runs the original submit.
  *
+ * With MAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET as well, the owned path first
+ * copies Main's sources and plans its packet (the 2.12 Main window,
+ * mag_render_v212_main.h), reserves the position with the packet's imports, and
+ * commits the packet when the ring watch reports arrival. Any decline or
+ * failure before the commit leaves the empty Main above unchanged: the position
+ * is declined, the submission still owned. Nothing is replayed after a commit.
+ *
  * Every outcome is counted; MAG_RENDER_ADAPTER_SEAM_TRACE=1 prints the counters
  * (bounded). Built only with MAG_RENDER_ADAPTER_MAIN_SUBMISSION. */
 #include <cstdint>
+#include "mag_render_v212_main.h"
 struct ppu_context;
 
 /* Retail 2.12 identities of the seam (docs/render-frontend/retail-v2.12.md). */
@@ -76,5 +84,12 @@ struct MagRenderMainSubmissionStats {
     uint64_t position_declines, position_decline_failed, position_abandons, position_abandon_failed;
     uint32_t last_root_refusal, last_terminal_detail, last_terminal_step, last_owner_status;
     bool session_latched;
+    // The packet arm (MAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET); zero otherwise. Each owned
+    // attempt that reaches preparation counts one code: 0 prepared, else the window's decline
+    // (mag_render_v212_main.h); a packet decline also counts the builder's reason.
+    uint64_t packet_codes[MAG_RENDER_V212_MAIN_CODES], packet_reasons[MAG_RENDER_V212_MAIN_PACKET_REASONS];
+    uint64_t packets_prepared, packets_declined, import_reserve_refused, packets_released;
+    uint64_t commits, commit_refused, commit_indeterminate, commit_failed, commit_lost;
+    uint32_t last_packet_code, last_packet_reason, last_cohort_items, last_commit_status;
 };
 MagRenderMainSubmissionStats mag_render_main_submission_stats() noexcept;

@@ -184,8 +184,9 @@ it comes from. Also observed:
 `MAG_V212_RENDER_ADAPTER_LAB=ON` (default OFF) admits these options on a 2.12 build:
 - `MAG_RENDER_FRONTEND_RUST`, `MAG_RENDER_FRONTEND_NATIVE` and `MAG_RENDER_ADAPTER`;
 - `MAG_RENDER_ADAPTER_SHADOW_VIEW` and `MAG_RENDER_ADAPTER_COHORT`;
-- `MAG_RENDER_ADAPTER_MAIN_SUBMISSION` and `MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN` ("Main submission
-  lab arm"). Without the lab option both are an error, on v1.0 as well.
+- `MAG_RENDER_ADAPTER_MAIN_SUBMISSION`, `MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN` and
+  `MAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET` ("Main submission lab arm"). Without the lab option
+  each is an error, on v1.0 as well.
 
 The UI handoff stays refused, and the option itself is an error on retail v1.0. The adapter checks the
 `v212_render_adapter_hooks` record and the 2.12 hook tool set instead of the v1.0 ones.
@@ -232,7 +233,9 @@ static library, and linking it next to the adapter's has not been tried.
 
 Stage 1 of [the Main cutover](design/main-cutover.md) takes Main's material flush job at its PPU
 submission. This lab arm proves the first half: the guest stays consistent when Main's flush job is
-not kicked. No packet is built yet, so an owned update draws no Main pass (an *empty Main*).
+not kicked. Without a packet, an owned update draws no Main pass (an *empty Main*). The packet arm
+("Packet arm") plans the packet from "The 2.12 Main window" and commits it on arrival; until that
+window's inputs are established, every packet-arm update is still an empty Main.
 
 ### The seam
 
@@ -302,6 +305,40 @@ Every outcome is counted. With `MAG_RENDER_ADAPTER_SEAM_TRACE=1` the counters ar
 `[mag-render-main-submission] …` lines at powers of two of the calls and then every 4,096th, at
 most 64 lines.
 
+### Packet arm
+
+`MAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET` (default OFF, needs `MAIN_SUBMISSION_OWN`, lab only)
+adds the packet to the owned path. Before step 1, on the PPU thread, inside the held submission:
+
+1. **Prepare.** It copies Main's sources and plans the packet ("The 2.12 Main window"), through
+   `mag_render_adapter_v212_main_prepare`. The guest reader copies only from inside the guest. The
+   host passes the user block, r25 (marker base) and r19 (pass record). It leaves
+   `FLAG_SORT_COMPLETE` clear, because the host cannot wait for Main's sort jobs yet.
+2. **Reserve.** A prepared packet's position is reserved with its imports (`borrow_image` by
+   surface key). If that is refused, the packet is dropped and the position is reserved
+   position-only, as in the empty Main.
+3. **Terminal.** The terminal runs as before, and the slot carries the packet's handle.
+4. **Commit.** On the command consumer, an *arrived* report hands the packet to the owner's
+   commit, once: the handle is consumed. Every other report declines the position and drops the
+   packet. A commit refusal or failure is handled as follows:
+   - a definite refusal: the owner declines the position itself;
+   - an indeterminate result: it latches the owner and is never replayed;
+   - any other failure, or a packet already gone: the position is declined, as an empty Main.
+5. **Fallback.** A declined window, an import refusal or a terminal that did not publish leaves
+   exactly the empty-Main behaviour above. A position that is never committed is declined (or, for
+   an unpublished run, abandoned), and its packet is dropped.
+
+With the seam trace, each counter line is followed by a `[mag-render-main-packet]` line:
+
+| Field | Meaning |
+|---|---|
+| `prepared`, `declined` | windows that produced a packet, and windows that did not |
+| `codes=code:count,…` | every preparation's code: 0 prepared, then the window's declines (16 `CommandList` … 27 `SortUnconfirmed`, 28 `SetupRecordUnqualified`, … 32 `Packet`), and 33 for any other code |
+| `reasons=reason:count,…` | the packet builder's reasons behind code 32 (`packet_reason_code`, from 1) |
+| `last=code/reason`, `items` | the last preparation's code and builder reason, and its copied cohort's size (4294967295: not reached) |
+| `import_reserve_refused`, `released` | imported reservations refused; packets dropped uncommitted |
+| `commits`, `commit_refused`, `commit_indeterminate`, `commit_failed`, `commit_lost`, `commit_status` | commit outcomes on arrival, and the last owner status |
+
 ### PC run recipe
 
 On the Windows lab PC, from a 2.12 lift by the pinned PPU lifter:
@@ -318,15 +355,18 @@ cargo fetch --manifest-path crates/mag-render-adapter-link/Cargo.toml --locked
 #   -DRECOMP_DIR=generated/retail-v2.12/mage_g-render-main
 #   -DPS3RECOMP_VULKAN_INCLUDE_DIR=<Vulkan SDK include>
 # Arm B only, in a second build directory: -DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=ON
+# Arm C only, in a third build directory: -DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=ON
+#   -DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET=ON
 ```
 
-Three runs, each a Training session of a few minutes, then the same in 256-bot Domination:
+Four runs, each a Training session of a few minutes, then the same in 256-bot Domination:
 
 | Run | Build | Environment | Expected |
 |---|---|---|---|
 | 0, control | arm A | `MAG_RENDER_ADAPTER=1 MAG_RENDER_ADAPTER_SEAM_TRACE=1` | `cutover_off` equals `calls`; the game as before |
 | A, decision only | arm A | as 0, plus `MAG_RENDER_MAIN_CUTOVER=1` | `compiled_out` about once per update, every other decline near 0; the game as before |
 | B, empty Main | arm B | as A | `owned` about once per update, `jobs_returned` equal to it; no Main pass on screen; no hang |
+| C, with packet | arm C | as A | as B, and a `[mag-render-main-packet]` line after each counter line. Expected now: `prepared=0`, `codes` mostly at 27 (`SortUnconfirmed`, after a full cohort copy) and `items` the cohort size; `commits=0`. Any code from 16 to 26 is a finding about the cohort inputs ("Assumptions a PC run could overturn") |
 
 Collect from each run:
 - the `[mag-render-main-submission]` lines, and the `[mag-render-seam]` and
@@ -339,7 +379,36 @@ Collect from each run:
   when the next update's Main arrives); any `terminal_failed` or `job_return_failed` (each a
   finding to report before any further run);
 - in arm B, whether the next update's runs still start (the cohort records keep arriving): that
-  shows the next writer got a valid writer state after an owned Main.
+  shows the next writer got a valid writer state after an owned Main;
+- in arm C, the `[mag-render-main-packet]` lines: the `codes` and `items` distribution, and the
+  frame-time cost of the copy against arm B (it runs on the PPU thread inside the submission).
+  The `[mag-render-seam]` `callee-saved` records at `0x001AD8BC` under the Main root show r19 and
+  r25 for Main's own submissions.
+
+### Assumptions a PC run could overturn
+
+Arm C rests on these. Each has a check that makes it decline rather than misread, and arm C's
+codes show which one failed:
+
+1. **r19 holds Main's pass record at its flush submission.** The trace has shown it only at the
+   Depth submission, as the first pass record. Overturned: `PassObject` (16 + 2 = 18).
+2. **The pass record keeps v1.0's offsets** for the item and transform bases (`+0xE4`/`+0xE0`), the
+   camera (`+0x19A`) and its own address (`+0x1FC`). Overturned: `PassObject`, `Camera` (19) or
+   `ItemBases` (20).
+3. **The marker block's per-shard layout is v1.0's** (sixteen group counts, the total at `+64`),
+   and Main's block index is 0. Overturned: `MarkerBlock` (21) or `Cohort` (25).
+4. **Item indices start at list `+0x10`,** and the population is the marker block's total.
+   Overturned: `ItemRecords` (23) or `Cohort` (25: group population or order).
+5. **The transform slot rule and the in-shard key order are v1.0's.** Overturned: `Transforms`
+   (24) or `Cohort` (25).
+6. **Main's sort jobs may still run at the submission.** If the copy sees torn lists or counts,
+   codes 21 to 25 appear intermittently. That would also confirm that the window must wait for
+   the sort jobs before `FLAG_SORT_COMPLETE` can be set.
+7. **The copy's cost on the PPU thread is acceptable** in a lab run (about 2,000 items and
+   transforms per update). Overturned: arm C is clearly slower than arm B.
+8. **The ring watch's *arrived* report can run the owner's commit** on the command consumer
+   without stalling it. This is untested in a game until a packet is prepared: no 2.12 window gets
+   past `SortUnconfirmed` yet.
 
 ## The 2.12 Main window
 
