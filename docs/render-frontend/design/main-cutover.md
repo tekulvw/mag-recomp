@@ -39,7 +39,7 @@ address.
 | Regular phase | `0x001B3114` | the depth/normal frame build: sort kicks (`0x001ABBB4`, returns `0x001B3894`/`…38AC`/`…38C4`), the producer (`0x001BD278`) and the depth root (`0x001B2ACC`) |
 | Main phase | `0x001B7518` (calls returning to `0x001B7E68` and `0x001B7D74`) | the Main frame build: sort kick (`0x001ABBB4`, return `0x001B78A8`), the two joins (stub `0x00B7FA54`, returns `0x001B79A0`/`0x001B79B0`) and the root (`0x001AC834`, return `0x001B7A88`) |
 | Flush submission | `0x001AC8C4` (the root's chunk), submit call returning to `0x001AD8BC` | allocates the flush job (`0x00B39868`), writes its root input, submits it (`0x00B38964`) |
-| Job types | Main `0x01769730`, DepthNormal `0x01769800` (to confirm) | the flush job type at job `+0x288` |
+| Job types | Main `0x01769730`, DepthNormal `0x01769800`, Shadow `0x017698D0` (confirmed by the seam trace) | the flush job type at job `+0x288` |
 | Job return | `0x00B39E98`, `0x00B3A0E0` | jobs going back to the pool |
 
 The cohort observers already scope each of these calls and read the job type, so
@@ -251,24 +251,31 @@ A stage becomes a lab default only after its exit holds, and a player default on
 
 ## Evidence needed from 2.12
 
-- **Observer seam-trace run.** It is queued, and its recipe is in [../retail-v2.12.md](../retail-v2.12.md).
-  It settles:
-  - the job types;
-  - the join and barrier identities;
-  - the corner block;
-  - the candidate seams.
+- **Observer seam-trace run.** Two runs were made (Training and Domination); the recipe and results
+  are in [../retail-v2.12.md](../retail-v2.12.md#seam-trace-results).
+  - **Answered:** the flush job types (Main, DepthNormal, Shadow), the sort job types, the join
+    dependency, the Regular barrier's identity, the root frame and the marker register (r25).
+  - **Answered, no fixed register:** camera and pass are not in fixed registers at the flush
+    submission, so this design reads the run from its root input.
+  - **Still open:** the minimap barrier's identity (it never fired), the corner block (inconclusive;
+    the refined trace digests the blocks' separate ends) and the candidate seams (the refined trace
+    records each firing).
 - **Submission return value. Settled from the lift.** The caller reads nothing the submit returns
   ([../retail-v2.12.md](../retail-v2.12.md#the-seam)). The lab arm's run confirms that an update
   stays consistent with the job unkicked.
 - **Material flush job-I/O recordings.** Analysed in
   [material-flush-job-v212.md](../behavior/material-flush-job-v212.md): the root input, the stream and
   publication contract, reports, children and inputs, for Training and Domination. In each update the
-  runs go Depth, Other, Shadow cascade 0, Shadow cascade 1, Main, each with its own fence slot.
-- **Where a run's cursor and epoch come from.** Each run's root input already holds its cursor and
-  epoch, which follow the previous writer's end. Which code fills them in (the PPU at submission, or the
-  job chain when the run starts) decides where a skipped pass's terminal must begin. It also shows that
-  the next update's first run still gets a valid writer state after an owned Main. The seam trace's
-  submission records, together with the recorded root inputs, answer this.
+  runs go Depth, Other, Shadow cascade 0, Shadow cascade 1, Main, each with its own fence slot. The
+  seam trace adds that fence slots are given out in submission order, so Main's slot is not fixed
+  (5 in the recorded updates, 4 in traced updates without Other, 0 when Main runs alone).
+- **Where a run's cursor and epoch come from.** Partly answered. The seam trace's submission records
+  show the PPU side filling the cursor and setting the run's own fence slot to its start offset ORed
+  with 1 before the submission returns, and every earlier slot already done
+  ([material-flush-job-v212.md](../behavior/material-flush-job-v212.md#submission-on-212)). So a
+  skipped pass's terminal begins at the cursor the PPU wrote. Still open: who writes the epoch (every
+  traced run had generation 0), and whether the next update's first run still gets a valid writer state
+  after an owned Main.
 
 ## Appendix: the job-level proving step
 

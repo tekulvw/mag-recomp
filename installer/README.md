@@ -32,6 +32,28 @@ saves and settings) and `logs/`. It keeps the previous retail 1.0 app and its ga
 command line, `mag-installer update --output /path/to/MAG` with this installer says which
 files it needs. Add `--source /path/to/MAG-2.12-data` once they are prepared.
 
+**Retail 1.0 and 2.12 on one computer.** To keep playing retail 1.0 as well, build 2.12 in
+another installation location: both are called `MAG`, so a second one needs another parent
+folder. Each MAG folder then holds its own app, game files, saves and trophies, system cache,
+logs and waiting reports (`home/`, `logs/`), and its own build folder beside it. Outside the
+MAG folders:
+
+- **Settings.** 2.12 keeps its settings, account link, controls and update state in a
+  `retail-v2.12` folder inside the retail 1.0 settings folder
+  ([Where settings live](../docs/player-settings.md#where-settings-live)). Its first launch
+  copies the retail 1.0 account link, name and choices once; after that, neither changes the
+  other's.
+- **Shared on purpose**, because their contents are keyed by what made them: the installer's
+  cache (downloads, the build cache, the kept firmware copy, and `installs.json` with one entry
+  per MAG folder), the update downloads (`MAG/updates` in the per-user cache folder), and on
+  Windows the shader and pipeline caches in `%LOCALAPPDATA%\MAG\cache` (both versions' engines
+  read each other's shaders).
+- **On macOS** the two apps have separate identities (`local.mag.native` and
+  `local.mag.native.v212`), so each keeps its own microphone and local network permission.
+
+`installer/tests/test_target_coexistence.py` runs both packages' launchers with one shared
+user folder and checks that neither writes the other's files.
+
 **What you need for 2.12.** These are your own files. The installer never downloads game
 content, and the former update servers are gone.
 
@@ -579,6 +601,10 @@ host, and a certificate failure says so instead of retrying.
 The keyboard and mouse controls add the pinned Rust compiler, standard library and cargo from
 `static.rust-lang.org` (about 110 MB). Set `MAG_GAME_CONTROLS=0` before starting the installer to
 build without the controls and skip that download.
+
+A lab build of the retail 2.12 render adapter engine (`MAG_V212_RENDER_ADAPTER_LAB=1`, from a lab kit
+only; never a release, see [local-native-build.md](docs/local-native-build.md)) uses the same Rust
+toolchain and also downloads the render frontend's locked crates from `crates.io` during the build.
 
 Two optional fallbacks cover longer outages:
 

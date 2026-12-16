@@ -8,6 +8,9 @@ host is caught too. Without --tag (pull requests, main, untagged previews) it on
 targets. With a tag, the kits must cover every player host once and each must hold exactly the
 target RELEASE_TARGETS names for its host, unless --allow-preview-target is given. Windows ships
 retail 2.12 (its players use the separate 2.12 server world); macOS and Linux stay on retail 1.0.
+A lab kit (prepare_player_kit.py --v212-render-adapter-lab, which records v212_render_adapter_lab in
+its manifest) is never a release kit: a tagged build refuses it, with or without
+--allow-preview-target.
 
 The workflow also asks this script (--print-release-target HOST) which target to prepare for each
 host, so the table below is the single list of release targets; the installer's own platform
@@ -27,6 +30,8 @@ RELEASE_TARGETS = {
 # A manifest without retail_target was written for the original target.
 UNRECORDED_TARGET = 'retail-v1.0'
 MANIFEST = 'player-build.json'
+# Lab-only kit contents a release never carries (installer/scripts/prepare_player_kit.py).
+LAB_FLAGS = ('v212_render_adapter_lab',)
 
 
 def resolved_targets(directories):
@@ -45,6 +50,17 @@ def resolved_targets(directories):
             raise ValueError(f'{path}: unrecognized retail target')
         targets[str(directory)] = (record.get('host'), target)
     return targets
+
+
+def lab_kits(directories):
+    """{directory name: [lab flags]} for each prepared kit whose manifest records lab-only contents."""
+    found = {}
+    for directory in directories:
+        record = json.loads((Path(directory) / MANIFEST).read_text(encoding='utf-8'))
+        flags = [flag for flag in LAB_FLAGS if record.get(flag) not in (None, False)]
+        if flags:
+            found[str(directory)] = flags
+    return found
 
 
 def mismatches(targets):
@@ -71,10 +87,17 @@ def check(directories, tag=None, allow_preview_target=False):
     if not directories:
         return ['No prepared kits to check.']
     targets = resolved_targets(directories)
+    labs = lab_kits(directories)
     for directory, (host, target) in targets.items():
-        print(f'{directory}: host {host}, retail target {target}')
+        print(f'{directory}: host {host}, retail target {target}'
+              + (f' (lab kit: {", ".join(labs[directory])})' if directory in labs else ''))
     if not tag:
         return []
+    if labs:
+        # Never allowed in a release, not even by the preview-target opt-in.
+        return [f'Tagged build {tag} holds lab kits, which a release never carries: '
+                + '; '.join(f'{directory} ({", ".join(flags)})' for directory, flags in sorted(labs.items()))
+                + '. Prepare the release kits without --v212-render-adapter-lab.']
     problems = mismatches(targets)
     if not problems:
         return []

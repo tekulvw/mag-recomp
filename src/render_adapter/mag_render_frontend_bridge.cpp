@@ -211,13 +211,17 @@ void increment(uint64_t& counter) {
 }
 
 // Seam trace: which candidate block the helper writes its corners to. The candidates are the
-// v1.0 offset and the 2.12 one the manager's moved fields point to; a digest that changes across
-// the helper call marks the block it wrote.
-constexpr uint64_t corner_candidates[2] = {0x15b0, 0x15c0};
+// v1.0 offset +0x15B0 and the 2.12 one the manager's moved fields point to, +0x15C0. Their
+// 224-byte blocks overlap in +0x15C0..+0x168F, so only the 16 bytes each holds alone are
+// digested: +0x15B0..+0x15BF (the v1.0 block's first vector) and +0x1690..+0x169F (the 2.12
+// block's last vector). A digest that changes across the helper call marks the block it wrote.
+constexpr uint64_t corner_ends[2] = {0x15b0, 0x15c0 + corner_bytes - 16};
+static_assert(corner_ends[0] + 16 <= 0x15c0 && corner_ends[1] >= 0x15b0 + corner_bytes,
+              "the digested ends lie outside the candidates' overlap");
 uint64_t corner_digest(uint32_t manager, uint64_t offset) {
-    if (!range(uint64_t(manager) + offset, corner_bytes)) return 0;
+    if (!range(uint64_t(manager) + offset, 16)) return 0;
     uint64_t digest = 1469598103934665603ull;
-    for (uint64_t at = 0; at < corner_bytes; at += 4) digest = (digest ^ vm_read32(uint64_t(manager) + offset + at)) * 1099511628211ull;
+    for (uint64_t at = 0; at < 16; at += 4) digest = (digest ^ vm_read32(uint64_t(manager) + offset + at)) * 1099511628211ull;
     return digest;
 }
 
@@ -279,9 +283,9 @@ MagRenderShadowViewStats mag_render_frontend_shadow_view_stats() noexcept {
 MagRenderShadowCornerScope::MagRenderShadowCornerScope(ppu_context* c) noexcept
     : context(c), exceptions(std::uncaught_exceptions()), host_owner(std::this_thread::get_id()) {
     if (!shadow_view_enabled || !mag_render_hooks_enabled()) return;
-    if (mag_render_seam_trace_enabled() && c && c->gpr[3] <= UINT32_MAX && !(c->gpr[3] & 15)) {
+    if (mag_render_seam_trace_active() && c && c->gpr[3] <= UINT32_MAX && !(c->gpr[3] & 15)) {
         trace_manager = uint32_t(c->gpr[3]);
-        for (unsigned i = 0; i < 2; ++i) trace_blocks[i] = corner_digest(trace_manager, corner_candidates[i]);
+        for (unsigned i = 0; i < 2; ++i) trace_blocks[i] = corner_digest(trace_manager, corner_ends[i]);
         static std::atomic<unsigned> entries{};
         if (entries.fetch_add(1, std::memory_order_relaxed) < 32)
             std::fprintf(stderr, "[mag-render-seam] shadow-helper lr=0x%llx r2=0x%llx r3=0x%llx r4=0x%llx\n",
@@ -321,12 +325,19 @@ MagRenderShadowCornerScope::MagRenderShadowCornerScope(ppu_context* c) noexcept
 }
 
 MagRenderShadowCornerScope::~MagRenderShadowCornerScope() noexcept {
-    if (trace_manager) {
+    if (trace_manager && mag_render_seam_trace_active()) {
+        // A still view leaves the corners unchanged, so only calls that changed either end are
+        // recorded, each with the number of unchanged calls since the previous record.
         static std::atomic<unsigned> exits{};
-        if (exits.fetch_add(1, std::memory_order_relaxed) < 32)
-            std::fprintf(stderr, "[mag-render-seam] shadow-helper manager=0x%x wrote_0x15b0=%d wrote_0x15c0=%d\n",
-                         trace_manager, corner_digest(trace_manager, corner_candidates[0]) != trace_blocks[0],
-                         corner_digest(trace_manager, corner_candidates[1]) != trace_blocks[1]);
+        static std::atomic<uint64_t> unchanged{};
+        const bool head = corner_digest(trace_manager, corner_ends[0]) != trace_blocks[0];
+        const bool tail = corner_digest(trace_manager, corner_ends[1]) != trace_blocks[1];
+        if (!head && !tail) unchanged.fetch_add(1, std::memory_order_relaxed);
+        else if (exits.fetch_add(1, std::memory_order_relaxed) < 32)
+            std::fprintf(stderr,
+                         "[mag-render-seam] shadow-helper manager=0x%x changed_0x15b0_0x15bf=%d changed_0x1690_0x169f=%d"
+                         " unchanged_before=%llu\n",
+                         trace_manager, head, tail, (unsigned long long)unchanged.exchange(0, std::memory_order_relaxed));
     }
     if (!active) return;
     try {

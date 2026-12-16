@@ -106,8 +106,8 @@ layout is in "Root input on 2.12"):
 - the run's progress semaphore offset. **Changed:** every 2.12 run uses offset `0x480`; there is no
   per-run semaphore field.
 - the writer slot and the continuation offset into the shared command ring. **Changed:** the writer
-  slot is 0 in every run, and no run jumps to a continuation. Runs are told apart by their fence
-  slot.
+  slot is 0 in every run, and no run jumps to a continuation. Runs are told apart by their job
+  type; each has its own fence slot, given out in submission order ("Submission on 2.12").
 
 A mask of 0 is a legitimate empty run that still meets its terminal obligations. **Open:** no
 recorded run was empty.
@@ -194,8 +194,14 @@ Each run writes RSX commands into one command ring shared by every run
   or `0x01418580`.
 
 **Observed on 2.12 (recordings):** each update runs Depth, Other, Shadow cascade 0, Shadow cascade 1,
-then Main, in that order. Their fence slots are 0, 1, 2, 3 and 5. Fence slot 4 belongs to another
-writer, which writes between the second Shadow run and Main.
+then Main, in that order. In those updates their fence slots were 0, 1, 2, 3 and 5. Fence slot 4
+belonged to another writer, which writes between the second Shadow run and Main.
+
+**Observed on 2.12 (seam trace):** fence slots are not fixed per run. Each update gives them out in
+submission order, one per ring writer ("Submission on 2.12"). The traced updates that ran Depth ran no
+Other, and their slots were Depth 0, Shadow 1 and 2, another writer 3 and Main 4. In updates where
+Main was the only writer, Main had slot 0. The recordings' numbers are what an update with all six
+writers gives.
 
 **v1.0 frame order:** scene depth and normal, then Shadow cascade 0, then cascade 1, then the
 shadow-resolve pass, then Main ([shadow-pass.md](shadow-pass.md)).
@@ -304,7 +310,7 @@ User block fields (offsets from the start of the user block, big-endian):
 | Offset | Type | Field | Evidence |
 |---|---|---|---|
 | `+0x00` | u32 | ring start (guest address) | a wrap jumps to its offset |
-| `+0x04` | u32 | cursor: where this run's stream starts | first ring write of every run |
+| `+0x04` | u32 | cursor: where this run's stream starts | first ring write of every run; filled before the submission returns (seam trace) |
 | `+0x08` | u32 | ring size in bytes; ring end = start + size | the wrap rule |
 | `+0x0C` | u32 | address of the put word | every put write |
 | `+0x10` | u32 | address of the consumer reference (the RSX progress semaphore at semaphore offset `0x480`) | read once per run, at the start |
@@ -313,7 +319,7 @@ User block fields (offsets from the start of the user block, big-endian):
 | `+0x1C` | u32 | epoch: the ring generation in bits 30–31 | carried by every release before a wrap |
 | `+0x20` | u32 | address base: ring offsets are guest addresses minus this | every release and put value |
 | `+0x24` | u16 | writer slot: 0 in every run | the native ring writer's slot field |
-| `+0x26` | u16 | fence slot, handed out by the PPU in submission order within an update: in the recordings Depth 0, Other 1, Shadow 2 and 3 (one per cascade), Main 5; the seam trace also shows Main with slot 0 when it runs alone, and with 4 | the run's only fence-table write |
+| `+0x26` | u16 | fence slot: the run's place among the update's writers, handed out by the PPU in submission order. In the recorded updates: Depth 0, Other 1, Shadow 2 and 3 (one per cascade), Main 5 (slot 4: another writer). The seam trace also shows Main with slot 0 when it runs alone, and with slot 4 after Depth, both Shadow runs and one other writer | the run's only fence-table write; the order rule is from the seam trace ("Submission on 2.12") |
 | `+0x28` | u32 | address of the fence table (u32 entries; read as one 128-byte line) | read twice, written once |
 | `+0x30` | u16 | report index *A*: the run's last report goes to offset `16 × A` | Depth and Main; 48 of 48 runs each |
 | `+0x48` | u32 | Depth only: address of a 16-byte record that Depth updates first ("Other effects") | 48 of 48 runs |
@@ -391,14 +397,39 @@ Rule by rule:
       just after the terminal chunk;
    7. call *finish*.
 8. **Fence table. Confirmed where observed.** At the run's start, its own slot already holds its
-   start offset ORed with 1 ("in progress"). Something other than the run writes that value before
-   the run starts. Every earlier
+   start offset ORed with 1 ("in progress"). The PPU side writes that value before the submission
+   returns ("Submission on 2.12"). Every earlier
    slot reads "done", and every later slot is zero. The run writes only its own slot, once, after
    the final put. It also reads the table before its first periodic put. In every recorded run the
    run was the oldest writer in progress, so it published the put itself. The native writer's
    other case, an older writer still in progress, was never observed.
 9. **Mid-run publication.** Only the put word is written mid-run. The fence word, the epoch and the
    state record are written once, at the end.
+
+### Submission on 2.12
+
+The seam trace (two lab runs, Training and Domination; [../retail-v2.12.md](../retail-v2.12.md#seam-trace))
+records each submission's job type and, as the submission returns, the user block and the fence
+table. Records of the kind `submit-input` show:
+
+- **Job types at the flush submission** (the submit call returning to `0x001AD8BC`): Main
+  `0x01769730` (reached from the Main root), Depth `0x01769800` (from the depth root) and Shadow
+  `0x017698D0`. The user block's `+0x40` word tells them apart, with the values the recordings show
+  for each run: Main `0x0001FFFF`, Depth `0x0CFE` and Shadow `0xFE`. Shadow is submitted twice per
+  update, on consecutive fence slots. No Other run (`+0x40` = `0x0002`) was submitted in the traced
+  updates.
+- **Another writer.** Job type `0x0176A500`, submitted from the call returning to `0x001A5E20`, has
+  the same root input layout and takes the fence slot just before Main's. Its `+0x40` word is 0, so
+  it is none of the four flush runs. It matches the "another writer" before Main in the recordings.
+- **Filled before the submission returns.** When the submission returns, the cursor (`+0x04`) is set
+  and the run's own fence slot holds the cursor's offset ORed with 1. In a few records the job had
+  already finished, and the slot read done. With rule 8 above (the run does not write the start
+  value itself), this means the PPU side fills the cursor and sets the fence slot before the job
+  can run. Every traced epoch (`+0x1C`) was generation 0, so the trace does not show who writes it.
+- **Submitted after the previous run finished.** At every traced submission's return, every
+  earlier fence slot read done, and every later slot was zero.
+- **Fence slots in submission order.** Each writer's slot is one more than the previous writer's
+  in the same update ("Ordering and dependencies").
 
 ### Holes
 
@@ -524,7 +555,8 @@ A *poll* here is a line read that repeats the previous read of the same line unc
 
 ### MaterialFlushOther (open question 5)
 
-- **Order and slot.** Other runs second in the update, after Depth, with fence slot 1.
+- **Order and slot.** Other runs second in the update, after Depth, with fence slot 1 in the
+  recorded updates.
 - **Root input.** It uses the same root input layout, with `+0x40` = `0x0002`.
 - **Cohort.** Its own four lists are 160 bytes apart, outside the main cohort area. They name 74
   item records, 73 of them with transforms, in every run of both scenes.
@@ -551,7 +583,8 @@ A *poll* here is a line read that repeats the previous read of the same line unc
 ### Differences from v1.0
 
 - **Slot and semaphore.** Every run writes as slot 0, with semaphore offset `0x480`. v1.0 Shadow
-  used `0x490` and `0x4A0`, and Depth `0x4B0`. Runs are told apart by their fence slot.
+  used `0x490` and `0x4A0`, and Depth `0x4B0`. Runs are told apart by their job type, and each
+  takes the next fence slot in submission order.
 - **No continuation.** No run, Depth and Shadow included, returns through a continuation. Each run
   ends at its final put, and other writers continue the stream.
 - **No segment descriptors and no per-segment jumps.**
@@ -687,7 +720,7 @@ Each step is independently useful behind its own switch, as native Edge was.
 ## Open questions
 
 1. **Root input on 2.12. Settled; it changed.** The writer fields keep v1.0's layout, but every run
-   is writer slot 0 with semaphore offset `0x480`. Runs differ by fence slot. No continuation is
+   is writer slot 0 with semaphore offset `0x480`. Runs differ by job type and fence slot. No continuation is
    used. The cohort arrives as list addresses in a separate input record, and the report offsets
    come from two 16-bit indices ("Root input on 2.12"). Still open: the enabled-group mask's use,
    the pass object and an empty run.

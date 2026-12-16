@@ -68,7 +68,7 @@ public:
 void mag_render_cohort_pool_before(uint32_t) noexcept;
 void mag_render_cohort_pool_returned(uint32_t) noexcept;
 void mag_render_cohort_sort_selected(ppu_context*) noexcept;
-// Seam after the fog parameter call; currently does no work (see the source).
+// Seam after the fog parameter call; does no work beyond a seam-trace record (see the source).
 void mag_render_cohort_fog_parameters(ppu_context*) noexcept;
 struct MagRenderCohortStats {uint64_t vm,arrivals,published,declined,items,asset_copies,asset_declined,asset_bytes,depth_arrivals,depth_published,depth_declined,depth_items,depth_bytes;bool lost;};
 MagRenderCohortStats mag_render_cohort_stats() noexcept;

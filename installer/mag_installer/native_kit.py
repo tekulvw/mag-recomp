@@ -64,13 +64,15 @@ def _copy(source, target, token):
     return {'size':size,'sha256':digest.hexdigest()}
 
 
-def prepare(source_tree, sdks, output_archive, token=None, events=None, retail_target='retail-v1.0'):
+def prepare(source_tree, sdks, output_archive, token=None, events=None, retail_target='retail-v1.0', render_lab=False):
     """Prepare an owned local archive, without reading game inputs or publishing.
 
     The returned descriptor can be embedded in a separately reviewed maintained
     release manifest. It intentionally contains no download URL or local paths.
     SDK identities are caller-selected exact Git commits. Source uses the same
     bounded source allowlist as native builds, excluding runs/accounts/assets.
+    render_lab (retail 2.12 only) makes a lab kit: it adds the render adapter lab engine's sources and
+    records v212_render_adapter_lab in KIT.json. Release kits never carry it.
     """
     token = token or Cancellation();events = events or (lambda event:None)
     token.check()
@@ -81,7 +83,10 @@ def prepare(source_tree, sdks, output_archive, token=None, events=None, retail_t
     _ordinary(output.parent,True)
     if output.is_relative_to(source):
         raise InstallerError('Kit output must be outside the source tree')
-    pins = validate_source_tree(source, retail_target=retail_target) if retail_target != 'retail-v1.0' else validate_source_tree(source)
+    if render_lab and retail_target != 'retail-v2.12':
+        raise InstallerError('A render adapter lab kit applies only to retail-v2.12')
+    pins = (validate_source_tree(source, retail_target=retail_target, render_lab=render_lab)
+            if retail_target != 'retail-v1.0' else validate_source_tree(source))
     roles = tuple(pins)
     if not isinstance(sdks,dict) or set(sdks) != set(roles):
         raise InstallerError('Kit SDK identities do not match the selected retail target')
@@ -96,7 +101,7 @@ def prepare(source_tree, sdks, output_archive, token=None, events=None, retail_t
     for role in roles:
         if selected[role]['revision'] != pins[role]['commit']:
             raise InstallerError(f'SDK {role} must be the commit pinned in profiles/framework.json ({pins[role].get("tag", pins[role]["commit"])})')
-    files=list(_source_files(source,token))
+    files=list(_source_files(source,token,render_lab))
     git=shutil.which('git')
     if not git:raise InstallerError('Maintainer kit preparation requires local Git')
     with tempfile.TemporaryDirectory(prefix='.mag-kit-',dir=output.parent) as temporary:
@@ -154,6 +159,7 @@ def prepare(source_tree, sdks, output_archive, token=None, events=None, retail_t
                    **({'tag': pins[role]['tag']} if 'tag' in pins[role] else {})}
             for role in roles}, 'jobs':2, 'native_graphics':False}
         if retail_target != 'retail-v1.0': config['retail_target'] = retail_target
+        if render_lab: config['v212_render_adapter_lab'] = True
         manifest={**config,'source_bytes':sum(item['size'] for item in inventory),'source_inventory':inventory}
         (kit/'KIT.json').write_text(json.dumps(manifest,indent=2,sort_keys=True)+'\n',encoding='utf-8')
         regular_files=list(_files(kit,token))

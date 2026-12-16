@@ -48,7 +48,11 @@ def _files(root, token=None, exclude=()):
             yield Path(base) / name
 
 
-def _source_files(root, token=None):
+def _source_files(root, token=None, render_lab=False):
+    """The source allowlist of kits and native builds.
+
+    render_lab adds the 2.12 lab render adapter engine's frontend crates and shaders
+    (native_v212.RENDER_LAB); its tools, CMake modules and bridges are in the default directories."""
     for name in SOURCE_FILES:
         if (root / name).exists(): yield _ordinary(root / name, False)
     for name in SOURCE_DIRS:
@@ -57,6 +61,9 @@ def _source_files(root, token=None):
     crate = root / 'crates/mag-input'
     if crate.exists():
         yield from _files(crate, token, EXCLUDED)
+    if render_lab:
+        for path in (*sorted(path for path in (root / 'crates').glob('mag-render*') if path.is_dir()), root / 'shaders'):
+            yield from _files(path, token, EXCLUDED)
     for name in ('profiles',):
         for path in (root / name).glob('*.json'):
             # Written per machine from the player's files (prepare_inputs, inventory).
@@ -118,13 +125,22 @@ def _windows_environment(config, home):
     tools.append(str(Path(config['msvc']['clang_cl']).parent))
     if config.get('game_controls'):
         tools.append(str(Path(config['game_controls']['rustc']).parent))
+    if config.get(native_v212.RENDER_LAB):
+        tools.append(str(Path(config[native_v212.RENDER_LAB]['rustc']).parent))
     environment.update({'PATH': os.pathsep.join([*dict.fromkeys(tools), system_path]),
                         'TEMP': str(home), 'TMP': str(home), 'PYTHONNOUSERSITE': '1', 'PYTHONUTF8': '1',
                         'PYTHONPYCACHEPREFIX': str(Path(home) / 'pycache'),
                         'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': os.devnull,
                         'GIT_OPTIONAL_LOCKS': '0', 'GIT_TERMINAL_PROMPT': '0',
                         'CMAKE_BUILD_PARALLEL_LEVEL': str(config.get('jobs', 2))})
+    environment.update(_render_lab_environment(config, home))
     return environment
+
+
+def _render_lab_environment(config, home):
+    """The lab render adapter's crates are fetched into, and built offline from, a Cargo home in the build's
+    own home; none without the lab option."""
+    return {'CARGO_HOME': str(Path(home) / 'cargo')} if config.get(native_v212.RENDER_LAB) else {}
 
 
 # The build's source gates hash the pinned SDK sources byte for byte: write the committed bytes whatever
@@ -146,6 +162,8 @@ def _environment(config, home):
     tool_dirs = {str(Path(config[k]).parent) for k in ('python', 'cmake', 'ninja', 'git')}
     if config.get('game_controls'):
         tool_dirs.add(str(Path(config['game_controls']['rustc']).parent))
+    if config.get(native_v212.RENDER_LAB):
+        tool_dirs.add(str(Path(config[native_v212.RENDER_LAB]['rustc']).parent))
     if config.get('managed_prefix'):
         tool_dirs.add(str(Path(config['managed_prefix']) / 'bin'))
     return {'PATH': os.pathsep.join(sorted(tool_dirs)) + os.pathsep + '/usr/bin:/bin:/usr/sbin:/sbin',
@@ -153,7 +171,8 @@ def _environment(config, home):
             # Bytecode caches go to scratch, never into the verified managed tools.
             'PYTHONPYCACHEPREFIX': str(Path(home) / 'pycache'),
             'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': os.devnull,
-            'GIT_OPTIONAL_LOCKS': '0', 'GIT_TERMINAL_PROMPT': '0', 'CMAKE_BUILD_PARALLEL_LEVEL': str(config.get('jobs', 2))}
+            'GIT_OPTIONAL_LOCKS': '0', 'GIT_TERMINAL_PROMPT': '0', 'CMAKE_BUILD_PARALLEL_LEVEL': str(config.get('jobs', 2)),
+            **_render_lab_environment(config, home)}
 
 
 # Where firmware/libsre.prx comes from. Shown in the installer's folder help, when the file is missing
@@ -324,7 +343,8 @@ def preflight(config_path, output, token=None):
     source = _ordinary(config['source_tree'], True)
     target = config.get('retail_target', native_v212.DEFAULT_TARGET)
     is_v212 = target == native_v212.TARGET
-    pins = validate_source_tree(source, target)
+    render_lab = bool(config.get(native_v212.RENDER_LAB))
+    pins = validate_source_tree(source, target, render_lab=render_lab)
     private_keys = ('eboot_elf', 'engine_elf', 'firmware')
     if is_v212:
         data_root = _ordinary(config['installation'], True)
@@ -364,7 +384,7 @@ def preflight(config_path, output, token=None):
             raise InstallerError('The build cache must be separate from the build destination')
     if config.get('native_graphics', False):
         raise InstallerError('Experimental local build supports only the legacy renderer; current private native graphics registrations are not configured')
-    files = list(_source_files(source, token))
+    files = list(_source_files(source, token, render_lab))
     if not is_v212:
         data_bytes = sum(path.stat().st_size for path in _files(data_root, token))
     known_bytes = (sum(p.stat().st_size for p in files) + data_bytes
@@ -388,13 +408,15 @@ def preflight(config_path, output, token=None):
         _probe(['/usr/bin/xcrun', '--show-sdk-path'], env)
     _probe([config['python'], '-c', 'import sys,json,hashlib,struct,concurrent.futures,Crypto,capstone,construct,tabulate,tqdm; assert sys.version_info >= (3,11), "Python 3.11+ required"'], env)
     for tool in ('cmake', 'ninja', 'git'): _probe([config[tool], '--version'], env)
-    if config.get('game_controls'):
+    for option in ('game_controls', native_v212.RENDER_LAB):
+        if not config.get(option):
+            continue
         channel = re.search(r'channel\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"', (source / 'rust-toolchain.toml').read_text(encoding='utf-8'))
         for tool in ('cargo', 'rustc'):
-            inputs.append(_ordinary(config['game_controls'][tool], False))
-            version = _probe([config['game_controls'][tool], '--version'], env)
+            inputs.append(_ordinary(config[option][tool], False))
+            version = _probe([config[option][tool], '--version'], env)
             if not channel or not version.startswith(f'{tool} {channel[1]} '):
-                raise InstallerError(f'game_controls.{tool} must be Rust {channel[1] if channel else "of rust-toolchain.toml"}, not: {version}')
+                raise InstallerError(f'{option}.{tool} must be Rust {channel[1] if channel else "of rust-toolchain.toml"}, not: {version}')
     for role, sdk in config['sdks'].items():
         if sdk['revision'] != pins[role]['commit']:
             identity = pins[role].get('tag', pins[role]['commit'])
@@ -515,8 +537,14 @@ def install(config_path, output, resume=False, token=None, events=None, retry_lo
         workspace = output / 'workspace'; workspace.mkdir()
         try:
             source = Path(config['source_tree'])
+            render_lab = bool(config.get(native_v212.RENDER_LAB))
+            if render_lab and config.get('game_controls'):
+                events({'event': 'render-adapter-lab', 'status': 'warning',
+                        'message': 'Lab render adapter build with the keyboard and mouse controls: linking the Rust input '
+                                   'engine beside the adapter\'s Rust library is untested. MAG_GAME_CONTROLS=0 builds the '
+                                   'tested shape.'})
             events({'event': 'stage-start', 'stage': 'copy-source'})
-            for path in _source_files(source, token):
+            for path in _source_files(source, token, render_lab):
                 _copy_file(path, workspace / path.relative_to(source), token)
             events({'event': 'stage-start', 'stage': 'copy-inputs'})
             if is_v212:
