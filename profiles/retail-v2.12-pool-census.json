@@ -143,14 +143,14 @@
     },
     {
       "family": 13,
-      "name": "owner",
+      "name": "owner_team",
       "offset": 184,
       "width": 2,
       "evidence": "owner team (objective_map_status: lhz 64 from objective+120)"
     },
     {
       "family": 13,
-      "name": "fsp_handle",
+      "name": "forward_spawn_handle",
       "offset": 464,
       "width": 4,
       "evidence": "forward spawn point handle, u16 index and u16 salt (objective_fsp_toggle)"

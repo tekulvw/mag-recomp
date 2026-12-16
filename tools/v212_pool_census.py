@@ -31,11 +31,19 @@ Further fields:
   token of the creating ObjectCreationInfo into the element (+0x14). No other authored name or hash
   is kept in the element identity block.
 - Per row, `family`, and `allocation_ordinal` where the order is derivable.
-- Per row, `fields`: the decoded IDs and flags the observer read (objective state, owner, FSP type;
-  spawn point enabled and type). Also `links`: each `<name>_handle` field resolved to the
-  `{family, slot, token}` of the element owning that handle. A link is null for a zero handle and
-  `unresolved` when it cannot be resolved. Snapshots that disagree give null values plus
-  `field_observations`.
+- Per row, `decoded`: the IDs and flags the observer read. Each `<name>_handle` field becomes
+  `<name>`, resolved to the `{family, slot, token}` of the element owning that handle: objective
+  `forward_spawn`, spawn point `linked`. A link is null for a zero handle and `unresolved` when it
+  cannot be resolved.
+  - The other fields: objective `state`, `owner_team` and `fsp_type`; spawn point `enabled` and
+    `spawn_type`.
+  - Objectives also get `net_index`, which is the pool slot, and every row gets `authored_id`
+    (always null, as the element keeps no authored u16).
+  - `handle` is `{index, salt}`. The index is a handle-table index, not the pool slot, and it changes
+    per process; it is null when the snapshots differ. `handle_observations` lists each one.
+  - If the snapshots disagree on anything else, `decoded` is null and `decoded_observations` lists
+    them.
+- `--trigger timed` selects the timed snapshots taken after each settled one (`offset_ms`).
 - Per family, `kind` for known families, and `allocation`. The 2.12 entity manager gives an element
   the lowest clear slot of its pool (bitmap words 0..31, least significant bit first) unless its
   creator names an explicit slot. A pool whose slots are exactly 0..n-1 therefore has allocation
@@ -92,7 +100,7 @@ def load_snapshot(path):
     if not isinstance(snap,dict) or snap.get('format')!=FORMAT or snap.get('schema_version')!=1:
         raise ValueError('not a mag_v212_pool_census schema 1 snapshot')
     if snap.get('image',{}).get('elf_sha256')!=ELF_SHA256:raise ValueError('snapshot names another engine image')
-    if snap.get('trigger') not in ('settled','request','followup'):raise ValueError('unknown snapshot trigger')
+    if snap.get('trigger') not in ('settled','request','timed'):raise ValueError('unknown snapshot trigger')
     if snap.get('label') is not None and not isinstance(snap['label'],str):raise ValueError('label must be a string or null')
     changed=set(snap.get('changed_types',[]))
     families={}
@@ -141,14 +149,23 @@ def handle_index(families):
     return {h:v[0] for h,v in seen.items() if len(v)==1}
 
 
-def observed(details,index):
-    """Decoded fields of one element, with every *_handle resolved to the element that owns it."""
-    fields={k:v for k,v in details.items() if k!='handle'}
-    links={}
-    for name,value in fields.items():
+# Families whose network object is bound by the entity's own ObjectID (vslot 53 returns +0x18), so the
+# network index is the pool slot. Objectives: the binder at 0x501a88 calls it before AllocAt.
+NET_INDEX_IS_SLOT=(13,)
+
+
+def observed(t,slot,details,index):
+    """`decoded` for one element: its stable fields and resolved links, and its per-process handle."""
+    decoded={}
+    for name,value in details.items():
+        if name=='handle':continue
         if name.endswith('_handle'):
-            links[name[:-len('_handle')]]=None if not value else index.get(value,'unresolved')
-    return fields,links
+            decoded[name[:-len('_handle')]]=None if not value else index.get(value,'unresolved')
+        else:decoded[name]=value
+    if t in NET_INDEX_IS_SLOT:decoded['net_index']=slot
+    decoded['authored_id']=None  # no authored u16 is kept in the element; see token for the authored identity
+    h=details.get('handle')
+    return decoded,(None if h is None else dict(index=h>>16,salt=h&0xffff))
 
 
 def _label_name(label):
@@ -195,9 +212,15 @@ def _with_ordinals(t,rows,observations=None):
                  allocation_ordinal=i if contiguous else None)
         seen=(observations or {}).get(r['slot'],[])
         if seen:
-            same=all((o['fields'],o['links'])==(seen[0]['fields'],seen[0]['links']) for o in seen)
-            row.update(fields=seen[0]['fields'] if same else None,links=seen[0]['links'] if same else None)
-            if not same:row['field_observations']=seen
+            same=all(o['decoded']==seen[0]['decoded'] for o in seen)
+            handles=[dict(file=o['file'],**o['handle']) for o in seen if o['handle']]
+            same_handle=len({(h['index'],h['salt']) for h in handles})==1 and len(handles)==len(seen)
+            decoded=dict(seen[0]['decoded']) if same else None
+            if decoded is not None:
+                decoded['handle']=dict(index=handles[0]['index'],salt=handles[0]['salt']) if same_handle else None
+            row['decoded']=decoded
+            if not same:row['decoded_observations']=[dict(file=o['file'],decoded=o['decoded']) for o in seen]
+            row['handle_observations']=handles
         out.append(row)
     return out
 
@@ -233,8 +256,8 @@ def normalise(paths,families=DEFAULT_FAMILIES,trigger='settled'):
                     v=dict(rows=rows,snapshots=[path.name],observations={});variants.append(v)
                 for slot,d in details.items():
                     if d:
-                        fields,links=observed(d,index)
-                        v['observations'].setdefault(slot,[]).append(dict(file=path.name,fields=fields,links=links))
+                        decoded,handle=observed(t,slot,d,index)
+                        v['observations'].setdefault(slot,[]).append(dict(file=path.name,decoded=decoded,handle=handle))
             if not variants:continue
             consistent=len(variants)==1
             doc['families'][str(t)]=dict(family=t,kind=FAMILY_KINDS.get(t),consistent=consistent,
@@ -274,7 +297,7 @@ def main(argv=None):
     parser.add_argument('--out',type=Path,help='new directory for <label>.bindings.json files')
     parser.add_argument('--families',default=','.join(map(str,DEFAULT_FAMILIES)),
         help="comma-separated family numbers, or 'all' (default: %(default)s)")
-    parser.add_argument('--trigger',choices=('settled','followup','request','any'),default='settled')
+    parser.add_argument('--trigger',choices=('settled','timed','request','any'),default='settled')
     parser.add_argument('--summary',action='store_true',help='print one line per snapshot and stop')
     args=parser.parse_args(argv)
     paths=_snapshot_paths(args.inputs)

@@ -93,8 +93,8 @@ int main(int argc, char** argv) {
     if (mode == "raw") setenv("MAG_V212_POOL_CENSUS_RAW_BYTES", "64", 1);
     if (mode == "raw-families") { setenv("MAG_V212_POOL_CENSUS_RAW_BYTES", "1024", 1); setenv("MAG_V212_POOL_CENSUS_RAW_FAMILIES", "13,45", 1); }
     if (mode == "bad-families") setenv("MAG_V212_POOL_CENSUS_RAW_FAMILIES", "13", 1);
-    if (mode == "followup") setenv("MAG_V212_POOL_CENSUS_FOLLOWUP_S", "1,2", 1);
-    if (mode == "bad-followup") setenv("MAG_V212_POOL_CENSUS_FOLLOWUP_S", "1,0", 1);
+    if (mode == "timed") setenv("MAG_V212_POOL_CENSUS_TIMED_S", "1,2", 1);
+    if (mode == "bad-timed") setenv("MAG_V212_POOL_CENSUS_TIMED_S", "1,0", 1);
     if (mode == "bad-raw") setenv("MAG_V212_POOL_CENSUS_RAW_BYTES", "30", 1);
     const int rc = mag_v212_pool_census_init();
     std::printf("init=%d\n", rc);
@@ -108,7 +108,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     assert(wait_for(dir / "pool-census-001.json"));
-    if (mode == "followup") {
+    if (mode == "timed") {
         assert(wait_for(dir / "pool-census-003.json", 8000));
         return 0;
     }

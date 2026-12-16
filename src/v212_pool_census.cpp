@@ -93,7 +93,7 @@ struct Config {
     fs::path dir;
     unsigned poll_ms = 500;
     uint32_t raw_bytes = 0;
-    std::vector<uint32_t> raw_families, followups;
+    std::vector<uint32_t> raw_families, timed;
 };
 
 std::string utc_now() {
@@ -152,7 +152,7 @@ void run(Config config) {
     Settler settler(census_stable_polls);
     unsigned snapshots = 0, next_file = 1;
     std::error_code ec;
-    // Follow-up snapshots due after the latest settled one: (due time, delay in seconds).
+    // Timed snapshots due after the latest settled one: (due time, delay in seconds).
     std::vector<std::pair<std::chrono::steady_clock::time_point, uint32_t>> pending;
     while (snapshots < kMaxSnapshots) {
         std::this_thread::sleep_for(std::chrono::milliseconds(config.poll_ms));
@@ -166,20 +166,20 @@ void run(Config config) {
         const fs::path request = config.dir / "census-request";
         const bool requested = fs::exists(request, ec);
         const auto now = std::chrono::steady_clock::now();
-        uint32_t followup = 0;
+        uint32_t timed = 0;
         bool due = false;
         if (!settled && !requested)
             for (auto it = pending.begin(); it != pending.end(); ++it)
-                if (it->first <= now) { followup = it->second; due = true; pending.erase(it); break; }
+                if (it->first <= now) { timed = it->second; due = true; pending.erase(it); break; }
         if (!settled && !requested && !due) continue;
         if (requested) fs::remove(request, ec);
         if (settled) {
             pending.clear();
-            for (uint32_t delay : config.followups) pending.emplace_back(now + std::chrono::seconds(delay), delay);
+            for (uint32_t delay : config.timed) pending.emplace_back(now + std::chrono::seconds(delay), delay);
         }
         Meta meta;
-        meta.trigger = requested ? "request" : settled ? "settled" : "followup";
-        meta.followup_s = followup;
+        meta.trigger = requested ? "request" : settled ? "settled" : "timed";
+        meta.offset_ms = timed * 1000u;
         meta.sequence = ++snapshots;
         meta.has_label = read_label(config.dir, meta.label);
         meta.utc = utc_now();
@@ -253,15 +253,15 @@ int mag_v212_pool_census_init() {
         if (!parse_list(list, 0, 255, 16, config.raw_families))
             return reject("MAG_V212_POOL_CENSUS_RAW_FAMILIES must list up to 16 family numbers 0..255");
     }
-    if (const char* list = std::getenv("MAG_V212_POOL_CENSUS_FOLLOWUP_S"); list && *list) {
-        if (!parse_list(list, 1, 600, 4, config.followups))
-            return reject("MAG_V212_POOL_CENSUS_FOLLOWUP_S must list up to 4 delays of 1..600 seconds");
+    if (const char* list = std::getenv("MAG_V212_POOL_CENSUS_TIMED_S"); list && *list) {
+        if (!parse_list(list, 1, 600, 4, config.timed))
+            return reject("MAG_V212_POOL_CENSUS_TIMED_S must list up to 4 delays of 1..600 seconds");
     }
     if (!guards_match()) return reject("loaded image does not match the 2.12 pool census profile");
     if (started.exchange(true)) return 1;
-    std::fprintf(stderr, "[mag-v212-census] enabled dir=%s poll_ms=%u raw_bytes=%u raw_families=%zu followups=%zu "
+    std::fprintf(stderr, "[mag-v212-census] enabled dir=%s poll_ms=%u raw_bytes=%u raw_families=%zu timed=%zu "
         "settle_polls=%u read_only=1\n", config.dir.string().c_str(), config.poll_ms, config.raw_bytes,
-        config.raw_families.size(), config.followups.size(), census_stable_polls);
+        config.raw_families.size(), config.timed.size(), census_stable_polls);
     std::fflush(stderr);
     std::thread(run, config).detach();
     return 1;

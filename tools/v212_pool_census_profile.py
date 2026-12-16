@@ -36,8 +36,8 @@ FIELDS=(
     (ALL,'handle',4,4,'own handle: u16 index at +4, u16 salt at +6 (handle_lookup reads +6, release reads +4)'),
     (13,'state',124,4,'objective state index 0..13 (objective_map_status jump on +124)'),
     (13,'fsp_type',180,4,'forward-spawn type (objective_fsp_toggle reads +180)'),
-    (13,'owner',184,2,'owner team (objective_map_status: lhz 64 from objective+120)'),
-    (13,'fsp_handle',464,4,'forward spawn point handle, u16 index and u16 salt (objective_fsp_toggle)'),
+    (13,'owner_team',184,2,'owner team (objective_map_status: lhz 64 from objective+120)'),
+    (13,'forward_spawn_handle',464,4,'forward spawn point handle, u16 index and u16 salt (objective_fsp_toggle)'),
     (39,'enabled',125,1,'spawn point enabled byte (spawn_point_active)'),
     (39,'spawn_type',132,4,'spawn type; 4..9 are entity-linked (spawn_point_active)'),
     (39,'linked_handle',144,4,'gating vehicle/emplacement handle, u16 index and u16 salt (spawn_point_active)'))

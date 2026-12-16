@@ -148,7 +148,7 @@ private:
 struct Meta {
     std::string trigger, label, utc, elf_sha256;
     bool has_label = false;
-    uint32_t sequence = 0, followup_s = 0;
+    uint32_t sequence = 0, offset_ms = 0;
     uint64_t uptime_ms = 0;
 };
 struct Limits {
@@ -170,7 +170,7 @@ inline std::string snapshot(const CensusLayout& L, const Read& read, const Meta&
     std::string o = "{\"format\":\"mag_v212_pool_census\",\"schema_version\":1,";
     o += "\"image\":{\"target\":\"retail-v2.12\",\"image\":\"mage_g\",\"elf_sha256\":" + quote(meta.elf_sha256) + "},";
     o += "\"trigger\":" + quote(meta.trigger) + ",\"sequence\":" + std::to_string(meta.sequence) + ",";
-    if (meta.trigger == "followup") o += "\"followup_s\":" + std::to_string(meta.followup_s) + ",";
+    if (meta.trigger == "timed") o += "\"offset_ms\":" + std::to_string(meta.offset_ms) + ",";
     o += "\"label\":" + (meta.has_label ? quote(meta.label) : std::string("null")) + ",";
     o += "\"utc\":" + quote(meta.utc) + ",\"uptime_ms\":" + std::to_string(meta.uptime_ms) + ",";
     o += "\"stability\":\"concurrent_best_effort\",\"raw_prefix_bytes\":" + std::to_string(limits.raw_bytes) + ",";

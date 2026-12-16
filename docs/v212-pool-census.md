@@ -48,7 +48,7 @@ original bytes. `tools/v212_pool_census_profile.py` checks the profile against t
 | `MAG_V212_POOL_CENSUS=<dir>` | environment variable | Turns the observer on in such a build. `<dir>` must be an existing directory. Unset or empty means off. |
 | `MAG_V212_POOL_CENSUS_RAW_BYTES=<n>` | environment variable, optional | Also records the first `n` bytes of each allocated element as hex (at most its stride), for offline field decoding. `n` must be a multiple of 4 from 32 to 1024. The default is IDs only. |
 | `MAG_V212_POOL_CENSUS_RAW_FAMILIES=<list>` | environment variable, optional | Limits raw mode to up to 16 listed family numbers, e.g. `13,9,11,39`. Needs `MAG_V212_POOL_CENSUS_RAW_BYTES`. |
-| `MAG_V212_POOL_CENSUS_FOLLOWUP_S=<list>` | environment variable, optional | Up to 4 delays of 1–600 s, e.g. `15,60`. After each settled snapshot, the observer also writes a *followup* snapshot at each delay, for example to see objective state after mission start. A map unload cancels the pending ones. |
+| `MAG_V212_POOL_CENSUS_TIMED_S=<list>` | environment variable, optional | Up to 4 delays of 1–600 s, e.g. `15,60`. After each settled snapshot, the observer also writes a *timed* snapshot at each delay (`offset_ms`), for example to see objective state after mission start. A map unload cancels the pending ones. |
 | `MAG_V212_POOL_CENSUS_POLL_MS=<ms>` | environment variable, optional | Poll interval, 50–5000 ms. The default is 500. |
 
 ### Start-up
@@ -75,8 +75,8 @@ original bytes. `tools/v212_pool_census_profile.py` checks the profile against t
   reloading the same map gives another.
 - **Request snapshot:** if a file named `census-request` exists in `<dir>`, the next poll writes a
   *request* snapshot and deletes the file.
-- **Follow-up snapshots:** when `MAG_V212_POOL_CENSUS_FOLLOWUP_S` is set, each delay after a
-  settled snapshot writes a *followup* snapshot that records its delay.
+- **Timed snapshots:** when `MAG_V212_POOL_CENSUS_TIMED_S` is set, each delay after a settled
+  snapshot writes a snapshot with trigger `timed` and `offset_ms`.
 - **Cap:** at most 256 snapshots per process.
 
 ### Snapshot content
@@ -103,8 +103,8 @@ contains:
   | every | `handle` | +4 | the element's own handle: u16 index, u16 salt. The engine's handle lookup checks the salt at +6, and handle release reads the index at +4. |
   | 13 objective | `state` | +124 | state index 0–13 (the minimap status code switches on it) |
   | 13 objective | `fsp_type` | +180 | forward-spawn type (the forward-spawn toggle reads it) |
-  | 13 objective | `owner` | +184 | owner team, u16 |
-  | 13 objective | `fsp_handle` | +464 | handle of the objective's forward spawn point |
+  | 13 objective | `owner_team` | +184 | owner team, u16 |
+  | 13 objective | `forward_spawn_handle` | +464 | handle of the objective's forward spawn point |
   | 39 spawn point | `enabled` | +125 | enabled byte |
   | 39 spawn point | `spawn_type` | +132 | spawn type; types 4–9 are gated by a linked entity |
   | 39 spawn point | `linked_handle` | +144 | handle of that gating vehicle or emplacement |
@@ -139,11 +139,20 @@ repeated joins. It then writes one `mag_v212_pool_census_bindings` file per labe
 - per family: the allocation-order evidence (`allocation`: rule, `contiguous_from_zero`, and the
   order: `ascending_slot` or `not_derivable_from_one_snapshot`);
 - whether all the joins agreed;
-- per row: `fields` (decoded fields other than `handle`) and `links`. Each `<name>_handle` field is
-  resolved to the `{family, slot, token}` of the element whose own handle it is. A link is null for a
-  zero handle and `unresolved` when no element, or more than one, holds that handle. If the
-  snapshots disagree, `fields` and `links` are null and `field_observations` lists each snapshot's
-  values. `--trigger followup` selects the follow-up snapshots.
+- per row: `decoded`, which holds:
+  - each `<name>_handle` field resolved to `<name>`: the `{family, slot, token}` of the element whose
+    own handle it is (objective `forward_spawn`, spawn point `linked`). It is null for a zero handle
+    and `unresolved` when no element, or more than one, holds that handle;
+  - the other decoded fields;
+  - for objectives, `net_index`: the binder (0x501a88) binds the network object by the entity's own
+    ObjectID (vslot 53 returns +0x18), so the network index is the pool slot;
+  - `authored_id`, always null: the element keeps no separate authored u16;
+  - `handle` `{index, salt}`. The index is a handle-table index, not the pool slot, and it differs
+    per process.
+
+  `handle_observations` lists every snapshot's handle. If the snapshots disagree on anything else,
+  `decoded` is null and `decoded_observations` lists them. `--trigger timed` selects the timed
+  snapshots.
 - the label parsed into a structured `row`: mode, map, profile id, and attacking and defending
   faction. Factions are Valor 0, Raven 1, SVER 2. Sabotage and Acquisition ids are
   `modeN-attackA-defendD`. Domination ids are `<map>-<attacker>`; their defender is the map's owner.

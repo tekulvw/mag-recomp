@@ -118,7 +118,7 @@ class ObserverTests(unittest.TestCase):
 
     def test_explicit_bad_requests_are_refused_visibly(self):
         for mode,reason in (('bad-dir','not an existing directory'),('bad-poll','POLL_MS'),
-                ('bad-families','RAW_FAMILIES needs'),('bad-followup','FOLLOWUP_S'),
+                ('bad-families','RAW_FAMILIES needs'),('bad-timed','TIMED_S'),
                 ('bad-raw','RAW_BYTES'),('bad-guard','does not match the 2.12 pool census profile')):
             with self.subTest(mode=mode):
                 run,result=self.run_mode(mode)
@@ -152,22 +152,25 @@ class ObserverTests(unittest.TestCase):
         for row in (r for f in first['families'] for r in f['rows']):self.assertEqual(set(row),{'slot','object_id','token','fields'})
         objective=next(r for r in families[13]['rows'] if r['slot']==1)
         handle=lambda t,slot:(0x1000+t*0x40+slot)<<16|0x55
-        self.assertEqual(objective['fields'],dict(handle=handle(13,1),state=3,fsp_type=1,owner=1,fsp_handle=handle(39,2)))
+        self.assertEqual(objective['fields'],dict(handle=handle(13,1),state=3,fsp_type=1,owner_team=1,forward_spawn_handle=handle(39,2)))
         spawn=next(r for r in families[39]['rows'] if r['slot']==2)
         self.assertEqual(spawn['fields'],dict(handle=handle(39,2),enabled=1,spawn_type=8,linked_handle=handle(14,0)))
         self.assertEqual(families[45]['rows'][0]['fields'],dict(handle=handle(45,0)))
         docs=census.normalise(files,trigger='any')
         doc=docs['sab/synthetic_map/row-1_join_']
         self.assertTrue(doc['consistent'])
-        self.assertEqual(doc['families']['45']['rows'],[
-            dict(family=45,slot=0,packed_id='0x2d800000',token='0x45000000',allocation_ordinal=0,fields={},links={}),
-            dict(family=45,slot=1,packed_id='0x2d800001',token='0x45000001',allocation_ordinal=1,fields={},links={})])
+        supply=doc['families']['45']['rows'][0]
+        self.assertEqual({k:supply[k] for k in ('family','slot','packed_id','token','allocation_ordinal')},
+            dict(family=45,slot=0,packed_id='0x2d800000',token='0x45000000',allocation_ordinal=0))
+        self.assertEqual(supply['decoded'],dict(authored_id=None,handle=dict(index=0x1000+45*0x40,salt=0x55)))
+        self.assertEqual(len(supply['handle_observations']),3)
         objective=next(r for r in doc['families']['13']['rows'] if r['slot']==1)
-        self.assertEqual(objective['fields'],dict(state=3,fsp_type=1,owner=1,fsp_handle=(0x1000+39*0x40+2)<<16|0x55))
-        self.assertEqual(objective['links'],dict(fsp=dict(family=39,slot=2,token='0x39000002')))
-        self.assertEqual(next(r for r in doc['families']['13']['rows'] if r['slot']==0)['links'],dict(fsp=None))
+        self.assertEqual(objective['decoded'],dict(state=3,fsp_type=1,owner_team=1,net_index=1,authored_id=None,
+            forward_spawn=dict(family=39,slot=2,token='0x39000002'),handle=dict(index=0x1000+13*0x40+1,salt=0x55)))
+        self.assertIsNone(next(r for r in doc['families']['13']['rows'] if r['slot']==0)['decoded']['forward_spawn'])
         spawn=next(r for r in doc['families']['39']['rows'] if r['slot']==2)
-        self.assertEqual(spawn['links'],dict(linked=dict(family=14,slot=0,token='0x14000000')))
+        self.assertEqual(spawn['decoded']['linked'],dict(family=14,slot=0,token='0x14000000'))
+        self.assertEqual((spawn['decoded']['enabled'],spawn['decoded']['spawn_type']),(1,8))
         self.assertEqual(doc['families']['45']['kind'],'supply_point')
         self.assertTrue(doc['families']['39']['allocation']['contiguous_from_zero'])
         # Objective slots 0, 1 and 5 leave a hole: the order is not derivable from one snapshot.
@@ -194,13 +197,13 @@ class ObserverTests(unittest.TestCase):
         self.assertEqual(len(families[45]['rows'][0]['prefix_hex']),256)
         self.assertNotIn('prefix_hex',families[39]['rows'][0])
 
-    def test_timed_followups_after_a_settled_snapshot(self):
-        run,_=self.run_mode('followup')
+    def test_timed_snapshots_after_a_settled_snapshot(self):
+        run,_=self.run_mode('timed')
         snaps=[json.loads(p.read_text()) for p in sorted(run.glob('pool-census-*.json'))]
-        self.assertEqual([(s['trigger'],s.get('followup_s')) for s in snaps[:3]],
-            [('settled',None),('followup',1),('followup',2)])
+        self.assertEqual([(s['trigger'],s.get('offset_ms')) for s in snaps[:3]],
+            [('settled',None),('timed',1000),('timed',2000)])
         self.assertLess(snaps[1]['uptime_ms']+500,snaps[2]['uptime_ms'])
-        docs=census.normalise(sorted(run.glob('pool-census-*.json')),trigger='followup')
+        docs=census.normalise(sorted(run.glob('pool-census-*.json')),trigger='timed')
         self.assertEqual(docs['sab/synthetic_map/row-1_join_']['families']['13']['observations'],2)
 
     def test_faults_are_recorded_without_crashing(self):
