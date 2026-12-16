@@ -177,6 +177,9 @@ struct MagRenderTerminalBinding {
      * when the words arrived; any other status declines the position). Uses
      * consume_userdata. */
     void (*watched)(void*, const rsx_native_handoff_ring_event*, int32_t status);
+    /* Optional: told the watch's cookie once the runtime armed it, before this
+     * run can publish (so before the watch can report). Uses consume_userdata. */
+    void (*armed)(void*, uint64_t cookie);
 };
 /* Runs one Main terminal through the runtime's guest memory and ring hand-off.
  * A hand-off it armed but did not publish is cancelled before it returns; a

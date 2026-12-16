@@ -34,7 +34,16 @@
  * header is decoded, where the runtime takes its own dispatch-target snapshot)
  * and keeps them. The next preparation plans with that snapshot as its
  * prediction. On arrival a packet is committed only if the registers read there
- * confirm the prediction; otherwise its position is declined. */
+ * confirm the prediction; otherwise its position is declined.
+ *
+ * Arrival commit (lab, MAG_RENDER_MAIN_ARRIVAL_COMMIT=1, Vulkan with the runtime's version-2
+ * queue order; the host bridge's arrival order). The packet's reservation then only names its
+ * position and validates its imports, under a lease of their own; nothing is held. When the
+ * ring watch is armed its cookie is armed for arrival, and the arrived report takes the hold the
+ * runtime started at the header and binds it to that position before it commits, so the native
+ * batch reaches the queue exactly there. A position whose watch could not be armed, or whose
+ * hold could not be taken, is declined; a hold not taken is abandoned by the runtime when the
+ * report returns, and a watch cancelled before it could report is disarmed. */
 #include "mag_render_main_submission.h"
 #include "mag_render_adapter_switch.h"
 #include "mag_render_cohort_bridge.h"
@@ -115,10 +124,11 @@ bool cutover() noexcept {
  * (MAG_RENDER_VULKAN_RESERVED_COMMIT=1) is NOT selected here: on Vulkan a held
  * position holds the runtime's original queue submissions on the CPU until the
  * ring watch reports, and a present or fence wait in between deadlocks the
- * game (PC arm B4). An empty Main takes no native position at all (own()); a
- * packet's imported reservation, and so its commit, needs that switch set
- * explicitly, and is unsafe on Vulkan until the runtime reserves at the
- * watch's arrival. Documented in docs/ps3recomp-flags.md and
+ * game (PC arm B4). An empty Main takes no native position at all (own()). A
+ * packet's commit on Vulkan needs an explicit switch: the arrival order
+ * (MAG_RENDER_MAIN_ARRIVAL_COMMIT=1, the runtime's version-2 queue order),
+ * which starts the hold at the watch's arrival, or the older reserved order
+ * above. Neither is selected here. Documented in docs/ps3recomp-flags.md and
  * docs/render-frontend/retail-v2.12.md. */
 [[maybe_unused]] const bool native_owner_selected = [] {
     if (!cutover() || std::getenv("PS3RECOMP_RSX_NATIVE_OWNER")) return false;
@@ -204,7 +214,8 @@ void trace_locked() noexcept {
                  " sort_wait_us=%u/%" PRIu64 "/%" PRIu64 "/%" PRIu64 " sort_wait_buckets=%" PRIu64 "/%" PRIu64
                  "/%" PRIu64 "/%" PRIu64 "/%" PRIu64 " boundary=%" PRIu64 "/%" PRIu64 "/%d"
                  " boundary_compare=%" PRIu64 "/%" PRIu64 "/%" PRIu64 " predictions=%" PRIu64 "/%" PRIu64
-                 " inherited=%" PRIu64 "/%" PRIu64 "\n",
+                 " inherited=%" PRIu64 "/%" PRIu64 " arrival=%" PRIu64 "/%" PRIu64 "/%" PRIu64 "/%" PRIu64
+                 "/%" PRIu64 "/%" PRIu64 "/%d\n",
                  s.packets_prepared, s.packets_declined, codes, reasons, s.last_packet_code, s.last_packet_reason,
                  s.last_cohort_items, s.import_reserve_refused, s.packets_released, s.commits, s.commit_refused,
                  s.commit_indeterminate, s.commit_failed, s.commit_lost, s.last_commit_status, s.sort_confirmed,
@@ -213,7 +224,9 @@ void trace_locked() noexcept {
                  s.sort_waits, s.sort_wait_buckets[0], s.sort_wait_buckets[1], s.sort_wait_buckets[2],
                  s.sort_wait_buckets[3], s.sort_wait_buckets[4], s.boundary_snapshots, s.boundary_snapshot_failed,
                  s.last_snapshot_status, s.boundary_same, s.boundary_changed, s.boundary_unreadable,
-                 s.predictions_given, s.predictions_missing, s.inherited_mismatch, s.inherited_unreadable);
+                 s.predictions_given, s.predictions_missing, s.inherited_mismatch, s.inherited_unreadable,
+                 s.arrival_armed, s.arrival_arm_refused, s.arrival_taken, s.arrival_take_refused, s.arrival_unarmed,
+                 s.arrival_disarmed, s.last_arrival_status);
     // Surface declines by reason (mag_render_v212_main.h), as code:count.
     uint64_t surfaces[MAG_RENDER_V212_SURFACE_REASONS + 1] = {};
     const uint32_t known = mag_render_adapter_v212_main_surface_declines(surfaces + 1, MAG_RENDER_V212_SURFACE_REASONS);
@@ -277,6 +290,10 @@ struct Slot {
     std::atomic<uint64_t> packet{};  // the planned packet's handle, or 0 (packet builds only)
     uint64_t vm{};                   // the VM the position was reserved in
     bool native{};                   // a native worker position; else resolved locally
+    // Arrival commit: the position was named in the arrival order (arrival), and its watch's
+    // cookie was armed for arrival (armed, cookie). Written before the watch can report.
+    bool arrival{}, armed{};
+    uint64_t cookie{};
 };
 std::array<Slot, 8> slots;
 
@@ -306,6 +323,8 @@ void release(Slot& slot) noexcept {
     slot.ticket = 0;
     slot.vm = 0;
     slot.native = false;
+    slot.arrival = slot.armed = false;
+    slot.cookie = 0;
     slot.state.store(0, std::memory_order_release);
 }
 /* The position's receipt was published with the stream: decline it (an empty
@@ -435,6 +454,48 @@ bool confirm_inherited(Slot& slot, const uint32_t* values, uint32_t count_read) 
     return false;
 }
 #endif
+#if MAG_MAIN_PACKET
+/* Arrival commit: on the command consumer, from an arrived report about to commit. True when the
+ * hold the runtime started at the header is now bound to the slot's position. */
+bool take_arrival(Slot& slot) noexcept {
+    const int status = slot.armed ? mag_render_frontend_arrival_take(slot.cookie) : 0;
+    std::lock_guard lock(mutex);
+    if (!slot.armed) {
+        count(stats.arrival_unarmed);
+        return false;
+    }
+    if (status) {
+        count(stats.arrival_take_refused);
+        stats.last_arrival_status = status;
+        return false;
+    }
+    count(stats.arrival_taken);
+    return true;
+}
+/* The terminal I/O's armed callback, on the PPU thread before the run can publish: a packet
+ * position named in the arrival order arms its watch's cookie for arrival. */
+void watch_armed(void* userdata, uint64_t cookie) {
+    auto* slot = static_cast<Slot*>(userdata);
+    if (!slot || !slot->arrival) return;
+    const int status = mag_render_frontend_arrival_arm(cookie);
+    slot->cookie = cookie;
+    slot->armed = status == 0;
+    std::lock_guard lock(mutex);
+    if (status) {
+        count(stats.arrival_arm_refused);
+        stats.last_arrival_status = status;
+    } else
+        count(stats.arrival_armed);
+}
+/* A watch cancelled before it could report: its cookie will never arrive, so disarm it. */
+void disarm_arrival(Slot& slot) noexcept {
+    if (!slot.armed) return;
+    (void)mag_render_frontend_arrival_disarm(slot.cookie);
+    slot.armed = false;
+    std::lock_guard lock(mutex);
+    count(stats.arrival_disarmed);
+}
+#endif
 /* The ring watch's report, on the command consumer. Never waits for the GPU. */
 void watched(void* userdata, const rsx_native_handoff_ring_event*, int32_t status) {
     auto* slot = static_cast<Slot*>(userdata);
@@ -459,7 +520,8 @@ void watched(void* userdata, const rsx_native_handoff_ring_event*, int32_t statu
 #if MAG_MAIN_PACKET
     // Only an arrived report whose boundary confirms the prediction may commit.
     if (status == RSX_NATIVE_WATCH_ARRIVED && slot->packet.load(std::memory_order_acquire)) {
-        if (confirm_inherited(*slot, values, read)) commit_position(*slot);
+        if (!confirm_inherited(*slot, values, read)) decline_position(*slot);
+        else if (!slot->arrival || take_arrival(*slot)) commit_position(*slot);
         else decline_position(*slot);
         return;
     }
@@ -488,14 +550,17 @@ void report_owner_failure(const MagRenderMainOutcome& created) noexcept {
 [[maybe_unused]] void report_reserve_refusal(const MagRenderMainOutcome& reserved, uint64_t refusals) noexcept {
     if (refusals > 8 && (refusals & (refusals - 1))) return;
     const char* order = std::getenv("MAG_RENDER_VULKAN_RESERVED_COMMIT");
+    const char* arrival = std::getenv("MAG_RENDER_MAIN_ARRIVAL_COMMIT");
     std::fprintf(stderr,
                  "[mag-render-main-owner] reserve refused: count=%" PRIu64 " status=%u detail=%d"
-                 " MAG_RENDER_VULKAN_RESERVED_COMMIT=%s\n",
-                 refusals, unsigned(reserved.status), reserved.detail, order ? order : "(unset)");
+                 " MAG_RENDER_VULKAN_RESERVED_COMMIT=%s MAG_RENDER_MAIN_ARRIVAL_COMMIT=%s\n",
+                 refusals, unsigned(reserved.status), reserved.detail, order ? order : "(unset)",
+                 arrival ? arrival : "(unset)");
     if (reserved.status == MagRenderMainStatus::Refused && reserved.detail == -2 && refusals == 1)
         std::fprintf(stderr,
                      "[mag-render-main-owner] the native backend reserves no positions: Vulkan needs "
-                     "MAG_RENDER_VULKAN_RESERVED_COMMIT=1 and the runtime's queue order (native owner on)\n");
+                     "MAG_RENDER_MAIN_ARRIVAL_COMMIT=1 and the runtime's version-2 queue order, or "
+                     "MAG_RENDER_VULKAN_RESERVED_COMMIT=1 and its queue order (native owner on)\n");
 }
 
 /* The worker owner for the cohort's VM lifetime, created on first use. Called
@@ -886,6 +951,11 @@ bool own(ppu_context* ctx, uint32_t job, uint32_t user, const uint8_t (&block)[0
     binding.source_observation = source;
     binding.consume_userdata = slot;
     binding.watched = watched;
+#if MAG_MAIN_PACKET
+    // A packet position named in the arrival order arms its watch for arrival.
+    slot->arrival = native && mag_render_frontend_arrival_active() != 0;
+    if (slot->arrival) binding.armed = watch_armed;
+#endif
     MagRenderV212StreamInput input{};
     input.abi_version = MAG_RENDER_V212_STREAM_INPUT_ABI;
     input.struct_bytes = sizeof input;
@@ -917,7 +987,12 @@ bool own(ppu_context* ctx, uint32_t job, uint32_t user, const uint8_t (&block)[0
     // Unless a report is still running (its cancel was refused), no report can
     // come: release the position unused. A running report claims it instead, so
     // the slot is never reused under a report that could still touch it.
-    if (!report_pending && claim(*slot)) abandon_position(*slot);
+    if (!report_pending && claim(*slot)) {
+#if MAG_MAIN_PACKET
+        disarm_arrival(*slot);
+#endif
+        abandon_position(*slot);
+    }
     if (result.status != MAG_RENDER_TERMINAL_FAILED)
         return decline(result.status == MAG_RENDER_TERMINAL_WAITING ? stats.terminal_waiting
                                                                      : stats.terminal_declined);

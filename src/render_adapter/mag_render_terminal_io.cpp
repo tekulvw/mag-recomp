@@ -150,7 +150,10 @@ int32_t watch_ring(void* context, const MagRenderRingWatch* watch, uint64_t* coo
     arm.userdata = h.binding->consume_userdata;
     arm.consume = h.binding->watched;
     const int status = cellGcm_native_handoff_ring_watch(&arm, cookie);
-    if (status == 0) h.armed = *cookie;
+    if (status == 0) {
+        h.armed = *cookie;
+        if (h.binding->armed) h.binding->armed(h.binding->consume_userdata, *cookie);
+    }
     return status;
 }
 void report_cancel(const char* what, uint64_t cookie) noexcept {

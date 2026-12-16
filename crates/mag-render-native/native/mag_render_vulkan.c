@@ -126,7 +126,10 @@ typedef struct frontend_vk {
     /* Reserved-order submission (reserve_scene): the host's queue order, and
      * the one outstanding reservation's imports, validated under the lease. */
     MagRenderVulkanQueueOrder order;
-    int order_ok, reserved, reserved_encoding;
+    /* order_arrival: the host's arrival order (positions start at the watch's
+     * arrival); order_expired: batches it refused as no longer in order. */
+    int order_ok, order_arrival, reserved, reserved_encoding;
+    uint64_t order_expired;
     uint64_t reserved_token;
     uint32_t reserved_count;
     mag_native_scene_import reserved_imports[MAG_NATIVE_SCENE_MAX_IMAGES];
@@ -144,6 +147,7 @@ typedef struct frontend_vk {
 /* Provided by the host when it supports reserved queue order. */
 #if defined(__GNUC__) || defined(__clang__)
 #pragma weak mag_render_host_vulkan_queue_order
+#pragma weak mag_render_host_vulkan_queue_order_arrival
 #endif
 static void imported_image_unpin(frontend_vk *,frontend_vk_imported_image *);
 static void resident_unref(frontend_vk *,struct frontend_vk_resident *);
@@ -757,6 +761,39 @@ static void occlusion_setup(frontend_vk *c,const MagRenderHostOwner *host){
     c->occlusion_ok=c->vkCreateQueryPool&&c->vkDestroyQueryPool&&c->vkCmdResetQueryPool&&
                     c->vkCmdBeginQuery&&c->vkCmdEndQuery&&c->vkCmdCopyQueryPoolResults;
 }
+/* The queue order behind reserve_scene, looked up once per device: the host's
+ * arrival order when it offers one (its own opt-in: positions then hold
+ * nothing until the producer's watch arrives), else the reserved order when
+ * MAG_RENDER_VULKAN_RESERVED_COMMIT=1, else none (reservations UNSUPPORTED). */
+static void queue_order_configure(frontend_vk *c, uint64_t lifetime) {
+    if (mag_render_host_vulkan_queue_order_arrival) {
+        c->order = (MagRenderVulkanQueueOrder){.abi_version = MAG_RENDER_HOST_QUEUE_ORDER_ABI, .struct_size = sizeof(c->order)};
+        const int arrival_status = mag_render_host_vulkan_queue_order_arrival(&c->order);
+        c->order_ok = c->order_arrival = arrival_status == 0 && c->order.lifetime == lifetime && c->order.reserve && c->order.submit;
+        if (arrival_status != MAG_NATIVE_UNSUPPORTED)
+            fprintf(stderr, "[mag native vulkan] arrival queue order %s: status=%d lifetime=%s\n",
+                    c->order_ok ? "on" : "unavailable", arrival_status,
+                    arrival_status ? "-" : c->order.lifetime == lifetime ? "match" : "mismatch");
+        if (!c->order_ok) c->order = (MagRenderVulkanQueueOrder){0};
+    }
+    /* Opt-in (MAG_RENDER_VULKAN_RESERVED_COMMIT=1) while it is measured:
+     * otherwise reservations stay UNSUPPORTED and the reserved-order commit
+     * falls back to the synchronous one, as before. */
+    const char *reserved = getenv("MAG_RENDER_VULKAN_RESERVED_COMMIT");
+    if (!c->order_ok && reserved && !strcmp(reserved, "1")) {
+        /* Requested: say once per device whether the host's order was obtained, so
+         * a run can tell an unresolved provider from a refused or mismatched one. */
+        int order_status = -2;
+        if (mag_render_host_vulkan_queue_order) {
+            c->order = (MagRenderVulkanQueueOrder){.abi_version = MAG_RENDER_HOST_QUEUE_ORDER_ABI, .struct_size = sizeof(c->order)};
+            order_status = mag_render_host_vulkan_queue_order(&c->order);
+            c->order_ok = order_status == 0 && c->order.lifetime == lifetime && c->order.reserve && c->order.submit;
+        }
+        fprintf(stderr, "[mag native vulkan] reserved queue order %s: provider=%s status=%d lifetime=%s\n",
+                c->order_ok ? "on" : "unavailable", mag_render_host_vulkan_queue_order ? "linked" : "unresolved",
+                order_status, order_status ? "-" : c->order.lifetime == lifetime ? "match" : "mismatch");
+    }
+}
 static int vulkan_create(const MagRenderHostOwner *host,uint64_t known,uint64_t enabled,mag_native_device **out) {
     if (!host || !out || host->backend!=MAG_RENDER_HOST_VULKAN) return MAG_NATIVE_INVALID;
     *out=NULL;int status=host->retain(host->userdata,host->lifetime);
@@ -769,23 +806,7 @@ static int vulkan_create(const MagRenderHostOwner *host,uint64_t known,uint64_t 
     lookup_configure(c);
     c->known_features=known;c->enabled_features=enabled;
     { const char *memory=getenv("MAG_RENDER_GPU_MEMORY_REPORT"); c->memory_report_every=memory&&!strcmp(memory,"0")?0u:120u; }
-    /* Opt-in (MAG_RENDER_VULKAN_RESERVED_COMMIT=1) while it is measured:
-     * otherwise reservations stay UNSUPPORTED and the reserved-order commit
-     * falls back to the synchronous one, as before. */
-    const char *reserved = getenv("MAG_RENDER_VULKAN_RESERVED_COMMIT");
-    if (reserved && !strcmp(reserved, "1")) {
-        /* Requested: say once per device whether the host's order was obtained, so
-         * a run can tell an unresolved provider from a refused or mismatched one. */
-        int order_status = -2;
-        if (mag_render_host_vulkan_queue_order) {
-            c->order = (MagRenderVulkanQueueOrder){.abi_version = MAG_RENDER_HOST_QUEUE_ORDER_ABI, .struct_size = sizeof(c->order)};
-            order_status = mag_render_host_vulkan_queue_order(&c->order);
-            c->order_ok = order_status == 0 && c->order.lifetime == host->lifetime && c->order.reserve && c->order.submit;
-        }
-        fprintf(stderr, "[mag native vulkan] reserved queue order %s: provider=%s status=%d lifetime=%s\n",
-                c->order_ok ? "on" : "unavailable", mag_render_host_vulkan_queue_order ? "linked" : "unresolved",
-                order_status, order_status ? "-" : c->order.lifetime == host->lifetime ? "match" : "mismatch");
-    }
+    queue_order_configure(c, host->lifetime);
     { const char *resident=getenv("MAG_RENDER_VULKAN_RESIDENT_IMAGES"); c->resident_enabled=resident&&!strcmp(resident,"1");
       const char *report=getenv("MAG_RENDER_FIFO_TIMING"); c->resident_report=report&&!strcmp(report,"1"); }
     c->owner.host=*host;c->owner.device=(VkDevice)host->device;c->owner.queue=(VkQueue)host->queue;c->owner.queue_family=host->queue_family;

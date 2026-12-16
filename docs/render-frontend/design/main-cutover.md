@@ -188,6 +188,46 @@ The terminal (`crates/mag-render-adapter-scene/src/v212_stream_terminal.rs`) and
 I/O (`src/render_adapter/mag_render_terminal_io.cpp`, host table version 2) use the watch. Main's
 v1.0 terminal keeps the arm. No runtime change is needed.
 
+### The queue position on Vulkan: held from the arrival
+
+On Metal the reserved position is a command buffer enqueued at the boundary and committed later, so
+the GPU keeps the order and no CPU thread waits. Vulkan has no such slot: the runtime keeps the order
+on the CPU, holding every original queue submission after the position until the native batch is
+submitted. A hold that starts at the reservation, on the PPU thread at the submission, waits for the
+command consumer to reach the header, and a present or fence wait that comes first waits for the
+hold: PC arm B4 deadlocked this way. An empty Main therefore takes no native position, and the
+reservation-time hold (`MAG_RENDER_VULKAN_RESERVED_COMMIT=1`) stays an explicit switch that arm C
+must not use.
+
+The lab's Vulkan commit uses the runtime's version-2 queue order instead (tekulvw/ps3recomp#233,
+[native-queue-order-at-arrival.md](https://github.com/tekulvw/ps3recomp/blob/main/docs/native-queue-order-at-arrival.md)),
+behind its own switch, `MAG_RENDER_MAIN_ARRIVAL_COMMIT=1`:
+
+| Step | Thread | What happens |
+|---|---|---|
+| Owner create | PPU | the native Vulkan backend asks the host for its arrival order (`mag_render_host_vulkan_queue_order_arrival`); the host bridge requests the runtime's version 2 with a 250 ms hold deadline and adapts it to the backend's queue-order descriptor |
+| Reservation | PPU, at the submission | the backend validates the packet's imports under a lease of their own and asks the order for a position, which the bridge only names: nothing is held |
+| Watch armed | PPU, in the terminal, before the run can publish | the host terminal I/O hands the watch's cookie to Main (`armed`), which arms it for arrival (`arm_arrival`) |
+| Arrival | command consumer, before the header is decoded | the runtime puts every earlier original submission on the queue and starts the hold; then the *arrived* report checks the inherited state, takes the hold (`take_arrival`) and binds its token to the named position, and commits the packet |
+| Submission | native worker, without the lease | the worker encodes the batch and the backend submits it through the order; the bridge passes it to the runtime's `submit` with the bound token, so it reaches the queue exactly at the arrival, before the held work |
+
+Every other outcome leaves no hold:
+- a watch that does not arrive starts none;
+- an arrival whose inherited state differs, or whose position could not be armed, declines without
+  taking the hold, and the runtime abandons a hold not taken when the report returns;
+- a position released unencoded abandons its bound hold;
+- a run that does not publish disarms its cookie (`take_arrival` before the report).
+
+A hold that outlives its 250 ms deadline is ended by the first thread that would wait for it. The
+held work then reaches the queue in order, and the batch is refused as expired (the backend reports
+a definite refusal, not a device loss, so the position completes declined). The runtime then
+refuses queue-order reservations for the rest of that owner lifetime: only reservations latch, and
+the owner itself is not marked failed. Submitting a finished batch inline at the arrival, with no
+hold, is future work in the runtime's design.
+
+The native change is small: the backend looks up the arrival order first, and treats an expired
+submission as a refusal. The positioned commit path, the worker and Metal are unchanged.
+
 ### The inherited state: planned early, checked at the boundary
 
 The packet starts from the pipeline state and texture units in force where the run's stream
@@ -311,7 +351,8 @@ A stage becomes a lab default only after its exit holds, and a player default on
      snapshot read of every span, and native residency keys, so a packet need not carry every
      image's bytes.
 4. **Game-side worker owner.** Create the scene worker on the borrowed Vulkan device, reserve and
-   commit, and drain receipts off the FIFO thread.
+   commit, and drain receipts off the FIFO thread. On Vulkan the commit holds the queue only from
+   the watch's arrival ("The queue position on Vulkan").
 5. **The host terminal.** A 2.12 stream terminal writer from the recorded contract, over the host
    terminal I/O table (#499) built into the adapter, with the ring watch's *arrived* report
    committing the reserved position ("The ring position").

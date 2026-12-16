@@ -204,6 +204,8 @@ MagRenderV212StreamResult mag_render_terminal_io_run_v212(const MagRenderTermina
                                                           bool* report_pending) noexcept {
     calls.push_back("terminal");
     last_binding = b; last_input = input;
+    // The watch is armed (cookie 88) before the run can publish, so before any report.
+    if (b.armed) b.armed(b.consume_userdata, 88);
     if (report_before) b.watched(b.consume_userdata, nullptr, report_status);
     MagRenderV212StreamResult r{};
     r.status = terminal_status;
@@ -375,6 +377,26 @@ extern "C" uint32_t mag_render_adapter_v212_main_release(uint64_t handle) {
     calls.push_back("release:" + std::to_string(handle));
     return 1;
 }
+/* The host bridge's arrival order, at link time: whether the native backend took it, and the
+ * runtime's scripted answers to arm and take. */
+static int arrival_active = 0, arrival_arm_status = 0, arrival_take_status = 0;
+extern "C" int mag_render_frontend_arrival_active(void) { return arrival_active; }
+extern "C" int mag_render_frontend_arrival_arm(uint64_t cookie) {
+    calls.push_back("arrival-arm:" + std::to_string(cookie));
+    return arrival_arm_status;
+}
+extern "C" int mag_render_frontend_arrival_take(uint64_t cookie) {
+    calls.push_back("arrival-take:" + std::to_string(cookie));
+    return arrival_take_status;
+}
+extern "C" int mag_render_frontend_arrival_disarm(uint64_t cookie) {
+    calls.push_back("arrival-disarm:" + std::to_string(cookie));
+    return -3;
+}
+static size_t at(const std::string& call) {
+    for (size_t i = 0; i < calls.size(); ++i) if (calls[i] == call) return i;
+    return calls.size();
+}
 MagRenderMainOutcome MagRenderMainOwner::commit(uint64_t ticket, const MagRenderScenePacketV3Desc* packet,
                                                 MagRenderClientReceipt*) noexcept {
     calls.push_back("owner-commit:" + std::to_string(ticket));
@@ -458,7 +480,9 @@ int main(int argc, char** argv) {
     } else if (scenario == "native-owner-env") {
         const char* value = std::getenv("PS3RECOMP_RSX_NATIVE_OWNER");
         const char* order = std::getenv("MAG_RENDER_VULKAN_RESERVED_COMMIT");
-        std::fprintf(stderr, "native-owner=%s reserved-commit=%s\n", value ? value : "(unset)", order ? order : "(unset)");
+        const char* arrival = std::getenv("MAG_RENDER_MAIN_ARRIVAL_COMMIT");
+        std::fprintf(stderr, "native-owner=%s reserved-commit=%s arrival-commit=%s\n", value ? value : "(unset)",
+                     order ? order : "(unset)", arrival ? arrival : "(unset)");
 #ifndef OWN
     } else if (scenario == "compiled-out") {
         build();
@@ -620,6 +644,9 @@ int main(int argc, char** argv) {
         const auto s = mag_render_main_submission_stats();
         CHECK(s.owned == 1 && s.commits == 1 && s.packets_prepared == 1 && s.packet_codes[0] == 1);
         CHECK(s.position_declines == 0 && s.packets_released == 0 && s.watch_arrived == 2);
+        // Without the arrival order nothing is armed or taken.
+        CHECK(!contains("arrival-arm:88") && !contains("arrival-take:88") && !last_binding.armed);
+        CHECK(s.arrival_armed + s.arrival_arm_refused + s.arrival_taken + s.arrival_take_refused == 0);
         // The late report reads the boundary too, but its position is gone: no VM, no comparison.
         CHECK(s.boundary_snapshots == 2 && s.boundary_same == 0 && s.predictions_missing == 1);
         CHECK(s.inherited_mismatch == 0 && s.inherited_unreadable == 0);
@@ -733,6 +760,79 @@ int main(int argc, char** argv) {
         }
         const auto s = mag_render_main_submission_stats();
         CHECK(s.import_reserve_refused == 20 && s.last_owner_detail == -2);
+    } else if (scenario == "packet-arrival-commit") {
+        // The arrival order: the watch's cookie is armed before the run publishes, and the arrived
+        // report takes the hold started there before it commits into the position.
+        arrival_active = 1;
+        build();
+        CHECK(armed_submit());
+        CHECK(last_binding.armed != nullptr);
+        CHECK(at("reserve-imported") < at("arrival-arm:88") && at("arrival-arm:88") < at("verify:77"));
+        CHECK(at("verify:77") < at("arrival-take:88") && at("arrival-take:88") < at("owner-commit:31"));
+        CHECK(occurrences("arrival-take:88") == 1 && occurrences("owner-commit:31") == 1);
+        CHECK(!contains("decline:31") && !contains("arrival-disarm:88"));
+        // A later report finds the position resolved: nothing is taken again.
+        report_now(RSX_NATIVE_WATCH_ARRIVED);
+        CHECK(occurrences("arrival-take:88") == 1);
+        const auto s = mag_render_main_submission_stats();
+        CHECK(s.arrival_armed == 1 && s.arrival_taken == 1 && s.commits == 1);
+        CHECK(s.arrival_arm_refused + s.arrival_take_refused + s.arrival_unarmed + s.arrival_disarmed == 0);
+    } else if (scenario == "packet-arrival-refused") {
+        // A hold the runtime did not start (busy, failed, expired latch): no commit, declined.
+        arrival_active = 1;
+        arrival_take_status = -6;
+        build();
+        CHECK(armed_submit());
+        CHECK(contains("arrival-take:88") && !contains("owner-commit:31") && occurrences("decline:31") == 1);
+        // A watch whose cookie could not be armed is never committed (its batch would have no
+        // place): declined at arrival without a take.
+        arrival_take_status = 0;
+        arrival_arm_status = -2;
+        calls.clear();
+        build();
+        CHECK(armed_submit());
+        CHECK(contains("arrival-arm:88") && !contains("arrival-take:88") && !contains("owner-commit:31"));
+        CHECK(occurrences("decline:31") == 1);
+        const auto s = mag_render_main_submission_stats();
+        CHECK(s.arrival_armed == 1 && s.arrival_arm_refused == 1 && s.arrival_take_refused == 1);
+        CHECK(s.arrival_unarmed == 1 && s.arrival_taken == 0 && s.commits == 0 && s.position_declines == 2);
+        CHECK(s.last_arrival_status == -2);
+    } else if (scenario == "packet-arrival-not-arrived") {
+        // Any other report, or an arrival whose boundary differs, declines without a take: the
+        // runtime starts no hold for those, or abandons the one it started.
+        arrival_active = 1;
+        for (int status : {RSX_NATIVE_WATCH_MISMATCH, RSX_NATIVE_WATCH_SKIPPED, RSX_NATIVE_WATCH_EXPIRED,
+                           RSX_NATIVE_WATCH_VM_RETIRED}) {
+            report_status = status;
+            build();
+            CHECK(armed_submit());
+        }
+        report_status = RSX_NATIVE_WATCH_ARRIVED;
+        verify_code = MAG_RENDER_V212_MAIN_INHERITED_MISMATCH;
+        build();
+        CHECK(armed_submit());
+        CHECK(occurrences("arrival-arm:88") == 5 && !contains("arrival-take:88") && !contains("owner-commit:31"));
+        CHECK(occurrences("decline:31") == 5 && !contains("arrival-disarm:88"));
+        const auto s = mag_render_main_submission_stats();
+        CHECK(s.arrival_armed == 5 && s.arrival_taken == 0 && s.arrival_take_refused == 0 && s.commits == 0);
+    } else if (scenario == "packet-arrival-cancelled") {
+        // A run that does not publish cancels its watch: the armed cookie is disarmed and the
+        // position abandoned, before the original runs.
+        arrival_active = 1;
+        report_before = 0;
+        terminal_status = MAG_RENDER_TERMINAL_DECLINED;
+        build();
+        CHECK(!armed_submit());
+        CHECK(contains("arrival-arm:88") && at("arrival-disarm:88") < at("abandon:31"));
+        CHECK(!contains("arrival-take:88") && !contains("owner-commit:31"));
+        // A report already made or still running (its cancel refused) is left to the report.
+        calls.clear();
+        pending_override = 1;
+        build();
+        CHECK(!armed_submit());
+        CHECK(!contains("arrival-disarm:88") && !contains("abandon:31"));
+        const auto s = mag_render_main_submission_stats();
+        CHECK(s.arrival_armed == 2 && s.arrival_disarmed == 1 && s.position_abandons == 1);
     } else if (scenario == "packet-commit-refused") {
         build();
         commit_status = MagRenderMainStatus::Refused;
@@ -901,6 +1001,7 @@ class MainSubmission(unittest.TestCase):
         env = {key: value for key, value in os.environ.items()
                if key not in ('MAG_RENDER_MAIN_CUTOVER', 'MAG_RENDER_ADAPTER_SEAM_TRACE', 'PREPARE_CODE',
                               'PS3RECOMP_RSX_NATIVE_OWNER', 'MAG_RENDER_VULKAN_RESERVED_COMMIT',
+                              'MAG_RENDER_MAIN_ARRIVAL_COMMIT',
                               'MAG_RENDER_MAIN_CUTOVER_ARM', 'MAG_RENDER_ADAPTER_SEAM_TRACE_ARM')}
         # The cutover owns only while its arm file exists.
         arm = self.tmp / 'cutover-armed'
@@ -972,16 +1073,20 @@ class MainSubmission(unittest.TestCase):
     def test_the_cutover_selects_the_native_owner_in_owned_builds_only(self):
         def switches(binary, cutover, **preset):
             return self.run_scenario(binary, 'native-owner-env', cutover=cutover, extra=preset).strip()
-        # The native owner only: the Vulkan reserved order stays an explicit opt-in (a held
-        # position can deadlock a present on Vulkan, PC arm B4).
-        owner = 'native-owner=1 reserved-commit=(unset)'
+        # The native owner only: the Vulkan queue orders stay explicit opt-ins (a position held
+        # from reservation can deadlock a present on Vulkan, PC arm B4; the arrival order is a lab
+        # switch of its own).
+        owner = 'native-owner=1 reserved-commit=(unset) arrival-commit=(unset)'
         self.assertEqual(switches('own', True), owner)
         self.assertEqual(switches('packet', True), owner)
         # An explicit value wins.
-        self.assertEqual(switches('own', True, PS3RECOMP_RSX_NATIVE_OWNER='0'), 'native-owner=0 reserved-commit=(unset)')
+        self.assertEqual(switches('own', True, PS3RECOMP_RSX_NATIVE_OWNER='0'),
+                         'native-owner=0 reserved-commit=(unset) arrival-commit=(unset)')
         self.assertEqual(switches('packet', True, MAG_RENDER_VULKAN_RESERVED_COMMIT='1'),
-                         'native-owner=1 reserved-commit=1')
-        unset = 'native-owner=(unset) reserved-commit=(unset)'
+                         'native-owner=1 reserved-commit=1 arrival-commit=(unset)')
+        self.assertEqual(switches('packet', True, MAG_RENDER_MAIN_ARRIVAL_COMMIT='1'),
+                         'native-owner=1 reserved-commit=(unset) arrival-commit=1')
+        unset = 'native-owner=(unset) reserved-commit=(unset) arrival-commit=(unset)'
         self.assertEqual(switches('own', False), unset)
         self.assertEqual(switches('observe', True), unset)
 
@@ -995,7 +1100,8 @@ class MainSubmission(unittest.TestCase):
         # The first eight, then 16: bounded.
         self.assertEqual([line.split()[3] for line in refused], [f'count={n}' for n in (1, 2, 3, 4, 5, 6, 7, 8, 16)])
         self.assertTrue(all(' status=12 detail=-2 ' in line for line in refused), refused)
-        self.assertEqual(sum('needs MAG_RENDER_VULKAN_RESERVED_COMMIT=1' in line for line in lines), 1)
+        self.assertEqual(sum('needs MAG_RENDER_MAIN_ARRIVAL_COMMIT=1' in line for line in lines), 1)
+        self.assertTrue(all(' MAG_RENDER_MAIN_ARRIVAL_COMMIT=(unset)' in line for line in refused), refused)
 
     def test_a_declined_window_keeps_every_owned_run_of_the_own_build(self):
         # The packet build with every window declined (28: a setup 2.12 was not observed with)
@@ -1026,6 +1132,12 @@ class MainSubmission(unittest.TestCase):
     def test_the_inherited_state_is_predicted_and_confirmed_at_the_boundary(self):
         self.run_scenario('packet', 'packet-prediction')
         self.run_scenario('packet', 'packet-inherited-mismatch')
+
+    def test_the_arrival_order_commits_only_into_a_hold_taken_at_arrival(self):
+        for name in ('packet-arrival-commit', 'packet-arrival-refused', 'packet-arrival-not-arrived',
+                     'packet-arrival-cancelled'):
+            with self.subTest(scenario=name):
+                self.run_scenario('packet', name)
 
     def test_any_other_report_or_decline_leaves_the_empty_main(self):
         for name in ('packet-not-arrived', 'packet-declined', 'packet-import-refused', 'packet-commit-refused',

@@ -265,6 +265,21 @@ int mag_render_host_vulkan_queue_order(MagRenderVulkanQueueOrder *out) {
     if (!status) memcpy(out, &order, sizeof(order));
     return status;
 }
+#ifdef RSX_NATIVE_QUEUE_ORDER_V2_ABI
+/* The runtime's version-2 order, which the host bridge's arrival order adapts
+ * (tests/test_render_arrival_order.py drives it): its public twin's layout. */
+_Static_assert(MAG_RENDER_HOST_QUEUE_ORDER_V2_ABI == RSX_NATIVE_QUEUE_ORDER_V2_ABI, "queue order v2 ABI");
+_Static_assert(MAG_RENDER_HOST_QUEUE_ORDER_EXPIRED == RSX_NATIVE_QUEUE_ORDER_EXPIRED, "expired status");
+_Static_assert(sizeof(MagRenderVulkanQueueOrderV2) == sizeof(rsx_native_queue_order_v2), "queue order v2 layout");
+_Static_assert(offsetof(MagRenderVulkanQueueOrderV2, base) == offsetof(rsx_native_queue_order_v2, base), "v2 base");
+_Static_assert(offsetof(MagRenderVulkanQueueOrderV2, hold_timeout_ms) ==
+               offsetof(rsx_native_queue_order_v2, hold_timeout_ms), "v2 timeout");
+_Static_assert(offsetof(MagRenderVulkanQueueOrderV2, arm_arrival) == offsetof(rsx_native_queue_order_v2, arm_arrival),
+               "v2 arm");
+_Static_assert(offsetof(MagRenderVulkanQueueOrderV2, take_arrival) ==
+               offsetof(rsx_native_queue_order_v2, take_arrival), "v2 take");
+_Static_assert(offsetof(MagRenderVulkanQueueOrderV2, stats) == offsetof(rsx_native_queue_order_v2, stats), "v2 stats");
+#endif
 /* An original-engine colour target the native side may import, and its
  * centre pixel (R,G,B,A bytes) read back through the engine. */
 static uint32_t native_scene_target;

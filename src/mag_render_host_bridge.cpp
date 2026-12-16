@@ -10,7 +10,10 @@
 #define MAG_HOST_VULKAN 1
 #endif
 #include <cstddef>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <mutex>
 #if defined(__APPLE__)
 #include "rsx_metal_backend.h"
 #elif defined(MAG_HOST_D3D12)
@@ -159,6 +162,245 @@ extern "C" int mag_render_host_vulkan_queue_order(MagRenderVulkanQueueOrder *out
     return -2;
 #endif
 }
+#if defined(MAG_HOST_VULKAN) && defined(RSX_NATIVE_QUEUE_ORDER_V2_ABI)
+/* The arrival order (see the header). The native backend holds one reservation at a time, so
+ * there is one named position: reserve names it (no hold), the ARRIVED report binds the hold token
+ * the runtime started there, and submit hands the batch to the runtime with that token, or
+ * abandons it. A position with no bound token was never placed: its batch is refused as expired. */
+namespace {
+constexpr uint32_t kArrivalHoldMs = 250;
+struct Arrival {
+    std::mutex mutex;
+    MagRenderVulkanQueueOrderV2 order{};
+    bool on{}, position{};
+    uint64_t name{}, next_name{}, token{};
+    MagRenderArrivalStats stats{};
+};
+Arrival& arrival() {
+    static Arrival state;
+    return state;
+}
+void arrival_count(uint64_t& value) {
+    if (value != UINT64_MAX) ++value;
+}
+/* A bounded log: the first eight of each event, then powers of two. */
+void arrival_report(const char* what, uint64_t count, int status) {
+    if (count <= 8 || !(count & (count - 1)))
+        std::fprintf(stderr, "[mag-render-arrival] %s: count=%llu status=%d\n", what, (unsigned long long)count,
+                     status);
+}
+int arrival_reserve(void* user, uint64_t life, uint64_t* name) {
+    if (!user || !name) return -1;
+    *name = 0;
+    Arrival& a = *static_cast<Arrival*>(user);
+    std::lock_guard lock(a.mutex);
+    if (!a.on || life != a.order.base.lifetime) return -3;
+    if (a.position) return -4;
+    a.position = true;
+    a.token = 0;
+    if (!++a.next_name) ++a.next_name;
+    a.name = a.next_name;
+    *name = a.name;
+    arrival_count(a.stats.reservations);
+    return 0;
+}
+int arrival_submit(void* user, uint64_t life, uint64_t name, const void* info, void* fence) {
+    if (!user) return -1;
+    Arrival& a = *static_cast<Arrival*>(user);
+    MagRenderVulkanQueueOrder base{};
+    uint64_t token = 0;
+    {
+        std::lock_guard lock(a.mutex);
+        if (!a.on || life != a.order.base.lifetime || !a.position || !name || name != a.name) return -3;
+        a.position = false;
+        token = a.token;
+        a.token = 0;
+        base = a.order.base;
+        if (!token) {
+            // Never placed: an abandon releases nothing; a batch has no place in the order.
+            if (!info) {
+                arrival_count(a.stats.abandoned);
+                return 0;
+            }
+            arrival_count(a.stats.unbound);
+            a.stats.last_status = MAG_RENDER_HOST_QUEUE_ORDER_EXPIRED;
+            arrival_report("batch without an arrival, not submitted", a.stats.unbound, -5);
+            return MAG_RENDER_HOST_QUEUE_ORDER_EXPIRED;
+        }
+    }
+    // Outside the lock: the runtime's submit takes its queue lock and never waits for the host.
+    const int status = base.submit(base.userdata, base.lifetime, token, info, fence);
+    std::lock_guard lock(a.mutex);
+    a.stats.last_status = status;
+    if (!info)
+        arrival_count(a.stats.abandoned);
+    else if (status == MAG_RENDER_HOST_QUEUE_ORDER_EXPIRED) {
+        arrival_count(a.stats.expired);
+        arrival_report("hold expired, batch not submitted", a.stats.expired, status);
+    } else
+        arrival_count(a.stats.submitted);
+    return status;
+}
+/* Adopts the runtime's version-2 order and fills the native backend's descriptor. */
+int arrival_adopt(const MagRenderVulkanQueueOrderV2& order, MagRenderVulkanQueueOrder* out) {
+    if (!order.base.lifetime || !order.base.submit || !order.arm_arrival || !order.take_arrival) return -1;
+    Arrival& a = arrival();
+    std::lock_guard lock(a.mutex);
+    // A position of an earlier owner lifetime died with it (its token too).
+    if (a.on && a.order.base.lifetime != order.base.lifetime) {
+        a.position = false;
+        a.token = 0;
+    }
+    a.order = order;
+    a.on = true;
+    a.stats.active = 1;
+    a.stats.hold_timeout_ms = order.hold_timeout_ms;
+    arrival_count(a.stats.adopted);
+    *out = MagRenderVulkanQueueOrder{};
+    out->abi_version = MAG_RENDER_HOST_QUEUE_ORDER_ABI;
+    out->struct_size = sizeof(*out);
+    out->lifetime = order.base.lifetime;
+    out->userdata = &a;
+    out->reserve = arrival_reserve;
+    out->submit = arrival_submit;
+    return 0;
+}
+bool arrival_order(MagRenderVulkanQueueOrderV2* out) {
+    Arrival& a = arrival();
+    std::lock_guard lock(a.mutex);
+    if (!a.on) return false;
+    *out = a.order;
+    return true;
+}
+}  // namespace
+
+extern "C" int mag_render_host_vulkan_queue_order_arrival(MagRenderVulkanQueueOrder *out) {
+    if (!out || out->abi_version != MAG_RENDER_HOST_QUEUE_ORDER_ABI || out->struct_size != sizeof(*out))
+        return -1;
+    const char* requested = std::getenv("MAG_RENDER_MAIN_ARRIVAL_COMMIT");
+    if (!requested || std::strcmp(requested, "1") != 0) return -2;
+    static_assert(MAG_RENDER_HOST_QUEUE_ORDER_V2_ABI == RSX_NATIVE_QUEUE_ORDER_V2_ABI);
+    static_assert(MAG_RENDER_HOST_QUEUE_ORDER_EXPIRED == RSX_NATIVE_QUEUE_ORDER_EXPIRED);
+    static_assert(sizeof(MagRenderVulkanQueueOrderV2) == sizeof(rsx_native_queue_order_v2));
+    static_assert(offsetof(MagRenderVulkanQueueOrderV2, base) == offsetof(rsx_native_queue_order_v2, base));
+    static_assert(offsetof(MagRenderVulkanQueueOrderV2, hold_timeout_ms) ==
+                  offsetof(rsx_native_queue_order_v2, hold_timeout_ms));
+    static_assert(offsetof(MagRenderVulkanQueueOrderV2, arm_arrival) == offsetof(rsx_native_queue_order_v2, arm_arrival));
+    static_assert(offsetof(MagRenderVulkanQueueOrderV2, take_arrival) ==
+                  offsetof(rsx_native_queue_order_v2, take_arrival));
+    static_assert(offsetof(MagRenderVulkanQueueOrderV2, stats) == offsetof(rsx_native_queue_order_v2, stats));
+    rsx_native_queue_order_v2 order = {};
+    order.abi_version = RSX_NATIVE_QUEUE_ORDER_V2_ABI;
+    order.struct_size = sizeof(order);
+    order.hold_timeout_ms = kArrivalHoldMs;
+    const int status = rsx_vulkan_backend_queue_order_v2(&order);
+    if (status) {
+        std::fprintf(stderr, "[mag-render-arrival] the runtime refused its version-2 queue order: status=%d\n", status);
+        return status;
+    }
+    MagRenderVulkanQueueOrderV2 adopted;
+    std::memcpy(&adopted, &order, sizeof(adopted));
+    return arrival_adopt(adopted, out);
+}
+extern "C" int mag_render_frontend_arrival_active(void) {
+    MagRenderVulkanQueueOrderV2 order;
+    return arrival_order(&order) ? 1 : 0;
+}
+extern "C" int mag_render_frontend_arrival_arm(uint64_t cookie) {
+    MagRenderVulkanQueueOrderV2 order;
+    if (!arrival_order(&order)) return -2;
+    const int status = order.arm_arrival(order.base.userdata, order.base.lifetime, cookie);
+    Arrival& a = arrival();
+    std::lock_guard lock(a.mutex);
+    if (status) {
+        arrival_count(a.stats.arm_refused);
+        a.stats.last_status = status;
+        arrival_report("arm refused", a.stats.arm_refused, status);
+    } else
+        arrival_count(a.stats.arms);
+    return status;
+}
+extern "C" int mag_render_frontend_arrival_take(uint64_t cookie) {
+    MagRenderVulkanQueueOrderV2 order;
+    if (!arrival_order(&order)) return -2;
+    Arrival& a = arrival();
+    {
+        // No position waiting: leave the hold untaken (the runtime abandons it).
+        std::lock_guard lock(a.mutex);
+        if (!a.position || a.token) {
+            arrival_count(a.stats.take_refused);
+            a.stats.last_status = -3;
+            return -3;
+        }
+    }
+    uint64_t token = 0;
+    int status = order.take_arrival(order.base.userdata, order.base.lifetime, cookie, &token);
+    if (!status && !token) status = -6;
+    {
+        std::lock_guard lock(a.mutex);
+        if (status) {
+            arrival_count(a.stats.take_refused);
+            a.stats.last_status = status;
+            arrival_report("arrival hold refused", a.stats.take_refused, status);
+            return status;
+        }
+        if (a.on && a.position && !a.token && a.order.base.lifetime == order.base.lifetime) {
+            a.token = token;
+            arrival_count(a.stats.bound);
+            return 0;
+        }
+        arrival_count(a.stats.lost);
+    }
+    // The position went away meanwhile: release the hold at once.
+    (void)order.base.submit(order.base.userdata, order.base.lifetime, token, nullptr, nullptr);
+    return -3;
+}
+extern "C" int mag_render_frontend_arrival_disarm(uint64_t cookie) {
+    MagRenderVulkanQueueOrderV2 order;
+    if (!arrival_order(&order)) return -2;
+    uint64_t token = 0;
+    const int status = order.take_arrival(order.base.userdata, order.base.lifetime, cookie, &token);
+    if (!status && token) (void)order.base.submit(order.base.userdata, order.base.lifetime, token, nullptr, nullptr);
+    Arrival& a = arrival();
+    std::lock_guard lock(a.mutex);
+    arrival_count(a.stats.disarmed);
+    return status;
+}
+extern "C" int mag_render_frontend_arrival_stats(MagRenderArrivalStats *out) {
+    if (!out || out->abi_version != MAG_RENDER_ARRIVAL_STATS_ABI || out->struct_size != sizeof(*out)) return -1;
+    Arrival& a = arrival();
+    std::lock_guard lock(a.mutex);
+    *out = a.stats;
+    out->abi_version = MAG_RENDER_ARRIVAL_STATS_ABI;
+    out->struct_size = sizeof(*out);
+    return 0;
+}
+#else
+/* No version-2 Vulkan queue order on this host or runtime: the arrival order is never offered. */
+extern "C" int mag_render_host_vulkan_queue_order_arrival(MagRenderVulkanQueueOrder *out) {
+    if (!out || out->abi_version != MAG_RENDER_HOST_QUEUE_ORDER_ABI || out->struct_size != sizeof(*out))
+        return -1;
+    const char* requested = std::getenv("MAG_RENDER_MAIN_ARRIVAL_COMMIT");
+    static bool reported = false;
+    if (requested && std::strcmp(requested, "1") == 0 && !reported) {
+        reported = true;
+        std::fprintf(stderr, "[mag-render-arrival] MAG_RENDER_MAIN_ARRIVAL_COMMIT=1 has no effect: this host or "
+                             "runtime has no version-2 Vulkan queue order\n");
+    }
+    return -2;
+}
+extern "C" int mag_render_frontend_arrival_active(void) { return 0; }
+extern "C" int mag_render_frontend_arrival_arm(uint64_t) { return -2; }
+extern "C" int mag_render_frontend_arrival_take(uint64_t) { return -2; }
+extern "C" int mag_render_frontend_arrival_disarm(uint64_t) { return -2; }
+extern "C" int mag_render_frontend_arrival_stats(MagRenderArrivalStats *out) {
+    if (!out || out->abi_version != MAG_RENDER_ARRIVAL_STATS_ABI || out->struct_size != sizeof(*out)) return -1;
+    *out = MagRenderArrivalStats{};
+    out->abi_version = MAG_RENDER_ARRIVAL_STATS_ABI;
+    out->struct_size = sizeof(*out);
+    return 0;
+}
+#endif
 extern "C" int mag_render_frontend_borrow_image(uint64_t life, uint32_t surface, MagRenderHostImage *out) {
     if (!out || out->abi_version != MAG_RENDER_HOST_IMAGE_ABI || out->struct_size != sizeof(*out))
         return -1;

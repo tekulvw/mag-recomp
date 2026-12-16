@@ -76,6 +76,7 @@ static frontend_vk *context(void){
 #include "test_vulkan_lookup_cpu.inc"
 #include "test_vulkan_buffer_reuse_cpu.inc"
 #include "test_vulkan_occlusion_cpu.inc"
+#include "test_vulkan_arrival_order_cpu.inc"
 int main(void){
     test_vulkan_lookup_cpu();
     for(unsigned indexed=0;indexed<2;++indexed){
@@ -130,5 +131,5 @@ int main(void){
     slot_release(c,&c->slots[0]);assert(destroyed_views==before_views+2);
     /* The table's scene entries report refusals (vk_refusal_end) around the encoders. */
     assert(operations.submit_scene_v4==reported_submit_scene_v4);
-    assert(operations.submit_scene_v3==reported_submit_scene_v3);test_vulkan_occlusion_cpu(c);test_vulkan_import_cpu(c);assert(!mag_native_sampler_registry_close(&c->samplers));free(c);puts("PASS VulkanV3 CPU command/lease fixture; no GPU driver calls");return 0;
+    assert(operations.submit_scene_v3==reported_submit_scene_v3);test_vulkan_occlusion_cpu(c);test_vulkan_import_cpu(c);test_vulkan_arrival_order_cpu(c);assert(!mag_native_sampler_registry_close(&c->samplers));free(c);puts("PASS VulkanV3 CPU command/lease fixture; no GPU driver calls");return 0;
 }
