@@ -542,7 +542,8 @@ Found in the lifted PPU code and the ELF's TOC slots. "Strong" and "inferred" ar
 - When the counts are written after GPU completion, the owned run's terminal chunk must not also
   carry the pair. The RSX would complete *B* when its consumer passed the terminal, before the
   per-item records are in place. The 2.12 stream terminal
-  (`crates/mag-render-adapter-scene/src/v212_stream_terminal.rs`) still writes the pair for Depth.
+  (`crates/mag-render-adapter-scene/src/v212_stream_terminal.rs`) leaves it out when told to
+  (`DepthPair::ReportWriter`, "Depth's final pair with a native report writer").
 
 `crates/mag-render-adapter-scene/src/v212_depth_reports.rs` implements the plan, the query table
 and these writes, off by default and with no caller yet.
@@ -791,13 +792,15 @@ Main's command content around the calls, as far as it bears on the setup (all 48
   start-of-walk state (v1.0's `MAIN_DEFAULTS` with depth bounds on);
 - the group transitions write v1.0's values, except the depth-bounds range, which is
   `[0.55, 1.0]` instead of v1.0's `[0.46, 1.0]`;
-- after the last group: the auxiliary call and the auxiliary records, the restore call, the
-  *set reference* command and the report pair, the restore call again, the terminal render state,
-  and the nine end-of-Main calls in v1.0's order, with two vertex-array resets between them.
+- after the last group: the auxiliary call and the auxiliary records, the restore call (in
+  Domination followed by one more item), the *set reference* command and the report pair, the
+  restore call again, the blended and terminal render state, and the nine end-of-Main calls in
+  v1.0's order, each group after a vertex-array reset ("Main's closing state").
 
 A replacement that skips Main must account for the nine end-of-Main calls and the restore call:
-they run work the job does not see (the banks are read by the RSX). The 2.12 stream terminal calls
-none of them yet ("What a skipped run must still produce").
+they run work the job does not see (the banks are read by the RSX). The 2.12 stream terminal
+writes them, with the register writes around them, when its caller passes the banks ("Main's
+closing state").
 
 ### Differences from v1.0
 
@@ -831,9 +834,9 @@ have consumers:
     every per-item record ("What a native Depth must do with the reports");
   - for Main, its *set reference* command, if it also takes the counter value ("Readers of the
     other effects");
-  - for Main, whatever its setup-bank calls do for later work: the restore bank and the nine
-    end-of-Main banks ("Main's setup on 2.12"). What they hold is not established; the owned
-    Main's terminal calls none of them.
+  - for Main, its closing state: the restore bank, the nine end-of-Main banks and the register
+    writes around them ("Main's closing state" below). What the banks hold is not established,
+    but where and in which order Main calls them is, in every recorded run.
 - **Read by code other than the RSX:**
   - the fence slot (put | 2), read by the next writers;
   - the epoch word and the writer-state record. The next run's root input carries the same epoch,
@@ -846,6 +849,89 @@ have consumers:
 - **Pool and list state.** If the skipped run creates no children, the pool count and the list
   position stay where the previous run left them. The later runs continue from there. That is
   consistent, because they read both atomically.
+
+#### Main's closing state
+
+After its last draw, Main leaves the RSX in a fixed state for the work after it. In all 48 recorded
+Main runs (24 Training, 24 Domination), the 113 words from the *set reference* command to the last
+bank call are the same, apart from the reference value, the report indices and the bank offsets,
+which change per update. A restore call comes before them in every run: in Training directly before
+the *set reference* command, in Domination before one more drawn item, whose own state writes
+(depth writes off, blending on) the closing state overwrites.
+
+An owned Main's stream carries this state after its opening marker, so after the native packet,
+in this order. Each register write is a one-value method command on subchannel 0 (RSX method
+numbers are the public NV4097 ones), except the blend factors, which are one two-value command. A
+bank call is the RSX's call command (offset | 2) to the bank's IO offset from the pass record's
+reference table ("Main's setup on 2.12"):
+
+| # | Command | Value |
+|---|---|---|
+| 1 | call | the restore bank (slot 7) |
+| 2 | `GET_REPORT` (`0x1800`) | type 1 at `16 × B` |
+| 3 | `GET_REPORT` | type 1 at `16 × A` |
+| 4 | texture unit 10 control 0 (`0x1B4C`) | 0 (off) |
+| 5 | polygon-offset fill (`0xA68`) | 0 (off) |
+| 6 | call | the restore bank again |
+| 7 | colour mask (`0x324`) | `0x00010101`: red, green and blue, no alpha |
+| 8 | colour masks of targets 1–3 (`0x370`) | `0xEEE0`: the same on each |
+| 9 | blend factors (`0x314`, `0x318`) | `0x03020302`, `0x03030303`: source alpha, one minus source alpha |
+| 10 | depth test (`0xA74`) | 1 (on) |
+| 11 | depth write (`0xA70`) | 0 (off) |
+| 12 | blending (`0x310`) | 1 (on) |
+| 13 | alpha test (`0x304`) | 0 (off) |
+| 14 | sRGB output (`0x1FEC`) | 0 (off) |
+| 15 | colour mask (`0x324`) | `0x01010101`: every channel |
+| 16 | colour masks of targets 1–3 (`0x370`) | `0xFFF0`: every channel |
+| 17 | depth write (`0xA70`) | 1 (on) |
+| 18 | blending (`0x310`) | 0 (off) |
+| 19 | texture unit 11 control 0 (`0x1B6C`) | 0 (off) |
+| 20 | texture unit 15 control 0 (`0x1BEC`) | 0 (off) |
+| 21 | the sixteen vertex-array formats (`0x1740 + 4i`, one command each) | 2: type float, size 0 (off) |
+| 22 | calls | the end-of-Main banks of slots 8, 9, 10 and 11 |
+| 23 | the sixteen vertex-array formats again | 2 |
+| 24 | calls | the end-of-Main banks of slots 12, 15, 16, 13 and 14 |
+
+The original's *set reference* command sits just before row 2. An owned Main leaves it out, with
+both counter additions ("Readers of the other effects"). Rows 7 to 13 are mostly overwritten by
+rows 15 to 18. They are kept because the blend factors, the depth test and the alpha test are not,
+and because the stream then matches the original's word for word.
+
+The calls that do not belong to the closing state are Main's own:
+
+- the three initial banks (slots 0–2) come at the start of the stream, before the first item, and
+  the group-13 bank (slot 3) at the group-13 transition, before that group's items, in every run;
+- the two group-15 banks (slots 4–5) and the auxiliary bank (slot 6) come at the group-15
+  transition. In Domination the last item is drawn after them. In Training no item is drawn after
+  them, but the auxiliary records follow: five calls to game-prepared lists, each after a
+  vertex-array reset;
+- every one of them is followed by a restore call and then, after Main's last draw, by rows 2 to
+  24, which call the restore bank again.
+
+So these banks set the state of Main's own draws, which the native packet replaces, and are not
+called by an owned Main. The recordings cannot show that the restore bank, rows 4 to 24 and the
+end-of-Main banks overwrite every register those banks or Main's draws set: the banks' contents are
+read by the RSX, not by the job. That is an assumption
+([../retail-v2.12.md](../retail-v2.12.md#assumptions-a-pc-run-could-overturn), items 18–20).
+
+The stream terminal writes this state when its caller passes the banks
+(`v212_stream_terminal::MainTail`, `MainTail::from_setup`; through the C ABI the flag
+`MAIN_TAIL` and `main_tail`, version 2). With the opening marker it is 464 bytes, in four
+128-byte chunks before the terminal chunk; a command is never split across chunks, and a wrap
+falls between whole commands.
+
+#### Depth's final pair with a native report writer
+
+An owned Depth whose reports come from native queries must not carry the pair in its terminal
+chunk ("What a native Depth must do with the reports"). With `DepthPair::ReportWriter` (C ABI flag
+`DEPTH_PAIR_BY_WRITER`), the terminal chunk is the no-operation and the closing marker only. The
+pair then becomes the host's obligation, for every published run:
+
+- exactly one of the report writer's writes (`DepthQueryTable::write_reports`: per-item records,
+  then *B*, then *A*) or its release (`DepthQueryTable::release_final_pair`) must run;
+- it must run whether the counts arrive, are lost or the packet fails, because Main's sort jobs
+  are held until *B*'s completion word is written, and Main's flush submission waits for them;
+- *B* must be completed only after every per-item record of the update.
 
 ## Feasibility of a native implementation
 

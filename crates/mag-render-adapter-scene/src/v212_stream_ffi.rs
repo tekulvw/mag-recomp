@@ -27,15 +27,16 @@ use crate::{
         TERMINAL_WAITING, TerminalHost, io_detail, versioned,
     },
     v212_stream_terminal::{
-        CounterAdd, Decline, DepthRecordUpdate, HandoffWatch, Outcome, ReadyCountStore, Refusal,
-        RootInput, RunKind, Step, StepError, StreamParameters, StreamTerminal, USER_BLOCK_BYTES,
-        Wait,
+        CounterAdd, Decline, DepthPair, DepthRecordUpdate, HandoffWatch, MainTail, Outcome,
+        ReadyCountStore, Refusal, RootInput, RunKind, Step, StepError, StreamParameters,
+        StreamTerminal, USER_BLOCK_BYTES, Wait,
     },
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-/// Version of [`V212StreamInput`].
-pub const V212_STREAM_INPUT_ABI: u32 = 1;
+/// Version of [`V212StreamInput`]. Version 2 added Main's closing banks
+/// ([`FLAG_MAIN_TAIL`], `main_tail`) and [`FLAG_DEPTH_PAIR_BY_WRITER`].
+pub const V212_STREAM_INPUT_ABI: u32 = 2;
 /// Version of [`V212RootInputView`].
 pub const V212_ROOT_INPUT_ABI: u32 = 1;
 
@@ -50,7 +51,17 @@ pub const FLAG_WATCH: u32 = 1;
 pub const FLAG_JOB_CHAIN_WAKE: u32 = 2;
 pub const FLAG_MAIN_COUNTERS: u32 = 4;
 pub const FLAG_DEPTH_RECORD: u32 = 8;
-const FLAGS: u32 = FLAG_WATCH | FLAG_JOB_CHAIN_WAKE | FLAG_MAIN_COUNTERS | FLAG_DEPTH_RECORD;
+/// Main: write its closing state with the banks in `main_tail`.
+pub const FLAG_MAIN_TAIL: u32 = 16;
+/// Depth: leave the final report pair to the native report writer
+/// ([`DepthPair::ReportWriter`]).
+pub const FLAG_DEPTH_PAIR_BY_WRITER: u32 = 32;
+const FLAGS: u32 = FLAG_WATCH
+    | FLAG_JOB_CHAIN_WAKE
+    | FLAG_MAIN_COUNTERS
+    | FLAG_DEPTH_RECORD
+    | FLAG_MAIN_TAIL
+    | FLAG_DEPTH_PAIR_BY_WRITER;
 
 /// Result details. 1–3 and the I/O details (32 + n) are those of
 /// [`crate::terminal_io_ffi::detail`].
@@ -78,8 +89,10 @@ pub mod detail {
 /// parameters [`StreamParameters`] names. Optional parts are used only when
 /// their flag is set: the ring watch (`max_flips`), the child-job wake (the
 /// ready-count byte's address, and its value, at most 255), Main's two counter
-/// additions (address, increment, twice; owned runs pass none) and Depth's
-/// record update (halfword, word).
+/// additions (address, increment, twice; owned runs pass none), Depth's
+/// record update (halfword, word) and Main's closing banks (IO offsets: the
+/// restore bank, pass `+0x208` slot 7, then the nine end-of-Main banks,
+/// slots 8 to 16). [`FLAG_DEPTH_PAIR_BY_WRITER`] has no field.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct V212StreamInput {
@@ -96,6 +109,7 @@ pub struct V212StreamInput {
     pub main_counters: [u32; 4],
     pub depth_record_halfword: u32,
     pub depth_record_word: u32,
+    pub main_tail: [u32; 10],
 }
 
 /// The outcome of one run. `next`, `epoch`, `put`, `wrapped` and
@@ -146,7 +160,7 @@ pub struct V212RootInputView {
 
 #[cfg(target_pointer_width = "64")]
 const _: () = {
-    assert!(size_of::<V212StreamInput>() == 144);
+    assert!(size_of::<V212StreamInput>() == 184);
     assert!(size_of::<V212StreamResult>() == 40);
     assert!(size_of::<V212RootInputView>() == 84);
 };
@@ -166,7 +180,8 @@ fn kind(value: u32) -> Option<RunKind> {
 /// outside the ring, offset range, fence slot, kind fields, chunk limit, wrap
 /// threshold, ring too small, state limit, watch flips, (15, no longer used:
 /// missing counters), unexpected counters, missing Depth record, unexpected
-/// Depth record, own fence.
+/// Depth record, own fence, closing bank, unexpected Main tail, unexpected
+/// Depth pair.
 pub fn refusal_code(refusal: Refusal) -> u32 {
     detail::REFUSAL
         + match refusal {
@@ -189,6 +204,9 @@ pub fn refusal_code(refusal: Refusal) -> u32 {
             Refusal::MissingDepthRecord => 17,
             Refusal::UnexpectedDepthRecord => 18,
             Refusal::OwnFence { .. } => 19,
+            Refusal::Bank { .. } => 20,
+            Refusal::UnexpectedMainTail => 21,
+            Refusal::UnexpectedDepthPair => 22,
         }
 }
 
@@ -212,6 +230,7 @@ pub fn step_code(step: Step) -> u32 {
         Step::Epoch => 13,
         Step::WriterState => 14,
         Step::ReadDepthGate => 15,
+        Step::BodyChunk => 16,
     }
 }
 
@@ -272,6 +291,15 @@ fn parameters(input: &V212StreamInput) -> Option<StreamParameters> {
             })
         } else {
             None
+        },
+        main_tail: set(FLAG_MAIN_TAIL).then(|| MainTail {
+            restore: input.main_tail[0],
+            end_of_main: core::array::from_fn(|i| input.main_tail[1 + i]),
+        }),
+        depth_pair: if set(FLAG_DEPTH_PAIR_BY_WRITER) {
+            DepthPair::ReportWriter
+        } else {
+            DepthPair::Stream
         },
     })
 }

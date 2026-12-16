@@ -627,6 +627,20 @@ uint64_t prepare_packet(ppu_context* ctx, uint64_t vm, uint64_t source, uint32_t
 }
 #endif
 
+/* Main's closing banks for the stream terminal: the restore bank and the nine end-of-Main banks,
+ * pass +0x208 slots 7 to 16, which the original Main calls after its last draw
+ * (docs/render-frontend/behavior/material-flush-job-v212.md, "What a skipped run must still
+ * produce"). The pass record is r19 at the submission and names itself at +0x1FC. One that is out
+ * of range or does not name itself gives zeros, which the terminal refuses by name (the original
+ * then runs). */
+constexpr uint32_t kPassBytes = 0x2f0, kPassSelf = 0x1fc, kClosingBanks = 0x208 + 4 * 7;
+void closing_banks(const ppu_context* ctx, uint32_t (&banks)[10]) noexcept {
+    for (uint32_t& bank : banks) bank = 0;
+    const uint64_t pass = ctx->gpr[19];
+    if (pass > UINT32_MAX || !range(pass, kPassBytes) || vm_read32(pass + kPassSelf) != pass) return;
+    for (unsigned i = 0; i < 10; ++i) banks[i] = vm_read32(pass + kClosingBanks + 4 * i);
+}
+
 /* The owned path. True: skip the submit (the job's record is returned). */
 bool own(ppu_context* ctx, uint32_t job, uint32_t user, const uint8_t (&block)[0x50]) noexcept {
     const uint64_t vm = mag_render_cohort_stats().vm;
@@ -701,7 +715,9 @@ bool own(ppu_context* ctx, uint32_t job, uint32_t user, const uint8_t (&block)[0
     input.abi_version = MAG_RENDER_V212_STREAM_INPUT_ABI;
     input.struct_bytes = sizeof input;
     input.kind = MAG_RENDER_V212_RUN_MAIN;
-    input.flags = MAG_RENDER_V212_FLAG_WATCH;
+    // Main's closing state, so the passes after it see the state the original leaves.
+    input.flags = MAG_RENDER_V212_FLAG_WATCH | MAG_RENDER_V212_FLAG_MAIN_TAIL;
+    closing_banks(ctx, input.main_tail);
     for (unsigned i = 0; i < 0x50; ++i) input.user_block[i] = block[i];
     input.chunk_limit = stream.chunk_limit;
     input.wrap_threshold = stream.wrap_threshold;

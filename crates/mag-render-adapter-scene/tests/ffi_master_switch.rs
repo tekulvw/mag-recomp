@@ -178,6 +178,7 @@ fn every_entry_point_refuses_without_reading_while_the_switch_is_off() {
         main_counters: [0; 4],
         depth_record_halfword: 0,
         depth_record_word: 0,
+        main_tail: [0; 10],
     };
     let stream = unsafe { mag_render_adapter_v212_stream_terminal(&stream, &host) };
     assert_eq!(

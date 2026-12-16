@@ -298,7 +298,12 @@ With it, the owned path:
    additions. The original Main's two counter additions go with a *set reference* command in its
    stream, which the terminal does not write. An owned Main reproduces none of the three, which
    is consistent with every reader found ([material-flush-job-v212.md](behavior/material-flush-job-v212.md),
-   "Readers of the other effects");
+   "Readers of the other effects"). It passes Main's closing banks: the restore bank and the nine
+   end-of-Main banks, read from the pass record (r19, which must name itself at `+0x1FC`) at
+   `+0x208` slots 7 to 16. The terminal writes Main's closing state with them after the opening
+   marker ([material-flush-job-v212.md](behavior/material-flush-job-v212.md), "Main's closing
+   state"). A pass record that is out of range or does not name itself gives zeros, which the
+   terminal refuses (detail 84, `Bank`), so the original runs;
 3. if the terminal published: returns the job record through the game's return path and returns
    true. The watch's report, on the command consumer, declines the position (nothing is drawn);
 4. if it declined or must wait: abandons the position and returns false;
@@ -616,11 +621,30 @@ The setup and the inherited state ("Main's setup on 2.12", "The inherited state"
     the draw engine batched register writes past that point, the snapshot would lag. Overturned:
     `boundary` reads fail (status −4 inside a primitive) or a committed packet's state differs
     from the original's in frame dumps.
-18. **An owned Main may leave out the original's setup-bank calls.** The empty Main and the
-    terminal call none of the seventeen banks, including the nine end-of-Main banks
-    ("Main's setup on 2.12"). Whatever those banks set for the work after Main is missing.
-    Overturned: arm B or C shows wrong rendering after Main (post-processing, UI) or a hang that
-    arm A does not.
+The closing state (arms B and C; [behavior/material-flush-job-v212.md](behavior/material-flush-job-v212.md),
+"Main's closing state") rests on these:
+
+18. **The closing state is all the work after Main needs from Main's state.** An owned Main calls
+    the restore bank twice and the nine end-of-Main banks, and writes the recorded register state
+    around them, but none of the initial, group-13, group-15 or auxiliary banks, and none of its
+    items' state. This holds if the restore bank, those writes and the end-of-Main banks cover
+    every register the skipped banks and draws set and later work reads without setting it first.
+    The banks' contents are not visible to job recordings. Overturned: arm B or C shows wrong
+    rendering after Main (post-processing, UI) that arm A does not. A direct check would compare
+    the register state where the next writer's stream starts, arm A against arm B; no hook reads
+    it there yet (the boundary snapshot is taken only at Main's own opening marker).
+19. **The banks named at the submission are the ones to call.** The pass record's table holds
+    the update's set of a double-buffered table, filled before the submit, and the original calls
+    the same offsets from almost the same stream position. Overturned: a hang or corrupt
+    rendering at the end of Main in arm B but not in arm A; or `terminal_declined` with detail 84
+    (`Bank`) in steady state.
+20. **r19 holds the pass record at Main's own submission, and it names itself at `+0x1FC`.** As
+    item 1, now also for arm B. Overturned: every owned update declines with detail 84.
+21. **The auxiliary records only draw.** The five (Training) or one or two (Domination) calls to
+    game-prepared lists after the auxiliary bank are neither called by the terminal nor drawn by
+    the native packet. Each is followed by the restore bank and the closing state, so the state
+    they leave does not survive Main. Overturned: what they draw (transparent or effect geometry)
+    is missing in arm C frames, or their state does survive.
 
 ## The 2.12 Main window
 
@@ -695,12 +719,16 @@ role for that slot puts it, in all 48 runs:
 - slots 4 and 5 where the group-15 transition begins;
 - slot 6 after the group-15 work, followed by the auxiliary records (with slot 7 between them in
   half the runs, as v1.0's per-record choice between the auxiliary and restore sets allows);
-- slot 7 again just before Main's *set reference* command and report pair, and once more after
-  them;
-- then the terminal render state (sRGB off, all colour channels, depth write on, blend off,
-  texture units 11 and 15 disabled) and a vertex-array reset, slots 8–11, another vertex-array
+- slot 7 again after the auxiliary records: in Training just before Main's *set reference*
+  command and report pair, in Domination before one more drawn item; and once more after the
+  pair;
+- then the blended and terminal render state (sRGB off, all colour channels, depth write on, blend
+  off, texture units 11 and 15 disabled) and a vertex-array reset, slots 8–11, another vertex-array
   reset, and slots 12, 15, 16, 13, 14 in that order: v1.0's order for `+0x80`, `+0x8C`, `+0x90`,
-  `+0x84`, `+0x88` with the optional `+0x90` taken.
+  `+0x84`, `+0x88` with the optional `+0x90` taken. From the *set reference* command to the last
+  call, every run writes the same 113 words, apart from the reference value, the report indices
+  and the bank offsets ([behavior/material-flush-job-v212.md](behavior/material-flush-job-v212.md),
+  "Main's closing state").
 
 One group-transition constant differs from v1.0: the depth-bounds range is `[0.55, 1.0]`
 (`setup::v212::BOUNDS_RANGE`), at the start of the walk and at group 3, in every run. Every other
@@ -713,9 +741,10 @@ detail. The planner then reads the record (`MainSetupSource::Decoded`) with 2.12
 range.
 
 The window carries the end-of-Main references in the packet (`V212MainSetup::terminal_targets`).
-The 2.12 stream terminal calls none of the seventeen banks yet, so an owned Main still leaves out
-what the end-of-Main banks do for the work after it ("Assumptions a PC run could overturn",
-item 18).
+The 2.12 stream terminal calls the restore bank and the nine end-of-Main banks, with the register
+writes around them, in the recorded order (`MainTail`); the owned path reads them from the pass
+record. It calls none of the other seven, which set the state of Main's own draws
+("Assumptions a PC run could overturn", items 18–21).
 
 ### Not established: named declines
 
@@ -922,5 +951,6 @@ builder's `Target`; a texture's is the builder's `TextureImageUnavailable` once 
 4. **Re-verification.** Re-verify the specifications from the recordings.
 5. **The planner's pass record on 2.12.** Establish the 2.12 offsets of the pass-record fields the
    planner reads, then pass a 2.12 pass layout instead of `PassLayoutUnqualified`.
-6. **End-of-Main banks.** Have the 2.12 terminal call the end-of-Main setup banks (and the restore
-   bank) in the recorded order, or show they are not needed after a native Main.
+6. **End-of-Main banks.** Done: the 2.12 terminal writes Main's closing state with the restore
+   and end-of-Main banks in the recorded order, and the owned path passes them. Still open: a PC
+   run of items 18–21 ("Assumptions a PC run could overturn"), and drawing the auxiliary records.

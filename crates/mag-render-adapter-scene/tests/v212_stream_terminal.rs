@@ -95,6 +95,8 @@ fn parameters(kind: RunKind) -> StreamParameters {
         job_chain_wake: None,
         main_counters: None,
         depth_record: (kind == RunKind::Depth).then_some(recorded::DEPTH_RECORD),
+        main_tail: None,
+        depth_pair: DepthPair::Stream,
     }
 }
 /// Main's parameters with the recorded counter additions.
@@ -1321,5 +1323,353 @@ fn the_planned_effects_match_the_specified_order() {
             Epoch,
             WriterState
         ]
+    );
+}
+
+// Main's closing state and Depth's pair left to the report writer.
+
+/// Synthetic bank offsets: the restore bank, then slots 8 to 16.
+const RESTORE_BANK: u32 = 0x0070_0dd0;
+fn end_bank(slot: u32) -> u32 {
+    0x0070_4000 + 0x100 * slot
+}
+fn tail() -> MainTail {
+    MainTail {
+        restore: RESTORE_BANK,
+        end_of_main: core::array::from_fn(|i| end_bank(8 + i as u32)),
+    }
+}
+fn with_tail() -> StreamParameters {
+    StreamParameters {
+        main_tail: Some(tail()),
+        ..parameters(RunKind::Main)
+    }
+}
+/// A one-command method write on subchannel 0.
+fn method(method: u32, values: &[u32]) -> Vec<u32> {
+    [&[((values.len() as u32) << 18) | method][..], values].concat()
+}
+fn call(bank: u32) -> Vec<u32> {
+    vec![bank | 2]
+}
+/// The specified closing state after the opening marker, one entry per
+/// command, written out from the specification
+/// (`material-flush-job-v212.md`, "What a skipped run must still produce").
+fn closing_commands() -> Vec<Vec<u32>> {
+    let r = reports();
+    let mut c = vec![
+        call(RESTORE_BANK),
+        r[..2].to_vec(),
+        r[2..].to_vec(),
+        method(0x1b4c, &[0]),
+        method(0xa68, &[0]),
+        call(RESTORE_BANK),
+        method(0x324, &[0x0001_0101]),
+        method(0x370, &[0xeee0]),
+        method(0x314, &[0x0302_0302, 0x0303_0303]),
+        method(0xa74, &[1]),
+        method(0xa70, &[0]),
+        method(0x310, &[1]),
+        method(0x304, &[0]),
+        method(0x1fec, &[0]),
+        method(0x324, &[0x0101_0101]),
+        method(0x370, &[0xfff0]),
+        method(0xa70, &[1]),
+        method(0x310, &[0]),
+        method(0x1b6c, &[0]),
+        method(0x1bec, &[0]),
+    ];
+    let reset = |c: &mut Vec<Vec<u32>>| {
+        for array in 0..16 {
+            c.push(method(0x1740 + 4 * array, &[2]));
+        }
+    };
+    reset(&mut c);
+    for slot in [8, 9, 10, 11] {
+        c.push(call(end_bank(slot)));
+    }
+    reset(&mut c);
+    for slot in [12, 15, 16, 13, 14] {
+        c.push(call(end_bank(slot)));
+    }
+    c
+}
+/// The commands `range` of `commands`, then `extra`, as one zero-padded chunk.
+fn chunk_of(commands: &[Vec<u32>], range: core::ops::Range<usize>, extra: &[u32]) -> Vec<u32> {
+    chunk(&[commands[range].concat(), extra.to_vec()].concat())
+}
+
+#[test]
+fn an_owned_main_with_banks_writes_its_closing_state_in_order() {
+    let g = 2 << 30;
+    let cursor = RING + 0x400;
+    let (outcome, m) = run(RunKind::Main, cursor, g, with_tail());
+    let mut commands = vec![marker(cursor, g).to_vec()];
+    commands.extend(closing_commands());
+    assert_eq!(commands.len(), 62);
+    // Whole commands per 128-byte chunk: 31, 32, 32 and 21 words.
+    let splits = [0, 15, 31, 49, 62];
+    let body: Vec<Vec<u32>> = splits
+        .windows(2)
+        .map(|s| chunk_of(&commands, s[0]..s[1], &[]))
+        .collect();
+    let terminal = cursor + 4 * CHUNK;
+    let put = offset(terminal) + 8 + 16;
+    let next = terminal + CHUNK;
+    let Call::Watch(watch) = m.calls[2] else {
+        panic!("the watch comes first");
+    };
+    assert_eq!(watch.header_address, cursor);
+    assert_eq!(
+        m.calls[3..],
+        [
+            Call::Copy(cursor, body[0].clone()),
+            Call::Copy(cursor + 128, body[1].clone()),
+            Call::Copy(cursor + 256, body[2].clone()),
+            Call::Copy(cursor + 384, body[3].clone()),
+            Call::Copy(
+                terminal,
+                chunk(&[&[NOP, 0][..], &marker(terminal + 8, g)].concat())
+            ),
+            Call::Put(PUT, put),
+            Call::Write(FENCES + 4 * 5, put | 2),
+            Call::Write(EPOCH, g),
+            Call::Copy(STATE, state(next)),
+        ]
+    );
+    // The pair is in the body, not in the opening chunk's first words alone,
+    // and appears once.
+    let words: Vec<u32> = body.concat();
+    assert_eq!(words.iter().filter(|&&w| w == REPORT).count(), 2);
+    assert_eq!(
+        published(outcome),
+        Published {
+            next,
+            epoch: g,
+            put,
+            wrapped: false,
+            ring_cookie: 77
+        }
+    );
+}
+
+#[test]
+fn the_closing_state_wraps_between_whole_commands() {
+    let g = 3 << 30;
+    // The second chunk is the first with fewer than the threshold's bytes
+    // after it.
+    let cursor = RING_END - 128 - recorded::WRAP_THRESHOLD;
+    let (outcome, m) = run(RunKind::Main, cursor, g, with_tail());
+    let mut commands = vec![marker(cursor, g).to_vec()];
+    commands.extend(closing_commands());
+    // The wrapping chunk keeps five words for its marker and jump: 26 words
+    // of commands, then the wrap.
+    let second = cursor + 128;
+    let wrap_at = second + 4 * 26;
+    let wrap = [&marker(wrap_at, g)[..], &[0x2000_0000 | offset(RING)]].concat();
+    let wrap_put = offset(wrap_at) + 16;
+    let next_generation = 0;
+    let terminal = RING + 256;
+    let put = offset(terminal) + 8 + 16;
+    assert_eq!(
+        m.calls[3..],
+        [
+            Call::Copy(cursor, chunk_of(&commands, 0..15, &[])),
+            Call::Copy(second, chunk_of(&commands, 15..28, &wrap)),
+            Call::Put(PUT, wrap_put),
+            Call::Copy(RING, chunk_of(&commands, 28..46, &[])),
+            Call::Copy(RING + 128, chunk_of(&commands, 46..62, &[])),
+            Call::Copy(
+                terminal,
+                chunk(&[&[NOP, 0][..], &marker(terminal + 8, next_generation)].concat())
+            ),
+            Call::Put(PUT, put),
+            Call::Write(FENCES + 4 * 5, put | 2),
+            Call::Write(EPOCH, next_generation),
+            Call::Copy(STATE, state(terminal + 128)),
+        ]
+    );
+    let published = published(outcome);
+    assert!(published.wrapped);
+    assert_eq!(published.epoch, next_generation);
+    // The wrapped stream needs the ring start's two body chunks and the
+    // terminal chunk passed in the new generation.
+    let terminal = StreamTerminal::prepare(input(RunKind::Main, cursor, g), with_tail()).unwrap();
+    assert!(terminal.reusable(offset(cursor) | g));
+    assert!(!terminal.reusable(offset(RING + 300) | g));
+    assert!(terminal.reusable(offset(RING + 384) | g));
+}
+
+#[test]
+fn the_closing_state_names_its_steps() {
+    let cursor = RING + 0x400;
+    let steps = |p| -> Vec<Step> {
+        StreamTerminal::prepare(input(RunKind::Main, cursor, 0), p)
+            .unwrap()
+            .effects()
+            .iter()
+            .map(Effect::step)
+            .collect()
+    };
+    use Step::*;
+    assert_eq!(
+        steps(with_tail()),
+        vec![
+            WatchRing,
+            OpeningChunk,
+            BodyChunk,
+            BodyChunk,
+            BodyChunk,
+            TerminalChunk,
+            FinalPut,
+            FenceSlot,
+            Epoch,
+            WriterState
+        ]
+    );
+    // A body chunk that fails is final and named.
+    let mut m = model(RunKind::Main, cursor, 0);
+    m.fail_at = Some(4);
+    let outcome = StreamTerminal::prepare(input(RunKind::Main, cursor, 0), with_tail())
+        .unwrap()
+        .run(&mut m);
+    assert_eq!(
+        outcome,
+        Outcome::Failed(Failure {
+            step: BodyChunk,
+            completed: 2,
+            error: StepError::Io(IoError::Failed),
+        })
+    );
+}
+
+#[test]
+fn main_tail_comes_from_the_decoded_setup() {
+    use mag_render_behavior::setup::V212MainSetup;
+    let user = [0u8; 0x50];
+    let references: Vec<u8> = (0..17u32)
+        .flat_map(|slot| (0x0070_0000 + 0x40 * slot).to_be_bytes())
+        .collect();
+    let setup = V212MainSetup::decode(&user, &references).unwrap();
+    let tail = MainTail::from_setup(&setup);
+    assert_eq!(tail.restore, 0x0070_0000 + 0x40 * 7);
+    assert_eq!(
+        tail.end_of_main,
+        core::array::from_fn(|i| 0x0070_0000 + 0x40 * (8 + i as u32))
+    );
+}
+
+#[test]
+fn depth_leaves_its_pair_to_the_report_writer_when_told() {
+    let g = 1 << 30;
+    let cursor = RING + 0x400;
+    let p = StreamParameters {
+        depth_pair: DepthPair::ReportWriter,
+        ..parameters(RunKind::Depth)
+    };
+    let (outcome, m) = run(RunKind::Depth, cursor, g, p);
+    let terminal = cursor + 128;
+    let put = offset(terminal) + 8 + 16;
+    // No report method anywhere in the stream; the marker follows the
+    // no-operation directly.
+    assert!(
+        m.calls
+            .contains(&Call::Copy(cursor, chunk(&marker(cursor, g))))
+    );
+    assert!(m.calls.contains(&Call::Copy(
+        terminal,
+        chunk(&[&[NOP, 0][..], &marker(terminal + 8, g)].concat())
+    )));
+    assert!(
+        !m.calls
+            .iter()
+            .any(|c| matches!(c, Call::Copy(at, words) if *at >= RING && words.contains(&REPORT)))
+    );
+    assert_eq!(published(outcome).put, put);
+    // The gate re-arm and the publication are unchanged.
+    let steps: Vec<Step> = StreamTerminal::prepare(input(RunKind::Depth, cursor, g), p)
+        .unwrap()
+        .effects()
+        .iter()
+        .map(Effect::step)
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            Step::WatchRing,
+            Step::DepthRecordHalfword,
+            Step::DepthRecordWord,
+            Step::OpeningChunk,
+            Step::TerminalChunk,
+            Step::FinalPut,
+            Step::FenceSlot,
+            Step::Epoch,
+            Step::WriterState
+        ]
+    );
+}
+
+#[test]
+fn closing_banks_and_the_depth_pair_choice_are_checked() {
+    let cursor = RING + 0x400;
+    let main = input(RunKind::Main, cursor, 0);
+    for (slot, bad) in [
+        (7u8, 0),
+        (7, 0x0070_0dd2),
+        (8, 0x1000_0000),
+        (16, 0),
+        (12, 0xffff_ffff),
+    ] {
+        let mut t = tail();
+        if slot == 7 {
+            t.restore = bad;
+        } else {
+            t.end_of_main[usize::from(slot - 8)] = bad;
+        }
+        let p = StreamParameters {
+            main_tail: Some(t),
+            ..parameters(RunKind::Main)
+        };
+        assert_eq!(
+            StreamTerminal::prepare(main, p),
+            Err(Refusal::Bank { slot, value: bad })
+        );
+    }
+    for kind in [RunKind::Depth, RunKind::Other, RunKind::Shadow] {
+        let p = StreamParameters {
+            main_tail: Some(tail()),
+            ..parameters(kind)
+        };
+        assert_eq!(
+            StreamTerminal::prepare(input(kind, cursor, 0), p),
+            Err(Refusal::UnexpectedMainTail)
+        );
+    }
+    for kind in [RunKind::Main, RunKind::Other, RunKind::Shadow] {
+        let p = StreamParameters {
+            depth_pair: DepthPair::ReportWriter,
+            ..parameters(kind)
+        };
+        assert_eq!(
+            StreamTerminal::prepare(input(kind, cursor, 0), p),
+            Err(Refusal::UnexpectedDepthPair)
+        );
+    }
+    // A ring that holds the threshold and two chunks, but not the longer
+    // stream.
+    let p = StreamParameters {
+        wrap_threshold: RING_BYTES - 3 * CHUNK,
+        ..with_tail()
+    };
+    assert_eq!(StreamTerminal::prepare(main, p), Err(Refusal::RingTooSmall));
+    assert!(
+        StreamTerminal::prepare(
+            main,
+            StreamParameters {
+                main_tail: None,
+                ..p
+            }
+        )
+        .is_ok()
     );
 }
