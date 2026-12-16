@@ -18,6 +18,8 @@ const STATE: u32 = 0x0020_0010;
 const EPOCH: u32 = 0x0020_0020;
 const FENCES: u32 = 0x0020_0080;
 const DEPTH_RECORD: u32 = 0x0020_0200;
+/// Depth's gate word at `+4` when open: countdown 0, workload 6, ready count 5.
+const GATE_OPEN: u32 = 0x0000_0605;
 
 const SEMAPHORE: u32 = 0x0004_1d6c;
 const RELEASE: u32 = 0x0004_1d74;
@@ -83,6 +85,7 @@ fn block(kind: RunKind, cursor: u32, epoch: u32) -> [u8; USER_BLOCK_BYTES] {
 fn input(kind: RunKind, cursor: u32, epoch: u32) -> RootInput {
     RootInput::decode_user_block(kind, &block(kind, cursor, epoch)).unwrap()
 }
+/// The parameters of an owned run: no wake and, for Main, no counters.
 fn parameters(kind: RunKind) -> StreamParameters {
     StreamParameters {
         chunk_limit: recorded::CHUNK_LIMIT,
@@ -90,8 +93,15 @@ fn parameters(kind: RunKind) -> StreamParameters {
         state_limit: recorded::STATE_LIMIT,
         handoff: Some(HandoffWatch { max_flips: 4 }),
         job_chain_wake: None,
-        main_counters: (kind == RunKind::Main).then_some(recorded::MAIN_COUNTERS),
+        main_counters: None,
         depth_record: (kind == RunKind::Depth).then_some(recorded::DEPTH_RECORD),
+    }
+}
+/// Main's parameters with the recorded counter additions.
+fn with_counters() -> StreamParameters {
+    StreamParameters {
+        main_counters: Some(recorded::MAIN_COUNTERS),
+        ..parameters(RunKind::Main)
     }
 }
 
@@ -255,8 +265,8 @@ fn model(kind: RunKind, cursor: u32, epoch: u32) -> Model {
         m.set(STATE + 4 * i as u32, w);
     }
     m.set(DEPTH_RECORD, 0x0157_8010);
-    m.set(DEPTH_RECORD + 4, 0x1234_5678);
-    m.set(DEPTH_RECORD + 8, 0x9abc_def0);
+    m.set(DEPTH_RECORD + 4, GATE_OPEN);
+    m.set(DEPTH_RECORD + 8, 5);
     m.set(recorded::MAIN_COUNTERS[0].address, 41);
     m.set(recorded::MAIN_COUNTERS[1].address, u32::MAX - 10);
     m
@@ -299,7 +309,7 @@ fn main_writes_its_minimal_stream_and_publishes_in_order() {
         tail_mask: [u32::MAX; 2],
         max_flips: 4,
     };
-    let [first, second] = recorded::MAIN_COUNTERS;
+    // An owned Main passes no counters: neither word changes.
     assert_eq!(
         m.calls,
         vec![
@@ -308,10 +318,6 @@ fn main_writes_its_minimal_stream_and_publishes_in_order() {
             Call::Watch(watch),
             Call::Copy(cursor, chunk(&opening)),
             Call::Copy(terminal, chunk(&closing)),
-            Call::Read(first.address),
-            Call::Cas(first.address, 41, 42, true),
-            Call::Read(second.address),
-            Call::Cas(second.address, u32::MAX - 10, 989, true),
             Call::Put(PUT, put),
             Call::Write(FENCES + 4 * 5, put | 2),
             Call::Write(EPOCH, g),
@@ -333,6 +339,32 @@ fn main_writes_its_minimal_stream_and_publishes_in_order() {
     // release word itself; the put is 4 bytes past it.
     assert_eq!(m.word(terminal + 20), (offset(terminal) + 20) | g);
     assert_eq!(put, offset(terminal) + 24);
+    assert_eq!(m.word(recorded::MAIN_COUNTERS[0].address), 41);
+    assert_eq!(m.word(recorded::MAIN_COUNTERS[1].address), u32::MAX - 10);
+}
+
+#[test]
+fn main_counters_when_given_are_added_before_the_final_put() {
+    let cursor = RING + 0x400;
+    let (outcome, m) = run(RunKind::Main, cursor, 0, with_counters());
+    let [first, second] = recorded::MAIN_COUNTERS;
+    assert_eq!(second.address, 0x0162_42bc);
+    let at = m
+        .calls
+        .iter()
+        .position(|c| *c == Call::Read(first.address))
+        .unwrap();
+    assert_eq!(
+        m.calls[at..at + 5],
+        [
+            Call::Read(first.address),
+            Call::Cas(first.address, 41, 42, true),
+            Call::Read(second.address),
+            Call::Cas(second.address, u32::MAX - 10, 989, true),
+            Call::Put(PUT, offset(cursor + 128) + 24),
+        ]
+    );
+    published(outcome);
 }
 
 #[test]
@@ -343,13 +375,15 @@ fn depth_updates_its_record_first_and_reports_in_the_terminal_chunk() {
     let terminal = cursor + 128;
     let closing = [&[NOP, 0][..], &reports(), &marker(terminal + 24, g)].concat();
     let put = offset(terminal) + 40;
-    let calls: Vec<_> = m.calls[2..].to_vec();
+    // The gate's countdown is checked with the other checks, before the watch.
+    assert_eq!(m.calls[2], Call::Read(DEPTH_RECORD + 4));
+    let calls: Vec<_> = m.calls[3..].to_vec();
     assert!(matches!(calls[0], Call::Watch(_)));
     assert_eq!(
         calls[1..],
         [
             Call::Read(DEPTH_RECORD + 4),
-            Call::Cas(DEPTH_RECORD + 4, 0x1234_5678, 0xffff_5678, true),
+            Call::Cas(DEPTH_RECORD + 4, GATE_OPEN, 0xffff_0605, true),
             Call::Write(DEPTH_RECORD + 8, 0),
             Call::Copy(cursor, chunk(&marker(cursor, g))),
             Call::Copy(terminal, chunk(&closing)),
@@ -359,9 +393,113 @@ fn depth_updates_its_record_first_and_reports_in_the_terminal_chunk() {
             Call::Copy(STATE, state(terminal + 128)),
         ]
     );
-    // Word 0 of the record (the job-chain address) is untouched.
+    // Word 0 of the record (the SPURS instance) is untouched, and so are the
+    // workload and ready-count bytes.
     assert_eq!(m.word(DEPTH_RECORD), 0x0157_8010);
+    assert_eq!(m.word(DEPTH_RECORD + 4), 0xffff_0605);
+    assert_eq!(m.word(DEPTH_RECORD + 8), 0);
     assert_eq!(published(outcome).put, put);
+}
+
+#[test]
+fn depth_waits_without_writing_while_its_gate_is_closed() {
+    let cursor = RING + 0x1000;
+    let mut m = model(RunKind::Depth, cursor, 0);
+    m.set(DEPTH_RECORD + 4, 0x0003_0605);
+    let terminal =
+        StreamTerminal::prepare(input(RunKind::Depth, cursor, 0), parameters(RunKind::Depth))
+            .unwrap();
+    let Outcome::Waiting(waiting) = terminal.clone().run(&mut m) else {
+        panic!("expected waiting");
+    };
+    assert_eq!(waiting.reason, Wait::DepthGate { observed: 3 });
+    assert_eq!(waiting.terminal, terminal);
+    assert_eq!(
+        m.calls,
+        vec![
+            Call::Read(REFERENCE),
+            Call::Fences(FENCES),
+            Call::Read(DEPTH_RECORD + 4)
+        ]
+    );
+    assert_eq!(m.writes(), 0);
+    // The last arrival opens the gate; the run then re-arms it and publishes.
+    m.set(DEPTH_RECORD + 4, GATE_OPEN);
+    published(waiting.terminal.run(&mut m));
+    assert_eq!(m.word(DEPTH_RECORD + 4), 0xffff_0605);
+}
+
+/// A model whose gate closes again between the check and the re-arm.
+struct Reclosing {
+    model: Model,
+    reads: usize,
+}
+impl TerminalIo for Reclosing {
+    fn read_word(&mut self, address: u32) -> Result<u32, IoError> {
+        if address == DEPTH_RECORD + 4 {
+            self.reads += 1;
+            if self.reads == 2 {
+                self.model.set(address, 0x0001_0605);
+            }
+        }
+        self.model.read_word(address)
+    }
+    fn read_fences(&mut self, address: u32) -> Result<[u32; 16], IoError> {
+        self.model.read_fences(address)
+    }
+    fn copy_bytes(&mut self, address: u32, bytes: &[u8]) -> Result<(), IoError> {
+        self.model.copy_bytes(address, bytes)
+    }
+    fn write_word(&mut self, address: u32, value: u32) -> Result<(), IoError> {
+        self.model.write_word(address, value)
+    }
+    fn compare_exchange(
+        &mut self,
+        address: u32,
+        expected: u32,
+        value: u32,
+    ) -> Result<CasResult, IoError> {
+        self.model.compare_exchange(address, expected, value)
+    }
+    fn arm_ring(&mut self, header: RingHeader) -> Result<u64, IoError> {
+        self.model.arm_ring(header)
+    }
+    fn publish_ring(&mut self, cookie: u64) -> Result<(), IoError> {
+        self.model.publish_ring(cookie)
+    }
+    fn publish_put(&mut self, address: u32, value: u32) -> Result<(), IoError> {
+        self.model.publish_put(address, value)
+    }
+}
+impl WatchIo for Reclosing {
+    fn watch_ring(&mut self, watch: RingWatch) -> Result<u64, IoError> {
+        self.model.watch_ring(watch)
+    }
+}
+
+#[test]
+fn a_gate_that_closes_before_the_re_arm_is_never_overwritten() {
+    let cursor = RING + 0x1000;
+    let mut io = Reclosing {
+        model: model(RunKind::Depth, cursor, 0),
+        reads: 0,
+    };
+    let outcome =
+        StreamTerminal::prepare(input(RunKind::Depth, cursor, 0), parameters(RunKind::Depth))
+            .unwrap()
+            .run(&mut io);
+    assert_eq!(
+        outcome,
+        Outcome::Failed(Failure {
+            step: Step::DepthRecordHalfword,
+            completed: 1,
+            error: StepError::GateClosed,
+        })
+    );
+    // The countdown keeps its arrivals; nothing was stored after the watch.
+    assert_eq!(io.model.word(DEPTH_RECORD + 4), 0x0001_0605);
+    assert_eq!(io.model.word(DEPTH_RECORD + 8), 5);
+    assert_eq!(io.model.writes(), 0);
 }
 
 #[test]
@@ -651,13 +789,49 @@ fn a_job_chain_wake_is_written_after_the_fence_and_before_the_epoch() {
         job_chain_wake: Some(recorded::JOB_CHAIN_WAKE),
         ..parameters(RunKind::Other)
     };
-    let (outcome, m) = run(RunKind::Other, RING + 0x400, 0, p);
-    let tail: Vec<_> = m.calls[m.calls.len() - 4..].to_vec();
+    let mut m = model(RunKind::Other, RING + 0x400, 0);
+    // Other workloads' ready counts share the word: 8, 9 and 11.
+    m.set(0x1578_0108, 0x0102_0304);
+    let outcome = StreamTerminal::prepare(input(RunKind::Other, RING + 0x400, 0), p)
+        .unwrap()
+        .run(&mut m);
+    let tail: Vec<_> = m.calls[m.calls.len() - 5..].to_vec();
     assert!(matches!(tail[0], Call::Write(a, _) if a == FENCES + 4));
-    assert_eq!(tail[1], Call::Write(0x1578_0108, 0x500));
-    assert!(matches!(tail[2], Call::Write(EPOCH, _)));
-    assert!(matches!(tail[3], Call::Copy(STATE, _)));
+    assert_eq!(tail[1], Call::Read(0x1578_0108));
+    assert_eq!(
+        tail[2],
+        Call::Cas(0x1578_0108, 0x0102_0304, 0x0102_0504, true)
+    );
+    assert!(matches!(tail[3], Call::Write(EPOCH, _)));
+    assert!(matches!(tail[4], Call::Copy(STATE, _)));
     published(outcome);
+}
+
+#[test]
+fn a_wake_changes_only_its_byte_at_any_position() {
+    for byte in 0..4 {
+        let p = StreamParameters {
+            job_chain_wake: Some(ReadyCountStore {
+                address: 0x1578_0108 + byte,
+                value: 5,
+            }),
+            ..parameters(RunKind::Other)
+        };
+        let mut m = model(RunKind::Other, RING + 0x400, 0);
+        m.set(0x1578_0108, 0x1122_3344);
+        // The first compare-exchange loses: another writer moved the word to
+        // 0x1122_3349. The retry stores over that value and keeps it.
+        m.contention = 1;
+        published(
+            StreamTerminal::prepare(input(RunKind::Other, RING + 0x400, 0), p)
+                .unwrap()
+                .run(&mut m),
+        );
+        let shift = 8 * (3 - byte);
+        let expected = (0x1122_3349 & !(0xff << shift)) | (5 << shift);
+        assert_eq!(m.word(0x1578_0108), expected, "byte {byte}");
+    }
+    assert_eq!(recorded::JOB_CHAIN_WAKE.address, 0x1578_010a);
 }
 
 #[test]
@@ -757,7 +931,10 @@ fn a_watch_that_never_expires_is_refused() {
 /// Callbacks each step makes on success.
 fn callbacks(step: Step) -> usize {
     match step {
-        Step::DepthRecordHalfword | Step::FirstCounter | Step::SecondCounter => 2,
+        Step::DepthRecordHalfword
+        | Step::FirstCounter
+        | Step::SecondCounter
+        | Step::JobChainWake => 2,
         _ => 1,
     }
 }
@@ -766,7 +943,7 @@ fn callbacks(step: Step) -> usize {
 fn a_failure_at_any_callback_stops_and_names_the_step() {
     let wake = StreamParameters {
         job_chain_wake: Some(recorded::JOB_CHAIN_WAKE),
-        ..parameters(RunKind::Main)
+        ..with_counters()
     };
     let cases = [
         (RunKind::Main, RING + 0x400, wake),
@@ -776,8 +953,9 @@ fn a_failure_at_any_callback_stops_and_names_the_step() {
     ];
     for (kind, cursor, p) in cases {
         let terminal = StreamTerminal::prepare(input(kind, cursor, 1 << 30), p).unwrap();
-        // The callback index at which each effect starts.
-        let mut owners = vec![None, None];
+        // The callback index at which each effect starts, after the checks.
+        let checks = if kind == RunKind::Depth { 3 } else { 2 };
+        let mut owners = vec![None; checks];
         for (index, effect) in terminal.effects().iter().enumerate() {
             owners.extend(std::iter::repeat_n(
                 Some((index, effect.step())),
@@ -798,7 +976,7 @@ fn a_failure_at_any_callback_stops_and_names_the_step() {
                 let error = StepError::Io(error);
                 match *owner {
                     None => {
-                        let step = [Step::ReadReference, Step::ReadFences][at];
+                        let step = [Step::ReadReference, Step::ReadFences, Step::ReadDepthGate][at];
                         assert_eq!(outcome, Outcome::Declined(Decline::Step { step, error }));
                         assert_eq!(m.writes(), 0);
                     }
@@ -833,8 +1011,7 @@ fn counters_retry_lost_compare_exchanges_and_report_contention() {
     let mut m = model(RunKind::Main, cursor, 0);
     m.contention = 1;
     let terminal =
-        StreamTerminal::prepare(input(RunKind::Main, cursor, 0), parameters(RunKind::Main))
-            .unwrap();
+        StreamTerminal::prepare(input(RunKind::Main, cursor, 0), with_counters()).unwrap();
     published(terminal.clone().run(&mut m));
     // Another writer added 5 first; the addition still lands once.
     assert_eq!(m.word(recorded::MAIN_COUNTERS[0].address), 41 + 5 + 1);
@@ -990,7 +1167,7 @@ fn parameters_are_checked_against_the_run() {
     let prepare = |kind: RunKind, p: StreamParameters| {
         StreamTerminal::prepare(input(kind, cursor, 0), p).map(|_| ())
     };
-    let main = parameters(RunKind::Main);
+    let main = with_counters();
     for (p, refusal) in [
         (
             StreamParameters {
@@ -1029,17 +1206,10 @@ fn parameters_are_checked_against_the_run() {
         ),
         (
             StreamParameters {
-                main_counters: None,
-                ..main
-            },
-            Refusal::MissingCounters,
-        ),
-        (
-            StreamParameters {
                 main_counters: Some([
                     recorded::MAIN_COUNTERS[0],
                     CounterAdd {
-                        address: 0x0162_427e,
+                        address: 0x0162_42be,
                         increment: 1000,
                     },
                 ]),
@@ -1049,9 +1219,9 @@ fn parameters_are_checked_against_the_run() {
         ),
         (
             StreamParameters {
-                job_chain_wake: Some(WordStore {
+                job_chain_wake: Some(ReadyCountStore {
                     address: 0,
-                    value: 0x500,
+                    value: 5,
                 }),
                 ..main
             },
@@ -1139,7 +1309,7 @@ fn the_planned_effects_match_the_specified_order() {
         ]
     );
     assert_eq!(
-        steps(RunKind::Main, RING + 0x400, parameters(RunKind::Main)),
+        steps(RunKind::Main, RING + 0x400, with_counters()),
         vec![
             WatchRing,
             OpeningChunk,

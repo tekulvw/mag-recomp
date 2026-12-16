@@ -15,8 +15,9 @@
 //! - [`TERMINAL_DECLINED`]: no guest write and no watch; the caller may run the
 //!   original work. `detail` says why.
 //! - [`TERMINAL_WAITING`]: a check must be retried later; nothing was changed.
-//!   `detail` is [`detail::WAIT_REFERENCE`] or [`detail::WAIT_FENCE`] (then
-//!   `completed` is the fence slot waited for).
+//!   `detail` is [`detail::WAIT_REFERENCE`], [`detail::WAIT_FENCE`] (then
+//!   `completed` is the fence slot waited for) or [`detail::WAIT_DEPTH_GATE`]
+//!   (then `completed` is the countdown read).
 //! - [`TERMINAL_FAILED`]: an effect may have happened; final. `step` names the
 //!   step that failed and `completed` the effects before it. The host must
 //!   cancel a watch the run armed.
@@ -26,8 +27,9 @@ use crate::{
         TERMINAL_WAITING, TerminalHost, io_detail, versioned,
     },
     v212_stream_terminal::{
-        CounterAdd, Decline, DepthRecordUpdate, HandoffWatch, Outcome, Refusal, RootInput, RunKind,
-        Step, StepError, StreamParameters, StreamTerminal, USER_BLOCK_BYTES, Wait, WordStore,
+        CounterAdd, Decline, DepthRecordUpdate, HandoffWatch, Outcome, ReadyCountStore, Refusal,
+        RootInput, RunKind, Step, StepError, StreamParameters, StreamTerminal, USER_BLOCK_BYTES,
+        Wait,
     },
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -60,19 +62,24 @@ pub mod detail {
     pub const CONTENTION: u32 = 49;
     /// A compare-exchange stored over an unexpected value.
     pub const COMPARE_EXCHANGE: u32 = 50;
+    /// Depth's gate countdown was no longer 0 at its re-arm; nothing stored.
+    pub const GATE_CLOSED: u32 = 51;
     /// The consumer has not passed the ring bytes the stream would write.
     pub const WAIT_REFERENCE: u32 = 56;
     /// An earlier fence slot is not done.
     pub const WAIT_FENCE: u32 = 57;
+    /// Depth's arrival gate is still closed.
+    pub const WAIT_DEPTH_GATE: u32 = 58;
     /// Refusals: `REFUSAL + n`, n as listed in [`super::refusal_code`].
     pub const REFUSAL: u32 = 64;
 }
 
 /// One owned 2.12 run: its kind, its user block as the PPU wrote it, and the
 /// parameters [`StreamParameters`] names. Optional parts are used only when
-/// their flag is set: the ring watch (`max_flips`), the job-chain wake
-/// (address, value), Main's two counter additions (address, increment, twice)
-/// and Depth's record update (halfword, word).
+/// their flag is set: the ring watch (`max_flips`), the child-job wake (the
+/// ready-count byte's address, and its value, at most 255), Main's two counter
+/// additions (address, increment, twice; owned runs pass none) and Depth's
+/// record update (halfword, word).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct V212StreamInput {
@@ -157,9 +164,9 @@ fn kind(value: u32) -> Option<RunKind> {
 /// The detail of a refusal: [`detail::REFUSAL`] plus its position in this
 /// list: truncated, writer slot, epoch bits, null, alignment, overflow, cursor
 /// outside the ring, offset range, fence slot, kind fields, chunk limit, wrap
-/// threshold, ring too small, state limit, watch flips, missing counters,
-/// unexpected counters, missing Depth record, unexpected Depth record, own
-/// fence.
+/// threshold, ring too small, state limit, watch flips, (15, no longer used:
+/// missing counters), unexpected counters, missing Depth record, unexpected
+/// Depth record, own fence.
 pub fn refusal_code(refusal: Refusal) -> u32 {
     detail::REFUSAL
         + match refusal {
@@ -178,7 +185,6 @@ pub fn refusal_code(refusal: Refusal) -> u32 {
             Refusal::RingTooSmall => 12,
             Refusal::StateLimit(_) => 13,
             Refusal::WatchFlips => 14,
-            Refusal::MissingCounters => 15,
             Refusal::UnexpectedCounters => 16,
             Refusal::MissingDepthRecord => 17,
             Refusal::UnexpectedDepthRecord => 18,
@@ -205,6 +211,7 @@ pub fn step_code(step: Step) -> u32 {
         Step::JobChainWake => 12,
         Step::Epoch => 13,
         Step::WriterState => 14,
+        Step::ReadDepthGate => 15,
     }
 }
 
@@ -214,6 +221,7 @@ fn step_error(error: StepError) -> u32 {
         StepError::ZeroCookie => detail::ZERO_COOKIE,
         StepError::Contention => detail::CONTENTION,
         StepError::CompareExchange => detail::COMPARE_EXCHANGE,
+        StepError::GateClosed => detail::GATE_CLOSED,
     }
 }
 
@@ -239,10 +247,14 @@ fn parameters(input: &V212StreamInput) -> Option<StreamParameters> {
         handoff: set(FLAG_WATCH).then_some(HandoffWatch {
             max_flips: input.max_flips,
         }),
-        job_chain_wake: set(FLAG_JOB_CHAIN_WAKE).then_some(WordStore {
-            address: input.job_chain_wake[0],
-            value: input.job_chain_wake[1],
-        }),
+        job_chain_wake: if set(FLAG_JOB_CHAIN_WAKE) {
+            Some(ReadyCountStore {
+                address: input.job_chain_wake[0],
+                value: u8::try_from(input.job_chain_wake[1]).ok()?,
+            })
+        } else {
+            None
+        },
         main_counters: set(FLAG_MAIN_COUNTERS).then_some([
             CounterAdd {
                 address: a,
@@ -282,6 +294,10 @@ fn outcome(outcome: Outcome) -> V212StreamResult {
             Wait::Fence { slot, .. } => V212StreamResult {
                 completed: u32::from(slot),
                 ..result(TERMINAL_WAITING, detail::WAIT_FENCE)
+            },
+            Wait::DepthGate { observed } => V212StreamResult {
+                completed: u32::from(observed),
+                ..result(TERMINAL_WAITING, detail::WAIT_DEPTH_GATE)
             },
         },
         Outcome::Declined(Decline::Refused(refusal)) => {

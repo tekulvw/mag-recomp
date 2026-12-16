@@ -218,20 +218,20 @@ fn block(cursor: u32, slot: u16) -> [u8; USER_BLOCK_BYTES] {
     b[0x4c..0x4e].copy_from_slice(&0x8001u16.to_be_bytes());
     b
 }
+/// An owned Main: a ring watch, no counters.
 fn main_input(cursor: u32) -> V212StreamInput {
-    let [a, b] = recorded::MAIN_COUNTERS;
     V212StreamInput {
         abi_version: V212_STREAM_INPUT_ABI,
         struct_bytes: size_of::<V212StreamInput>() as u32,
         kind: RUN_MAIN,
-        flags: FLAG_WATCH | FLAG_MAIN_COUNTERS,
+        flags: FLAG_WATCH,
         user_block: block(cursor, MAIN_SLOT),
         chunk_limit: recorded::CHUNK_LIMIT,
         wrap_threshold: recorded::WRAP_THRESHOLD,
         state_limit: recorded::STATE_LIMIT,
         max_flips: 6,
         job_chain_wake: [0; 2],
-        main_counters: [a.address, a.increment, b.address, b.increment],
+        main_counters: [0; 4],
         depth_record_halfword: 0,
         depth_record_word: 0,
     }
@@ -365,7 +365,10 @@ fn malformed_inputs_and_tables_make_no_call() {
         |i| i.struct_bytes -= 4,
         |i| i.kind = 4,
         |i| i.flags |= 16,
-        |i| i.flags &= !FLAG_MAIN_COUNTERS,
+        |i| {
+            i.flags |= FLAG_JOB_CHAIN_WAKE;
+            i.job_chain_wake = [0x1578_010a, 0x100];
+        },
         |i| i.max_flips = 0,
         |i| {
             i.flags |= FLAG_DEPTH_RECORD;
@@ -377,7 +380,7 @@ fn malformed_inputs_and_tables_make_no_call() {
         detail::INPUT,
         detail::INPUT,
         detail::INPUT,
-        detail::REFUSAL + 15,
+        detail::INPUT,
         detail::REFUSAL + 14,
         detail::INPUT,
     ];
@@ -406,6 +409,56 @@ fn malformed_inputs_and_tables_make_no_call() {
         (TERMINAL_DECLINED, detail::TABLE)
     );
     assert!(m.calls.is_empty());
+}
+
+#[test]
+fn counters_and_a_wake_are_applied_when_given() {
+    let cursor = RING + 0x400;
+    let [a, b] = recorded::MAIN_COUNTERS;
+    let mut input = main_input(cursor);
+    input.flags |= FLAG_MAIN_COUNTERS | FLAG_JOB_CHAIN_WAKE;
+    input.main_counters = [a.address, a.increment, b.address, b.increment];
+    input.job_chain_wake = [0x1578_010a, 5];
+    let mut m = ring(cursor);
+    m.set(a.address, 7);
+    m.set(b.address, 2);
+    m.set(0x1578_0108, 0x0102_0304);
+    let result = run(&mut m, &input);
+    assert_eq!(result.status, TERMINAL_PUBLISHED);
+    assert_eq!((m.word(a.address), m.word(b.address)), (8, 1002));
+    assert_eq!(m.word(0x1578_0108), 0x0102_0504);
+}
+
+#[test]
+fn depth_waits_for_its_gate_through_the_c_abi() {
+    const RECORD: u32 = 0x0020_0200;
+    let cursor = RING + 0x400;
+    let mut user_block = block(cursor, 0);
+    user_block[0x48..0x4c].copy_from_slice(&RECORD.to_be_bytes());
+    let input = V212StreamInput {
+        kind: RUN_DEPTH,
+        flags: FLAG_DEPTH_RECORD,
+        user_block,
+        depth_record_halfword: 0xffff,
+        depth_record_word: 0,
+        ..main_input(cursor)
+    };
+    let mut m = Model::default();
+    m.set(FENCES, (cursor - BASE) | 1);
+    m.set(REFERENCE, cursor - BASE);
+    m.set(RECORD + 4, 0x0002_0605);
+    m.set(RECORD + 8, 5);
+    let result = run(&mut m, &input);
+    assert_eq!(
+        (result.status, result.detail, result.completed),
+        (TERMINAL_WAITING, detail::WAIT_DEPTH_GATE, 2)
+    );
+    assert_eq!(m.word(RECORD + 4), 0x0002_0605);
+    // Open: re-armed and published.
+    m.set(RECORD + 4, 0x0000_0605);
+    let result = run(&mut m, &input);
+    assert_eq!(result.status, TERMINAL_PUBLISHED);
+    assert_eq!((m.word(RECORD + 4), m.word(RECORD + 8)), (0xffff_0605, 0));
 }
 
 #[test]

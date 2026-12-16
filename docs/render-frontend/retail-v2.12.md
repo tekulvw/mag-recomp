@@ -285,9 +285,13 @@ and decodes (`mag_render_adapter_v212_root_input`); the session is not latched; 
 With it, the owned path:
 1. creates Main's worker owner on first use (for the cohort's VM lifetime) and reserves a
    position-only slot;
-2. runs the 2.12 stream terminal through the host terminal I/O, with the recorded stream values
-   and Main's two counter additions, watching the opening marker with the ring watch
-   ([design/main-cutover.md](design/main-cutover.md#the-ring-position));
+2. runs the 2.12 stream terminal through the host terminal I/O, with the recorded stream values,
+   watching the opening marker with the ring watch
+   ([design/main-cutover.md](design/main-cutover.md#the-ring-position)). It passes no counter
+   additions. The original Main's two counter additions go with a *set reference* command in its
+   stream, which the terminal does not write. An owned Main reproduces none of the three, which
+   is consistent with every reader found ([material-flush-job-v212.md](behavior/material-flush-job-v212.md),
+   "Readers of the other effects");
 3. if the terminal published: returns the job record through the game's return path and returns
    true. The watch's report, on the command consumer, declines the position (nothing is drawn);
 4. if it declined or must wait: abandons the position and returns false;
