@@ -788,8 +788,17 @@ mod ffi {
         assert!(!desc.is_null());
         // SAFETY: the descriptor begins with its version and size words.
         let version = unsafe { desc.cast::<u32>().read() };
-        assert_eq!(version, 3);
-        -7
+        match version {
+            3 => -7,
+            5 => {
+                // SAFETY: an ABI5 descriptor, valid during the call.
+                let v5 = unsafe { &*desc.cast::<mag_render_abi::packet::DescV5>() };
+                assert_eq!(v5.base.base.abi_version, 3);
+                assert!(v5.step_count > 0 && !v5.steps.is_null());
+                -50 - v5.step_count as i32
+            }
+            other => panic!("descriptor version {other}"),
+        }
     }
 
     fn input() -> V212MainInput {
@@ -1100,6 +1109,22 @@ mod ffi {
             mag_render_adapter_v212_main_commit(handle, Some(commit), userdata, &mut status)
         };
         assert_eq!((late, calls.get()), (code::UNKNOWN_HANDLE, 1));
+
+        // A packet with a depth-colour step is handed over as ABI5, which carries its steps.
+        let mut stepped = packet(Vec::new());
+        let depth = stepped.builder.add_image(OwnedImage::attachment(16, 4, 4));
+        stepped.builder.add_depth_colour_step(
+            0,
+            depth,
+            mag_render_abi::packet::DEPTH_COLOUR_NORMALISED,
+            4,
+            4,
+        );
+        let handle = keep_packet(stepped).unwrap();
+        let used = unsafe {
+            mag_render_adapter_v212_main_commit(handle, Some(commit), userdata, &mut status)
+        };
+        assert_eq!((used, status, calls.get()), (code::PREPARED, -51, 2));
 
         // A commit without a callback still consumes the handle.
         let handle = keep_packet(packet(Vec::new())).unwrap();

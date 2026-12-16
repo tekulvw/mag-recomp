@@ -143,6 +143,8 @@ struct MagRenderMainSubmissionStats {
     uint64_t packet_codes[MAG_RENDER_V212_MAIN_CODES], packet_reasons[MAG_RENDER_V212_MAIN_PACKET_REASONS];
     uint64_t packets_prepared, packets_declined, import_reserve_refused, packets_released;
     uint64_t commits, commit_refused, commit_indeterminate, commit_failed, commit_lost;
+    // Of commits, those whose packet came as ABI5 (with depth-colour steps).
+    uint64_t commits_abi5;
     uint32_t last_packet_code, last_packet_reason, last_cohort_items, last_commit_status;
     // Main's sort confirmation (packet builds; zero otherwise). Each preparation lands in exactly
     // one of sort_confirmed .. sort_stopped. sort_recorded and sort_rejected count the sort

@@ -183,10 +183,10 @@ MagRenderMainOutcome MagRenderMainOwner::reserve(const MagRenderMainImport* impo
     }
 }
 
-MagRenderMainOutcome MagRenderMainOwner::commit(uint64_t ticket, const MagRenderScenePacketV3Desc* packet,
-                                                MagRenderClientReceipt* receipt) noexcept {
-    if (!mag_render_hooks_enabled()) return outcome(MagRenderMainStatus::SwitchOff);
-    if (!ticket || !packet) return outcome(MagRenderMainStatus::Invalid);
+/* commit's body: submit calls the worker's positioned entry for the packet's ABI. */
+template <typename Submit>
+MagRenderMainOutcome MagRenderMainOwner::commit_with(uint64_t ticket, MagRenderClientReceipt* receipt,
+                                                     Submit&& submit) noexcept {
     try {
         std::lock_guard calls(calls_);
         uint64_t worker = 0;
@@ -205,11 +205,8 @@ MagRenderMainOutcome MagRenderMainOwner::commit(uint64_t ticket, const MagRender
             positions_.erase(found);
             worker = worker_.load(std::memory_order_acquire);
         }
-        const uint32_t imports = uint32_t(position.requirements.size());
         MagRenderClientReceipt committed = empty_receipt();
-        const int status = mag_render_client_worker_submit_scene_subgraph_imported_v3_at(
-            worker, packet, position.requirements.data(), imports, position.bindings.data(), imports,
-            position.native_ticket, &committed);
+        const int status = submit(worker, position, &committed);
         if (receipt) *receipt = committed;
         if (status > 0) {
             // Indeterminate: the packet may be on the GPU. Never declined or replayed.
@@ -235,6 +232,32 @@ MagRenderMainOutcome MagRenderMainOwner::commit(uint64_t ticket, const MagRender
     } catch (...) {
         return outcome(MagRenderMainStatus::Error);
     }
+}
+
+MagRenderMainOutcome MagRenderMainOwner::commit(uint64_t ticket, const MagRenderScenePacketV3Desc* packet,
+                                                MagRenderClientReceipt* receipt) noexcept {
+    if (!mag_render_hooks_enabled()) return outcome(MagRenderMainStatus::SwitchOff);
+    if (!ticket || !packet) return outcome(MagRenderMainStatus::Invalid);
+    return commit_with(ticket, receipt, [packet](uint64_t worker, const Position& position,
+                                                 MagRenderClientReceipt* committed) {
+        const uint32_t imports = uint32_t(position.requirements.size());
+        return mag_render_client_worker_submit_scene_subgraph_imported_v3_at(
+            worker, packet, position.requirements.data(), imports, position.bindings.data(), imports,
+            position.native_ticket, committed);
+    });
+}
+
+MagRenderMainOutcome MagRenderMainOwner::commit_v5(uint64_t ticket, const MagRenderScenePacketV5Desc* packet,
+                                                   MagRenderClientReceipt* receipt) noexcept {
+    if (!mag_render_hooks_enabled()) return outcome(MagRenderMainStatus::SwitchOff);
+    if (!ticket || !packet) return outcome(MagRenderMainStatus::Invalid);
+    return commit_with(ticket, receipt, [packet](uint64_t worker, const Position& position,
+                                                 MagRenderClientReceipt* committed) {
+        const uint32_t imports = uint32_t(position.requirements.size());
+        return mag_render_client_worker_submit_scene_subgraph_imported_v5_at(
+            worker, packet, position.requirements.data(), imports, position.bindings.data(), imports,
+            position.native_ticket, committed);
+    });
 }
 
 MagRenderMainOutcome MagRenderMainOwner::release_position(uint64_t ticket, bool decline) noexcept {

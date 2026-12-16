@@ -337,10 +337,15 @@ adds the packet to the owned path. Before step 1, on the PPU thread, inside the 
 3. **Terminal.** The terminal runs as before, and the slot carries the packet's handle.
 4. **Commit.** On the command consumer, an *arrived* report reads the boundary registers and
    checks them against the packet's prediction (`mag_render_adapter_v212_main_verify`). If they
-   confirm it, it hands the packet to the owner's commit, once: the handle is consumed. A boundary
-   that differs, or that could not be read, declines the position and drops the packet. Every
-   other report declines the position and drops the packet. A commit refusal or failure is
-   handled as follows:
+   confirm it, it hands the packet to the owner's commit, once: the handle is consumed. A packet
+   is handed over as an ABI3 descriptor, or as ABI5 when it has depth-colour steps
+   ([behavior/depth-as-colour.md](behavior/depth-as-colour.md), "The packet step"), which only
+   ABI5 carries; the descriptor's first word names its version. The owner commits ABI5 through
+   the worker's ABI5 positioned entry (`..._submit_scene_subgraph_imported_v5_at`), with the same
+   reservation, imports and outcomes as ABI3; a descriptor of any other version is not
+   committed and the position is declined. A boundary that differs, or that could not be read,
+   declines the position and drops the packet. Every other report declines the position and drops
+   the packet. A commit refusal or failure is handled as follows:
    - a definite refusal: the owner declines the position itself;
    - an indeterminate result: it latches the owner and is never replayed;
    - any other failure, or a packet already gone: the position is declined, as an empty Main.
@@ -583,7 +588,8 @@ When the switch is set, each native device prints once
 `[mag native vulkan] arrival queue order on|unavailable: status=… lifetime=…`. A runtime without
 version 2 prints `[mag-render-arrival] MAG_RENDER_MAIN_ARRIVAL_COMMIT=1 has no effect: …` once, and
 arm C then stays prepare-only, as before. The packet counter line ends with
-`arrival=armed/arm_refused/taken/take_refused/unarmed/disarmed/last_status`.
+`arrival=armed/arm_refused/taken/take_refused/unarmed/disarmed/last_status`, then `abi5=`, the commits
+whose packet came as ABI5.
 
 The older reserved order (`MAG_RENDER_VULKAN_RESERVED_COMMIT=1`) is unchanged. It holds from the
 reservation on the PPU thread until the arrival, the hold PC arm B4 deadlocked on, so do not use it
