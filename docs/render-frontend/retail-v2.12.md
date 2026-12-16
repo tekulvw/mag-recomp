@@ -580,6 +580,21 @@ eight refused imported reservations, then each at a power of two of the count, p
 and detail -2 in either adds a line naming the switch. The counter line ends with `owner_detail=`,
 the native status behind the last owner or reservation failure, then `unarmed=` and `local=`.
 
+The counter line (and the packet line in packet builds) also prints, with or without the seam
+trace, on the first armed submission and on each of the first eight owned updates. Each of those
+owned updates also prints the job manager's queue state the skipped submit would have pushed into:
+
+```text
+[mag-render-main-owner] queue owned=<n> module=<job type> q=<queue object> spurs=<SPURS> wid=<workload> b=<block> ready=<16 ready-count bytes> q0=list:<address> lanes:<8 u16> … q3=…
+```
+
+The flush submit pushes the job into a queue of the job manager named by its module object
+(queue object `u32 [module + 0x9C]`, block `u32 [queue]`; per queue *k* a record list at
+`u32 [block + 0x30 + 4k]` and eight u16 lanes at `block + 0x40 + 16k`: lane 0 the pushed count,
+lanes 1 to 7 per SPU) and wakes the workload named at `queue + 4`/`+ 8`. The PPU's end-of-update
+drain waits until queue 3's lanes 1 to 7 reach its pushed count (PC arm B5 hung there).
+
+
 Four runs, each a Training session of a few minutes, then the same in 256-bot Domination:
 
 | Run | Build | Environment | Expected |

@@ -158,11 +158,24 @@ bool range(uint64_t address, uint64_t bytes) noexcept {
 }
 /* Bounded counters under the seam trace: at powers of two of the calls, then
  * every 4096th, at most 64 lines. */
+void print_counters_locked() noexcept;
 void trace_locked() noexcept {
     if (!mag_render_seam_trace_enabled()) return;
     const uint64_t calls = stats.calls;
     if (!calls || ((calls & (calls - 1)) && calls % 4096)) return;
     if (reported_calls.fetch_add(1, std::memory_order_relaxed) >= 64) return;
+    print_counters_locked();
+}
+/* The counter lines (and, in packet builds, the packet line) now, whether or not the seam trace is
+ * on: on the first armed submission and on each of the first owned updates, so a lab run is not
+ * blind between arming and the next power-of-two call count. */
+constexpr uint64_t kOwnedReported = 8;
+std::atomic<uint64_t> forced_reports{};
+[[maybe_unused]] void report_now_locked() noexcept {
+    if (forced_reports.fetch_add(1, std::memory_order_relaxed) >= kOwnedReported + 1) return;
+    print_counters_locked();
+}
+void print_counters_locked() noexcept {
     const auto& s = stats;
     std::fprintf(stderr,
                  "[mag-render-main-submission] arms=%" PRIu64 " calls=%" PRIu64 " cutover_off=%" PRIu64
@@ -496,6 +509,35 @@ void report_owner_failure(const MagRenderMainOutcome& created) noexcept {
         std::fprintf(stderr,
                      "[mag-render-main-owner] the native backend reserves no positions: Vulkan needs "
                      "MAG_RENDER_VULKAN_RESERVED_COMMIT=1 and the runtime's queue order (native owner on)\n");
+}
+
+/* The job manager's queue state an owned Main leaves behind, for the first owned
+ * updates (lab diagnostics; reads only). The flush submit an owned Main skips
+ * pushes the job into a queue of the job manager named by its module object
+ * (the job type, r3 at the submission): queue object Q = u32 [module + 0x9C];
+ * its block B = u32 [Q]; per queue k, a record list at u32 [B + 0x30 + 4k] and
+ * eight u16 lanes at B + 0x40 + 16k (lane 0 the pushed count, lanes 1 to 7 per
+ * SPU); and the push wakes the workload named by Q + 4 (SPURS) and Q + 8 (id).
+ * The PPU's end-of-update drain waits for the lanes of queue 3. */
+void report_queue(uint32_t module, uint64_t owned_count) noexcept {
+    const auto word = [](uint64_t at) { return range(at, 4) ? vm_read32(at) : 0xFFFFFFFFu; };
+    const uint32_t q = word(uint64_t(module) + 0x9C);
+    const uint32_t b = q != 0xFFFFFFFFu ? word(q) : 0xFFFFFFFFu;
+    const uint32_t spurs = q != 0xFFFFFFFFu ? word(uint64_t(q) + 4) : 0, wid = q != 0xFFFFFFFFu ? word(uint64_t(q) + 8) : 0;
+    char line[640];
+    int n = std::snprintf(line, sizeof line,
+                          "[mag-render-main-owner] queue owned=%" PRIu64 " module=0x%x q=0x%x spurs=0x%x wid=%u b=0x%x ready=",
+                          owned_count, module, q, spurs, wid, b);
+    for (unsigned i = 0; i < 16 && n > 0 && unsigned(n) < sizeof line; i += 4)
+        n += std::snprintf(line + n, sizeof line - n, "%08x", word(uint64_t(spurs) + i));
+    for (unsigned k = 0; k < 4 && n > 0 && unsigned(n) < sizeof line; ++k) {
+        n += std::snprintf(line + n, sizeof line - n, " q%u=list:0x%x lanes:", k, word(uint64_t(b) + 0x30 + 4 * k));
+        for (unsigned i = 0; i < 16 && n > 0 && unsigned(n) < sizeof line; i += 4) {
+            const uint32_t w = word(uint64_t(b) + 0x40 + 16 * k + i);
+            n += std::snprintf(line + n, sizeof line - n, "%s%u,%u", i ? "," : "", w >> 16, w & 0xFFFF);
+        }
+    }
+    std::fprintf(stderr, "%s\n", line);
 }
 
 /* The worker owner for the cohort's VM lifetime, created on first use. Called
@@ -911,6 +953,10 @@ bool own(ppu_context* ctx, uint32_t job, uint32_t user, const uint8_t (&block)[0
         std::lock_guard lock(mutex);
         count(stats.owned);
         count(returned ? stats.jobs_returned : stats.job_return_failed);
+        if (stats.owned <= kOwnedReported) {
+            report_now_locked();
+            report_queue(uint32_t(ctx->gpr[3]), stats.owned);
+        }
         trace_locked();
         return true;
     }
@@ -1006,6 +1052,14 @@ bool mag_render_main_submission(ppu_context* ctx) noexcept {
     }
 #if defined(MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN) && MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN
     if (!cutover_armed()) return decline(stats.cutover_unarmed);
+    {
+        // The first armed submission prints the counters, whatever the trace's call count.
+        static std::atomic<bool> first_armed{true};
+        if (first_armed.exchange(false)) {
+            std::lock_guard lock(mutex);
+            report_now_locked();
+        }
+    }
     return own(ctx, uint32_t(job), user, block);
 #else
     return decline(stats.compiled_out);
