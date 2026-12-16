@@ -150,7 +150,9 @@ jobs:
       - name: Independent shader validators
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
+          # Ubuntu's mirrors sometimes serve an index mid-sync ("File has unexpected size"):
+          # retry the update a few times before failing the step.
+          for attempt in 1 2 3; do sudo apt-get update && break; [ "$attempt" = 3 ] && exit 1; sleep 20; done
           sudo apt-get install -y --no-install-recommends spirv-tools glslang-tools
       - name: Compile owned game-program outputs with independent tools
         if: runner.os == 'Linux'
@@ -307,7 +309,9 @@ jobs:
       - name: Vulkan headers and metadata
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
+          # Ubuntu's mirrors sometimes serve an index mid-sync ("File has unexpected size"):
+          # retry the update a few times before failing the step.
+          for attempt in 1 2 3; do sudo apt-get update && break; [ "$attempt" = 3 ] && exit 1; sleep 20; done
           sudo apt-get install -y --no-install-recommends pkg-config libvulkan-dev libsdl2-dev
       - name: Pinned Rust toolchain
         run: rustup toolchain install 1.99.0 --profile minimal --component rustfmt --component clippy
@@ -448,7 +452,9 @@ jobs:
       - name: Independent Vulkan validator
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
+          # Ubuntu's mirrors sometimes serve an index mid-sync ("File has unexpected size"):
+          # retry the update a few times before failing the step.
+          for attempt in 1 2 3; do sudo apt-get update && break; [ "$attempt" = 3 ] && exit 1; sleep 20; done
           sudo apt-get install -y --no-install-recommends spirv-tools
           cargo test --manifest-path crates/mag-render-programs/Cargo.toml --features native-compiler --locked --offline --test native_compile -- --ignored
       - name: Fetch locked adapter core dependencies
@@ -507,7 +513,9 @@ jobs:
           python-version: '3.13'
       - name: CPU compilers and Vulkan/SDL headers (no runtime execution)
         run: |
-          sudo apt-get update
+          # Ubuntu's mirrors sometimes serve an index mid-sync ("File has unexpected size"):
+          # retry the update a few times before failing the step.
+          for attempt in 1 2 3; do sudo apt-get update && break; [ "$attempt" = 3 ] && exit 1; sleep 20; done
           sudo apt-get install -y --no-install-recommends gcc g++ binutils libvulkan-dev libsdl2-dev
       - name: Runner failure receipts
         run: python -m unittest tests.test_render_frontend_vulkan_sdk_cpu -v
