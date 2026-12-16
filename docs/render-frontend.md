@@ -195,6 +195,15 @@ entry point declines while the master switch is off. No CMake target builds the 
 `tests/test_render_terminal_io.py` compiles it against stand-in headers, and the crate's
 `terminal_io_ffi` tests run the writer through the table against a model ring.
 
+Those writers model the retail v1.0 contract. For retail 2.12,
+`crates/mag-render-adapter-scene/src/v212_stream_terminal.rs` writes what an owned material flush
+run must leave behind ([material-flush-job-v212.md](render-frontend/behavior/material-flush-job-v212.md),
+"What a skipped run must still produce"): the opening marker, the final report pair for Depth and
+Main, the 128-byte terminal chunk with the wrap rule, and the publication in the recorded order. It
+runs over the same `TerminalIo` services. Values the specification gives only as recordings (the
+wrap threshold, the writer-state limit, the job-chain wake, Main's counters and Depth's record
+values) are caller inputs. It has no C entry point yet.
+
 ### Main's worker owner (built, not called yet)
 
 `src/render_adapter/mag_render_main_owner.{h,cpp}` owns Main's native scene worker for one VM
