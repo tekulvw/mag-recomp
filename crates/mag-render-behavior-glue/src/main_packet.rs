@@ -11,6 +11,10 @@
 //! - the initial stencil-mask producer, the group-12 texture setup, water rows, group
 //!   transitions and the finish (`main-effects.md`, `main-group-twelve.md`,
 //!   `main-group-transitions.md`, `main-finish.md`);
+//! - the lighting producer, when the window asks for it ([`MainWindow::run_lighting`], the
+//!   lab-only retail 2.12 window): its producer texture bindings, an ABI5 depth-colour step for
+//!   each depth-classified texture it samples, and its one or two passes (`main-lighting.md`, "In
+//!   a packet"; `main-producer-inputs.md`, "Producer texture bindings"; `depth-as-colour.md`);
 //! - prepared items of every group, with static, group-0 (`group-zero-deformation.md`), group-4
 //!   (`noninstanced-deformation.md`) and group-11 (`skinning-deformation.md`) geometry, one draw
 //!   per partition;
@@ -20,9 +24,10 @@
 //!   the packet de-duplicates views and samplers.
 //!
 //! Declined:
-//! - the lighting, fog, quincunx and downsample producers, and update-only observation. Their
-//!   events are validated against the setup references and the generation guard first, so a
-//!   disabled flag makes them no-ops (`main-effects.md`, "Producer events");
+//! - the fog, quincunx and downsample producers, the lighting producer when the window does not
+//!   ask for it, and update-only observation. Their events are validated against the setup
+//!   references and the generation guard first, so a disabled flag makes them no-ops
+//!   (`main-effects.md`, "Producer events");
 //! - an item that samples a texture unit when the caller supplied no texture sources for it or
 //!   for an earlier item ([`MainDeclineReason::TexturedMaterial`]): the guest texture records are
 //!   build-specific (retail 2.12: `material-textures.md`), so this module never reads them; the
@@ -55,7 +60,9 @@ use crate::deformation::{
 };
 use crate::packet::{CallerWork, PacketAssembler, PassSource};
 use crate::programs::{alpha_reference, program_usage};
-use mag_render_abi::packet::{ImageView, RasterState, Sampler, Viewport};
+use mag_render_abi::packet::{
+    DEPTH_COLOUR_NORMALISED, DEPTH_COLOUR_PACKED_Z24S8, ImageView, RasterState, Sampler, Viewport,
+};
 use mag_render_abi::{TextureLayout, VertexAttribute};
 use mag_render_adapter_core::cohort::OwnedVisibilityCohort;
 use mag_render_adapter_core::geometry_bindings::{builtin_output_bindings, decode_output_bindings};
@@ -64,7 +71,7 @@ use mag_render_adapter_core::material_programs::{
     decode_technique_programs, decode_vertex_program_source,
 };
 use mag_render_behavior::effects::{
-    self, ModuleConstants, Routed, SurfaceBinding, consistent_binding,
+    self, LoadOp, ModuleConstants, Routed, SurfaceBinding, consistent_binding,
 };
 use mag_render_behavior::finish::{CarriedState, FinishSources, finish};
 use mag_render_behavior::fragment_builtins::builtin_rows;
@@ -78,6 +85,7 @@ use mag_render_behavior::group_zero::{
     required_pool_length,
 };
 use mag_render_behavior::guest::GuestMemory;
+use mag_render_behavior::lighting::run_lighting;
 use mag_render_behavior::material_sources::{
     GeometrySource, ItemSources, PassSources, item_sources,
 };
@@ -89,10 +97,14 @@ use mag_render_behavior::noninstanced::{
     DeformationAdmission, DeformationInputs, admit_noninstanced,
 };
 use mag_render_behavior::pass_layout::PassLayout;
+use mag_render_behavior::producer::{
+    ImageInfo, ProducerDraw, ProducerResources, ProgramUsage, TargetInfo,
+};
 use mag_render_behavior::producers::{
     DEFAULT_READ_BUDGET, GenerationSource, ProducerInputs, ProducerLayout, RendererObject,
     acquire_with_layout,
 };
+use mag_render_behavior::producers::{FragmentProgramFile, VertexProgramObject};
 use mag_render_behavior::program_compilation::{
     CompiledPair, EffectiveValues, ProgramCompiler, ProgramTranslator, ShaderControls,
     TechniqueSource, Variant,
@@ -110,10 +122,13 @@ use mag_render_behavior::scene_plan::{
 use mag_render_behavior::setup::{MainSetupRecord, PipelineState};
 use mag_render_behavior::skinning::{SkinningAdmission, SkinningInputs, admit_skinning};
 use mag_render_behavior::surfaces::{
-    DepthSource, NativeViewport, SelectedSurface, ViewportConstants, map_viewport, select,
-    source_viewport, table_position,
+    BindingSource, DepthPlaneKind, DepthSource, NativeViewport, ProducerBindingPlan,
+    ProducerTextureRequest, SelectedSurface, SurfaceRecord, ViewportConstants, lighting_requests,
+    map_viewport, plan_producer_bindings, select, source_viewport, table_position,
 };
-use mag_render_behavior::texture::TextureUnitRecord;
+use mag_render_behavior::texture::{
+    DecodedUnit, TextureUnitRecord, decode, native_sampler, view_parameters,
+};
 use mag_render_behavior::transitions::{TransitionSources, primary, transition, water_rows};
 use mag_render_behavior::vertex_inputs::{
     AuxiliarySet, GroupZeroPreparation, NonInstancedPreparation, Prepared, StaticSourceFacts,
@@ -359,6 +374,10 @@ pub struct MainWindow<'a> {
     /// Words 1..3 of the fragment alpha constant (`scene-plan.md`, "Plan inputs").
     pub alpha_window_tail: [u32; 3],
     pub budgets: MainBudgets,
+    /// Whether the builder runs the lighting producer (`main-lighting.md`) when initial slot 1
+    /// routes to it: the lab-only retail 2.12 window does. Otherwise the event declines
+    /// ([`MainDeclineReason::UnsupportedProducerEvent`]), as for the other producers.
+    pub run_lighting: bool,
 }
 
 // --- Outputs ----------------------------------------------------------------------------------
@@ -744,6 +763,88 @@ fn is_depth_descriptor(descriptor: &[u32; 8]) -> bool {
     matches!((descriptor[1] >> 8) & 0x9f, 0x90..=0x93)
 }
 
+/// The linear bit of a descriptor's format byte (`texture-unit-controls.md`).
+const LINEAR_FORMAT: u32 = 0x20;
+
+/// The images and targets a producer asks for (`ProducerResources`), gathered before it runs.
+#[derive(Default)]
+struct PreparedResources {
+    /// `(source address, descriptor, image)`: provenance-exact images.
+    images: Vec<(u32, [u32; 8], ImageInfo)>,
+    targets: Vec<(u32, TargetInfo)>,
+}
+
+impl ProducerResources for PreparedResources {
+    fn image(&self, source_address: u32, descriptor: &[u32; 8]) -> Option<ImageInfo> {
+        self.images
+            .iter()
+            .find(|(address, words, _)| *address == source_address && words == descriptor)
+            .map(|(_, _, image)| *image)
+    }
+
+    fn target(&self, record_address: u32) -> Option<TargetInfo> {
+        self.targets
+            .iter()
+            .find(|(address, _)| *address == record_address)
+            .map(|(_, target)| *target)
+    }
+}
+
+/// A packet image as a producer sees it.
+fn image_info(builder: &SceneBuilder, image: u32) -> Option<ImageInfo> {
+    let found = builder.images.get(image as usize)?;
+    Some(ImageInfo {
+        id: image,
+        width: found.width,
+        height: found.height,
+        mip_count: found.mip_count,
+        samples: found.samples,
+        layers: found.layers,
+        two_dimensional: found.dimension == DIMENSION_2D,
+        depth: is_depth_packet_format(found.format),
+    })
+}
+
+/// A bound surface as a producer sees it: the record's guest formats where the bound images can
+/// hold them (colour by the runtime's format rule, Z24S8 only with a stencil-capable depth
+/// image), otherwise 0, so the producer's target check refuses the binding.
+fn target_info(binding: &SurfaceBinding, record: &SurfaceRecord) -> TargetInfo {
+    let colour_format = match (binding.colour_format, record.colour_format()) {
+        (1, 8) | (11, 11) | (12, 12) | (13, 13) => record.colour_format(),
+        _ => 0,
+    };
+    let depth_format = match (
+        binding.depth.is_some(),
+        binding.depth_format,
+        record.depth_format(),
+    ) {
+        (true, 15 | 16, 2) => 2,
+        (true, 2 | 15 | 16, 1) => 1,
+        _ => 0,
+    };
+    let (width, height) = binding.physical;
+    TargetInfo {
+        physical: binding.physical,
+        colour_format,
+        colour_image: binding.colour.map(|colour| ImageInfo {
+            id: colour.image,
+            width,
+            height,
+            mip_count: 1,
+            samples: 1,
+            layers: 1,
+            two_dimensional: true,
+            depth: false,
+        }),
+        colour_initialised: binding
+            .colour
+            .is_some_and(|colour| colour.load == LoadOp::Load),
+        depth_format,
+        depth_initialised: binding.depth_initialised,
+        stencil_initialised: binding.stencil_initialised,
+    }
+}
+
 /// The packet images as the planner's resolve check sees them. An image no draw may sample
 /// keeps its index with zero samples, so it never resolves.
 fn packet_images(images: &[OwnedImage]) -> Vec<PacketImage> {
@@ -886,6 +987,14 @@ struct Frame<'w, 'c, T: ProgramTranslator> {
     /// unknown to every later draw.
     units_unknown: bool,
     values: MaterialValueState,
+    /// The producer texture binding list, built at the first producer that samples a producer
+    /// texture (`main-producer-inputs.md`, "Producer texture bindings").
+    producer_bindings: Option<ProducerBindingPlan>,
+    /// The packet image of each derived image of the list, once a step makes it.
+    derived_images: Vec<Option<u32>>,
+    /// Set when the lighting producer ran (`main-lighting.md`, "Outputs"); the fog producer
+    /// reads it.
+    lighting_ran: bool,
 }
 
 // --- Entry point ------------------------------------------------------------------------------
@@ -893,7 +1002,8 @@ struct Frame<'w, 'c, T: ProgramTranslator> {
 /// Builds the Main scene packet of one owned window.
 ///
 /// On success the builder holds every pass, item and draw, ready for
-/// `mag_render_native::validate_scene_packet_v3`. On a decline nothing escapes: the caller runs
+/// `mag_render_native::validate_scene_packet_v3`, or `validate_scene_packet_v5` when it has
+/// depth-colour steps (lighting). On a decline nothing escapes: the caller runs
 /// the original Main work. The compiler and the deformation store stay usable either way.
 pub fn build_main_packet<T: ProgramTranslator>(
     window: &MainWindow<'_>,
@@ -1063,6 +1173,9 @@ pub fn build_main_packet<T: ProgramTranslator>(
         unit_images: Default::default(),
         units_unknown: false,
         values,
+        producer_bindings: None,
+        derived_images: Vec::new(),
+        lighting_ran: false,
     };
 
     let mut assembler = PacketAssembler::<OwnedDraw>::new();
@@ -1091,6 +1204,9 @@ pub fn build_main_packet<T: ProgramTranslator>(
                         if let Some(viewport) = frame.stencil_mask(&mut builder, &mut assembler)? {
                             producer_viewports.push((assembler.passes.len() - 1, viewport));
                         }
+                    }
+                    Routed::Lighting if window.run_lighting => {
+                        producer_viewports.extend(frame.lighting(&mut builder, &mut assembler)?);
                     }
                     other => {
                         return Err(MainDecline::new(
@@ -1513,6 +1629,395 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
         let viewport = packet_viewport(&pass.viewport.native);
         self.apply_producer(&result);
         Ok(Some(viewport))
+    }
+
+    /// The producer texture binding list (`main-producer-inputs.md`, "Producer texture
+    /// bindings"), built once per window over lighting units 0 and 1. An unsupported
+    /// classification declines the window.
+    fn producer_bindings(&mut self) -> Result<ProducerBindingPlan, MainDecline> {
+        if self.producer_bindings.is_none() {
+            let plan =
+                plan_producer_bindings(&self.inputs.renderer, &lighting_requests(&self.inputs))
+                    .map_err(|e| {
+                        MainDecline::new(R::Producer, format!("producer texture bindings: {e:?}"))
+                    })?;
+            self.derived_images = vec![None; plan.derived.len()];
+            self.producer_bindings = Some(plan);
+        }
+        Ok(self
+            .producer_bindings
+            .clone()
+            .expect("the list was built above"))
+    }
+
+    /// The packet image of derived image `index` of the binding list. Its first use adds the
+    /// depth-colour step that makes it, before the next assembled pass (`before_pass`), from
+    /// the depth image of the plane `request` names (`depth-as-colour.md`, "The packet step"):
+    /// the owning record's bound depth for a packed alias, otherwise the caller's
+    /// ([`MainTargets::depth_plane_image`]).
+    fn derived_image(
+        &mut self,
+        builder: &mut SceneBuilder,
+        before_pass: usize,
+        index: usize,
+        request: &ProducerTextureRequest,
+    ) -> Result<u32, MainDecline> {
+        if let Some(Some(image)) = self.derived_images.get(index) {
+            return Ok(*image);
+        }
+        let unit = request.unit;
+        let source = self
+            .producer_bindings
+            .as_ref()
+            .and_then(|plan| plan.derived.get(index))
+            .ok_or_else(|| missing(R::Producer, "derived image"))?
+            .source;
+        // Depth planes are linear; the derivation reads linear storage only.
+        if request.descriptor[1] & (LINEAR_FORMAT << 8) == 0 {
+            return Err(MainDecline::new(
+                R::Producer,
+                format!("unit {unit}: a swizzled descriptor names a depth plane"),
+            ));
+        }
+        let owned = match (source.kind, source.owner) {
+            (DepthPlaneKind::PackedAlias, Some(owner)) => self
+                .bindings
+                .iter()
+                .find(|b| b.address == owner)
+                .and_then(|b| b.depth)
+                .map(|depth| depth.image),
+            _ => None,
+        };
+        let image = match owned {
+            Some(image) => Some(image),
+            None => self.targets.depth_plane_image(
+                builder,
+                &DepthPlaneRequest {
+                    unit,
+                    address: request.source_address,
+                    descriptor: request.descriptor,
+                    plane: source,
+                },
+            ),
+        }
+        .ok_or_else(|| {
+            MainDecline::new(
+                R::Producer,
+                format!("unit {unit}: no image for the depth plane {source:?}"),
+            )
+        })?;
+        let found = builder
+            .images
+            .get(image as usize)
+            .ok_or_else(|| missing(R::Producer, "depth plane image"))?;
+        if !is_depth_packet_format(found.format)
+            || found.width < source.width
+            || found.height < source.height
+        {
+            return Err(MainDecline::new(
+                R::Producer,
+                format!(
+                    "unit {unit}: image {image} (format {}, {}x{}) cannot derive {}x{}",
+                    found.format, found.width, found.height, source.width, source.height
+                ),
+            ));
+        }
+        let encoding = match source.kind {
+            DepthPlaneKind::PackedAlias => DEPTH_COLOUR_PACKED_Z24S8,
+            DepthPlaneKind::NormalisedDepth => DEPTH_COLOUR_NORMALISED,
+        };
+        let derived = builder.add_depth_colour_step(
+            before_pass as u32,
+            image,
+            encoding,
+            source.width,
+            source.height,
+        );
+        self.derived_images[index] = Some(derived);
+        Ok(derived)
+    }
+
+    /// The lighting producer (`main-lighting.md`) with its one or two draws, each in its own
+    /// pass. Each unit its program samples is bound by provenance from the producer texture
+    /// binding list: a depth request to its derived image, any other to the caller's image.
+    /// Returns each pass's index and viewport.
+    fn lighting(
+        &mut self,
+        builder: &mut SceneBuilder,
+        assembler: &mut PacketAssembler<OwnedDraw>,
+    ) -> Result<Vec<(usize, Viewport)>, MainDecline> {
+        let programs = self.inputs.programs.lighting.clone();
+        let usage = match &programs.fragment {
+            Some(file) => Some(program_usage(file.microcode()).or_decline(R::Producer)?),
+            None => None,
+        };
+        let mut resources = PreparedResources::default();
+        if let Some(usage) = usage {
+            let plan = self.producer_bindings()?;
+            for (request, source) in &plan.requests {
+                if request.unit > 1 || !usage.samples(request.unit) {
+                    continue;
+                }
+                let image = match *source {
+                    BindingSource::Derived(index) => {
+                        Some(self.derived_image(builder, assembler.passes.len(), index, request)?)
+                    }
+                    BindingSource::Guest => self.targets.texture_image(
+                        builder,
+                        &TextureRequest {
+                            unit: request.unit,
+                            selection: Selection::Producer,
+                            address: request.source_address,
+                            descriptor: request.descriptor,
+                        },
+                    ),
+                };
+                if let Some(info) = image.and_then(|image| image_info(builder, image)) {
+                    resources
+                        .images
+                        .push((request.source_address, request.descriptor, info));
+                }
+            }
+        }
+        resources.targets = self
+            .inputs
+            .renderer
+            .surface_table
+            .iter()
+            .filter_map(|entry| {
+                let binding = self.bindings.iter().find(|b| b.address == entry.address)?;
+                Some((entry.address, target_info(binding, &entry.value)))
+            })
+            .collect();
+        let out = run_lighting(&self.inputs, usage, &self.pipeline, &resources)
+            .map_err(|e| MainDecline::new(R::Producer, format!("lighting: {e:?}")))?;
+        let (Some(vertex_file), Some(fragment_file), Some(usage)) =
+            (&programs.vertex, &programs.fragment, usage)
+        else {
+            return Err(missing(R::Producer, "lighting programs"));
+        };
+
+        // Vertex constant row 4, then the program's static constants, into the carried bank
+        // before compilation (`main-lighting.md`, "Outputs"; `main-effects.md`, "Common
+        // producer draw contract").
+        let technique = self.producer_technique(vertex_file, fragment_file)?;
+        self.values
+            .bank
+            .write(4, out.vertex_row4)
+            .or_decline(R::MaterialValues)?;
+        self.values
+            .bank
+            .write_batch(&technique.1)
+            .or_decline(R::MaterialValues)?;
+
+        let mut units = self.units;
+        units[..2].copy_from_slice(&out.units);
+        let mut viewports = Vec::with_capacity(out.draws.len());
+        for draw in &out.draws {
+            let viewport =
+                self.producer_draw(builder, assembler, &technique.0, &usage, &units, draw)?;
+            viewports.push((assembler.passes.len() - 1, viewport));
+        }
+
+        // The state lighting leaves (`main-lighting.md`, "State after the producer"). Units 0
+        // and 1 keep lighting's words; their images are forgotten.
+        self.pipeline = out.state_after;
+        self.units = units;
+        for image in &mut self.unit_images[..2] {
+            *image = UnitImage::default();
+        }
+        self.values.current[0] = Some(out.attribute0);
+        self.values.current[8] = Some(out.attribute8);
+        self.lighting_ran = out.lighting_ran;
+        Ok(viewports)
+    }
+
+    /// A producer's programs through the common contract (`main-effects.md`, "Common producer
+    /// draw contract"), with the fragment file's relocation directory, so the producer's
+    /// fragment rows are its logical constant slots (`program-compilation.md`, "Fragment
+    /// constants"), and the vertex program's static constant rows.
+    fn producer_technique(
+        &self,
+        vertex_file: &VertexProgramObject,
+        fragment_file: &FragmentProgramFile,
+    ) -> Result<(TechniqueSource, StaticRows), MainDecline> {
+        let budget = self.budget();
+        let vertex =
+            decode_vertex_program_source(&vertex_file.bytes, budget).or_decline(R::Producer)?;
+        let fragment = decode_fragment_program_source(
+            &fragment_file.bytes,
+            budget,
+            FragmentSourceReference::AssetBankOffset(0),
+        )
+        .or_decline(R::Producer)?;
+        let microcode = fragment_file.microcode().to_vec();
+        let static_rows = vertex
+            .static_constants
+            .iter()
+            .map(|c| (c.slot, c.words))
+            .collect();
+        Ok((
+            TechniqueSource {
+                vertex_instructions: vertex.instructions,
+                load_slot: vertex.load_slot as u32,
+                declared_input_mask: vertex.input_mask as u16,
+                declared_output_mask: vertex.output_mask,
+                transform_word: vertex.unresolved_transform_word,
+                semantic_bytes: microcode.len(),
+                transfer_bytes: microcode.len(),
+                fragment_bytes: microcode,
+                shader_control: fragment.shader_control,
+                texcoord_controls: fragment.texcoord_controls,
+                directory: fragment.relocation_directory,
+            },
+            static_rows,
+        ))
+    }
+
+    /// One full-screen producer draw (`producer.rs`, `ProducerDraw`) in its own pass into its
+    /// target's bound images. Returns the pass's viewport.
+    fn producer_draw(
+        &mut self,
+        builder: &mut SceneBuilder,
+        assembler: &mut PacketAssembler<OwnedDraw>,
+        technique: &TechniqueSource,
+        usage: &ProgramUsage,
+        units: &[TextureUnitRecord; 16],
+        draw: &ProducerDraw,
+    ) -> Result<Viewport, MainDecline> {
+        let binding = *consistent_binding(&self.bindings, &draw.target).or_decline(R::Producer)?;
+        let grid = draw
+            .target
+            .record
+            .sample_grid()
+            .ok_or_else(|| missing(R::Producer, "producer target sample grid"))?;
+        let controls = scene_plan::shader_controls(
+            &draw.state,
+            units,
+            usage.sampled_units,
+            grid,
+            draw.target.record.colour_format(),
+            self.window.alpha_window_tail,
+            0,
+            &alpha_reference,
+        )
+        .or_decline(R::Programs)?;
+        let mut shader_controls: ShaderControls = controls.controls;
+        shader_controls.enabled_arrays = effects::PRODUCER_ARRAYS;
+        let (scale, offset) = shader_viewport(&draw.viewport);
+        let pair = self
+            .compiler
+            .compile(
+                technique,
+                Variant::Source,
+                &shader_controls,
+                &EffectiveValues {
+                    vertex_bank: (0..512).map(|r| self.values.bank.row(r)).collect(),
+                    viewport_scale: scale,
+                    viewport_offset: offset,
+                    current: [None; 16],
+                    fragment_writes: draw
+                        .fragment_rows
+                        .iter()
+                        .enumerate()
+                        .map(|(slot, row)| (slot as u32, *row))
+                        .collect(),
+                    alpha_window: controls.alpha_constant,
+                },
+            )
+            .or_decline(R::Programs)?;
+        let raster = effects::producer_raster(&draw.state, None).or_decline(R::Producer)?;
+
+        // Each sampled unit through its image, with the unit's view and native sampler.
+        let mut sampled = Vec::with_capacity(draw.textures.len());
+        let mut textures = Vec::with_capacity(draw.textures.len());
+        for texture in &draw.textures {
+            let unit = texture.unit;
+            let controls = match decode(&units[unit as usize]) {
+                Ok(DecodedUnit::Enabled(controls)) => controls,
+                other => {
+                    return Err(MainDecline::new(
+                        R::TextureSampler,
+                        format!("producer unit {unit}: {other:?}"),
+                    ));
+                }
+            };
+            let mut view = view_parameters(&controls);
+            view.mip_count = 1;
+            view.layer_count = 1;
+            let sampler = native_sampler(&controls).map_err(|e| {
+                MainDecline::new(R::TextureSampler, format!("producer unit {unit}: {e:?}"))
+            })?;
+            let format = builder
+                .images
+                .get(texture.image.id as usize)
+                .ok_or_else(|| missing(R::Producer, "producer texture image"))?
+                .format;
+            sampled.push(SampledUnit {
+                unit,
+                format,
+                dimension: DIMENSION_2D,
+            });
+            let view = builder.add_view(view.to_packet(texture.image.id), DIMENSION_2D);
+            let sampler = builder.add_sampler(sampler);
+            textures.push((1, unit, unit, view, sampler));
+        }
+
+        // The producer vertex layout (see `stencil_mask`).
+        let attributes = pair
+            .vertex
+            .vertex_input_locations
+            .iter()
+            .map(|&location| VertexAttribute {
+                location,
+                format: 4,
+                offset: if location == 8 { 16 } else { 0 },
+                reserved: 0,
+            })
+            .collect();
+        let pipeline = add_pipeline(
+            builder,
+            &pair,
+            &sampled,
+            32,
+            attributes,
+            (binding.colour_format, binding.depth_format),
+            raster,
+        );
+        let vertices: Vec<u8> = draw
+            .vertices
+            .iter()
+            .flatten()
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
+        let indices = [0u32, 1, 2];
+        let vertex_bytes = vertices.len() as u64;
+        let vb = builder.add_buffer(OwnedBuffer::Bytes(vertices));
+        let ib = builder.add_buffer(OwnedBuffer::Bytes(ne(&indices)));
+        let buffers = uniforms(builder, &pair);
+        let identity = assembler.add_producer_target_pass(
+            draw.target.address,
+            [binding.colour, binding.depth, binding.stencil],
+            OwnedDraw {
+                source_item: 0,
+                source_partition: 0,
+                obligations: 0,
+                pipeline,
+                index_count: indices.len() as u32,
+                vertices: (vb, 0, vertex_bytes),
+                indices: (ib, 0, 4 * indices.len() as u64),
+                buffers,
+                textures,
+            },
+        );
+        if let Some(draw) = assembler
+            .passes
+            .last_mut()
+            .and_then(|p| p.draws.first_mut())
+        {
+            draw.source_item = identity;
+        }
+        Ok(packet_viewport(&draw.viewport))
     }
 
     /// The carried state a producer leaves: pipeline, units and current attributes 0 and 8

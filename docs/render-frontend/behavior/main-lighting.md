@@ -10,7 +10,7 @@ state, draws and the state it leaves behind.
 
 Inputs are from [material-producers.md](material-producers.md); surface selection, viewports and
 texture associations are from [main-producer-inputs.md](main-producer-inputs.md). Applies to
-retail v1.0.
+retail v1.0; the lab-only retail 2.12 window runs it with 2.12's input locations ("Retail 2.12").
 
 Out of scope: the GPU program decode and compilation contracts, and the opt-in diagnostic mode that
 omits the draws.
@@ -177,6 +177,43 @@ and sRGB-output state, which this producer writes, and texture units 0 and 1, wh
 Depth-bounds test off, two-sided stencil off, stencil test off. The current value of attribute 0
 becomes vertex 2's position and attribute 8 becomes vertex 2's texture coordinate. The "lighting
 ran" flag is set.
+
+### In a packet
+
+How the producer's outputs become packet work, by the common producer draw contract
+([main-effects.md](main-effects.md), "Common producer draw contract"):
+
+- **Programs.** Vertex constant row 4, then the vertex program's static constant rows, are written
+  into the carried vertex constant bank before compilation, and stay there for later Main work. The
+  fragment program's constants are written by logical slot: fragment row `n` is logical slot `n`
+  of the program file's relocation directory ([program-compilation.md](program-compilation.md),
+  "Fragment constants"), so a program whose directory does not cover rows 0–7 declines at
+  compilation. The shader controls are taken from the draw's state, texture units 0 and 1 as the
+  producer sets them (the others as carried), the units the program samples, and the draw
+  target's sample grid and colour format. The enabled vertex arrays are the producer mask.
+- **Passes.** Each draw is one packet pass with one producer item. Its attachments are the bound
+  images of the draw's target record: colour, and depth and stencil when the record has them, each
+  loaded. The pipeline's formats are those images' formats; the pass's viewport is the draw's.
+- **Vertices.** The triangle's three vertices, 32 bytes each (position at byte 0, texture
+  coordinate at byte 16, little-endian `f32` lanes), drawn with indices 0, 1, 2.
+- **Textures.** Each sampled unit binds its image (by provenance, "Textures" above: the derived
+  image of a depth request) through a view of one mip and one layer and the unit's native sampler.
+  The sampler never compares: a unit with depth comparison enabled is compared by the translated
+  program against the derived image's value ([depth-as-colour.md](depth-as-colour.md), "Native
+  depth"). A derived image's step runs before the producer's first pass.
+- **Afterwards** the carried state is the state after the producer, texture units 0 and 1 keep the
+  producer's words with no image associated, and attributes 0 and 8 hold their new current values.
+
+### Retail 2.12
+
+The lab-only 2.12 window runs this producer with 2.12's input locations
+([../retail-v2.12.md](../retail-v2.12.md), "Producer inputs"): the programs at registry indices
+`(0x13, 0x4B)` and unit 1's full descriptor at `PARAMS+0x1530`. The behaviour is assumed to be
+v1.0's. The evidence is static: the 2.12 twin of the lighting function reads the same renderer
+fields, scalars and parameter transforms at the aligned statements, and calls the same helpers.
+No 2.12 run has recorded the producer's command words or its texture descriptors; the window's
+lighting capture (`MAG_RENDER_ADAPTER_TRACE_LIGHTING`) records the descriptors and owning records.
+The retail v1.0 window still declines at this producer.
 
 ## Edge cases and errors
 

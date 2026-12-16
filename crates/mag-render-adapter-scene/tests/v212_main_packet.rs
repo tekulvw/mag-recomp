@@ -34,9 +34,10 @@ use mag_render_adapter_scene::v212_main_targets::{
     V212Surfaces, host_format,
 };
 use mag_render_adapter_scene::v212_main_window::{
-    HeldCopy, V212CopyBudgets, V212FrameInputs, V212MainDeclineReason as D, V212MainIdentity,
-    V212MainPacket, V212MainSubmission, build_v212_main, copy_cohort, copy_setup, decode_boundary,
-    layout as L, main_window, packet_reason_code,
+    HeldCopy, PLANE_DEPTH, PacketImport, V212CopyBudgets, V212FrameInputs,
+    V212MainDeclineReason as D, V212MainIdentity, V212MainPacket, V212MainSubmission,
+    build_v212_main, copy_cohort, copy_setup, decode_boundary, layout as L, main_window,
+    packet_reason_code,
 };
 use mag_render_behavior::guest::{GuestMemory, SourceError};
 use mag_render_behavior::material_textures::RETAIL_V212_DEFAULT_UNIT14;
@@ -49,7 +50,9 @@ use mag_render_behavior::surfaces::{DMA_LOCAL, table_position};
 use mag_render_behavior::texture_upload::plan_upload;
 use mag_render_behavior_glue::abi::{DIMENSION_CUBE, SceneBuilder};
 use mag_render_behavior_glue::deformation::DeformationStore;
-use mag_render_behavior_glue::main_packet::{MainBudgets, MainDeclineReason, build_main_packet};
+use mag_render_behavior_glue::main_packet::{
+    MainBudgets, MainDecline, MainDeclineReason, MainSetupSource, build_main_packet,
+};
 use mag_render_behavior_glue::packet::PRODUCER_IDENTITY;
 use mag_render_behavior_glue::programs::RsxTranslator;
 use mag_render_behavior_glue::texture_upload::{
@@ -148,6 +151,9 @@ const FP_TABLE: u32 = 0x2_6400;
 const VECTORS: u32 = 0x2_7000;
 const PRODUCER_VP: u32 = 0x2_8000;
 const PRODUCER_FP: u32 = 0x2_8200;
+/// The lighting producer's vertex program object and fragment program file.
+const LIGHTING_VP: u32 = 0x2_8600;
+const LIGHTING_FP: u32 = 0x2_8800;
 const GROUP12_DESCRIPTORS: u32 = 0x3_1000;
 const ENVIRONMENT: u32 = 0x3_1800;
 const DEFAULT_UNIT14: u32 = 0x3_1900;
@@ -180,6 +186,9 @@ const LOCAL_SIZE: u32 = 0x1000_0000;
 const DXT1_AT: u32 = 0x0400_0000;
 const DXT5_AT: u32 = 0x0400_1000;
 const CUBE_AT: u32 = 0x0400_2000;
+/// The shadow map: a Z24S8 plane in local memory that no surface record names, and its size.
+const SHADOW_AT: u32 = 0x0300_0000;
+const SHADOW: (u32, u32) = (128, 64);
 
 const W: u32 = 64;
 const H: u32 = 64;
@@ -211,6 +220,10 @@ fn colour_offset(position: u32) -> u32 {
     0x0100_0000 + 0x10_0000 * position
 }
 
+fn depth_offset(position: u32) -> u32 {
+    0x0200_0000 + 0x10_0000 * position
+}
+
 /// A `W`×`H` record: A8R8G8B8 colour and Z24S8 depth in local memory, no anti-aliasing.
 fn surface_record(position: u32) -> [u32; 21] {
     let mut w = [0u32; 21];
@@ -220,7 +233,7 @@ fn surface_record(position: u32) -> [u32; 21] {
     w[4] = 4 * W;
     w[8] = colour_offset(position);
     w[12] = DMA_LOCAL;
-    w[16] = 0x0200_0000 + 0x10_0000 * position;
+    w[16] = depth_offset(position);
     w[17] = 4 * W;
     w[18] = DMA_LOCAL;
     w
@@ -259,6 +272,35 @@ fn cube() -> [u32; 8] {
 /// The colour plane of the surface at [`TARGET_POSITION`], as a texture.
 fn render_target() -> [u32; 8] {
     descriptor(colour_offset(TARGET_POSITION), 0x85, false, (W, H), 4 * W)
+}
+
+/// Lighting's unit-0 source at renderer `+0x3120` (bank zero enabled): a linear A8R8G8B8
+/// descriptor (`0xA5`) over the Z24S8 depth plane of the role-1, index-0 record, its packed alias
+/// (`main-producer-inputs.md`, "Depth classification of the lighting source").
+fn lighting_alias() -> [u32; 8] {
+    let owner = table_position(1, 0) as u32;
+    descriptor(depth_offset(owner), 0xA5, false, (W, H), 4 * W)
+}
+
+/// Lighting's unit-1 source at `PARAMS+0x1530`: the full descriptor of the shadow map, linear
+/// DEPTH24_D8 (`0xB0`), depth comparison greater-or-equal, s and t clamped to the border, which
+/// is white.
+fn shadow_map() -> [u32; 12] {
+    let compact = descriptor(SHADOW_AT, 0xB0, false, SHADOW, 4 * SHADOW.0);
+    [
+        compact[0],
+        compact[1],
+        (6 << 28) | 0x0003_0404,
+        compact[3],
+        compact[4],
+        compact[5],
+        compact[6],
+        0xffff_ffff,
+        compact[7],
+        0,
+        0,
+        0,
+    ]
 }
 
 /// The IO offset of setup-bank reference `slot`.
@@ -328,6 +370,47 @@ fn item_fragment() -> Vec<u8> {
         1f32.to_bits(),
     ]);
     half_exchanged(&words)
+}
+
+/// The lighting fragment program file: `TEX R0` through unit 0 and `TEX R1` through unit 1, then
+/// `MUL R0, R0, c` with one inline row. Its relocation directory maps logical slot 0 (lighting's
+/// fragment row 0) to that row and slots 1 to 7 to none.
+fn lighting_file() -> Vec<u8> {
+    let mut words = Vec::new();
+    for unit in [0u32, 1] {
+        words.extend([
+            (0x17 << 24) | (unit << 17) | (15 << 9) | (4 << 13) | (unit << 1),
+            1 | 0x1c800 | (7 << 18),
+            0x1c800,
+            0x1c800,
+        ]);
+    }
+    words.extend([
+        (2 << 24) | (15 << 9) | 1,
+        0x1c800 | (7 << 18),
+        2 | 0x1c800,
+        0x1c800,
+        1f32.to_bits(),
+        0,
+        0,
+        1f32.to_bits(),
+    ]);
+    let microcode = half_exchanged(&words);
+    let start = 0x40usize;
+    let lists = start + microcode.len();
+    let mut file = vec![0u8; lists + 8];
+    file[0..4].copy_from_slice(&(microcode.len() as u32).to_be_bytes());
+    file[8..12].copy_from_slice(&0x40u32.to_be_bytes());
+    file[16..20].copy_from_slice(&(start as u32).to_be_bytes());
+    file[start..lists].copy_from_slice(&microcode);
+    for slot in 0..8 {
+        let list = if slot == 0 { lists } else { lists + 4 };
+        file[24 + 4 * slot..28 + 4 * slot].copy_from_slice(&(list as u32).to_be_bytes());
+    }
+    // Slot 0: one row, the inline row after the third instruction (byte 48 = 16 · 3).
+    file[lists..lists + 2].copy_from_slice(&1u16.to_be_bytes());
+    file[lists + 2..lists + 4].copy_from_slice(&3u16.to_be_bytes());
+    file
 }
 
 const VERTICES: [[f32; 3]; 3] = [[-0.5, -0.5, 0.25], [0.5, -0.5, 0.25], [0.0, 0.5, 0.25]];
@@ -412,6 +495,57 @@ fn build_guest() -> Guest {
     g.u32(PRODUCER_FP + 8, 0x40);
     g.u32(PRODUCER_FP + 16, 24);
     g.bytes(PRODUCER_FP + 24, &fragment);
+
+    // The lighting producer (`main-lighting.md`): its programs where 2.12 registers them, the
+    // camera and depth inputs of the specification's vectors L1 and L6, the explicit producer
+    // size, and its two texture sources.
+    let (lighting_vertex, lighting_fragment) = RETAIL_V212.registry.lighting;
+    g.u32(VP_TABLE + 12 * lighting_vertex + 4, LIGHTING_VP);
+    g.bytes(LIGHTING_VP, &vertex_object());
+    let file = lighting_file();
+    g.u32(FP_TABLE + 16 * lighting_fragment + 4, LIGHTING_FP);
+    g.u32(FP_TABLE + 16 * lighting_fragment + 8, file.len() as u32);
+    g.bytes(LIGHTING_FP, &file);
+    let projection = RENDERER + renderer::PROJECTION;
+    g.f32(projection + 0x54, 2.0);
+    g.f32(projection + 0x58, 100.0);
+    g.f32(projection + 0x60, 0.5);
+    g.floats(
+        projection + 0x70,
+        &[
+            0.0, 2.0, 0.0, 0.0, -4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 1.0, 2.0, 3.0, 1.0,
+        ],
+    );
+    g.f32(projection + 0xa24, 1.75);
+    g.f32(RENDERER + renderer::DEPTH_DISTANCE + 4, 3.0);
+    g.f32(RENDERER + renderer::DEPTH_DISTANCE + 0x10, 5.0);
+    g.u32(RENDERER + renderer::EXPLICIT_WIDTH, W);
+    g.u32(RENDERER + renderer::EXPLICIT_HEIGHT, H);
+    g.words(
+        RENDERER + renderer::LIGHTING_SOURCE_BANK_ZERO,
+        &lighting_alias(),
+    );
+    g.floats(VECTORS, &[1.0; 4]);
+    g.f32(VECTORS + 0x10, 1.0);
+    g.floats(VECTORS + 0x20, &[0.5, 0.0, 0.0, 0.0]);
+    g.floats(VECTORS + 0x30, &[-0.5, 0.0, 0.0, 0.0]);
+    g.floats(VECTORS + 0x40, &[0.5, 0.0, 0.0, 0.0]);
+    for (displacement, value) in [
+        (slots.zh, 0.5),
+        (slots.pa, -2.0),
+        (slots.pb, 1.0),
+        (slots.pc, 0.0),
+        (slots.pd, 1.0),
+        (slots.loff, 0.0),
+    ] {
+        g.f32(at(displacement), value);
+    }
+    let identity = [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    g.floats(PARAMS + RETAIL_V212.params.transform0, &identity);
+    g.floats(PARAMS + RETAIL_V212.params.transform1, &identity);
+    g.words(PARAMS + RETAIL_V212.params.lighting_unit1, &shadow_map());
 
     // The pass record, with the 2.12 layout, on the marker grid.
     let pass = PASS_V212;
@@ -900,9 +1034,10 @@ fn the_window_reads_its_generation_flag_and_colour_target() {
     let mut cache = TextureUploadCache::new(UploadLimits::default());
 
     // Role forcing off, as in every recorded run: the flag is enabled, so the walk starts with
-    // the initial producers. The stencil mask runs (bank zero is enabled and its programs are
-    // registered), and the second initial event routes to the lighting producer, which the
-    // builder does not run: the window declines there, before any item or texture.
+    // the initial producers. The stencil mask and the lighting producer run, the Main pass
+    // opens, the item is prepared with its textures uploaded, and the finish raises the group-13
+    // event, which routes to the fog producer the builder does not run: the window declines
+    // there (packet reason 8).
     let guest = build_guest();
     let (built, (declines, uploaded)) = build(&guest, &inputs(&map), &mut cache);
     let decline = built.unwrap_err();
@@ -914,11 +1049,19 @@ fn the_window_reads_its_generation_flag_and_colour_target() {
         packet_reason_code(MainDeclineReason::UnsupportedProducerEvent),
         8
     );
-    assert!(decline.detail.contains("Lighting"), "{}", decline.detail);
-    assert!(declines.is_empty() && uploaded == 0);
+    assert!(
+        decline.detail.contains("Group13")
+            && decline.detail.contains("in the finish routes to Fog"),
+        "{}",
+        decline.detail
+    );
+    assert!(declines.is_empty(), "{declines:?}");
+    assert_eq!(uploaded, 3);
 
     // Role forcing on keeps the flag enabled while `+0x317C` is set. The stencil mask then
-    // samples the role-2 record of index 0, so its descriptor is the one written here.
+    // samples the role-2 record of index 0, so its descriptor is the one written here. Role
+    // forcing reads no fog programs, so the finish's group-13 event is the fog producer's
+    // decline again.
     let mut forced = build_guest();
     without_generation(&mut forced);
     forced.u32(RENDERER + renderer::SELECTION_CONTROLS + 8, 1);
@@ -929,7 +1072,7 @@ fn the_window_reads_its_generation_flag_and_colour_target() {
     );
     let (built, _) = build(&forced, &inputs(&map), &mut cache);
     let decline = built.unwrap_err();
-    assert!(decline.detail.contains("Lighting"), "{decline:?}");
+    assert!(decline.detail.contains("Fog"), "{decline:?}");
 
     // With it clear the flag is disabled: the initial events do nothing, and the Main pass opens
     // with the predicted boundary's colour-target selector. Any selector but colour target A
@@ -983,6 +1126,193 @@ fn the_window_reads_its_generation_flag_and_colour_target() {
     assert_eq!(decline.reason, MainDeclineReason::ProducerInputs);
     assert!(
         decline.detail.contains("generation flag"),
+        "{}",
+        decline.detail
+    );
+}
+
+// --- Lighting ----------------------------------------------------------------------------------
+
+/// The flag-enabled window, planned by `build_main_packet` with its group-13 and group-15
+/// references cleared, so its finish raises no producer the builder does not run. Returns the
+/// planned packet (or decline) and the targets' imports.
+fn plan_with_lighting(
+    guest: &Guest,
+    host: &mut dyn FnMut(&SurfaceKey) -> Result<ResolvedSurface, ResolveRefusal>,
+) -> (
+    Result<mag_render_behavior_glue::main_packet::MainPacket, MainDecline>,
+    Vec<PacketImport>,
+) {
+    let map = local_map();
+    let budgets = V212CopyBudgets::default();
+    let copy = HeldCopy::new(guest, budgets.copy_bytes);
+    let cohort = copy_cohort(&copy, &SUBMISSION, &budgets).unwrap();
+    let (_, mut record) = copy_setup(&copy, &SUBMISSION, &cohort).unwrap();
+    record.group_thirteen = 0;
+    record.group_fifteen = [0; 2];
+    let inputs = inputs(&map);
+    let mut window = main_window(&copy, &cohort, &IDENTITY, record, &inputs).unwrap();
+    window.setup = MainSetupSource::Decoded {
+        record,
+        bounds_range: v212::BOUNDS_RANGE,
+    };
+    let mut cache = TextureUploadCache::new(UploadLimits::default());
+    let mut resolver = |key: &SurfaceKey| host(key);
+    let mut targets = UploadedTextures::new(
+        V212Surfaces::retail_v212(Some(&mut resolver)),
+        &mut cache,
+        guest,
+        &map,
+    );
+    let planned = build_main_packet(
+        &window,
+        &mut targets,
+        &mut ProgramCompiler::new(RsxTranslator, true),
+        &mut DeformationStore::new(),
+    );
+    let imports = match &planned {
+        Ok(packet) => targets
+            .inner()
+            .plan_imports(&packet.builder)
+            .unwrap()
+            .into_iter()
+            .map(|(import, _)| import)
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    (planned, imports)
+}
+
+fn validate_v5(builder: &SceneBuilder) -> Result<(), i32> {
+    let view = builder.view();
+    let desc = view.desc_v5();
+    // SAFETY: the descriptor points into `builder` and `view`, both alive and unchanged.
+    unsafe { mag_render_native::validate_scene_packet_v5(&desc) }
+}
+
+#[test]
+fn a_window_with_lighting_plans_a_validated_abi5_packet() {
+    let guest = build_guest();
+    let (planned, imports) = plan_with_lighting(&guest, &mut resolve);
+    let packet = planned.unwrap();
+    let b = &packet.builder;
+
+    // Passes: the stencil mask, lighting's two draws (bank zero is enabled), then Main's pass.
+    let producers: Vec<u64> = b
+        .passes
+        .iter()
+        .flat_map(|p| &p.draws)
+        .map(|d| d.source_item)
+        .filter(|item| item & PRODUCER_IDENTITY != 0)
+        .collect();
+    assert_eq!(producers.len(), 3);
+    assert!(b.passes.len() >= 4);
+    let draw1 = &b.passes[1];
+    let draw2 = &b.passes[2];
+
+    // Two depth-colour steps before lighting's first pass: the packed alias of the role-1,
+    // index-0 record's depth into RGBA8, and the shadow map's normalised depth into R32F.
+    assert_eq!(b.depth_colour.len(), 2);
+    let (alias, shadow) = (b.depth_colour[0], b.depth_colour[1]);
+    assert_eq!((alias.before_pass, shadow.before_pass), (1, 1));
+    assert_eq!(
+        (alias.encoding, shadow.encoding),
+        (
+            mag_render_abi::packet::DEPTH_COLOUR_PACKED_Z24S8,
+            mag_render_abi::packet::DEPTH_COLOUR_NORMALISED
+        )
+    );
+    let image = |i: u32| &b.images[i as usize];
+    assert_eq!(
+        (
+            image(alias.target_image).format,
+            image(alias.target_image).width
+        ),
+        (host_format::RGBA8, W)
+    );
+    assert_eq!(
+        (
+            image(shadow.target_image).format,
+            image(shadow.target_image).width,
+            image(shadow.target_image).height
+        ),
+        (host_format::R32F, SHADOW.0, SHADOW.1)
+    );
+    // The alias reads Main's own depth (the role-1, index-0 record): the image Main's pass
+    // attaches as its depth.
+    assert_eq!(alias.source_image, b.passes[3].depth.image);
+    assert_ne!(alias.source_image, draw2.depth.image);
+    assert_eq!(image(shadow.source_image).format, host_format::D32S8);
+
+    // Each lighting draw samples the derived images through units 0 and 1.
+    for pass in [draw1, draw2] {
+        let draw = &pass.draws[0];
+        let sampled: Vec<(u32, u32)> = draw
+            .textures
+            .iter()
+            .map(|t| (t.1, b.views[t.3 as usize].0.image))
+            .collect();
+        assert_eq!(
+            sampled,
+            vec![(0, alias.target_image), (1, shadow.target_image)]
+        );
+    }
+
+    // The shadow map is imported by its depth surface key, with its depth plane required.
+    let import = imports
+        .iter()
+        .find(|i| i.image == shadow.source_image)
+        .expect("the shadow map is imported");
+    assert_eq!(import.surface, 1 + SHADOW_AT);
+    assert_eq!(import.required_planes, PLANE_DEPTH);
+
+    // The native validator accepts the ABI5 packet. (Its ABI3 form carries no steps, so the
+    // derived images would be sampled unwritten: the host commits a packet with steps through
+    // ABI5.)
+    assert_eq!(validate_v5(b), Ok(()));
+}
+
+#[test]
+fn lighting_declines_by_name() {
+    // A swizzled descriptor over Main's depth plane is not derived.
+    let mut swizzled = build_guest();
+    let mut alias = lighting_alias();
+    alias[1] &= !(0x20 << 8);
+    swizzled.words(RENDERER + renderer::LIGHTING_SOURCE_BANK_ZERO, &alias);
+    let (planned, _) = plan_with_lighting(&swizzled, &mut resolve);
+    let decline = planned.unwrap_err();
+    assert_eq!(decline.reason, MainDeclineReason::Producer);
+    assert!(decline.detail.contains("swizzled"), "{}", decline.detail);
+
+    // A host without an allocation for the shadow map: lighting's unit 1 has no image.
+    let guest = build_guest();
+    let mut no_shadow = |key: &SurfaceKey| {
+        if key.offset == SHADOW_AT {
+            Err(ResolveRefusal::Absent)
+        } else {
+            resolve(key)
+        }
+    };
+    let (planned, _) = plan_with_lighting(&guest, &mut no_shadow);
+    let decline = planned.unwrap_err();
+    assert_eq!(decline.reason, MainDeclineReason::Producer);
+    assert!(
+        decline
+            .detail
+            .contains("unit 1: no image for the depth plane"),
+        "{}",
+        decline.detail
+    );
+
+    // A lighting program that is absent declines (`main-lighting.md`, "Edge cases").
+    let mut absent = build_guest();
+    let (_, lighting_fragment) = RETAIL_V212.registry.lighting;
+    absent.u32(FP_TABLE + 16 * lighting_fragment + 4, 0);
+    let (planned, _) = plan_with_lighting(&absent, &mut resolve);
+    let decline = planned.unwrap_err();
+    assert_eq!(decline.reason, MainDeclineReason::Producer);
+    assert!(
+        decline.detail.contains("ProgramAbsent"),
         "{}",
         decline.detail
     );
@@ -1081,7 +1411,8 @@ fn the_c_abi_takes_the_address_map_and_counts_the_window() {
 
     // A version-3 input with local memory and two mapped I/O pages. The window reaches the
     // planner and its targets, reads its generation flag (enabled) and colour target, runs the
-    // stencil mask and declines at the lighting producer (packet reason 8).
+    // stencil mask and the lighting producer, prepares the item and declines at the finish's fog
+    // event (packet reason 8).
     let mut io = vec![IO_PAGE_UNMAPPED; 8];
     io[2] = 0x3020_0000;
     let mut input = host_input(&io);

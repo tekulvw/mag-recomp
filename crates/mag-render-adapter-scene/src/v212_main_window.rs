@@ -834,6 +834,9 @@ pub fn main_window<'a>(
         generation: None,
         alpha_window_tail: inputs.alpha_window_tail,
         budgets: inputs.budgets,
+        // The 2.12 window runs the lighting producer (`retail-v2.12.md`, "The producers the
+        // builder runs").
+        run_lighting: true,
     })
 }
 

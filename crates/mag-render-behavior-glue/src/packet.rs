@@ -227,13 +227,22 @@ impl<D> PacketAssembler<D> {
 
     /// Adds a producer pass with its one draw and one producer item. Closes the open Main pass.
     pub fn add_producer_pass(&mut self, pass: &ProducerPass, draw: D) -> u64 {
+        self.add_producer_target_pass(pass.target, [pass.colour, pass.depth, pass.stencil], draw)
+    }
+
+    /// Adds a producer pass into the surface record at `target`, with its colour, depth and
+    /// stencil attachments, its one draw and one producer item. Closes the open Main pass.
+    pub fn add_producer_target_pass(
+        &mut self,
+        target: u32,
+        [colour, depth, stencil_image]: [Option<AttachmentImage>; 3],
+        draw: D,
+    ) -> u64 {
         self.passes.push(OwnedPass {
-            source: PassSource::Producer {
-                target: pass.target,
-            },
-            colour: OwnedAttachment::from_image(pass.colour),
-            depth: OwnedAttachment::from_image(pass.depth),
-            stencil: stencil(pass.stencil),
+            source: PassSource::Producer { target },
+            colour: OwnedAttachment::from_image(colour),
+            depth: OwnedAttachment::from_image(depth),
+            stencil: stencil(stencil_image),
             draws: vec![draw],
         });
         self.open = false;
