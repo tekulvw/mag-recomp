@@ -346,9 +346,13 @@ names. The record changes from run to run.
 | `+0x04`–`+0x0F` | not established; looks uninitialised |
 | `+0x10 + 16k`, k = 0–3 | shard *k*: list address, then `16k`, `0x1000`, `0x00080002` |
 
-- **Lists.** A list holds 16-bit item indices from list `+0x10` on. The run reads them 16 bytes at a
-  time and does not read the list's first 16 bytes. How a run finds the end of a list is not
-  established.
+- **Lists.** A list holds 16-bit item indices from its first byte on. The job manager delivers
+  each list's first 16 bytes (its first eight indices) with the job, and the run reads the rest
+  from list `+0x10` on, 16 bytes at a time. In all 48 Depth runs every item record the run read
+  belonged to an index of its lists, the eight delivered indices of each list included, and so did
+  1,528 item records of the 48 Main runs that no list read of the run names. An index *i* names the
+  item record at the item base + 32 × *i*; the item base is word `+0xE4` of the run's pass record,
+  as for Main. How a run finds the end of a list is not established.
 - **One list set per run kind.** Depth, cascade 0, cascade 1 and Main each have their own four lists,
   8 KiB apart. Other's four lists are 160 bytes apart in a separate area. This is where v1.0's
   family and bucket have gone: the PPU resolves them into these addresses.
@@ -447,21 +451,93 @@ address. That held for all 208,368 children of the 192 runs, as did the self-jum
 
 ### Reports
 
-- **Depth.** For a drawn item, the run writes these commands in this order:
-  1. a zpass report clear (`CLEAR_REPORT_VALUE` 1) after the previous hole;
-  2. the item's hole;
-  3. a `GET_REPORT` of type 1 at the item's report offset, before the next hole.
+- **Depth: one report per drawn item.** For every item it draws, the run clears the zpass counter
+  (`CLEAR_REPORT_VALUE` 1) before the item's first draw and writes a `GET_REPORT` of type 1 after
+  its last draw, before anything of the next item. No draw lies outside such a bracket. Over all 48
+  Depth runs there were 84,041 brackets, each holding:
+  - one Edge hole (82,601);
+  - two or three Edge holes (144 and 24): an item drawn in several parts;
+  - or a direct draw (begin, draw, end) and no hole (1,272).
 
-  Over all 48 Depth runs (84,881 holes), 98.7 % of holes had the clear before them and 99.3 % the
-  report after them. Per-item report offsets were within `0x80000`–`0x8BFFF`.
-- **Depth's terminal.** It adds `GET_REPORT` type 1 at `16 × B`, then at `16 × A`, immediately
-  before the closing progress marker, so before the final put.
+  Material-binding holes (1,920) always lie between brackets and get no report. Counted per hole,
+  that is why 98.7 % of holes had a clear before them and 99.3 % a report after them.
+- **Which record.** An item's report goes to report offset `0x81100 + 16 × i`, where *i* is the
+  item's index: the value its cohort list holds, so its place in the shared item-record array
+  ("Cohort input record"). This held for all 84,041 per-item reports, at offsets
+  `0x81100`–`0x8B03F`. No index was reported twice in a run. Neither the item's place in the cohort,
+  nor its record's contents, nor the root input's *B* and *A* change the offset.
+- **Why `0x81100` is fixed.** The sort kick (`0x001ABBB4`) gives every sort job it submits the
+  report area's address plus `0x81100` ("Readers of the reports"), so the per-item array starts
+  there whatever the run's root input holds. *B* was `0x8000` in every Depth run, so
+  `16 × B + 0x1100` fits the recordings too. No recording tells the two apart.
+- **Which items.** The run does not draw every item it reads: it read 94,831 item records and drew
+  84,041 (89 %). An item it does not draw gets neither a clear nor a report, so its record keeps
+  what it held. The record's group nibble and camera bits do not decide this; what does is not
+  established.
+- **Values.** Every report was type 1, the zpass sample count, and every clear had value 1. A
+  report's value is the number of samples that passed the depth and stencil tests since the last
+  clear, so over all of the item's draws. A count is 32 bits.
+- **Depth's terminal.** After the last item, the run adds `GET_REPORT` type 1 at `16 × B`, then at
+  `16 × A`, immediately before the closing progress marker, so before the final put. Between the
+  last item's report and the pair there is no draw and no clear, so both carry the last drawn item's
+  count.
 - **Main.** It writes no clear. It writes the same pair, `16 × B` then `16 × A`, 452–588 bytes
   before its terminal chunk.
 - **Shadow and Other** emit no report method.
 
 The RSX writes the report values when it executes these commands. Other code reads them, not the
 flush jobs.
+
+#### Readers of the reports
+
+Found in the lifted PPU code and the ELF's TOC slots. "Strong" and "inferred" are used as in
+"Readers of the other effects".
+
+- **The report area.** The game's report objects (initialised by `0x001A0B78`, called through
+  `0x001A0CA8`) hold a 16-bit index at `+8` and their record's address at `+0`. That address is
+  the report area's address, read from `0x01681804`, plus 16 × index. The initialiser zeroes the
+  record's last word and checks that the record's IO offset is `0x0E000000` plus 16 × index. So the
+  reports live in main memory, at the RSX's main-memory report location, and a `GET_REPORT` offset
+  is an offset into this area. A record is the public RSX report format: a 64-bit time stamp, the
+  32-bit value, then a 32-bit word that the RSX writes as zero (strong).
+- **The per-item records: the sort jobs.** The sort kick `0x001ABBB4` (TOC slot `0x1C1C`) writes
+  the report area's address plus `0x81100` into job parameter `+0x10` of every sort job it submits.
+  That includes the depth phase's sorts (returns `0x001B3894`, `0x001B38AC`, `0x001B38C4`) and
+  Main's (returns `0x001B78A8`, `0x001B7C5C`). Strong for the address path. The sort jobs were not
+  recorded, so how they read a record (the count, the count against zero, or a threshold) is not
+  established. Inferred from the order of the phases: Main's sort jobs read the counts Depth wrote
+  earlier in the same update, while the depth phase's sorts run before Depth and can only see the
+  previous update's.
+- **B's record: the gate in front of Main's sort jobs.** Depth's *B* is the index of the report
+  object at `0x017689A0`: the flush submission reads it through TOC slot `0x1D88`. Before it submits
+  Depth, the depth root (`0x001B2ACC`, TOC slot `0x1FB8`) makes that record's last word non-zero
+  (halfword `+0xC` = 1, halfword `+0xE` a value of its own). Before each of its sort kicks, the
+  Main phase (`0x001B7518`) passes the same object to `0x001B0DF8`. That function builds a job-chain
+  entry that names the record's last word. Strong for the code paths. Inferred: the entry holds
+  Main's sort jobs until the RSX's report at `16 × B` has written that word back to zero. So *B*'s
+  value is not what is read: its completion signals that every per-item record of the update is in
+  place.
+- **A's record.** Depth and Main both end with a report at `16 × A`. Its reader was not identified.
+
+#### What a native Depth must do with the reports
+
+- Count each drawn item's samples with one occlusion query over all of its draws. Keep exact counts
+  until the sort jobs' reading is known.
+- Write each count as the item's record: time stamp and value first, then the zero word.
+- Leave the records of items it does not draw untouched, as the original does.
+- Then write *B*'s record, then *A*'s, both after every per-item record. Each carries the last
+  drawn item's count.
+- If the counts are lost, write no per-item record: a guessed count is worse than last update's.
+  *B*'s record must still be completed, or Main's sort jobs wait for ever. Completing its last word
+  alone, without a value, lets them run on the previous records, as they already do for the items
+  not drawn.
+- When the counts are written after GPU completion, the owned run's terminal chunk must not also
+  carry the pair. The RSX would complete *B* when its consumer passed the terminal, before the
+  per-item records are in place. The 2.12 stream terminal
+  (`crates/mag-render-adapter-scene/src/v212_stream_terminal.rs`) still writes the pair for Depth.
+
+`crates/mag-render-adapter-scene/src/v212_depth_reports.rs` implements the plan, the query table
+and these writes, off by default and with no caller yet.
 
 ### Inputs read
 
@@ -715,15 +791,17 @@ have consumers:
     every 32 KiB, a wrap marker and jump when fewer than 8,320 bytes remain, and the 128-byte
     terminal chunk;
   - the put word, each time after the stream it covers is written;
-  - for Depth and Main, the two final `GET_REPORT` commands at `16 × B` and `16 × A`. For Depth,
-    also the per-item clears and reports, or their result values written where the reports land;
+  - for Main, the two final `GET_REPORT` commands at `16 × B` and `16 × A`. For Depth, the
+    per-item reports and the pair, or their values written where the reports land, *B* after
+    every per-item record ("What a native Depth must do with the reports");
   - for Main, its *set reference* command, if it also takes the counter value ("Readers of the
     other effects").
 - **Read by code other than the RSX:**
   - the fence slot (put | 2), read by the next writers;
   - the epoch word and the writer-state record. The next run's root input carries the same epoch,
     and a cursor at or after the record's next position, so the PPU side evidently reads them;
-  - the report values the RSX writes;
+  - the report values the RSX writes: the per-item records by the sort jobs, *B*'s completion by
+    the job-chain gate in front of Main's sort jobs ("Readers of the reports");
   - Depth's gate update at user `+0x48`: required, and only after the gate's countdown reads 0;
   - Main's two counter updates: together with its *set reference* command, or none of the three;
   - the child-job wake (the ready-count byte at `0x1578010A`), only if a child is enqueued.
@@ -853,3 +931,7 @@ Each step is independently useful behind its own switch, as native Edge was.
 6. **Main's extra producers. Narrowed, still open.** MaterialFlushMain's own output includes the two
    final reports and per-item children. Main's lighting, fog and group 12, 13 and 15 work has not yet
    been looked for in its command content.
+7. **DepthNormal's reports. Narrowed, still open.** Settled: one zpass report per drawn item at
+   `0x81100 + 16 × index`, the pair after them, and the sort jobs as the readers of the per-item
+   records and Main's sort jobs as the ones gated on *B* ("Reports"). Still open: what decides
+   which items Depth draws, how the sort jobs read a count, and who reads *A*.
