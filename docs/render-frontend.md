@@ -304,8 +304,10 @@ and `mag_render_client_worker_take_query_results` returns one plain sample count
 refuses the whole packet before any queue effect. On Vulkan, exact counts also need the owner fact
 `MAG_RENDER_HOST_FEATURE_OCCLUSION_PRECISE` (the device's enabled `occlusionQueryPrecise`); known
 but not enabled refuses precise queries. `mag_render::occlusion::write_rsx_report` formats a count
-as the public 16-byte RSX report record through a caller-supplied writer. Nothing connects any of
-this to the game yet.
+as the public 16-byte RSX report record through a caller-supplied writer.
+`mag_render_adapter_scene::v212_depth_reports` plans DepthNormal's 2.12 reports on top of it
+([render-frontend/behavior/material-flush-job-v212.md](render-frontend/behavior/material-flush-job-v212.md#reports)).
+Nothing connects any of this to the game yet.
 
 The backends:
 - **Metal** counts each range in a per-pass visibility result buffer, in counting mode.

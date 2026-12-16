@@ -61,6 +61,7 @@ pub mod shared_scene_sources;
 pub mod source_acquisition;
 #[allow(unsafe_code)] // Synchronous host callback table; nothing retained after the call.
 pub mod terminal_io_ffi;
+pub mod v212_depth_reports;
 #[allow(unsafe_code)] // Synchronous guest reader and commit callbacks; no retained pointer.
 pub mod v212_main_ffi;
 pub mod v212_main_window;

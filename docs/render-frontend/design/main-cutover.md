@@ -135,7 +135,7 @@ Every output of a skipped job has a consumer, and each must be satisfied:
 | Progress semaphore `0x480` (ring offset and 2-bit generation), shared by every run | RSX waits and ring-space readers | written by the terminal with the recorded generation rule |
 | Draws, from the flush job and its children | the pass's render targets, which later passes read | the native packet, drawn into the same targets (imported surface images) at the reserved position |
 | Child jobs (material binding, Edge geometry), created into a shared 1,024-slot descriptor pool and job list that later runs of the update continue | the pool and job-list position read by later runs | not created; an owned pass adds no children, so the pool count and list position carry over unchanged to later runs |
-| Reports: DepthNormal's per-item report clears and reports and its final report pair; Main's final report pair | the game's visibility next update, and readers of the final pair | native occlusion queries for DepthNormal, with results written where the original reports land once the GPU completes; Main's final pair written by its terminal. The native queries exist (packet ABI4, see [../../render-frontend.md](../../render-frontend.md#full-scene-transport-and-native-resources)) but are not wired to DepthNormal's reports yet, so DepthNormal is not owned. |
+| Reports: DepthNormal's per-item zpass reports (item *i* at report offset `0x81100 + 16 × i`, only for the items it draws) and its final pair (`16 × B`, then `16 × A`, carrying the last item's count); Main's final pair | the sort jobs, which every sort kick hands the per-item array; Main's sort jobs, which a job-chain gate holds until *B*'s record completes; *A*'s reader not identified ([material-flush-job-v212.md](../behavior/material-flush-job-v212.md#readers-of-the-reports)) | for DepthNormal, one native occlusion query per drawn item; once the receipt is terminal with its counts, the per-item records, then *B*, then *A* (`v212_depth_reports.rs`, inert: no caller yet). Lost counts write no per-item record, and *B* is then completed without a value so the gate opens. The owned Depth's terminal chunk must then leave the pair out, which the stream terminal does not do yet, so DepthNormal is not owned. Main's final pair is written by its terminal. |
 | Main's RSX reference: its *set reference* command (counter + 1, just before the final report pair), the increment of the renderer's reference counter `0x01788648` and 1,000 added to `0x016242BC` (the last Main reference) | the RSX's reference register (polled by the PPU wait `0x001AE344`), the PPU's reference issuer `0x001AE568` and the per-update rebase `0x001B2624`; no reader of `0x016242BC` found | all three together or none ([material-flush-job-v212.md](../behavior/material-flush-job-v212.md#readers-of-the-other-effects)). The terminal writes no *set reference* command, so an owned Main passes no counter additions and reproduces none of the three (#521). Before #521 the stage-1 hook added 1,000 to `0x0162427C`, a wrong address that holds an unrelated word. |
 | DepthNormal's re-arm of its arrival gate (the record at root input `+0x48`: countdown back to `0xFFFF`, arrivals back to 0) | the PPU's next use of the record two updates later (arrival registration `0x001C552C`, bias removal in the depth root `0x001B2ACC`), the arrivals and the barrier on the countdown; the gate wakes the flush runs' own workload | required, and only once the countdown reads 0. Without it the gate never opens again. The terminal waits, with no write, until the countdown reads 0, and its re-arm refuses to store over a non-zero countdown (#521). |
 | Terminal render state | the original passes after it | written by the terminal ([main-finish.md](../behavior/main-finish.md)) |
@@ -233,6 +233,13 @@ mechanisms are possible:
 Either way, completion means "the inputs are no longer read", never "the GPU finished". GPU completion
 and presentation stay separate events ([architecture.md](../architecture.md#contracts)).
 
+An owned DepthNormal adds one wait that does hang on the GPU. Main's sort jobs are held until
+DepthNormal's report at `16 × B` completes, and the original's RSX completes it after every per-item
+report ([material-flush-job-v212.md](../behavior/material-flush-job-v212.md#readers-of-the-reports)).
+A native DepthNormal completes it only when its packet's receipt is terminal and the counts are
+written. Until then, Main's sort jobs, and so Main's flush submission, which waits for them, are
+held. If the counts are lost, the pair must still be completed without a value.
+
 ## Per-frame fallback
 
 - **Before the kick.** Every precondition is checked at the flush submission. If any fails, the
@@ -299,12 +306,47 @@ A stage becomes a lab default only after its exit holds, and a player default on
    committing the reserved position ("The ring position").
 6. **Native occlusion reports** for DepthNormal. The native half is done: ABI4 packets bracket
    draw ranges with queries, Metal, Vulkan and D3D12 count them on the GPU, the counts arrive with the
-   terminal receipt, and `mag_render::occlusion::write_rsx_report` formats the RSX report record. Still
-   to do:
-   - bracket each item's draws and the final pair in the DepthNormal packet;
-   - write the counts at the root input's report offsets once the receipt is terminal;
+   terminal receipt, and `mag_render::occlusion::write_rsx_report` formats the RSX report record. The
+   report rule is specified ([material-flush-job-v212.md](../behavior/material-flush-job-v212.md#reports)),
+   and `crates/mag-render-adapter-scene/src/v212_depth_reports.rs` implements it as a library with no
+   caller:
+   - `DepthReportPlan::new`: from the decoded root input and the owned cohort, each item's record
+     (`0x81100 + 16 × index`) and the final pair. It refuses another run kind, a missing or shared
+     pair, an index whose record falls outside the 1 MiB report area or on the pair, and an index
+     twice;
+   - `DepthReportPlan::query_table`: from the packet's draw range of each item, one query per drawn
+     item in draw order, exact counts by default, checked by `mag_render::occlusion`;
+   - `DepthQueryTable::write_reports`: from a terminal receipt with its counts, the per-item records
+     in slot order, then *B*, then *A*, each value before its completion word. A receipt that is not
+     terminal, failed, lost its counts or has the wrong number of them writes nothing;
+     `release_final_pair` then completes *B* and *A* without a value.
+
+   Still to do:
+   - the DepthNormal packet itself, with each item's draws contiguous so that one range covers them;
+   - leave the final pair out of an owned Depth's terminal chunk (`v212_stream_terminal.rs` writes
+     it for every Depth run);
+   - a host step that takes the counts and calls the writer as soon as the receipt is terminal,
+     because Main's sort jobs wait for *B* ("Completion and waits");
    - on Vulkan, have the SDK owner report `occlusionQueryPrecise`
      (`MAG_RENDER_HOST_FEATURE_OCCLUSION_PRECISE`); until it does, precise queries are refused there.
+
+   Assumptions a PC run could overturn:
+   - **The per-item base is fixed.** The sort kick names `0x81100`. Every recorded Depth run had
+     *B* = `0x8000`, so a run with another *B* would show whether the original uses *B* + `0x110`.
+   - **Counts versus visibility.** The sort jobs were not recorded. If they compare counts against a
+     threshold, a native target with another resolution or sample count changes the outcome, and
+     exact counts are not enough. If they test only for zero, `Precision::Visibility` would do.
+   - **The gate on *B*.** That Main's sort jobs wait for *B*'s last word to become zero is read from
+     the job-chain entry, not traced. If they do not wait, the writer's order still holds, but no
+     sort job is held for it.
+   - **The pair's values.** No reader of *B*'s or *A*'s value was found. The writer gives both the
+     last drawn item's count, or 0 when nothing was drawn, where the original carries whatever
+     count the counter held.
+   - **Undrawn items.** The writer leaves their records alone, as the original does. What decides
+     which items the original draws is not established, so a native pass may draw a different set.
+     The sort jobs would then see a stale record for an item the original would have reported.
+   - **Time stamps.** No reader of a record's time stamp was found. The writer stamps the records
+     with consecutive values from a caller's start.
 7. **Removal accounting events.**
 
 ## Evidence needed from 2.12

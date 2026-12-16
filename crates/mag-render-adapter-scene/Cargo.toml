@@ -17,6 +17,8 @@ owned-programs = ["dep:mag-render-programs", "mag-render-adapter-core/owned-prog
 
 [dependencies]
 mag-render-abi = { path = "../mag-render-abi" }
+# The RSX report record that native occlusion counts are written as.
+mag-render = { path = "../mag-render" }
 mag-render-adapter-core = { path = "../mag-render-adapter-core" }
 # Clean-room behaviour that the migrated readers call instead of private code.
 mag-render-behavior = { path = "../mag-render-behavior" }
