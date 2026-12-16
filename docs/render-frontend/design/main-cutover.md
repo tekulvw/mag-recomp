@@ -3,8 +3,10 @@
 **Status: design. Stage 1 has a lab arm that leaves Main's flush job unkicked and draws an empty
 Main ([../retail-v2.12.md](../retail-v2.12.md#main-submission-lab-arm)), and a packet arm that plans
 Main's packet from the copied 2.12 window with a predicted inherited state, and commits it on an
-arrival whose boundary confirms the prediction ([../retail-v2.12.md](../retail-v2.12.md#packet-arm));
-its window still declines on 2.12.** This note is how the frontend takes over the frame's rendering in a
+arrival whose boundary confirms the prediction ([../retail-v2.12.md](../retail-v2.12.md#packet-arm)).
+The packet arm waits for Main's sort tickets before the copy
+([../retail-v2.12.md](../retail-v2.12.md#mains-sort-completion)); its window still declines on 2.12.**
+This note is how the frontend takes over the frame's rendering in a
 running game on **retail 2.12**. It starts with Main and DepthNormal and works towards the whole
 frame. It is written from:
 - the public behaviour specifications ([../behavior/](../behavior/README.md));
@@ -86,9 +88,19 @@ Each owned pass goes through two seams:
 
 ## Reading the scene
 
-At the flush submission, the pass's sort jobs have been kicked but may not have finished. The adapter
-waits for their completion tickets, repeats the game's own workload notification (as the cohort
-observer already does), then copies the sources the pass reads:
+At the flush submission, the pass's sort jobs have been kicked but may not have finished. No PPU wait
+before the submission covers them: only a barrier inside the job queue orders the flush job after
+them. The adapter therefore waits for their completion tickets itself, then copies the sources the
+pass reads. For Main the packet arm does this
+([../retail-v2.12.md](../retail-v2.12.md#mains-sort-completion)):
+- it records the four sort tickets at the cohort's Submit seam inside the armed Main phase;
+- it checks them against the queue's completion lanes, which is the game's own per-job rule;
+- if one is pending, it repeats the queue's workload wake once, as the cohort observer does, and
+  polls for at most the v1.0 observer's 2 s;
+- it treats a queue reset seen at the Reset seams, a moved lane block or a pushed mark below a
+  ticket as stale, and declines.
+
+The sources the pass reads are:
 - the cohort;
 - the pass object;
 - the setup record;
@@ -101,6 +113,8 @@ before the pass completes, and the pass now completes only when the adapter says
 copy cannot tear, and no torn-capture guard or write watch is needed.
 
 Cost is the open question. The copy and wait sit on the PPU thread, where the job's kick used to be.
+The packet arm's seam trace prints each update's sort wait (`[mag-render-main-sort]`), so the PC run
+measures the wait.
 Two ways to shorten it, each kept only on a measured gain:
 - Copy-free reuse of unchanged assets (the resident and content-identity caches in
   `mag-render-adapter-scene`), so only per-update records are copied.
@@ -269,7 +283,7 @@ A stage becomes a lab default only after its exit holds, and a player default on
    The setup is read from the copy ([../retail-v2.12.md](../retail-v2.12.md#mains-setup-on-212)),
    and the inherited state is predicted and checked at the boundary ("The inherited state: planned
    early, checked at the boundary"). Still needed:
-   - Main's sort completion at the submission;
+   - a PC run of Main's sort confirmation at the submission, which the packet arm does;
    - the 2.12 offsets of the pass-record fields the planner reads (it reads v1.0's, some of which
      are inside the 2.12 setup-reference table; the window declines with `PassLayoutUnqualified`);
    - the end-of-Main and restore setup-bank calls in the 2.12 terminal, or evidence that a native

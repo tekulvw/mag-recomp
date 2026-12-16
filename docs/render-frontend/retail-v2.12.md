@@ -236,7 +236,8 @@ Stage 1 of [the Main cutover](design/main-cutover.md) takes Main's material flus
 submission. This lab arm proves the first half: the guest stays consistent when Main's flush job is
 not kicked. Without a packet, an owned update draws no Main pass (an *empty Main*). The packet arm
 ("Packet arm") plans the packet from "The 2.12 Main window" and commits it on arrival; until that
-window's inputs are established, every packet-arm update is still an empty Main.
+window's inputs are established, every packet-arm update is still an empty Main. Before the copy,
+the packet arm confirms that Main's sort jobs have completed ("Main's sort completion").
 
 ### The seam
 
@@ -311,11 +312,13 @@ most 64 lines.
 `MAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET` (default OFF, needs `MAIN_SUBMISSION_OWN`, lab only)
 adds the packet to the owned path. Before step 1, on the PPU thread, inside the held submission:
 
-1. **Prepare.** It copies Main's sources and plans the packet ("The 2.12 Main window"), through
+1. **Prepare.** It confirms Main's sort completion ("Main's sort completion"), then copies Main's
+   sources and plans the packet ("The 2.12 Main window"), through
    `mag_render_adapter_v212_main_prepare`. The guest reader copies only from inside the guest. The
    host passes the user block, r25 (marker base) and r19 (pass record), and the predicted
-   inherited state ("The inherited state"). It leaves `FLAG_SORT_COMPLETE` clear, because the
-   host cannot wait for Main's sort jobs yet.
+   inherited state ("The inherited state"). It sets `FLAG_SORT_COMPLETE` only when the sort is
+   confirmed; otherwise the window copies and checks the cohort and declines with
+   `SortUnconfirmed` (27).
 2. **Reserve.** A prepared packet's position is reserved with its imports (`borrow_image` by
    surface key). If that is refused, the packet is dropped and the position is reserved
    position-only, as in the empty Main.
@@ -378,10 +381,110 @@ With the seam trace, each counter line is followed by a `[mag-render-main-packet
 | `last=code/reason`, `items` | the last preparation's code and builder reason, and its copied cohort's size (4294967295: not reached) |
 | `import_reserve_refused`, `released` | imported reservations refused; packets dropped uncommitted |
 | `commits`, `commit_refused`, `commit_indeterminate`, `commit_failed`, `commit_lost`, `commit_status` | commit outcomes on arrival, and the last owner status |
+| `sort=confirmed/shape/stale/wake_failed/timeout/stopped` | the sort confirmation's outcomes ("Main's sort completion") |
+| `sort_recorded`, `sort_rejected`, `sort_resets` | sort submissions recorded and rejected in armed phases, and queue resets that made a recorded ticket stale |
+| `sort_wait_us=last/max/total/waits`, `sort_wait_buckets` | wait times of the updates that waited, in microseconds, and how many waited under 0.1 ms, 1 ms, 4 ms, 16 ms and longer |
 | `boundary=read/failed/status` | arrivals whose boundary registers were read, reads that failed, and the last read's status (0, or the runtime's −3 inactive, −4 busy, −6 failed) |
 | `boundary_compare=same/changed/unreadable` | each read against the previous one of its VM: how often a prediction would have held |
 | `predictions=given/missing` | preparations given a predicted inherited state, and those with none yet |
 | `inherited=mismatch/unreadable` | packets whose boundary did not confirm the prediction, or could not be read; each declined |
+
+### Main's sort completion
+
+Main's sort jobs write the cohort lists and the marker block. They are submitted inside the Main
+phase, before the flush job, and only a barrier inside the job queue orders the flush job after
+them, so they may still run at the flush submission. The packet arm therefore waits for them itself,
+on their queue tickets. Established from the 2.12 lift (identities; the behaviour in our words) and
+the seam trace:
+
+- **No game wait to reuse.** Between Main's sort submissions and its flush submission, the Main
+  phase waits on nothing that covers the sort jobs:
+  - the two joins (returns `0x001B79A0`/`0x001B79B0`) collect jobs of the two join types;
+  - the wait-for-all and lane reset that follow (calls returning to `0x001B79C4` and `0x001B79D0`)
+    work on the join dependency's queue (`0x01768CF0`), not the sort queue. This is the static
+    reading. The traced runs recorded no Reset seam from that call, which is not explained yet;
+  - the barrier (return `0x001B7A10`) orders work inside the job queue only.
+
+  So there is no later seam to reuse, and the adapter waits on the tickets.
+- **The tickets.** Main's sort makes four submissions, one per shard, returning to `0x001ABD74`,
+  `0x001ABE74`, `0x001ABF74` and `0x001AC074`. Each has job type `0x01769C10`, family 0 at user block
+  `+0x14` and its shard (0 to 3) at user block `+0x0C`. The submit leaves the job's queue ticket in
+  the job: a u16 at `+0x2A0` and the queue container at `+0x2A4`. In the traced updates the four
+  tickets are consecutive, in site order, between the Shadow runs' tickets and Main's flush ticket.
+  So the sorts most likely share the queue that the Main phase's barriers name (`0x01768C00`). The
+  trace does not record the container itself.
+- **The queue container.** It has the offsets the v1.0 cohort observer uses:
+
+  | Offset | Holds |
+  |---|---|
+  | `+0x00` | the lane block. It holds four lane arrays of eight u16 lanes each, at `+0x40`, `+0x50`, `+0x60` and `+0x70`. Tickets use the last one, array 3 at `+0x70` |
+  | `+0x04`, `+0x08` | the SPURS instance and workload id that each push wakes: `cellSpursReadyCountStore` (import stub `0x0115F2AC`, NID `0xF843818D`, called through `0x00800220`) with the count the submission passes in r5. The count was 5 at every traced submission |
+  | `+0x20` | the job slots |
+  | `+0x28`, `+0x2C` | where each push records its ticket: the container itself and array 3 |
+
+  Within array 3:
+  - lane 0 is the highest ticket pushed, raised by each push;
+  - lanes 1 to 7 are completion marks;
+  - a reset sets lanes 2 to 7 to `0xFFFF` and lanes 0 and 1 to one start value (0, except in
+    `0x00800658`).
+- **Completion rule.** A ticket has completed once lanes 1 to 7 all hold at least its value
+  (unsigned 16-bit). The game uses this test when it waits for one job: in `0x001A5BA8`, which the
+  per-type reap `0x00B39E98` runs for each job, through `0x00B7F814` to `0x007FFD40`, on array 3.
+- **Resets.** Array lanes are rewritten by `0x007FFBF0`, which rewrites all four arrays, and by
+  `0x007FFCE0`, `0x008004F8`, `0x008005A8` and `0x00800658`, which each rewrite one (container in
+  r3, array in r4). These are the cohort's ResetAll and Reset seams. In the traced runs, the Reset
+  seam touched `0x01768C00` only at start-up, and it stayed under its record cap, so every Reset
+  call was recorded. The ResetAll records reached their cap, and every recorded one was of another
+  queue.
+
+What the host does (`mag_render_main_submission.cpp`, packet builds only):
+
+1. **Record.** The cohort's Submit seam hands each submission's return to the Main submission.
+   Inside the armed Main phase on that thread, a submission returning to one of the four sites is
+   recorded, by its shard, only if all of these hold:
+   - Main's sort type and family 0;
+   - a shard below 4 that is not already recorded;
+   - a nonzero ticket;
+   - a ready count from 1 to 255;
+   - a queue in the shape above, with lane 0 at least the ticket;
+   - a SPURS instance that is 128-byte aligned and a workload id below 32.
+
+   Anything else at those sites rejects the phase's sort. Each new arm of the phase starts with no
+   tickets.
+2. **Stale.** The cohort's Reset (array 3, or an array index past 3) and ResetAll seams, on entry,
+   mark every recorded ticket of that container stale.
+3. **Confirm.** At the flush submission, before the copy, it needs:
+   - all four shards of this phase's arm;
+   - each ticket still current: not stale, the same lane block, lane 0 not below it.
+
+   If every ticket has completed, the sort is confirmed with no wake. Otherwise it repeats each
+   distinct wake (instance, workload and count) once, as the push did. It then polls the lanes,
+   yielding between looks, until every ticket has completed, one is no longer current, or 2 s have
+   passed. 2 s is the v1.0 cohort observer's deadline, and the bound cannot be raised. After three
+   timeouts in a row the session stops waiting.
+4. **Flag.** Only a confirmed sort sets `MAG_RENDER_V212_MAIN_SORT_COMPLETE`. Every other outcome
+   leaves it clear, so the window declines with `SortUnconfirmed` (27):
+
+   | Outcome | Meaning |
+   |---|---|
+   | `confirmed` | every ticket completed |
+   | `shape` | not exactly the four shards of this phase, or a rejected sort submission |
+   | `stale` | a reset seen, a moved lane block, or lane 0 below a ticket |
+   | `wake_failed` | the repeated wake returned an error |
+   | `timeout` | the deadline passed with a ticket pending |
+   | `stopped` | the waits are stopped for the session, after three timeouts in a row |
+
+The host never writes the lanes and never takes completion from anything but the lanes.
+
+With the seam trace, each confirmation also prints one `[mag-render-main-sort]` line, at most 256
+while the trace is armed. The line gives:
+- the phase's arm count, the outcome and whether it waited;
+- the wait in microseconds, from the repeated wake to the outcome (`wait_us`; 0 when every ticket
+  had already completed);
+- how many tickets were still pending;
+- the recorded shards, the four tickets and the queue.
+
+That is the per-update cost on the PPU thread.
 
 ### PC run recipe
 
@@ -410,7 +513,7 @@ Four runs, each a Training session of a few minutes, then the same in 256-bot Do
 | 0, control | arm A | `MAG_RENDER_ADAPTER=1 MAG_RENDER_ADAPTER_SEAM_TRACE=1` | `cutover_off` equals `calls`; the game as before |
 | A, decision only | arm A | as 0, plus `MAG_RENDER_MAIN_CUTOVER=1` | `compiled_out` about once per update, every other decline near 0; the game as before |
 | B, empty Main | arm B | as A | `owned` about once per update, `jobs_returned` equal to it; no Main pass on screen; no hang |
-| C, with packet | arm C | as A | as B, and a `[mag-render-main-packet]` line after each counter line. Expected now: `prepared=0`, `codes` mostly at 27 (`SortUnconfirmed`, after a full cohort copy) and `items` the cohort size; `commits=0`. Once Main's sort completion is confirmed, 30 (`InheritedStateUnavailable`) on the first owned update of a VM and 33 (`PassLayoutUnqualified`) after it. Any code from 16 to 26, or 28, is a finding about the cohort or setup inputs ("Assumptions a PC run could overturn"). `boundary` should count one read per owned update with no failures, and `boundary_compare` how often the state at Main's boundary repeats |
+| C, with packet | arm C | as A | as B, and a `[mag-render-main-packet]` line after each counter line. Expected now: `sort=` mostly `confirmed`; `prepared=0`; `codes` at 30 (`InheritedStateUnavailable`) on the first owned update of a VM and mostly at 33 (`PassLayoutUnqualified`) after it, each after a full cohort copy, and at 27 (`SortUnconfirmed`) for each update whose sort was not confirmed; `items` the cohort size; `commits=0`. Any code from 16 to 26, or 28, is a finding about the cohort or setup inputs ("Assumptions a PC run could overturn"). `boundary` should count one read per owned update with no failures, and `boundary_compare` how often the state at Main's boundary repeats |
 
 Collect from each run:
 - the `[mag-render-main-submission]` lines, and the `[mag-render-seam]` and
@@ -425,8 +528,11 @@ Collect from each run:
 - in arm B, whether the next update's runs still start (the cohort records keep arriving): that
   shows the next writer got a valid writer state after an owned Main;
 - in arm C, the `[mag-render-main-packet]` lines: the `codes` and `items` distribution, the
-  `boundary`, `boundary_compare` and `predictions` counts, and the frame-time cost of the copy
-  against arm B (it runs on the PPU thread inside the submission).
+  `sort=` outcomes and wait times, the `boundary`, `boundary_compare` and `predictions` counts,
+  and the frame-time cost of the wait and the copy against arm B (both run on the PPU thread
+  inside the submission);
+- in arm C, the `[mag-render-main-sort]` lines: the wait per update, and the outcome of each
+  update that was not confirmed;
   The `[mag-render-seam]` `callee-saved` records at `0x001AD8BC` under the Main root show r19 and
   r25 for Main's own submissions.
 
@@ -446,33 +552,60 @@ codes show which one failed:
    Overturned: `ItemRecords` (23) or `Cohort` (25: group population or order).
 5. **The transform slot rule and the in-shard key order are v1.0's.** Overturned: `Transforms`
    (24) or `Cohort` (25).
-6. **Main's sort jobs may still run at the submission.** If the copy sees torn lists or counts,
-   codes 21 to 25 appear intermittently. That would also confirm that the window must wait for
-   the sort jobs before `FLAG_SORT_COMPLETE` can be set.
+6. **The sort confirmation covers what the copy reads.** Lanes 1 to 7 reaching a sort ticket means
+   that sort job has finished writing its lists and marker block. The game's own reap frees the
+   job on the same rule. Overturned: codes 21 to 25 appear intermittently in updates whose
+   `[mag-render-main-sort]` outcome is `confirmed`.
 7. **The copy's cost on the PPU thread is acceptable** in a lab run (about 2,000 items and
    transforms per update). Overturned: arm C is clearly slower than arm B.
 8. **The ring watch's *arrived* report can run the owner's commit** on the command consumer
    without stalling it. This is untested in a game until a packet is prepared: no 2.12 window gets
-   past `SortUnconfirmed` yet.
-9. **Main's setup sources are where "Main's setup on 2.12" says,** for every Main run, not only
+   past `PassLayoutUnqualified` yet.
+
+The sort confirmation ("Main's sort completion") rests on these. Each one makes it decline rather
+than confirm, and its counters show which one failed:
+
+9. **One sort per phase.** The four submissions at the sort sites inside the armed Main phase are
+   this update's Main sort, one per shard, and the phase kicks the sort once before its root. The
+   phase has a second sort-kick call (returning to `0x001B7C5C`) that the traced runs never
+   reached. Overturned: `sort_rejected`, or `shape` outcomes.
+10. **No reset or wrap in between.** The sort queue's lanes are not reset, and its tickets do not
+    wrap, between Main's sort submissions and its flush submission. In particular the sorts do not
+    use the join dependency's queue, whose lanes the Main phase resets before its root (the call
+    returning to `0x001B79D0`). Overturned: `sort_resets`, or `stale` outcomes; in every update if
+    the sorts use that queue.
+11. **The wake is the queue's own.** Container `+0x04`/`+0x08` name the SPURS instance and workload
+    that the push wakes, with the count in r5, and repeating that wake is harmless, as every push
+    already does it. Overturned: `wake_failed` outcomes, or any change in the game with the packet
+    arm that the empty-Main arm does not show.
+12. **The wait is short.** The sorts sit behind the barrier at `0x001B787C`, after the Shadow runs in
+    the same queue, so the wait can include those runs. Overturned: `sort_wait_buckets` mostly at
+    16 ms or longer, or arm C clearly slower than arm B.
+13. **The sorts need nothing more from the PPU.** Nothing the sort jobs wait for is done by the PPU
+    after the flush submission. Overturned: every wait ends in `timeout`, each costing 2 s, until
+    three in a row stop the waits (`stopped`).
+
+The setup and the inherited state ("Main's setup on 2.12", "The inherited state") rest on these:
+
+14. **Main's setup sources are where "Main's setup on 2.12" says,** for every Main run, not only
    the recorded Training and Domination ones: lists enabled, depth control 0, and seventeen
    resolved references in the pass record. Overturned: `SetupRecordUnqualified` (28) after a
    confirmed sort.
-10. **The reference slots keep v1.0's roles.** The recorded streams call them where v1.0's roles
+15. **The reference slots keep v1.0's roles.** The recorded streams call them where v1.0's roles
     put them, but a bank's content is not visible to job recordings. If a 2.12 bank does other
     work (for example the empty-looking first initial bank, whose producer the planner routes to
     the stencil mask), a packet would draw a producer the original does not. Overturned: frame
     dumps of a committed packet differ from the original around the producers.
-11. **The state at Main's boundary repeats from one update to the next.** The prediction is the
+16. **The state at Main's boundary repeats from one update to the next.** The prediction is the
     previous boundary. Overturned: `boundary_compare` shows mostly *changed*; every packet would
     then be declined at arrival, and the prediction needs another source (for example the
     previous writers' final state).
-12. **The bounded register snapshot is current at the arrived report.** The runtime decodes every
+17. **The bounded register snapshot is current at the arrived report.** The runtime decodes every
     earlier command before it reports, and its own dispatch-target snapshot relies on that. If
     the draw engine batched register writes past that point, the snapshot would lag. Overturned:
     `boundary` reads fail (status −4 inside a primitive) or a committed packet's state differs
     from the original's in frame dumps.
-13. **An owned Main may leave out the original's setup-bank calls.** The empty Main and the
+18. **An owned Main may leave out the original's setup-bank calls.** The empty Main and the
     terminal call none of the seventeen banks, including the nine end-of-Main banks
     ("Main's setup on 2.12"). Whatever those banks set for the work after Main is missing.
     Overturned: arm B or C shows wrong rendering after Main (post-processing, UI) or a hang that
@@ -571,20 +704,20 @@ range.
 The window carries the end-of-Main references in the packet (`V212MainSetup::terminal_targets`).
 The 2.12 stream terminal calls none of the seventeen banks yet, so an owned Main still leaves out
 what the end-of-Main banks do for the work after it ("Assumptions a PC run could overturn",
-item 13).
+item 18).
 
 ### Not established: named declines
 
 | Input | Decline | Why |
 |---|---|---|
-| Main's sort completion | `SortUnconfirmed` | the sort jobs write the lists and the marker block. The Main phase orders them before the flush job only inside the job queue (its barrier), so at the submission they may still run. The cohort is copied and checked, then the window declines. The host sets `FLAG_SORT_COMPLETE` only once it can wait for the sort jobs, as the v1.0 cohort observer does |
+| Main's sort completion | `SortUnconfirmed` | the sort jobs write the lists and the marker block. The Main phase orders them before the flush job only inside the job queue (its barrier), so at the submission they may still run. The packet arm's host sets `FLAG_SORT_COMPLETE` only after it has seen this update's four sort tickets complete ("Main's sort completion"). Otherwise the cohort is copied and checked, then the window declines |
 | Setup sources with a value 2.12 was not observed with | `SetupRecordUnqualified` | lists disabled, a nonzero depth control, or a reference that is unresolved, zero, unaligned or outside IO memory ("Main's setup on 2.12") |
 | Inherited pipeline state and texture units | `InheritedStateUnavailable` | the host gives no prediction until it has read a boundary in the VM ("The inherited state"); a prediction that does not decode is none |
 | The planner's pass-record fields | `PassLayoutUnqualified` | the planner reads the pass record at v1.0 offsets (among them `+0x114` stencil use, `+0x144` control, `+0x220` shader packer, `+0x22C`, `+0x230` render mode, `+0x238` and `+0x284`). Several lie inside the 2.12 reference table (`+0x220`, `+0x22C`, `+0x230`, `+0x238`), so the 2.12 layout differs there. The host passes the layout as unqualified until it is established |
 | Surfaces (Main colour and depth, textures) | `Packet` with the builder's `Target` | `UnqualifiedSurfaces` declines every bind until the 2.12 surface identity, for `borrow_image` by surface key, is established |
 
-So on 2.12 every window that copies its cohort declines at `SortUnconfirmed` until the sort is
-confirmed, and after that at `InheritedStateUnavailable` (a VM's first owned update) or
+So on 2.12 every window that copies its cohort declines: at `SortUnconfirmed` when its sort was not
+confirmed, otherwise at `InheritedStateUnavailable` (a VM's first owned update) or
 `PassLayoutUnqualified`. The planned packet, its imports and the commit are exercised by the synthetic tests
 (`crates/mag-render-adapter-scene/tests/v212_main_window.rs`).
 

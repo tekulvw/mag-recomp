@@ -23,7 +23,8 @@
 //! [`mag_render_adapter_v212_inherited_methods`]). The planner's 2.12 pass-record offsets and the
 //! surface identity are not established, so a window that gets that far declines with
 //! `PassLayoutUnqualified` ([`crate::v212_main_window::V212FrameInputs`]). The same holds for
-//! Main's sort completion unless the host sets [`FLAG_SORT_COMPLETE`].
+//! Main's sort completion unless the host sets [`FLAG_SORT_COMPLETE`], which it does only after it
+//! has seen this update's sort tickets complete.
 //!
 //! [`mag_render_adapter_v212_inherited_same`] compares two observed boundary states the same way
 //! [`mag_render_adapter_v212_main_verify`] does, so the host can count how often the prediction

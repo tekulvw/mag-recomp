@@ -11,6 +11,13 @@
 #include "mag_render_texture_bridge.h"
 #include "mag_render_update_loop.h"
 #include "ppu_recomp.h"
+#if defined(MAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET) && MAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET
+// The 2.12 Main submission's sort confirmation reads the Submit, Reset and ResetAll seams too.
+#include "mag_render_main_submission.h"
+#define MAG_COHORT_MAIN_SORTS 1
+#else
+#define MAG_COHORT_MAIN_SORTS 0
+#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -385,6 +392,10 @@ struct MagRenderCohortScope::Impl {
  explicit Impl(ppu_context*p,MagRenderCohortRole r):c(p),role(r),exceptions(std::uncaught_exceptions()),host(std::this_thread::get_id()){
   if(!c)return;if(!mag_render_hooks_enabled()){c=nullptr;return;}caller=c->lr;owner_id=c->thread_id;entry_bucket=S.reg_submit_bucket<0?0:uint32_t(c->gpr[S.reg_submit_bucket]);for(unsigned i=0;i<8;++i)args[i]=c->gpr[i];
   seam_trace(role,c);
+#if MAG_COHORT_MAIN_SORTS
+  if(role==MagRenderCohortRole::Reset)mag_render_main_submission_queue_reset(args[3],args[4],false);
+  else if(role==MagRenderCohortRole::ResetAll)mag_render_main_submission_queue_reset(args[3],0,true);
+#endif
   if(role==MagRenderCohortRole::Reset||role==MagRenderCohortRole::ResetAll)reset_pin=std::unique_lock<std::shared_mutex>(source_gate);
   std::unique_lock<std::shared_mutex> phase_pin;
   if(role==MagRenderCohortRole::Regular||role==MagRenderCohortRole::Main)phase_pin=std::unique_lock<std::shared_mutex>(source_gate);
@@ -429,6 +440,9 @@ struct MagRenderCohortScope::Impl {
  }
  ~Impl(){try{
   if(c)seam_trace_exit(role,caller,c,args[4]);
+#if MAG_COHORT_MAIN_SORTS
+  if(c&&role==MagRenderCohortRole::Submit)mag_render_main_submission_submitted(c,caller,args[4],args[5]);
+#endif
   if(!c||!vm)return;std::lock_guard lock(mutex);
   if(vm!=stats.vm)return;
   const bool normal=exceptions==std::uncaught_exceptions()&&owner_id==c->thread_id&&host==std::this_thread::get_id();
