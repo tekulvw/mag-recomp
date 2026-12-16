@@ -24,19 +24,23 @@ struct MagRenderCohortSeams {
     uint64_t regular_barrier_lr, minimap_barrier_lr[2];
     uint32_t regular_barrier_identity, minimap_barrier_identity;
     // The sort job's four submissions. v1.0 learns the sort job type at the sort-selection
-    // seam; a target without that seam lists its sort job types instead.
+    // seam; a target without that seam lists its sort job types instead (zero: unused entry).
+    // Every submission of one sort has the same type.
     uint64_t sort_submit_lr[4];
     bool sort_selected_seam;
     int64_t sort_type_slot;
-    uint32_t sort_types[2];
-    // The flush submission the Main and Depth captures start from, and their job types.
+    uint32_t sort_types[3];
+    // The flush submission the Main and Depth captures start from, and their job types. The
+    // Shadow type is recorded for the trace and the cutover; no observer acts on it yet.
     uint64_t flush_submit_lr;
-    uint32_t flush_main_type, flush_depth_type;
+    uint32_t flush_main_type, flush_depth_type, flush_shadow_type;
     // Root: the TOC slot of the cohort marker base and the root's stack frame.
     int64_t marker_slot;
     uint64_t root_frame;
     // Registers at the flush submission (camera, bucket, pass, marker) and at a sort
-    // submission's entry (bucket). Negative: not qualified.
+    // submission's entry (bucket). Negative: not qualified. On 2.12 the camera and the pass are
+    // not in fixed registers at the flush submission; the submission-level design reads the run
+    // from its root input instead (docs/render-frontend/design/main-cutover.md).
     int reg_camera, reg_bucket, reg_pass, reg_marker, reg_submit_bucket;
     // Producer sources read build-specific TOC displacements (mag-render-behavior producers.rs).
     bool producer_sources;
@@ -53,9 +57,9 @@ constexpr MagRenderCohortSeams mag_render_cohort_seams_v1{
     0xd0d044, {0xd09a08, 0},
     0x1e0eb14, 0x1e0eb24,
     {0xcfdbb0, 0xcfdcac, 0xcfdda8, 0xcfdea4},
-    true, -0x2ab4, {0, 0},
+    true, -0x2ab4, {0, 0, 0},
     0xcff5a4,
-    0x1f6b930, 0x1f6ba00,
+    0x1f6b930, 0x1f6ba00, 0,
     -0x2af8, 0x4d0,
     14, 17, 19, 25, 24,
     true,
@@ -63,22 +67,29 @@ constexpr MagRenderCohortSeams mag_render_cohort_seams_v1{
 };
 
 // Retail 2.12: one TOC; Main and the minimap phase each have two call sites; the root's frame
-// grew. The join dependency, the barrier identities and the registers at the flush submission
-// (other than the marker) are not qualified yet, and the producer sources wait for the 2.12
-// TOC displacements, so the Main and Depth captures decline.
+// grew. The seam trace (docs/render-frontend/retail-v2.12.md) qualified the join dependency,
+// the Regular barrier's identity, the sort and flush job types, the root frame and the marker
+// register. The minimap barrier's identity was never observed, the registers holding camera,
+// bucket and pass are not qualified, and the producer sources wait for the 2.12 TOC
+// displacements, so the Main and Depth captures decline.
 constexpr MagRenderCohortSeams mag_render_cohort_seams_v212{
     {{0x1956c, 0x15eca10}, {0x1b7e04, 0x15eca10}},
     {0xc2344, 0xc236c}, {0x1b7e68, 0x1b7d74},
     0x1b78a8, 0x1b3894, 0x1b7a88, 0x1b2ddc, 0x1b3998,
     {0x1b79a0, 0x1b79b0},
-    {0x176a610, 0x176a430}, 0,
+    // Join types; the dependency both joins pass in r4.
+    {0x176a610, 0x176a430}, 0x1768cf0,
     0x1b3820, {0x1b0de0, 0x1b0d7c},
-    0, 0,
+    // The Regular barrier's r5; the minimap barrier's is unqualified.
+    0x1768914, 0,
     {0x1abd74, 0x1abe74, 0x1abf74, 0x1ac074},
-    false, 0, {0x176a0f0, 0x1769e80},
+    // Sort types by family (job user block +0x14): Main 0, Depth 3, families 1 and 2.
+    false, 0, {0x1769c10, 0x1769ce0, 0x1769db0},
     0x1ad8bc,
-    0x1769730, 0x1769800,
+    // Main, Depth and Shadow flush types.
+    0x1769730, 0x1769800, 0x17698d0,
     0x1b98, 0x7d0,
+    // Only the marker (r25) is qualified; see the register comment above.
     -1, -1, -1, 25, -1,
     false,
     0x31d0, 0x2bb0, 0x140,
