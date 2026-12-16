@@ -49,9 +49,9 @@ constexpr MagRenderFrontendSeams mag_render_frontend_seams_v212{
 };
 
 #if defined(MAG_RETAIL_V212) && MAG_RETAIL_V212
-constexpr const MagRenderFrontendSeams& mag_render_frontend_seams = mag_render_frontend_seams_v212;
+inline constexpr const MagRenderFrontendSeams& mag_render_frontend_seams = mag_render_frontend_seams_v212;
 #else
-constexpr const MagRenderFrontendSeams& mag_render_frontend_seams = mag_render_frontend_seams_v1;
+inline constexpr const MagRenderFrontendSeams& mag_render_frontend_seams = mag_render_frontend_seams_v1;
 #endif
 
 static_assert(mag_render_frontend_seams_v1.manager_corners != 0, "v1.0 corner block is qualified");
