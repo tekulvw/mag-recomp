@@ -1,0 +1,246 @@
+"""Synthetic checks of the lab-only 2.12 pool census: profile, observer and normaliser. No game inputs."""
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+from tools import v212_pool_census as census
+from tools import v212_pool_census_profile as profile_tool
+
+
+def fnv_zero(length):
+    h=14695981039346656037
+    for _ in range(length):h=(h*1099511628211)&((1<<64)-1)
+    return h
+
+
+class ProfileTests(unittest.TestCase):
+    def test_profile_is_exact_and_rejects_changes(self):
+        profile=profile_tool.load_profile()
+        self.assertEqual(profile['elf_sha256'],'705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3')
+        self.assertEqual(profile['manager']['ea'],0x1784290)
+        self.assertEqual(profile['settle']['types'],[13,39,45,14])
+        self.assertFalse(profile['runtime_accepted'])
+        for record in ({},dict(profile,target='retail-v1.0'),dict(profile,extra=True),
+                dict(profile,manager=dict(profile['manager'],ea=0x1784294)),
+                dict(profile,record=dict(profile['record'],size=168)),
+                dict(profile,settle=dict(profile['settle'],stable_polls=1))):
+            with self.subTest(record=list(record)[:2]),self.assertRaises(ValueError):profile_tool.validate_profile(record)
+
+    def test_wrong_image_is_refused(self):
+        with tempfile.TemporaryDirectory() as td:
+            image=Path(td)/'wrong.elf';image.write_bytes(b'synthetic, not an engine image')
+            with self.assertRaisesRegex(ValueError,'ELF identity'):profile_tool.verify_engine(image)
+
+    def test_header_carries_identities_and_layout_only(self):
+        header=profile_tool.guard_header(profile_tool.load_profile())
+        self.assertIn('census_guards[]',header)
+        self.assertIn('0x01784290u, 0x01784280u, 2u',header)
+        self.assertIn('census_settle_types[] = {13u, 39u, 45u, 14u}',header)
+        self.assertEqual(header.count('ULL}'),len(profile_tool.SPANS))
+
+    def test_build_is_off_by_default_and_engine_scoped(self):
+        option=(ROOT/'cmake/MagRetailTarget.cmake').read_text()
+        self.assertRegex(option,r'option\(MAG_V212_POOL_CENSUS\n    "[^"]*" OFF\)')
+        self.assertIn('MAG_V212_POOL_CENSUS applies only to MAG_RETAIL_TARGET=retail-v2.12',option)
+        cmake=(ROOT/'CMakeLists.txt').read_text()
+        block=cmake[cmake.index('if(MAG_V212_POOL_CENSUS)'):]
+        block=block[:block.index('\n        endif()\n')]
+        for needle in ('PRIVATE src/v212_pool_census.cpp','MAG_V212_POOL_CENSUS_OBSERVER=1','v212-pool-census-guard='):
+            self.assertIn(needle,block)
+            self.assertEqual(cmake.count(needle),1,needle)
+        main=(ROOT/'src/main.cpp').read_text()
+        self.assertIn('#ifdef MAG_V212_POOL_CENSUS_OBSERVER\n    /*',main)
+
+
+class InstallerGateTests(unittest.TestCase):
+    def test_lab_option_is_off_unless_asked_and_never_in_release(self):
+        sys.path.insert(0,str(ROOT/'installer'))
+        from mag_installer.player_build import pool_census_lab_enabled
+        from mag_installer.model import InstallerError
+        preview=dict(kind='preview')
+        self.assertFalse(pool_census_lab_enabled({},True,preview))
+        self.assertFalse(pool_census_lab_enabled({'MAG_V212_POOL_CENSUS_LAB':'0'},True,preview))
+        self.assertTrue(pool_census_lab_enabled({'MAG_V212_POOL_CENSUS_LAB':'1'},True,preview))
+        for environ,v212,provenance in (({'MAG_V212_POOL_CENSUS_LAB':'yes'},True,preview),
+                ({'MAG_V212_POOL_CENSUS_LAB':'1'},False,preview),
+                ({'MAG_V212_POOL_CENSUS_LAB':'1'},True,dict(kind='release'))):
+            with self.subTest(environ=environ,v212=v212,provenance=provenance),self.assertRaises(InstallerError):
+                pool_census_lab_enabled(environ,v212,provenance)
+
+    def test_recipe_admits_only_the_census_switch(self):
+        recipe=(ROOT/'installer/mag_installer/native_recipe.py').read_text()
+        pattern=re.search(r"r'-D\(\?:MAG_GENERATED_PPU_OPT.*?\)', a\)",recipe,re.S)
+        self.assertIsNotNone(pattern)
+        self.assertIn("|MAG_V212_POOL_CENSUS=(?:ON|OFF)",pattern.group(0))
+
+
+@unittest.skipIf(os.name=='nt' or not shutil.which('c++'),'POSIX fixture with a C++ compiler')
+class ObserverTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp=tempfile.TemporaryDirectory();out=Path(cls.tmp.name)
+        header=profile_tool.guard_header(profile_tool.load_profile())
+        # The fixture's guest memory is zero at every guard span.
+        for span in profile_tool.load_profile()['guard_spans']:
+            header=header.replace(f"0x{span['fnv64']}ULL",f'0x{fnv_zero(span["length"]):016x}ULL')
+        (out/'mag_v212_pool_census_profile.h').write_text(header)
+        cls.binary=out/'fixture'
+        subprocess.run(['c++','-std=c++17','-pthread','-Wall','-Wextra','-Werror','-I',str(out),'-I',str(ROOT/'src'),
+            str(ROOT/'src/v212_pool_census.cpp'),str(ROOT/'tests/v212_pool_census_fixture.cpp'),'-o',str(cls.binary)],check=True)
+
+    @classmethod
+    def tearDownClass(cls):cls.tmp.cleanup()
+
+    def run_mode(self,mode):
+        run=Path(self.tmp.name)/mode;run.mkdir()
+        env={k:v for k,v in os.environ.items() if not k.startswith('MAG_V212_POOL_CENSUS')}
+        result=subprocess.run([str(self.binary),mode,str(run)],capture_output=True,text=True,env=env,timeout=60)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        return run,result
+
+    def test_switch_off_installs_nothing(self):
+        run,result=self.run_mode('off')
+        self.assertIn('init=0',result.stdout)
+        self.assertEqual(result.stderr,'')
+        self.assertEqual(sorted(p.name for p in run.iterdir()),['census-label.txt'])
+
+    def test_explicit_bad_requests_are_refused_visibly(self):
+        for mode,reason in (('bad-dir','not an existing directory'),('bad-poll','POLL_MS'),
+                ('bad-raw','RAW_BYTES'),('bad-guard','does not match the 2.12 pool census profile')):
+            with self.subTest(mode=mode):
+                run,result=self.run_mode(mode)
+                self.assertIn('init=-1',result.stdout)
+                self.assertIn('[mag-v212-census] rejected: ',result.stderr)
+                self.assertIn(reason,result.stderr)
+                self.assertFalse(list(run.glob('pool-census-*')))
+
+    def test_settled_reload_and_request_snapshots(self):
+        run,result=self.run_mode('capture')
+        self.assertIn('init=1',result.stdout)
+        files=sorted(run.glob('pool-census-*.json'))
+        self.assertEqual([p.name for p in files],['pool-census-001.json','pool-census-002.json','pool-census-003.json'])
+        self.assertFalse(list(run.glob('*.tmp')))
+        snaps=[json.loads(p.read_text()) for p in files]
+        self.assertEqual([s['trigger'] for s in snaps],['settled','settled','request'])
+        self.assertEqual([s['sequence'] for s in snaps],[1,2,3])
+        first=snaps[0]
+        self.assertEqual(first['label'],'sab/synthetic_map/row-1_join_')
+        self.assertEqual(first['manager'],dict(ea='0x01784290',state=2,ready=True,type_count=60,records_ea='0x01900000'))
+        self.assertEqual(first['errors'],[])
+        self.assertEqual(first['integrity'],'headers_unchanged')
+        families={f['type']:f for f in first['families']}
+        self.assertEqual(len(families),60)
+        self.assertEqual([(r['slot'],r['object_id'],r['token']) for r in families[13]['rows']],
+            [(0,'0x0d800000','0x13000000'),(1,'0x0d800001','0x13000001'),(5,'0x0d800005','0x13000005')])
+        self.assertEqual(len(families[39]['rows']),5)
+        self.assertEqual(families[2]['rows'],[dict(slot=3,object_id='0x02800003',token='0x02000003')])
+        self.assertFalse(families[0]['configured'])
+        for row in (r for f in first['families'] for r in f['rows']):self.assertEqual(set(row),{'slot','object_id','token'})
+        docs=census.normalise(files,trigger='any')
+        doc=docs['sab/synthetic_map/row-1_join_']
+        self.assertTrue(doc['consistent'])
+        self.assertEqual(doc['families']['45']['rows'],[dict(slot=0,packed_id='0x2d800000',token='0x45000000'),
+            dict(slot=1,packed_id='0x2d800001',token='0x45000001')])
+        self.assertEqual(doc['families']['13']['observations'],3)
+
+    def test_raw_prefix_is_opt_in(self):
+        run,_=self.run_mode('raw')
+        snap=json.loads((run/'pool-census-001.json').read_text())
+        self.assertEqual(snap['raw_prefix_bytes'],64)
+        row=next(f for f in snap['families'] if f['type']==13)['rows'][0]
+        self.assertEqual(len(row['prefix_hex']),128)
+        self.assertEqual(row['prefix_hex'][40:56],'130000000d800000')
+
+    def test_faults_are_recorded_without_crashing(self):
+        run,_=self.run_mode('faults')
+        snap=json.loads((run/'pool-census-001.json').read_text())
+        families={f['type']:f for f in snap['families']}
+        self.assertEqual(families[2]['errors'],['object ID does not encode type and slot'])
+        self.assertTrue(families[2]['rows'][0]['id_mismatch'])
+        self.assertEqual(families[39]['errors'],['allocated slot beyond capacity'])
+        self.assertEqual(families[45]['errors'],['element storage unreadable'])
+        self.assertEqual({r.get('error') for r in families[45]['rows']},{'unreadable'})
+        self.assertEqual(families[46]['errors'],['record names type 47'])
+        self.assertEqual(families[46]['rows'],[])
+        doc=census.normalise([run/'pool-census-001.json'])['sab/synthetic_map/row-1_join_']
+        self.assertEqual(sorted(e['type'] for e in doc['excluded']),[2,39,45])
+        self.assertEqual(sorted(doc['families']),['13','14'])
+
+    def test_unready_manager_snapshot_only_on_request(self):
+        run,_=self.run_mode('not-ready')
+        snap=json.loads((run/'pool-census-001.json').read_text())
+        self.assertEqual(snap['trigger'],'request')
+        self.assertEqual(snap['errors'],['manager not ready'])
+        self.assertEqual(snap['families'],[])
+
+
+def synthetic_snapshot(seq,label,tokens,trigger='settled',type_=13):
+    bitmap=bytearray(128)
+    for slot in tokens:bitmap[4*(slot//32):4*(slot//32)+4]=(int.from_bytes(bitmap[4*(slot//32):4*(slot//32)+4],'big')|1<<slot%32).to_bytes(4,'big')
+    rows=[dict(slot=s,object_id=f'0x{type_<<24|0x800000|s:08x}',token=f'0x{t:08x}') for s,t in sorted(tokens.items())]
+    return dict(format='mag_v212_pool_census',schema_version=1,image=dict(elf_sha256=census.ELF_SHA256),
+        trigger=trigger,sequence=seq,label=label,utc='2026-01-01T00:00:00Z',integrity='headers_unchanged',changed_types=[],
+        families=[dict(type=type_,configured=True,capacity=128,allocated=len(rows),bitmap_hex=bitmap.hex(),rows=rows,errors=[])],errors=[])
+
+
+class NormaliserTests(unittest.TestCase):
+    def write(self,root,name,snap):
+        path=Path(root)/name;path.write_text(json.dumps(snap));return path
+
+    def test_repeated_joins_agree_or_report_variants(self):
+        with tempfile.TemporaryDirectory() as td:
+            a=self.write(td,'pool-census-001.json',synthetic_snapshot(1,'dom/x/r1',{0:0xaa,2:0xbb}))
+            b=self.write(td,'pool-census-002.json',synthetic_snapshot(2,'dom/x/r1',{0:0xaa,2:0xbb}))
+            c=self.write(td,'pool-census-003.json',synthetic_snapshot(3,'dom/x/r2',{0:0xaa,2:0xbb}))
+            d=self.write(td,'pool-census-004.json',synthetic_snapshot(4,'dom/x/r2',{0:0xbb,2:0xaa}))
+            e=self.write(td,'pool-census-005.json',synthetic_snapshot(5,'dom/x/r2',{0:0xcc},trigger='request'))
+            docs=census.normalise([a,b,c,d,e])
+            self.assertTrue(docs['dom/x/r1']['consistent'])
+            self.assertEqual(docs['dom/x/r1']['families']['13']['observations'],2)
+            r2=docs['dom/x/r2']
+            self.assertFalse(r2['consistent'])
+            self.assertIsNone(r2['families']['13']['rows'])
+            self.assertEqual([v['snapshots'] for v in r2['families']['13']['variants']],
+                [['pool-census-003.json'],['pool-census-004.json']])
+            out=Path(td)/'out'
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(census.main([td,'--out',str(out)]),0)
+            self.assertEqual(sorted(p.name for p in out.iterdir()),['dom_x_r1.bindings.json','dom_x_r2.bindings.json'])
+            with self.assertRaises(SystemExit),contextlib.redirect_stderr(io.StringIO()):
+                census.main([td,'--out',str(out)])
+
+    def test_inconsistent_snapshots_are_rejected(self):
+        good=synthetic_snapshot(1,'l',{1:0x11})
+        cases={
+            'packed ID':lambda s:s['families'][0]['rows'][0].update(object_id='0x0d800002'),
+            'bitmap':lambda s:s['families'][0].update(bitmap_hex='00'*128),
+            'image':lambda s:s['image'].update(elf_sha256='0'*64),
+            'format':lambda s:s.update(format='other'),
+            'allocated':lambda s:s['families'][0].update(allocated=2)}
+        with tempfile.TemporaryDirectory() as td:
+            for name,mutate in cases.items():
+                snap=json.loads(json.dumps(good));mutate(snap)
+                path=self.write(td,f'{name}.json',snap)
+                with self.subTest(name=name),self.assertRaises(ValueError):census.load_snapshot(path)
+
+    def test_summary_lists_rejections(self):
+        with tempfile.TemporaryDirectory() as td:
+            ok=self.write(td,'pool-census-001.json',synthetic_snapshot(1,'l',{0:1}))
+            bad=self.write(td,'pool-census-002.json',dict(format='x'))
+            lines=census.summary([ok,bad])
+            self.assertIn('13:1',lines[0])
+            self.assertTrue(lines[1].startswith('pool-census-002.json: REJECTED'))
+
+
+if __name__=='__main__':
+    unittest.main()

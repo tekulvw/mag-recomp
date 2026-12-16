@@ -499,6 +499,32 @@ if(MAG_RETAIL_V212)
             list(APPEND MAG_RECEIPT_EXTRA
                 "v212-renderer-atomics-sdk-api=${PS3RECOMP_DIR}/runtime/spu/spu_atomic_record.h")
         endif()
+        # Lab-only entity pool census (docs/v212-pool-census.md). Off by default: without the
+        # option this target, its sources and its receipt are unchanged.
+        if(MAG_V212_POOL_CENSUS)
+            set(MAG_V212_POOL_CENSUS_PROFILE_HEADER "${CMAKE_CURRENT_BINARY_DIR}/mag_v212_pool_census_profile.h")
+            execute_process(
+                COMMAND "${Python3_EXECUTABLE}" -m tools.v212_pool_census_profile
+                    "${MAG_V212_ENGINE_ELF}" --header "${MAG_V212_POOL_CENSUS_PROFILE_HEADER}"
+                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                RESULT_VARIABLE MAG_V212_POOL_CENSUS_RESULT OUTPUT_QUIET ERROR_VARIABLE MAG_V212_POOL_CENSUS_ERROR)
+            if(NOT MAG_V212_POOL_CENSUS_RESULT EQUAL 0)
+                message(FATAL_ERROR "2.12 pool census profile rejected: ${MAG_V212_POOL_CENSUS_ERROR}")
+            endif()
+            target_sources(${PROJECT_NAME} PRIVATE src/v212_pool_census.cpp)
+            set_property(SOURCE src/main.cpp APPEND PROPERTY COMPILE_DEFINITIONS MAG_V212_POOL_CENSUS_OBSERVER=1)
+            set_source_files_properties(src/v212_pool_census.cpp PROPERTIES
+                INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}")
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+                "${CMAKE_CURRENT_SOURCE_DIR}/profiles/retail-v2.12-pool-census.json"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tools/v212_pool_census_profile.py")
+            list(APPEND MAG_RECEIPT_EXTRA
+                "v212-pool-census-adapter=${CMAKE_CURRENT_SOURCE_DIR}/src/v212_pool_census.cpp"
+                "v212-pool-census-core=${CMAKE_CURRENT_SOURCE_DIR}/src/v212_pool_census_core.h"
+                "v212-pool-census-profile=${CMAKE_CURRENT_SOURCE_DIR}/profiles/retail-v2.12-pool-census.json"
+                "v212-pool-census-tool=${CMAKE_CURRENT_SOURCE_DIR}/tools/v212_pool_census_profile.py"
+                "v212-pool-census-guard=${MAG_V212_POOL_CENSUS_PROFILE_HEADER}")
+        endif()
         set_property(SOURCE src/v212_stubs.cpp APPEND PROPERTY COMPILE_DEFINITIONS MAG_V212_ENGINE=1)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
             "${CMAKE_CURRENT_SOURCE_DIR}/profiles/retail-v2.12-engine-network.json"

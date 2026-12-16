@@ -9,6 +9,9 @@
 #ifdef MAG_V212_WWS_FENCE_OBSERVER
 #include "v212_wws_fence_observer.h"
 #endif
+#ifdef MAG_V212_POOL_CENSUS_OBSERVER
+#include "v212_pool_census.h"
+#endif
 #endif
 /*
  * ps3recomp game project -- entry point template.
@@ -594,6 +597,11 @@ int main(int argc, char** argv)
 #endif
 #ifdef MAG_V212_GCM_REF_OBSERVER
     if (mag_v212_gcm_ref_observer_init() < 0) return 89;
+#endif
+#ifdef MAG_V212_POOL_CENSUS_OBSERVER
+    /* Lab-only, built with -DMAG_V212_POOL_CENSUS=ON and armed by MAG_V212_POOL_CENSUS=<dir>
+     * (docs/v212-pool-census.md). The image is loaded, so its guards can be checked now. */
+    if (mag_v212_pool_census_init() < 0) return 89;
 #endif
 
     /* Install the guest-callback hook, then start the frame clock. It no-ops

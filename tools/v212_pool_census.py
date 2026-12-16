@@ -1,0 +1,185 @@
+"""Check retail 2.12 pool census snapshots and normalise them into per-label slot bindings.
+
+Snapshots are the private `pool-census-NNN.json` files the lab-only observer writes
+(docs/v212-pool-census.md). They come from running the game: keep them and every output of this tool
+in private directories, never in Git.
+
+Each snapshot is re-checked:
+- every row's packed ID encodes its family and slot;
+- the rows are exactly the set bits of the allocation bitmap.
+
+Snapshots are then grouped by label (the operator's `census-label.txt`, for example
+`dom/baku/<row>/join2`). Every selected family's slot-to-token table is compared across the group,
+and one `mag_v212_pool_census_bindings` file is written per label:
+
+    {"format": "mag_v212_pool_census_bindings", "schema_version": 1, "label": "...",
+     "source_image_sha256": "705a6ec6...", "trigger": "settled",
+     "snapshots": [{"file": "...", "sha256": "...", "sequence": 1, "utc": "..."}],
+     "families": {"13": {"consistent": true, "observations": 3,
+                         "rows": [{"slot": 0, "packed_id": "0x0d800000", "token": "0x..."}],
+                         "variants": []}},
+     "consistent": true, "excluded": [{"file": "...", "type": 45, "reason": "..."}]}
+
+`rows` is null for an inconsistent family; `variants` then lists each distinct table with the
+snapshots that produced it. Joining tokens to authored level data is left to the consumer.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+
+FORMAT='mag_v212_pool_census'
+ELF_SHA256='705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3'
+OBJECT_ID_TAG=0x800000
+HEX32=re.compile(r'0x[0-9a-f]{8}\Z')
+DEFAULT_FAMILIES=(13,39,45,14,2,1,21)
+MAX_SNAPSHOT_BYTES=64*1024*1024
+
+
+def _hex32(value,what):
+    if not isinstance(value,str) or not HEX32.match(value):raise ValueError(f'{what} is not a 0x-prefixed 32-bit hex value')
+    return int(value,16)
+
+
+def _uint(value,what,limit=2**32-1):
+    if type(value) is not int or not 0<=value<=limit:raise ValueError(f'{what} is not an unsigned integer')
+    return value
+
+
+def load_snapshot(path):
+    """Returns (snapshot, sha256, {type: (rows, reason_or_None)}). Raises ValueError for a malformed file."""
+    raw=Path(path).read_bytes()
+    if len(raw)>MAX_SNAPSHOT_BYTES:raise ValueError('snapshot exceeds the size cap')
+    snap=json.loads(raw)
+    if not isinstance(snap,dict) or snap.get('format')!=FORMAT or snap.get('schema_version')!=1:
+        raise ValueError('not a mag_v212_pool_census schema 1 snapshot')
+    if snap.get('image',{}).get('elf_sha256')!=ELF_SHA256:raise ValueError('snapshot names another engine image')
+    if snap.get('trigger') not in ('settled','request'):raise ValueError('unknown snapshot trigger')
+    if snap.get('label') is not None and not isinstance(snap['label'],str):raise ValueError('label must be a string or null')
+    changed=set(snap.get('changed_types',[]))
+    families={}
+    for fam in snap.get('families',[]):
+        t=_uint(fam.get('type'),'family type',255)
+        if t in families:raise ValueError(f'duplicate family {t}')
+        if not fam.get('configured'):continue
+        reason=None
+        if fam.get('errors'):reason='; '.join(fam['errors'])
+        elif t in changed:reason='pool record changed while it was read'
+        elif snap.get('integrity') not in ('headers_unchanged','headers_changed'):reason='integrity not observed'
+        rows=[]
+        if reason is None:
+            capacity=_uint(fam.get('capacity'),'capacity',1024)
+            bitmap=bytes.fromhex(fam.get('bitmap_hex',''))
+            if len(bitmap)!=128:raise ValueError(f'family {t} bitmap is not 32 words')
+            set_bits={32*w+b for w in range(32) for b in range(32)
+                      if int.from_bytes(bitmap[4*w:4*w+4],'big')>>b&1}
+            slots=[]
+            for row in fam.get('rows',[]):
+                slot=_uint(row.get('slot'),'slot',capacity-1 if capacity else 0)
+                if 'error' in row:raise ValueError(f'family {t} row {slot} has an error but the family has none')
+                packed=_hex32(row.get('object_id'),'object_id');token=_hex32(row.get('token'),'token')
+                if packed!=(t<<24|OBJECT_ID_TAG|slot):raise ValueError(f'family {t} slot {slot} packed ID does not encode it')
+                if row.get('id_mismatch'):raise ValueError(f'family {t} slot {slot} marked id_mismatch')
+                slots.append(slot);rows.append(dict(slot=slot,packed_id=f'0x{packed:08x}',token=f'0x{token:08x}'))
+            if slots!=sorted(set(slots)):raise ValueError(f'family {t} rows are not in strictly increasing slot order')
+            if set(slots)!=set_bits:raise ValueError(f'family {t} rows differ from the allocation bitmap')
+            if fam.get('allocated')!=len(rows):raise ValueError(f'family {t} allocated count differs from its rows')
+        families[t]=(rows,reason)
+    return snap,hashlib.sha256(raw).hexdigest(),families
+
+
+def _label_name(label):
+    return re.sub(r'[^A-Za-z0-9._-]+','_',label).strip('_') or 'unlabelled'
+
+
+def normalise(paths,families=DEFAULT_FAMILIES,trigger='settled'):
+    """Returns {label: bindings document} for the snapshots at `paths`."""
+    groups={}
+    for path in sorted(Path(p) for p in paths):
+        snap,digest,fams=load_snapshot(path)
+        if trigger!='any' and snap['trigger']!=trigger:continue
+        label=snap.get('label') or 'unlabelled'
+        groups.setdefault(label,[]).append((path,snap,digest,fams))
+    out={}
+    for label,members in groups.items():
+        doc=dict(format='mag_v212_pool_census_bindings',schema_version=1,label=label,
+            source_image_sha256=ELF_SHA256,trigger=trigger,
+            snapshots=[dict(file=p.name,sha256=d,sequence=s['sequence'],utc=s.get('utc'),trigger=s['trigger'])
+                       for p,s,d,_ in members],
+            families={},consistent=True,excluded=[])
+        selected=sorted(set(families) if families else {t for *_,f in members for t in f})
+        for t in selected:
+            variants=[]
+            for path,_,_,fams in members:
+                if t not in fams:continue
+                rows,reason=fams[t]
+                if reason:
+                    doc['excluded'].append(dict(file=path.name,type=t,reason=reason));continue
+                for v in variants:
+                    if v['rows']==rows:v['snapshots'].append(path.name);break
+                else:variants.append(dict(rows=rows,snapshots=[path.name]))
+            if not variants:continue
+            consistent=len(variants)==1
+            doc['families'][str(t)]=dict(consistent=consistent,
+                observations=sum(len(v['snapshots']) for v in variants),
+                rows=variants[0]['rows'] if consistent else None,
+                variants=[] if consistent else variants)
+            doc['consistent']=doc['consistent'] and consistent
+        out[label]=doc
+    return out
+
+
+def _snapshot_paths(inputs):
+    paths=[]
+    for item in inputs:
+        item=Path(item)
+        paths+=sorted(item.glob('pool-census-*.json')) if item.is_dir() else [item]
+    return paths
+
+
+def summary(paths):
+    lines=[]
+    for path in paths:
+        try:snap,_,fams=load_snapshot(path)
+        except (OSError,ValueError) as error:
+            lines.append(f'{path.name}: REJECTED {error}');continue
+        counts=' '.join(f'{t}:{len(r)}' + ('!' if why else '') for t,(r,why) in sorted(fams.items()) if r or why)
+        lines.append(f"{path.name}: label={snap.get('label')} trigger={snap['trigger']} "
+                     f"integrity={snap.get('integrity')} errors={len(snap.get('errors',[]))} {counts}")
+    return lines
+
+
+def main(argv=None):
+    parser=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('inputs',nargs='+',help='snapshot files or run directories')
+    parser.add_argument('--out',type=Path,help='new directory for <label>.bindings.json files')
+    parser.add_argument('--families',default=','.join(map(str,DEFAULT_FAMILIES)),
+        help="comma-separated family numbers, or 'all' (default: %(default)s)")
+    parser.add_argument('--trigger',choices=('settled','request','any'),default='settled')
+    parser.add_argument('--summary',action='store_true',help='print one line per snapshot and stop')
+    args=parser.parse_args(argv)
+    paths=_snapshot_paths(args.inputs)
+    if not paths:parser.error('no pool-census snapshots found')
+    if args.summary:
+        print('\n'.join(summary(paths)));return 0
+    if not args.out:parser.error('--out is required unless --summary is given')
+    try:
+        families=() if args.families=='all' else tuple(int(x) for x in args.families.split(','))
+        docs=normalise(paths,families,args.trigger)
+    except (OSError,ValueError) as error:
+        parser.exit(1,f'{error}\n')
+    if args.out.exists():parser.exit(1,f'{args.out} already exists\n')
+    args.out.mkdir(parents=True)
+    for label,doc in sorted(docs.items()):
+        target=args.out/f'{_label_name(label)}.bindings.json'
+        if target.exists():parser.exit(1,f'two labels normalise to {target.name}\n')
+        target.write_text(json.dumps(doc,indent=1,sort_keys=True)+'\n')
+        bad=[t for t,f in doc['families'].items() if not f['consistent']]
+        print(f"{target.name}: snapshots={len(doc['snapshots'])} families={len(doc['families'])} "
+              f"consistent={doc['consistent']}{' inconsistent=' + ','.join(bad) if bad else ''} excluded={len(doc['excluded'])}")
+    return 0
+
+
+if __name__=='__main__':sys.exit(main())
