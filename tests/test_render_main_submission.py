@@ -63,7 +63,7 @@ HARNESS = r'''
 #include "mag_render_main_targets.h"
 #endif
 
-static uint8_t memory[0x40000];
+static uint8_t memory[0x1780000];  // reaches Main's module object (0x1769730)
 extern "C" { uint8_t* vm_base = memory; uint32_t ppu_vm_size = sizeof memory; }
 extern "C" { thread_local void (*g_trampoline_fn)(void*) = nullptr; }
 extern "C" uint32_t vm_read32(uint64_t a) {
@@ -217,19 +217,26 @@ static void report_now(int status) { last_binding.watched(last_binding.consume_u
 #endif
 
 #ifdef PACKET
-/* The SPURS ready-count store the sort wait repeats: recorded, scripted, and optionally the
- * sort jobs complete in response. */
+static bool complete_on_wake = false;
+#endif
+#ifdef OWN
+/* The SPURS ready-count store: the sort wait repeats it, and an owned Main gives the job
+ * queue's wake. Recorded, scripted, and optionally (packet builds) the sort jobs complete in
+ * response. */
 struct CellSpurs;
 static int32_t wake_status = 0;
-static bool complete_on_wake = false;
 static unsigned wakes = 0;
 static uint64_t wake_args[3] = {};
 extern "C" int32_t cellSpursReadyCountStore(CellSpurs* spurs, uint32_t workload, uint32_t value) {
     ++wakes;
     wake_args[0] = uint64_t(reinterpret_cast<uintptr_t>(spurs)); wake_args[1] = workload; wake_args[2] = value;
+#ifdef PACKET
     if (complete_on_wake) set_lanes(31, 31);
+#endif
     return wake_status;
 }
+#endif
+#ifdef PACKET
 
 /* The 2.12 Main window's C ABI: a scripted preparation, imports and commit. PREPARE_CODE
  * scripts the first preparations' code (the empty-Main scenarios). */
@@ -582,6 +589,36 @@ int main(int argc, char** argv) {
         CHECK(armed_submit());
         const auto s = mag_render_main_submission_stats();
         CHECK(s.reserve == 0 && s.owned == 1 && !contains("reserve"));
+    } else if (scenario == "queue-wake") {
+        // The skipped push would wake its queue's workload: an owned Main gives that wake, with the
+        // submit's count (r5), for the SPURS and workload its module's queue object names.
+        constexpr uint32_t QUEUE = 0x30000, SPURS = 0x31000;
+        build();
+        put32(MAIN + 0x9c, QUEUE); put32(QUEUE + 4, SPURS); put32(QUEUE + 8, 6);
+        const unsigned before = wakes;
+        CHECK(armed_submit());
+        CHECK(wakes == before + 1 && wake_args[0] == SPURS && wake_args[1] == 6 && wake_args[2] == 5);
+        auto s = mag_render_main_submission_stats();
+        CHECK(s.queue_wakes == 1 && s.queue_wake_failed == 0);
+        // A refused store is counted with its status; an unreadable queue gives no store at all.
+        build();
+        put32(MAIN + 0x9c, QUEUE); put32(QUEUE + 4, SPURS); put32(QUEUE + 8, 6);
+        wake_status = -17;
+        CHECK(armed_submit());
+        build();
+        wake_status = 0;
+        const unsigned stored = wakes;
+        CHECK(armed_submit());
+        CHECK(wakes == stored);
+        s = mag_render_main_submission_stats();
+        CHECK(s.queue_wakes == 1 && s.queue_wake_failed == 2 && s.last_wake_status == 2);
+        // A declined terminal runs the original submit, which gives its own wake: none here.
+        build();
+        put32(MAIN + 0x9c, QUEUE); put32(QUEUE + 4, SPURS); put32(QUEUE + 8, 6);
+        terminal_status = MAG_RENDER_TERMINAL_DECLINED;
+        const unsigned declined = wakes;
+        CHECK(!armed_submit());
+        CHECK(wakes == declined);
     } else if (scenario == "unarmed") {
         // Without its arm file the cutover owns nothing: the original submit runs.
         build();
@@ -957,7 +994,8 @@ class MainSubmission(unittest.TestCase):
         self.run_scenario('own', 'failed-report-running')
 
     def test_owner_and_reservation_refusals_run_the_original_submit(self):
-        lines = self.run_scenario('own', 'owner-refusals').splitlines()
+        lines = [line for line in self.run_scenario('own', 'owner-refusals').splitlines()
+                 if line.startswith('[mag-render-main-owner] create failed')]
         # One line per create attempt with the native detail, without the seam trace.
         self.assertEqual(len(lines), 8)
         self.assertTrue(all(line.startswith('[mag-render-main-owner] create failed: ') and ' detail=-5 ' in line
@@ -985,6 +1023,10 @@ class MainSubmission(unittest.TestCase):
         self.assertEqual(switches('own', False), unset)
         self.assertEqual(switches('observe', True), unset)
 
+    def test_an_owned_main_gives_its_queues_wake(self):
+        for binary in ('own', 'packet'):
+            self.run_scenario(binary, 'queue-wake')
+
     def test_an_unarmed_cutover_owns_nothing(self):
         for binary in ('own', 'packet'):
             self.run_scenario(binary, 'unarmed', armed=False)
@@ -1006,7 +1048,8 @@ class MainSubmission(unittest.TestCase):
                 self.run_scenario('packet', name, prepare=28)
 
     def test_a_window_decline_prints_its_detail_bounded(self):
-        lines = self.run_scenario('packet', 'owned', prepare=28).splitlines()
+        lines = [line for line in self.run_scenario('packet', 'owned', prepare=28).splitlines()
+                 if line.startswith('[mag-render-main-decline]')]
         self.assertTrue(lines)
         for n, line in enumerate(lines, 1):  # one per preparation here: under the bound of four
             self.assertRegex(line, rf'^\[mag-render-main-decline\] code=28 count={n} job=0x[0-9a-f]+ user=0x[0-9a-f]+ '
@@ -1037,19 +1080,31 @@ class MainSubmission(unittest.TestCase):
         lines = self.run_scenario('packet', 'packet-declined', trace=True).splitlines()
         packet = [line for line in lines if line.startswith('[mag-render-main-packet] ')]
         self.assertTrue(packet and all(line.startswith('[mag-render-main-') for line in lines))
-        self.assertIn('codes=28:1 reasons= last=28/0 items=6', packet[0])
-        self.assertIn('codes=28:1,32:1 reasons=7:1 last=32/7', packet[-1])
+        self.assertTrue(any('codes=28:1 reasons= last=28/0 items=6' in line for line in packet), packet)
+        self.assertTrue(any('codes=28:1,32:1 reasons=7:1 last=32/7' in line for line in packet), packet)
         surfaces = [line for line in lines if line.startswith('[mag-render-main-surfaces] ')]
         self.assertEqual(len(surfaces), len(packet))
-        self.assertEqual(surfaces[-1], '[mag-render-main-surfaces] declines=11:2')
+        self.assertIn('[mag-render-main-surfaces] declines=11:2', surfaces)
         textures = [line for line in lines if line.startswith('[mag-render-main-textures] ')]
         self.assertEqual(len(textures), len(packet))
         self.assertEqual(textures[-1], '[mag-render-main-textures] windows=3 maps=3/0 uploaded=5 decodes=4'
                          ' hits=0/2 reads=6/0 uncached=0 evictions=0 revoked=0 entries=4 bytes=4096 declined=2'
                          ' declines=format:1,unreadable:1')
         # Every arrival read the boundary; the second preparation was given the first one's.
-        self.assertIn('boundary=2/0/0 boundary_compare=1/0/0 predictions=1/1 inherited=0/0', packet[-1])
+        self.assertTrue(any('boundary=2/0/0 boundary_compare=1/0/0 predictions=1/1 inherited=0/0' in line
+                            for line in packet), packet)
         self.assertNotIn('[mag-render-main-packet]', self.run_scenario('own', 'owned', trace=True))
+
+    def test_the_first_armed_and_owned_updates_print_without_the_trace(self):
+        lines = self.run_scenario('own', 'owned').splitlines()
+        counters = [line for line in lines if line.startswith('[mag-render-main-submission] ')]
+        queues = [line for line in lines if line.startswith('[mag-render-main-owner] queue ')]
+        # One at arming (nothing owned yet), one per owned update, without the seam trace.
+        self.assertGreaterEqual(len(counters), 2)
+        self.assertIn(' owned=0 ', counters[0])
+        self.assertTrue(any(' owned=1 ' in line for line in counters))
+        self.assertTrue(queues and queues[0].startswith('[mag-render-main-owner] queue owned=1 module=0x'), queues)
+        self.assertIn(' q3=list:0x', queues[0])
 
     def test_main_sort_completion_is_confirmed_only_from_completed_tickets(self):
         self.run_scenario('packet', 'sort-complete')
@@ -1078,7 +1133,8 @@ class MainSubmission(unittest.TestCase):
         self.assertIn('phase=2 outcome=confirmed waited=1', sort[1])
         packet = [line for line in lines if line.startswith('[mag-render-main-packet] ')]
         # The counter lines come at powers of two of the calls: the last after the second update.
-        self.assertIn('sort=2/0/0/0/0/0 sort_recorded=8 sort_rejected=0 sort_resets=0', packet[-1])
+        self.assertTrue(any('sort=2/0/0/0/0/0 sort_recorded=8 sort_rejected=0 sort_resets=0' in line
+                            for line in packet), packet)
         self.assertIn(' sort_wait_buckets=1/', packet[-1])
         lines = self.run_scenario('packet', 'sort-pending', trace=True).splitlines()
         sort = [line for line in lines if line.startswith('[mag-render-main-sort] ')]

@@ -846,9 +846,40 @@ have consumers:
   - Depth's gate update at user `+0x48`: required, and only after the gate's countdown reads 0;
   - Main's two counter updates: together with its *set reference* command, or none of the three;
   - the child-job wake (the ready-count byte at `0x1578010A`), only if a child is enqueued.
+- **For the job manager:** the job queue's wake ("The job queue's wake" below). Without it the
+  PPU's end-of-update drain never finishes.
 - **Pool and list state.** If the skipped run creates no children, the pool count and the list
   position stay where the previous run left them. The later runs continue from there. That is
   consistent, because they read both atomically.
+
+#### The job queue's wake
+
+**What the submit does besides pushing the job.** A flush run's submission hands the job to the
+job manager's queue that its module object names: the queue object is the word at module `+0x9C`.
+The queue object names a SPURS instance (`+4`) and a workload (`+8`; workload 6, named `Render`,
+in the dumps), and its first word is the queue's block. For each of its queues *k* the block holds
+a record list (the word at `+0x30 + 4k`) and eight 16-bit lanes at `+0x40 + 16k`:
+- lane 0: the queue's pushed count;
+- lanes 1 to 7: one per SPU worker, the count that worker has passed (`0xFFFF` for an unused one).
+
+After appending its record, the submission stores a ready count for the queue's workload (the
+SDK's ready-count store), using the count the submission was given as its third argument. That
+store is what makes idle workers sweep the queue.
+
+**What waits for it.** Once per update, after the flush runs, the PPU waits for queue 3 to drain:
+until the smallest lane from 1 to 7 has reached the pushed count, plus any record after it still
+being appended. The queue ends in a marker record that every working lane must pass.
+
+**Why a skipped run must still give it.** In PC arm B5 the owned Main pushed nothing, and so stored
+no ready count. Lane 0 had passed the trailing marker but lane 1 stood one short of it. Every SPU
+worker was idle, the workload's ready count read 0, and the PPU spun in the drain for good. So a
+run whose submission is owned gives the same ready-count store the submission would have:
+- the same count, the submission's third argument;
+- for the same SPURS instance and workload, from the queue object of the job's module;
+- after the job is returned.
+
+It pushes no record of its own: the store only lets the workers pass what is already queued. A
+declined or waiting run runs the original submission, which gives its own wake.
 
 #### Main's closing state
 
