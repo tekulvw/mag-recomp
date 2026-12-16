@@ -958,7 +958,10 @@ is at `renderer + 0x2C10 + 84·position`. A table anywhere else declines (`Table
   own image when the same plane is bound. Formats `0x85`, `0x9A`, `0x9B` and `0x9C`, one 2D mip.
 - **Asset textures** do not import: the runtime keeps them in its texture cache, which has no
   borrow (`NotARenderTarget`). Depth descriptors never reach the lookup (the builder classifies
-  them first).
+  them first). Wrapped in the upload resolver (`v212_texture_upload`, "Guest texture upload" in
+  [render-frontend.md](../render-frontend.md#guest-texture-upload-lab-only)), the targets keep this
+  import for render targets and upload asset textures from the window's guest memory instead;
+  nothing wraps them yet.
 - **Item texture sources** are not supplied, as before, so no material texture reaches the lookup
   yet ("Not established: named declines").
 

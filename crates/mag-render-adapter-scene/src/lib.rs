@@ -69,4 +69,5 @@ pub mod v212_main_window;
 #[allow(unsafe_code)] // Synchronous host callback table; nothing retained after the call.
 pub mod v212_stream_ffi;
 pub mod v212_stream_terminal;
+pub mod v212_texture_upload;
 pub mod vertex_inputs;
