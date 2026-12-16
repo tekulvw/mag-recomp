@@ -13,9 +13,10 @@ use mag_render_adapter_scene::{
     },
     v212_main_ffi::{
         V212_MAIN_ABI, V212MainInput, V212MainResult, code as main_code,
-        mag_render_adapter_v212_main_commit, mag_render_adapter_v212_main_import_generations,
-        mag_render_adapter_v212_main_imports, mag_render_adapter_v212_main_prepare,
-        mag_render_adapter_v212_main_prepare_with_surfaces,
+        mag_render_adapter_v212_inherited_same, mag_render_adapter_v212_main_commit,
+        mag_render_adapter_v212_main_import_generations, mag_render_adapter_v212_main_imports,
+        mag_render_adapter_v212_main_prepare, mag_render_adapter_v212_main_prepare_with_surfaces,
+        mag_render_adapter_v212_main_verify,
     },
     v212_stream_ffi::{
         V212_STREAM_INPUT_ABI, V212RootInputView, V212StreamInput,
@@ -230,5 +231,14 @@ fn every_entry_point_refuses_without_reading_while_the_switch_is_off() {
         mag_render_adapter_v212_main_commit(1, None, std::ptr::null_mut(), std::ptr::null_mut())
     };
     assert_eq!(committed, main_code::SWITCH_OFF);
+    let values = [0u32; 4];
+    assert_eq!(
+        unsafe { mag_render_adapter_v212_main_verify(1, values.as_ptr(), 4) },
+        main_code::SWITCH_OFF
+    );
+    assert_eq!(
+        unsafe { mag_render_adapter_v212_inherited_same(values.as_ptr(), values.as_ptr(), 4) },
+        main_code::SWITCH_OFF
+    );
     assert_eq!(COPIES.load(Ordering::Relaxed), 0);
 }

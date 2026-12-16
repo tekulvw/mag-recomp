@@ -7,12 +7,16 @@
 extern "C" {
 /* One Main submission: the job's user block (job +0x28C), the cohort marker base (r25) and the
  * pass record (r19) at the flush submission, the window's identities, and a copy budget (0: the
- * default). flags: MAG_RENDER_V212_MAIN_SORT_COMPLETE only. */
+ * default). flags: MAG_RENDER_V212_MAIN_SORT_COMPLETE only. inherited: null, or the predicted
+ * boundary state, inherited_count register values in the order of
+ * mag_render_adapter_v212_inherited_methods (read during the call only). */
 struct MagRenderV212MainInput {
     uint32_t abi_version, struct_bytes;
     uint32_t user_block, marker_base, pass, flags;
     uint64_t vm, invocation, ppu_owner, pass_occurrence, execution_update, publication;
     uint64_t copy_budget;
+    const uint32_t* inherited;
+    uint32_t inherited_count, reserved;
 };
 /* code: 0 prepared (handle nonzero), else why not. packet_reason: the packet builder's reason
  * (from 1) when code is MAG_RENDER_V212_MAIN_PACKET_DECLINED. item and cohort_items: UINT32_MAX
@@ -58,6 +62,16 @@ uint32_t mag_render_adapter_v212_main_import_generations(uint64_t handle, uint64
 uint32_t mag_render_adapter_v212_main_surface_declines(uint64_t* out, uint32_t capacity);
 /* Writes up to capacity imports (MagRenderMainImport records) and returns how many the packet has. */
 uint32_t mag_render_adapter_v212_main_imports(uint64_t handle, void* out, uint32_t capacity);
+/* Writes up to capacity methods of the boundary snapshot and returns how many there are. */
+uint32_t mag_render_adapter_v212_inherited_methods(uint32_t* out, uint32_t capacity);
+/* Checks the boundary state observed at arrival (values in that method order) against the
+ * prediction the packet was planned with: 0 when they agree, else
+ * MAG_RENDER_V212_MAIN_INHERITED_MISMATCH or _UNREADABLE (or 5, unknown handle). Keeps the
+ * handle. */
+uint32_t mag_render_adapter_v212_main_verify(uint64_t handle, const uint32_t* values, uint32_t count);
+/* Compares two observed boundary states the same way: 0 when current confirms previous. */
+uint32_t mag_render_adapter_v212_inherited_same(const uint32_t* previous, const uint32_t* current,
+                                                uint32_t count);
 /* Consumes the handle; calls commit once. Returns 0 when commit was called. */
 uint32_t mag_render_adapter_v212_main_commit(uint64_t handle, MagRenderV212PacketCommit commit, void* userdata,
                                              int32_t* status);
@@ -65,14 +79,17 @@ uint32_t mag_render_adapter_v212_main_commit(uint64_t handle, MagRenderV212Packe
 uint32_t mag_render_adapter_v212_main_release(uint64_t handle);
 }
 
-constexpr uint32_t MAG_RENDER_V212_MAIN_ABI = 1;
+constexpr uint32_t MAG_RENDER_V212_MAIN_ABI = 2;
 constexpr uint32_t MAG_RENDER_V212_MAIN_SORT_COMPLETE = 1;
 /* Result codes: 1 switch off, 2 input, 3 panic, 4 too many packets kept, 5 unknown handle; the
  * window's declines from 16 (V212MainDeclineReason::code), the last of which is a packet decline. */
 constexpr uint32_t MAG_RENDER_V212_MAIN_UNKNOWN_HANDLE = 5;
+constexpr uint32_t MAG_RENDER_V212_MAIN_INHERITED_MISMATCH = 6;
+constexpr uint32_t MAG_RENDER_V212_MAIN_INHERITED_UNREADABLE = 7;
 constexpr uint32_t MAG_RENDER_V212_MAIN_PACKET_DECLINED = 32;
-/* Codes the host counts one by one; anything at or past the end lands in the last counter. */
-constexpr uint32_t MAG_RENDER_V212_MAIN_CODES = 34;
+/* Codes the host counts one by one (the last window decline is 33, PassLayoutUnqualified);
+ * anything at or past the end lands in the last counter. */
+constexpr uint32_t MAG_RENDER_V212_MAIN_CODES = 35;
 constexpr uint32_t MAG_RENDER_V212_MAIN_PACKET_REASONS = 32;
 
 /* Resolver refusals (ResolveRefusal): a malformed key; no allocation or more than one; an
@@ -87,7 +104,7 @@ constexpr int32_t MAG_RENDER_V212_RESOLVE_FAILED = -6;
 /* Surface decline reasons the host prints (SurfaceDeclineReason, codes 1 to 21). */
 constexpr uint32_t MAG_RENDER_V212_SURFACE_REASONS = 21;
 
-static_assert(sizeof(MagRenderV212MainInput) == 80, "matches V212MainInput");
+static_assert(sizeof(MagRenderV212MainInput) == 96, "matches V212MainInput");
 static_assert(sizeof(MagRenderV212SurfaceKey) == 32, "matches SurfaceKey");
 static_assert(sizeof(MagRenderV212ResolvedSurface) == 32, "matches ResolvedSurface");
 static_assert(sizeof(MagRenderV212MainResult) == 48, "matches V212MainResult");

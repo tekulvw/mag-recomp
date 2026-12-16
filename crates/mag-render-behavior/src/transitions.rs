@@ -37,6 +37,10 @@ pub struct TransitionSources {
     pub stencil_use: bool,
     /// Pass `+0x220` nonzero.
     pub shader_packer: bool,
+    /// The depth-bounds range the build's transitions use; `None` is v1.0's [`BOUNDS_RANGE`].
+    /// Retail 2.12 uses [`crate::setup::v212::BOUNDS_RANGE`] (`material-setup.md`, "Retail
+    /// 2.12").
+    pub bounds_range: Option<[u32; 2]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,9 +81,9 @@ pub fn main_defaults(state: &mut PipelineState) {
     state.colour_masks = Some([15; 4]);
 }
 
-fn bounds_on(state: &mut PipelineState) {
+fn bounds_on(state: &mut PipelineState, sources: &TransitionSources) {
     state.depth_bounds_enable = Some(true);
-    state.depth_bounds = Some(BOUNDS_RANGE);
+    state.depth_bounds = Some(sources.bounds_range.unwrap_or(BOUNDS_RANGE));
 }
 
 fn group_row(state: &mut PipelineState, group: u32, sources: &TransitionSources) {
@@ -91,7 +95,7 @@ fn group_row(state: &mut PipelineState, group: u32, sources: &TransitionSources)
                 s.depth_comparison = Some(Comparison::Equal);
             }
         }
-        3 => bounds_on(s),
+        3 => bounds_on(s, sources),
         5 => {
             s.depth_bounds_enable = Some(false);
             if sources.stencil_use {
@@ -206,7 +210,7 @@ pub fn transition(
     if old == -1 {
         main_defaults(&mut next);
         if sources.lists_enabled {
-            bounds_on(&mut next);
+            bounds_on(&mut next, sources);
         }
     }
     if sources.shader_packer && (old == -1 || crossed(12) || crossed(13)) {
@@ -308,6 +312,28 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(s, expected);
+    }
+
+    #[test]
+    fn a_build_range_replaces_the_bounds_range() {
+        // Retail 2.12's range at the start and at group 3; group 1 turns bounds off as before.
+        let v212 = TransitionSources {
+            bounds_range: Some(crate::setup::v212::BOUNDS_RANGE),
+            ..sources()
+        };
+        let mut s = PipelineState::default();
+        transition(&mut s, -1, 0, &v212).unwrap();
+        assert_eq!(
+            (s.depth_bounds_enable, s.depth_bounds),
+            (Some(true), Some([0x3f0c_cccd, 0x3f80_0000]))
+        );
+        transition(&mut s, 0, 1, &v212).unwrap();
+        assert_eq!(s.depth_bounds_enable, Some(false));
+        transition(&mut s, 1, 3, &v212).unwrap();
+        assert_eq!(
+            (s.depth_bounds_enable, s.depth_bounds),
+            (Some(true), Some(crate::setup::v212::BOUNDS_RANGE))
+        );
     }
 
     #[test]

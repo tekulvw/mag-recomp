@@ -5,9 +5,10 @@
 
 use crate::guest::{GuestMemory, be_u32};
 use crate::lighting::window_depth;
-use crate::producers::{AcquisitionError, ProducerInputs};
+use crate::producers::{AcquisitionError, ProducerInputs, ProducerLayout, RETAIL_V1};
 
-/// Displacement below `TOC` of the global holding the camera pointer variable's address.
+/// Retail v1.0 displacement below `TOC` of the global holding the camera pointer variable's
+/// address. Other builds' displacement is their [`ProducerLayout`]'s `globals.camera`.
 pub const CAMERA_GLOBAL: u32 = 0x223c;
 
 /// The seven rows the game prepares for the fog pass, as bit patterns.
@@ -29,14 +30,21 @@ pub struct FogCamera {
     pub aspect: u32,
 }
 
-/// Reads the camera through the doubly indirect pointer at `TOC−0x223C`.
+/// Reads the retail v1.0 camera through the doubly indirect pointer at `TOC−0x223C`.
 pub fn acquire_fog_camera<M: GuestMemory + ?Sized>(
     memory: &M,
     toc: u32,
 ) -> Result<FogCamera, AcquisitionError> {
-    if !toc.is_multiple_of(4) || toc < crate::producers::globals::LARGEST {
-        return Err(AcquisitionError::InvalidToc(toc));
-    }
+    acquire_fog_camera_with_layout(memory, toc, &RETAIL_V1)
+}
+
+/// Reads the camera of the build `layout` describes through its doubly indirect pointer.
+pub fn acquire_fog_camera_with_layout<M: GuestMemory + ?Sized>(
+    memory: &M,
+    toc: u32,
+    layout: &ProducerLayout,
+) -> Result<FogCamera, AcquisitionError> {
+    layout.check_toc(toc)?;
     let word = |address: u32| -> Result<u32, AcquisitionError> {
         if address == 0 || address as u64 + 4 > 1 << 32 {
             return Err(AcquisitionError::OutOfRange { address, length: 4 });
@@ -47,7 +55,7 @@ pub fn acquire_fog_camera<M: GuestMemory + ?Sized>(
         }
         Ok(be_u32(&bytes, 0))
     };
-    let variable = word(toc - CAMERA_GLOBAL)?;
+    let variable = word(toc.wrapping_add_signed(layout.globals.camera))?;
     if variable == 0 {
         return Err(AcquisitionError::NullPointer {
             global: "camera pointer variable",
@@ -402,6 +410,39 @@ pub(crate) mod tests {
         assert_eq!(
             acquire_fog_camera(&m, TOC + 1),
             Err(AcquisitionError::InvalidToc(TOC + 1))
+        );
+    }
+
+    #[test]
+    fn camera_acquisition_per_layout() {
+        use crate::producers::RETAIL_V212;
+        const TOC: u32 = 0x10_0000;
+        assert_eq!(RETAIL_V1.globals.camera, -(CAMERA_GLOBAL as i32));
+        assert_eq!(RETAIL_V212.globals.camera, 0x23e4);
+        let mut m = SparseMemory::new();
+        m.put_u32(TOC + 0x23e4, 0x20_0000);
+        m.put_u32(0x20_0000, 0x30_0000);
+        m.put_f32(0x30_0060, 0.75);
+        m.put_f32(0x30_0a24, 1.5);
+        let camera = acquire_fog_camera_with_layout(&m, TOC, &RETAIL_V212).unwrap();
+        assert_eq!(camera.address, 0x30_0000);
+        assert_eq!(f32::from_bits(camera.slope), 0.75);
+        assert_eq!(f32::from_bits(camera.aspect), 1.5);
+        // The v1.0 slot below TOC is not read for 2.12, and the 2.12 slot is not read for v1.0.
+        assert!(matches!(
+            acquire_fog_camera(&m, TOC),
+            Err(AcquisitionError::Source(_))
+        ));
+        m.put_u32(TOC + 0x23e4, 0);
+        assert_eq!(
+            acquire_fog_camera_with_layout(&m, TOC, &RETAIL_V212),
+            Err(AcquisitionError::NullPointer {
+                global: "camera pointer variable"
+            })
+        );
+        assert_eq!(
+            acquire_fog_camera_with_layout(&m, 0xffff_fff0, &RETAIL_V212),
+            Err(AcquisitionError::InvalidToc(0xffff_fff0))
         );
     }
 

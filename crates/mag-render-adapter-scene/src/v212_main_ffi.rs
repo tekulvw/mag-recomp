@@ -13,6 +13,9 @@
 //!   generation each was borrowed at.
 //! - [`mag_render_adapter_v212_main_surface_declines`] reports the surface declines counted so
 //!   far, by reason.
+//! - [`mag_render_adapter_v212_main_verify`] checks the state the host observed at the
+//!   boundary against the prediction the packet was planned with. The host calls it from the
+//!   ring watch's *arrived* report, before the commit, and declines the position on a mismatch.
 //! - [`mag_render_adapter_v212_main_commit`] hands the packet's descriptor to the host's commit
 //!   callback once, then drops the packet. It is called from the ring watch's *arrived* report.
 //! - [`mag_render_adapter_v212_main_release`] drops a packet that will not be committed.
@@ -20,24 +23,35 @@
 //! A handle is used at most once: commit and release both consume it, so a packet can never be
 //! committed twice. Every entry point declines while the adapter core's master switch is off.
 //!
-//! The host passes no setup record, producer TOC or inherited state: none is established on
-//! 2.12 yet, so every prepared window declines with a named reason once its cohort is copied
+//! The producer inputs are read at the executable's TOC with the 2.12 producer layout
+//! (`producers::RETAIL_V212`), and the setup from the copied user block and pass record
+//! ([`crate::v212_main_window::copy_setup`]). The inherited state is the host's prediction: the
+//! boundary state it last observed ([`V212MainInput::inherited`], in the order of
+//! [`mag_render_adapter_v212_inherited_methods`]). The planner's 2.12 pass-record offsets are
+//! not established, so a window that gets that far declines with `PassLayoutUnqualified`
 //! ([`crate::v212_main_window::V212FrameInputs`]). The same holds for Main's sort completion
 //! unless the host sets [`FLAG_SORT_COMPLETE`], which it does only after it has seen this
 //! update's sort tickets complete. The surface identity is established: the targets read the
 //! renderer's surface table at [`crate::v212_main_targets::RETAIL_V212_SURFACE_TABLE`] and
 //! resolve each plane through the host.
+//!
+//! [`mag_render_adapter_v212_inherited_same`] compares two observed boundary states the same way
+//! [`mag_render_adapter_v212_main_verify`] does, so the host can count how often the prediction
+//! would have held before any packet is prepared.
 use crate::v212_main_targets::{
     ResolveRefusal, ResolvedSurface, SurfaceDeclineReason, SurfaceKey, SurfaceResolver,
     V212Surfaces,
 };
 use crate::v212_main_window::{
-    PacketImport, V212CopyBudgets, V212FrameInputs, V212MainDecline, V212MainIdentity,
-    V212MainPacket, V212MainSubmission, build_v212_main, packet_reason_code,
+    InheritedCheck, PacketImport, V212CopyBudgets, V212FrameInputs, V212MainDecline,
+    V212MainIdentity, V212MainPacket, V212MainSubmission, build_v212_main, decode_boundary,
+    packet_reason_code, verify_inherited,
 };
 use mag_render_behavior::guest::{GuestMemory, SourceError};
+use mag_render_behavior::producers::RETAIL_V212;
 use mag_render_behavior::program_compilation::ProgramCompiler;
 use mag_render_behavior::rsx_location::RsxAddressMap;
+use mag_render_behavior::setup::inherited_snapshot_methods;
 use mag_render_behavior_glue::deformation::DeformationStore;
 use mag_render_behavior_glue::main_packet::MainBudgets;
 use mag_render_behavior_glue::programs::RsxTranslator;
@@ -47,7 +61,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 /// Version of [`V212MainInput`] and [`V212MainResult`].
-pub const V212_MAIN_ABI: u32 = 1;
+pub const V212_MAIN_ABI: u32 = 2;
 
 /// Result codes below the window's own decline codes
 /// ([`crate::v212_main_window::V212MainDeclineReason::code`], 16 and up).
@@ -64,6 +78,10 @@ pub mod code {
     pub const BUSY: u32 = 4;
     /// The handle names no outstanding packet.
     pub const UNKNOWN_HANDLE: u32 = 5;
+    /// The observed boundary state differs from the prediction (pipeline or texture units).
+    pub const INHERITED_MISMATCH: u32 = 6;
+    /// The observed boundary state, or the packet's prediction, is missing or does not decode.
+    pub const INHERITED_UNREADABLE: u32 = 7;
 }
 
 /// [`V212MainInput::flags`]: the host has seen Main's sort jobs complete
@@ -74,9 +92,11 @@ pub const FLAG_SORT_COMPLETE: u32 = 1;
 pub const MAX_PACKETS: usize = 8;
 
 /// One Main submission as the host sees it (see [`V212MainSubmission`] and
-/// [`V212MainIdentity`]). `copy_budget` 0 takes the default.
+/// [`V212MainIdentity`]). `copy_budget` 0 takes the default. `inherited` is null, or points to
+/// `inherited_count` values of the predicted boundary state, in the order of
+/// [`mag_render_adapter_v212_inherited_methods`]; it is read during the call only.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct V212MainInput {
     pub abi_version: u32,
     pub struct_bytes: u32,
@@ -92,6 +112,32 @@ pub struct V212MainInput {
     pub execution_update: u64,
     pub publication: u64,
     pub copy_budget: u64,
+    pub inherited: *const u32,
+    pub inherited_count: u32,
+    pub reserved: u32,
+}
+
+impl Default for V212MainInput {
+    fn default() -> Self {
+        Self {
+            abi_version: 0,
+            struct_bytes: 0,
+            user_block: 0,
+            marker_base: 0,
+            pass: 0,
+            flags: 0,
+            vm: 0,
+            invocation: 0,
+            ppu_owner: 0,
+            pass_occurrence: 0,
+            execution_update: 0,
+            publication: 0,
+            copy_budget: 0,
+            inherited: std::ptr::null(),
+            inherited_count: 0,
+            reserved: 0,
+        }
+    }
 }
 
 /// The outcome of a preparation. `code` is [`code::PREPARED`] with a nonzero `handle`, or why
@@ -115,7 +161,7 @@ pub struct V212MainResult {
 
 #[cfg(target_pointer_width = "64")]
 const _: () = {
-    assert!(size_of::<V212MainInput>() == 80);
+    assert!(size_of::<V212MainInput>() == 96);
     assert!(size_of::<V212MainResult>() == 48);
     assert!(size_of::<PacketImport>() == 24);
     assert!(size_of::<SurfaceKey>() == 32);
@@ -262,8 +308,23 @@ fn declined(result: &mut V212MainResult, decline: &V212MainDecline) {
     result.copied_bytes = decline.copied_bytes;
 }
 
+/// The values of a host snapshot, or `None` when the pointer is null or the count is not the
+/// method list's.
+///
+/// # Safety
+///
+/// A non-null `values` is readable for `count` values.
+unsafe fn snapshot<'a>(values: *const u32, count: u32) -> Option<&'a [u32]> {
+    if values.is_null() || count as usize != inherited_snapshot_methods().len() {
+        return None;
+    }
+    // SAFETY: non-null and readable for `count` values, per this function's contract.
+    Some(unsafe { std::slice::from_raw_parts(values, count as usize) })
+}
+
 fn prepare(
     input: &V212MainInput,
+    inherited: Option<&[u32]>,
     reader: &HostReader,
     resolver: Option<&mut dyn SurfaceResolver>,
     result: &mut V212MainResult,
@@ -287,9 +348,10 @@ fn prepare(
         budgets.copy_bytes = input.copy_budget;
     }
     let inputs = V212FrameInputs {
-        setup_record: None,
-        toc: None,
-        inherited: None,
+        toc: Some(RETAIL_V212.toc),
+        // A prediction that does not decode is no prediction.
+        inherited: inherited.and_then(|values| decode_boundary(values).ok()),
+        pass_layout_qualified: false,
         address_map: &Unmapped,
         sample_grid: (1, 1),
         target_index: 0,
@@ -347,7 +409,8 @@ fn prepare(
 /// # Safety
 ///
 /// `input` is null or points to a readable [`V212MainInput`] that begins with its version and
-/// size; `out` is null or points to a writable [`V212MainResult`]. `read` must be safe to call
+/// size, whose `inherited` is null or readable for `inherited_count` values; `out` is null or
+/// points to a writable [`V212MainResult`]. `read` must be safe to call
 /// with `userdata` for the duration of the call, write at most the requested bytes, and not
 /// unwind.
 #[unsafe(no_mangle)]
@@ -400,9 +463,13 @@ pub unsafe extern "C" fn mag_render_adapter_v212_main_prepare_with_surfaces(
     if input.abi_version != V212_MAIN_ABI
         || input.struct_bytes as usize != size_of::<V212MainInput>()
         || input.flags & !FLAG_SORT_COMPLETE != 0
+        || input.reserved != 0
     {
         return code::INPUT;
     }
+    // SAFETY: a non-null `inherited` is readable for `inherited_count` values, per this
+    // function's contract.
+    let inherited = unsafe { snapshot(input.inherited, input.inherited_count) };
     let mut result = V212MainResult {
         abi_version: V212_MAIN_ABI,
         struct_bytes: size_of::<V212MainResult>() as u32,
@@ -419,7 +486,7 @@ pub unsafe extern "C" fn mag_render_adapter_v212_main_prepare_with_surfaces(
         let resolver = resolver
             .as_mut()
             .map(|resolver| resolver as &mut dyn SurfaceResolver);
-        prepare(&input, &reader, resolver, &mut result)
+        prepare(&input, inherited, &reader, resolver, &mut result)
     }))
     .unwrap_or(code::PANIC);
     if result.code != code::PREPARED {
@@ -511,6 +578,97 @@ pub unsafe extern "C" fn mag_render_adapter_v212_main_surface_declines(
         }
     }
     counts.len() as u32
+}
+
+/// Writes up to `capacity` methods of the boundary snapshot, in order, to `out` and returns how
+/// many there are. The host reads the RSX registers of these methods at the boundary and passes
+/// their values, in this order, to the functions below and as [`V212MainInput::inherited`].
+///
+/// # Safety
+///
+/// `out` is null or writable for `capacity` values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mag_render_adapter_v212_inherited_methods(
+    out: *mut u32,
+    capacity: u32,
+) -> u32 {
+    let methods = inherited_snapshot_methods();
+    if !out.is_null() {
+        for (n, method) in methods.iter().take(capacity as usize).enumerate() {
+            // SAFETY: `n < capacity`, and a non-null `out` is writable for `capacity` values.
+            unsafe { out.add(n).write(*method) };
+        }
+    }
+    methods.len() as u32
+}
+
+fn check_code(check: Result<(), InheritedCheck>) -> u32 {
+    match check {
+        Ok(()) => code::PREPARED,
+        Err(InheritedCheck::Mismatch) => code::INHERITED_MISMATCH,
+        Err(InheritedCheck::Unreadable(_)) => code::INHERITED_UNREADABLE,
+    }
+}
+
+/// Checks the boundary state the host observed (`values`) against the prediction the packet was
+/// planned with. Returns [`code::PREPARED`] when they agree, [`code::INHERITED_MISMATCH`] or
+/// [`code::INHERITED_UNREADABLE`] when not, or [`code::UNKNOWN_HANDLE`]. Does not consume the
+/// handle: on a mismatch the host releases the packet and declines its position.
+///
+/// # Safety
+///
+/// `values` is null or readable for `count` values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mag_render_adapter_v212_main_verify(
+    handle: u64,
+    values: *const u32,
+    count: u32,
+) -> u32 {
+    if !mag_render_adapter_core::runtime::enabled() {
+        return code::SWITCH_OFF;
+    }
+    let packets = packets();
+    let Some(packet) = packets.kept.get(&handle) else {
+        return code::UNKNOWN_HANDLE;
+    };
+    // SAFETY: per this function's contract.
+    let (Some(predicted), Some(values)) = (packet.inherited.as_ref(), unsafe {
+        snapshot(values, count)
+    }) else {
+        return code::INHERITED_UNREADABLE;
+    };
+    catch_unwind(AssertUnwindSafe(|| {
+        check_code(verify_inherited(predicted, values))
+    }))
+    .unwrap_or(code::PANIC)
+}
+
+/// Compares two observed boundary states as [`mag_render_adapter_v212_main_verify`] compares a
+/// prediction: [`code::PREPARED`] when `current` would have confirmed `previous`.
+///
+/// # Safety
+///
+/// `previous` and `current` are null or readable for `count` values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mag_render_adapter_v212_inherited_same(
+    previous: *const u32,
+    current: *const u32,
+    count: u32,
+) -> u32 {
+    if !mag_render_adapter_core::runtime::enabled() {
+        return code::SWITCH_OFF;
+    }
+    // SAFETY: per this function's contract.
+    let (Some(previous), Some(current)) = (unsafe { snapshot(previous, count) }, unsafe {
+        snapshot(current, count)
+    }) else {
+        return code::INHERITED_UNREADABLE;
+    };
+    catch_unwind(AssertUnwindSafe(|| match decode_boundary(previous) {
+        Ok(predicted) => check_code(verify_inherited(&predicted, current)),
+        Err(_) => code::INHERITED_UNREADABLE,
+    }))
+    .unwrap_or(code::PANIC)
 }
 
 /// Consumes the handle: calls `commit` once with the packet's descriptor and `userdata`, stores

@@ -85,7 +85,9 @@ use mag_render_behavior::material_values::{
 use mag_render_behavior::noninstanced::{
     DeformationAdmission, DeformationInputs, admit_noninstanced,
 };
-use mag_render_behavior::producers::{ProducerInputs, RendererObject, acquire};
+use mag_render_behavior::producers::{
+    DEFAULT_READ_BUDGET, ProducerInputs, ProducerLayout, RendererObject, acquire_with_layout,
+};
 use mag_render_behavior::program_compilation::{
     CompiledPair, EffectiveValues, ProgramCompiler, ProgramTranslator, ShaderControls,
     TechniqueSource, Variant,
@@ -259,17 +261,33 @@ where
     }
 }
 
+/// Where a window's Main setup record comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MainSetupSource {
+    /// Retail v1.0: the 160-byte record at this guest address, read from the window's memory.
+    Record(u32),
+    /// A record the caller decoded from its build's own sources (retail 2.12:
+    /// `setup::V212MainSetup`), with the depth-bounds range that build's group transitions use.
+    Decoded {
+        record: MainSetupRecord,
+        bounds_range: [u32; 2],
+    },
+}
+
 /// One owned Main source window.
 pub struct MainWindow<'a> {
     /// A view over the caller's owned copy of guest memory, never live memory (for example a
     /// [`SnapshotMemory`](crate::SnapshotMemory)).
     pub memory: &'a dyn GuestMemory,
-    /// The table-of-contents base the producer inputs are read from (`main-producer-inputs.md`).
+    /// The table-of-contents base the producer inputs are read from (`material-producers.md`).
     pub toc: u32,
+    /// Where the window's build keeps the producer inputs: `producers::RETAIL_V1`, or
+    /// `producers::RETAIL_V212` for the lab-only 2.12 window.
+    pub producer_layout: &'a ProducerLayout,
     /// The Main pass object.
     pub pass: u32,
     /// The Main setup record (`material-setup.md`).
-    pub setup_record: u32,
+    pub setup: MainSetupSource,
     pub cohort: &'a OwnedVisibilityCohort,
     /// The window's identity; the packet's source.
     pub source: SourceIdentity,
@@ -819,14 +837,29 @@ pub fn build_main_packet<T: ProgramTranslator>(
     let memory = window.memory;
 
     // Producer inputs and the Main setup record (`main-producer-inputs.md`, `material-setup.md`).
-    let inputs = acquire(memory, window.toc).or_decline(R::ProducerInputs)?;
-    let setup = MainSetupRecord::decode(&read_exact(
+    let inputs = acquire_with_layout(
         memory,
-        window.setup_record,
-        SETUP_RECORD_BYTES,
-        R::SetupRecord,
-    )?)
-    .or_decline(R::SetupRecord)?;
+        window.toc,
+        window.producer_layout,
+        DEFAULT_READ_BUDGET,
+    )
+    .or_decline(R::ProducerInputs)?;
+    let (setup, bounds_range) = match window.setup {
+        MainSetupSource::Record(address) => (
+            MainSetupRecord::decode(&read_exact(
+                memory,
+                address,
+                SETUP_RECORD_BYTES,
+                R::SetupRecord,
+            )?)
+            .or_decline(R::SetupRecord)?,
+            None,
+        ),
+        MainSetupSource::Decoded {
+            record,
+            bounds_range,
+        } => (record, Some(bounds_range)),
+    };
     let references = SetupReferences {
         lists_enabled: setup.lists_enabled,
         initial: setup.initial,
@@ -845,6 +878,7 @@ pub fn build_main_packet<T: ProgramTranslator>(
         group_fifteen: setup.group_fifteen,
         stencil_use: pass.word(0x114) >> 24 != 0,
         shader_packer: pass.word(0x220) != 0,
+        bounds_range,
     };
     let walk_transitions = TransitionSources {
         initial: [0; 3],

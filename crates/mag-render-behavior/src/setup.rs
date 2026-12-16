@@ -834,6 +834,118 @@ impl MainSetupRecord {
     }
 }
 
+/// Where Main's setup sources are on retail 2.12 (`material-setup.md`, "Retail 2.12"):
+/// three fields of the flush job's user block and a table of setup-bank references in the pass
+/// record. Interface facts only.
+pub mod v212 {
+    /// User block: the group-enable word (`u32`).
+    pub const USER_GROUP_WORD: usize = 0x40;
+    /// User block: lists enabled (`u8`; the three bytes after it are not part of the field).
+    pub const USER_LISTS_ENABLED: usize = 0x44;
+    /// User block: depth control (`u16`).
+    pub const USER_DEPTH_CONTROL: usize = 0x4E;
+    /// Bytes of the user block the decode reads, from its start.
+    pub const USER_BYTES: usize = 0x50;
+    /// Pass record: the first setup-bank reference.
+    pub const PASS_REFERENCES: u32 = 0x208;
+    /// Setup-bank references in the table.
+    pub const REFERENCES: usize = 17;
+    /// A reference the game could not resolve.
+    pub const UNRESOLVED: u32 = 0xFFFF_FFFF;
+    /// Table slots, in v1.0's setup-record order: three initial banks, the group-13 bank, two
+    /// group-15 banks, the auxiliary bank, the restore bank, then nine end-of-Main banks (v1.0
+    /// user `+0x70`..`+0x90`).
+    pub const INITIAL: usize = 0;
+    pub const GROUP_THIRTEEN: usize = 3;
+    pub const GROUP_FIFTEEN: usize = 4;
+    pub const AUXILIARY: usize = 6;
+    pub const RESTORE: usize = 7;
+    pub const TERMINAL: usize = 8;
+    /// The depth-bounds range of the 2.12 group transitions, `[0.55, 1.0]` as binary32 words
+    /// (v1.0: `[0.46, 1.0]`).
+    pub const BOUNDS_RANGE: [u32; 2] = [0x3f0c_cccd, 0x3f80_0000];
+}
+
+/// Main's setup sources on retail 2.12, as read at its flush submission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct V212MainSetup {
+    /// User `+0x40`. Its low half is the enabled-group mask, as v1.0's word.
+    pub group_word: u32,
+    /// User `u8 +0x44`.
+    pub lists_enabled: bool,
+    /// User `u16 +0x4E`.
+    pub depth_control: u16,
+    /// Pass `+0x208`, [`v212::REFERENCES`] IO offsets in [`v212`]'s slot order.
+    pub references: [u32; v212::REFERENCES],
+}
+
+/// Why a 2.12 setup is not qualified for the planner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum V212SetupError {
+    /// The user block or the reference table was not copied whole.
+    Bounds { user: usize, references: usize },
+    /// Lists disabled: never observed for Main on 2.12.
+    ListsDisabled,
+    /// A depth control other than 0: Main's root always passes 0 on 2.12.
+    DepthControl(u16),
+    /// A reference that is unresolved, zero, unaligned or outside IO memory. Main was only
+    /// observed with all seventeen resolved.
+    Reference { slot: usize, value: u32 },
+}
+
+impl V212MainSetup {
+    /// Decodes the first [`v212::USER_BYTES`] of the user block and the
+    /// `4 × `[`v212::REFERENCES`] bytes at pass `+0x208`.
+    pub fn decode(user: &[u8], references: &[u8]) -> Result<Self, V212SetupError> {
+        if user.len() != v212::USER_BYTES || references.len() != 4 * v212::REFERENCES {
+            return Err(V212SetupError::Bounds {
+                user: user.len(),
+                references: references.len(),
+            });
+        }
+        Ok(Self {
+            group_word: be_u32(user, v212::USER_GROUP_WORD),
+            lists_enabled: user[v212::USER_LISTS_ENABLED] != 0,
+            depth_control: be_u16(user, v212::USER_DEPTH_CONTROL),
+            references: std::array::from_fn(|slot| be_u32(references, 4 * slot)),
+        })
+    }
+
+    /// The setup record the planner reads, once every value is one 2.12 was observed with.
+    pub fn record(&self) -> Result<MainSetupRecord, V212SetupError> {
+        if !self.lists_enabled {
+            return Err(V212SetupError::ListsDisabled);
+        }
+        if self.depth_control != 0 {
+            return Err(V212SetupError::DepthControl(self.depth_control));
+        }
+        if let Some((slot, &value)) = self
+            .references
+            .iter()
+            .enumerate()
+            .find(|(_, r)| !valid_address(**r))
+        {
+            return Err(V212SetupError::Reference { slot, value });
+        }
+        let r = &self.references;
+        Ok(MainSetupRecord {
+            enabled_group_mask: self.group_word as u16,
+            lists_enabled: true,
+            depth_control: 0,
+            initial: [r[v212::INITIAL], r[v212::INITIAL + 1], r[v212::INITIAL + 2]],
+            group_thirteen: r[v212::GROUP_THIRTEEN],
+            group_fifteen: [r[v212::GROUP_FIFTEEN], r[v212::GROUP_FIFTEEN + 1]],
+            auxiliary: r[v212::AUXILIARY],
+            restore: r[v212::RESTORE],
+        })
+    }
+
+    /// The nine end-of-Main references (v1.0 user `+0x70`..`+0x90`, in that order).
+    pub fn terminal_targets(&self) -> [u32; 9] {
+        std::array::from_fn(|i| self.references[v212::TERMINAL + i])
+    }
+}
+
 /// The eight independent bank results of one Main pass.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RetainedMainSetupBanks {
@@ -1571,6 +1683,90 @@ mod tests {
             ..record
         };
         assert!(copy_main_setup_banks(&vector_one_memory(), &disabled).is_none());
+    }
+
+    /// A 2.12 user block (its first 0x50 bytes) and reference table, as `material-setup.md`'s
+    /// 2.12 vector 11 gives them.
+    fn v212_sources() -> (Vec<u8>, Vec<u8>) {
+        let mut user = vec![0xA5u8; v212::USER_BYTES];
+        user[0x40..0x44].copy_from_slice(&0x0001_ffffu32.to_be_bytes());
+        // Lists enabled; the three bytes after it hold unrelated data.
+        user[0x44..0x48].copy_from_slice(&[1, 0x5a, 0x5a, 0x5a]);
+        user[0x4c..0x4e].copy_from_slice(&0x8001u16.to_be_bytes());
+        user[0x4e..0x50].copy_from_slice(&0u16.to_be_bytes());
+        let references: Vec<u8> = (0..v212::REFERENCES as u32)
+            .flat_map(|slot| (0x0012_0400 + 0x40 * slot).to_be_bytes())
+            .collect();
+        (user, references)
+    }
+
+    #[test]
+    fn v212_setup_maps_onto_the_record_slots() {
+        let (user, references) = v212_sources();
+        let setup = V212MainSetup::decode(&user, &references).unwrap();
+        assert_eq!(
+            (setup.group_word, setup.lists_enabled, setup.depth_control),
+            (0x0001_ffff, true, 0)
+        );
+        let record = setup.record().unwrap();
+        let at = |slot: u32| 0x0012_0400 + 0x40 * slot;
+        assert_eq!(
+            record,
+            MainSetupRecord {
+                enabled_group_mask: 0xffff,
+                lists_enabled: true,
+                depth_control: 0,
+                initial: [at(0), at(1), at(2)],
+                group_thirteen: at(3),
+                group_fifteen: [at(4), at(5)],
+                auxiliary: at(6),
+                restore: at(7),
+            }
+        );
+        assert_eq!(
+            setup.terminal_targets(),
+            std::array::from_fn(|i| at(8 + i as u32))
+        );
+        assert_eq!(
+            V212MainSetup::decode(&user[..0x4f], &references),
+            Err(V212SetupError::Bounds {
+                user: 0x4f,
+                references: 68
+            })
+        );
+        assert_eq!(
+            V212MainSetup::decode(&user, &references[..64]),
+            Err(V212SetupError::Bounds {
+                user: 0x50,
+                references: 64
+            })
+        );
+    }
+
+    #[test]
+    fn v212_setup_declines_what_2_12_was_not_observed_with() {
+        let (user, references) = v212_sources();
+        let setup = V212MainSetup::decode(&user, &references).unwrap();
+        let mut disabled = setup;
+        disabled.lists_enabled = false;
+        assert_eq!(disabled.record(), Err(V212SetupError::ListsDisabled));
+        // Depth control is the whole halfword: a byte at +0x4F alone counts.
+        let mut low = user.clone();
+        low[0x4f] = 1;
+        assert_eq!(
+            V212MainSetup::decode(&low, &references).unwrap().record(),
+            Err(V212SetupError::DepthControl(1))
+        );
+        for (slot, value) in [
+            (16, v212::UNRESOLVED),
+            (7, 0),
+            (3, 0x0012_04c2),
+            (0, 0x1000_0000),
+        ] {
+            let mut bad = setup;
+            bad.references[slot] = value;
+            assert_eq!(bad.record(), Err(V212SetupError::Reference { slot, value }));
+        }
     }
 
     #[test]
