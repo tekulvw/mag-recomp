@@ -95,6 +95,23 @@ bool cutover() noexcept {
     }();
     return on;
 }
+#if defined(MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN) && MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN
+/* The owned path borrows the runtime's native owner, which the runtime enables
+ * only with PS3RECOMP_RSX_NATIVE_OWNER=1, read once at backend initialization
+ * (libs/video/rsx_native_owner.h). Without it every owner create fails with
+ * BorrowOwnerFailed. A lab build with the cutover on selects it before main()
+ * unless the environment already names a value (an explicit 0 wins); with the
+ * cutover off, or in any other build, nothing is set. Documented in
+ * docs/ps3recomp-flags.md. */
+[[maybe_unused]] const bool native_owner_selected = [] {
+    if (!cutover() || std::getenv("PS3RECOMP_RSX_NATIVE_OWNER")) return false;
+#ifdef _WIN32
+    return _putenv_s("PS3RECOMP_RSX_NATIVE_OWNER", "1") == 0;
+#else
+    return setenv("PS3RECOMP_RSX_NATIVE_OWNER", "1", 0) == 0;
+#endif
+}();
+#endif
 bool range(uint64_t address, uint64_t bytes) noexcept {
     const uint64_t end = ppu_vm_size ? ppu_vm_size : (uint64_t(1) << 32);
     return vm_base && address >= 0x10000 && address < end && bytes <= end - address;
@@ -381,6 +398,22 @@ void watched(void* userdata, const rsx_native_handoff_ring_event*, int32_t statu
     decline_position(*slot);
 }
 
+/* One line per owner create failure (at most kOwnerAttempts per process), with
+ * the native detail, whether or not the seam trace is on: a lab run with the
+ * cutover on owns nothing until create succeeds, so the log must say why. */
+void report_owner_failure(const MagRenderMainOutcome& created) noexcept {
+    const char* owner_switch = std::getenv("PS3RECOMP_RSX_NATIVE_OWNER");
+    std::fprintf(stderr,
+                 "[mag-render-main-owner] create failed: attempt=%u/%u status=%u detail=%d"
+                 " PS3RECOMP_RSX_NATIVE_OWNER=%s\n",
+                 owner_attempts, kOwnerAttempts, unsigned(created.status), created.detail,
+                 owner_switch ? owner_switch : "(unset)");
+    if (created.status == MagRenderMainStatus::BorrowOwnerFailed && created.detail == -2)
+        std::fprintf(stderr,
+                     "[mag-render-main-owner] the runtime's native owner is off: it needs "
+                     "PS3RECOMP_RSX_NATIVE_OWNER=1 before backend initialization\n");
+}
+
 /* The worker owner for the cohort's VM lifetime, created on first use. Called
  * with mutex held. */
 bool owner_ready_locked(uint64_t vm) noexcept {
@@ -389,7 +422,11 @@ bool owner_ready_locked(uint64_t vm) noexcept {
     ++owner_attempts;
     const MagRenderMainOutcome created = owner.create(vm, kOwnerDraws, kOwnerBytes);
     stats.last_owner_status = uint32_t(created.status);
-    if (created.status != MagRenderMainStatus::Ok) return false;
+    if (created.status != MagRenderMainStatus::Ok) {
+        stats.last_owner_detail = created.detail;
+        report_owner_failure(created);
+        return false;
+    }
     owner_vm = vm;
     (void)owner.start_receipt_thread(kReceiptPeriodUs);
     return true;

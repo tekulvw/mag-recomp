@@ -158,6 +158,7 @@ static unsigned creates = 0;
 MagRenderMainOwner::~MagRenderMainOwner() {}
 MagRenderMainOutcome MagRenderMainOwner::create(uint64_t vm, uint32_t, uint64_t) noexcept {
     ++creates; calls.push_back("create:" + std::to_string(vm));
+    if (create_status == -2) return {MagRenderMainStatus::BorrowOwnerFailed, -2};  // the native owner is off
     return {create_status ? MagRenderMainStatus::CreateFailed : MagRenderMainStatus::Ok, create_status};
 }
 MagRenderMainOutcome MagRenderMainOwner::start_receipt_thread(uint32_t) noexcept { return {MagRenderMainStatus::Ok, 0}; }
@@ -397,6 +398,9 @@ int main(int argc, char** argv) {
             submit();
         }
         CHECK(mag_render_main_submission_stats().not_armed == 2);
+    } else if (scenario == "native-owner-env") {
+        const char* value = std::getenv("PS3RECOMP_RSX_NATIVE_OWNER");
+        std::fprintf(stderr, "native-owner=%s\n", value ? value : "(unset)");
 #ifndef OWN
     } else if (scenario == "compiled-out") {
         build();
@@ -499,7 +503,14 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 10; ++i) CHECK(!armed_submit());
         CHECK(creates == 8);
         auto s = mag_render_main_submission_stats();
-        CHECK(s.no_vm == 1 && s.owner == 10 && s.last_owner_status == uint32_t(MagRenderMainStatus::CreateFailed));
+        CHECK(s.no_vm == 1 && s.owner == 10 && s.last_owner_status == uint32_t(MagRenderMainStatus::CreateFailed) &&
+              s.last_owner_detail == -5);
+    } else if (scenario == "owner-switch-off") {
+        build();
+        create_status = -2;
+        CHECK(!armed_submit());
+        const auto s = mag_render_main_submission_stats();
+        CHECK(s.last_owner_status == uint32_t(MagRenderMainStatus::BorrowOwnerFailed) && s.last_owner_detail == -2);
     } else if (scenario == "reserve-refused") {
         build();
         reserve_status = -4;
@@ -790,9 +801,11 @@ class MainSubmission(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
-    def run_scenario(self, binary, name, cutover=True, trace=False, prepare=None):
+    def run_scenario(self, binary, name, cutover=True, trace=False, prepare=None, extra=None):
         env = {key: value for key, value in os.environ.items()
-               if key not in ('MAG_RENDER_MAIN_CUTOVER', 'MAG_RENDER_ADAPTER_SEAM_TRACE', 'PREPARE_CODE')}
+               if key not in ('MAG_RENDER_MAIN_CUTOVER', 'MAG_RENDER_ADAPTER_SEAM_TRACE', 'PREPARE_CODE',
+                              'PS3RECOMP_RSX_NATIVE_OWNER')}
+        env.update(extra or {})
         if prepare is not None:
             env['PREPARE_CODE'] = str(prepare)
         if cutover:
@@ -838,8 +851,27 @@ class MainSubmission(unittest.TestCase):
         self.run_scenario('own', 'failed-report-running')
 
     def test_owner_and_reservation_refusals_run_the_original_submit(self):
-        self.run_scenario('own', 'owner-refusals')
+        lines = self.run_scenario('own', 'owner-refusals').splitlines()
+        # One line per create attempt with the native detail, without the seam trace.
+        self.assertEqual(len(lines), 8)
+        self.assertTrue(all(line.startswith('[mag-render-main-owner] create failed: ') and ' detail=-5 ' in line
+                            for line in lines), lines)
         self.run_scenario('own', 'reserve-refused')
+
+    def test_a_disabled_native_owner_is_named_in_the_log(self):
+        stderr = self.run_scenario('own', 'owner-switch-off')
+        self.assertIn('status=8 detail=-2', stderr)
+        self.assertIn('needs PS3RECOMP_RSX_NATIVE_OWNER=1', stderr)
+
+    def test_the_cutover_selects_the_native_owner_in_owned_builds_only(self):
+        def native_owner(binary, cutover, preset=None):
+            extra = {} if preset is None else {'PS3RECOMP_RSX_NATIVE_OWNER': preset}
+            return self.run_scenario(binary, 'native-owner-env', cutover=cutover, extra=extra).strip()
+        self.assertEqual(native_owner('own', True), 'native-owner=1')
+        self.assertEqual(native_owner('packet', True), 'native-owner=1')
+        self.assertEqual(native_owner('own', True, '0'), 'native-owner=0')  # an explicit value wins
+        self.assertEqual(native_owner('own', False), 'native-owner=(unset)')
+        self.assertEqual(native_owner('observe', True), 'native-owner=(unset)')
 
     def test_a_declined_window_keeps_every_owned_run_of_the_own_build(self):
         # The packet build with every window declined (28: a setup 2.12 was not observed with)

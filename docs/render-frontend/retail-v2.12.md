@@ -520,6 +520,21 @@ cargo fetch --manifest-path crates/mag-render-adapter-link/Cargo.toml --locked
 #   -DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET=ON
 ```
 
+The owned arms (B and C) borrow the runtime's native owner, which the runtime enables only with
+`PS3RECOMP_RSX_NATIVE_OWNER=1` before its backend starts. A build with
+`MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=ON` sets it itself, before `main()`, when the run sets
+`MAG_RENDER_MAIN_CUTOVER=1` and the variable is absent ([ps3recomp-flags.md](../ps3recomp-flags.md#retail-212-render-adapter-lab));
+an explicit value wins. Builds from before this change need it in the environment. Without it
+every owner create fails: the counter line shows `owner=` rising with last status 8
+(`BorrowOwnerFailed`) and `owned=0`. Every failed create (at most eight per process) also prints,
+with or without the seam trace,
+
+```text
+[mag-render-main-owner] create failed: attempt=<n>/8 status=<status> detail=<native status> PS3RECOMP_RSX_NATIVE_OWNER=<value or (unset)>
+```
+
+and status 8 with detail -2 adds a line naming the switch.
+
 Four runs, each a Training session of a few minutes, then the same in 256-bot Domination:
 
 | Run | Build | Environment | Expected |
