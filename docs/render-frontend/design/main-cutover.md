@@ -291,10 +291,10 @@ A stage becomes a lab default only after its exit holds, and a player default on
    the inherited state is predicted and checked at the boundary ("The inherited state: planned
    early, checked at the boundary"), and the targets bind Main's colour and depth, and
    render-target textures, as imports by surface key (`v212_main_targets.rs`,
-   [../retail-v2.12.md](../retail-v2.12.md#surface-identities)). Still needed:
+   [../retail-v2.12.md](../retail-v2.12.md#surface-identities)). The planner reads the pass record
+   with the 2.12 pass layout ([../retail-v2.12.md](../retail-v2.12.md#the-pass-record)). Still
+   needed:
    - a PC run of Main's sort confirmation at the submission, which the packet arm does;
-   - the 2.12 offsets of the pass-record fields the planner reads (it reads v1.0's, some of which
-     are inside the 2.12 setup-reference table; the window declines with `PassLayoutUnqualified`);
    - a PC run of Main's closing state (the 2.12 terminal writes it with the restore and end-of-Main
      banks), and the auxiliary records, which neither the terminal nor the packet draws;
    - texture bindings and the attribute-6 source, whose guest location still needs a specification

@@ -5,8 +5,8 @@ use mag_render_adapter_scene::v212_main_targets::V212Surfaces;
 use mag_render_adapter_scene::v212_main_window::{
     HeldCopy, InheritedCheck, PacketImport, V212CopyBudgets, V212FrameInputs,
     V212MainDeclineReason as D, V212MainIdentity, V212MainSubmission, build_v212_main,
-    check_imports, copy_cohort, copy_setup, decode_boundary, layout as L, packet_reason_code,
-    transform_slot, verify_inherited,
+    check_imports, copy_cohort, copy_setup, decode_boundary, layout as L, main_window,
+    packet_reason_code, transform_slot, verify_inherited,
 };
 use mag_render_behavior::guest::{GuestMemory, SourceError, SparseMemory};
 use mag_render_behavior::program_compilation::ProgramCompiler;
@@ -14,6 +14,7 @@ use mag_render_behavior::rsx_location::FixedAddressMap;
 use mag_render_behavior::setup::{
     InheritedMainState, MainSetupRecord, SnapshotError, inherited_snapshot_methods, v212,
 };
+use mag_render_behavior::{pass_layout, producers};
 use mag_render_behavior_glue::abi::{OwnedImage, SceneBuilder};
 use mag_render_behavior_glue::deformation::DeformationStore;
 use mag_render_behavior_glue::main_packet::{MainBudgets, MainDeclineReason};
@@ -409,7 +410,6 @@ fn build(
     submission: &V212MainSubmission,
     toc: Option<u32>,
     with_state: bool,
-    pass_layout: bool,
 ) -> mag_render_adapter_scene::v212_main_window::V212MainDecline {
     let map = FixedAddressMap {
         local: None,
@@ -418,7 +418,6 @@ fn build(
     let inputs = V212FrameInputs {
         toc,
         inherited: with_state.then(inherited),
-        pass_layout_qualified: pass_layout,
         address_map: &map,
         sample_grid: (1, 1),
         target_index: 0,
@@ -502,24 +501,18 @@ fn the_setup_is_read_from_the_user_block_and_the_pass_record() {
 fn unestablished_window_inputs_decline_by_name_after_the_cohort() {
     let mut image = Image::new();
     image.memory.put(USER + 0x44, &[0]);
-    let decline = build(&image, &SUBMISSION, Some(0x1000), true, true);
+    let decline = build(&image, &SUBMISSION, Some(0x1000), true);
     assert_eq!(decline.reason, D::SetupRecordUnqualified);
     assert_eq!(decline.cohort_items, Some(COHORT.len()));
     assert!(decline.copied_bytes > 0);
     let image = Image::new();
     assert_eq!(
-        build(&image, &SUBMISSION, None, true, true).reason,
+        build(&image, &SUBMISSION, None, true).reason,
         D::ProducerLayoutUnqualified
     );
     assert_eq!(
-        build(&image, &SUBMISSION, Some(0x1000), false, true).reason,
+        build(&image, &SUBMISSION, Some(0x1000), false).reason,
         D::InheritedStateUnavailable
-    );
-    // With every other input present, the pass layout is the last decline before the planner.
-    let decline = build(&image, &SUBMISSION, Some(0x1000), true, false);
-    assert_eq!(
-        (decline.reason, decline.cohort_items),
-        (D::PassLayoutUnqualified, Some(COHORT.len()))
     );
     // Lists copied before Main's sort is known to have completed are checked, then declined,
     // before any other window input.
@@ -527,7 +520,7 @@ fn unestablished_window_inputs_decline_by_name_after_the_cohort() {
         sort_complete: false,
         ..SUBMISSION
     };
-    let decline = build(&image, &unsorted, Some(0x1000), true, true);
+    let decline = build(&image, &unsorted, Some(0x1000), true);
     assert_eq!(
         (decline.reason, decline.cohort_items),
         (D::SortUnconfirmed, Some(COHORT.len()))
@@ -535,16 +528,47 @@ fn unestablished_window_inputs_decline_by_name_after_the_cohort() {
     // A cohort decline comes first and says the cohort was not reached.
     let mut broken = Image::new();
     broken.half(PASS + L::PASS_CAMERA, 9);
-    let decline = build(&broken, &SUBMISSION, None, false, false);
+    let decline = build(&broken, &SUBMISSION, None, false);
     assert_eq!((decline.reason, decline.cohort_items), (D::Camera, None));
 }
 
 #[test]
 fn a_complete_window_reaches_the_packet_builder() {
+    // The window hands the planner the 2.12 producer and pass-record layouts: no input of the
+    // pass record is left unqualified, so nothing declines between the window and the planner.
+    let image = Image::new();
+    let copy = HeldCopy::new(&image.memory, budgets().copy_bytes);
+    let cohort = copy_cohort(&copy, &SUBMISSION, &budgets()).unwrap();
+    let (_, record) = copy_setup(&copy, &SUBMISSION, &cohort).unwrap();
+    let map = FixedAddressMap {
+        local: None,
+        io_pages: Vec::new(),
+    };
+    let inputs = V212FrameInputs {
+        toc: Some(0x1000),
+        inherited: Some(inherited()),
+        address_map: &map,
+        sample_grid: (1, 1),
+        target_index: 0,
+        colour_target: None,
+        generation: None,
+        alpha_window_tail: [0; 3],
+        budgets: MainBudgets::default(),
+    };
+    let window = main_window(&copy, &cohort, &IDENTITY, record, &inputs).unwrap();
+    assert_eq!(*window.pass_layout, pass_layout::RETAIL_V212);
+    assert_eq!(*window.producer_layout, producers::RETAIL_V212);
+    assert_eq!(window.pass, PASS);
+    // The pass record the planner reads is the whole 2.12 record, inside the copy.
+    assert_eq!(L::PASS_BYTES, pass_layout::RETAIL_V212.bytes);
+    assert!(
+        copy.read(PASS, pass_layout::RETAIL_V212.read_bytes())
+            .is_ok()
+    );
+
     // With every input supplied, the builder runs over the copy; the producer inputs are not in
     // this image, so it declines there, by its own reason.
-    let image = Image::new();
-    let decline = build(&image, &SUBMISSION, Some(0x1000), true, true);
+    let decline = build(&image, &SUBMISSION, Some(0x1000), true);
     assert_eq!(decline.reason, D::Packet);
     assert_eq!(decline.packet, Some(MainDeclineReason::ProducerInputs));
     assert_eq!(packet_reason_code(MainDeclineReason::ProducerInputs), 1);
@@ -769,15 +793,20 @@ mod ffi {
             mag_render_adapter_v212_main_prepare(&predicted, Some(read_image), userdata, &mut out)
         };
         assert_eq!(status, D::InheritedStateUnavailable.code());
-        // With one, the setup decoded from the copy and the 2.12 TOC, the window stops at the
-        // planner's pass layout.
+        // With one, the setup decoded from the copy and the 2.12 TOC, the window reaches the
+        // planner, which reads the pass record with the 2.12 layout and declines at the
+        // producer inputs: this image has none at the executable's TOC.
         let values = boundary();
         predicted.inherited = values.as_ptr();
         let status = unsafe {
             mag_render_adapter_v212_main_prepare(&predicted, Some(read_image), userdata, &mut out)
         };
-        assert_eq!(status, D::PassLayoutUnqualified.code());
-        assert_eq!(D::PassLayoutUnqualified.code(), 33);
+        assert_eq!(status, D::Packet.code());
+        assert_eq!(
+            out.packet_reason,
+            packet_reason_code(MainDeclineReason::ProducerInputs)
+        );
+        assert_eq!(out.handle, 0);
         // A setup 2.12 was not observed with stops the window before the prediction is used.
         image.memory.put(USER + 0x44, &[0]);
         let userdata = (&mut image.memory as *mut SparseMemory).cast::<c_void>();
@@ -854,8 +883,9 @@ mod ffi {
         let userdata = (&mut image.memory as *mut SparseMemory).cast::<c_void>();
         let calls = Cell::new(0u32);
         let counter = (&calls as *const Cell<u32>).cast_mut().cast::<c_void>();
-        // With the sort, the setup and the predicted inherited state, the window still stops at
-        // the planner's pass layout, before its targets, so the resolver is never asked.
+        // With the sort, the setup and the predicted inherited state, the window reaches the
+        // planner, which declines at the producer inputs before its targets, so the resolver is
+        // never asked.
         let values = boundary();
         let mut predicted = input();
         predicted.inherited = values.as_ptr();
@@ -870,7 +900,7 @@ mod ffi {
                 &mut out,
             )
         };
-        assert_eq!(status, D::PassLayoutUnqualified.code());
+        assert_eq!(status, D::Packet.code());
         assert_eq!((out.handle, calls.get()), (0, 0));
         let status = unsafe {
             mag_render_adapter_v212_main_prepare_with_surfaces(

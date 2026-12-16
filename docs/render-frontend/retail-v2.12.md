@@ -118,6 +118,7 @@ RSX method layout and formats are hardware interface facts and do not change.
 | Hold | texture-unit-controls, raster-state, vertex-inputs, program-compilation, geometry-normals, edge-geometry-job ([qualified on 2.12](behavior/edge-geometry-job-v212.md)) | version-independent, or already qualified |
 | Re-verify | material-setup, scene-plan, material-sources, geometry-streams, material-values, fragment-builtins, main-group-transitions, main-group-twelve, skinning-deformation, noninstanced-deformation, group-zero-deformation, shadow-pass | material flush and BindMaterial job-I/O recordings: what each job reads from the cohort, pass object, setup record and assets |
 | Re-verify | main-lighting, main-fog-values, main-fog, main-quincunx, main-downsample, main-finish | a 2.12 observer snapshot of the producer inputs, plus the game-chosen values in an original frame's RSX state |
+| Locations re-derived | scene-plan, material-sources, material-values, fragment-builtins, main-group-transitions, main-group-twelve, skinning-deformation, noninstanced-deformation, group-zero-deformation (the pass record) | the 2.12 pass layout ("The pass record"): the record grew to `0x2F0` bytes and eleven of the fields the planner reads moved. The behaviour still needs the re-verification above |
 | Locations re-derived | material-producers, main-fog-values (camera) | the 2.12 producer layout ("Producer inputs"): TOC globals, the parameter descriptor and four registry indices moved; the renderer offsets did not. The behaviour still needs the re-verification above |
 | Re-verify | main-producer-inputs, main-effects | the guest locations they use are in the 2.12 producer layout; their rules need the same re-verification as the producers' |
 
@@ -386,7 +387,7 @@ With the seam trace, each counter line is followed by a `[mag-render-main-packet
 | Field | Meaning |
 |---|---|
 | `prepared`, `declined` | windows that produced a packet, and windows that did not |
-| `codes=code:count,…` | every preparation's code: 0 prepared, then the window's declines (16 `CommandList` … 27 `SortUnconfirmed`, 28 `SetupRecordUnqualified`, … 32 `Packet`, 33 `PassLayoutUnqualified`), and 34 for any other code |
+| `codes=code:count,…` | every preparation's code: 0 prepared, then the window's declines (16 `CommandList` … 27 `SortUnconfirmed`, 28 `SetupRecordUnqualified`, … 32 `Packet`, 33 the retired `PassLayoutUnqualified`), and 34 for any other code |
 | `reasons=reason:count,…` | the packet builder's reasons behind code 32 (`packet_reason_code`, from 1) |
 | `last=code/reason`, `items` | the last preparation's code and builder reason, and its copied cohort's size (4294967295: not reached) |
 | `import_reserve_refused`, `released` | imported reservations refused; packets dropped uncommitted |
@@ -526,7 +527,7 @@ Four runs, each a Training session of a few minutes, then the same in 256-bot Do
 | 0, control | arm A | `MAG_RENDER_ADAPTER=1 MAG_RENDER_ADAPTER_SEAM_TRACE=1` | `cutover_off` equals `calls`; the game as before |
 | A, decision only | arm A | as 0, plus `MAG_RENDER_MAIN_CUTOVER=1` | `compiled_out` about once per update, every other decline near 0; the game as before |
 | B, empty Main | arm B | as A | `owned` about once per update, `jobs_returned` equal to it; no Main pass on screen; no hang |
-| C, with packet | arm C | as A | as B, and a `[mag-render-main-packet]` line after each counter line. Expected now: `sort=` mostly `confirmed`; `prepared=0`; `codes` at 30 (`InheritedStateUnavailable`) on the first owned update of a VM and mostly at 33 (`PassLayoutUnqualified`) after it, each after a full cohort copy, and at 27 (`SortUnconfirmed`) for each update whose sort was not confirmed; `items` the cohort size; `commits=0`. Any code from 16 to 26, or 28, is a finding about the cohort or setup inputs ("Assumptions a PC run could overturn"). `boundary` should count one read per owned update with no failures, and `boundary_compare` how often the state at Main's boundary repeats |
+| C, with packet | arm C | as A | as B, and a `[mag-render-main-packet]` line after each counter line. Expected now: `sort=` mostly `confirmed`; `prepared=0`; `codes` at 30 (`InheritedStateUnavailable`) on the first owned update of a VM and mostly at 32 (`Packet`, packet reason 14 `TexturedMaterial`) after it, each after a full cohort copy, and at 27 (`SortUnconfirmed`) for each update whose sort was not confirmed; another packet reason, or code 33, is a finding about the pass record ("The pass record") or a specification to re-verify; `items` the cohort size; `commits=0`. Any code from 16 to 26, or 28, is a finding about the cohort or setup inputs ("Assumptions a PC run could overturn"). `boundary` should count one read per owned update with no failures, and `boundary_compare` how often the state at Main's boundary repeats |
 
 Collect from each run:
 - the `[mag-render-main-submission]` lines, and the `[mag-render-seam]` and
@@ -547,7 +548,8 @@ Collect from each run:
 - in arm C, the `[mag-render-main-sort]` lines: the wait per update, and the outcome of each
   update that was not confirmed;
 - in arm C, the `[mag-render-main-surfaces]` lines, which stay empty until a window reaches its
-  targets (after the planner's 2.12 pass layout is established); then they show which surface
+  targets, which a window does once its sort is confirmed and its inherited state predicted; then
+  they show which surface
   keys resolve.
   The `[mag-render-seam]` `callee-saved` records at `0x001AD8BC` under the Main root show r19 and
   r25 for Main's own submissions.
@@ -576,7 +578,7 @@ codes show which one failed:
    transforms per update). Overturned: arm C is clearly slower than arm B.
 8. **The ring watch's *arrived* report can run the owner's commit** on the command consumer
    without stalling it. This is untested in a game until a packet is prepared: no 2.12 window gets
-   past `PassLayoutUnqualified` yet.
+   past the item texture sources (`Packet`, `TexturedMaterial`) yet.
 
 The sort confirmation ("Main's sort completion") rests on these. Each one makes it decline rather
 than confirm, and its counters show which one failed:
@@ -645,6 +647,24 @@ The closing state (arms B and C; [behavior/material-flush-job-v212.md](behavior/
     the native packet. Each is followed by the restore bank and the closing state, so the state
     they leave does not survive Main. Overturned: what they draw (transparent or effect geometry)
     is missing in arm C frames, or their state does survive.
+
+The planner's pass record ("The pass record") rests on these. The recordings cover Training and
+Domination only, and no recording shows the job's own reads of the record:
+
+19. **Every Main run's record has the recorded layout,** not only the recorded ones. Overturned:
+    `Packet` declines with `ItemSources` (the microcode or geometry is not found from the asset
+    bank), `Producer` (a group-12 descriptor address that is zero or unaligned) or
+    `DeformationRefused`, after a confirmed sort.
+20. **The worker count behaves as v1.0's.** 2.12's count is larger than v1.0's, and the
+    admissions take the minimum with 1 or 2. If the 2.12 job used the field another way, the admitted
+    deformations would differ. Overturned: group-0, group-4 or group-11 geometry differs from the
+    original in frame dumps of a committed packet.
+21. **The view environment record keeps v1.0's layout at its 2.12 address** (128 bytes per camera,
+    rows at `+0x10`). Only the lift shows the address; no recorded run reads it. Overturned:
+    group-0 geometry differs in frame dumps, or `DeformationRefused` for non-finite rows.
+22. **Stencil use and the shader packer are what the streams showed:** stencil use off and sRGB
+    output on in every recorded Main run. Another value is planned as read, but no recording has
+    shown its stream. Overturned: frame dumps differ in stencil or sRGB state.
 
 ## The 2.12 Main window
 
@@ -746,6 +766,41 @@ writes around them, in the recorded order (`MainTail`); the owned path reads the
 record. It calls none of the other seven, which set the state of Main's own draws
 ("Assumptions a PC run could overturn", items 18–21).
 
+### The pass record
+
+The planner reads the pass record through a per-build table, `pass_layout::RETAIL_V1` and
+`RETAIL_V212` (`crates/mag-render-behavior/src/pass_layout.rs`; [behavior/scene-plan.md](behavior/scene-plan.md#pass-record-layouts)).
+The 2.12 record is `0x2F0` bytes (v1.0 `0x2B0`). Two changes move fields: one word is added at
+`+0x104`, so the fields from v1.0 `+0x104` through the pass control move by 4; and the
+setup-reference table takes `+0x208..+0x24B`, so the block v1.0 keeps at `+0x208..+0x234`
+(shader packer, worker count, geometry mode among it) moves to `+0x258..+0x274`, with its words
+in another order, and v1.0's fields from `+0x238` on move by `0x40`. Every field the planner reads
+is established:
+
+| Field | v1.0 | 2.12 | Evidence |
+|---|---|---|---|
+| Pass matrix `X` (16 words), depth anchor, view matrix `W` (16 words), binding lane 3, alpha modulation `μ`, render mode | `+0x00`, `+0x68`, `+0x80`, `+0xD0`, `+0xD8`, `+0xDC` | same | lift: the flush chunk writes each at the same statement as its v1.0 twin (`0x00CFE834`); recordings: the render mode is the same in every Main run |
+| Unit-11 full descriptor address | `+0x110` | `+0x114` | lift: stored from the same accessor of the same object, after the three resource stores that also moved by 4; recordings: every Main run reads a 48-byte descriptor at the address this word holds |
+| Stencil use (top byte) | `+0x114` | `+0x118` | lift: the byte store of a callee identical to v1.0's; recordings: the byte is clear in every run, while the v1.0 offset holds the nonzero top byte of the descriptor address, and no Main stream ever enables the stencil test, which v1.0's group-5 rule would with stencil in use |
+| Distance words (3) and denominators (3) | `+0x118`, `+0x124` | `+0x11C`, `+0x128` | lift: the same two three-word copies, each 4 bytes later |
+| Parameter-column table base | `+0x140` | `+0x144` | lift: the same two stores, 4 bytes later; recordings: every Main run reads two 128-byte rows from the address this word holds |
+| Pass control | `+0x144` | `+0x148` | lift: the store of the root's route argument, 4 bytes later; recordings: one value in every Main run and another in every Depth run, as a route word |
+| Override mode and mask | `+0x190`, `+0x194` | same | lift; recordings: no override in every Main run |
+| Camera, water rows, unit-12 and unit-13 compact descriptor addresses | `+0x19A`, `+0x19C..+0x1BB`, `+0x1BC`, `+0x1C0` | same | lift; recordings: every Main run reads a 32-byte descriptor at each of the two addresses |
+| Depth scale `k`, time `t`, own address | `+0x1DC`, `+0x1E0`, `+0x1FC` | same | lift (the depth scale's source changed from a constant to a value behind a TOC pointer; the field did not move) |
+| Shader packer (sRGB output) | `+0x220` | `+0x258` | lift: on both builds the chunk sets the same bucket word to the negated byte at `+0x329C` of the same object, then copies the bucket block into the record; recordings: nonzero in every run, and every Main stream turns sRGB output on at its start |
+| Worker count | `+0x22C` | `+0x260` | lift: the bucket initializer (2.12 `0x001ABA1C`, v1.0 `0x00CFD858`) writes the bucket's worker count and every record's default from one constant, which is at least 2 on both builds and larger on 2.12; recordings: that constant in every run. The admissions take `min(count, 1 or 2)`, so any count of at least 2 admits what v1.0's does |
+| Geometry mode | `+0x230` | `+0x268` | lift: the bucket word the chunk sets to the same constant as v1.0 just before the copy; recordings: that constant in every run |
+| View environment record address | `+0x238` | `+0x278` | lift: the same statement stores the bucket's environment array entry for the camera (bucket `+0x3610 + 0x80 × camera`, v1.0 `+0x3210`); recordings: that address in every run |
+| Wind `ω0..ω3`, `θ` | `+0x260..+0x270` | `+0x2A0..+0x2B0` | lift: a callee identical to v1.0's fills the four words, and `θ` is stored after it; recordings: `θ` equals `t` in every run |
+| Asset bank / geometry resource base | `+0x284` | `+0x2C4` | lift: the same store from a TOC global, next to the wind call; recordings: the job's address base in every run, and the run's microcode-sized reads lie above it |
+
+"Lift" is the 2.12 flush chunk `0x001AC8C4` aligned statement by statement with its v1.0 twin;
+"recordings" are the 48 Main and 46 Depth job-I/O recordings, whose runs carry the record in their
+input. The fields the 2.12 Main path does not read are not established: v1.0 `+0x104..+0x10C`
+(2.12 `+0x108..+0x110`) and `+0x21C`, which only the v1.0 adapter's texture capture reads; on 2.12
+the item texture sources are not supplied at all ("Not established: named declines").
+
 ### Not established: named declines
 
 | Input | Decline | Why |
@@ -753,13 +808,14 @@ record. It calls none of the other seven, which set the state of Main's own draw
 | Main's sort completion | `SortUnconfirmed` | the sort jobs write the lists and the marker block. The Main phase orders them before the flush job only inside the job queue (its barrier), so at the submission they may still run. The packet arm's host sets `FLAG_SORT_COMPLETE` only after it has seen this update's four sort tickets complete ("Main's sort completion"). Otherwise the cohort is copied and checked, then the window declines |
 | Setup sources with a value 2.12 was not observed with | `SetupRecordUnqualified` | lists disabled, a nonzero depth control, or a reference that is unresolved, zero, unaligned or outside IO memory ("Main's setup on 2.12") |
 | Inherited pipeline state and texture units | `InheritedStateUnavailable` | the host gives no prediction until it has read a boundary in the VM ("The inherited state"); a prediction that does not decode is none |
-| The planner's pass-record fields | `PassLayoutUnqualified` | the planner reads the pass record at v1.0 offsets (among them `+0x114` stencil use, `+0x144` control, `+0x220` shader packer, `+0x22C`, `+0x230` render mode, `+0x238` and `+0x284`). Several lie inside the 2.12 reference table (`+0x220`, `+0x22C`, `+0x230`, `+0x238`), so the 2.12 layout differs there. The host passes the layout as unqualified until it is established |
 | Item texture sources | `Packet` with the builder's `TexturedMaterial` | the guest records an item's texture bindings come from are outside `material-sources.md` and not located on 2.12, so the targets supply none, and every item that samples a texture unit declines ("Surface identities") |
 
-So on 2.12 every window that copies its cohort declines: at `SortUnconfirmed` when its sort was not
-confirmed, otherwise at `InheritedStateUnavailable` (a VM's first owned update) or
-`PassLayoutUnqualified`. The window reaches its targets only after these; the surfaces are
-established ("Surface identities"). The planned packet, its imports and the commit are exercised by
+So on 2.12 a window that copies its cohort declines at `SortUnconfirmed` when its sort was not
+confirmed, and at `InheritedStateUnavailable` on a VM's first owned update. Otherwise it reaches the
+planner, which reads the pass record with the 2.12 layout ("The pass record") and then its targets;
+the surfaces are established ("Surface identities"). The next decline expected there is `Packet`
+(32) with the builder's `TexturedMaterial` (packet reason 14), for the first item that samples a
+texture unit. The planned packet, its imports and the commit are exercised by
 the synthetic tests (`crates/mag-render-adapter-scene/tests/v212_main_window.rs`,
 `v212_main_targets.rs`).
 
@@ -772,7 +828,9 @@ for a caller that gives no TOC.
 `V212MainDeclineReason::code` numbers the reasons from 16 in declaration order: the checks above
 (`CommandList` 16 to `CopyBudget` 26), then `SortUnconfirmed` 27, `SetupRecordUnqualified` 28,
 `ProducerLayoutUnqualified` 29, `InheritedStateUnavailable` 30, `Imports` 31 (the imports do not
-match the packet's images), `Packet` 32 and `PassLayoutUnqualified` 33. `packet_reason_code` numbers
+match the packet's images) and `Packet` 32. Code 33, `PassLayoutUnqualified`, is retired: windows
+declined there until the pass layout was established, and no window returns it now; the code stays
+reserved for the host's counters. `packet_reason_code` numbers
 `MainDeclineReason` from 1 in declaration order. The C ABI (version 2) uses 1 (switch off), 2
 (input), 3 (panic), 4 (too many packets kept), 5 (unknown handle), and for the boundary checks 6
 (the boundary differs from the prediction) and 7 (a boundary or prediction that is missing or does
@@ -949,8 +1007,7 @@ builder's `Target`; a texture's is the builder's `TextureImageUnavailable` once 
 3. **Game-run qualification on Windows.** Run the observer stages to confirm the candidate seams, the
    job-type records and the corner block.
 4. **Re-verification.** Re-verify the specifications from the recordings.
-5. **The planner's pass record on 2.12.** Establish the 2.12 offsets of the pass-record fields the
-   planner reads, then pass a 2.12 pass layout instead of `PassLayoutUnqualified`.
+5. **The planner's pass record on 2.12.** Done: `pass_layout::RETAIL_V212` ("The pass record").
 6. **End-of-Main banks.** Done: the 2.12 terminal writes Main's closing state with the restore
    and end-of-Main banks in the recorded order, and the owned path passes them. Still open: a PC
    run of items 18–21 ("Assumptions a PC run could overturn"), and drawing the auxiliary records.

@@ -190,6 +190,13 @@ matrix 1 and use influence `(255, 1)` and zeros: `p = (0, 0, 0, 1)` → `(1, 2, 
 - Object quaternion x = NaN → non-finite.
 - Object translation x = infinity → non-finite, even though translation is not used.
 
+## Retail 2.12 pass record
+
+**Status on retail 2.12** (lab only). Read on 2.12 at the offsets of the 2.12 pass layout ([../retail-v2.12.md](../retail-v2.12.md#the-pass-record); [scene-plan.md](scene-plan.md#pass-record-layouts)).
+The geometry mode moves from `+0x230` to `+0x268` and the worker count from `+0x22C` to `+0x260`
+(larger on 2.12; the minimum with 1 or 2 admits the same items). The skinning itself is not yet
+re-verified on 2.12.
+
 ## Open questions
 
 1. **Other skinning configurations.** Configuration-stream values other than those in Admission

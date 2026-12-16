@@ -10,6 +10,7 @@
 //! `material_programs` contract, which the caller runs on the same chunk bytes.
 
 use crate::guest::{GuestMemory, SourceError, be_u16, be_u32};
+use crate::pass_layout::PassLayout;
 
 /// Size of a mesh record.
 pub const MESH_BYTES: usize = 192;
@@ -70,10 +71,12 @@ pub struct PassSources {
 }
 
 impl PassSources {
-    /// Checks the pass and reads its fields.
+    /// Checks the pass and reads its fields, at the offsets of the build's `layout`
+    /// (`pass_layout::RETAIL_V1` for the offsets named above).
     pub fn read<M: GuestMemory + ?Sized>(
         memory: &M,
         pass: u32,
+        layout: &PassLayout,
     ) -> Result<Self, MaterialSourceError> {
         if pass == 0 || !pass.is_multiple_of(4) {
             return Err(MaterialSourceError::InvalidPass);
@@ -81,15 +84,15 @@ impl PassSources {
         let word = |offset: u32| -> Result<u32, MaterialSourceError> {
             Ok(be_u32(&read(memory, pass.wrapping_add(offset), 4)?, 0))
         };
-        if word(0x1fc)? != pass {
+        if word(layout.self_reference)? != pass {
             return Err(MaterialSourceError::InvalidPass);
         }
         Ok(Self {
             address: pass,
-            render_mode: word(0xdc)? as i32,
-            override_mode: word(0x190)?,
-            override_mask: word(0x194)?,
-            asset_bank: word(0x284)?,
+            render_mode: word(layout.render_mode)? as i32,
+            override_mode: word(layout.override_mode)?,
+            override_mask: word(layout.override_mask)?,
+            asset_bank: word(layout.asset_bank)?,
         })
     }
 
@@ -362,6 +365,7 @@ pub fn item_sources<M: GuestMemory + ?Sized>(
 mod tests {
     use super::*;
     use crate::guest::SparseMemory;
+    use crate::pass_layout::{RETAIL_V1, RETAIL_V212};
 
     const PASS: u32 = 0x0100_0000;
 
@@ -422,7 +426,7 @@ mod tests {
     }
 
     fn sources(item: &Item, byte_6f: u8) -> Result<ItemSources, MaterialSourceError> {
-        let pass = PassSources::read(&item.memory, PASS)?;
+        let pass = PassSources::read(&item.memory, PASS, &RETAIL_V1)?;
         item_sources(&item.memory, &pass, &item.mbi, byte_6f)
     }
 
@@ -577,18 +581,47 @@ mod tests {
         );
         let memory = SparseMemory::new();
         assert_eq!(
-            PassSources::read(&memory, 0),
+            PassSources::read(&memory, 0, &RETAIL_V1),
             Err(MaterialSourceError::InvalidPass)
         );
         assert_eq!(
-            PassSources::read(&memory, PASS + 2),
+            PassSources::read(&memory, PASS + 2, &RETAIL_V1),
             Err(MaterialSourceError::InvalidPass)
         );
         let mut other = item(5);
         other.memory.put_u32(PASS + 0x1fc, PASS + 4);
         assert_eq!(
-            PassSources::read(&other.memory, PASS),
+            PassSources::read(&other.memory, PASS, &RETAIL_V1),
             Err(MaterialSourceError::InvalidPass)
+        );
+    }
+
+    #[test]
+    fn retail_v212_pass_fields_are_read_at_their_layout() {
+        let l = RETAIL_V212;
+        let mut memory = SparseMemory::new();
+        memory.put(PASS, &[0; 0x2f0]);
+        memory.put_u32(PASS + l.self_reference, PASS);
+        memory.put_u32(PASS + l.render_mode, 1);
+        memory.put_u32(PASS + l.override_mask, 0x30);
+        memory.put_u32(PASS + l.asset_bank, 0x0900_0000);
+        // The v1.0 bank offset holds an unrelated word of the 2.12 record.
+        memory.put_u32(PASS + RETAIL_V1.asset_bank, 0x0abc_0000);
+        assert_eq!(
+            PassSources::read(&memory, PASS, &l),
+            Ok(PassSources {
+                address: PASS,
+                render_mode: 1,
+                override_mode: 0,
+                override_mask: 0x30,
+                asset_bank: 0x0900_0000,
+            })
+        );
+        assert_eq!(
+            PassSources::read(&memory, PASS, &RETAIL_V1)
+                .unwrap()
+                .asset_bank,
+            0x0abc_0000
         );
     }
 

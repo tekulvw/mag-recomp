@@ -260,6 +260,12 @@ No arithmetic on floating-point values. Every field is used or copied exactly.
     same failure. Checking only the records and headers, or only the vertex object's internal
     regions, would miss both failing cases. All links in these layouts point forward.
 
+## Retail 2.12 pass record
+
+**Status on retail 2.12** (lab only). Read on 2.12 at the offsets of the 2.12 pass layout ([../retail-v2.12.md](../retail-v2.12.md#the-pass-record); [scene-plan.md](scene-plan.md#pass-record-layouts)).
+The asset-bank base (geometry resource base `G`) moves from `+0x284` to `+0x2C4`; `+0xDC`,
+`+0x190`, `+0x194` and `+0x1FC` are unchanged. The item-level rules are not yet re-verified on 2.12.
+
 ## Open questions
 
 1. Override materials (`PASS+0x190 ≠ 0`) and fragment storage tags other than 2 are refused. Their

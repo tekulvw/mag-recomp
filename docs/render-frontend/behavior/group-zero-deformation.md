@@ -377,6 +377,16 @@ implementation must agree within the position tolerance.
 - `transform+0x64 = 0x00000400`: local video memory, offset `0x400` from the local-memory base.
 - An unmapped I/O page: refused as a source read error.
 
+## Retail 2.12 pass record
+
+**Status on retail 2.12** (lab only). Read on 2.12 at the offsets of the 2.12 pass layout ([../retail-v2.12.md](../retail-v2.12.md#the-pass-record); [scene-plan.md](scene-plan.md#pass-record-layouts)),
+a 752-byte record. The pass control moves from `+0x144` to `+0x148`, the geometry mode from
+`+0x230` to `+0x268`, the worker count from `+0x22C` to `+0x260`, the view environment record's
+address from `+0x238` to `+0x278`, the wind values from `+0x260..+0x270` to `+0x2A0..+0x2B0` and
+the geometry resource base from `+0x284` to `+0x2C4`. 2.12's worker count is larger than v1.0's;
+the admission takes the minimum with 1 or 2, so it admits the same items. The deformation itself
+is not yet re-verified on 2.12.
+
 ## Open questions
 
 1. **Subnormal fade halves.** The current reference decodes a subnormal half-float (`E = 0`,
