@@ -31,6 +31,8 @@ _REQUIRED = {'schema_version', 'source_tree', 'eboot_elf', 'engine_elf',
 # build_options: what packaging records in the app's runtime.json (voice, game_controls, x86_level, and on
 # 2.12 an explicit v212_spu_lift), so
 # an in-place update keeps the options the app was built with; the build itself ignores it.
+# v212_render_adapter_lab (retail 2.12 only): lab-only render adapter engine (docs/render-frontend/retail-v2.12.md,
+# "Lab build"), with the pinned Rust toolchain's cargo and rustc, and build_options.v212_render_adapter_lab true.
 _OPTIONAL = {'jobs', 'cmake_args', 'native_graphics', 'managed_prefix', 'ffmpeg', 'sdl2', 'msvc', 'host', 'linux_toolchain',
              'game_controls', 'build_cache', 'opus', 'build_options'}
 
@@ -97,7 +99,7 @@ def load_config(path):
     roles = sdk_roles(target)
     target_required = {'installation', 'pace_prx', 'retail_target'} if target == native_v212.TARGET else {'disc_root'}
     _object(raw, _REQUIRED | target_required, _OPTIONAL | {'retail_target'} |
-            ({'dlc', 'package_folder', 'v212_spu_lift'} if target == native_v212.TARGET else set()),
+            ({'dlc', 'package_folder', 'v212_spu_lift', native_v212.RENDER_LAB} if target == native_v212.TARGET else set()),
             'Native build configuration (including ffmpeg)')
     if target == native_v212.TARGET:
         native_v212.validate_options(raw)
@@ -176,13 +178,16 @@ def load_config(path):
     if raw.get('managed_prefix'):
         result['managed_prefix'] = _path(raw['managed_prefix'], path.parent, 'managed_prefix', directory=True)
     if 'build_options' in raw:
-        _object(raw['build_options'], set(), {'voice', 'game_controls', 'x86_level', 'v212_spu_lift'}, 'build_options')
+        _object(raw['build_options'], set(), {'voice', 'game_controls', 'x86_level', 'v212_spu_lift',
+                                              native_v212.RENDER_LAB}, 'build_options')
         options = raw['build_options']
+        if native_v212.RENDER_LAB in options and target != native_v212.TARGET:
+            raise InstallerError('The render adapter lab build applies only to retail-v2.12')
         if 'v212_spu_lift' in options:
             if target != native_v212.TARGET or options['v212_spu_lift'] is None:
                 raise InstallerError('build_options holds an unsupported value')
             native_v212.spu_lift_option(options['v212_spu_lift'])
-        if any(key in options and type(options[key]) is not bool for key in ('voice', 'game_controls')) or \
+        if any(key in options and type(options[key]) is not bool for key in ('voice', 'game_controls', native_v212.RENDER_LAB)) or \
                 options.get('x86_level') not in (None, 'auto', 'v4', 'v3', 'baseline'):
             raise InstallerError('build_options holds an unsupported value')
     if 'build_cache' in raw:
@@ -195,6 +200,11 @@ def load_config(path):
         _object(raw['game_controls'], {'cargo', 'rustc'}, set(), 'game_controls')
         result['game_controls'] = {key: _path(raw['game_controls'][key], path.parent, 'game_controls.' + key, executable=True)
                                    for key in ('cargo', 'rustc')}
+    if native_v212.RENDER_LAB in raw:
+        label = native_v212.RENDER_LAB
+        _object(raw[label], {'cargo', 'rustc'}, set(), label)
+        result[label] = {key: _path(raw[label][key], path.parent, label + '.' + key, executable=True)
+                         for key in ('cargo', 'rustc')}
     return result
 
 
@@ -314,12 +324,16 @@ REQUIRED_SOURCE_FILES = (
 )
 
 
-def validate_source_tree(workspace, retail_target=native_v212.DEFAULT_TARGET):
-    """Fail early for missing recipe inputs, without reading private assets."""
+def validate_source_tree(workspace, retail_target=native_v212.DEFAULT_TARGET, render_lab=False):
+    """Fail early for missing recipe inputs, without reading private assets.
+
+    render_lab also requires the sources of the 2.12 lab render adapter engine."""
     if retail_target == native_v212.TARGET:
         pins = framework_pins(workspace, retail_target)
-        native_v212.validate_source_tree(workspace, pins)
+        native_v212.validate_source_tree(workspace, pins, render_lab)
         return pins
+    if render_lab:
+        raise InstallerError('The render adapter lab build applies only to retail-v2.12')
     for name in REQUIRED_SOURCE_FILES:
         if not contained(workspace, name).is_file():
             raise InstallerError(f'Native source tree is incomplete: missing {name}')
@@ -360,6 +374,8 @@ def build_plan(config, workspace):
     if retail_target == native_v212.TARGET:
         native_v212.build_stages(config, workspace, sdk, script, command, cmake_options)
         return plan
+    if config.get(native_v212.RENDER_LAB) or (config.get('build_options') or {}).get(native_v212.RENDER_LAB):
+        raise InstallerError('The render adapter lab build applies only to retail-v2.12')
     disc = workspace / 'local/retail-v1.0/PS3_GAME/USRDIR'
     script('prepare-inputs', 'prepare_inputs.py', '--source-root', disc, '--local-root', disc)
     script('inventory', 'inventory.py', '--sdk', sdk['lifter-spu'])

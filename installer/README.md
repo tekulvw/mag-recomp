@@ -580,6 +580,10 @@ The keyboard and mouse controls add the pinned Rust compiler, standard library a
 `static.rust-lang.org` (about 110 MB). Set `MAG_GAME_CONTROLS=0` before starting the installer to
 build without the controls and skip that download.
 
+A lab build of the retail 2.12 render adapter engine (`MAG_V212_RENDER_ADAPTER_LAB=1`, from a lab kit
+only; never a release, see [local-native-build.md](docs/local-native-build.md)) uses the same Rust
+toolchain and also downloads the render frontend's locked crates from `crates.io` during the build.
+
 Two optional fallbacks cover longer outages:
 
 - **A pre-filled cache:** `build --cache <folder>` reads `<folder>/<sha256>.blob` files before

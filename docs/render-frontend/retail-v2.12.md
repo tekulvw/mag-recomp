@@ -23,8 +23,8 @@ with its own evidence.
   unqualified, so the 2.12 Main and Depth captures still decline. The update-loop bridge binds no
   guest identity.
 - **Lab only.** `cmake/MagRetailTarget.cmake` refuses the frontend and the adapter on 2.12 unless the
-  lab option `MAG_V212_RENDER_ADAPTER_LAB` is on (see "Lab build"). No player build sets it, and nothing
-  changes for players.
+  lab option `MAG_V212_RENDER_ADAPTER_LAB` is on (see "Lab build"). Only an installer lab build from a
+  lab kit sets it, never a release, and nothing changes for players.
 
 ## Target identity
 
@@ -205,6 +205,22 @@ cargo fetch --manifest-path crates/mag-render-adapter-link/Cargo.toml --locked
 
 Run the engine with `MAG_RENDER_ADAPTER=1 MAG_RENDER_ADAPTER_SEAM_TRACE=1`, and add
 `MAG_RENDER_ADAPTER_SEAM_TRACE_ARM=<path>` to record in-world updates only ("Seam trace").
+
+The installer builds and installs this lab engine itself
+([local-native-build.md](../../installer/docs/local-native-build.md), `v212_render_adapter_lab`):
+- **Native build.** Add `v212_render_adapter_lab` (the pinned `cargo` and `rustc`) and
+  `"build_options": {"v212_render_adapter_lab": true}` to the 2.12 build configuration. The recipe
+  stages the frontend crates and shaders, prepares the hook lift and fetches the locked crates. It
+  then configures the engine as above.
+- **Player build.** Prepare a lab kit with `installer/scripts/prepare_player_kit.py --host windows-x86_64
+  --v212-render-adapter-lab`, then build with `MAG_V212_RENDER_ADAPTER_LAB=1` in the installer's
+  environment. The packaged app records `v212_render_adapter_lab` in its build options.
+- **Never in a release.** A release installer refuses the variable, and a tagged release refuses a
+  lab kit. An update builds without it unless the variable is set again.
+- **Receipt.** The engine's receipt binds the lift it was built from. The installer accepts it only
+  if that lift is the hook tool's preparation of the recipe's own engine or controls lift: same
+  engine, lifter and hook tool hashes, the four stages and their candidate seams. Every frontend
+  and adapter input it names must match the source tree.
 
 A lab engine without `MAG_INPUT_RUST` is the tested shape. The Rust input engine is a second Rust
 static library, and linking it next to the adapter's has not been tried.

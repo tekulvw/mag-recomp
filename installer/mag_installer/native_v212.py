@@ -26,6 +26,62 @@ COHERENT_PROFILE = Path('profiles/retail-v2.12-ppu-coherent-reads.json')
 CONTROLS_TOOL = Path('tools/v212_controls_hooks.py')
 CONTROLS_TOOLS = ('tools/render_hooks/common.py', 'tools/render_hooks/controls.py', CONTROLS_TOOL.as_posix())
 CONTROLS_REVIEW = 'v212_controls_hooks'
+# Lab only (docs/render-frontend/retail-v2.12.md, "Lab build"): the render frontend and its observer
+# adapter in the engine, to qualify the 2.12 seam table in a game run. Off unless the native build
+# configuration names the managed Rust toolchain under this key and its build option together.
+RENDER_LAB = 'v212_render_adapter_lab'
+RENDER_TOOL = Path('tools/v212_render_hooks.py')
+RENDER_REVIEW = 'v212_render_adapter_hooks'
+# The stages the lab engine observes; the UI handoff is refused on 2.12 (cmake/MagRetailTarget.cmake).
+RENDER_STAGES = ('configuration', 'shadow-view', 'update-loop', 'cohort')
+RENDER_LIFT = 'mage_g-render'
+RENDER_LINK_CRATE = 'crates/mag-render-adapter-link'
+RENDER_CMAKE = ('-DMAG_V212_RENDER_ADAPTER_LAB=ON', '-DMAG_RENDER_FRONTEND_RUST=ON', '-DMAG_RENDER_FRONTEND_NATIVE=ON',
+                '-DMAG_RENDER_ADAPTER=ON', '-DMAG_RENDER_ADAPTER_SHADOW_VIEW=ON', '-DMAG_RENDER_ADAPTER_COHORT=ON')
+# The adapter link crate and every crate it reaches by path.
+RENDER_CRATES = ('mag-render', 'mag-render-abi', 'mag-render-adapter-core', 'mag-render-adapter-link',
+                 'mag-render-adapter-scene', 'mag-render-behavior', 'mag-render-behavior-glue', 'mag-render-native',
+                 'mag-render-programs', 'mag-render-shaders')
+RENDER_SOURCES = ('rust-toolchain.toml', 'cmake/MagRender.cmake', 'cmake/MagRenderAdapter.cmake',
+                  RENDER_LINK_CRATE + '/Cargo.lock', *('crates/' + name + '/Cargo.toml' for name in RENDER_CRATES),
+                  'crates/mag-render-native/build.rs', 'crates/mag-render-native/CMakeLists.txt',
+                  'shaders/render_frontend/scene_vertex.wgsl', 'shaders/render_frontend/scene_fragment.wgsl',
+                  'src/mag_render_frontend.h', 'src/mag_render_host_bridge.cpp', 'src/mag_render_host_bridge.h',
+                  'src/mag_render_client.h', 'src/mag_render_scene_packet.h',
+                  *('src/render_adapter/' + name for name in (
+                      'mag_render_frontend_bridge.cpp', 'mag_render_main_owner.cpp', 'mag_render_update_loop.cpp',
+                      'mag_render_cohort_bridge.cpp', 'mag_render_texture_bridge.cpp')),
+                  RENDER_TOOL.as_posix(), 'tools/render_hooks/__init__.py',
+                  *('tools/render_hooks/' + name + '.py' for name in (
+                      'common', 'configuration', 'shadow_view', 'update_loop', 'cohort')))
+# The receipt entries cmake/MagRender.cmake and cmake/MagRenderAdapter.cmake record for the lab
+# engine (the native frontend built through the adapter link crate), by repository-relative input.
+# The hook tools add one render-adapter-hooks-<stem> entry each, and rust-render-library is the built
+# archive.
+RENDER_RECEIPT = {
+    'rust-render-abi-sources': 'crates/mag-render-abi/src', 'rust-render-abi-manifest': 'crates/mag-render-abi/Cargo.toml',
+    'rust-render-sources': 'crates/mag-render-native/src', 'rust-render-manifest': 'crates/mag-render-native/Cargo.toml',
+    'rust-render-lock': 'crates/mag-render-native/Cargo.lock', 'rust-render-toolchain': 'rust-toolchain.toml',
+    'rust-render-build': 'cmake/MagRender.cmake', 'rust-render-header': 'src/mag_render_frontend.h',
+    'rust-render-native-sources': 'crates/mag-render-native/native',
+    'rust-render-native-build': 'crates/mag-render-native/CMakeLists.txt',
+    'rust-render-native-builder': 'crates/mag-render-native/build.rs',
+    'rust-render-native-core': 'crates/mag-render/src',
+    'rust-render-host-bridge': 'src/mag_render_host_bridge.cpp', 'rust-render-host-header': 'src/mag_render_host_bridge.h',
+    'rust-render-client-header': 'src/mag_render_client.h', 'rust-render-packet-header': 'src/mag_render_scene_packet.h',
+    'rust-render-client-shader-generator': 'crates/mag-render-shaders/src',
+    'rust-render-client-shader-manifest': 'crates/mag-render-shaders/Cargo.toml',
+    'rust-render-client-vertex': 'shaders/render_frontend/scene_vertex.wgsl',
+    'rust-render-client-fragment': 'shaders/render_frontend/scene_fragment.wgsl',
+    'render-adapter-bridges': 'src/render_adapter',
+    'rust-render-adapter-core-sources': 'crates/mag-render-adapter-core/src',
+    'rust-render-adapter-core-manifest': 'crates/mag-render-adapter-core/Cargo.toml',
+    'rust-render-adapter-link-sources': RENDER_LINK_CRATE + '/src',
+    'rust-render-adapter-link-manifest': RENDER_LINK_CRATE + '/Cargo.toml',
+    'rust-render-adapter-link-lock': RENDER_LINK_CRATE + '/Cargo.lock',
+    'rust-render-adapter-build': 'cmake/MagRenderAdapter.cmake',
+}
+RENDER_RECEIPT_PREFIXES = ('rust-render-', 'render-adapter-')
 INSTALL_RECEIPT = 'installation-receipt.json'
 PACE_SOURCE = 'bin/libpace_g.sprx'
 PACE_DECRYPTED = 'bin/libpace_g.prx'
@@ -76,11 +132,46 @@ def validate_options(config):
     controls = bool(config.get('game_controls'))
     if isinstance(options, dict) and 'game_controls' in options and options['game_controls'] != controls:
         raise InstallerError('The 2.12 game_controls build option must match its managed controls toolchain')
+    validate_render_lab(config)
+
+
+def validate_render_lab(config):
+    """The lab render adapter: its managed Rust toolchain and its build option come together or not at all.
+
+    The build option marks the packaged app as a lab build. The stages are fixed (RENDER_STAGES): the UI
+    handoff the 2.12 CMake guard refuses is never requested, and cmake_args cannot add it."""
+    options = config.get('build_options')
+    lab = config.get(RENDER_LAB)
+    option = options.get(RENDER_LAB) if isinstance(options, dict) else None
+    if not lab and option in (None, False):
+        return False
+    if not (isinstance(lab, dict) and set(lab) == {'cargo', 'rustc'} and option is True):
+        raise InstallerError('A 2.12 render adapter lab build needs the managed Rust toolchain (v212_render_adapter_lab) '
+                             'and the v212_render_adapter_lab build option together')
+    if 'msvc' in config and not config.get('managed_prefix'):
+        # cmake/MagRender.cmake: the Windows frontend borrows the runtime's Vulkan device and needs the
+        # Vulkan headers the managed prefix provides (PS3RECOMP_VULKAN_INCLUDE_DIR).
+        raise InstallerError('A Windows 2.12 render adapter lab build needs the managed Vulkan headers (managed_prefix)')
+    if config.get('native_graphics'):
+        raise InstallerError('A 2.12 render adapter lab build cannot add other native graphics registrations')
+    return True
+
+
+def controls_directory(workspace):
+    return workspace / GENERATED / 'mage_g-controls'
+
+
+def render_base(workspace, config):
+    """The engine lift the lab render hooks are prepared on: the controls lift when controls are on."""
+    return controls_directory(workspace) if config.get('game_controls') else workspace / GENERATED / 'mage_g'
 
 
 def lift_directory(workspace, image, config=None):
     """Select the generated input from the recipe, never from leftover directories."""
-    name = 'mage_g-controls' if image == 'mage_g' and (config or {}).get('game_controls') else image
+    config = config or {}
+    if image == 'mage_g' and config.get(RENDER_LAB):
+        return workspace / GENERATED / RENDER_LIFT
+    name = 'mage_g-controls' if image == 'mage_g' and config.get('game_controls') else image
     return workspace / GENERATED / name
 
 
@@ -109,7 +200,7 @@ def _profile_hash(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
-def validate_source_tree(workspace, pins):
+def validate_source_tree(workspace, pins, render_lab=False):
     for name in ('CMakeLists.txt', 'cmake/MagRetailTarget.cmake', 'cmake/MagWin32Posix.cmake',
                  'cmake/MagLinuxCompat.cmake', 'tools/prepare_inputs.py', 'tools/prepare_v212_install.py',
                  'tools/targets.py', 'tools/inventory.py', 'tools/lift.py', 'tools/provenance.py',
@@ -126,6 +217,9 @@ def validate_source_tree(workspace, pins):
                  *('src/' + name for name in MOVIE_SOURCES)):
         if not contained(workspace, name).is_file():
             raise InstallerError(f'2.12 native source tree is incomplete: missing {name}')
+    for name in RENDER_SOURCES if render_lab else ():
+        if not contained(workspace, name).is_file():
+            raise InstallerError(f'2.12 render adapter lab source tree is incomplete: missing {name}')
     firmware = _json(workspace / 'profiles/retail-v1.0-firmware.json')
     if (firmware.get('lifter_repository') != pins['lifter-ppu']['path']
             or firmware.get('lifter_revision') != pins['lifter-ppu']['commit']):
@@ -306,7 +400,14 @@ def build_stages(config, workspace, sdk, script, command, cmake_options):
     controls = config.get('game_controls')
     if controls:
         script('prepare-controls-hooks', CONTROLS_TOOL.name, '--base', generated / 'mage_g',
-               '--output', lift_directory(workspace, 'mage_g', config))
+               '--output', controls_directory(workspace))
+    lab = config.get(RENDER_LAB)
+    if lab:
+        # Lab only: the render adapter's observer hooks, candidate seams included, on the engine lift
+        # (after the controls stage when it is on). The engine is built from this copy.
+        script('prepare-render-hooks', RENDER_TOOL.name, '--base', render_base(workspace, config),
+               '--output', lift_directory(workspace, 'mage_g', config), '--candidate-seams',
+               *(argument for stage in RENDER_STAGES for argument in ('--stage', stage)))
     lift = spu_lift_option(config.get('v212_spu_lift')) or DEFAULT_SPU_LIFT
     script('original-spu', 'v212_spu_prepare.py', '--sdk', sdk[LINK_RUNTIME_ROLE], '--output', spu,
            '--lift-options', lift)
@@ -316,6 +417,10 @@ def build_stages(config, workspace, sdk, script, command, cmake_options):
     script('pace', 'v212_pace_prepare.py', '--source', usrdir / PACE_DECRYPTED,
            '--variant', 'libpace_g', '--sdk', sdk['lifter-ppu-v212'], '--output', pace)
     script('firmware', 'firmware_lift.py', '--output', firmware)
+    if lab:
+        # The frontend's locked third-party crates, fetched once; CMake's cargo build runs offline.
+        command('fetch-render-crates', lab['cargo'], 'fetch', '--manifest-path',
+                workspace / RENDER_LINK_CRATE / 'Cargo.toml', '--locked')
     common, cmake_path = cmake_options(config, sdk[LINK_RUNTIME_ROLE], firmware)
     common += ['-DMAG_RETAIL_TARGET=' + TARGET, '-DMAG_V212_EXPERIMENTAL_BUILD=ON',
                '-DSPU_DIR=' + cmake_path(spu), '-DMAG_V212_PACE_DIR=' + cmake_path(pace)]
@@ -329,6 +434,10 @@ def build_stages(config, workspace, sdk, script, command, cmake_options):
                   '-DMAG_INPUT_RUSTC=' + cmake_path(controls['rustc'])] if name == 'engine' and controls else [])
         # On by default once linked, as on v1.0; MAG_NATIVE_EDGEGEOM=0 restores the lifted job.
         extra += ['-DMAG_NATIVE_EDGEGEOM=ON'] if name == 'engine' else []
+        # Lab only: the Windows frontend's Vulkan headers are the runtime's (PS3RECOMP_VULKAN_INCLUDE_DIR,
+        # from the managed prefix, which validate_render_lab requires there).
+        extra += [*RENDER_CMAKE, '-DMAG_RENDER_CARGO=' + cmake_path(lab['cargo']),
+                  '-DMAG_RENDER_RUSTC=' + cmake_path(lab['rustc'])] if name == 'engine' and lab else []
         command('configure-' + name, cmake, '-S', workspace, '-B', workspace / build, *options,
                 '-DMAG_IMAGE=' + image, '-DRECOMP_DIR=' + cmake_path(lift_directory(workspace, image, config)), *extra)
         command('build-' + name, cmake, '--build', workspace / build, '--target', 'MagRecomp',
@@ -354,16 +463,109 @@ def validate_movie_review(workspace, lift, elf_hash, lifter):
         raise InstallerError('2.12 engine lift is missing the exact source-bound movie picture review')
 
 
+def _literals(path, names):
+    """A kit tool's literal module-level tables and literal-returning functions, read without running it."""
+    table = {}
+    for node in ast.parse(path.read_text(encoding='utf-8')).body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name) and node.targets[0].id in names):
+            table[node.targets[0].id] = ast.literal_eval(node.value)
+        elif isinstance(node, ast.FunctionDef) and node.name in names:
+            returned, = [item for item in node.body if isinstance(item, ast.Return)]
+            table[node.name] = ast.literal_eval(returned.value)
+    return table
+
+
+def _input_identity(workspace, relative):
+    """A receipt extension's identity, as tools/provenance.py records it: a file's SHA-256 or a directory's files."""
+    path = contained(workspace, relative)
+    return ({'files': {p.relative_to(path).as_posix(): _sha256(p) for p in sorted(path.rglob('*')) if p.is_file()}}
+            if path.is_dir() else {'sha256': _sha256(path)})
+
+
+def _render_extensions(record):
+    return sorted(name for name in record.get('extensions', {}) if name.startswith(RENDER_RECEIPT_PREFIXES))
+
+
+def _validate_render_review(workspace, record, lift, config):
+    """The lab engine lift is exactly tools/v212_render_hooks.py's preparation of the recipe's base lift.
+
+    Mirrors that tool's validate_record identity (schema, target, engine and lifter) and its
+    review_record shape from the kit tool's literal tables, without importing it. Returns the base
+    lift and the hook tool files the review hashes."""
+    base_path = render_base(workspace, config) / 'provenance.json'
+    base = _json(base_path)
+    try:
+        table = _literals(workspace / RENDER_TOOL,
+                          {'SCHEMA_VERSION', 'TARGET', 'ELF_SHA256', 'LIFTER_REVISION', 'KEY', 'tool_files'})
+        review = lift[RENDER_REVIEW]
+        if (table['KEY'] != RENDER_REVIEW or table['TARGET'] != TARGET or table['ELF_SHA256'] != record['elf_sha256']
+                or table['LIFTER_REVISION'] != lift.get('sdk_revision')):
+            raise ValueError('render hook engine/lifter identity')
+        carried = {key: value for key, value in lift.items() if key not in ('outputs', RENDER_REVIEW)}
+        if RENDER_REVIEW in base or carried != {key: value for key, value in base.items() if key != 'outputs'}:
+            raise ValueError('render lift is not prepared from the recipe base lift')
+        outputs, original = lift['outputs'], base['outputs']
+        changed = sorted(name for name in outputs if outputs[name] != original.get(name))
+        if set(outputs) != set(original) or not changed:
+            raise ValueError('render changed output identities')
+        stages = list(RENDER_STAGES)
+        candidates = review['candidate_seams']
+        for name in ('functions', 'dependencies'):
+            if set(review[name]) != set(stages) or any(
+                    not isinstance(rows, list) or any(re.fullmatch('[0-9A-F]{8}', str(row)) is None for row in rows)
+                    for rows in review[name].values()):
+                raise ValueError('render hook ' + name)
+        # A lab build installs the candidate seams (--candidate-seams); the record names each one.
+        if (not isinstance(candidates, dict) or not candidates or not set(candidates) <= set(stages)
+                or any(not isinstance(rows, list) or not rows or any(not isinstance(row, str) for row in rows)
+                       for rows in candidates.values())):
+            raise ValueError('render hook candidate seams')
+        tools = table['tool_files']
+        if not isinstance(tools, list) or RENDER_TOOL.as_posix() not in tools:
+            raise ValueError('render hook tool set')
+        expected = {'schema_version': table['SCHEMA_VERSION'], 'stages': stages, 'target': TARGET,
+                    'elf_sha256': table['ELF_SHA256'], 'lifter_revision': table['LIFTER_REVISION'],
+                    'base_provenance_sha256': _sha256(base_path),
+                    'tools': {name: _sha256(contained(workspace, name)) for name in tools},
+                    'functions': review['functions'], 'dependencies': review['dependencies'],
+                    'candidate_seams': candidates,
+                    'base_hooks': [CONTROLS_REVIEW] if config.get('game_controls') else [],
+                    'changed_outputs': changed,
+                    'meaning': 'Guarded observer hooks only; removing them restores every original body'}
+        if review != expected:
+            raise ValueError('render hook review')
+    except (OSError, SyntaxError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise InstallerError(f'The 2.12 lab engine render hook review is missing, stale or foreign: {exc}') from exc
+    return base, tools
+
+
+def _validate_render_capability(workspace, record, tools):
+    """The lab engine's receipt names exactly the frontend and adapter inputs this kit holds."""
+    extensions = record.get('extensions', {})
+    expected = {name: _input_identity(workspace, relative) for name, relative in RENDER_RECEIPT.items()}
+    expected.update({'render-adapter-hooks-' + Path(name).stem: _input_identity(workspace, name) for name in tools})
+    found = {name: extensions[name] for name in _render_extensions(record) if name != 'rust-render-library'}
+    if found != expected:
+        stale = sorted(name for name in set(found) | set(expected) if found.get(name) != expected.get(name))
+        raise InstallerError('The 2.12 lab engine render source capability is missing or stale: ' + ', '.join(stale))
+    library = extensions.get('rust-render-library', {})
+    if not isinstance(library, dict) or re.fullmatch('[0-9a-f]{64}', str(library.get('sha256', ''))) is None:
+        raise InstallerError('The 2.12 lab engine render capability lacks its built Rust library identity')
+
+
 def validate_recipe_receipt(workspace, record, config):
     """Bind a build/package to the selected engine recipe without importing kit code."""
     controls = bool(config.get('game_controls'))
     options = config.get('build_options', {})
     if 'game_controls' in options and options['game_controls'] != controls:
         raise InstallerError('2.12 controls build option does not match the managed controls toolchain')
+    lab = validate_render_lab(config)
     lift = record.get('lift_provenance', {})
     if record.get('image_name') == 'EBOOT':
-        if CONTROLS_REVIEW in lift or 'v212_ppu_coherent_reads' in lift:
-            raise InstallerError('The 2.12 launcher cannot carry engine controls or coherent-read hooks')
+        if (CONTROLS_REVIEW in lift or RENDER_REVIEW in lift or 'v212_ppu_coherent_reads' in lift
+                or _render_extensions(record)):
+            raise InstallerError('The 2.12 launcher cannot carry engine controls, render or coherent-read hooks')
         return
     selected = lift_directory(workspace, 'mage_g', config)
     if lift != _json(selected / 'provenance.json'):
@@ -389,17 +591,21 @@ def validate_recipe_receipt(workspace, record, config):
     for name, digest in outputs.items():
         if Path(name).name != name or _sha256(contained(selected, name)) != digest:
             raise InstallerError('The selected 2.12 engine lift output changed: ' + name)
+    if lab:
+        # The controls review below applies to the lift the render hooks were prepared on.
+        lift, tools = _validate_render_review(workspace, record, lift, config)
+        outputs = lift['outputs']
+        _validate_render_capability(workspace, record, tools)
+    elif RENDER_REVIEW in lift or _render_extensions(record):
+        raise InstallerError('The 2.12 recipe without the render adapter lab cannot use a render adapter engine')
     if not controls:
         if CONTROLS_REVIEW in lift or 'game-controls-build' in record.get('extensions', {}):
             raise InstallerError('The 2.12 controls-disabled recipe cannot use a controls engine')
         return
     # Read only literal identity tables. Importing a hook tool from the selected kit would execute it.
     try:
-        tree = ast.parse((workspace / CONTROLS_TOOL).read_text(encoding='utf-8'))
-        names = {'SCHEMA_VERSION', 'TARGET', 'ELF_SHA256', 'LIFTER_REVISION', 'NAME', 'PINS', 'DEPENDENCIES'}
-        table = {node.targets[0].id: ast.literal_eval(node.value) for node in tree.body
-                 if isinstance(node, ast.Assign) and len(node.targets) == 1
-                 and isinstance(node.targets[0], ast.Name) and node.targets[0].id in names}
+        table = _literals(workspace / CONTROLS_TOOL,
+                          {'SCHEMA_VERSION', 'TARGET', 'ELF_SHA256', 'LIFTER_REVISION', 'NAME', 'PINS', 'DEPENDENCIES'})
         if (table['TARGET'] != TARGET or table['ELF_SHA256'] != record['elf_sha256']
                 or table['LIFTER_REVISION'] != lift.get('sdk_revision')):
             raise ValueError('controls engine/lifter identity')
@@ -426,11 +632,7 @@ def validate_recipe_receipt(workspace, record, config):
             ('rust-input-sources', 'crates/mag-input/src'), ('rust-input-manifest', 'crates/mag-input/Cargo.toml'),
             ('rust-input-lock', 'crates/mag-input/Cargo.lock'), ('rust-input-toolchain', 'rust-toolchain.toml'),
             ('rust-input-build', 'cmake/MagInput.cmake')):
-        path = contained(workspace, relative)
-        expected = ({'files': {p.relative_to(path).as_posix(): _sha256(p)
-                              for p in sorted(path.rglob('*')) if p.is_file()}}
-                    if path.is_dir() else {'sha256': _sha256(path)})
-        if extensions.get(name) != expected:
+        if extensions.get(name) != _input_identity(workspace, relative):
             raise InstallerError('The 2.12 controls source capability is missing or stale: ' + name)
     library = extensions.get('rust-input-library', {})
     if not isinstance(library, dict) or re.fullmatch('[0-9a-f]{64}', str(library.get('sha256', ''))) is None:
