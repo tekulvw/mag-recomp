@@ -4,8 +4,15 @@
 //! - [`mag_render_adapter_v212_main_prepare`] copies one Main run's sources through the host's
 //!   guest reader, synchronously, while the host holds the submission, and plans the packet. A
 //!   planned packet is kept under a handle; nothing in it refers to guest memory.
+//!   [`mag_render_adapter_v212_main_prepare_with_surfaces`] does the same with the host's
+//!   surface resolver, which binds the window's targets by surface key
+//!   ([`crate::v212_main_targets`]); without one, every window that reaches its targets
+//!   declines.
 //! - [`mag_render_adapter_v212_main_imports`] lists the host surfaces the packet imports, for
-//!   the position's reservation.
+//!   the position's reservation, and [`mag_render_adapter_v212_main_import_generations`] the
+//!   generation each was borrowed at.
+//! - [`mag_render_adapter_v212_main_surface_declines`] reports the surface declines counted so
+//!   far, by reason.
 //! - [`mag_render_adapter_v212_main_commit`] hands the packet's descriptor to the host's commit
 //!   callback once, then drops the packet. It is called from the ring watch's *arrived* report.
 //! - [`mag_render_adapter_v212_main_release`] drops a packet that will not be committed.
@@ -13,13 +20,20 @@
 //! A handle is used at most once: commit and release both consume it, so a packet can never be
 //! committed twice. Every entry point declines while the adapter core's master switch is off.
 //!
-//! The host passes no setup record, producer TOC, inherited state or surface identity: none is
-//! established on 2.12 yet, so every prepared window declines with a named reason once its
-//! cohort is copied ([`crate::v212_main_window::V212FrameInputs`]). The same holds for Main's
-//! sort completion unless the host sets [`FLAG_SORT_COMPLETE`].
+//! The host passes no setup record, producer TOC or inherited state: none is established on
+//! 2.12 yet, so every prepared window declines with a named reason once its cohort is copied
+//! ([`crate::v212_main_window::V212FrameInputs`]). The same holds for Main's sort completion
+//! unless the host sets [`FLAG_SORT_COMPLETE`]. The surface identity is established: the
+//! targets read the renderer's surface table at
+//! [`crate::v212_main_targets::RETAIL_V212_SURFACE_TABLE`] and resolve each plane through the
+//! host.
+use crate::v212_main_targets::{
+    ResolveRefusal, ResolvedSurface, SurfaceDeclineReason, SurfaceKey, SurfaceResolver,
+    V212Surfaces,
+};
 use crate::v212_main_window::{
-    PacketImport, UnqualifiedSurfaces, V212CopyBudgets, V212FrameInputs, V212MainDecline,
-    V212MainIdentity, V212MainPacket, V212MainSubmission, build_v212_main, packet_reason_code,
+    PacketImport, V212CopyBudgets, V212FrameInputs, V212MainDecline, V212MainIdentity,
+    V212MainPacket, V212MainSubmission, build_v212_main, packet_reason_code,
 };
 use mag_render_behavior::guest::{GuestMemory, SourceError};
 use mag_render_behavior::program_compilation::ProgramCompiler;
@@ -104,6 +118,8 @@ const _: () = {
     assert!(size_of::<V212MainInput>() == 80);
     assert!(size_of::<V212MainResult>() == 48);
     assert!(size_of::<PacketImport>() == 24);
+    assert!(size_of::<SurfaceKey>() == 32);
+    assert!(size_of::<ResolvedSurface>() == 32);
 };
 
 /// The host's guest reader: copies `bytes` bytes at guest `address` into `out` and returns 0,
@@ -112,6 +128,39 @@ pub type GuestRead = unsafe extern "C" fn(*mut c_void, u32, u32, *mut u8) -> i32
 /// The host's commit: receives the packet's `MagRenderScenePacketV3Desc`, valid only during the
 /// call, and returns the host's status.
 pub type PacketCommit = unsafe extern "C" fn(*mut c_void, *const c_void) -> i32;
+
+/// The host's surface resolver: finds the one existing allocation for the key and borrows it,
+/// writes what it found and returns 0, or returns a negative [`ResolveRefusal`] status.
+pub type SurfaceResolve =
+    unsafe extern "C" fn(*mut c_void, *const SurfaceKey, *mut ResolvedSurface) -> i32;
+
+struct HostResolver {
+    resolve: SurfaceResolve,
+    userdata: *mut c_void,
+}
+
+impl SurfaceResolver for HostResolver {
+    fn resolve(&mut self, key: &SurfaceKey) -> Result<ResolvedSurface, ResolveRefusal> {
+        let mut out = ResolvedSurface::default();
+        // SAFETY: the host's resolver reads `key` and writes at most one record to `out`, per
+        // `mag_render_adapter_v212_main_prepare_with_surfaces`'s contract.
+        let status = unsafe { (self.resolve)(self.userdata, key, &mut out) };
+        match status {
+            0 => Ok(out),
+            status if status < 0 => Err(ResolveRefusal::from_status(status)),
+            _ => Err(ResolveRefusal::Failed),
+        }
+    }
+}
+
+/// Surface declines counted since the process started, by [`SurfaceDeclineReason::code`] − 1.
+fn surface_declines() -> MutexGuard<'static, [u64; SurfaceDeclineReason::ALL.len()]> {
+    static DECLINES: OnceLock<Mutex<[u64; SurfaceDeclineReason::ALL.len()]>> = OnceLock::new();
+    DECLINES
+        .get_or_init(|| Mutex::new([0; SurfaceDeclineReason::ALL.len()]))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 struct HostReader {
     read: GuestRead,
@@ -213,7 +262,12 @@ fn declined(result: &mut V212MainResult, decline: &V212MainDecline) {
     result.copied_bytes = decline.copied_bytes;
 }
 
-fn prepare(input: &V212MainInput, reader: &HostReader, result: &mut V212MainResult) -> u32 {
+fn prepare(
+    input: &V212MainInput,
+    reader: &HostReader,
+    resolver: Option<&mut dyn SurfaceResolver>,
+    result: &mut V212MainResult,
+) -> u32 {
     let submission = V212MainSubmission {
         user_block: input.user_block,
         marker_base: input.marker_base,
@@ -244,6 +298,7 @@ fn prepare(input: &V212MainInput, reader: &HostReader, result: &mut V212MainResu
         alpha_window_tail: [0; 3],
         budgets: MainBudgets::default(),
     };
+    let mut targets = V212Surfaces::retail_v212(resolver);
     let built = {
         let mut session = session();
         let Session { compiler, store } = &mut *session;
@@ -252,11 +307,18 @@ fn prepare(input: &V212MainInput, reader: &HostReader, result: &mut V212MainResu
             &submission,
             &inputs,
             &budgets,
-            &mut UnqualifiedSurfaces,
+            &mut targets,
             compiler,
             store,
         )
     };
+    if !targets.declines().is_empty() {
+        let mut counts = surface_declines();
+        for decline in targets.declines() {
+            let slot = &mut counts[decline.reason.code() as usize - 1];
+            *slot = slot.saturating_add(1);
+        }
+    }
     match built {
         Ok(packet) => {
             result.cohort_items = u32::try_from(packet.items).unwrap_or(u32::MAX - 1);
@@ -295,6 +357,38 @@ pub unsafe extern "C" fn mag_render_adapter_v212_main_prepare(
     userdata: *mut c_void,
     out: *mut V212MainResult,
 ) -> u32 {
+    // SAFETY: the same contract, with no resolver.
+    unsafe {
+        mag_render_adapter_v212_main_prepare_with_surfaces(
+            input,
+            read,
+            userdata,
+            None,
+            std::ptr::null_mut(),
+            out,
+        )
+    }
+}
+
+/// [`mag_render_adapter_v212_main_prepare`] with the host's surface resolver, which the window's
+/// targets call, on this thread and only during this call, for each surface key they bind
+/// ([`crate::v212_main_targets`]). Without a resolver every window that reaches its targets
+/// declines.
+///
+/// # Safety
+///
+/// As [`mag_render_adapter_v212_main_prepare`]; and `resolve`, when given, must be safe to call
+/// with `resolve_userdata` for the duration of the call, read only the key, write at most one
+/// [`ResolvedSurface`] and not unwind.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mag_render_adapter_v212_main_prepare_with_surfaces(
+    input: *const V212MainInput,
+    read: Option<GuestRead>,
+    userdata: *mut c_void,
+    resolve: Option<SurfaceResolve>,
+    resolve_userdata: *mut c_void,
+    out: *mut V212MainResult,
+) -> u32 {
     if !mag_render_adapter_core::runtime::enabled() {
         return code::SWITCH_OFF;
     }
@@ -317,8 +411,17 @@ pub unsafe extern "C" fn mag_render_adapter_v212_main_prepare(
         ..V212MainResult::default()
     };
     let reader = HostReader { read, userdata };
-    result.code = catch_unwind(AssertUnwindSafe(|| prepare(&input, &reader, &mut result)))
-        .unwrap_or(code::PANIC);
+    let mut resolver = resolve.map(|resolve| HostResolver {
+        resolve,
+        userdata: resolve_userdata,
+    });
+    result.code = catch_unwind(AssertUnwindSafe(|| {
+        let resolver = resolver
+            .as_mut()
+            .map(|resolver| resolver as &mut dyn SurfaceResolver);
+        prepare(&input, &reader, resolver, &mut result)
+    }))
+    .unwrap_or(code::PANIC);
     if result.code != code::PREPARED {
         result.handle = 0;
     }
@@ -353,6 +456,61 @@ pub unsafe extern "C" fn mag_render_adapter_v212_main_imports(
         }
     }
     packet.imports.len() as u32
+}
+
+/// Writes up to `capacity` borrowed generations of the packet's imports to `out`, in the order
+/// of [`mag_render_adapter_v212_main_imports`], and returns how many imports the packet has (0
+/// for an unknown handle). A generation of 0 is not checked. Does not consume the handle.
+///
+/// # Safety
+///
+/// `out` is null or writable for `capacity` `u64` values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mag_render_adapter_v212_main_import_generations(
+    handle: u64,
+    out: *mut u64,
+    capacity: u32,
+) -> u32 {
+    if !mag_render_adapter_core::runtime::enabled() {
+        return 0;
+    }
+    let packets = packets();
+    let Some(packet) = packets.kept.get(&handle) else {
+        return 0;
+    };
+    if !out.is_null() {
+        for (n, generation) in packet
+            .generations
+            .iter()
+            .take(capacity as usize)
+            .enumerate()
+        {
+            // SAFETY: `n < capacity`, and a non-null `out` is writable for `capacity` values.
+            unsafe { out.add(n).write(*generation) };
+        }
+    }
+    packet.imports.len() as u32
+}
+
+/// Writes up to `capacity` surface-decline counts to `out`, the count of the reason with code
+/// `n + 1` at `out[n]` ([`SurfaceDeclineReason::code`]), and returns how many reasons there are.
+///
+/// # Safety
+///
+/// `out` is null or writable for `capacity` `u64` values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mag_render_adapter_v212_main_surface_declines(
+    out: *mut u64,
+    capacity: u32,
+) -> u32 {
+    let counts = *surface_declines();
+    if !out.is_null() {
+        for (n, count) in counts.iter().take(capacity as usize).enumerate() {
+            // SAFETY: `n < capacity`, and a non-null `out` is writable for `capacity` values.
+            unsafe { out.add(n).write(*count) };
+        }
+    }
+    counts.len() as u32
 }
 
 /// Consumes the handle: calls `commit` once with the packet's descriptor and `userdata`, stores

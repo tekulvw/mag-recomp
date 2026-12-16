@@ -242,6 +242,8 @@ A stage becomes a lab default only after its exit holds, and a player default on
 3. **Main window from the copy.** The `MainWindow` of `main_packet` over the copied sources. The
    copy, the cohort from the root input and the window with its unestablished inputs as named
    declines are in `v212_main_window.rs` ([../retail-v2.12.md](../retail-v2.12.md#the-212-main-window)).
+   Its targets bind Main's colour and depth, and render-target textures, as imports by surface
+   key (`v212_main_targets.rs`, [../retail-v2.12.md](../retail-v2.12.md#surface-identities)).
    Still needed:
    - Main's sort completion at the submission, the setup record and the inherited state;
    - texture bindings and the attribute-6 source, whose guest location still needs a specification

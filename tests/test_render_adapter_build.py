@@ -165,12 +165,21 @@ class RenderAdapterBuild(unittest.TestCase):
         report = self.report_after(*options, '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=ON')
         self.assertTrue(report['lifted'].endswith('MAG_RENDER_ADAPTER_MAIN_SUBMISSION=1;'
                                                   'MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=1'))
-        report = self.report_after(*options, '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=ON',
-                                   '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET=ON')
+        packet = ('-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=ON', '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET=ON')
+        self.assertIn('PACKET needs rsx_draw_engine_native_image',
+                      ' '.join(self.configure(*options, *packet, expected=1).stderr.split()))
+        handoff.write_text('int cellGcm_native_handoff_ring_watch(const void*, unsigned long long*);\n'
+                           'int rsx_draw_engine_native_images_begin(unsigned long long, unsigned long long*);\n')
+        self.assertIn('PACKET needs rsx_draw_engine_native_image',
+                      ' '.join(self.configure(*options, *packet, expected=1).stderr.split()))
+        handoff.write_text('int cellGcm_native_handoff_ring_watch(const void*, unsigned long long*);\n'
+                           'int rsx_draw_engine_native_image(const void*, void*);\n')
+        report = self.report_after(*options, *packet)
         self.assertTrue(report['lifted'].endswith('MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=1;'
                                                   'MAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET=1'))
-        self.assertEqual(report['sources'].split(';')[-2:], [
-            str(bridges / 'mag_render_main_submission.cpp'), str(bridges / 'mag_render_terminal_io.cpp')])
+        self.assertEqual(report['sources'].split(';')[-3:], [
+            str(bridges / 'mag_render_main_submission.cpp'), str(bridges / 'mag_render_terminal_io.cpp'),
+            str(bridges / 'mag_render_main_targets.cpp')])
         self.assertIn('MAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET requires MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN',
                       ' '.join(self.configure(*options, '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=OFF',
                                               '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET=ON',

@@ -22,6 +22,23 @@ struct MagRenderV212MainResult {
     uint32_t code, packet_reason, item, cohort_items, imports, draws;
     uint64_t handle, copied_bytes;
 };
+/* One plane of a guest surface by its runtime allocation identity (SurfaceKey in
+ * crates/mag-render-adapter-scene/src/v212_main_targets.rs): kind 0 colour, 1 depth; location
+ * 0 local, 1 main; the guest format code; the physical size (for depth, the least size the
+ * allocation must cover); aa_grid x | y << 8 for colour, 0 for depth. */
+struct MagRenderV212SurfaceKey {
+    uint32_t kind, location, offset, pitch, format, width, height, aa_grid;
+};
+/* What the host found for a key: the backend surface handle, the host image format, the
+ * allocation's size, the planes cleared since its allocation (COLOR1/DEPTH2/STENCIL4) and the
+ * generation it was borrowed at. */
+struct MagRenderV212ResolvedSurface {
+    uint32_t surface, format, width, height, cleared_planes, reserved;
+    uint64_t generation;
+};
+/* Finds and borrows the one allocation for key; 0, or a MAG_RENDER_V212_RESOLVE_* refusal. */
+using MagRenderV212SurfaceResolve = int32_t (*)(void* userdata, const MagRenderV212SurfaceKey* key,
+                                                MagRenderV212ResolvedSurface* out);
 /* Copies bytes guest bytes at address into out and returns 0, else nonzero. */
 using MagRenderV212GuestRead = int32_t (*)(void* userdata, uint32_t address, uint32_t bytes, uint8_t* out);
 /* Receives the packet's MagRenderScenePacketV3Desc, valid only during the call. */
@@ -29,6 +46,16 @@ using MagRenderV212PacketCommit = int32_t (*)(void* userdata, const void* desc);
 
 uint32_t mag_render_adapter_v212_main_prepare(const MagRenderV212MainInput*, MagRenderV212GuestRead, void*,
                                               MagRenderV212MainResult*);
+/* As prepare, with the host's surface resolver, called on this thread during the call only. */
+uint32_t mag_render_adapter_v212_main_prepare_with_surfaces(const MagRenderV212MainInput*, MagRenderV212GuestRead,
+                                                            void*, MagRenderV212SurfaceResolve, void*,
+                                                            MagRenderV212MainResult*);
+/* Writes up to capacity borrowed generations, in import order, and returns how many imports the
+ * packet has. */
+uint32_t mag_render_adapter_v212_main_import_generations(uint64_t handle, uint64_t* out, uint32_t capacity);
+/* Writes up to capacity surface-decline counts (reason code n + 1 at out[n]) and returns how many
+ * reasons there are. */
+uint32_t mag_render_adapter_v212_main_surface_declines(uint64_t* out, uint32_t capacity);
 /* Writes up to capacity imports (MagRenderMainImport records) and returns how many the packet has. */
 uint32_t mag_render_adapter_v212_main_imports(uint64_t handle, void* out, uint32_t capacity);
 /* Consumes the handle; calls commit once. Returns 0 when commit was called. */
@@ -48,5 +75,19 @@ constexpr uint32_t MAG_RENDER_V212_MAIN_PACKET_DECLINED = 32;
 constexpr uint32_t MAG_RENDER_V212_MAIN_CODES = 34;
 constexpr uint32_t MAG_RENDER_V212_MAIN_PACKET_REASONS = 32;
 
+/* Resolver refusals (ResolveRefusal): a malformed key; no allocation or more than one; an
+ * allocation that cannot be borrowed; the runtime busy; the allocation changed while it was
+ * resolved; a runtime failure. */
+constexpr int32_t MAG_RENDER_V212_RESOLVE_INVALID = -1;
+constexpr int32_t MAG_RENDER_V212_RESOLVE_ABSENT = -2;
+constexpr int32_t MAG_RENDER_V212_RESOLVE_UNBORROWABLE = -3;
+constexpr int32_t MAG_RENDER_V212_RESOLVE_BUSY = -4;
+constexpr int32_t MAG_RENDER_V212_RESOLVE_CHANGED = -5;
+constexpr int32_t MAG_RENDER_V212_RESOLVE_FAILED = -6;
+/* Surface decline reasons the host prints (SurfaceDeclineReason, codes 1 to 21). */
+constexpr uint32_t MAG_RENDER_V212_SURFACE_REASONS = 21;
+
 static_assert(sizeof(MagRenderV212MainInput) == 80, "matches V212MainInput");
+static_assert(sizeof(MagRenderV212SurfaceKey) == 32, "matches SurfaceKey");
+static_assert(sizeof(MagRenderV212ResolvedSurface) == 32, "matches ResolvedSurface");
 static_assert(sizeof(MagRenderV212MainResult) == 48, "matches V212MainResult");

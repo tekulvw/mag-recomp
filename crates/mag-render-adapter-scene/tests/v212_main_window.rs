@@ -1,10 +1,11 @@
 //! The retail 2.12 Main window over a generated guest image: the cohort copy from the root
 //! input, every named decline, the held copy's rules and the window's explicit inputs. Every
 //! byte is synthetic.
+use mag_render_adapter_scene::v212_main_targets::V212Surfaces;
 use mag_render_adapter_scene::v212_main_window::{
-    HeldCopy, PacketImport, UnqualifiedSurfaces, V212CopyBudgets, V212FrameInputs,
-    V212MainDeclineReason as D, V212MainIdentity, V212MainSubmission, build_v212_main,
-    check_imports, copy_cohort, layout as L, packet_reason_code, transform_slot,
+    HeldCopy, PacketImport, V212CopyBudgets, V212FrameInputs, V212MainDeclineReason as D,
+    V212MainIdentity, V212MainSubmission, build_v212_main, check_imports, copy_cohort, layout as L,
+    packet_reason_code, transform_slot,
 };
 use mag_render_behavior::guest::{GuestMemory, SourceError, SparseMemory};
 use mag_render_behavior::program_compilation::ProgramCompiler;
@@ -401,7 +402,7 @@ fn build(
         submission,
         &inputs,
         &budgets(),
-        &mut UnqualifiedSurfaces,
+        &mut V212Surfaces::retail_v212(None),
         &mut compiler,
         &mut store,
     )
@@ -520,8 +521,12 @@ mod ffi {
     use mag_render_adapter_scene::v212_main_ffi::{
         FLAG_SORT_COMPLETE, MAX_PACKETS, V212_MAIN_ABI, V212MainInput, V212MainResult, code,
         keep_packet, kept_packets, mag_render_adapter_v212_main_commit,
-        mag_render_adapter_v212_main_imports, mag_render_adapter_v212_main_prepare,
-        mag_render_adapter_v212_main_release,
+        mag_render_adapter_v212_main_import_generations, mag_render_adapter_v212_main_imports,
+        mag_render_adapter_v212_main_prepare, mag_render_adapter_v212_main_prepare_with_surfaces,
+        mag_render_adapter_v212_main_release, mag_render_adapter_v212_main_surface_declines,
+    };
+    use mag_render_adapter_scene::v212_main_targets::{
+        ResolvedSurface, SurfaceDeclineReason, SurfaceKey,
     };
     use mag_render_adapter_scene::v212_main_window::V212MainPacket;
     use std::sync::Mutex;
@@ -590,6 +595,7 @@ mod ffi {
         builder.add_image(OwnedImage::attachment(1, 4, 4));
         V212MainPacket {
             builder,
+            generations: vec![0; imports.len()],
             imports,
             items: 0,
             draws: 0,
@@ -652,6 +658,102 @@ mod ffi {
                 unsafe { mag_render_adapter_v212_main_prepare(record, reader, userdata, &mut out) };
             assert_eq!(status, code::INPUT);
         }
+    }
+
+    unsafe extern "C" fn resolve(
+        userdata: *mut c_void,
+        _: *const SurfaceKey,
+        _: *mut ResolvedSurface,
+    ) -> i32 {
+        // SAFETY: the tests pass a live counter.
+        let calls = unsafe { &*userdata.cast::<Cell<u32>>() };
+        calls.set(calls.get() + 1);
+        -2
+    }
+
+    #[test]
+    fn a_window_with_a_resolver_declines_as_before_until_it_reaches_its_targets() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        mag_render_adapter_core::runtime::enable();
+        let mut image = Image::new();
+        let mut out = V212MainResult::default();
+        let userdata = (&mut image.memory as *mut SparseMemory).cast::<c_void>();
+        let calls = Cell::new(0u32);
+        let counter = (&calls as *const Cell<u32>).cast_mut().cast::<c_void>();
+        let status = unsafe {
+            mag_render_adapter_v212_main_prepare_with_surfaces(
+                &input(),
+                Some(read_image),
+                userdata,
+                Some(resolve),
+                counter,
+                &mut out,
+            )
+        };
+        // The setup record is still not established on 2.12, so the targets are never asked.
+        assert_eq!(status, D::SetupRecordUnqualified.code());
+        assert_eq!((out.handle, calls.get()), (0, 0));
+        let status = unsafe {
+            mag_render_adapter_v212_main_prepare_with_surfaces(
+                std::ptr::null(),
+                Some(read_image),
+                userdata,
+                Some(resolve),
+                counter,
+                &mut out,
+            )
+        };
+        assert_eq!(status, code::INPUT);
+
+        // The decline counters list every reason, by code.
+        let mut counts = [u64::MAX; 32];
+        let reasons =
+            unsafe { mag_render_adapter_v212_main_surface_declines(counts.as_mut_ptr(), 32) };
+        assert_eq!(reasons as usize, SurfaceDeclineReason::ALL.len());
+        assert!(
+            counts[..reasons as usize]
+                .iter()
+                .all(|&count| count != u64::MAX)
+        );
+        assert_eq!(counts[reasons as usize], u64::MAX);
+        assert_eq!(
+            unsafe { mag_render_adapter_v212_main_surface_declines(std::ptr::null_mut(), 0) },
+            reasons
+        );
+    }
+
+    #[test]
+    fn import_generations_follow_the_imports() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        mag_render_adapter_core::runtime::enable();
+        let import = |image, surface| PacketImport {
+            image,
+            required_planes: 1,
+            source_key: 9 + u64::from(image),
+            surface,
+            reserved: 0,
+        };
+        let mut kept = packet(vec![import(0, 4)]);
+        kept.builder.add_image(OwnedImage::attachment(15, 4, 4));
+        kept.imports.push(import(1, 5));
+        kept.generations = vec![1004, 1005];
+        let handle = keep_packet(kept).unwrap();
+        let mut generations = [0u64; 3];
+        let count = unsafe {
+            mag_render_adapter_v212_main_import_generations(handle, generations.as_mut_ptr(), 3)
+        };
+        assert_eq!((count, generations), (2, [1004, 1005, 0]));
+        let mut one = [0u64; 1];
+        assert_eq!(
+            unsafe { mag_render_adapter_v212_main_import_generations(handle, one.as_mut_ptr(), 1) },
+            2
+        );
+        assert_eq!(one, [1004]);
+        assert_eq!(mag_render_adapter_v212_main_release(handle), 1);
+        assert_eq!(
+            unsafe { mag_render_adapter_v212_main_import_generations(handle, one.as_mut_ptr(), 1) },
+            0
+        );
     }
 
     #[test]

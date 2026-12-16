@@ -20,7 +20,9 @@
  *
  * With MAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET as well, the owned path first
  * copies Main's sources and plans its packet (the 2.12 Main window,
- * mag_render_v212_main.h), reserves the position with the packet's imports, and
+ * mag_render_v212_main.h), binding its targets by surface key through the
+ * surface resolver (mag_render_main_targets.h), reserves the position with the
+ * packet's imports at the generations they were resolved at, and
  * commits the packet when the ring watch reports arrival. Any decline or
  * failure before the commit leaves the empty Main above unchanged: the position
  * is declined, the submission still owned. Nothing is replayed after a commit.

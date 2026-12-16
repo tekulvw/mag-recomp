@@ -37,6 +37,7 @@
 #if !(defined(MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN) && MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN)
 #error "MAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET requires MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN"
 #endif
+#include "mag_render_main_targets.h"
 #define MAG_MAIN_PACKET 1
 #else
 #define MAG_MAIN_PACKET 0
@@ -119,6 +120,11 @@ void trace_locked() noexcept {
                  s.packets_prepared, s.packets_declined, codes, reasons, s.last_packet_code, s.last_packet_reason,
                  s.last_cohort_items, s.import_reserve_refused, s.packets_released, s.commits, s.commit_refused,
                  s.commit_indeterminate, s.commit_failed, s.commit_lost, s.last_commit_status);
+    // Surface declines by reason (mag_render_v212_main.h), as code:count.
+    uint64_t surfaces[MAG_RENDER_V212_SURFACE_REASONS + 1] = {};
+    const uint32_t known = mag_render_adapter_v212_main_surface_declines(surfaces + 1, MAG_RENDER_V212_SURFACE_REASONS);
+    list(codes, sizeof codes, surfaces, (known < MAG_RENDER_V212_SURFACE_REASONS ? known : MAG_RENDER_V212_SURFACE_REASONS) + 1);
+    std::fprintf(stderr, "[mag-render-main-surfaces] declines=%s\n", codes);
 #endif
 }
 bool decline(uint64_t& reason) noexcept {
@@ -293,10 +299,11 @@ int32_t read_guest(void*, uint32_t address, uint32_t bytes, uint8_t* out) {
     return 0;
 }
 uint32_t low_word(uint64_t value) noexcept { return value <= UINT32_MAX ? uint32_t(value) : 0; }
-/* Copies Main's sources and plans its packet. Returns the packet's handle with
- * its imports, or 0 after counting why not. */
+/* Copies Main's sources and plans its packet, binding its targets through the
+ * surface resolver under the owner's lifetime. Returns the packet's handle with
+ * its imports and their borrowed generations, or 0 after counting why not. */
 uint64_t prepare_packet(ppu_context* ctx, uint64_t vm, uint64_t source, uint32_t user,
-                        std::vector<MagRenderMainImport>& imports) noexcept {
+                        std::vector<MagRenderMainImport>& imports, std::vector<uint64_t>& generations) noexcept {
     MagRenderV212MainInput input{};
     input.abi_version = MAG_RENDER_V212_MAIN_ABI;
     input.struct_bytes = sizeof input;
@@ -315,18 +322,26 @@ uint64_t prepare_packet(ppu_context* ctx, uint64_t vm, uint64_t source, uint32_t
     input.execution_update = 0;
     input.publication = source;
     MagRenderV212MainResult result{};
-    uint32_t code = mag_render_adapter_v212_main_prepare(&input, read_guest, nullptr, &result);
+    // Without a host lifetime the window gets no resolver, and its targets decline.
+    MagRenderMainSurfaceResolver resolver{&mag_render_main_surface_ops(), owner.host_lifetime()};
+    uint32_t code = mag_render_adapter_v212_main_prepare_with_surfaces(
+        &input, read_guest, nullptr, resolver.owner_lifetime ? mag_render_main_resolve_surface : nullptr, &resolver,
+        &result);
     uint64_t packet = code ? 0 : result.handle;
     if (packet && result.imports) {
         try {
             imports.resize(result.imports);
+            generations.resize(result.imports);
         } catch (...) {
             imports.clear();
         }
-        if (imports.size() != result.imports ||
-            mag_render_adapter_v212_main_imports(packet, imports.data(), result.imports) != result.imports) {
+        if (imports.size() != result.imports || generations.size() != result.imports ||
+            mag_render_adapter_v212_main_imports(packet, imports.data(), result.imports) != result.imports ||
+            mag_render_adapter_v212_main_import_generations(packet, generations.data(), result.imports) !=
+                result.imports) {
             (void)mag_render_adapter_v212_main_release(packet);
             imports.clear();
+            generations.clear();
             packet = 0;
             code = MAG_RENDER_V212_MAIN_CODES - 1;
         }
@@ -368,10 +383,12 @@ bool own(ppu_context* ctx, uint32_t job, uint32_t user, const uint8_t (&block)[0
         // The packet's position is reserved with its imports. A refusal leaves the
         // empty Main: a position-only reservation, as without a packet.
         std::vector<MagRenderMainImport> imports;
-        packet = prepare_packet(ctx, vm, source, user, imports);
+        std::vector<uint64_t> generations;
+        packet = prepare_packet(ctx, vm, source, user, imports, generations);
         if (packet) {
             const MagRenderMainOutcome reserved =
-                owner.reserve(imports.empty() ? nullptr : imports.data(), uint32_t(imports.size()), &ticket);
+                owner.reserve(imports.empty() ? nullptr : imports.data(), uint32_t(imports.size()), &ticket, nullptr,
+                              generations.empty() ? nullptr : generations.data());
             if (reserved.status != MagRenderMainStatus::Ok) {
                 (void)mag_render_adapter_v212_main_release(packet);
                 packet = ticket = 0;

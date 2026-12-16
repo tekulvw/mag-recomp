@@ -22,6 +22,8 @@ with its own evidence.
   registers holding camera, bucket and pass, the corner block and the producer sources are still
   unqualified, so the 2.12 Main and Depth captures still decline. The update-loop bridge binds no
   guest identity.
+- **Surfaces.** The 2.12 Main window binds the game's Main colour and depth targets, and
+  render-target textures, as imports by surface key ("Surface identities").
 - **Lab only.** `cmake/MagRetailTarget.cmake` refuses the frontend and the adapter on 2.12 unless the
   lab option `MAG_V212_RENDER_ADAPTER_LAB` is on (see "Lab build"). Only an installer lab build from a
   lab kit sets it, never a release, and nothing changes for players.
@@ -311,12 +313,16 @@ most 64 lines.
 adds the packet to the owned path. Before step 1, on the PPU thread, inside the held submission:
 
 1. **Prepare.** It copies Main's sources and plans the packet ("The 2.12 Main window"), through
-   `mag_render_adapter_v212_main_prepare`. The guest reader copies only from inside the guest. The
-   host passes the user block, r25 (marker base) and r19 (pass record). It leaves
-   `FLAG_SORT_COMPLETE` clear, because the host cannot wait for Main's sort jobs yet.
-2. **Reserve.** A prepared packet's position is reserved with its imports (`borrow_image` by
-   surface key). If that is refused, the packet is dropped and the position is reserved
-   position-only, as in the empty Main.
+   `mag_render_adapter_v212_main_prepare_with_surfaces`. The guest reader copies only from inside
+   the guest. The host passes the user block, r25 (marker base) and r19 (pass record), and the
+   surface resolver under the worker owner's host lifetime ("Surface identities"; none while the
+   owner has no lifetime, and then the targets decline). It leaves `FLAG_SORT_COMPLETE` clear,
+   because the host cannot wait for Main's sort jobs yet.
+2. **Reserve.** A prepared packet's position is reserved with its imports: each surface the
+   window resolved ("Surface identities") is borrowed again by its backend handle, and the
+   reservation refuses one borrowed at another generation than the window resolved it at. If
+   that is refused, the packet is dropped and the position is reserved position-only, as in the
+   empty Main.
 3. **Terminal.** The terminal runs as before, and the slot carries the packet's handle.
 4. **Commit.** On the command consumer, an *arrived* report hands the packet to the owner's
    commit, once: the handle is consumed. Every other report declines the position and drops the
@@ -338,6 +344,9 @@ With the seam trace, each counter line is followed by a `[mag-render-main-packet
 | `last=code/reason`, `items` | the last preparation's code and builder reason, and its copied cohort's size (4294967295: not reached) |
 | `import_reserve_refused`, `released` | imported reservations refused; packets dropped uncommitted |
 | `commits`, `commit_refused`, `commit_indeterminate`, `commit_failed`, `commit_lost`, `commit_status` | commit outcomes on arrival, and the last owner status |
+
+A third line, `[mag-render-main-surfaces] declines=code:count,…`, gives the surface declines so
+far by `SurfaceDeclineReason` code ("Surface identities", "Declines").
 
 ### PC run recipe
 
@@ -382,6 +391,9 @@ Collect from each run:
   shows the next writer got a valid writer state after an owned Main;
 - in arm C, the `[mag-render-main-packet]` lines: the `codes` and `items` distribution, and the
   frame-time cost of the copy against arm B (it runs on the PPU thread inside the submission).
+  The `[mag-render-main-surfaces]` lines stay empty until a window reaches its targets (after the
+  setup record, the inherited state and the sort completion are established); then they show
+  which surface keys resolve.
   The `[mag-render-seam]` `callee-saved` records at `0x001AD8BC` under the Main root show r19 and
   r25 for Main's own submissions.
 
@@ -462,11 +474,12 @@ adding up to the total, or a total over a list's capacity), `Lists`, `ItemRecord
 | Setup record | `SetupRecordUnqualified` | on v1.0 it is Main's user block; the 2.12 user block carries the ring fields at the offsets the v1.0 fields used |
 | Producer inputs | `ProducerLayoutUnqualified` | the producer readers use v1.0 TOC displacements |
 | Inherited pipeline state and texture units | `InheritedStateUnavailable` | the state at Main's reserved position is not known at the submission |
-| Surfaces (Main colour and depth, textures) | `Packet` with the builder's `Target` | `UnqualifiedSurfaces` declines every bind until the 2.12 surface identity, for `borrow_image` by surface key, is established |
+| Item texture sources | `Packet` with the builder's `TexturedMaterial` | the guest records an item's texture bindings come from are outside `material-sources.md` and not located on 2.12, so the targets supply none, and every item that samples a texture unit declines ("Surface identities") |
 
 So on 2.12 every window that copies its cohort declines at `SortUnconfirmed` until these are
-established. The planned packet, its imports and the commit are exercised by the synthetic tests
-(`crates/mag-render-adapter-scene/tests/v212_main_window.rs`).
+established. The surfaces are established ("Surface identities"). The planned packet, its imports
+and the commit are exercised by the synthetic tests
+(`crates/mag-render-adapter-scene/tests/v212_main_window.rs`, `v212_main_targets.rs`).
 
 ### Codes
 
@@ -476,6 +489,121 @@ established. The planned packet, its imports and the commit are exercised by the
 match the packet's images) and `Packet` 32. `packet_reason_code` numbers `MainDeclineReason` from 1
 in declaration order. The C ABI uses 1 (switch off), 2 (input), 3 (panic), 4 (too many packets kept)
 and 5 (unknown handle).
+
+## Surface identities
+
+An owned Main packet draws into the game's real Main colour and depth targets and samples real
+render targets. It never creates one: each is an existing runtime allocation, found by its
+*surface key* and imported. `crates/mag-render-adapter-scene/src/v212_main_targets.rs`
+(`V212Surfaces`, the window's `MainTargets`) forms the keys and binds the targets;
+`src/render_adapter/mag_render_main_targets.cpp` resolves a key on the host. Identities and
+interface facts only.
+
+### The surface key
+
+| Fact | Evidence |
+|---|---|
+| A surface key names one plane: colour or depth, its RSX location (0 local, 1 main), offset, pitch, guest format code and physical size (the record's size times its sample grid), and for colour the sample grid (`x \| y << 8`) | the pinned runtime's explicit image lookup (`rsx_draw_engine_native_image` in `libs/video/rsx_native_handoff.h`) takes exactly these fields and matches only an existing allocation with all of them, never the current target and never a created one; 0 means none or more than one |
+| The runtime keeps a colour allocation per (location, offset), with its pitch, sample grid, size and backend format | the runtime's surface table; the lookup compares each field. A colour allocation's size is the clip the guest set, times the grid |
+| The runtime keeps a depth allocation per (location, offset), with the pitch and depth format of its last write, sized to cover its canvas | the runtime's depth table; a new depth allocation is the larger of the clip and the canvas, and it grows, never shrinks. So a depth key is looked up at the record's physical size and then at that size grown to the canvas (`rsx_draw_engine_native_canvas`) |
+| A key resolves to a backend handle, which `borrow_image` borrows | `rsx_vulkan_backend_borrow_image` (Windows runs 2.12 on Vulkan) takes the handle and accepts only colour and depth targets with one mip, one layer and one sample, in RGBA8, BGRA8, RGBA16F, RGBA32F, R32F, D32F, D24S8 or D32S8. The runtime's texture cache cannot be borrowed |
+| Guest colour formats map to host formats: 8 (A8R8G8B8) to RGBA8 (packet format 1), 11 to RGBA16F (11), 12 to RGBA32F (12), 13 to R32F (13) | the runtime's surface format rule. The packet image takes the borrowed format and must equal this mapping |
+| A depth plane's host format is the device's one depth format (D32S8 when supported, else D24S8, else D32F) | the Vulkan backend picks it once per device. The packet's depth image takes the borrowed format. A Z24S8 record needs a stencil plane, so D32F declines it |
+| The packet image of an import must have the host image's format and size | the native scene validator compares them at the commit |
+| Planes count as initialized only when fully cleared since the allocation was made | the runtime's `queued_clear_planes` (colour 1, depth 2, stencil 4), which the owner's plane check and the commit read |
+
+**Resolution.** Under the consumer lease, the host looks the key up, borrows the handle under the
+worker owner's host lifetime, and looks the key up again. It refuses unless the second lookup
+names the same handle and the borrowed image has the allocation's size. The lease makes the three
+one step where the runtime's lease is active; the second lookup covers runtimes where it is a
+no-op. The answer is the handle, the host format and size, the cleared planes and the borrowed
+generation. The window asks once per key and update.
+
+**Reservation.** Each import names its packet image, the planes the packet loads or samples
+through it (`required_planes`), an opaque source key (a digest of the surface key) and the
+handle. The owner borrows the handle again at the reservation and refuses it if its generation
+differs from the one the window resolved, so the position never binds another allocation. The
+commit validates the generation and the planes once more.
+
+### The 2.12 surface table
+
+| Fact | 2.12 | Evidence |
+|---|---|---|
+| Surface record table | renderer `+0x2C10`, eight 84-byte records, role `r` and index `i` at `0xA8·r + 0x54·i` (v1.0's) | lift: the surface-set function `0x001AED48` is called with renderer `+0x2C10 + 0xA8·role + 0x54·index` from `0x001AEE6C` (call returning to `0x001AEF20`) and `0x001B2374` (returning to `0x001B2550`). The 2.12 producer layout in review (#523) also finds the renderer offsets unchanged |
+| Record fields | v1.0's (`main-producer-inputs.md`, "Surface record") | lift: the surface-set function reads the clip words' width and height (`+0x04`, `+0x08`) and the anti-aliasing field of the format word (`+0x0C` bits 12 to 15), then hands the record to the GCM surface writer `0x0077CA68` (through the stub `0x00B7FAD4`), which reads every word from `+0x04` to `+0x50` into one block of surface methods |
+| Current surface and index | the record at renderer `+0x2FB8`, its index at `+0x2FB0` (−1 when set without one), its role at `+0x2FB4` | lift: the surface-set function stores the record at `+0x2FB8` and −1 at `+0x2FB0`; the table callers then store the index and role. At the flush submission the flush chunk `0x001AC8C4` reads the current record (getter `0x001AE3DC`) and its anti-aliasing mode, and tests the current index against −1 |
+
+`V212Surfaces::retail_v212` takes the table offset as an explicit input
+(`RETAIL_V212_SURFACE_TABLE`), and `bind` checks that every table record the producer inputs read
+is at `renderer + 0x2C10 + 84·position`. A table anywhere else declines (`TableLocation`).
+
+### Main's targets
+
+- **Selection.** The packet builder's Main target is `select(k, 1)` over the table
+  (`main-producer-inputs.md`, "Surface selection"). The targets bind it only if it is a record of
+  the table. Its colour plane is colour A of the record (offset `+0x20`, pitch `+0x10`, DMA
+  `+0x30`, format bits 0 to 4 of `+0x0C`); its depth plane is the record's depth (offset `+0x40`,
+  pitch `+0x44`, DMA `+0x48`, format bits 5 to 7). DMA `0xFEED0000` is local memory (key
+  location 0) and `0xFEED0001` main memory (1). The target index `k` is still a window input
+  (`V212FrameInputs::target_index`, 0 from the host): it is an invocation value on v1.0 too
+  ("Open questions" of that document).
+- **Binding.** Main's record must bind completely: its colour, and its depth (with stencil for
+  Z24S8) when the record has one. Every other table record is bound when all its planes resolve,
+  and left unbound, by name, otherwise; a producer that needs an unbound record then declines in
+  the builder. Every attachment loads (`LoadOp::Load`). A binding's depth and stencil count as
+  initialized when the allocation's planes were cleared. One packet image stands for one key,
+  however many records share it. The colour image is the packet's output image.
+- **Imports.** Every bound image is imported. Its required planes are the planes a pass loads
+  (colour, depth, stencil) or a draw samples. If one of them has not been cleared since the
+  allocation was made, the window declines (`Imports`, surface reason `Uninitialised`) rather than
+  have the reservation refuse it.
+
+### Textures
+
+- **Render-target textures** import. A descriptor that names a render target of the table, by
+  the colour association of `main-producer-inputs.md` ("Descriptor-to-surface association") over
+  the table's records, imports that record's colour plane through the same key: the attachment's
+  own image when the same plane is bound. Formats `0x85`, `0x9A`, `0x9B` and `0x9C`, one 2D mip.
+- **Asset textures** do not import: the runtime keeps them in its texture cache, which has no
+  borrow (`NotARenderTarget`). Depth descriptors never reach the lookup (the builder classifies
+  them first).
+- **Item texture sources** are not supplied, as before, so no material texture reaches the lookup
+  yet ("Not established: named declines").
+
+### Declines
+
+`SurfaceDeclineReason` codes, from 1: `NoResolver`, `TableLocation`, `MainOutsideTable`, `Origin`
+(a nonzero x or y origin), `ColourFormat`, `DepthFormat`, `AntiAliasing`, `Location` (a DMA that is
+neither local nor main), `Size`, `InvalidKey`, `Absent` (no allocation, or more than one),
+`Unborrowable`, `Busy`, `Changed` (the allocation changed while it was resolved), `Failed`,
+`FormatMismatch`, `NoStencil`, `SizeMismatch`, `Uninitialised`, `Association` (a texture's colour
+association failed), `NotARenderTarget` (21). In the window, a Main decline is `Packet` with the
+builder's `Target`; a texture's is the builder's `TextureImageUnavailable` once a draw samples it;
+`Uninitialised` is `Imports`. Every decline is counted by reason (`[mag-render-main-surfaces]`).
+
+### Assumptions a PC run could overturn
+
+1. **The 2.12 table and records are v1.0's.** Static evidence only. Overturned: `TableLocation`,
+   or keys that never resolve (`Absent`) while the game renders normally.
+2. **Main's colour allocation has exactly the record's physical size.** The runtime reuses a
+   larger allocation with the same pitch and grid, so a Main target first bound at a larger clip
+   has no exact key. Overturned: Main's colour declines `Absent` (`Packet`/`Target`).
+3. **Main's depth allocation has the record's size or its canvas-covering size.** A depth
+   allocation that grew past both has no key the host tries. Overturned: Main's depth declines
+   `Absent`.
+4. **A8R8G8B8 targets are the only 8-bit-per-channel targets at their storage.** The runtime keeps
+   every non-float guest colour format as RGBA8, so a format-8 key also matches a target the guest
+   set with another 32-bit format at the same storage; two such allocations decline as `Absent`.
+5. **Main's planes are fully cleared at least once after allocation.** The runtime counts only
+   full clears as initialization. Overturned: every window that reaches its targets declines with
+   `Uninitialised`, and the import contract needs another initialization witness.
+6. **Resolution at the submission is cheap.** About six lookups and borrows per update, on the
+   PPU thread, each under the consumer lease. Overturned: arm C slower than arm B once windows
+   reach their targets.
+7. **An allocation keeps its generation from the submission to its arrival.** One recreated in
+   between fails the commit as stale, and the position is declined as an empty Main.
+8. **Resolving from the PPU thread is safe.** The lookup and the borrow each take the runtime's
+   owner gate. Overturned: `Busy` or `Changed` declines in steady state.
 
 ## Next steps
 

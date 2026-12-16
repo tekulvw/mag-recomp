@@ -100,7 +100,8 @@ MagRenderMainOutcome MagRenderMainOwner::create(uint64_t vm, uint32_t max_draws,
 }
 
 MagRenderMainOutcome MagRenderMainOwner::reserve(const MagRenderMainImport* imports, uint32_t count_in, uint64_t* ticket,
-                                                 MagRenderClientReceipt* receipt) noexcept {
+                                                 MagRenderClientReceipt* receipt,
+                                                 const uint64_t* generations) noexcept {
     if (!mag_render_hooks_enabled()) return outcome(MagRenderMainStatus::SwitchOff);
     if (!ticket || (count_in && !imports) || count_in > kMaxImports) return outcome(MagRenderMainStatus::Invalid);
     *ticket = 0;
@@ -124,7 +125,9 @@ MagRenderMainOutcome MagRenderMainOwner::reserve(const MagRenderMainImport* impo
             MagRenderHostImage image{};
             image.abi_version = MAG_RENDER_HOST_IMAGE_ABI;
             image.struct_size = sizeof image;
-            const int status = mag_render_frontend_borrow_image(lifetime, import.surface, &image);
+            int status = mag_render_frontend_borrow_image(lifetime, import.surface, &image);
+            // Not the allocation the caller resolved: refused as stale.
+            if (!status && generations && generations[i] && image.resource_generation != generations[i]) status = -3;
             if (status) {
                 std::lock_guard lock(state_);
                 count(stats_.image_borrow_failed);
@@ -459,6 +462,15 @@ uint32_t MagRenderMainOwner::take_completions(MagRenderMainCompletion* out, uint
             completions_.pop_front();
         }
         return taken;
+    } catch (...) {
+        return 0;
+    }
+}
+
+uint64_t MagRenderMainOwner::host_lifetime() const noexcept {
+    try {
+        std::lock_guard lock(state_);
+        return owner_held_ && !stats_.ended && !ending_ ? owner_.base.lifetime : 0;
     } catch (...) {
         return 0;
     }
