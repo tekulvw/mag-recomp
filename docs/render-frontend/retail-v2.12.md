@@ -529,7 +529,11 @@ The owned arms (B and C) need two switches that are read once, before the owned 
   queue order, read when the worker's device is created, using the runtime's queue order (which
   needs the native owner). Without it every position reservation is unsupported: `reserve=` rises
   with last status 12 (`Refused`), `owner_detail=-2` and `owned=0`, and every Main runs the
-  original submit. Metal reserves positions without a switch.
+  original submit. Metal reserves positions without a switch. The empty Main reserves its position
+  before any import is known (a position-only reservation); the Vulkan backend supports that since
+  this change, and validates a later commit's imports under a short owner lease of their own. When
+  the switch is set, each native device prints once
+  `[mag native vulkan] reserved queue order on|unavailable: provider=linked|unresolved status=… lifetime=…`.
 
 A build with `MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=ON` sets both itself, before `main()`, when the
 run sets `MAG_RENDER_MAIN_CUTOVER=1` and the variable is absent
