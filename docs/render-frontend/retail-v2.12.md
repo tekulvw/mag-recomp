@@ -559,7 +559,7 @@ codes show which one failed:
    `ItemBases` (20).
 3. **The marker block's per-shard layout is v1.0's** (sixteen group counts, the total at `+64`),
    and Main's block index is 0. Overturned: `MarkerBlock` (21) or `Cohort` (25).
-4. **Item indices start at list `+0x10`,** and the population is the marker block's total.
+4. **Item indices start at the list's first byte,** and the population is the marker block's total.
    Overturned: `ItemRecords` (23) or `Cohort` (25: group population or order).
 5. **The transform slot rule and the in-shard key order are v1.0's.** Overturned: `Transforms`
    (24) or `Cohort` (25).
@@ -654,7 +654,7 @@ Identities and offsets only. "Lift" is a static reading of the 2.12 lift of the 
 | Command list | user block − `0x50` (ten 8-byte commands) | recordings: Main's user block starts at command `+80` |
 | Cohort input record | the word at command `+0x1C`; 80 bytes | recordings |
 | Shard lists | record `+0x10 + 16k`: list address, then `16k` and `0x1000` (the delivery's placement and length) | recordings; lift: the chunk adds the four list deliveries of `0x1000` bytes each |
-| Item indices | u16 from list `+0x10` on, at most `(0x1000 − 0x10) / 2` per list | recordings: the run reads its list from `+0x10` |
+| Item indices | u16 from the list's first byte on, at most `0x1000 / 2` per list | recordings: the job manager delivers each list's first 16 bytes (its first eight indices) with the job, and the run reads the rest from `+0x10` on; the 48 recorded Main runs fetched 1,528 item records that none of their own list reads names ([behavior/material-flush-job-v212.md](behavior/material-flush-job-v212.md), "Lists"). Until this correction the window read from `+0x10` and dropped each shard's first eight items |
 | Marker base | r25 at the submission | qualified ("Guest data the adapter reads") |
 | Main's marker block | marker base `+0x2FB0`, 4 × 80 bytes: per shard, sixteen u32 group counts and the shard's total at `+64` | lift: the chunk hands the job `0x140` bytes from marker base `+0x2FB0 + 0x140 ×` its block index, and the Main root passes index 0; the layout inside is v1.0's (`marker_block`, 80 bytes per shard, in `mag_render_cohort_bridge.cpp`) |
 | Pass record | r19 at the submission; an `0x2F0`-byte record at marker base `+0xB0 + 0x2F0 × n`, n < 15 | lift: the chunk takes the next record of that array, keeps it in r19 up to the submit call and hands the job its `0x2F0` bytes; trace: r19 at the Depth submission was marker base `+0xB0` |

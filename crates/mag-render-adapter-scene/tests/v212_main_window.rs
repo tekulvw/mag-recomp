@@ -104,10 +104,8 @@ impl Image {
         let mut fill = [0u32; 4];
         for (n, &(shard, index, group, order, transform)) in COHORT.iter().enumerate() {
             counts[shard as usize][group as usize] += 1;
-            image.half(
-                list(shard) + L::LIST_FIRST_INDEX + 2 * fill[shard as usize],
-                index,
-            );
+            // A list holds its indices from its first byte on.
+            image.half(list(shard) + 2 * fill[shard as usize], index);
             fill[shard as usize] += 1;
             let item = ITEMS + L::ITEM_BYTES * u32::from(index);
             image.zero(item, L::ITEM_BYTES);
@@ -171,6 +169,9 @@ fn the_cohort_is_copied_from_the_root_input() {
     assert_eq!((cohort.pass, cohort.camera), (PASS, u32::from(CAMERA)));
     assert_eq!(cohort.lists, [list(0), list(1), list(2), list(3)]);
     assert_eq!(cohort.populations, [3, 2, 0, 1]);
+    // The indices start at each list's first byte: the eight the job manager delivers with the
+    // job are items too.
+    assert_eq!((L::LIST_FIRST_INDEX, L::LIST_CAPACITY), (0, 2048));
     let header = cohort.cohort.header();
     assert_eq!(
         (
@@ -260,15 +261,15 @@ fn every_inconsistent_source_declines_by_name() {
     image.word(RECORD + L::SHARD_ENTRIES + 16 * 3, 0x0FF0_0000);
     cases.push((D::Lists, image, SUBMISSION));
     let mut image = base();
-    image.half(list(3) + L::LIST_FIRST_INDEX, 0x7000);
+    image.half(list(3), 0x7000);
     cases.push((D::ItemRecords, image, SUBMISSION));
     let mut image = base();
     image.half(ITEMS + L::ITEM_BYTES * 12 + 0x1C, 0x7000);
     cases.push((D::Transforms, image, SUBMISSION));
     // Two items of one shard out of key order.
     let mut image = base();
-    image.half(list(0) + L::LIST_FIRST_INDEX, 9);
-    image.half(list(0) + L::LIST_FIRST_INDEX + 2, 4);
+    image.half(list(0), 9);
+    image.half(list(0) + 2, 4);
     cases.push((D::Cohort, image, SUBMISSION));
     // An item whose group the marker block does not count.
     let mut image = base();

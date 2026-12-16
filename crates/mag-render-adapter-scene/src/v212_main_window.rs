@@ -60,8 +60,10 @@ pub mod layout {
     pub const SHARD_ENTRY_BYTES: u32 = 0x10;
     /// Bytes delivered from each shard list.
     pub const LIST_BYTES: u32 = 0x1000;
-    /// Where a list's 16-bit item indices begin.
-    pub const LIST_FIRST_INDEX: u32 = 0x10;
+    /// Where a list's 16-bit item indices begin: its first byte. (The job manager delivers a
+    /// list's first 16 bytes, its first eight indices, with the job, and the run reads the rest
+    /// from `+0x10` on; both are indices.)
+    pub const LIST_FIRST_INDEX: u32 = 0;
     /// The most item indices one list can hold.
     pub const LIST_CAPACITY: u32 = (LIST_BYTES - LIST_FIRST_INDEX) / 2;
     /// Main's cohort marker block, from the marker base. Its block index is 0.
