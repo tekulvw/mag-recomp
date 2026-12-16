@@ -118,7 +118,7 @@ Every output of a skipped job has a consumer, and each must be satisfied:
 | Progress semaphore `0x480` (ring offset and 2-bit generation), shared by every run | RSX waits and ring-space readers | written by the terminal with the recorded generation rule |
 | Draws, from the flush job and its children | the pass's render targets, which later passes read | the native packet, drawn into the same targets (imported surface images) at the reserved position |
 | Child jobs (material binding, Edge geometry), created into a shared 1,024-slot descriptor pool and job list that later runs of the update continue | the pool and job-list position read by later runs | not created; an owned pass adds no children, so the pool count and list position carry over unchanged to later runs |
-| Reports: DepthNormal's per-item report clears and reports and its final report pair; Main's final report pair | the game's visibility next update, and readers of the final pair | native occlusion queries for DepthNormal, with results written where the original reports land once the GPU completes; Main's final pair written by its terminal. Until native queries exist, DepthNormal is not owned. |
+| Reports: DepthNormal's per-item report clears and reports and its final report pair; Main's final report pair | the game's visibility next update, and readers of the final pair | native occlusion queries for DepthNormal, with results written where the original reports land once the GPU completes; Main's final pair written by its terminal. The native queries exist (packet ABI4, see [../../render-frontend.md](../../render-frontend.md#full-scene-transport-and-native-resources)) but are not wired to DepthNormal's reports yet, so DepthNormal is not owned. |
 | Main's two end-of-run counters and DepthNormal's update of its job-chain record (root input `+0x48`) | readers not yet identified | reproduced exactly by the terminal writer; their readers are identified before the pass is owned in a player build |
 | Terminal render state | the original passes after it | written by the terminal ([main-finish.md](../behavior/main-finish.md)) |
 | Job completion | the PPU's waits on the pass (barriers, joins, job return to the pool) | "Completion and waits" below |
@@ -246,7 +246,14 @@ A stage becomes a lab default only after its exit holds, and a player default on
 5. **The host terminal.** A 2.12 stream terminal writer from the recorded contract, over the host
    terminal I/O table (#499) built into the adapter, with the ring watch's *arrived* report
    committing the reserved position ("The ring position").
-6. **Native occlusion reports** for DepthNormal.
+6. **Native occlusion reports** for DepthNormal. The native half is done: ABI4 packets bracket
+   draw ranges with queries, Metal, Vulkan and D3D12 count them on the GPU, the counts arrive with the
+   terminal receipt, and `mag_render::occlusion::write_rsx_report` formats the RSX report record. Still
+   to do:
+   - bracket each item's draws and the final pair in the DepthNormal packet;
+   - write the counts at the root input's report offsets once the receipt is terminal;
+   - on Vulkan, have the SDK owner report `occlusionQueryPrecise`
+     (`MAG_RENDER_HOST_FEATURE_OCCLUSION_PRECISE`); until it does, precise queries are refused there.
 7. **Removal accounting events.**
 
 ## Evidence needed from 2.12

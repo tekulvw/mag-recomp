@@ -306,6 +306,19 @@ but not enabled refuses precise queries. `mag_render::occlusion::write_rsx_repor
 as the public 16-byte RSX report record through a caller-supplied writer. Nothing connects any of
 this to the game yet.
 
+The backends:
+- **Metal** counts each range in a per-pass visibility result buffer, in counting mode.
+- **Vulkan** uses an occlusion query pool per submission slot and copies the results with
+  `vkCmdCopyQueryPoolResults` after the passes.
+- **D3D12** uses an occlusion query heap and `ResolveQueryData` into a READBACK buffer.
+
+Each backend copies a completed submission's counts out at its terminal poll. On Apple GPUs,
+`tools/check_render_frontend_metal_occlusion.py` is the real-GPU check. It draws authored quads
+headless through a synthetic owner and checks exact counts per slot, both with ordinary encoding and
+with chunked reserved encoding. It is not part of CI. The Vulkan encoder is checked through the
+injected-dispatch fixture (`--vulkan-include`), and the D3D12 encoder through the Windows CPU COM
+fixture. Neither has been checked on a real GPU.
+
 Current capability limits are explicit: original image/frame import is connected only on Metal;
 Metal host-uploaded D32 textures need a staging path; D3D12 cannot expose a cube face as a plain
 Texture2D view without an additional copy. Unsupported viewport, view, sampler or format cases
