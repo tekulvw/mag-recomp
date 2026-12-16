@@ -452,6 +452,12 @@ impl<'r> V212Surfaces<'r> {
         &self.imported
     }
 
+    /// The surface-table records `(address, record)` of the bound window, in table order without
+    /// repeats; empty before `bind`.
+    pub fn surface_records(&self) -> &[(u32, SurfaceRecord)] {
+        &self.candidates
+    }
+
     fn note(&mut self, decline: SurfaceDecline) -> SurfaceDecline {
         self.declines.push(decline);
         decline

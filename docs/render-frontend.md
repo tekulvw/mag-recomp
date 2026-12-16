@@ -352,3 +352,30 @@ CI only syntax-checks its fixture (`--compile-only`); it is not real-game accept
 The existing CPU fixture runner accepts `--vulkan-include PATH` to exercise the actual Vulkan
 encoder through injected dispatch functions without a driver or GPU. Linux integration CI runs
 that fixture alongside shared image/view/viewport admission and D3D12 arithmetic checks.
+
+### Guest texture upload (lab only)
+
+Asset textures, which the runtime keeps in a texture cache that cannot be borrowed, can be
+uploaded as owned packet images instead (`mag_render_behavior::texture_upload`, specified in
+[render-frontend/behavior/texture-upload.md](render-frontend/behavior/texture-upload.md)). The
+decoder admits one compact descriptor, reads its span through the GCM address map and produces
+every face and mip as a packet image: DXT1/3/5 pass through as BC1/2/3; A8R8G8B8 and D8R8G8B8
+become RGBA8; the packed 16-bit formats widen to RGBA8; B8, G8B8, X16, Y16_X16 and the float
+formats keep their bits (byte-swapped out of big-endian). Swizzled and linear layouts, mip chains
+and cube maps are covered. Depth formats, HILO, stored border texels, linear mip chains,
+non-power-of-two swizzled images, 1-D and 3-D images and spans over the byte limit decline by
+name.
+
+`mag_render_behavior_glue::texture_upload::TextureUploadCache` keeps decoded images across
+windows. Its key is the descriptor's storage words plus either the exact source bytes (a digest
+picks candidates, a byte comparison decides) or an allocation and version the guest write watch
+vouches for. Lookups without a version are counted as snapshot reads, the counted fallback until
+texture writers have coverage. It is bounded by entries and bytes (2,048 entries and 256 MiB by
+default, 64 MiB a texture), evicts the least recently used entry, and drops everything on
+`revoke_all`. Native content keys (`OwnedImage::key`), which let the worker keep bytes resident,
+are opt-in because the worker's key table is process-wide.
+
+`UploadedTextures` wraps a window's targets: requests that name a render target go to the
+wrapped targets' import path, requests whose span overlaps a render target's memory are refused,
+and the rest are uploaded, once per content per packet. `v212_texture_upload` connects it to the
+retail 2.12 targets. Nothing constructs the wrapper outside tests yet.
