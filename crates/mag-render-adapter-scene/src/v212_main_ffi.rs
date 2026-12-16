@@ -17,7 +17,8 @@
 //! (`producers::RETAIL_V212`). The host passes no setup record, inherited state or surface
 //! identity: none is established on 2.12 yet, so every prepared window declines with a named
 //! reason once its cohort is copied ([`crate::v212_main_window::V212FrameInputs`]). The same
-//! holds for Main's sort completion unless the host sets [`FLAG_SORT_COMPLETE`].
+//! holds for Main's sort completion unless the host sets [`FLAG_SORT_COMPLETE`], which it does
+//! only after it has seen this update's sort tickets complete.
 use crate::v212_main_window::{
     PacketImport, UnqualifiedSurfaces, V212CopyBudgets, V212FrameInputs, V212MainDecline,
     V212MainIdentity, V212MainPacket, V212MainSubmission, build_v212_main, packet_reason_code,

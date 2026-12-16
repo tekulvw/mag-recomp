@@ -3,10 +3,11 @@
 `src/render_adapter/mag_render_main_submission.cpp` is compiled on its own against stand-ins for
 the lifted header, the runtime's hand-off header, the host terminal I/O, the adapter's root-input
 decode, the cohort bridge's statistics, Main's worker owner, the game's single-job return and, in
-the packet build, the 2.12 Main window's C ABI. Three binaries: one with ownership compiled out (it
-must not even reference the job return), one with MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN, and one
-with MAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET as well. Each scenario runs in its own process,
-because the runtime switch MAG_RENDER_MAIN_CUTOVER is read once.
+the packet build, the 2.12 Main window's C ABI and the SPURS ready-count store its sort wait
+repeats. Three binaries: one with ownership compiled out (it must not even reference the job
+return), one with MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN, and one with
+MAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET as well, whose sort wait is shortened to 50 ms. Each
+scenario runs in its own process, because the runtime switch MAG_RENDER_MAIN_CUTOVER is read once.
 """
 import os
 import shutil
@@ -51,6 +52,7 @@ HARNESS = r'''
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <vector>
 #ifdef OWN
@@ -63,7 +65,9 @@ extern "C" { thread_local void (*g_trampoline_fn)(void*) = nullptr; }
 extern "C" uint32_t vm_read32(uint64_t a) {
     return uint32_t(memory[a]) << 24 | uint32_t(memory[a + 1]) << 16 | uint32_t(memory[a + 2]) << 8 | memory[a + 3];
 }
+extern "C" uint16_t vm_read16(uint64_t a) { return uint16_t(memory[a] << 8 | memory[a + 1]); }
 static void put32(uint64_t a, uint32_t v) { for (int i = 0; i < 4; ++i) memory[a + i] = uint8_t(v >> (24 - 8 * i)); }
+static void put16(uint64_t a, uint16_t v) { memory[a] = uint8_t(v >> 8); memory[a + 1] = uint8_t(v); }
 static int enabled = 1, failures = 0;
 static uint64_t cohort_vm = 9;
 static uint32_t root_refusal = 0;
@@ -98,6 +102,39 @@ static bool submit() { return mag_render_main_submission(&ctx); }
 static bool armed_submit() {
     ctx.lr = 0x1b7d74;
     MagRenderMainSubmissionArm arm(&ctx);
+    return submit();
+}
+
+/* Main's four sort jobs (tickets 28..31) on one job queue, as the cohort's Submit seam sees them:
+ * the queue container records tickets in its own array 3, whose eight lanes sit at the lane block
+ * +0x70 (0: highest pushed, 1..7: completion marks, 0xFFFF while a worker is idle). */
+constexpr uint32_t QUEUE = 0x24000, LANE_BLOCK = 0x24100, LANES = LANE_BLOCK + 0x70, SPURS = 0x24400, WID = 10;
+constexpr uint64_t SORT_LR[4] = {0x1abd74, 0x1abe74, 0x1abf74, 0x1ac074};
+static uint32_t sort_job(unsigned i) { return 0x22000 + 0x300 * i; }
+static uint32_t sort_user(unsigned i) { return 0x23000 + 0x100 * i; }
+[[maybe_unused]] static void set_lanes(uint16_t pushed, uint16_t done) {
+    put16(LANES, pushed);
+    put16(LANES + 2, done);
+    for (unsigned n = 2; n < 8; ++n) put16(LANES + 2 * n, 0xffff);
+}
+[[maybe_unused]] static void sorts(uint16_t done) {
+    put32(QUEUE, LANE_BLOCK); put32(QUEUE + 4, SPURS); put32(QUEUE + 8, WID);
+    put32(QUEUE + 0x28, QUEUE); put32(QUEUE + 0x2c, 3);
+    set_lanes(31, done);
+    for (unsigned i = 0; i < 4; ++i) {
+        put32(sort_job(i) + 0x288, 0x1769c10); put32(sort_job(i) + 0x28c, sort_user(i));
+        put32(sort_user(i) + 0xc, i); put32(sort_user(i) + 0x14, 0);
+        put16(sort_job(i) + 0x2a0, uint16_t(28 + i)); put32(sort_job(i) + 0x2a4, QUEUE);
+    }
+}
+/* One Main phase: the sort submissions of the shards in `shards` (in that order), `between`,
+ * then the flush submission. */
+static std::function<void()> between;
+[[maybe_unused]] static bool sorted_submit(std::vector<unsigned> shards = {0, 1, 2, 3}) {
+    ctx.lr = 0x1b7d74;
+    MagRenderMainSubmissionArm arm(&ctx);
+    for (unsigned i : shards) mag_render_main_submission_submitted(&ctx, SORT_LR[i], sort_job(i), 5);
+    if (between) between();
     return submit();
 }
 
@@ -163,6 +200,20 @@ static void report_now(int status) { last_binding.watched(last_binding.consume_u
 #endif
 
 #ifdef PACKET
+/* The SPURS ready-count store the sort wait repeats: recorded, scripted, and optionally the
+ * sort jobs complete in response. */
+struct CellSpurs;
+static int32_t wake_status = 0;
+static bool complete_on_wake = false;
+static unsigned wakes = 0;
+static uint64_t wake_args[3] = {};
+extern "C" int32_t cellSpursReadyCountStore(CellSpurs* spurs, uint32_t workload, uint32_t value) {
+    ++wakes;
+    wake_args[0] = uint64_t(reinterpret_cast<uintptr_t>(spurs)); wake_args[1] = workload; wake_args[2] = value;
+    if (complete_on_wake) set_lanes(31, 31);
+    return wake_status;
+}
+
 /* The 2.12 Main window's C ABI: a scripted preparation, imports and commit. PREPARE_CODE
  * scripts the first preparations' code (the empty-Main scenarios). */
 static uint32_t prepare_code = std::getenv("PREPARE_CODE") ? uint32_t(std::atoi(std::getenv("PREPARE_CODE"))) : 0;
@@ -227,15 +278,29 @@ static size_t occurrences(const std::string& call) {
 int main(int argc, char** argv) {
     const std::string scenario = argc > 1 ? argv[1] : "";
     if (scenario == "switch-off") {
-        enabled = 0; build();
+        enabled = 0; build(); sorts(31);
         CHECK(!armed_submit());
+        CHECK(!sorted_submit());
+        mag_render_main_submission_queue_reset(QUEUE, 3, false);
         const auto s = mag_render_main_submission_stats();
         CHECK(s.calls == 0 && s.arms == 0 && calls.empty());
+        CHECK(s.sort_recorded == 0 && s.sort_rejected == 0 && s.sort_reset_hits == 0);
     } else if (scenario == "cutover-off") {
-        build();
+        build(); sorts(31);
         CHECK(!armed_submit());
+        between = [] { mag_render_main_submission_queue_reset(QUEUE, 3, false); };
+        CHECK(!sorted_submit());
         const auto s = mag_render_main_submission_stats();
-        CHECK(s.calls == 1 && s.cutover_off == 1 && s.arms == 1 && calls.empty());
+        CHECK(s.calls == 2 && s.cutover_off == 2 && s.arms == 2 && calls.empty());
+        CHECK(s.sort_recorded == 0 && s.sort_rejected == 0 && s.sort_reset_hits == 0);
+        CHECK(s.sort_confirmed + s.sort_shape + s.sort_stale + s.sort_wake_failed + s.sort_timeout == 0);
+    } else if (scenario == "sorts-without-packet") {
+        // Without the packet build the Submit and Reset seams record nothing.
+        build(); sorts(31);
+        between = [] { mag_render_main_submission_queue_reset(QUEUE, 3, false); };
+        sorted_submit();
+        const auto s = mag_render_main_submission_stats();
+        CHECK(s.sort_recorded == 0 && s.sort_reset_hits == 0 && s.sort_confirmed + s.sort_shape == 0);
     } else if (scenario == "refusals") {
         build();
         CHECK(!submit());  // outside the Main phase
@@ -445,6 +510,103 @@ int main(int argc, char** argv) {
         const auto s = mag_render_main_submission_stats();
         CHECK(s.commit_refused == 1 && s.commit_indeterminate == 1 && s.commit_failed == 1 && s.commit_lost == 1);
         CHECK(s.commits == 0 && s.position_declines == 2 && s.owned == 4);
+    } else if (scenario == "sort-complete") {
+        // Completed tickets confirm without a wake; pending ones after the repeated wake.
+        build(); sorts(31);
+        CHECK(sorted_submit());
+        CHECK(last_main.flags == MAG_RENDER_V212_MAIN_SORT_COMPLETE && wakes == 0);
+        build(); sorts(27);
+        complete_on_wake = true;
+        CHECK(sorted_submit());
+        CHECK(last_main.flags == MAG_RENDER_V212_MAIN_SORT_COMPLETE && wakes == 1);
+        CHECK(wake_args[0] == SPURS && wake_args[1] == WID && wake_args[2] == 5);
+        // Unrelated resets (another array, another queue) change nothing.
+        build(); sorts(31);
+        between = [] { mag_render_main_submission_queue_reset(QUEUE, 1, false);
+                       mag_render_main_submission_queue_reset(0x25000, 3, false);
+                       mag_render_main_submission_queue_reset(0x25000, 0, true); };
+        CHECK(sorted_submit());
+        CHECK(last_main.flags == MAG_RENDER_V212_MAIN_SORT_COMPLETE);
+        const auto s = mag_render_main_submission_stats();
+        CHECK(s.sort_confirmed == 3 && s.sort_recorded == 12 && s.sort_rejected == 0 && s.sort_reset_hits == 0);
+        CHECK(s.sort_waits == 1 && s.sort_timeouts_in_row == 0 && s.owned == 3);
+    } else if (scenario == "sort-pending") {
+        // A worker lane still below the last ticket: declined after the deadline, three times,
+        // then the session stops waiting.
+        for (int i = 0; i < 4; ++i) {
+            build(); sorts(31);
+            put16(LANES + 10, 30);
+            CHECK(sorted_submit());
+            CHECK(last_main.flags == 0);
+        }
+        const auto s = mag_render_main_submission_stats();
+        CHECK(s.sort_timeout == 3 && s.sort_stopped == 1 && s.sort_confirmed == 0 && wakes == 3);
+        CHECK(s.sort_waits == 3 && s.sort_last_wait_us >= 50000 && s.sort_wait_buckets[4] == 3);
+        CHECK(s.sort_last_pending == 0 && s.owned == 4 && s.packet_codes[0] == 4);
+    } else if (scenario == "sort-stale") {
+        // A reset seen at the Reset or ResetAll seam, lanes rewritten without one, or a moved lane
+        // block: never confirmed, however complete the lanes look.
+        std::vector<std::function<void()>> resets = {
+            [] { mag_render_main_submission_queue_reset(QUEUE, 3, false); },
+            [] { mag_render_main_submission_queue_reset(QUEUE, 0, true); },
+            [] { mag_render_main_submission_queue_reset(QUEUE, 9, false); },
+            [] { set_lanes(0, 40); },
+            [] { put32(QUEUE, LANE_BLOCK + 0x100); },
+        };
+        for (auto& reset : resets) {
+            build(); sorts(31);
+            between = reset;
+            CHECK(sorted_submit());
+            CHECK(last_main.flags == 0);
+        }
+        const auto s = mag_render_main_submission_stats();
+        CHECK(s.sort_stale == 5 && s.sort_confirmed == 0 && s.sort_reset_hits == 12 && wakes == 0);
+    } else if (scenario == "sort-shape") {
+        // Missing, repeated or unqualified sort submissions, and tickets of an earlier phase.
+        build(); sorts(31);
+        CHECK(sorted_submit({0, 1, 2}));
+        build(); sorts(31);
+        CHECK(sorted_submit({0, 1, 2, 3, 0}));
+        build(); sorts(31); put32(sort_user(2) + 0x14, 1);
+        CHECK(sorted_submit());
+        build(); sorts(31); put32(sort_job(1) + 0x288, 0x1769db0);
+        CHECK(sorted_submit());
+        build(); sorts(31); put32(QUEUE + 0x2c, 2);
+        CHECK(sorted_submit());
+        build(); sorts(31); put16(sort_job(3) + 0x2a0, 0);
+        CHECK(sorted_submit());
+        build(); sorts(31); put32(sort_user(3) + 0xc, 7);
+        CHECK(sorted_submit());
+        build(); sorts(31); put16(LANES, 30);
+        CHECK(sorted_submit());
+        auto s = mag_render_main_submission_stats();
+        CHECK(s.sort_shape == 8 && s.sort_rejected == 10 && s.sort_recorded == 22 && s.sort_confirmed == 0);
+        // Outside the armed phase, or at another return address, nothing is recorded; a new phase
+        // starts empty.
+        build(); sorts(31);
+        for (unsigned i = 0; i < 4; ++i) mag_render_main_submission_submitted(&ctx, SORT_LR[i], sort_job(i), 5);
+        {
+            ctx.lr = 0x1b7d74;
+            MagRenderMainSubmissionArm arm(&ctx);
+            for (unsigned i = 0; i < 4; ++i) mag_render_main_submission_submitted(&ctx, 0x1ad8bc, sort_job(i), 5);
+            CHECK(submit());
+        }
+        build(); sorts(31);
+        CHECK(sorted_submit());
+        build(); sorts(31);
+        CHECK(armed_submit());
+        CHECK(last_main.flags == 0);
+        s = mag_render_main_submission_stats();
+        CHECK(s.sort_shape == 10 && s.sort_confirmed == 1 && s.sort_recorded == 26 && s.sort_rejected == 10);
+        CHECK(wakes == 0);
+    } else if (scenario == "sort-wake-failed") {
+        build(); sorts(27);
+        wake_status = -3;
+        complete_on_wake = true;
+        CHECK(sorted_submit());
+        CHECK(last_main.flags == 0 && wakes == 1);
+        const auto s = mag_render_main_submission_stats();
+        CHECK(s.sort_wake_failed == 1 && s.sort_confirmed == 0 && s.sort_waits == 1);
     } else if (scenario == "packet-terminal-declined") {
         report_before = 0;
         build();
@@ -481,7 +643,7 @@ class MainSubmission(unittest.TestCase):
         harness.write_text(HARNESS)
         cls.binaries = {}
         own = ['-DOWN', '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=1']
-        packet = own + ['-DPACKET', '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET=1']
+        packet = own + ['-DPACKET', '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET=1', '-DMAG_RENDER_MAIN_SORT_WAIT_LIMIT_MS=50']
         for name, defines in (('observe', []), ('own', own), ('packet', packet)):
             binary = cls.tmp / name
             subprocess.run(['c++', '-std=c++20', '-Wall', '-Wextra', '-Werror', '-pthread', *defines,
@@ -568,6 +730,52 @@ class MainSubmission(unittest.TestCase):
         self.assertIn('codes=28:1 reasons= last=28/0 items=6', packet[0])
         self.assertIn('codes=28:1,32:1 reasons=7:1 last=32/7', packet[-1])
         self.assertNotIn('[mag-render-main-packet]', self.run_scenario('own', 'owned', trace=True))
+
+    def test_main_sort_completion_is_confirmed_only_from_completed_tickets(self):
+        self.run_scenario('packet', 'sort-complete')
+
+    def test_a_pending_sort_ticket_declines_after_the_deadline(self):
+        self.run_scenario('packet', 'sort-pending')
+
+    def test_a_stale_sort_queue_declines(self):
+        self.run_scenario('packet', 'sort-stale')
+
+    def test_unqualified_sort_submissions_decline(self):
+        self.run_scenario('packet', 'sort-shape')
+        self.run_scenario('packet', 'sort-wake-failed')
+
+    def test_the_sort_observation_is_inert_when_off(self):
+        self.run_scenario('packet', 'cutover-off', cutover=False)
+        self.run_scenario('packet', 'switch-off')
+        for binary in ('observe', 'own'):
+            self.run_scenario(binary, 'sorts-without-packet')
+
+    def test_the_sort_wait_is_traced_per_update(self):
+        lines = self.run_scenario('packet', 'sort-complete', trace=True).splitlines()
+        sort = [line for line in lines if line.startswith('[mag-render-main-sort] ')]
+        self.assertEqual(len(sort), 3)
+        self.assertIn('phase=1 outcome=confirmed waited=0 wait_us=0 pending=0 shards=f tickets=28/29/30/31', sort[0])
+        self.assertIn('phase=2 outcome=confirmed waited=1', sort[1])
+        packet = [line for line in lines if line.startswith('[mag-render-main-packet] ')]
+        # The counter lines come at powers of two of the calls: the last after the second update.
+        self.assertIn('sort=2/0/0/0/0/0 sort_recorded=8 sort_rejected=0 sort_resets=0', packet[-1])
+        self.assertIn(' sort_wait_buckets=1/', packet[-1])
+        lines = self.run_scenario('packet', 'sort-pending', trace=True).splitlines()
+        sort = [line for line in lines if line.startswith('[mag-render-main-sort] ')]
+        self.assertEqual([line.split()[2] for line in sort], ['outcome=timeout'] * 3 + ['outcome=stopped'])
+        self.assertIn('pending=1', sort[0])
+
+    def test_the_sort_wait_is_bounded_by_the_v1_deadline(self):
+        source = self.tmp / 'limit.cpp'
+        source.write_text('#include "mag_render_main_submission.h"\n#include <cstdio>\n'
+                          'int main() { std::printf("%d %u", MAG_RENDER_MAIN_SORT_WAIT_LIMIT_MS,'
+                          ' mag_render_main_sort_timeouts_to_stop); }\n')
+        binary = self.tmp / 'limit'
+        subprocess.run(['c++', '-std=c++20', f'-I{BRIDGES}', str(source), '-o', str(binary)], check=True)
+        self.assertEqual(subprocess.run([str(binary)], capture_output=True, text=True, check=True).stdout, '2000 3')
+        longer = subprocess.run(['c++', '-std=c++20', '-fsyntax-only', '-DMAG_RENDER_MAIN_SORT_WAIT_LIMIT_MS=2001',
+                                 f'-I{BRIDGES}', str(source)], capture_output=True, text=True)
+        self.assertNotEqual(longer.returncode, 0)
 
     @unittest.skipUnless((RUNTIME / 'libs/video/rsx_native_handoff.h').is_file(), 'needs a pinned runtime checkout')
     def test_the_bridge_compiles_against_the_pinned_hand_off_header(self):
