@@ -20,7 +20,9 @@
 //!   the packet de-duplicates views and samplers.
 //!
 //! Declined:
-//! - the lighting, fog, quincunx and downsample producers, and update-only observation;
+//! - the lighting, fog, quincunx and downsample producers, and update-only observation. Their
+//!   events are validated against the setup references and the generation guard first, so a
+//!   disabled flag makes them no-ops (`main-effects.md`, "Producer events");
 //! - an item that samples a texture unit when the caller supplied no texture sources for it or
 //!   for an earlier item ([`MainDeclineReason::TexturedMaterial`]): the guest texture records are
 //!   build-specific (retail 2.12: `material-textures.md`), so this module never reads them; the
@@ -1079,11 +1081,10 @@ pub fn build_main_packet<T: ProgramTranslator>(
                 frame.units = carried.units;
                 finished = Some((previous_group, carried));
             }
-            CallerWork::Step(PlanStep::Event(other)) => {
-                return Err(MainDecline::new(
-                    R::UnsupportedProducerEvent,
-                    format!("{other:?}"),
-                ));
+            CallerWork::Step(PlanStep::Event(
+                event @ (ProducerEvent::Group13 { .. } | ProducerEvent::Group15 { .. }),
+            )) => {
+                group_producer(event, &frame.references, frame.generation, "")?;
             }
             CallerWork::Step(PlanStep::Transition { from, to }) => {
                 transition(
@@ -1173,6 +1174,25 @@ fn generation_flag(
     }
 }
 
+/// A group-13 or group-15 producer event (`main-effects.md`, "Producer events"): its reference
+/// is validated and the generation guard applied. A disabled flag makes it a no-op; an enabled
+/// one routes it to the fog, quincunx or downsample producer, which this builder does not run, so
+/// the window declines naming it. `place` says where the event was raised, for the detail.
+fn group_producer(
+    event: ProducerEvent,
+    references: &SetupReferences,
+    generation: Option<u32>,
+    place: &str,
+) -> Result<(), MainDecline> {
+    match effects::route_event(event, references, generation).or_decline(R::Producer)? {
+        Routed::NoOp => Ok(()),
+        routed => Err(MainDecline::new(
+            R::UnsupportedProducerEvent,
+            format!("{event:?}{place} routes to {routed:?}"),
+        )),
+    }
+}
+
 /// Writes the two water-constant rows into vertex constant rows 46 and 47 (`scene-plan.md` §4,
 /// `main-group-transitions.md`).
 fn write_water_rows(
@@ -1238,6 +1258,8 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
             let pass = self.window.pass;
             let layout = self.window.pass_layout;
             let lists_enabled = self.setup.lists_enabled;
+            let references = self.references;
+            let generation = self.generation;
             let values = &mut self.values;
             let mut run_step = |step: PlanStep, state: &mut CarriedState| {
                 let result = match step {
@@ -1258,6 +1280,9 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
                         }
                     }),
                     PlanStep::WaterRows => write_water_rows(values, memory, pass, layout),
+                    PlanStep::Event(
+                        event @ (ProducerEvent::Group13 { .. } | ProducerEvent::Group15 { .. }),
+                    ) => group_producer(event, &references, generation, " in the finish"),
                     other => Err(MainDecline::new(
                         R::UnsupportedProducerEvent,
                         format!("{other:?} in the finish"),

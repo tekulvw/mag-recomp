@@ -1302,6 +1302,56 @@ fn unsupported_producer_events_decline_and_leave_the_caches_usable() {
 }
 
 #[test]
+fn group_thirteen_and_fifteen_events_follow_the_generation_guard() {
+    // Group-13 and group-15 references, as every 2.12 setup has: the finish raises their events.
+    let mut guest = build_guest();
+    guest.u32(SETUP_RECORD + 0x5c, STENCIL_BANK + 0x200);
+    guest.u32(SETUP_RECORD + 0x60, STENCIL_BANK + 0x300);
+    guest.u32(SETUP_RECORD + 0x64, STENCIL_BANK + 0x400);
+    let memory = SnapshotMemory(GuestSnapshot::new(BASE, &guest.0).unwrap());
+    let cohort = cohort(&SOURCE);
+    let map = address_map();
+    let plan = |generation: Option<u32>| {
+        let mut window = window_for(&memory, &cohort, &map, SOURCE, &RETAIL_V1);
+        window.generation = generation;
+        let mut targets = targets;
+        build_main_packet(
+            &window,
+            &mut targets,
+            &mut ProgramCompiler::new(RsxTranslator, true),
+            &mut DeformationStore::new(),
+        )
+    };
+
+    // Enabled: the first of them routes to the fog producer, which the builder does not run.
+    let decline = plan(Some(1)).unwrap_err();
+    assert_eq!(decline.reason, MainDeclineReason::UnsupportedProducerEvent);
+    assert!(
+        decline.detail.contains("Group13") && decline.detail.contains("in the finish"),
+        "{decline}"
+    );
+    assert!(decline.detail.ends_with("routes to Fog"), "{decline}");
+
+    // Disabled: every producer event is a no-op (the initial stencil mask too), so the finish
+    // completes and the packet holds the items alone.
+    let packet = plan(Some(0x100)).unwrap();
+    validate(&packet.builder);
+    assert!(
+        packet
+            .builder
+            .passes
+            .iter()
+            .flat_map(|p| &p.draws)
+            .all(|d| d.source_item & PRODUCER_IDENTITY == 0)
+    );
+
+    // Unknown: the guard cannot decide, and the first guarded event declines by its own reason.
+    let decline = plan(None).unwrap_err();
+    assert_eq!(decline.reason, MainDeclineReason::Producer);
+    assert!(decline.detail.contains("GenerationFlag"), "{decline}");
+}
+
+#[test]
 fn textured_materials_decline() {
     let mut guest = build_guest();
     // Every material's technique now names a fragment program that samples unit 0, and the

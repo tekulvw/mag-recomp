@@ -86,6 +86,11 @@ for `0x32CB8` and `select(0, 2) = 0x32D60` (both 320x180, AA mode 0). Units 11 a
 5. **Lists disabled.** No final state writes; units 11 and 15 keep `CONTROL0 = 0xFFFFFFFF`.
 6. **Guard disabled.** Final state writes happen; current surface stays `0x32CB8`.
 7. **Unknown unit 15.** Unit 15 words unknown: error.
+8. **Guarded producers.** Group-13 reference `0x500` and group-15 references `0x600` and `0x700`,
+   from group 12. Guard disabled: the three raised events are no-ops, the final state writes
+   happen and the current surface stays `0x32CB8`. Guard enabled: the group-13 event runs the fog
+   producer first (`main-fog.md`); an implementation that does not run it must fail the plan
+   rather than skip it. Guard unknown: error at the group-13 event.
 
 ## Open questions
 
