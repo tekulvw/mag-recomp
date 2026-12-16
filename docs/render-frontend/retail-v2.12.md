@@ -1104,7 +1104,7 @@ planner plans with the flag enabled, and its walk starts with the initial produc
 | Setup sources with a value 2.12 was not observed with | `SetupRecordUnqualified` | lists disabled, a nonzero depth control, or a reference that is unresolved, zero, unaligned or outside IO memory ("Main's setup on 2.12") |
 | Inherited pipeline state and texture units | `InheritedStateUnavailable` | the host gives no prediction until it has read a boundary in the VM ("The inherited state"); a prediction that does not decode is none |
 | The lighting producer | `Packet` with the builder's `UnsupportedProducerEvent` (`initial slot 1 routes to Lighting`) | the flag is enabled ("Main's invocation values") and a 2.12 setup resolves all three initial references, so the walk starts with the initial producers. The stencil mask runs; the second initial event routes to the lighting producer, which the builder does not run, before the Main pass opens or any item is prepared ("The producers the builder does not run") |
-| The finish's producers | `Packet` with the builder's `UnsupportedProducerEvent` (`Group13 … in the finish`) | a 2.12 setup resolves the group-13 and group-15 references, so the finish raises the fog producer (and the group-15 ones after it), which the builder does not run |
+| The finish's producers | `Packet` with the builder's `UnsupportedProducerEvent` (`Group13 … in the finish routes to Fog`) | a 2.12 setup resolves the group-13 and group-15 references, so the finish raises their events. The builder validates each against its reference and applies the generation guard: with the flag disabled they do nothing, with it enabled the first routes to the fog producer (then the quincunx and the downsample), which the builder does not run |
 
 Asset textures are no longer a decline of their own: the window uploads them ("Asset textures").
 A texture whose upload declines still declines the window with the builder's
@@ -1129,16 +1129,19 @@ identities"). The ladder from there, each step reached only once the one before 
    anything but colour target A still declines there;
 5. the items, with their textures uploaded; a texture that cannot be uploaded is reason 17, named
    in `[mag-render-main-textures]`;
-6. reason 8 `UnsupportedProducerEvent` (`Group13 … in the finish`): the finish's producers.
+6. reason 8 `UnsupportedProducerEvent` (`Group13 … in the finish routes to Fog`): the finish's
+   producers, with the flag enabled. A group-13 or group-15 event that items reach during the walk
+   declines the same way (without "in the finish").
 
 The synthetic tests run that ladder over one generated 2.12 image
 (`crates/mag-render-adapter-scene/tests/v212_main_packet.rs`). With role forcing off, as recorded,
 the window reads an enabled flag, runs the stencil mask and declines at the lighting producer, before
 any item. With role forcing on and `+0x317C` clear the flag is disabled (an image the game would not
-plan, see above): the whole window then uploads a DXT1, a DXT5 and a cube texture from local
-memory, keeps a render-target texture imported, and declines in the finish; with the finish
-references cleared, the same window plans a packet the native validator accepts; and a predicted
-selector other than 1 declines at the Main pass's opening. The planned packet, its imports and
+plan, see above): every producer event of the seventeen references is then a no-op, and the whole
+window, unmodified, uploads a DXT1, a DXT5 and a cube texture from local memory, keeps a
+render-target texture imported, and plans a packet the native validator accepts; the C ABI
+prepares it under a handle. A predicted selector other than 1 declines at the Main pass's
+opening. The planned packet, its imports and
 the commit are also exercised by `v212_main_window.rs` and `v212_main_targets.rs`.
 
 ### The producers the builder does not run

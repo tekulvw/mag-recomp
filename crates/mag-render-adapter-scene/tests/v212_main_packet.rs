@@ -15,19 +15,17 @@
 //! the lighting producer. With role forcing on and `+0x317C` clear, the flag is disabled and the
 //! initial producers do nothing.
 //!
-//! A 2.12 setup resolves all seventeen bank references, so its finish raises the group-13 and
-//! group-15 producers, which the builder does not run yet. The validated packet is therefore
-//! planned over the 2.12 window (`main_window` over the held copy) with those finish references
-//! cleared; the whole window (`build_v212_main`) uploads the same textures and then declines in
-//! the finish. The same image through the C ABI shows where a window prepared by the host stops
-//! today. Every byte is synthetic.
+//! A 2.12 setup resolves all seventeen bank references. With the flag disabled every producer
+//! event they raise is a no-op, so the whole window (`build_v212_main`), unmodified, plans a packet
+//! the native validator accepts. The same image through the C ABI shows where a window prepared
+//! by the host stops today. Every byte is synthetic.
 #![allow(unsafe_code)]
 
 use core::ffi::c_void;
 use mag_render_adapter_scene::v212_main_ffi::{
     FLAG_SORT_COMPLETE, IO_PAGE_UNMAPPED, V212_MAIN_ABI, V212_MAIN_ABI_V2,
     V212_MAIN_INPUT_V2_BYTES, V212MainInput, V212MainResult, V212TextureStats, code,
-    mag_render_adapter_v212_main_prepare_with_surfaces,
+    mag_render_adapter_v212_main_prepare_with_surfaces, mag_render_adapter_v212_main_release,
     mag_render_adapter_v212_main_reset_textures, mag_render_adapter_v212_main_texture_declines,
     mag_render_adapter_v212_main_texture_stats,
 };
@@ -36,10 +34,9 @@ use mag_render_adapter_scene::v212_main_targets::{
     V212Surfaces, host_format,
 };
 use mag_render_adapter_scene::v212_main_window::{
-    HeldCopy, PacketImport, V212CopyBudgets, V212FrameInputs, V212MainDeclineReason as D,
-    V212MainIdentity, V212MainPacket, V212MainSubmission, V212Targets, build_v212_main,
-    check_imports, copy_cohort, copy_setup, decode_boundary, layout as L, main_window,
-    packet_reason_code,
+    HeldCopy, V212CopyBudgets, V212FrameInputs, V212MainDeclineReason as D, V212MainIdentity,
+    V212MainPacket, V212MainSubmission, build_v212_main, copy_cohort, copy_setup, decode_boundary,
+    layout as L, main_window, packet_reason_code,
 };
 use mag_render_behavior::guest::{GuestMemory, SourceError};
 use mag_render_behavior::material_textures::RETAIL_V212_DEFAULT_UNIT14;
@@ -52,9 +49,7 @@ use mag_render_behavior::surfaces::{DMA_LOCAL, table_position};
 use mag_render_behavior::texture_upload::plan_upload;
 use mag_render_behavior_glue::abi::{DIMENSION_CUBE, SceneBuilder};
 use mag_render_behavior_glue::deformation::DeformationStore;
-use mag_render_behavior_glue::main_packet::{
-    MainBudgets, MainDeclineReason, MainPacket, build_main_packet,
-};
+use mag_render_behavior_glue::main_packet::{MainBudgets, MainDeclineReason, build_main_packet};
 use mag_render_behavior_glue::packet::PRODUCER_IDENTITY;
 use mag_render_behavior_glue::programs::RsxTranslator;
 use mag_render_behavior_glue::texture_upload::{
@@ -774,46 +769,6 @@ fn build(
     (built, textures(&targets))
 }
 
-/// The 2.12 window over `guest` as `build_v212_main` plans it, with the setup's group-13 and
-/// group-15 references cleared: the planned packet and its imports.
-fn build_without_finish_producers(
-    guest: &Guest,
-    inputs: &V212FrameInputs<'_>,
-    cache: &mut TextureUploadCache,
-) -> ((MainPacket, Vec<PacketImport>), Textures) {
-    let budgets = V212CopyBudgets::default();
-    let copy = HeldCopy::new(guest, budgets.copy_bytes);
-    let cohort = copy_cohort(&copy, &SUBMISSION, &budgets).unwrap();
-    let (_, mut record) = copy_setup(&copy, &SUBMISSION, &cohort).unwrap();
-    assert_ne!(record.group_thirteen, 0);
-    record.group_thirteen = 0;
-    record.group_fifteen = [0; 2];
-    let window = main_window(&copy, &cohort, &IDENTITY, record, inputs).unwrap();
-    let mut host = resolve;
-    let mut targets = UploadedTextures::new(
-        V212Surfaces::retail_v212(Some(&mut host)),
-        cache,
-        guest,
-        inputs.address_map,
-    );
-    let packet = build_main_packet(
-        &window,
-        &mut targets,
-        &mut ProgramCompiler::new(RsxTranslator, true),
-        &mut DeformationStore::new(),
-    )
-    .unwrap();
-    let imports: Vec<PacketImport> = targets
-        .imports(&packet.builder)
-        .unwrap()
-        .into_iter()
-        .map(|(import, _)| import)
-        .collect();
-    check_imports(&packet.builder, &imports).unwrap();
-    let outcome = textures(&targets);
-    ((packet, imports), outcome)
-}
-
 fn validate(builder: &SceneBuilder) {
     let view = builder.view();
     // SAFETY: the descriptor points into `builder` and `view`, both alive and unchanged.
@@ -824,16 +779,22 @@ fn validate(builder: &SceneBuilder) {
 // --- The window --------------------------------------------------------------------------------
 
 #[test]
-fn a_textured_window_uploads_its_asset_textures_and_validates() {
+fn an_unmodified_window_uploads_its_asset_textures_and_validates() {
+    // The whole window, every setup reference resolved as on 2.12, with the inputs the host
+    // passes. With the generation flag disabled the initial, group-13 and group-15 producer events
+    // are no-ops, so the walk prepares the item, the finish completes and the packet validates.
     let guest = build_guest_without_generation();
     let map = local_map();
     let mut cache = TextureUploadCache::new(UploadLimits::default());
-    let ((packet, imports), (declines, uploaded)) =
-        build_without_finish_producers(&guest, &inputs(&map), &mut cache);
+    let (built, (declines, uploaded)) = build(&guest, &inputs(&map), &mut cache);
+    let packet = built.unwrap();
     assert!(declines.is_empty(), "{declines:?}");
-    assert_eq!(packet.stats.emitted_items, 1);
+    let setup = packet.setup.unwrap().record().unwrap();
+    assert!(setup.initial.iter().all(|r| *r != 0));
+    assert!(setup.group_thirteen != 0 && setup.group_fifteen.iter().all(|r| *r != 0));
+    assert_eq!(packet.items, 1);
     validate(&packet.builder);
-    let b = &packet.builder;
+    let (b, imports) = (&packet.builder, &packet.imports);
 
     // The item's draw samples the four units, in unit order, each through a view of its image.
     let draw = b
@@ -882,38 +843,15 @@ fn a_textured_window_uploads_its_asset_textures_and_validates() {
     );
 
     // A second window over the same memory reuses the decoded images by content.
-    let ((again, _), (declines, uploaded)) =
-        build_without_finish_producers(&guest, &inputs(&map), &mut cache);
+    let (again, (declines, uploaded)) = build(&guest, &inputs(&map), &mut cache);
     assert!(declines.is_empty());
     assert_eq!(uploaded, 3);
-    validate(&again.builder);
+    validate(&again.unwrap().builder);
     let stats = cache.stats();
     assert_eq!(
         (stats.decodes, stats.content_hits, stats.snapshot_reads),
         (3, 3, 6)
     );
-}
-
-#[test]
-fn the_whole_window_uploads_its_textures_then_declines_in_the_finish() {
-    // With every setup reference resolved, as on 2.12, the finish raises the group-13 producer,
-    // which the builder does not run: the window gets past its textures and declines there.
-    let guest = build_guest_without_generation();
-    let map = local_map();
-    let mut cache = TextureUploadCache::new(UploadLimits::default());
-    let (built, (declines, uploaded)) = build(&guest, &inputs(&map), &mut cache);
-    let decline = built.unwrap_err();
-    assert_eq!(
-        (decline.reason, decline.packet),
-        (D::Packet, Some(MainDeclineReason::UnsupportedProducerEvent))
-    );
-    assert_eq!(
-        packet_reason_code(MainDeclineReason::UnsupportedProducerEvent),
-        8
-    );
-    assert!(decline.detail.contains("Group13"), "{}", decline.detail);
-    assert!(declines.is_empty(), "{declines:?}");
-    assert_eq!(uploaded, 3);
 }
 
 #[test]
@@ -1161,6 +1099,30 @@ fn the_c_abi_takes_the_address_map_and_counts_the_window() {
     assert_eq!(after.io_maps - before.io_maps, 1);
     assert_eq!(after.declines, before.declines);
 
+    // With the generation flag disabled in the guest, the same input prepares a packet: the host
+    // gets a handle, and releasing it drops the packet.
+    let mut disabled = build_guest_without_generation();
+    let mut prepared = V212MainResult::default();
+    let status = unsafe {
+        mag_render_adapter_v212_main_prepare_with_surfaces(
+            &input,
+            Some(read_guest),
+            (&mut disabled as *mut Guest).cast::<c_void>(),
+            Some(resolve_surface),
+            std::ptr::null_mut(),
+            &mut prepared,
+        )
+    };
+    assert_eq!(status, code::PREPARED, "{prepared:?}");
+    assert_ne!(prepared.handle, 0);
+    assert_eq!(prepared.cohort_items, 1);
+    assert_eq!(mag_render_adapter_v212_main_release(prepared.handle), 1);
+    assert_eq!(mag_render_adapter_v212_main_release(prepared.handle), 0);
+    // Its three asset textures stay cached until the reset, which the next test relies on.
+    assert_eq!(stats().uploaded - after.uploaded, 3);
+    assert_eq!(mag_render_adapter_v212_main_reset_textures(), 3);
+    let after = stats();
+
     // A version-2 record (96 bytes) is still accepted, and has no map.
     let mut old = input;
     old.abi_version = V212_MAIN_ABI_V2;
@@ -1236,7 +1198,8 @@ fn texture_declines_are_listed_by_name_and_the_reset_drops_the_cache() {
         unsafe { mag_render_adapter_v212_main_texture_stats(std::ptr::null_mut()) },
         0
     );
-    // Nothing is cached while windows decline before their textures; the reset says so.
+    // Nothing is cached while windows decline before their textures (a window that prepares
+    // resets the cache before it lets go of its turn); the reset says so.
     assert_eq!(mag_render_adapter_v212_main_reset_textures(), 0);
     assert_eq!(stats().entries, 0);
 }
