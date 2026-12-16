@@ -59,12 +59,19 @@ pub mod layout {
     pub const COMMAND_TO_USER: u32 = 0x50;
     /// The command-list word that holds the cohort input record's guest address.
     pub const COHORT_RECORD_WORD: u32 = 0x1C;
-    /// Bytes of the cohort input record.
+    /// Bytes of the cohort input record read: its seven entries and the zeros after them.
     pub const COHORT_RECORD_BYTES: u32 = 80;
-    /// The first shard entry of the record, and the bytes of each.
-    pub const SHARD_ENTRIES: u32 = 0x10;
-    pub const SHARD_ENTRY_BYTES: u32 = 0x10;
-    /// Bytes delivered from each shard list.
+    /// The record is a list of 8-byte transfer entries, each a byte count then a guest address
+    /// (PC arm C6, at the submission): entry 0 (`0x100` bytes in the job), entry 1 the pass
+    /// record, entry 2 Main's marker block, entries 3 to 6 the first bytes of the four shard
+    /// lists.
+    pub const RECORD_ENTRY_BYTES: u32 = 8;
+    pub const RECORD_PASS_ENTRY: u32 = 1;
+    pub const RECORD_MARKER_ENTRY: u32 = 2;
+    pub const RECORD_FIRST_SHARD_ENTRY: u32 = 3;
+    /// Bytes the record hands over from the start of each shard list: its first eight indices.
+    pub const LIST_HEAD_BYTES: u32 = 0x10;
+    /// Bytes a shard list may span: the run reads the rest of the list from its own head on.
     pub const LIST_BYTES: u32 = 0x1000;
     /// Where a list's 16-bit item indices begin: its first byte. (The job manager delivers a
     /// list's first 16 bytes, its first eight indices, with the job, and the run reads the rest
@@ -532,33 +539,50 @@ pub fn copy_cohort(
             commands(copy)
         ))
     })?;
+    // The record's transfer entries: the pass record and the marker block must be the ones the
+    // submission names, and each shard entry hands over its list's head.
+    let entry = |index: u32| {
+        let at = L::RECORD_ENTRY_BYTES * index;
+        (word(&record, at), word(&record, at + 4))
+    };
+    let refuse = |what: String| {
+        V212MainDecline::new(
+            D::CohortRecord,
+            format!(
+                "{what}; record@{record_address:#x}=[{}]",
+                hex_words(&record)
+            ),
+        )
+    };
+    let (bytes, address) = entry(L::RECORD_PASS_ENTRY);
+    if bytes != L::PASS_BYTES || address != submission.pass {
+        return Err(refuse(format!(
+            "pass entry {bytes:#x} {address:#x}, not {:#x} {:#x}",
+            L::PASS_BYTES,
+            submission.pass
+        )));
+    }
+    let marker_block = add(
+        submission.marker_base,
+        u64::from(L::MARKER_BLOCK),
+        D::CohortRecord,
+    )?;
+    let (bytes, address) = entry(L::RECORD_MARKER_ENTRY);
+    if bytes != 4 * L::MARKER_SHARD_BYTES || address != marker_block {
+        return Err(refuse(format!(
+            "marker entry {bytes:#x} {address:#x}, not {:#x} {marker_block:#x}",
+            4 * L::MARKER_SHARD_BYTES
+        )));
+    }
     let mut lists = [0u32; 4];
     for (shard, list) in lists.iter_mut().enumerate() {
-        let entry = L::SHARD_ENTRIES + L::SHARD_ENTRY_BYTES * shard as u32;
-        let (address, placement, bytes) = (
-            word(&record, entry),
-            word(&record, entry + 4),
-            word(&record, entry + 8),
-        );
-        if address == 0
-            || placement != L::SHARD_ENTRY_BYTES * shard as u32
-            || bytes != L::LIST_BYTES
-        {
-            let field = if address == 0 {
-                "address"
-            } else if placement != L::SHARD_ENTRY_BYTES * shard as u32 {
-                "placement"
-            } else {
-                "length"
-            };
-            return Err(V212MainDecline::new(
-                D::CohortRecord,
-                format!(
-                    "shard {shard} {field} (entry +{entry:#x}: {address:#x} {placement:#x} \
-                     {bytes:#x}); record@{record_address:#x}=[{}]",
-                    hex_words(&record)
-                ),
-            ));
+        let (bytes, address) = entry(L::RECORD_FIRST_SHARD_ENTRY + shard as u32);
+        if bytes != L::LIST_HEAD_BYTES || address == 0 {
+            let field = if address == 0 { "address" } else { "length" };
+            return Err(refuse(format!(
+                "shard {shard} {field} (entry {}: {bytes:#x} {address:#x})",
+                L::RECORD_FIRST_SHARD_ENTRY + shard as u32
+            )));
         }
         *list = address;
     }
