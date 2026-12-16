@@ -48,7 +48,10 @@ typedef struct MagRenderHostOwner {
 #define MAG_RENDER_HOST_FEATURE_BC UINT64_C(1)
 #define MAG_RENDER_HOST_FEATURE_ANISOTROPY UINT64_C(2)
 #define MAG_RENDER_HOST_FEATURE_DEPTH_BOUNDS UINT64_C(4)
-#define MAG_RENDER_HOST_FEATURE_ALL UINT64_C(7)
+/* Vulkan occlusionQueryPrecise enabled: exact occlusion sample counts. Known
+ * but not enabled records that precise occlusion queries are refused. */
+#define MAG_RENDER_HOST_FEATURE_OCCLUSION_PRECISE UINT64_C(8)
+#define MAG_RENDER_HOST_FEATURE_ALL UINT64_C(15)
 typedef struct MagRenderHostOwnerV2 {
     uint32_t abi_version,struct_size;
     MagRenderHostOwner base;

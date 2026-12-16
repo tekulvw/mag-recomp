@@ -4,6 +4,7 @@
 #include "mag_render_native_internal.h"
 #include "mag_render_scene_validate.h"
 #include <stdatomic.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -214,6 +215,29 @@ int mag_native_submit_scene_v5(mag_native_device *device,const mag_native_scene_
  return device->ops->submit_scene_v5?device->ops->submit_scene_v5(device->context,desc,target,frame,out):MAG_NATIVE_UNSUPPORTED;
 }
 
+int mag_native_submit_scene_v6(mag_native_device *device,const mag_native_scene_v6 *desc,const mag_native_image *target,const MagRenderHostFrame *frame,mag_native_ticket *out){
+ if(out)memset(out,0,sizeof(*out));
+ if(!device||!desc||!out||desc->abi_version!=6||desc->struct_size!=sizeof(*desc)||desc->base.abi_version!=5||desc->base.struct_size!=sizeof(desc->base)||
+    desc->base.base.struct_size!=sizeof(desc->base.base)||desc->base.base.abi_version!=4||desc->base.base.base.struct_size!=sizeof(desc->base.base.base)||desc->base.base.base.abi_version!=3||
+    desc->base.base.base.base.struct_size!=sizeof(desc->base.base.base.base)||desc->base.base.base.base.abi_version!=2||!desc->base.base.base.base.scene)return MAG_NATIVE_INVALID;
+ int status=mag_native_occlusion_validate(desc->base.base.base.base.scene,desc->queries,desc->query_count,desc->flags);
+ if(status)return status;
+ return device->ops->submit_scene_v6?device->ops->submit_scene_v6(device->context,desc,target,frame,out):MAG_NATIVE_UNSUPPORTED;
+}
+int mag_native_scene_query_results(mag_native_device *device,mag_native_ticket ticket,uint64_t *out,uint32_t count){
+ if(out&&count<=MAG_NATIVE_MAX_OCCLUSION_QUERIES)memset(out,0,(size_t)count*sizeof(*out));
+ if(!device||!out||!count||count>MAG_NATIVE_MAX_OCCLUSION_QUERIES||!ticket.device_generation||!ticket.submission_id)return MAG_NATIVE_INVALID;
+ return device->ops->scene_query_results?device->ops->scene_query_results(device->context,ticket,out,count):MAG_NATIVE_UNSUPPORTED;
+}
+int mag_native_scene_v6_layout(uint32_t *out,uint32_t words){
+ const uint32_t expected[]={sizeof(mag_native_occlusion_query),_Alignof(mag_native_occlusion_query),
+  offsetof(mag_native_occlusion_query,pass),offsetof(mag_native_occlusion_query,first_draw),offsetof(mag_native_occlusion_query,draw_count),offsetof(mag_native_occlusion_query,slot),
+  sizeof(mag_native_scene_v6),_Alignof(mag_native_scene_v6),offsetof(mag_native_scene_v6,struct_size),offsetof(mag_native_scene_v6,abi_version),offsetof(mag_native_scene_v6,base),
+  offsetof(mag_native_scene_v6,queries),offsetof(mag_native_scene_v6,query_count),offsetof(mag_native_scene_v6,flags),MAG_NATIVE_OCCLUSION_PRECISE,MAG_NATIVE_MAX_OCCLUSION_QUERIES,MAG_NATIVE_OCCLUSION_HELD};
+ if(!out||words!=sizeof(expected)/sizeof(expected[0]))return MAG_NATIVE_INVALID;
+ for(uint32_t i=0;i<words;++i)out[i]=expected[i];
+ return MAG_NATIVE_OK;
+}
 int mag_native_reserve_scene_v5(mag_native_device *device,const mag_native_scene_import *imports,uint32_t count,mag_native_ticket *out){
  if(out)memset(out,0,sizeof(*out));
  /* count 0 (imports NULL) reserves the position only; see the header. */

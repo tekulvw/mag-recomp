@@ -12,4 +12,6 @@ pub mod sdk_compute;
 
 pub mod batch;
 
+pub mod occlusion;
+
 pub mod scene;

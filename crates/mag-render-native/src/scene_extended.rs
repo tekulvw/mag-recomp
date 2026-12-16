@@ -103,7 +103,26 @@ struct SceneV5 {
     bounds_count: u32,
     reserved1: u32,
 }
+/// Scene V6: V5 plus the occlusion query set. The query records are the
+/// packet's own (identical layout, checked against the native header).
+#[repr(C)]
+struct SceneV6 {
+    struct_size: u32,
+    abi_version: u32,
+    base: SceneV5,
+    queries: *const mag_render_abi::packet::OcclusionQuery,
+    query_count: u32,
+    flags: u32,
+}
 unsafe extern "C" {
+    fn mag_native_submit_scene_v6(
+        device: *mut c_void,
+        scene: *const SceneV6,
+        target: *const crate::host_image::NativeImage,
+        frame: *const crate::host_frame::HostFrame,
+        out: *mut Ticket,
+    ) -> i32;
+    fn mag_native_scene_v6_layout(out: *mut u32, words: u32) -> i32;
     fn mag_native_reserve_scene_v5(
         device: *mut c_void,
         imports: *const ImportWire,
@@ -274,6 +293,8 @@ pub(super) struct Plan {
     viewports: Vec<Viewport>,
     stencils: Option<Vec<StencilWire>>,
     bounds: Vec<BoundsWire>,
+    /// The occlusion query table and flags (a V6 submission).
+    queries: Option<(Vec<mag_render_abi::packet::OcclusionQuery>, u32)>,
     pub(super) texture_codes: Vec<Vec<u32>>,
 }
 impl Plan {
@@ -302,12 +323,16 @@ impl Plan {
                 .flat_map(|p| &p.draws)
                 .flat_map(|d| &d.textures)
                 .any(|t| t.image.view().is_some())
-            || commands.viewports().iter().any(Option::is_some);
+            || commands.viewports().iter().any(Option::is_some)
+            || commands.occlusion().is_some();
         if !extended {
             return Ok(None);
         }
         checked_layout()?;
         checked_v5_layout()?;
+        if commands.occlusion().is_some() {
+            checked_v6_layout()?;
+        }
         let mut subresources = Vec::new();
         let mut layouts = Vec::new();
         for image in commands.images() {
@@ -419,6 +444,16 @@ impl Plan {
             } else {
                 Vec::new()
             },
+            queries: commands.occlusion().map(|q| {
+                (
+                    q.queries().to_vec(),
+                    if q.precise() {
+                        mag_render_abi::packet::QUERY_PRECISE
+                    } else {
+                        0
+                    },
+                )
+            }),
             _subresources: subresources,
             layouts,
             views,
@@ -531,7 +566,7 @@ impl Plan {
             viewport_count: self.viewports.len() as u32,
             reserved: 0,
         };
-        if !imports.is_empty() || !self.bounds.is_empty() {
+        if !imports.is_empty() || !self.bounds.is_empty() || self.queries.is_some() {
             let absent = vec![
                 StencilWire {
                     image: u32::MAX,
@@ -570,6 +605,25 @@ impl Plan {
                 bounds_count: self.bounds.len() as u32,
                 reserved1: 0,
             };
+            if let Some((queries, flags)) = &self.queries {
+                let v6 = SceneV6 {
+                    struct_size: size_of::<SceneV6>() as u32,
+                    abi_version: 6,
+                    base: desc,
+                    queries: queries.as_ptr(),
+                    query_count: queries.len() as u32,
+                    flags: *flags,
+                };
+                return unsafe {
+                    mag_native_submit_scene_v6(
+                        device,
+                        &v6,
+                        target.map_or(std::ptr::null(), |t| t),
+                        frame.map_or(std::ptr::null(), |f| f),
+                        out,
+                    )
+                };
+            }
             return unsafe {
                 mag_native_submit_scene_v5(
                     device,
@@ -651,6 +705,37 @@ fn checked_v5_layout() -> Result<(), i32> {
     }
     Ok(())
 }
+fn checked_v6_layout() -> Result<(), i32> {
+    use mag_render_abi::packet::{MAX_OCCLUSION_QUERIES, OcclusionQuery, QUERY_PRECISE};
+    let expected = [
+        size_of::<OcclusionQuery>() as u32,
+        align_of::<OcclusionQuery>() as u32,
+        offset_of!(OcclusionQuery, pass) as u32,
+        offset_of!(OcclusionQuery, first_draw) as u32,
+        offset_of!(OcclusionQuery, draw_count) as u32,
+        offset_of!(OcclusionQuery, slot) as u32,
+        size_of::<SceneV6>() as u32,
+        align_of::<SceneV6>() as u32,
+        offset_of!(SceneV6, struct_size) as u32,
+        offset_of!(SceneV6, abi_version) as u32,
+        offset_of!(SceneV6, base) as u32,
+        offset_of!(SceneV6, queries) as u32,
+        offset_of!(SceneV6, query_count) as u32,
+        offset_of!(SceneV6, flags) as u32,
+        QUERY_PRECISE,
+        MAX_OCCLUSION_QUERIES,
+        4,
+    ];
+    let mut actual = [0; 17];
+    let status = unsafe { mag_native_scene_v6_layout(actual.as_mut_ptr(), 17) };
+    if status != 0 {
+        return Err(status);
+    }
+    if expected != actual {
+        return Err(-1);
+    }
+    Ok(())
+}
 #[cfg(test)]
 mod v5_tests {
     #[test]
@@ -684,5 +769,9 @@ mod v5_tests {
     #[test]
     fn imported_scene_fields_match_independent_c() {
         super::checked_v5_layout().unwrap();
+    }
+    #[test]
+    fn occlusion_scene_fields_match_independent_c() {
+        super::checked_v6_layout().unwrap();
     }
 }

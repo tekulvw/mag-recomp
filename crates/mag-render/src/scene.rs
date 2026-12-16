@@ -1,6 +1,10 @@
 //! Ordered scene attachments and explicit graphics dataflow. Native submission
 //! consumes this validated scene without consulting original renderer state.
-use crate::{batch::*, resources::ResourceLease};
+use crate::{
+    batch::*,
+    occlusion::{OcclusionQueries, OcclusionQuery},
+    resources::ResourceLease,
+};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SceneError {
     InvalidLimits,
@@ -15,6 +19,7 @@ pub enum SceneError {
     UnknownPipeline,
     Empty,
     Batch(BatchError),
+    Occlusion(crate::occlusion::OcclusionError),
 }
 #[derive(Clone, Copy, Debug)]
 pub struct SceneLimits {
@@ -246,6 +251,7 @@ pub struct SceneBuilder {
     bytes: u64,
     draws: usize,
     output: Option<SceneOutput>,
+    occlusion: Option<(Vec<OcclusionQuery>, u32)>,
 }
 pub struct PreparedScene {
     base: PreparedBatch,
@@ -256,6 +262,7 @@ pub struct PreparedScene {
     stencils: Vec<Option<StencilOps>>,
     bounds: Vec<Vec<Option<DepthBounds>>>,
     output: Option<SceneOutput>,
+    occlusion: Option<OcclusionQueries>,
 }
 impl Image {
     pub fn index(self) -> usize {
@@ -310,6 +317,7 @@ impl SceneBuilder {
             bytes,
             draws: 0,
             output: None,
+            occlusion: None,
         })
     }
     fn state(&self, image: Image) -> Result<&ImageState, SceneError> {
@@ -729,6 +737,22 @@ impl SceneBuilder {
         self.bounds[pass] = bounds;
         Ok(())
     }
+    /// Bracket draw ranges of the authored passes with occlusion queries
+    /// (`flags`: the packet's query flag word). Checked now against the passes
+    /// authored so far and again at preparation; replaces any earlier set.
+    pub fn occlusion_queries(
+        &mut self,
+        queries: Vec<OcclusionQuery>,
+        flags: u32,
+    ) -> Result<(), SceneError> {
+        crate::occlusion::validate(&queries, flags, &self.pass_draws())
+            .map_err(SceneError::Occlusion)?;
+        self.occlusion = Some((queries, flags));
+        Ok(())
+    }
+    fn pass_draws(&self) -> Vec<usize> {
+        self.passes.iter().map(|p| p.draws.len()).collect()
+    }
     pub fn output(
         &mut self,
         value: ImageValue,
@@ -775,6 +799,13 @@ impl SceneBuilder {
             self.valid(out.image)?;
         }
         stencil::validate(&self, catalog)?;
+        let occlusion = match self.occlusion.clone() {
+            Some((queries, flags)) => Some(
+                OcclusionQueries::new(queries, flags, &self.pass_draws())
+                    .map_err(SceneError::Occlusion)?,
+            ),
+            None => None,
+        };
         let mut bytes = self.bytes;
         for (index, pass) in self.passes.iter().enumerate() {
             let mut snapshot = false;
@@ -890,6 +921,7 @@ impl SceneBuilder {
             stencils: self.stencils,
             bounds: self.bounds,
             output: self.output,
+            occlusion,
         })
     }
 }
@@ -918,6 +950,9 @@ impl PreparedScene {
     pub fn texture_uploads(&self) -> &[ResourceLease] {
         &self.textures
     }
+    pub fn occlusion(&self) -> Option<&OcclusionQueries> {
+        self.occlusion.as_ref()
+    }
     pub fn into_submission(self) -> (SceneCommands, Vec<ResourceLease>) {
         let (base, mut leases) = self.base.into_submission();
         let texture_start = leases.len();
@@ -932,6 +967,7 @@ impl PreparedScene {
                 stencils: self.stencils,
                 bounds: self.bounds,
                 output: self.output,
+                occlusion: self.occlusion,
                 texture_start,
                 texture_keys,
             },
@@ -947,6 +983,7 @@ pub struct SceneCommands {
     stencils: Vec<Option<StencilOps>>,
     bounds: Vec<Vec<Option<DepthBounds>>>,
     output: Option<SceneOutput>,
+    occlusion: Option<OcclusionQueries>,
     texture_start: usize,
     texture_keys: Vec<crate::resources::ResourceCacheKey>,
 }
@@ -971,6 +1008,10 @@ impl SceneCommands {
     }
     pub fn output(&self) -> Option<SceneOutput> {
         self.output
+    }
+    /// The submission's occlusion query set, if it has one.
+    pub fn occlusion(&self) -> Option<&OcclusionQueries> {
+        self.occlusion.as_ref()
     }
     pub fn texture_upload_start(&self) -> usize {
         self.texture_start

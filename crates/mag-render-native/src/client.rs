@@ -22,6 +22,10 @@ const DIAGNOSTIC: u32 = 1;
 const UNCERTAIN: u32 = 2;
 const TERMINAL: u32 = 4;
 const FAILED: u32 = 8;
+/// Receipt flags of ABI4 packets with occlusion queries: the counts are held
+/// for the receipt's ticket, or they could not be read.
+pub(crate) const QUERY_RESULTS: u32 = 16;
+pub(crate) const QUERY_LOST: u32 = 32;
 pub use mag_render_abi::Source;
 #[repr(C)]
 pub struct Draw {
@@ -281,15 +285,81 @@ struct Session {
     /// drains them without an actor round trip (so a busy actor never hides
     /// receipts that are already terminal). `ready` is then only staging.
     outbox: Option<Outbox>,
+    /// Occlusion counts of terminal receipts (QUERY_RESULTS), until the host
+    /// takes them by ticket. Worker sessions share their worker's store.
+    queries: QueryStore,
+}
+/// Occlusion counts per receipt ticket, oldest first, shared between a worker
+/// session (producer, actor thread) and the host (any thread). At most
+/// HELD_QUERY_SETS wait; the oldest is dropped first, and every drop is logged.
+pub(crate) type QueryStore = std::sync::Arc<std::sync::Mutex<VecDeque<(u64, Vec<u64>)>>>;
+pub(crate) const HELD_QUERY_SETS: usize = 16;
+/// Hold `counts` for the receipt `ticket` in `store`.
+pub(crate) fn hold_query_set(store: &QueryStore, ticket: u64, counts: Vec<u64>) -> Result<(), i32> {
+    let mut held = store.lock().map_err(|_| -6)?;
+    if held.len() >= HELD_QUERY_SETS {
+        static DROPPED: AtomicU64 = AtomicU64::new(0);
+        let dropped = DROPPED.fetch_add(1, Ordering::Relaxed) + 1;
+        if let Some((old, _)) = held.pop_front() {
+            eprintln!(
+                "[mag native occlusion] dropped untaken query set ticket={old} dropped={dropped}"
+            );
+        }
+    }
+    held.push_back((ticket, counts));
+    Ok(())
+}
+/// Attach a terminal submission's occlusion counts to its receipt: held for
+/// the receipt's ticket (QUERY_RESULTS), or lost when they were unreadable
+/// (QUERY_LOST, logged). Submissions without counts are left unflagged.
+fn attach_query_results(
+    receipt: &mut Receipt,
+    counts: Option<Result<Vec<u64>, i32>>,
+    store: &QueryStore,
+) -> Result<(), i32> {
+    match counts {
+        Some(Ok(counts)) => {
+            hold_query_set(store, receipt.ticket, counts)?;
+            receipt.flags |= QUERY_RESULTS;
+        }
+        Some(Err(code)) => {
+            eprintln!(
+                "[mag native occlusion] query results unreadable ticket={} status={code}",
+                receipt.ticket
+            );
+            receipt.flags |= QUERY_LOST;
+        }
+        None => {}
+    }
+    Ok(())
+}
+/// Take the counts held for receipt `ticket` into `out`: Ok(count) and
+/// removed; Err(-4) none held; Err((-1)) with the needed count when `out` is
+/// too small (the set stays held).
+pub(crate) fn take_query_set(
+    store: &QueryStore,
+    ticket: u64,
+    out: &mut [u64],
+) -> Result<usize, (i32, usize)> {
+    let mut held = store.lock().map_err(|_| (-6, 0))?;
+    let index = held.iter().position(|(t, _)| *t == ticket).ok_or((-4, 0))?;
+    let n = held[index].1.len();
+    if out.len() < n {
+        return Err((-1, n));
+    }
+    out[..n].copy_from_slice(&held[index].1);
+    held.remove(index);
+    Ok(n)
 }
 /// Terminal receipts shared between a worker session (producer, actor thread)
 /// and its host poll (consumer, any thread). In order; bounded by
 /// MAX_PUBLISHED together with the session's staging queue.
 pub(crate) type Outbox = std::sync::Arc<std::sync::Mutex<VecDeque<Receipt>>>;
 /// Route this session's terminal receipts to `outbox` from now on.
-pub(crate) fn set_session_outbox(id: u64, outbox: Outbox) -> Result<(), i32> {
+pub(crate) fn set_session_outbox(id: u64, outbox: Outbox, queries: QueryStore) -> Result<(), i32> {
     with_session(id, |s| {
         s.outbox = Some(outbox);
+        s.queries = queries;
         s.publish_ready()
     })
 }
@@ -332,6 +402,8 @@ impl Session {
                     p.receipt.flags |= FAILED;
                     p.receipt.status = -(code.min(i32::MAX as u32) as i32).max(1)
                 }
+                let counts = self.backend.device().0.borrow().take_query_results(ticket);
+                attach_query_results(&mut p.receipt, counts, &self.queries)?;
                 self.ready.push_back(p);
             }
         }
@@ -716,6 +788,7 @@ fn create_session(
                 position: None,
                 position_imports: None,
                 outbox: None,
+                queries: QueryStore::default(),
             },
         )
     });
@@ -1379,6 +1452,45 @@ mod tests {
             }
         }
         assert!(matches!(diagnostic_stage(99, true), Err(-2)));
+    }
+    #[test]
+    fn query_counts_ride_with_their_terminal_receipt_and_are_taken_once() {
+        let store = QueryStore::default();
+        let mut receipt = Receipt {
+            ticket: 9,
+            flags: TERMINAL,
+            ..Receipt::default()
+        };
+        attach_query_results(&mut receipt, Some(Ok(vec![5, 0, 12])), &store).unwrap();
+        assert_eq!(receipt.flags, TERMINAL | QUERY_RESULTS);
+        let mut lost = Receipt {
+            ticket: 10,
+            flags: TERMINAL,
+            ..Receipt::default()
+        };
+        attach_query_results(&mut lost, Some(Err(-3)), &store).unwrap();
+        assert_eq!(lost.flags, TERMINAL | QUERY_LOST);
+        let mut plain = Receipt {
+            ticket: 11,
+            flags: TERMINAL,
+            ..Receipt::default()
+        };
+        attach_query_results(&mut plain, None, &store).unwrap();
+        assert_eq!(plain.flags, TERMINAL);
+        let mut small = [0; 2];
+        assert_eq!(take_query_set(&store, 9, &mut small), Err((-1, 3)));
+        let mut out = [0; 4];
+        assert_eq!(take_query_set(&store, 9, &mut out), Ok(3));
+        assert_eq!(out, [5, 0, 12, 0]);
+        assert_eq!(take_query_set(&store, 9, &mut out), Err((-4, 0)));
+        assert_eq!(take_query_set(&store, 10, &mut out), Err((-4, 0)));
+        // Bounded: the oldest untaken set is dropped first.
+        for ticket in 0..HELD_QUERY_SETS as u64 + 1 {
+            hold_query_set(&store, 100 + ticket, vec![ticket]).unwrap();
+        }
+        assert_eq!(take_query_set(&store, 100, &mut out), Err((-4, 0)));
+        assert_eq!(take_query_set(&store, 101, &mut out), Ok(1));
+        assert_eq!(out[0], 1);
     }
     #[test]
     fn unknown_or_foreign_session_cannot_be_closed() {

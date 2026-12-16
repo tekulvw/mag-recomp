@@ -509,3 +509,103 @@ fn submit_three_times_and_compare(textures: bool) {
     backend.try_shutdown().unwrap();
     drop(backend);
 }
+
+unsafe extern "C" fn read_counts(
+    _p: *mut c_void,
+    native: Ticket,
+    out: *mut u64,
+    count: u32,
+) -> i32 {
+    if native.device_generation != 42 || count != 2 {
+        return -3;
+    }
+    // Slot-ordered counts the native backend resolved after completion.
+    unsafe { std::slice::from_raw_parts_mut(out, 2) }.copy_from_slice(&[7, 0]);
+    0
+}
+unsafe extern "C" fn unreadable_counts(_p: *mut c_void, _t: Ticket, _o: *mut u64, _c: u32) -> i32 {
+    -3
+}
+fn queried_packet(packet: &mut scene_packet::ScenePacket) {
+    let draws = packet.passes[0].draws.len() as u32;
+    assert!(draws >= 1);
+    packet.queries = Some(scene_packet::PacketQueries {
+        queries: vec![
+            mag_render_abi::packet::OcclusionQuery {
+                pass: 0,
+                first_draw: 0,
+                draw_count: draws,
+                slot: 1,
+            },
+            mag_render_abi::packet::OcclusionQuery {
+                pass: 0,
+                first_draw: draws,
+                draw_count: 0,
+                slot: 0,
+            },
+        ],
+        flags: mag_render_abi::packet::QUERY_PRECISE,
+    });
+}
+#[test]
+fn query_counts_are_read_once_at_the_terminal_and_taken_by_ticket() {
+    for (reader, expected) in [
+        (
+            read_counts as unsafe extern "C" fn(_, _, _, _) -> _,
+            Ok(vec![7, 0]),
+        ),
+        (unreadable_counts, Err(-3)),
+    ] {
+        let mut state = Box::<Owner>::default();
+        let (mut device, mut packet) = setup(&mut state);
+        device.set_resident_uploads(false);
+        device.inner.query_reader = Some(reader);
+        queried_packet(&mut packet);
+        let prepared = packet.prepare(&device, &[1, 2], 32, 1 << 20).unwrap();
+        assert_eq!(prepared.occlusion().unwrap().slots(), 2);
+        let (commands, leases) = prepared.into_submission();
+        let mut backend = RenderBackend::new(
+            device,
+            BackendLimits {
+                max_leases_per_submission: 16,
+                max_bytes_per_submission: 1 << 20,
+            },
+        )
+        .unwrap();
+        let ticket = backend.submit_diagnostic(3, commands, leases).unwrap();
+        // Nothing is read before the GPU completes.
+        backend.poll().unwrap();
+        assert!(backend.device().take_query_results(ticket).is_none());
+        state.done = true;
+        backend.poll().unwrap();
+        assert_eq!(backend.device().take_query_results(ticket), Some(expected));
+        // Taken once.
+        assert!(backend.device().take_query_results(ticket).is_none());
+        backend.try_shutdown().unwrap();
+        drop(backend);
+    }
+}
+#[test]
+fn a_scene_without_queries_holds_no_counts() {
+    let mut state = Box::<Owner>::default();
+    let (mut device, packet) = setup(&mut state);
+    device.set_resident_uploads(false);
+    device.inner.query_reader = Some(unreadable_counts);
+    let (commands, leases) = packet
+        .prepare(&device, &[1, 2], 32, 1 << 20)
+        .unwrap()
+        .into_submission();
+    let mut backend = RenderBackend::new(
+        device,
+        BackendLimits {
+            max_leases_per_submission: 16,
+            max_bytes_per_submission: 1 << 20,
+        },
+    )
+    .unwrap();
+    let ticket = backend.submit_diagnostic(3, commands, leases).unwrap();
+    state.done = true;
+    backend.poll().unwrap();
+    assert!(backend.device().take_query_results(ticket).is_none());
+    backend.try_shutdown().unwrap();
+}
