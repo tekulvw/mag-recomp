@@ -11,6 +11,11 @@ use mag_render_adapter_scene::{
         MAIN_TERMINAL_INPUT_ABI, MainTerminalInput, TERMINAL_DECLINED, TERMINAL_HOST_ABI,
         TerminalHost, detail, mag_render_adapter_main_terminal,
     },
+    v212_main_ffi::{
+        V212_MAIN_ABI, V212MainInput, V212MainResult, code as main_code,
+        mag_render_adapter_v212_main_commit, mag_render_adapter_v212_main_imports,
+        mag_render_adapter_v212_main_prepare,
+    },
     v212_stream_ffi::{
         V212_STREAM_INPUT_ABI, V212RootInputView, V212StreamInput,
         mag_render_adapter_v212_root_input, mag_render_adapter_v212_stream_terminal,
@@ -175,4 +180,31 @@ fn every_entry_point_refuses_without_reading_while_the_switch_is_off() {
     let decoded = unsafe { mag_render_adapter_v212_root_input(3, block.as_ptr(), 0x50, &mut view) };
     assert_eq!(decoded, detail::SWITCH_OFF);
     assert_eq!(view, V212RootInputView::default());
+
+    // The 2.12 Main window reads nothing and keeps nothing.
+    let main = V212MainInput {
+        abi_version: V212_MAIN_ABI,
+        struct_bytes: size_of::<V212MainInput>() as u32,
+        ..V212MainInput::default()
+    };
+    let mut result = V212MainResult::default();
+    let prepared = unsafe {
+        mag_render_adapter_v212_main_prepare(
+            &main,
+            Some(counting_copy),
+            std::ptr::null_mut(),
+            &mut result,
+        )
+    };
+    assert_eq!(prepared, main_code::SWITCH_OFF);
+    assert_eq!(result, V212MainResult::default());
+    assert_eq!(
+        unsafe { mag_render_adapter_v212_main_imports(1, std::ptr::null_mut(), 0) },
+        0
+    );
+    let committed = unsafe {
+        mag_render_adapter_v212_main_commit(1, None, std::ptr::null_mut(), std::ptr::null_mut())
+    };
+    assert_eq!(committed, main_code::SWITCH_OFF);
+    assert_eq!(COPIES.load(Ordering::Relaxed), 0);
 }

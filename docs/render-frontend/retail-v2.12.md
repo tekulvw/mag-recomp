@@ -337,6 +337,73 @@ Collect from each run:
 - in arm B, whether the next update's runs still start (the cohort records keep arriving): that
   shows the next writer got a valid writer state after an owned Main.
 
+## The 2.12 Main window
+
+Stage 1 copies Main's sources at the flush submission, while the submission holds the frame
+build, and plans the Main packet over the copy ([design/main-cutover.md](design/main-cutover.md),
+"Reading the scene"). `crates/mag-render-adapter-scene/src/v212_main_window.rs` does this:
+
+1. **The copy.** `HeldCopy` owns every byte the window reads. It copies from the guest only
+   during the call the host makes while the submission is held, and is sealed after it.
+2. **The cohort.** `copy_cohort` follows the run's own inputs from its root input (below) into an
+   `OwnedVisibilityCohort`, through the adapter core's cohort builder.
+3. **The window.** `main_window` builds a `MainWindow` over the copy. Inputs whose 2.12 location is
+   not established are explicit options, and each one that is absent declines by name.
+4. **The packet.** `build_v212_main` runs the three steps, then `main_packet::build_main_packet`,
+   and lists the surfaces the packet imports. `src/render_adapter`'s host reaches it through
+   `v212_main_ffi.rs`, which keeps a planned packet under a handle until it is committed once or
+   released.
+
+### Inputs and their evidence
+
+Identities and offsets only. "Lift" is a static reading of the 2.12 lift of the flush chunk
+`0x001AC8C4`; "trace" is the seam trace; "recordings" are the job-I/O recordings
+([behavior/material-flush-job-v212.md](behavior/material-flush-job-v212.md#the-interface-on-212)).
+
+| Input | Where | Evidence |
+|---|---|---|
+| User block | job `+0x28C` | lift and recordings, as for the stream terminal |
+| Command list | user block − `0x50` (ten 8-byte commands) | recordings: Main's user block starts at command `+80` |
+| Cohort input record | the word at command `+0x1C`; 80 bytes | recordings |
+| Shard lists | record `+0x10 + 16k`: list address, then `16k` and `0x1000` (the delivery's placement and length) | recordings; lift: the chunk adds the four list deliveries of `0x1000` bytes each |
+| Item indices | u16 from list `+0x10` on, at most `(0x1000 − 0x10) / 2` per list | recordings: the run reads its list from `+0x10` |
+| Marker base | r25 at the submission | qualified ("Guest data the adapter reads") |
+| Main's marker block | marker base `+0x2FB0`, 4 × 80 bytes: per shard, sixteen u32 group counts and the shard's total at `+64` | lift: the chunk hands the job `0x140` bytes from marker base `+0x2FB0 + 0x140 ×` its block index, and the Main root passes index 0; the layout inside is v1.0's (`marker_block`, 80 bytes per shard, in `mag_render_cohort_bridge.cpp`) |
+| Pass record | r19 at the submission; an `0x2F0`-byte record at marker base `+0xB0 + 0x2F0 × n`, n < 15 | lift: the chunk takes the next record of that array, keeps it in r19 up to the submit call and hands the job its `0x2F0` bytes; trace: r19 at the Depth submission was marker base `+0xB0` |
+| Pass record self-reference | pass `+0x1FC` holds the pass address | lift: the chunk writes it (v1.0 has the same rule, `material-sources.md`) |
+| Item-record and transform bases | pass `+0xE4` and `+0xE0`, equal to the marker base's `+0x4` and `+0xC` | lift: the chunk copies them from the bucket, which is the marker base on 2.12 (v1.0 makes the same check against its bucket) |
+| Camera | pass u16 `+0x19A`, at most 3 | lift: the chunk stores the camera as the word at `+0x198`, after checking that it is at most 3 |
+| Item records, transforms | 32 bytes at items + 32 × index; 112 bytes at transforms + 112 × slot, with v1.0's slot rule (`transform_slot`) | recordings: the runs read 32-byte item records and 112-byte transforms; slot rule from v1.0 |
+
+Each check that fails declines the window with its own reason: `CommandList`, `CohortRecord`,
+`PassObject` (off the grid, or not naming itself), `Camera`, `ItemBases`, `MarkerBlock` (counts not
+adding up to the total, or a total over a list's capacity), `Lists`, `ItemRecords`, `Transforms`,
+`Cohort` (the cohort builder's identity, budget, group-population and order checks) and
+`CopyBudget`.
+
+### Not established: named declines
+
+| Input | Decline | Why |
+|---|---|---|
+| Main's sort completion | `SortUnconfirmed` | the sort jobs write the lists and the marker block. The Main phase orders them before the flush job only inside the job queue (its barrier), so at the submission they may still run. The cohort is copied and checked, then the window declines. The host sets `FLAG_SORT_COMPLETE` only once it can wait for the sort jobs, as the v1.0 cohort observer does |
+| Setup record | `SetupRecordUnqualified` | on v1.0 it is Main's user block; the 2.12 user block carries the ring fields at the offsets the v1.0 fields used |
+| Producer inputs | `ProducerLayoutUnqualified` | the producer readers use v1.0 TOC displacements |
+| Inherited pipeline state and texture units | `InheritedStateUnavailable` | the state at Main's reserved position is not known at the submission |
+| Surfaces (Main colour and depth, textures) | `Packet` with the builder's `Target` | `UnqualifiedSurfaces` declines every bind until the 2.12 surface identity, for `borrow_image` by surface key, is established |
+
+So on 2.12 every window that copies its cohort declines at `SortUnconfirmed` until these are
+established. The planned packet, its imports and the commit are exercised by the synthetic tests
+(`crates/mag-render-adapter-scene/tests/v212_main_window.rs`).
+
+### Codes
+
+`V212MainDeclineReason::code` numbers the reasons from 16 in declaration order: the checks above
+(`CommandList` 16 to `CopyBudget` 26), then `SortUnconfirmed` 27, `SetupRecordUnqualified` 28,
+`ProducerLayoutUnqualified` 29, `InheritedStateUnavailable` 30, `Imports` 31 (the imports do not
+match the packet's images) and `Packet` 32. `packet_reason_code` numbers `MainDeclineReason` from 1
+in declaration order. The C ABI uses 1 (switch off), 2 (input), 3 (panic), 4 (too many packets kept)
+and 5 (unknown handle).
+
 ## Next steps
 
 1. **Lab run.** Done for the job types, the join dependency, the Regular barrier's identity, the

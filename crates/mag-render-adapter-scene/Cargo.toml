@@ -16,6 +16,7 @@ default = []
 owned-programs = ["dep:mag-render-programs", "mag-render-adapter-core/owned-programs"]
 
 [dependencies]
+mag-render-abi = { path = "../mag-render-abi" }
 mag-render-adapter-core = { path = "../mag-render-adapter-core" }
 # Clean-room behaviour that the migrated readers call instead of private code.
 mag-render-behavior = { path = "../mag-render-behavior" }
