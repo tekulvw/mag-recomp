@@ -25,9 +25,12 @@
  * reserves the position with the packet's imports at the generations they were
  * resolved at, and commits the packet when the ring watch reports arrival and
  * the boundary registers read there confirm the prediction. The prediction is
- * the boundary state the previous arrival read. Any decline or
- * failure before the commit leaves the empty Main above unchanged: the position
- * is declined, the submission still owned. Nothing is replayed after a commit.
+ * the boundary state the previous arrival read. The window uploads its asset
+ * textures through the RSX address map read from the runtime's located-range
+ * accessor (local memory and the I/O pages) and imports only render targets.
+ * Any decline or failure before the commit leaves the empty Main above
+ * unchanged: the position is declined, the submission still owned. Nothing is
+ * replayed after a commit.
  *
  * Before the copy, the packet build confirms that Main's sort jobs for this update have
  * completed: the cohort's Submit seam records the ticket of each of Main's four sort

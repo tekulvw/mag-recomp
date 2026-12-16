@@ -378,4 +378,7 @@ are opt-in because the worker's key table is process-wide.
 `UploadedTextures` wraps a window's targets: requests that name a render target go to the
 wrapped targets' import path, requests whose span overlaps a render target's memory are refused,
 and the rest are uploaded, once per content per packet. `v212_texture_upload` connects it to the
-retail 2.12 targets. Nothing constructs the wrapper outside tests yet.
+retail 2.12 targets, and the 2.12 Main window's packet arm wraps its targets with it, reading
+through the RSX address map the host passes and keeping the cache with the window
+([retail-v2.12.md](render-frontend/retail-v2.12.md#asset-textures)). Native content keys stay off
+there.

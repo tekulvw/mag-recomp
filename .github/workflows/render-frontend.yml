@@ -126,6 +126,12 @@ jobs:
       - name: Fetch adapter scene dependencies
         run: cargo fetch --manifest-path crates/mag-render-adapter-scene/Cargo.toml --locked
       - name: Check adapter scene crate
+        # mag-render-native is a dev-dependency here too (the packet validator in
+        # the 2.12 window tests): same compiler and generator as the glue step.
+        env:
+          CC: ${{ runner.os == 'Windows' && 'clang-cl' || 'cc' }}
+          CXX: ${{ runner.os == 'Windows' && 'clang-cl' || 'c++' }}
+          CMAKE_GENERATOR: Ninja
         run: |
           cargo fmt --manifest-path crates/mag-render-adapter-scene/Cargo.toml --check
           cargo clippy --manifest-path crates/mag-render-adapter-scene/Cargo.toml --locked --offline --all-targets -- -D warnings
@@ -390,6 +396,9 @@ jobs:
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
+      # clang-cl for mag-render-native's C11 sources (the adapter scene steps);
+      # the pinned compiler libraries keep the MSVC compiler.
+      - uses: ./.github/actions/windows-llvm
       - name: Build tools
         run: python -m pip install cmake ninja
       - name: Reuse pinned compiler libraries
@@ -450,8 +459,14 @@ jobs:
       - name: Fetch locked adapter scene dependencies
         run: cargo fetch --manifest-path crates/mag-render-adapter-scene/Cargo.toml --locked
       - name: Adapter scene owned-programs tests
+        env:
+          CC: ${{ runner.os == 'Windows' && 'clang-cl' || 'cc' }}
+          CXX: ${{ runner.os == 'Windows' && 'clang-cl' || 'c++' }}
         run: cargo test --manifest-path crates/mag-render-adapter-scene/Cargo.toml --features owned-programs --locked --offline
       - name: Adapter scene owned-programs Clippy
+        env:
+          CC: ${{ runner.os == 'Windows' && 'clang-cl' || 'cc' }}
+          CXX: ${{ runner.os == 'Windows' && 'clang-cl' || 'c++' }}
         run: cargo clippy --manifest-path crates/mag-render-adapter-scene/Cargo.toml --features owned-programs --all-targets --locked --offline -- -D warnings
       - name: Compiler cache statistics and upload
         if: always() && env.SCCACHE_BIN != ''
