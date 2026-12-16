@@ -14,7 +14,7 @@ base and the official update PKG and four PSARCs
 unqualified and are not release targets. The combined main-integration candidate was
 PR429. The following historical foundation describes how the branch was isolated;
 current runtime authority is [the reviewed runtime record](v212-reviewed-runtime.md).
-The reviewed runtime is `a9a3c96eabb942ad94624e998b156aea25ffab9a` (SDK PRs 212–231).
+The reviewed runtime is `3242c9a8d048c9672e7b63c22a86417ac24f77e8` (SDK PRs 212–232).
 On its disc-protection predecessor `13d8e43` (merged SDK PR212), installer-built Windows tests passed required-ticket protocol1793
 unlinked refusal → normal link with the same installation → native creation/login →
 separate saved-character relogin. All450 original base/additional-package files
@@ -246,12 +246,13 @@ seam below pins the same function.
 
 `byte-idioms`, `inline-machstat` and `lean-calls` are further opt-ins that the default does not
 select (for example `MAG_V212_SPU_LIFT=v1,const-indirect,byte-idioms`), for raw job modules only.
-The `runtime-v212` pin (`a9a3c96e`) has them (ps3recomp fork #229 for the first two, #230 for
+The `runtime-v212` pin (`3242c9a8`) has them (ps3recomp fork #229 for the first two, #230 for
 `lean-calls`); a pin before those fails the lift. `inline-machstat` also needs `inline-channels`,
 and `lean-calls` needs `promote-regs`. Without them the pin's lifter gives the same output as
 before: a relift of the default `v1,const-indirect` at `0109e38b` matches the ones at `d0aef7cd`
-and `0a4e6044` byte for byte in all 92 generated sources, and `a9a3c96e` (fork #231, a Windows
-audio fix) changes no lifter source after `0109e38b`. With `v1,const-indirect,byte-idioms`
+and `0a4e6044` byte for byte in all 92 generated sources, and neither `a9a3c96e` (fork #231, a Windows
+audio fix) nor `3242c9a8` (fork #232, NP DRM licence-file answers) changes a lifter source after
+`0109e38b`. With `v1,const-indirect,byte-idioms`
 the same inputs prepare and pass `--check`; 13,934 shufbs in the 33 raw job modules lift as
 insertions. Adding `lean-calls`, 2,645 calls store and re-read only their callees' registers; the
 WWS policy and the embedded ELFs are unchanged.
@@ -403,53 +404,98 @@ the launcher's in-memory identity is not transferred implicitly.
 
 ## Entitlements
 
-Retail 2.12 treats all content as owned. The game decides ownership in two
-places, and each place has its own switch.
+Retail 2.12 grants an add-on pack only to a player who has it installed. The
+game gates each pack's mode by itself, as it did on the PS3.
 
-- **The engine's ownership checks: the settings.** These checks decide which
-  unlock products (DLC gear and similar) a player owns. They depend on
-  `MAGClientNetConfig.CheckEntitlements`.
-  - The retail root settings set it to `true`. With it on, the engine asks NP
-    DRM about each product's license EDAT and upgrade license.
-  - With it `false`, every one of those checks reports "owned". The DLC EDATs
-    are license tokens, not content, so no additional files are loaded.
-  - Every authored 2.12 override must therefore end with
-    `MAGClientNetConfig.CheckEntitlements = false`.
-    `tools/v212_boot_probe.parse_literal_settings` refuses settings that leave
-    it out or set it otherwise, so a prepared runtime without the grant fails
-    validation before launch.
-  - `tools/v212_settings_author.py` adds the grant to a prepared override, as
-    one literal line. Its receipt is chained to the prior one.
-    `tools/v212_news_bootstrap.py` pins the resulting identities as its prior
-    settings.
-- **NP queries the settings do not cover: the runtime.**
-  `PS3RECOMP_NP_ENTITLEMENTS=*` is a compiled runtime default for 2.12 builds
-  only ([ps3recomp-flags.md](ps3recomp-flags.md)). The runtime reports any
-  entitlement or upgrade license asked about by ID as owned (fork #207).
-  - An owned entitlement is non-consumable and has nothing left to consume, so
-    the engine's consumable products never start a consumption ticket.
-  - `*` lists no entitlement IDs. Consumables stay unowned until the server
-    economy is ready and their IDs are listed explicitly.
+| Pack | Content ID | Licence file the game checks | Game type ID |
+|---|---|---|---|
+| Interdiction | `UP9000-BCUS98110_00-MAGPOWERPACK0001` | `/dev_hdd0/game/BCUS98110/USRDIR/edat/power_pack_1.edat` | 3 |
+| Escalation | `UP9000-BCUS98110_00-MAGPOWERPACK0002` | `/dev_hdd0/game/BCUS98110/USRDIR/edat/power_pack_2.edat` | 1 |
 
-The settings and the runtime grant change nothing else:
-- the store and purchase flows stay explicitly unsupported;
-- DRM checks on real files answer for the file;
-- `UnlockAllItems` keeps its retail value. It is a local-host debug switch that
-  unlocks every item, not an entitlement grant.
+### How the game decides
+- **Products.** The game's unlock table lists its add-on products by name:
+  `power_pack_1`, `power_pack_2`, `gear_pack_1`, `demo_mag_unlock` and
+  `mag_unlock`. Each pack product names the game type it unlocks.
+- **A licence file, not an NP entitlement ID.** At start the engine asks
+  `sceNpDrmIsAvailable2` about `edat/<product>.edat` for each product, and
+  records "owned" when the answer is `CELL_OK`. A pack's EDAT is a 320-byte
+  licence token, copied with the pack's maps.
+  - No NP entitlement ID is involved: no `sceNpManagerGetEntitlement*` or
+    `sceNpDrmVerifyUpgradeLicense*` query names a pack.
+  - `gear_pack_1.edat` comes with the base 2.12 update, so it stays owned.
+- **The switch.** `MAGClientNetConfig.CheckEntitlements` makes the engine use
+  those answers. With it `false`, every product reads as owned.
+  - The retail root settings set it to `true`.
+  - The player settings overlay (`src/player_server_overlay_portable.cpp`)
+    also writes `true` as its last line.
+  - Overlays from earlier versions wrote `false`. Their identity line was
+    `entitlement_policy=retail-v212-all-owned-v1`, so they are rebuilt.
+- **The runtime answers for the file** (fork
+  [#232](https://github.com/tekulvw/ps3recomp/pull/232)). An installed licence
+  answers `CELL_OK`. A missing one answers `CELL_ENOENT`, so the game sees the
+  pack as not owned. Each answer is logged as `available` or `not installed`.
+  A present licence is not verified, so an installed pack needs no console
+  licence (RIF or RAP).
 
-A prepared runtime from before this change needs its settings re-authored,
-followed by the news step:
+### What a player sees
+- **Which modes are owned.** After NP sign-in, the client builds a per-game-type
+  owned set from the owned products and their game types. A base mode, one no
+  product lists, is always owned.
+  - The front end asks for each mode's queue status.
+  - A mode whose pack is not owned reads `kQueueNotEntitled`. The client
+    decides this itself; it is not a server reply.
+- **Pack installed:** the mode is offered and plays.
+- **Pack not installed:** the mode's tile is shown locked, not hidden.
+  - On the deploy screen, the tile dims and shows the game's "not entitled"
+    message. Selecting it does nothing.
+  - The auto-match widget shows the mode's lock icon and queues it as off.
+  - The queue and deploy screens offer no purchase.
+  - The pack's Armory items are locked too, as on the PS3.
+- **The server.** After NP sign-in, the client sends its owned product indices
+  in message 0x0257. With this change they are true, so the server can refuse a
+  join for a pack the player does not own.
+  - The refusal to use is `kNetJoinGNotEntitled` (NetResult 24).
+  - The client shows it as a recoverable join-error popup, like Game Full.
 
-```sh
-python3 tools/v212_settings_author.py --prior-archive <before-news tpps.psarc.sdat> \
-    --prior-receipt <before-news prepared-settings-receipt.json> --output <fresh ignored dir A>
-python3 tools/v212_news_bootstrap.py --hdd-root <A>/hdd0 \
-    --settings-receipt <A>/prepared-settings-receipt.json --news-url <same 34-byte URL> \
-    --output <fresh ignored dir B>
-```
+The engine's store and purchase flows stay explicitly unsupported. The
+main-menu Store entry and a locked character slot both call the store, and
+both stop the menu's input first. With no store they probably leave the menu
+without input. A pack that is not installed reaches neither.
 
-Then install `<B>/hdd0/game/BCUS98110/USRDIR/tpps.psarc.sdat` into the
-disposable HDD, and use `<B>`'s settings and news receipts.
+### What each launch logs
+- `src/v212_addon_packs.h` reports what the game will see. Its list of packs
+  matches the installer's DLC profile (`profiles/retail-v2.12-dlc.json`), and
+  `tests/test_v212_addon_packs.py` checks that.
+- At start, both the launcher log and the engine log carry one line per pack,
+  then the granted set:
+
+  ```text
+  [mag-2.12] add-on Escalation (UP9000-BCUS98110_00-MAGPOWERPACK0002): not installed; no entitlement, so the game locks its mode
+  [mag-2.12] add-on entitlements granted: Interdiction
+  ```
+
+- A licence without all of its maps is reported as `INCOMPLETE`: the game would
+  offer the mode and then fail to load the map. Add the pack again with the
+  installer.
+
+### NP queries: the runtime grant
+`PS3RECOMP_NP_ENTITLEMENTS=*` stays a compiled runtime default for 2.12 builds
+only ([ps3recomp-flags.md](ps3recomp-flags.md)). It answers queries by NP ID,
+which the add-on packs never use:
+- upgrade licences: the demo-to-full-game unlock IDs;
+- entitlements by ID: an owned entitlement is non-consumable, with nothing left
+  to consume.
+
+`*` lists no IDs, so the engine's consumable products stay unowned until the
+server economy is ready. The store and purchase flows stay explicitly
+unsupported. `UnlockAllItems` keeps its retail value: it is a local-host debug
+switch that unlocks every item, not an entitlement grant.
+
+### Lab-prepared settings
+The private lab chain (`tools/v212_settings_author.py`, `tools/v212_boot_probe.py`)
+still writes and requires `CheckEntitlements = false` in its prepared settings
+archives, so lab runs keep every pack owned. The player path described above
+does not use those archives.
 
 ## Original movie playback
 

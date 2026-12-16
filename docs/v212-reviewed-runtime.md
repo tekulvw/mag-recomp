@@ -3,7 +3,7 @@
 Native builds for the explicit `retail-v2.12` target select the optional
 `runtime-v212` role in `profiles/framework.json`:
 
-- Source commit: `a9a3c96eabb942ad94624e998b156aea25ffab9a`
+- Source commit: `3242c9a8d048c9672e7b63c22a86417ac24f77e8`
 - Checkout: `local/ps3recomp-runtime-v212`
 - Fetch explicitly: `python3 tools/fetch_ps3recomp.py --role runtime-v212`
 
@@ -32,8 +32,9 @@ The source commit also carries fork PRs
 [227](https://github.com/tekulvw/ps3recomp/pull/227),
 [228](https://github.com/tekulvw/ps3recomp/pull/228),
 [229](https://github.com/tekulvw/ps3recomp/pull/229),
-[230](https://github.com/tekulvw/ps3recomp/pull/230) and
-[231](https://github.com/tekulvw/ps3recomp/pull/231). PR215's PPU hot-path fixes, PR221's
+[230](https://github.com/tekulvw/ps3recomp/pull/230),
+[231](https://github.com/tekulvw/ps3recomp/pull/231) and
+[232](https://github.com/tekulvw/ps3recomp/pull/232). PR215's PPU hot-path fixes, PR221's
 indirect-call fast path and PR224's library-free VMX conversion scaling (`vmx_ldexpf`, bit-identical
 to the C library's `ldexpf`) have no switch and are active in every 2.12 build at this pin. PRs 213,
 214, 216, 219, 220 and 222 add opt-in semaphore, MLAA-pricing, audio, PPU read snapshot, SPU job
@@ -71,6 +72,13 @@ and the stream (`[cellAudio] WASAPI output "<name>", mix format ...`), and a fai
 failing step, its HRESULT, the output and its mix format. It changes no SPU lifter source (`tools/`
 gains only its test) and none of the coherent-read SDK semantic sources, so the 2.12 SPU lift
 output is unchanged.
+PR232 changes only `sceNpDrmIsAvailable[2]` (`libs/network/sceNp.c`), with no switch. Each
+answer is now for the named file: an ordinary file is `CELL_OK`, as before; no file, or a
+directory, is `CELL_ENOENT`; and an empty path is `SCE_NP_DRM_ERROR_INVALID_PARAM`. 2.12 asks
+about each add-on pack's licence file, so a pack that is not installed is no longer owned
+([retail-v2.12-branch.md](retail-v2.12-branch.md#entitlements)). The other paths 2.12 asks about
+(the engine SELF, the PACE PRX) exist in every installation. It changes no SPU lifter source and
+none of the coherent-read SDK semantic sources.
 
 This is a full source commit pin without a tag or release. Fetching it produces
 a clean detached checkout. The default fetch continues to fetch the original

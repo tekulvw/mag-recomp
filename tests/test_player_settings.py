@@ -282,7 +282,7 @@ mag_enable_player_settings(runtime-test "${{CMAKE_CURRENT_SOURCE_DIR}}/sdk")
             self.assertIn(b'MAPSServerAddr = "127.0.0.1"', payload)
             # Not the 2.12 public world: a blank port keeps the game's own (mag::maps_tcp_port).
             self.assertNotIn(b'MAPSServerTCPPort', payload)
-            self.assertTrue(payload.rstrip().endswith(b'MAGClientNetConfig.CheckEntitlements = false'))
+            self.assertTrue(payload.rstrip().endswith(b'MAGClientNetConfig.CheckEntitlements = true'))
 
     def test_packaged_opt_in_snapshot_menu_and_input_ownership(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,0 +1,98 @@
+#pragma once
+// Retail 2.12 add-on packs, as this MAG folder holds them.
+//
+// The game decides whether the player owns a pack from one file: at start it asks the NP DRM
+// library whether the pack's licence file, /dev_hdd0/game/BCUS98110/USRDIR/edat/<licence>, is
+// available. It asks with MAGClientNetConfig.CheckEntitlements = true, the retail value, which
+// the player settings keep (src/player_server_overlay_portable.cpp). The runtime answers for the
+// file, so a pack whose licence is not installed is not owned, and the game locks its mode as
+// retail did. The installer copies a pack's licence and maps together
+// (installer/mag_installer/native_dlc.py, profiles/retail-v2.12-dlc.json).
+//
+// This header only reports what the game will see, so a launch log shows which entitlements the
+// game is granted. It changes nothing. See docs/retail-v2.12-branch.md, "Entitlements".
+#include <array>
+#include <filesystem>
+#include <string>
+#include <system_error>
+#include <vector>
+
+namespace mag {
+struct V212AddonPack {
+    const char* name;        // the pack's name in the game
+    const char* content_id;  // its PSN content ID
+    const char* licence;     // its licence-only EDAT under USRDIR/edat/
+    std::array<const char*, 3> maps;  // its level archives under USRDIR/run/mag/ps3/levels/
+};
+
+inline constexpr std::array<V212AddonPack, 2> v212_addon_packs{{
+    {"Interdiction", "UP9000-BCUS98110_00-MAGPOWERPACK0001", "power_pack_1.edat",
+     {"mag_interdiction_raven_final.psarc", "mag_interdiction_sver_final.psarc",
+      "mag_interdiction_valor_final.psarc"}},
+    {"Escalation", "UP9000-BCUS98110_00-MAGPOWERPACK0002", "power_pack_2.edat",
+     {"mag_3f_sabotage_sver_final.psarc", "mag_3fsabotage_raven_final.psarc",
+      "mag_3fsabotage_valor_final.psarc"}},
+}};
+
+enum class V212AddonState {
+    Granted,       // licence and maps present: owned, and its mode plays
+    NotInstalled,  // no licence: not owned; the game locks its mode
+    Incomplete,    // licence present, maps missing: owned, but its maps cannot load
+};
+
+struct V212AddonStatus {
+    const V212AddonPack* pack;
+    V212AddonState state;
+    std::vector<std::string> missing_maps;
+};
+
+inline bool v212_addon_file(const std::filesystem::path& path) {
+    std::error_code error;
+    return std::filesystem::is_regular_file(path, error);
+}
+
+// hdd_root is the folder /dev_hdd0 maps to (PS3_HDD0_ROOT).
+inline std::vector<V212AddonStatus> v212_addon_status(const std::filesystem::path& hdd_root) {
+    const auto usrdir = hdd_root / "game" / "BCUS98110" / "USRDIR";
+    std::vector<V212AddonStatus> result;
+    for (const auto& pack : v212_addon_packs) {
+        V212AddonStatus status{&pack, V212AddonState::NotInstalled, {}};
+        for (const char* map : pack.maps)
+            if (!v212_addon_file(usrdir / "run" / "mag" / "ps3" / "levels" / map)) status.missing_maps.push_back(map);
+        if (v212_addon_file(usrdir / "edat" / pack.licence))
+            status.state = status.missing_maps.empty() ? V212AddonState::Granted : V212AddonState::Incomplete;
+        result.push_back(std::move(status));
+    }
+    return result;
+}
+
+// One log line per pack, then the granted set.
+inline std::vector<std::string> v212_addon_report(const std::vector<V212AddonStatus>& statuses) {
+    std::vector<std::string> lines;
+    std::string granted;
+    for (const auto& status : statuses) {
+        const std::string pack = std::string(status.pack->name) + " (" + status.pack->content_id + ")";
+        std::string line = "add-on " + pack + ": ";
+        switch (status.state) {
+        case V212AddonState::Granted:
+            line += "installed; entitlement granted (licence edat/" + std::string(status.pack->licence) + ")";
+            break;
+        case V212AddonState::NotInstalled:
+            line += "not installed; no entitlement, so the game locks its mode";
+            if (status.missing_maps.size() < status.pack->maps.size())
+                line += " (its maps are present, but its licence edat/" + std::string(status.pack->licence) + " is not)";
+            break;
+        case V212AddonState::Incomplete: {
+            line += "INCOMPLETE; its licence is present, so the game offers its mode, but its maps are missing (";
+            for (size_t i = 0; i < status.missing_maps.size(); ++i) line += (i ? ", " : "") + status.missing_maps[i];
+            line += ") and cannot load. Add the pack again with the MAG installer.";
+            break;
+        }
+        }
+        if (status.state != V212AddonState::NotInstalled) granted += (granted.empty() ? "" : ", ") + std::string(status.pack->name);
+        lines.push_back(line);
+    }
+    lines.push_back("add-on entitlements granted: " + (granted.empty() ? std::string("none") : granted));
+    return lines;
+}
+}
