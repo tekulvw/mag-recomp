@@ -59,6 +59,9 @@ HARNESS = r'''
 #ifdef OWN
 #include "mag_render_main_owner.h"
 #endif
+#ifdef PACKET
+#include "mag_render_main_targets.h"
+#endif
 
 static uint8_t memory[0x40000];
 extern "C" { uint8_t* vm_base = memory; uint32_t ppu_vm_size = sizeof memory; }
@@ -156,14 +159,17 @@ MagRenderMainOutcome MagRenderMainOwner::create(uint64_t vm, uint32_t, uint64_t)
 }
 MagRenderMainOutcome MagRenderMainOwner::start_receipt_thread(uint32_t) noexcept { return {MagRenderMainStatus::Ok, 0}; }
 MagRenderMainOutcome MagRenderMainOwner::reserve(const MagRenderMainImport* imports, uint32_t count, uint64_t* ticket,
-                                                 MagRenderClientReceipt*) noexcept {
+                                                 MagRenderClientReceipt*, const uint64_t* generations) noexcept {
     calls.push_back(count ? "reserve-imported" : "reserve");
 #ifndef PACKET
-    CHECK(!imports && !count);
+    CHECK(!imports && !count && !generations);
 #else
+    CHECK(!count == !generations);
     if (count) {
         CHECK(imports && count == 1 && imports[0].image == 0 && imports[0].required_planes == 1);
         CHECK(imports[0].source_key == 5 && imports[0].surface == 3);
+        // Reserved at the generation the surface was resolved at.
+        CHECK(generations && generations[0] == 1003);
         if (import_reserve_status) return {MagRenderMainStatus::Refused, import_reserve_status};
     }
 #endif
@@ -171,6 +177,8 @@ MagRenderMainOutcome MagRenderMainOwner::reserve(const MagRenderMainImport* impo
     *ticket = 31;
     return {MagRenderMainStatus::Ok, 0};
 }
+static uint64_t host_life = 7;
+uint64_t MagRenderMainOwner::host_lifetime() const noexcept { return host_life; }
 MagRenderMainOutcome MagRenderMainOwner::decline(uint64_t ticket) noexcept {
     calls.push_back("decline:" + std::to_string(ticket)); return {MagRenderMainStatus::Ok, 0};
 }
@@ -253,10 +261,26 @@ extern "C" uint32_t mag_render_adapter_v212_inherited_same(const uint32_t* previ
     CHECK(count == 3);
     return std::memcmp(previous, current, 3 * sizeof *current) ? MAG_RENDER_V212_MAIN_INHERITED_MISMATCH : 0;
 }
-extern "C" uint32_t mag_render_adapter_v212_main_prepare(const MagRenderV212MainInput* input,
-                                                         MagRenderV212GuestRead read, void* userdata,
-                                                         MagRenderV212MainResult* out) {
-    calls.push_back("prepare");
+/* The surface resolver, at link time: only its identity and its userdata are checked here
+ * (tests/test_render_main_targets.py runs it). */
+static const MagRenderMainSurfaceOps stub_ops{};
+const MagRenderMainSurfaceOps& mag_render_main_surface_ops() noexcept { return stub_ops; }
+extern "C" int32_t mag_render_main_resolve_surface(void*, const MagRenderV212SurfaceKey*,
+                                                   MagRenderV212ResolvedSurface*) noexcept {
+    return MAG_RENDER_V212_RESOLVE_ABSENT;
+}
+extern "C" uint32_t mag_render_adapter_v212_main_prepare_with_surfaces(const MagRenderV212MainInput* input,
+                                                                       MagRenderV212GuestRead read, void* userdata,
+                                                                       MagRenderV212SurfaceResolve resolve,
+                                                                       void* resolve_userdata,
+                                                                       MagRenderV212MainResult* out) {
+    calls.push_back(resolve ? "prepare" : "prepare-unresolved");
+    // The resolver borrows under the owner's lifetime, with the runtime's calls.
+    if (resolve) {
+        const auto* resolver = static_cast<const MagRenderMainSurfaceResolver*>(resolve_userdata);
+        CHECK(resolve == mag_render_main_resolve_surface && resolver && resolver->ops == &stub_ops &&
+              resolver->owner_lifetime == host_life);
+    }
     last_main = *input;
     last_prediction.assign(input->inherited, input->inherited + input->inherited_count);
     CHECK(!input->inherited == !input->inherited_count && !input->reserved);
@@ -277,6 +301,16 @@ extern "C" uint32_t mag_render_adapter_v212_main_imports(uint64_t handle, void* 
     const MagRenderMainImport import{0, 1, 5, 3, 0};
     if (capacity) std::memcpy(out, &import, sizeof import);
     return 1;
+}
+extern "C" uint32_t mag_render_adapter_v212_main_import_generations(uint64_t handle, uint64_t* out,
+                                                                    uint32_t capacity) {
+    CHECK(handle == HANDLE);
+    if (capacity) out[0] = 1003;
+    return 1;
+}
+extern "C" uint32_t mag_render_adapter_v212_main_surface_declines(uint64_t* out, uint32_t capacity) {
+    for (uint32_t i = 0; i < capacity; ++i) out[i] = i == 10 ? 2 : 0;
+    return MAG_RENDER_V212_SURFACE_REASONS;
 }
 extern "C" uint32_t mag_render_adapter_v212_main_commit(uint64_t handle, MagRenderV212PacketCommit commit,
                                                         void* userdata, int32_t* status) {
@@ -540,6 +574,14 @@ int main(int argc, char** argv) {
         CHECK(!contains("commit:77") && occurrences("decline:31") == 4 && occurrences("release:77") == 4);
         const auto s = mag_render_main_submission_stats();
         CHECK(s.owned == 4 && s.commits == 0 && s.position_declines == 4 && s.packets_released == 4);
+    } else if (scenario == "packet-no-lifetime") {
+        // Without the owner's host lifetime the window gets no resolver; it still runs, and its
+        // targets decline by name.
+        host_life = 0;
+        build();
+        prepare_code = MAG_RENDER_V212_MAIN_PACKET_DECLINED;
+        CHECK(armed_submit());
+        CHECK(contains("prepare-unresolved") && !contains("prepare") && !contains("reserve-imported"));
     } else if (scenario == "packet-declined") {
         // A declined window leaves exactly the empty Main: a position-only reservation, declined
         // on arrival, and the submission still owned.
@@ -800,7 +842,7 @@ class MainSubmission(unittest.TestCase):
 
     def test_any_other_report_or_decline_leaves_the_empty_main(self):
         for name in ('packet-not-arrived', 'packet-declined', 'packet-import-refused', 'packet-commit-refused',
-                     'packet-terminal-declined'):
+                     'packet-terminal-declined', 'packet-no-lifetime'):
             with self.subTest(scenario=name):
                 self.run_scenario('packet', name)
 
@@ -810,6 +852,9 @@ class MainSubmission(unittest.TestCase):
         self.assertTrue(packet and all(line.startswith('[mag-render-main-') for line in lines))
         self.assertIn('codes=28:1 reasons= last=28/0 items=6', packet[0])
         self.assertIn('codes=28:1,32:1 reasons=7:1 last=32/7', packet[-1])
+        surfaces = [line for line in lines if line.startswith('[mag-render-main-surfaces] ')]
+        self.assertEqual(len(surfaces), len(packet))
+        self.assertEqual(surfaces[-1], '[mag-render-main-surfaces] declines=11:2')
         # Every arrival read the boundary; the second preparation was given the first one's.
         self.assertIn('boundary=2/0/0 boundary_compare=1/0/0 predictions=1/1 inherited=0/0', packet[-1])
         self.assertNotIn('[mag-render-main-packet]', self.run_scenario('own', 'owned', trace=True))

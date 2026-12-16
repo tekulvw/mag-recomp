@@ -360,6 +360,30 @@ static void vm_end_order() {
     CHECK(logged({}));
 }
 
+static void generations() {
+    MagRenderMainOwner owner;
+    CHECK(owner.host_lifetime() == 0);
+    created(owner);
+    CHECK(owner.host_lifetime() == 7);
+    // Images borrowed at the generations the caller resolved them at are reserved.
+    uint64_t t1 = 0, t2 = 0, t3 = 0;
+    const uint64_t same[2] = {1005, 1006}, moved[2] = {1005, 999}, unchecked[2] = {0, 1006};
+    CHECK(is(owner.reserve(kImports, 2, &t1, nullptr, same), S::Ok));
+    CHECK(logged({"image:5", "image:6", "reserve-imported:42:2"}));
+    // A surface found at another generation is not the one resolved: nothing is reserved.
+    clear_log();
+    CHECK(is(owner.reserve(kImports, 2, &t2, nullptr, moved), S::BorrowImageFailed, -3));
+    CHECK(t2 == 0 && logged({"image:5", "image:6"}));
+    CHECK(owner.stats().image_borrow_failed == 1);
+    // A zero generation is not checked.
+    clear_log();
+    CHECK(is(owner.reserve(kImports, 2, &t3, nullptr, unchecked), S::Ok));
+    CHECK(logged({"image:5", "image:6", "reserve-imported:42:2"}));
+    CHECK(is(owner.abandon(t1), S::Ok) && is(owner.abandon(t3), S::Ok));
+    CHECK(is(owner.vm_end(), S::Ok));
+    CHECK(owner.host_lifetime() == 0);
+}
+
 static void receipt_thread() {
     MagRenderMainOwner owner;
     created(owner);
@@ -386,6 +410,7 @@ int main(int argc, char** argv) {
     else if (scenario == "latch") latch();
     else if (scenario == "vm_end_order") vm_end_order();
     else if (scenario == "receipt_thread") receipt_thread();
+    else if (scenario == "generations") generations();
     else return 2;
     if (failures) return 1;
     std::printf("ok\n");
@@ -434,6 +459,9 @@ class MainOwner(unittest.TestCase):
 
     def test_receipts_drain_on_the_helper_thread(self):
         self.run_scenario('receipt_thread')
+
+    def test_a_reservation_refuses_a_surface_at_another_generation(self):
+        self.run_scenario('generations')
 
 
 if __name__ == '__main__':

@@ -28,10 +28,8 @@ use mag_render_adapter_core::cohort::{
     CohortBuilder, CohortError, CohortHeader, OwnedVisibilityCohort,
 };
 use mag_render_adapter_core::guest_memory::GuestSnapshot;
-use mag_render_behavior::effects::SurfaceBinding;
 use mag_render_behavior::guest::{GuestMemory, SourceError};
-use mag_render_behavior::material_sources::ItemSources;
-use mag_render_behavior::producers::{RETAIL_V212, RendererObject};
+use mag_render_behavior::producers::RETAIL_V212;
 use mag_render_behavior::program_compilation::{ProgramCompiler, ProgramTranslator};
 use mag_render_behavior::rsx_location::RsxAddressMap;
 use mag_render_behavior::scene_plan::SourceIdentity;
@@ -39,12 +37,10 @@ use mag_render_behavior::setup::{
     InheritedMainState, MainSetupRecord, SnapshotError, V212MainSetup, decode_inherited_snapshot,
     v212 as setup_v212,
 };
-use mag_render_behavior::surfaces::SelectedSurface;
 use mag_render_behavior_glue::abi::SceneBuilder;
 use mag_render_behavior_glue::deformation::DeformationStore;
 use mag_render_behavior_glue::main_packet::{
-    ItemTextureSources, MainBudgets, MainDeclineReason, MainSetupSource, MainTargets, MainWindow,
-    TextureRequest, build_main_packet,
+    MainBudgets, MainDeclineReason, MainSetupSource, MainTargets, MainWindow, build_main_packet,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -64,8 +60,10 @@ pub mod layout {
     pub const SHARD_ENTRY_BYTES: u32 = 0x10;
     /// Bytes delivered from each shard list.
     pub const LIST_BYTES: u32 = 0x1000;
-    /// Where a list's 16-bit item indices begin.
-    pub const LIST_FIRST_INDEX: u32 = 0x10;
+    /// Where a list's 16-bit item indices begin: its first byte. (The job manager delivers a
+    /// list's first 16 bytes, its first eight indices, with the job, and the run reads the rest
+    /// from `+0x10` on; both are indices.)
+    pub const LIST_FIRST_INDEX: u32 = 0;
     /// The most item indices one list can hold.
     pub const LIST_CAPACITY: u32 = (LIST_BYTES - LIST_FIRST_INDEX) / 2;
     /// Main's cohort marker block, from the marker base. Its block index is 0.
@@ -141,7 +139,8 @@ pub enum V212MainDeclineReason {
     ProducerLayoutUnqualified,
     /// No predicted state inherited at Main's position was given, or it does not decode.
     InheritedStateUnavailable,
-    /// The packet's imports are inconsistent with its images.
+    /// The packet's imports are inconsistent with its images, or a plane the packet loads or
+    /// samples was not cleared since its surface's allocation.
     Imports,
     /// `build_main_packet` declined; [`V212MainDecline::packet`] says why.
     Packet,
@@ -813,48 +812,13 @@ pub struct PacketImport {
     pub reserved: u32,
 }
 
-/// [`MainTargets`] that also report the host surfaces they imported.
+/// [`MainTargets`] that also report the host surfaces they imported. The 2.12 implementation is
+/// [`crate::v212_main_targets::V212Surfaces`].
 pub trait V212Targets: MainTargets {
-    /// The imports of the images `bind` added, in any order.
-    fn imports(&self) -> Vec<PacketImport>;
-}
-
-/// The 2.12 targets until the 2.12 surface identity is established: binding declines, so no
-/// guest image is ever invented.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct UnqualifiedSurfaces;
-
-impl MainTargets for UnqualifiedSurfaces {
-    fn bind(
-        &mut self,
-        _builder: &mut SceneBuilder,
-        _renderer: &RendererObject,
-        _main: &SelectedSurface,
-    ) -> Result<Vec<SurfaceBinding>, String> {
-        Err("the 2.12 surface identity is not established".into())
-    }
-
-    fn item_textures(
-        &mut self,
-        _item: usize,
-        _source: &ItemSources,
-    ) -> Option<Result<ItemTextureSources, String>> {
-        None
-    }
-
-    fn texture_image(
-        &mut self,
-        _builder: &mut SceneBuilder,
-        _request: &TextureRequest,
-    ) -> Option<u32> {
-        None
-    }
-}
-
-impl V212Targets for UnqualifiedSurfaces {
-    fn imports(&self) -> Vec<PacketImport> {
-        Vec::new()
-    }
+    /// The imports of the images the targets added to `builder` (the planned packet), in any
+    /// order, each with the generation its host surface was borrowed at (0: not checked), or
+    /// why the packet cannot import them.
+    fn imports(&mut self, builder: &SceneBuilder) -> Result<Vec<(PacketImport, u64)>, String>;
 }
 
 // --- The packet -------------------------------------------------------------------------------
@@ -863,6 +827,9 @@ impl V212Targets for UnqualifiedSurfaces {
 pub struct V212MainPacket {
     pub builder: SceneBuilder,
     pub imports: Vec<PacketImport>,
+    /// The generation each import's host surface was borrowed at, in import order (0: none to
+    /// check). The owner's reservation refuses a surface borrowed at another generation.
+    pub generations: Vec<u64>,
     pub items: usize,
     pub draws: u32,
     pub copied_bytes: u64,
@@ -880,6 +847,7 @@ impl fmt::Debug for V212MainPacket {
             .field("passes", &self.builder.passes.len())
             .field("images", &self.builder.images.len())
             .field("imports", &self.imports)
+            .field("generations", &self.generations)
             .field("items", &self.items)
             .field("draws", &self.draws)
             .field("copied_bytes", &self.copied_bytes)
@@ -945,12 +913,17 @@ pub fn build_v212_main<T: ProgramTranslator>(
                 }
             }
         })?;
-        let imports = targets.imports();
+        let (imports, generations): (Vec<PacketImport>, Vec<u64>) = targets
+            .imports(&packet.builder)
+            .map_err(|detail| V212MainDecline::new(D::Imports, detail))?
+            .into_iter()
+            .unzip();
         check_imports(&packet.builder, &imports)?;
         Ok(V212MainPacket {
             draws: packet.stats.draws,
             builder: packet.builder,
             imports,
+            generations,
             items: cohort.cohort.items().len(),
             copied_bytes: copy.copied_bytes(),
             setup: Some(setup),

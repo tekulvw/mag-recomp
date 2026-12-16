@@ -20,10 +20,12 @@
  *
  * With MAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET as well, the owned path first
  * copies Main's sources and plans its packet (the 2.12 Main window,
- * mag_render_v212_main.h) with a predicted inherited state, reserves the position
- * with the packet's imports, and commits the packet when the ring watch reports
- * arrival and the boundary registers read there confirm the prediction. The
- * prediction is the boundary state the previous arrival read. Any decline or
+ * mag_render_v212_main.h) with a predicted inherited state, binding its targets
+ * by surface key through the surface resolver (mag_render_main_targets.h),
+ * reserves the position with the packet's imports at the generations they were
+ * resolved at, and commits the packet when the ring watch reports arrival and
+ * the boundary registers read there confirm the prediction. The prediction is
+ * the boundary state the previous arrival read. Any decline or
  * failure before the commit leaves the empty Main above unchanged: the position
  * is declined, the submission still owned. Nothing is replayed after a commit.
  *

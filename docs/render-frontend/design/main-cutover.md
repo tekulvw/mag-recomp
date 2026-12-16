@@ -288,8 +288,10 @@ A stage becomes a lab default only after its exit holds, and a player default on
    copy, the cohort from the root input and the window with its unestablished inputs as named
    declines are in `v212_main_window.rs` ([../retail-v2.12.md](../retail-v2.12.md#the-212-main-window)).
    The setup is read from the copy ([../retail-v2.12.md](../retail-v2.12.md#mains-setup-on-212)),
-   and the inherited state is predicted and checked at the boundary ("The inherited state: planned
-   early, checked at the boundary"). Still needed:
+   the inherited state is predicted and checked at the boundary ("The inherited state: planned
+   early, checked at the boundary"), and the targets bind Main's colour and depth, and
+   render-target textures, as imports by surface key (`v212_main_targets.rs`,
+   [../retail-v2.12.md](../retail-v2.12.md#surface-identities)). Still needed:
    - a PC run of Main's sort confirmation at the submission, which the packet arm does;
    - the 2.12 offsets of the pass-record fields the planner reads (it reads v1.0's, some of which
      are inside the 2.12 setup-reference table; the window declines with `PassLayoutUnqualified`);

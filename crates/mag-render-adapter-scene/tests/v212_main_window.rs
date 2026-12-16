@@ -1,8 +1,9 @@
 //! The retail 2.12 Main window over a generated guest image: the cohort copy from the root
 //! input, every named decline, the held copy's rules and the window's explicit inputs. Every
 //! byte is synthetic.
+use mag_render_adapter_scene::v212_main_targets::V212Surfaces;
 use mag_render_adapter_scene::v212_main_window::{
-    HeldCopy, InheritedCheck, PacketImport, UnqualifiedSurfaces, V212CopyBudgets, V212FrameInputs,
+    HeldCopy, InheritedCheck, PacketImport, V212CopyBudgets, V212FrameInputs,
     V212MainDeclineReason as D, V212MainIdentity, V212MainSubmission, build_v212_main,
     check_imports, copy_cohort, copy_setup, decode_boundary, layout as L, packet_reason_code,
     transform_slot, verify_inherited,
@@ -103,10 +104,8 @@ impl Image {
         let mut fill = [0u32; 4];
         for (n, &(shard, index, group, order, transform)) in COHORT.iter().enumerate() {
             counts[shard as usize][group as usize] += 1;
-            image.half(
-                list(shard) + L::LIST_FIRST_INDEX + 2 * fill[shard as usize],
-                index,
-            );
+            // A list holds its indices from its first byte on.
+            image.half(list(shard) + 2 * fill[shard as usize], index);
             fill[shard as usize] += 1;
             let item = ITEMS + L::ITEM_BYTES * u32::from(index);
             image.zero(item, L::ITEM_BYTES);
@@ -170,6 +169,9 @@ fn the_cohort_is_copied_from_the_root_input() {
     assert_eq!((cohort.pass, cohort.camera), (PASS, u32::from(CAMERA)));
     assert_eq!(cohort.lists, [list(0), list(1), list(2), list(3)]);
     assert_eq!(cohort.populations, [3, 2, 0, 1]);
+    // The indices start at each list's first byte: the eight the job manager delivers with the
+    // job are items too.
+    assert_eq!((L::LIST_FIRST_INDEX, L::LIST_CAPACITY), (0, 2048));
     let header = cohort.cohort.header();
     assert_eq!(
         (
@@ -259,15 +261,15 @@ fn every_inconsistent_source_declines_by_name() {
     image.word(RECORD + L::SHARD_ENTRIES + 16 * 3, 0x0FF0_0000);
     cases.push((D::Lists, image, SUBMISSION));
     let mut image = base();
-    image.half(list(3) + L::LIST_FIRST_INDEX, 0x7000);
+    image.half(list(3), 0x7000);
     cases.push((D::ItemRecords, image, SUBMISSION));
     let mut image = base();
     image.half(ITEMS + L::ITEM_BYTES * 12 + 0x1C, 0x7000);
     cases.push((D::Transforms, image, SUBMISSION));
     // Two items of one shard out of key order.
     let mut image = base();
-    image.half(list(0) + L::LIST_FIRST_INDEX, 9);
-    image.half(list(0) + L::LIST_FIRST_INDEX + 2, 4);
+    image.half(list(0), 9);
+    image.half(list(0) + 2, 4);
     cases.push((D::Cohort, image, SUBMISSION));
     // An item whose group the marker block does not count.
     let mut image = base();
@@ -432,7 +434,7 @@ fn build(
         submission,
         &inputs,
         &budgets(),
-        &mut UnqualifiedSurfaces,
+        &mut V212Surfaces::retail_v212(None),
         &mut compiler,
         &mut store,
     )
@@ -650,8 +652,13 @@ mod ffi {
         FLAG_SORT_COMPLETE, MAX_PACKETS, V212_MAIN_ABI, V212MainInput, V212MainResult, code,
         keep_packet, kept_packets, mag_render_adapter_v212_inherited_methods,
         mag_render_adapter_v212_inherited_same, mag_render_adapter_v212_main_commit,
-        mag_render_adapter_v212_main_imports, mag_render_adapter_v212_main_prepare,
-        mag_render_adapter_v212_main_release, mag_render_adapter_v212_main_verify,
+        mag_render_adapter_v212_main_import_generations, mag_render_adapter_v212_main_imports,
+        mag_render_adapter_v212_main_prepare, mag_render_adapter_v212_main_prepare_with_surfaces,
+        mag_render_adapter_v212_main_release, mag_render_adapter_v212_main_surface_declines,
+        mag_render_adapter_v212_main_verify,
+    };
+    use mag_render_adapter_scene::v212_main_targets::{
+        ResolvedSurface, SurfaceDeclineReason, SurfaceKey,
     };
     use mag_render_adapter_scene::v212_main_window::V212MainPacket;
     use std::sync::Mutex;
@@ -720,6 +727,7 @@ mod ffi {
         builder.add_image(OwnedImage::attachment(1, 4, 4));
         V212MainPacket {
             builder,
+            generations: vec![0; imports.len()],
             imports,
             items: 0,
             draws: 0,
@@ -824,6 +832,107 @@ mod ffi {
                 unsafe { mag_render_adapter_v212_main_prepare(record, reader, userdata, &mut out) };
             assert_eq!(status, code::INPUT);
         }
+    }
+
+    unsafe extern "C" fn resolve(
+        userdata: *mut c_void,
+        _: *const SurfaceKey,
+        _: *mut ResolvedSurface,
+    ) -> i32 {
+        // SAFETY: the tests pass a live counter.
+        let calls = unsafe { &*userdata.cast::<Cell<u32>>() };
+        calls.set(calls.get() + 1);
+        -2
+    }
+
+    #[test]
+    fn a_window_with_a_resolver_declines_as_before_until_it_reaches_its_targets() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        mag_render_adapter_core::runtime::enable();
+        let mut image = Image::new();
+        let mut out = V212MainResult::default();
+        let userdata = (&mut image.memory as *mut SparseMemory).cast::<c_void>();
+        let calls = Cell::new(0u32);
+        let counter = (&calls as *const Cell<u32>).cast_mut().cast::<c_void>();
+        // With the sort, the setup and the predicted inherited state, the window still stops at
+        // the planner's pass layout, before its targets, so the resolver is never asked.
+        let values = boundary();
+        let mut predicted = input();
+        predicted.inherited = values.as_ptr();
+        predicted.inherited_count = values.len() as u32;
+        let status = unsafe {
+            mag_render_adapter_v212_main_prepare_with_surfaces(
+                &predicted,
+                Some(read_image),
+                userdata,
+                Some(resolve),
+                counter,
+                &mut out,
+            )
+        };
+        assert_eq!(status, D::PassLayoutUnqualified.code());
+        assert_eq!((out.handle, calls.get()), (0, 0));
+        let status = unsafe {
+            mag_render_adapter_v212_main_prepare_with_surfaces(
+                std::ptr::null(),
+                Some(read_image),
+                userdata,
+                Some(resolve),
+                counter,
+                &mut out,
+            )
+        };
+        assert_eq!(status, code::INPUT);
+
+        // The decline counters list every reason, by code.
+        let mut counts = [u64::MAX; 32];
+        let reasons =
+            unsafe { mag_render_adapter_v212_main_surface_declines(counts.as_mut_ptr(), 32) };
+        assert_eq!(reasons as usize, SurfaceDeclineReason::ALL.len());
+        assert!(
+            counts[..reasons as usize]
+                .iter()
+                .all(|&count| count != u64::MAX)
+        );
+        assert_eq!(counts[reasons as usize], u64::MAX);
+        assert_eq!(
+            unsafe { mag_render_adapter_v212_main_surface_declines(std::ptr::null_mut(), 0) },
+            reasons
+        );
+    }
+
+    #[test]
+    fn import_generations_follow_the_imports() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        mag_render_adapter_core::runtime::enable();
+        let import = |image, surface| PacketImport {
+            image,
+            required_planes: 1,
+            source_key: 9 + u64::from(image),
+            surface,
+            reserved: 0,
+        };
+        let mut kept = packet(vec![import(0, 4)]);
+        kept.builder.add_image(OwnedImage::attachment(15, 4, 4));
+        kept.imports.push(import(1, 5));
+        kept.generations = vec![1004, 1005];
+        let handle = keep_packet(kept).unwrap();
+        let mut generations = [0u64; 3];
+        let count = unsafe {
+            mag_render_adapter_v212_main_import_generations(handle, generations.as_mut_ptr(), 3)
+        };
+        assert_eq!((count, generations), (2, [1004, 1005, 0]));
+        let mut one = [0u64; 1];
+        assert_eq!(
+            unsafe { mag_render_adapter_v212_main_import_generations(handle, one.as_mut_ptr(), 1) },
+            2
+        );
+        assert_eq!(one, [1004]);
+        assert_eq!(mag_render_adapter_v212_main_release(handle), 1);
+        assert_eq!(
+            unsafe { mag_render_adapter_v212_main_import_generations(handle, one.as_mut_ptr(), 1) },
+            0
+        );
     }
 
     #[test]

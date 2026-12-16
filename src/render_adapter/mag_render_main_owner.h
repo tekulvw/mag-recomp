@@ -98,9 +98,14 @@ public:
     MagRenderMainOutcome create(uint64_t vm, uint32_t max_draws, uint64_t max_bytes) noexcept;
     /* Reserves the next queue position with these imports bound now (none:
      * a position-only reservation). receipt (optional) is the reservation's
-     * receipt, which the position's commit will carry. *ticket is set on Ok. */
+     * receipt, which the position's commit will carry. generations (optional,
+     * one per import, 0: unchecked) are the generations the caller resolved
+     * each surface at: an image borrowed now at another generation is refused
+     * as BorrowImageFailed with detail -3, and nothing is reserved. *ticket is
+     * set on Ok. */
     MagRenderMainOutcome reserve(const MagRenderMainImport* imports, uint32_t count, uint64_t* ticket,
-                                 MagRenderClientReceipt* receipt = nullptr) noexcept;
+                                 MagRenderClientReceipt* receipt = nullptr,
+                                 const uint64_t* generations = nullptr) noexcept;
     /* Commits the packet (target and frame null) into the ticket's position,
      * with the reservation's imports. Uses the ticket unless the arguments are
      * invalid. A definite refusal declines the position. */
@@ -129,6 +134,9 @@ public:
      * return Ended. */
     MagRenderMainOutcome vm_end(uint32_t close_wait_ms = 0) noexcept;
     MagRenderMainOwnerStats stats() const noexcept;
+    /* The borrowed host owner's lifetime, which images are borrowed under; 0
+     * when no worker is created or its VM lifetime ended. */
+    uint64_t host_lifetime() const noexcept;
 
 private:
     struct Position {

@@ -14,7 +14,8 @@ use mag_render_adapter_scene::{
     v212_main_ffi::{
         V212_MAIN_ABI, V212MainInput, V212MainResult, code as main_code,
         mag_render_adapter_v212_inherited_same, mag_render_adapter_v212_main_commit,
-        mag_render_adapter_v212_main_imports, mag_render_adapter_v212_main_prepare,
+        mag_render_adapter_v212_main_import_generations, mag_render_adapter_v212_main_imports,
+        mag_render_adapter_v212_main_prepare, mag_render_adapter_v212_main_prepare_with_surfaces,
         mag_render_adapter_v212_main_verify,
     },
     v212_stream_ffi::{
@@ -29,6 +30,13 @@ static COPIES: AtomicUsize = AtomicUsize::new(0);
 unsafe extern "C" fn counting_copy(_: *mut c_void, _: u32, _: u32, _: *mut u8) -> i32 {
     COPIES.fetch_add(1, Ordering::Relaxed);
     0
+}
+unsafe extern "C" fn never_resolve(
+    _: *mut c_void,
+    _: *const mag_render_adapter_scene::v212_main_targets::SurfaceKey,
+    _: *mut mag_render_adapter_scene::v212_main_targets::ResolvedSurface,
+) -> i32 {
+    panic!("no surface is resolved while the switch is off");
 }
 unsafe extern "C" fn never_submit(_: *mut c_void, _: *const SceneView) -> i32 {
     panic!("no scene is submitted while the switch is off");
@@ -199,8 +207,24 @@ fn every_entry_point_refuses_without_reading_while_the_switch_is_off() {
     };
     assert_eq!(prepared, main_code::SWITCH_OFF);
     assert_eq!(result, V212MainResult::default());
+    let prepared = unsafe {
+        mag_render_adapter_v212_main_prepare_with_surfaces(
+            &main,
+            Some(counting_copy),
+            std::ptr::null_mut(),
+            Some(never_resolve),
+            std::ptr::null_mut(),
+            &mut result,
+        )
+    };
+    assert_eq!(prepared, main_code::SWITCH_OFF);
+    assert_eq!(result, V212MainResult::default());
     assert_eq!(
         unsafe { mag_render_adapter_v212_main_imports(1, std::ptr::null_mut(), 0) },
+        0
+    );
+    assert_eq!(
+        unsafe { mag_render_adapter_v212_main_import_generations(1, std::ptr::null_mut(), 0) },
         0
     );
     let committed = unsafe {
