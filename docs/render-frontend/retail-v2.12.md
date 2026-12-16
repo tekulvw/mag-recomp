@@ -78,6 +78,7 @@ How the 2.12 seams were found:
 | cohort fog parameters | in `0x001C36E8`, after the call returning to `0x001C3AE0` | **candidate**: the bridge reads callee-saved registers at this seam, and their 2.12 roles are not reviewed |
 | cohort sort selection | none | **unqualified**: not installed |
 | ui-handoff | writers `0x0077C9BC`, `0x0077CA68`, `0x0077DB44`, `0x0077DA6C`; target source `0x001AED48`; frame begin not found | not offered |
+| main-submission (no v1.0 counterpart) | arm scope at the Main phase's entry `0x001B7518` (callers return to `0x001B7D74`, `0x001B7E68`); flush submission in `0x001AC8C4`, the call returning to `0x001AD8BC` (stub `0x00B7F864`); job return stub `0x00B7F874` | lab only: "Main submission lab arm" |
 
 ## Guest data the adapter reads
 
@@ -138,7 +139,9 @@ only in an adapter build (`src/render_adapter/mag_render_seam_trace.h`).
 
 `MAG_V212_RENDER_ADAPTER_LAB=ON` (default OFF) admits these options on a 2.12 build:
 - `MAG_RENDER_FRONTEND_RUST`, `MAG_RENDER_FRONTEND_NATIVE` and `MAG_RENDER_ADAPTER`;
-- `MAG_RENDER_ADAPTER_SHADOW_VIEW` and `MAG_RENDER_ADAPTER_COHORT`.
+- `MAG_RENDER_ADAPTER_SHADOW_VIEW` and `MAG_RENDER_ADAPTER_COHORT`;
+- `MAG_RENDER_ADAPTER_MAIN_SUBMISSION` and `MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN` ("Main submission
+  lab arm"). Without the lab option both are an error, on v1.0 as well.
 
 The UI handoff stays refused, and the option itself is an error on retail v1.0. The adapter checks the
 `v212_render_adapter_hooks` record and the 2.12 hook tool set instead of the v1.0 ones.
@@ -163,6 +166,115 @@ Run the engine with `MAG_RENDER_ADAPTER=1 MAG_RENDER_ADAPTER_SEAM_TRACE=1`.
 
 A lab engine without `MAG_INPUT_RUST` is the tested shape. The Rust input engine is a second Rust
 static library, and linking it next to the adapter's has not been tried.
+
+## Main submission lab arm
+
+Stage 1 of [the Main cutover](design/main-cutover.md) takes Main's material flush job at its PPU
+submission. This lab arm proves the first half: the guest stays consistent when Main's flush job is
+not kicked. No packet is built yet, so an owned update draws no Main pass (an *empty Main*).
+
+### The seam
+
+Established from the 2.12 lift (identities only; the behaviour in our words):
+
+- **The submit call.** The flush chunk `0x001AC8C4` (reached from the Main phase's root call
+  returning to `0x001B7A88`, and from the Depth root) ends by submitting the job it built: a call
+  through the TOC-switching stub `0x00B7F864` to the submit entry `0x00B38964`, with the job's type
+  record in r3, the job in r4 and 5 in r5, returning to `0x001AD8BC`.
+- **What the submit does.** It pushes the job into the job queue and stores the queue's ticket in
+  the job record (`+0x2A0` u16, `+0x2A4` u32). Nothing else. The root input, its cursor and the
+  run's fence slot are written before the call.
+- **Return contract.** The caller reads no register the call sets. At `0x001AD8BC` it reloads r2
+  from its frame's TOC save slot, which the stub call just before it (return `0x001AD8A8`) filled
+  with the same TOC, then overwrites r3 and runs the chunk's epilogue. The r3 the seam trace saw
+  (a stack address) is the submit's own scratch pointer.
+- **Continuation.** The return address itself. The lift has no label there, so the hook stage adds
+  its own guarded label, `mag_render_main_submission_001AD8BC`, right after the call.
+- **The job record.** A job that is never pushed gets no ticket, but it stays allocated. The
+  per-type reap (`0x00B39E98`, through the stub `0x00B7FA54`) collects every allocated job of a type
+  from the pool's bitmap and waits on each one's ticket before freeing it, so it would wait on a
+  stale ticket. The owned path therefore returns the record at once through the game's single-job
+  return (`0x00B3A0E0`, through its stub `0x00B7F874`, job in r4), which clears the job's type word
+  and its pool bit. The cohort observers see that return as they see any other.
+- **Queue and barrier accounting.** None is kept for the job by the caller: the barriers the Main
+  phase pushes (`0x00802688`) order jobs inside the queue, and a job that is not in the queue simply
+  has nothing to order. The run's own fence slot, put, epoch and writer state are the stream
+  terminal's to publish ([material-flush-job-v212.md](behavior/material-flush-job-v212.md#what-a-skipped-run-must-still-produce)).
+- **Fence slots.** The PPU hands fence slots out in submission order within an update: in most
+  traced updates Main ran alone with slot 0, and it had slot 4 only when Depth and Shadow ran
+  before it. Another writer (job type `0x0176A500`, submitted from the call returning to
+  `0x001A5E20`) can take a slot before Main. So Main is told by its job type (`0x01769730`) alone,
+  and the terminal uses the slot its root input names and waits on every lower slot.
+
+### What it does
+
+`tools/v212_render_hooks.py --stage main-submission` (needs `cohort`, guard
+`MAG_RENDER_ADAPTER_MAIN_SUBMISSION`) installs `MagRenderMainSubmissionArm` at the Main phase's
+entry and, before the submit call, `if (mag_render_main_submission(ctx)) goto
+mag_render_main_submission_001AD8BC;`. Every function is pinned by its body's SHA-256, the submit
+and job-return stubs as dependencies; the flush chunk's pin is the cohort stage's own.
+
+`src/render_adapter/mag_render_main_submission.cpp` returns false, and the original submit runs,
+unless every one of these holds, in order: the master switch; `MAG_RENDER_MAIN_CUTOVER=1`; the call
+is in the armed Main phase on this thread (entered from `0x001B7D74` or `0x001B7E68`); r2 is the
+engine TOC; the job is in range and r3 is its type; the type is Main's; the user block is in range
+and decodes (`mag_render_adapter_v212_root_input`); the session is not latched; and the build has
+`MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN`. Without that option it counts `compiled_out` and declines.
+
+With it, the owned path:
+1. creates Main's worker owner on first use (for the cohort's VM lifetime) and reserves a
+   position-only slot;
+2. runs the 2.12 stream terminal through the host terminal I/O, with the recorded stream values
+   and Main's two counter additions, watching the opening marker with the ring watch
+   ([design/main-cutover.md](design/main-cutover.md#the-ring-position));
+3. if the terminal published: returns the job record through the game's return path and returns
+   true. The watch's report, on the command consumer, declines the position (nothing is drawn);
+4. if it declined or must wait: abandons the position and returns false;
+5. if it failed after a possible effect: returns the job record, returns true (an owned run is
+   never replayed) and latches, so every later update is original.
+
+Every outcome is counted. With `MAG_RENDER_ADAPTER_SEAM_TRACE=1` the counters are printed as
+`[mag-render-main-submission] …` lines at powers of two of the calls and then every 4,096th, at
+most 64 lines.
+
+### PC run recipe
+
+On the Windows lab PC, from a 2.12 lift by the pinned PPU lifter:
+
+```sh
+python3 tools/v212_render_hooks.py --base generated/retail-v2.12/mage_g \
+  --output generated/retail-v2.12/mage_g-render-main --candidate-seams \
+  --stage configuration --stage shadow-view --stage update-loop --stage cohort --stage main-submission
+cargo fetch --manifest-path crates/mag-render-adapter-link/Cargo.toml --locked
+# The usual 2.12 engine configure, plus:
+#   -DMAG_V212_RENDER_ADAPTER_LAB=ON -DMAG_RENDER_FRONTEND_RUST=ON -DMAG_RENDER_FRONTEND_NATIVE=ON
+#   -DMAG_RENDER_ADAPTER=ON -DMAG_RENDER_ADAPTER_SHADOW_VIEW=ON -DMAG_RENDER_ADAPTER_COHORT=ON
+#   -DMAG_RENDER_ADAPTER_MAIN_SUBMISSION=ON
+#   -DRECOMP_DIR=generated/retail-v2.12/mage_g-render-main
+#   -DPS3RECOMP_VULKAN_INCLUDE_DIR=<Vulkan SDK include>
+# Arm B only, in a second build directory: -DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=ON
+```
+
+Three runs, each a Training session of a few minutes, then the same in 256-bot Domination:
+
+| Run | Build | Environment | Expected |
+|---|---|---|---|
+| 0, control | arm A | `MAG_RENDER_ADAPTER=1 MAG_RENDER_ADAPTER_SEAM_TRACE=1` | `cutover_off` equals `calls`; the game as before |
+| A, decision only | arm A | as 0, plus `MAG_RENDER_MAIN_CUTOVER=1` | `compiled_out` about once per update, every other decline near 0; the game as before |
+| B, empty Main | arm B | as A | `owned` about once per update, `jobs_returned` equal to it; no Main pass on screen; no hang |
+
+Collect from each run:
+- the `[mag-render-main-submission]` lines, and the `[mag-render-seam]` and
+  `[mag-render-terminal]` lines;
+- any `[gcm native ring refusal]` line, and whether the FIFO ever parks;
+- frame rate over the session and whether the session reaches its end without a hang;
+- in arm B: the watch outcomes (`watch=` arrived/mismatch/skipped/expired/VM retired/other), which
+  should be all *arrived*; `declines`, which should equal the reports; `terminal_waiting` and
+  `terminal_declined` with their last `detail` and `step`; `reserve` (a position not yet resolved
+  when the next update's Main arrives); any `terminal_failed` or `job_return_failed` (each a
+  finding to report before any further run);
+- in arm B, whether the next update's runs still start (the cohort records keep arriving): that
+  shows the next writer got a valid writer state after an owned Main.
 
 ## Next steps
 

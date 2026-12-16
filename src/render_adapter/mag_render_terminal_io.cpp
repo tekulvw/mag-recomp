@@ -3,8 +3,8 @@
  * vm_write32 (coherent with SPU reservations and, for the registered PUT word,
  * the store that wakes the command consumer), and compare-exchange through the
  * load-reserve/store-conditional pair that lifted lwarx/stwcx. use. Arm and
- * publish, and the watch, are the runtime's ring hand-off. Not built by any
- * target yet. */
+ * publish, and the watch, are the runtime's ring hand-off. Built only with
+ * MAG_RENDER_ADAPTER_MAIN_SUBMISSION. */
 #include "mag_render_terminal_io.h"
 #include "mag_render_adapter_switch.h"
 #include "libs/video/rsx_native_handoff.h"
@@ -188,7 +188,9 @@ MagRenderMainTerminalResult mag_render_terminal_io_run(const MagRenderTerminalBi
 }
 
 MagRenderV212StreamResult mag_render_terminal_io_run_v212(const MagRenderTerminalBinding& binding,
-                                                          const MagRenderV212StreamInput& input) noexcept {
+                                                          const MagRenderV212StreamInput& input,
+                                                          bool* report_pending) noexcept {
+    if (report_pending) *report_pending = false;
     MagRenderV212StreamResult result{};
     result.status = MAG_RENDER_TERMINAL_DECLINED;
     if (!mag_render_hooks_enabled()) {
@@ -206,8 +208,11 @@ MagRenderV212StreamResult mag_render_terminal_io_run_v212(const MagRenderTermina
     result = mag_render_adapter_v212_stream_terminal(&input, &host_table);
     /* Only a published run's watch may report: any other armed watch is
      * cancelled, so no later put by another writer can make it arrive. */
-    if (state.armed && result.status != MAG_RENDER_TERMINAL_PUBLISHED &&
-        cellGcm_native_handoff_cancel(state.armed) != 0)
-        report_cancel("unpublished ring watch", state.armed);
+    bool pending = state.armed != 0;
+    if (pending && result.status != MAG_RENDER_TERMINAL_PUBLISHED) {
+        pending = cellGcm_native_handoff_cancel(state.armed) != 0;
+        if (pending) report_cancel("unpublished ring watch", state.armed);
+    }
+    if (report_pending) *report_pending = pending;
     return result;
 }

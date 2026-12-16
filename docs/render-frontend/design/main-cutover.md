@@ -1,6 +1,7 @@
 # Owning the frame at the render submission
 
-**Status: design, not built.** This note is how the frontend takes over the frame's rendering in a
+**Status: design. Stage 1 has a lab arm that leaves Main's flush job unkicked and draws an empty
+Main ([../retail-v2.12.md](../retail-v2.12.md#main-submission-lab-arm)).** This note is how the frontend takes over the frame's rendering in a
 running game on **retail 2.12**. It starts with Main and DepthNormal and works towards the whole
 frame. It is written from:
 - the public behaviour specifications ([../behavior/](../behavior/README.md));
@@ -73,9 +74,12 @@ Each owned pass goes through two seams:
    pass is original for this update.
 
    This is a hook that skips an original call, in the form the controls stage already uses:
-   `if (hook) goto <continuation>`, under its own compile guard. Its continuation label and the
-   submit's return contract come from 2.12 evidence (the submit's return value, recorded by the seam
-   trace) before the hook is written.
+   `if (hook) goto <continuation>`, under its own compile guard (`main-submission` in
+   `tools/v212_render_hooks.py`). The 2.12 lift settles its contract: the submit only pushes the
+   job and stores its ticket in the job record, the caller reads no register the call sets, and the
+   continuation is the return address `0x001AD8BC`, where the stage adds its own guarded label
+   ([../retail-v2.12.md](../retail-v2.12.md#the-seam)). Main is told by its job type alone: the PPU
+   hands fence slots out in submission order, so the terminal uses the slot the root input names.
 
 ## Reading the scene
 
@@ -172,7 +176,9 @@ A skipped job never reaches the job manager. So no ticket is taken for it, no la
 and nothing returns its job record to the pool. The adapter must therefore make the pass's completion
 visible to the PPU in the form the game waits for:
 - **At the submission:** the job is allocated but never submitted. The adapter returns its record to
-  the pool through the game's own return path, as the cohort observers already see it done.
+  the pool through the game's own single-job return (`0x00B3A0E0` through its stub `0x00B7F874`).
+  It must: the per-type reap (`0x00B39E98`) collects every allocated job of a type and waits on its
+  ticket, and a job never pushed has only a stale ticket.
 - **Waits:** barriers and joins on the pass must not complete before the native pass has finished
   with its inputs.
 
@@ -251,8 +257,9 @@ A stage becomes a lab default only after its exit holds, and a player default on
   - the join and barrier identities;
   - the corner block;
   - the candidate seams.
-- **Submission return value.** A trace that records the submit's return value and the waits that
-  follow it in an update.
+- **Submission return value. Settled from the lift.** The caller reads nothing the submit returns
+  ([../retail-v2.12.md](../retail-v2.12.md#the-seam)). The lab arm's run confirms that an update
+  stays consistent with the job unkicked.
 - **Material flush job-I/O recordings.** Analysed in
   [material-flush-job-v212.md](../behavior/material-flush-job-v212.md): the root input, the stream and
   publication contract, reports, children and inputs, for Training and Domination. In each update the

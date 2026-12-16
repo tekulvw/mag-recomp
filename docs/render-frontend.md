@@ -158,6 +158,8 @@ and clash at link time.
 | `MAG_RENDER_ADAPTER_SHADOW_VIEW` | Shadow view-corner observer | available |
 | `MAG_RENDER_ADAPTER_COHORT` | update-loop identity, retained cohort observer and source copies (`src/render_adapter`); `PS3_RENDER_DEPTH_SOURCES=1` also copies depth sources | available; needs `cellGcmNativeReadLocatedRange` in the runtime's `libs/video/cellGcmSys.h` |
 | `MAG_RENDER_ADAPTER_UI_HANDOFF` | native scene handoff before the UI (needs `COHORT`) | refused at configure: needs `libs/video/rsx_native_handoff.h`, which the pinned runtime lacks, and its bridge |
+| `MAG_RENDER_ADAPTER_MAIN_SUBMISSION` | retail 2.12 lab only: the stage-1 Main flush submission hook and the host terminal I/O (needs `COHORT`); inert unless `MAG_RENDER_MAIN_CUTOVER=1` | lab only ([render-frontend/retail-v2.12.md](render-frontend/retail-v2.12.md#main-submission-lab-arm)); needs `cellGcm_native_handoff_ring_watch` |
+| `MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN` | lets that hook own Main's flush job (an empty Main: no packet yet) | lab only |
 
 At configure time the option reads the `render_adapter_hooks` record in `RECOMP_DIR`. It refuses a
 lift without the record, one prepared without an enabled stage, and one prepared by different
@@ -180,7 +182,7 @@ With `MAG_RENDER_ADAPTER` off, CMake defines the options and does nothing else: 
 record, adds no source, definition, library or receipt entry, and builds the native frontend
 library as before.
 
-### Main's terminal I/O (not built yet)
+### Main's terminal I/O (retail 2.12 lab only)
 
 `src/render_adapter/mag_render_terminal_io.{h,cpp}` is the host side of Main's terminal transport.
 It hands the adapter's terminal writer (`mag_render_adapter_main_terminal`,
@@ -192,9 +194,10 @@ consumer, arm and publish through the runtime's ring hand-off
 runtime's ring watch (`cellGcm_native_handoff_ring_watch`). It cancels a hand-off it armed but did
 not publish, and a watch whose run did not publish. The result says whether the guest saw nothing (declined, or waiting for the consumer
 to free the ring span), the complete publication, or a final failure after a possible effect. The
-entry point declines while the master switch is off. No CMake target builds the bridge yet:
-`tests/test_render_terminal_io.py` compiles it against stand-in headers, and the crate's
-`terminal_io_ffi` tests run the writer through the table against a model ring.
+entry point declines while the master switch is off. Only the retail 2.12 lab option
+`MAG_RENDER_ADAPTER_MAIN_SUBMISSION` builds the bridge. `tests/test_render_terminal_io.py` compiles
+it against stand-in headers, and the crate's `terminal_io_ffi` tests run the writer through the
+table against a model ring.
 
 Those writers model the retail v1.0 contract. For retail 2.12,
 `crates/mag-render-adapter-scene/src/v212_stream_terminal.rs` writes what an owned material flush

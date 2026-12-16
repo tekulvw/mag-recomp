@@ -65,7 +65,8 @@ class RenderAdapterBuild(unittest.TestCase):
         self.assertEqual((directory / 'build/receipt-extra.txt').read_text(), '')
         cache = (directory / 'build/CMakeCache.txt').read_text()
         for option in ('MAG_RENDER_ADAPTER', 'MAG_RENDER_ADAPTER_SHADOW_VIEW', 'MAG_RENDER_ADAPTER_COHORT',
-                       'MAG_RENDER_ADAPTER_UI_HANDOFF'):
+                       'MAG_RENDER_ADAPTER_UI_HANDOFF', 'MAG_RENDER_ADAPTER_MAIN_SUBMISSION',
+                       'MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN'):
             self.assertIn(f'{option}:BOOL=OFF', cache)
 
     def test_prepared_lift_adds_bridge_guards_and_receipts(self):
@@ -144,6 +145,40 @@ class RenderAdapterBuild(unittest.TestCase):
         self.assertIn('prepared by a different', self.configure(*v212, expected=1).stderr)
         self.record_v212(stages=('configuration',))
         self.assertIn('without the shadow-view', self.configure(*v212, '-DMAG_RENDER_ADAPTER_SHADOW_VIEW=ON', expected=1).stderr)
+
+    def test_v212_main_submission_needs_the_ring_watch_and_its_stage(self):
+        stages = ('configuration', 'update-loop', 'cohort', 'main-submission')
+        options = ['-DMAG_RENDER_ADAPTER=ON', '-DMAG_RETAIL_V212=ON', '-DMAG_RENDER_ADAPTER_COHORT=ON',
+                   '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION=ON']
+        self.located_sdk()
+        self.record_v212(stages=stages)
+        handoff = self.sdk / 'libs/video/rsx_native_handoff.h'
+        self.assertIn('needs cellGcm_native_handoff_ring_watch', self.configure(*options, expected=1).stderr)
+        handoff.write_text('int cellGcm_native_handoff_ring_arm(void);\n')
+        self.assertIn('needs cellGcm_native_handoff_ring_watch', self.configure(*options, expected=1).stderr)
+        handoff.write_text('int cellGcm_native_handoff_ring_watch(const void*, unsigned long long*);\n')
+        report = self.report_after(*options)
+        bridges = ROOT / 'src/render_adapter'
+        self.assertEqual(report['sources'].split(';')[-2:], [
+            str(bridges / 'mag_render_main_submission.cpp'), str(bridges / 'mag_render_terminal_io.cpp')])
+        self.assertTrue(report['lifted'].endswith('MAG_RENDER_ADAPTER_COHORT=1;MAG_RENDER_ADAPTER_MAIN_SUBMISSION=1'))
+        report = self.report_after(*options, '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=ON')
+        self.assertTrue(report['lifted'].endswith('MAG_RENDER_ADAPTER_MAIN_SUBMISSION=1;'
+                                                  'MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=1'))
+        # Without the hook stage in the lift, on retail v1.0, or without its options' prerequisites.
+        self.record_v212(stages=stages[:-1])
+        self.assertIn('without the main-submission render hook stage', self.configure(*options, expected=1).stderr)
+        self.record_v212(stages=stages)
+        self.assertIn('applies only to retail 2.12',
+                      self.configure(*[o for o in options if 'V212' not in o], expected=1).stderr)
+        self.assertIn('MAG_RENDER_ADAPTER_MAIN_SUBMISSION requires MAG_RENDER_ADAPTER_COHORT', ' '.join(
+            self.configure(*[o for o in options if 'COHORT' not in o], expected=1).stderr.split()))
+        self.assertIn('MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN requires MAG_RENDER_ADAPTER_MAIN_SUBMISSION', ' '.join(
+            self.configure(*options[:3], '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=ON', expected=1).stderr.split()))
+        # Off, the stage adds nothing even when the lift carries it.
+        report = self.report_after(*options[:3])
+        self.assertNotIn('mag_render_main_submission', report['sources'])
+        self.assertNotIn('MAIN_SUBMISSION', report['lifted'])
 
     def report_after(self, *options):
         self.configure(*options)

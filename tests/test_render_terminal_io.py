@@ -1,7 +1,7 @@
 """The host terminal I/O bridge compiles and keeps its contract (synthetic, no game files).
 
-`src/render_adapter/mag_render_terminal_io.cpp` is not built by any target yet, so this test
-checks it on its own: a syntax check against small stand-ins for the lifted header and the
+`src/render_adapter/mag_render_terminal_io.cpp` is built only by the retail 2.12 lab option
+MAG_RENDER_ADAPTER_MAIN_SUBMISSION, so this test checks it on its own: a syntax check against small stand-ins for the lifted header and the
 runtime's ring hand-off header (and against the real hand-off header when a pinned runtime
 checkout is present), and a run against stand-ins that record what the bridge does.
 """
@@ -234,15 +234,19 @@ int main() {
     stream.flags = MAG_RENDER_V212_FLAG_WATCH;
     for (scenario = 10; scenario < 13; ++scenario) {
         cancelled = 0;
-        const auto v = mag_render_terminal_io_run_v212(watching, stream);
+        bool pending = scenario != 10;
+        const auto v = mag_render_terminal_io_run_v212(watching, stream, &pending);
         CHECK(v.status == (scenario == 10 ? MAG_RENDER_TERMINAL_PUBLISHED
                            : scenario == 11 ? MAG_RENDER_TERMINAL_FAILED : MAG_RENDER_TERMINAL_DECLINED));
         CHECK(cancelled == (scenario == 10 ? 0u : 88u));
+        CHECK(pending == (scenario == 10));
     }
-    // A cancel refused while the report runs is reported, not retried.
+    // A cancel refused while the report runs is reported, not retried; the report is pending.
     scenario = 11;
     cancel_status = -4;
-    CHECK(mag_render_terminal_io_run_v212(watching, stream).status == MAG_RENDER_TERMINAL_FAILED);
+    bool pending = false;
+    CHECK(mag_render_terminal_io_run_v212(watching, stream, &pending).status == MAG_RENDER_TERMINAL_FAILED);
+    CHECK(pending);
     cancel_status = 0;
     scenario = 13;
     stream.flags = 0;
@@ -296,9 +300,16 @@ class TerminalIo(unittest.TestCase):
         run = subprocess.run([str(binary)], capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
-    def test_no_build_target_compiles_it_yet(self):
+    def test_only_the_v212_main_submission_lab_option_compiles_it(self):
+        adapter = ROOT / 'cmake/MagRenderAdapter.cmake'
         for path in [ROOT / 'CMakeLists.txt', *ROOT.glob('cmake/**/*.cmake'), *ROOT.glob('src/**/CMakeLists.txt')]:
-            self.assertNotIn('mag_render_terminal_io', path.read_text(), path)
+            if path != adapter:
+                self.assertNotIn('mag_render_terminal_io', path.read_text(), path)
+        text = adapter.read_text()
+        start = text.index('    if(MAG_RENDER_ADAPTER_MAIN_SUBMISSION)\n')
+        end = text.index('\n    endif()\n', text.index('list(APPEND _sources', start))
+        self.assertEqual(text.count('mag_render_terminal_io'), 1)
+        self.assertIn('mag_render_terminal_io', text[start:end])
 
 
 if __name__ == '__main__':
