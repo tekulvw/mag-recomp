@@ -41,7 +41,9 @@
  * the window declines with SortUnconfirmed (27) as before. Completion is never assumed.
  *
  * Every outcome is counted; MAG_RENDER_ADAPTER_SEAM_TRACE=1 prints the counters
- * (bounded). Built only with MAG_RENDER_ADAPTER_MAIN_SUBMISSION. */
+ * (bounded). Each submission first reaches the default-off lab capture switches
+ * (mag_render_main_capture.h), which only read. Built only with
+ * MAG_RENDER_ADAPTER_MAIN_SUBMISSION. */
 #include <cstdint>
 #include "mag_render_v212_main.h"
 struct ppu_context;

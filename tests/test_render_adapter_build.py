@@ -159,8 +159,9 @@ class RenderAdapterBuild(unittest.TestCase):
         handoff.write_text('int cellGcm_native_handoff_ring_watch(const void*, unsigned long long*);\n')
         report = self.report_after(*options)
         bridges = ROOT / 'src/render_adapter'
-        self.assertEqual(report['sources'].split(';')[-2:], [
-            str(bridges / 'mag_render_main_submission.cpp'), str(bridges / 'mag_render_terminal_io.cpp')])
+        self.assertEqual(report['sources'].split(';')[-3:], [
+            str(bridges / 'mag_render_main_submission.cpp'), str(bridges / 'mag_render_terminal_io.cpp'),
+            str(bridges / 'mag_render_main_capture.cpp')])
         self.assertTrue(report['lifted'].endswith('MAG_RENDER_ADAPTER_COHORT=1;MAG_RENDER_ADAPTER_MAIN_SUBMISSION=1'))
         report = self.report_after(*options, '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=ON')
         self.assertTrue(report['lifted'].endswith('MAG_RENDER_ADAPTER_MAIN_SUBMISSION=1;'
@@ -183,9 +184,9 @@ class RenderAdapterBuild(unittest.TestCase):
         report = self.report_after(*options, *packet)
         self.assertTrue(report['lifted'].endswith('MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=1;'
                                                   'MAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET=1'))
-        self.assertEqual(report['sources'].split(';')[-3:], [
+        self.assertEqual(report['sources'].split(';')[-4:], [
             str(bridges / 'mag_render_main_submission.cpp'), str(bridges / 'mag_render_terminal_io.cpp'),
-            str(bridges / 'mag_render_main_targets.cpp')])
+            str(bridges / 'mag_render_main_capture.cpp'), str(bridges / 'mag_render_main_targets.cpp')])
         self.assertIn('MAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET requires MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN',
                       ' '.join(self.configure(*options, '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=OFF',
                                               '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET=ON',

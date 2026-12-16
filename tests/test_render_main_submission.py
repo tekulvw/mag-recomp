@@ -80,6 +80,10 @@ static std::vector<std::string> calls;
 extern "C" uint32_t mag_render_adapter_enabled(void) { return enabled; }
 extern "C" void mag_render_adapter_enable(void) { enabled = 1; }
 MagRenderCohortStats mag_render_cohort_stats() noexcept { MagRenderCohortStats s{}; s.vm = cohort_vm; return s; }
+/* The lab capture switches (mag_render_main_capture.cpp, tested on its own): the arm occurrence
+ * each submission hands them. */
+static std::vector<uint64_t> captures;
+void mag_render_main_capture_submission(const ppu_context*, uint64_t occurrence) noexcept { captures.push_back(occurrence); }
 extern "C" uint32_t mag_render_adapter_v212_root_input(uint32_t kind, const uint8_t* block, uint32_t bytes,
                                                        MagRenderV212RootInput* out) {
     calls.push_back("decode");
@@ -436,6 +440,16 @@ int main(int argc, char** argv) {
             submit();
         }
         CHECK(mag_render_main_submission_stats().not_armed == 2);
+    } else if (scenario == "capture-hand-off") {
+        // Every submission with the switch on reaches the captures first, cutover or not, with the
+        // arm's occurrence inside an armed Main phase and 0 outside one.
+        enabled = 0; build();
+        CHECK(!armed_submit() && captures.empty());
+        enabled = 1;
+        CHECK(!submit());
+        armed_submit();
+        armed_submit();
+        CHECK((captures == std::vector<uint64_t>{0, 1, 2}));
     } else if (scenario == "native-owner-env") {
         const char* value = std::getenv("PS3RECOMP_RSX_NATIVE_OWNER");
         const char* order = std::getenv("MAG_RENDER_VULKAN_RESERVED_COMMIT");
@@ -890,6 +904,11 @@ class MainSubmission(unittest.TestCase):
     def test_every_refusal_runs_the_original_submit(self):
         for binary in self.binaries:
             self.run_scenario(binary, 'refusals')
+
+    def test_every_submission_reaches_the_lab_captures_first(self):
+        for binary in self.binaries:
+            self.run_scenario(binary, 'capture-hand-off')
+            self.run_scenario(binary, 'capture-hand-off', cutover=False)
 
     def test_ownership_compiled_out_declines_last(self):
         self.run_scenario('observe', 'compiled-out')

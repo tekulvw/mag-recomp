@@ -38,6 +38,7 @@
 #include "mag_render_main_submission.h"
 #include "mag_render_adapter_switch.h"
 #include "mag_render_cohort_bridge.h"
+#include "mag_render_main_capture.h"
 #include "mag_render_seam_trace.h"
 #include "mag_render_terminal_io.h"
 #include "libs/video/rsx_native_handoff.h"
@@ -915,6 +916,8 @@ MagRenderMainSubmissionArm::~MagRenderMainSubmissionArm() noexcept {
 
 bool mag_render_main_submission(ppu_context* ctx) noexcept {
     if (!ctx || !mag_render_hooks_enabled()) return false;
+    // The lab capture switches (mag_render_main_capture.h) read before any decision; off, inert.
+    mag_render_main_capture_submission(ctx, arm.depth && arm.context == ctx ? arm.occurrence : 0);
     {
         std::lock_guard lock(mutex);
         count(stats.calls);

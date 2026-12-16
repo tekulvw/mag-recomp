@@ -18,6 +18,13 @@
 #else
 #define MAG_COHORT_MAIN_SORTS 0
 #endif
+#if defined(MAG_RENDER_ADAPTER_MAIN_SUBMISSION) && MAG_RENDER_ADAPTER_MAIN_SUBMISSION
+// The 2.12 lab capture switches read the Producer seam (the bank generator's entry).
+#include "mag_render_main_capture.h"
+#define MAG_COHORT_MAIN_CAPTURE 1
+#else
+#define MAG_COHORT_MAIN_CAPTURE 0
+#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -392,6 +399,9 @@ struct MagRenderCohortScope::Impl {
  explicit Impl(ppu_context*p,MagRenderCohortRole r):c(p),role(r),exceptions(std::uncaught_exceptions()),host(std::this_thread::get_id()){
   if(!c)return;if(!mag_render_hooks_enabled()){c=nullptr;return;}caller=c->lr;owner_id=c->thread_id;entry_bucket=S.reg_submit_bucket<0?0:uint32_t(c->gpr[S.reg_submit_bucket]);for(unsigned i=0;i<8;++i)args[i]=c->gpr[i];
   seam_trace(role,c);
+#if MAG_COHORT_MAIN_CAPTURE
+  if(role==MagRenderCohortRole::Producer)mag_render_main_capture_generator(c);
+#endif
 #if MAG_COHORT_MAIN_SORTS
   if(role==MagRenderCohortRole::Reset)mag_render_main_submission_queue_reset(args[3],args[4],false);
   else if(role==MagRenderCohortRole::ResetAll)mag_render_main_submission_queue_reset(args[3],0,true);
