@@ -693,6 +693,8 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
         raise InstallerError('MAG_V212_SPU_LIFT applies only to retail 2.12 builds; unset it')
     # Lab only: the 2.12 render adapter engine (MAG_V212_RENDER_ADAPTER_LAB=1, from a lab kit).
     render_lab = render_adapter_lab_enabled(environ, v212)
+    # Lab only: the 2.12 entity pool census (MAG_V212_POOL_CENSUS_LAB=1; docs/v212-pool-census.md).
+    census_lab = pool_census_lab_enabled(environ, v212)
     # The per-user build cache (build_cache.py) unless MAG_BUILD_CACHE=0; also checked before downloads.
     from . import build_cache as build_caches
     reuse = build_caches.enabled(os.environ)
@@ -824,8 +826,9 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
                                                       toolchain=(toolchain if windows or linux else None), host=host)}
             if spu_lift:
                 config['v212_spu_lift'] = spu_lift
-            if x86_level or voice:
-                config['cmake_args'] = [*x86_level, *(['-DMAG_VOICE=ON'] if voice else [])]
+            if x86_level or voice or census_lab:
+                config['cmake_args'] = [*x86_level, *(['-DMAG_VOICE=ON'] if voice else []),
+                                        *(['-DMAG_V212_POOL_CENSUS=ON'] if census_lab else [])]
             if cache_store:
                 # Reused generation and compiled objects; they stay in the per-user cache only.
                 from .compile_cache import SUPPORTED_HOSTS, ccache_tool
@@ -986,6 +989,27 @@ def render_adapter_lab_enabled(environ, v212, provenance=None):
     if isinstance(provenance, dict) and provenance.get('kind') == 'release':
         raise InstallerError('A release installer refuses MAG_V212_RENDER_ADAPTER_LAB; lab builds use a lab kit '
                              'from a preview or source installer')
+    return True
+
+
+def pool_census_lab_enabled(environ, v212, provenance=None):
+    """Whether this build compiles the lab-only 2.12 entity pool census (docs/v212-pool-census.md).
+
+    Off unless MAG_V212_POOL_CENSUS_LAB=1 is set in the installer's environment. It applies to retail 2.12
+    only and is refused by a release installer. The engine still records nothing until it is started with
+    MAG_V212_POOL_CENSUS=<directory>; an update does not keep the option unless the variable is set again.
+    """
+    value = environ.get('MAG_V212_POOL_CENSUS_LAB', '')
+    if value not in ('', '0', '1'):
+        raise InstallerError(f'MAG_V212_POOL_CENSUS_LAB must be 0 or 1, not {value!r}')
+    if value != '1':
+        return False
+    if not v212:
+        raise InstallerError('MAG_V212_POOL_CENSUS_LAB applies only to retail 2.12 builds; unset it')
+    provenance = installer_provenance() if provenance is None else provenance
+    if isinstance(provenance, dict) and provenance.get('kind') == 'release':
+        raise InstallerError('A release installer refuses MAG_V212_POOL_CENSUS_LAB; lab builds use a preview '
+                             'or source installer')
     return True
 
 

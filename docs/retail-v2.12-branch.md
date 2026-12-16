@@ -1079,6 +1079,15 @@ candidate independently. Neither observation establishes a lost-work cause or
 justifies changing the reference predicate or scheduler.
 
 
+## Entity pool census (lab)
+
+A lab-only observer records which pool slot the engine gives each level entity after a map load
+(objectives, spawn points, supply points, emplacements, vehicles). The 2.12 server data can then be
+rebuilt from observed 2.12 behaviour. It is compiled only with `-DMAG_V212_POOL_CENSUS=ON` (the
+installer: `MAG_V212_POOL_CENSUS_LAB=1`, refused by release installers). It is armed by
+`MAG_V212_POOL_CENSUS=<directory>` and reads guest memory only. Snapshots stay in that private
+directory. See [v212-pool-census.md](v212-pool-census.md).
+
 ## Explicit ordinary PPU store fallback
 
 The connected harness accepts default-off `--ppu-store-fallback` for a bounded

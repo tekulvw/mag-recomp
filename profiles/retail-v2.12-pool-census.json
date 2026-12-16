@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "target": "retail-v2.12",
+  "image": "mage_g",
+  "elf_sha256": "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3",
+  "manager": {
+    "ea": 24658576,
+    "state_ea": 24658560,
+    "ready_value": 2,
+    "toc": 22989328,
+    "state_toc_cell": 22966468,
+    "manager_toc_cell": 22966472,
+    "type_count_offset": 40,
+    "records_offset": 48
+  },
+  "record": {
+    "size": 160,
+    "stride_offset": 12,
+    "capacity_offset": 16,
+    "type_offset": 20,
+    "bitmap_offset": 24,
+    "bitmap_words": 32,
+    "count_offset": 152,
+    "storage_offset": 156
+  },
+  "element": {
+    "token_offset": 20,
+    "object_id_offset": 24,
+    "object_id_tag": 8388608
+  },
+  "settle": {
+    "types": [
+      13,
+      39,
+      45,
+      14
+    ],
+    "stable_polls": 6
+  },
+  "limits": {
+    "max_types": 256,
+    "max_snapshots": 256,
+    "max_raw_read_bytes": 16777216,
+    "default_poll_ms": 500,
+    "min_poll_ms": 50,
+    "max_poll_ms": 5000,
+    "min_raw_bytes": 32,
+    "max_raw_bytes": 512
+  },
+  "guard_spans": [
+    {
+      "name": "type_registration",
+      "address": 354060,
+      "length": 156,
+      "sha256": "e377e6b581f2c07a3f1df103bd9604637f2fbc2e62a75d95ad2a5a9eecaadd4b",
+      "fnv64": "3b7a7300a37bbdb0"
+    },
+    {
+      "name": "family_iteration",
+      "address": 2488784,
+      "length": 260,
+      "sha256": "dc917bd51712e43452413e284185f0b40fe7b153ecc345b5bf3198074e1322d9",
+      "fnv64": "9fc1a8fd9c3aa622"
+    },
+    {
+      "name": "create_entity",
+      "address": 2485168,
+      "length": 468,
+      "sha256": "c69e32f6a5e3dd37f95b4bb0f74d756ba216b6850a76a3ffc87e6473a13b4c39",
+      "fnv64": "13ffa0cc165671a4"
+    },
+    {
+      "name": "family_configure",
+      "address": 2490712,
+      "length": 412,
+      "sha256": "1ae673985238bb37589242eadc43aa1ee31315f076e822191f71679ca0f0554a",
+      "fnv64": "7a26f484912342f4"
+    },
+    {
+      "name": "manager_toc_cells",
+      "address": 22966468,
+      "length": 8,
+      "sha256": "50d3f64a2f55c0a4b80c68d9a0e217429dedd7538f07556e703df8c53cdee3e5",
+      "fnv64": "a00cc6afd99c3655"
+    }
+  ],
+  "semantics": {
+    "read_only": true,
+    "guest_writes": false,
+    "guest_calls": false,
+    "blocks_guest": false,
+    "concurrent_best_effort": true,
+    "default_output": "identities and IDs only"
+  },
+  "runtime_accepted": false
+}

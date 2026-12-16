@@ -1,0 +1,118 @@
+# Retail 2.12 entity pool census (lab only)
+
+The census records which pool slot the 2.12 engine gives each level entity after a map load:
+objectives, spawn points, supply points, defensive emplacements, vehicles and the rest. A server
+needs those slot numbers because client and server must address the same object by the same
+packed ID. The census lets them be rebuilt from observed 2.12 behaviour. It is a lab tool. It is
+not built by default, and a build that includes it does nothing unless it is switched on at run
+time.
+
+## Behaviour specification
+
+This section is written before the code. The code implements only this section.
+
+### What the engine keeps (observed facts)
+
+- The engine keeps a single entity manager. It is a static object at a fixed guest address. A
+  32-bit state word 16 bytes before it reads 2 once the manager is initialised.
+- The manager holds a count of entity types and a pointer to an array of per-type pool records.
+  Each record is 160 bytes.
+- A pool record gives the pool's element stride, its capacity, its own type number, a 1024-bit
+  allocation bitmap (32 big-endian words; bit `n % 32` of word `n / 32` marks slot `n`), the
+  allocated count and the address of the element storage. Element `n` lives at
+  `storage + n * stride`.
+- Every element starts with an identity block. It holds the element's packed object ID,
+  `type << 24 | 0x800000 | slot`, and the 32-bit name token of the level instance that created it.
+
+The guest addresses and offsets are in `profiles/retail-v2.12-pool-census.json`, together with
+SHA-256 and FNV-1a 64 identities of the code spans that establish them. They are identities, not
+original bytes. `tools/v212_pool_census_profile.py` checks the profile against the 2.12 engine ELF
+(`705a6ec6…`) when the build is configured, and writes the guard header the observer compiles in.
+
+### Switches
+
+| Switch | Kind | Effect |
+|---|---|---|
+| `MAG_V212_POOL_CENSUS` | CMake option, default `OFF` | Compiles the observer into a retail 2.12 `mage_g` engine build. It is refused on any other target. With it off, the build and its receipt are unchanged. |
+| `MAG_V212_POOL_CENSUS=<dir>` | environment variable | Turns the observer on in such a build. `<dir>` must be an existing directory. Unset or empty means off. |
+| `MAG_V212_POOL_CENSUS_RAW_BYTES=<n>` | environment variable, optional | Also records the first `n` bytes of each allocated element as hex, for offline field decoding. `n` must be a multiple of 4 from 32 to 512. The default is IDs only. |
+| `MAG_V212_POOL_CENSUS_POLL_MS=<ms>` | environment variable, optional | Poll interval, 50–5000 ms. The default is 500. |
+
+### Start-up
+
+1. When the observer is off, it installs nothing, starts no thread and reads no guest memory.
+2. When it is on, it runs after the engine image is loaded. It checks every guard span in guest
+   memory against the compiled FNV-1a 64 identity. If any span differs, or `<dir>` is not a
+   directory, it prints one `[mag-v212-census] rejected: …` line and the engine exits with status
+   89. An explicit request is never silently ignored.
+3. Otherwise it prints `[mag-v212-census] enabled …` and starts one host thread.
+
+### Polling and when a snapshot is written
+
+- The thread polls at the configured interval. It never writes guest memory, never calls guest
+  code and never blocks a guest thread. Each read goes through an operating-system read that fails
+  safely on unmapped or protected memory. A failed read is recorded, not dereferenced.
+- **Settle set:** objectives (13), spawn points (39), supply points (45) and defensive
+  emplacements (14).
+- **Settled snapshot:** each poll computes a digest of the settle set's pool records (count,
+  capacity, storage and bitmap). Suppose the manager is ready, the settle set has at least one
+  allocated element and the digest is unchanged for 6 consecutive polls. Then one *settled*
+  snapshot is written, provided the digest differs from the last written one or the settle set
+  emptied (a map unload) since then. Each map load therefore gives one settled snapshot, and
+  reloading the same map gives another.
+- **Request snapshot:** if a file named `census-request` exists in `<dir>`, the next poll writes a
+  *request* snapshot and deletes the file.
+- **Cap:** at most 256 snapshots per process.
+
+### Snapshot content
+
+Each snapshot is written to `<dir>/pool-census-NNN.json`. It is written to a temporary name first
+and renamed, so a reader never sees a partial file. It never replaces an existing file. It
+contains:
+
+- `format` `mag_v212_pool_census`, `schema_version` 1, the image identity, `trigger` (`settled` or
+  `request`), `sequence`, `utc` and `uptime_ms`.
+- `label`: the first line of `<dir>/census-label.txt` if present. Non-printable characters,
+  quotes and backslashes become `_`, and the line is capped at 200 characters. The operator writes
+  this file before each join to name the map and row.
+- `manager`: its address, the state word, the type count and the record array address.
+- `families`: one entry per type, giving type, record address, capacity, stride, allocated count,
+  storage address, the allocation bitmap as hex, its population and `rows`. Each row gives `slot`, `object_id` and `token`,
+  plus `prefix_hex` only in raw mode. Rows are in slot order.
+- `errors` at the family and the snapshot level. A family whose record names a different type,
+  whose capacity exceeds the bitmap, or whose storage cannot be read keeps its header and an
+  error, but no rows. A row whose object ID does not encode its type and slot is kept and marked
+  `id_mismatch`. An allocated count that differs from the bitmap population is an error, because
+  the read raced an allocation.
+- `integrity`: every pool record is read again after the rows. The value is `headers_unchanged`
+  if all records still match, else `headers_changed`. The read is a concurrent best effort, not a
+  barrier.
+
+Snapshots hold identities and IDs only, unless raw mode is on. They come from running the game,
+so they stay in the private run directory and never enter Git (AGENTS.md).
+
+### Offline normalisation
+
+`tools/v212_pool_census.py` reads snapshots and re-checks them:
+
+- the slot, type and ID encoding of every row;
+- the bitmap against the rows.
+
+It groups snapshots by label and compares the token-to-slot map of every selected family across
+repeated joins. It then writes one `mag_v212_pool_census_bindings` file per label (see the tool's
+`--help`). Each file lists, per family, every `{slot, packed_id, token}`, and states whether all
+the joins agreed. Joining tokens to authored level data, and so naming roles, is left to the
+consumer.
+
+## Running it
+
+- **CMake build:** configure a retail 2.12 engine build with `-DMAG_V212_POOL_CENSUS=ON`.
+- **Installer build:** set `MAG_V212_POOL_CENSUS_LAB=1` in the installer's environment. A preview or
+  source installer then adds that option. A release installer refuses it, and an update drops it
+  unless the variable is set again.
+- **Starting the engine:** start it with `MAG_V212_POOL_CENSUS` set to an existing private run
+  directory. The packaged app's supervisor clears inherited `MAG_*` variables, so a lab passes the
+  variable to the engine directly.
+
+The PC run recipe for the 2.12 server rebuild lives with the private run notes. It covers which
+rows to join, how many times, and when to drop a `census-request` for vehicles that spawn mid-match.
