@@ -168,6 +168,9 @@ struct MagRenderMainSubmissionStats {
     // Owned-build submissions declined because the cutover's arm file was absent, and empty-Main
     // slots resolved locally (no native position) when their watch reported.
     uint64_t cutover_unarmed, local_resolved;
+    // The job queue's wake after each returned owned Main (stored, failed with the last status).
+    uint64_t queue_wakes, queue_wake_failed;
+    int32_t last_wake_status;
     // The arrival commit (packet arm, MAG_RENDER_MAIN_ARRIVAL_COMMIT=1 with the runtime's version-2
     // Vulkan queue order; zero otherwise). A packet position's watch cookie is armed when the watch
     // is (arrival_armed, or arrival_arm_refused). An arrived report takes the hold the runtime
