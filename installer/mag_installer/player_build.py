@@ -591,12 +591,18 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
     from . import build_jobs, voice_option
     jobs, jobs_source = build_jobs.resolve(cache, jobs)
     environ = _update['environ'] if _update else os.environ
+    unavailable = False
     if v212 and host_key() not in V212_VOICE_HOSTS:
         # Voice chat on 2.12 is offered on Windows and macOS (docs/voice-chat-v212.md).
         if voice is True or environ.get('MAG_VOICE') == '1':
             raise InstallerError('Voice chat for the 2.12 build is offered on Windows and macOS only; choose --no-voice.')
+        # Built without it. The remembered choice is shared with this computer's retail 1.0 builds,
+        # so only an explicit choice (--no-voice, MAG_VOICE=0) changes it, as it always does.
+        unavailable = voice is None and voice_option.from_environment(environ) is None
         voice = False
-    if _update and voice is None and voice_option.from_environment(environ) is None and _update.get('voice') is not None:
+    if unavailable:
+        voice_source = 'default'
+    elif _update and voice is None and voice_option.from_environment(environ) is None and _update.get('voice') is not None:
         voice, voice_source = _update['voice'], 'kept'  # the option the app being updated was built with
     else:
         voice, voice_source = voice_option.resolve(cache, environ, voice)

@@ -397,6 +397,17 @@ def compile_update_crypto(compiler, scratch, token):
 # Why MAG asks for the microphone (Info.plist NSMicrophoneUsageDescription).
 MICROPHONE_USAGE = 'MAG uses the microphone for in-match voice chat while you hold push to talk.'
 
+# The app's identity to macOS (Info.plist CFBundleIdentifier). macOS keeps a player's privacy
+# grants (the microphone, the local network), the app's saved state and the Metal shader cache by
+# this identifier, so a retail 2.12 app has its own: with one shared identifier, a v1.0 and a 2.12
+# MAG.app on the same Mac (each ad hoc signed, so each a different signature) would replace each
+# other's grants at every switch. The v1.0 app keeps the identifier it has always had.
+BUNDLE_IDENTIFIERS = {'retail-v1.0': 'local.mag.native', UPDATE_TARGET: 'local.mag.native.v212'}
+
+
+def bundle_identifier(target):
+    return BUNDLE_IDENTIFIERS[target]
+
 
 # Sources the supervisor compiles with it: the reports (src/player_reports.h), their gzip, and the
 # portal transport that sends them with the linked account's token.
@@ -604,7 +615,7 @@ def package(config, workspace, destination, token=None, events=None):
         # bundle is ad hoc signed without the hardened runtime, so no audio-input entitlement.
         with (destination/'Contents/Info.plist').open('wb') as stream:
             plistlib.dump({'CFBundleExecutable':'MAG','CFBundleName':'MAG','CFBundleDisplayName':'MAG',
-                           'CFBundleIdentifier':'local.mag.native','CFBundlePackageType':'APPL',
+                           'CFBundleIdentifier':bundle_identifier(inputs.target),'CFBundlePackageType':'APPL',
                            'CFBundleShortVersionString':'0.1','LSMinimumSystemVersion':'12.0',
                            'NSHighResolutionCapable':True,'NSMicrophoneUsageDescription':MICROPHONE_USAGE},stream)
         _run_tool(['/usr/bin/codesign','--force','--sign','-',str(destination)],token)
