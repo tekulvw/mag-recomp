@@ -38,6 +38,7 @@
 #include "mag_render_main_submission.h"
 #include "mag_render_adapter_switch.h"
 #include "mag_render_cohort_bridge.h"
+#include "mag_render_main_capture.h"
 #include "mag_render_seam_trace.h"
 #include "mag_render_terminal_io.h"
 #include "libs/video/rsx_native_handoff.h"
@@ -103,39 +104,53 @@ bool cutover() noexcept {
     return on;
 }
 #if defined(MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN) && MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN
-/* The owned path needs two opt-ins that are read once, before it runs:
- * - the runtime's native owner (PS3RECOMP_RSX_NATIVE_OWNER=1, read at backend
- *   initialization, libs/video/rsx_native_owner.h). Without it every owner
- *   create fails with BorrowOwnerFailed (detail -2);
- * - the native Vulkan backend's reserved queue order
- *   (MAG_RENDER_VULKAN_RESERVED_COMMIT=1, read when the worker's device is
- *   created, crates/mag-render-native/native/mag_render_vulkan.c). Without it
- *   every position reservation is UNSUPPORTED (Refused, detail -2), so nothing
- *   is owned. Metal reserves positions without a switch.
- * A lab build with the cutover on selects both before main(), each unless the
- * environment already names a value (an explicit 0 wins); with the cutover
- * off, or in any other build, nothing is set. Documented in
- * docs/ps3recomp-flags.md and docs/render-frontend/retail-v2.12.md. */
-bool select_switch(const char* name) noexcept {
-    if (std::getenv(name)) return false;
-#ifdef _WIN32
-    return _putenv_s(name, "1") == 0;
-#else
-    return setenv(name, "1", 0) == 0;
-#endif
-}
+/* The owned path borrows the runtime's native owner, which the runtime enables
+ * only with PS3RECOMP_RSX_NATIVE_OWNER=1, read once at backend initialization
+ * (libs/video/rsx_native_owner.h); without it every owner create fails with
+ * BorrowOwnerFailed (detail -2). A lab build with the cutover on selects it
+ * before main() unless the environment already names a value (an explicit 0
+ * wins); with the cutover off, or in any other build, nothing is set.
+ *
+ * The native Vulkan backend's reserved queue order
+ * (MAG_RENDER_VULKAN_RESERVED_COMMIT=1) is NOT selected here: on Vulkan a held
+ * position holds the runtime's original queue submissions on the CPU until the
+ * ring watch reports, and a present or fence wait in between deadlocks the
+ * game (PC arm B4). An empty Main takes no native position at all (own()); a
+ * packet's imported reservation, and so its commit, needs that switch set
+ * explicitly, and is unsafe on Vulkan until the runtime reserves at the
+ * watch's arrival. Documented in docs/ps3recomp-flags.md and
+ * docs/render-frontend/retail-v2.12.md. */
 [[maybe_unused]] const bool native_owner_selected = [] {
-    if (!cutover()) return false;
-    // Spelled out for tools/check_ps3recomp_flags.py, which lists the switches set here.
-    if (!std::getenv("PS3RECOMP_RSX_NATIVE_OWNER")) {
+    if (!cutover() || std::getenv("PS3RECOMP_RSX_NATIVE_OWNER")) return false;
 #ifdef _WIN32
-        (void)_putenv_s("PS3RECOMP_RSX_NATIVE_OWNER", "1");
+    return _putenv_s("PS3RECOMP_RSX_NATIVE_OWNER", "1") == 0;
 #else
-        (void)setenv("PS3RECOMP_RSX_NATIVE_OWNER", "1", 0);
+    return setenv("PS3RECOMP_RSX_NATIVE_OWNER", "1", 0) == 0;
 #endif
-    }
-    return select_switch("MAG_RENDER_VULKAN_RESERVED_COMMIT");
 }();
+/* The cutover owns only while its arm file exists: MAG_RENDER_MAIN_CUTOVER_ARM,
+ * or else the seam trace's MAG_RENDER_ADAPTER_SEAM_TRACE_ARM. With neither
+ * named it owns nothing, so a lab run cannot own front-menu Mains before the
+ * harness arms it in-world. The file is looked for at most every 250 ms. */
+bool cutover_armed() noexcept {
+    static const char* const path = [] {
+        for (const char* name : {"MAG_RENDER_MAIN_CUTOVER_ARM", "MAG_RENDER_ADAPTER_SEAM_TRACE_ARM"})
+            if (const char* value = std::getenv(name); value && *value) return value;
+        return static_cast<const char*>(nullptr);
+    }();
+    if (!path) return false;
+    static std::atomic<int64_t> looked{};
+    static std::atomic<bool> present{};
+    const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now().time_since_epoch()).count() + 1;
+    int64_t last = looked.load(std::memory_order_relaxed);
+    if ((!last || now - last >= 250) && looked.compare_exchange_strong(last, now, std::memory_order_relaxed)) {
+        std::FILE* file = std::fopen(path, "rb");
+        if (file) std::fclose(file);
+        present.store(file != nullptr, std::memory_order_relaxed);
+    }
+    return present.load(std::memory_order_relaxed);
+}
 #endif
 bool range(uint64_t address, uint64_t bytes) noexcept {
     const uint64_t end = ppu_vm_size ? ppu_vm_size : (uint64_t(1) << 32);
@@ -157,14 +172,14 @@ void trace_locked() noexcept {
                  " terminal_declined=%" PRIu64 " terminal_waiting=%" PRIu64 " terminal_failed=%" PRIu64
                  " detail=%u step=%u owned=%" PRIu64 " jobs_returned=%" PRIu64 " job_return_failed=%" PRIu64
                  " watch=%" PRIu64 "/%" PRIu64 "/%" PRIu64 "/%" PRIu64 "/%" PRIu64 "/%" PRIu64
-                 " declines=%" PRIu64 "/%" PRIu64 " abandons=%" PRIu64 "/%" PRIu64 " session_latched=%u owner_detail=%d\n",
+                 " declines=%" PRIu64 "/%" PRIu64 " abandons=%" PRIu64 "/%" PRIu64 " session_latched=%u owner_detail=%d unarmed=%" PRIu64 " local=%" PRIu64 "\n",
                  s.arms, s.calls, s.cutover_off, s.not_armed, s.toc, s.job_range, s.job_type, s.not_main, s.user_range,
                  s.root_input, s.last_root_refusal, s.latched, s.compiled_out, s.no_vm, s.owner, s.last_owner_status,
                  s.reserve, s.slots, s.terminal_declined, s.terminal_waiting, s.terminal_failed, s.last_terminal_detail,
                  s.last_terminal_step, s.owned, s.jobs_returned, s.job_return_failed, s.watch_arrived,
                  s.watch_mismatch, s.watch_skipped, s.watch_expired, s.watch_vm_retired, s.watch_other,
                  s.position_declines, s.position_decline_failed, s.position_abandons, s.position_abandon_failed,
-                 unsigned(s.session_latched), s.last_owner_detail);
+                 unsigned(s.session_latched), s.last_owner_detail, s.cutover_unarmed, s.local_resolved);
 #if MAG_MAIN_PACKET
     // Codes and builder reasons with a nonzero count, as code:count.
     char codes[512], reasons[512];
@@ -261,14 +276,16 @@ struct Slot {
     uint64_t ticket{};
     std::atomic<uint64_t> packet{};  // the planned packet's handle, or 0 (packet builds only)
     uint64_t vm{};                   // the VM the position was reserved in
+    bool native{};                   // a native worker position; else resolved locally
 };
 std::array<Slot, 8> slots;
 
-Slot* take_slot(uint64_t ticket) noexcept {
+Slot* take_slot(uint64_t ticket, bool native) noexcept {
     for (Slot& slot : slots) {
         uint32_t free = 0;
         if (slot.state.compare_exchange_strong(free, 1, std::memory_order_acq_rel)) {
             slot.ticket = ticket;
+            slot.native = native;
             return &slot;
         }
     }
@@ -288,11 +305,18 @@ void release(Slot& slot) noexcept {
 #endif
     slot.ticket = 0;
     slot.vm = 0;
+    slot.native = false;
     slot.state.store(0, std::memory_order_release);
 }
 /* The position's receipt was published with the stream: decline it (an empty
  * Main draws nothing), whatever the watch reports. */
 void decline_position(Slot& slot) noexcept {
+    if (!slot.native) {
+        release(slot);
+        std::lock_guard lock(mutex);
+        count(stats.local_resolved);
+        return;
+    }
     const MagRenderMainOutcome outcome = owner.decline(slot.ticket);
     release(slot);
     std::lock_guard lock(mutex);
@@ -300,6 +324,12 @@ void decline_position(Slot& slot) noexcept {
 }
 /* A position whose run published nothing: release it unused. */
 void abandon_position(Slot& slot) noexcept {
+    if (!slot.native) {
+        release(slot);
+        std::lock_guard lock(mutex);
+        count(stats.local_resolved);
+        return;
+    }
     const MagRenderMainOutcome outcome = owner.abandon(slot.ticket);
     release(slot);
     std::lock_guard lock(mutex);
@@ -455,7 +485,7 @@ void report_owner_failure(const MagRenderMainOutcome& created) noexcept {
 
 /* A refused reservation, with its native detail: the first eight, then at
  * powers of two of the count, whether or not the seam trace is on. */
-void report_reserve_refusal(const MagRenderMainOutcome& reserved, uint64_t refusals) noexcept {
+[[maybe_unused]] void report_reserve_refusal(const MagRenderMainOutcome& reserved, uint64_t refusals) noexcept {
     if (refusals > 8 && (refusals & (refusals - 1))) return;
     const char* order = std::getenv("MAG_RENDER_VULKAN_RESERVED_COMMIT");
     std::fprintf(stderr,
@@ -648,6 +678,27 @@ int32_t read_guest(void*, uint32_t address, uint32_t bytes, uint8_t* out) {
     return 0;
 }
 uint32_t low_word(uint64_t value) noexcept { return value <= UINT32_MAX ? uint32_t(value) : 0; }
+/* The window's own declines start at 16 (lower codes are the host ABI's). */
+constexpr uint32_t kFirstWindowCode = 16;
+/* A window decline with its detail (what the window read), whether or not the seam trace is
+ * on: per code, the first four, then at powers of two of that code's count. Called with mutex
+ * held, after the code is counted. */
+void report_decline(uint32_t code, uint32_t job, uint32_t user) noexcept {
+    const uint64_t n = stats.packet_codes[code < MAG_RENDER_V212_MAIN_CODES ? code : MAG_RENDER_V212_MAIN_CODES - 1];
+    if (n > 4 && (n & (n - 1))) return;
+    char detail[1024];
+    detail[0] = 0;
+    (void)mag_render_adapter_v212_main_last_decline(detail, sizeof detail);
+    // The job's own command-list header (job +0x280: list address, then count and bytes), next
+    // to the user block the window was given, so a decline about the command list or the
+    // cohort record shows where the job says its commands are.
+    const bool readable = range(job + uint64_t(0x280), 8);
+    const uint32_t shape = readable ? vm_read32(job + uint64_t(0x280)) : 0;
+    const uint32_t list = readable ? vm_read32(job + uint64_t(0x284)) : 0;
+    std::fprintf(stderr,
+                 "[mag-render-main-decline] code=%u count=%" PRIu64 " job=0x%x user=0x%x commands=0x%x/%u/%u %s\n",
+                 code, n, job, user, list, shape & 0xFFFF, (shape >> 16) & 0xFFF, detail);
+}
 /* The RSX address map the window reads asset textures through, from the runtime's located-range
  * accessor, which serves the same mapping the runtime's own texture reads use. RSX local memory
  * (CELL_GCM_LOCATION_LOCAL, 0): the guest address of offset 0, and the longest prefix the
@@ -683,7 +734,7 @@ void rsx_address_map(MagRenderV212MainInput& input, IoPages& io) noexcept {
 /* Copies Main's sources and plans its packet, binding its targets through the
  * surface resolver under the owner's lifetime. Returns the packet's handle with
  * its imports and their borrowed generations, or 0 after counting why not. */
-uint64_t prepare_packet(ppu_context* ctx, uint64_t vm, uint64_t source, uint32_t user,
+uint64_t prepare_packet(ppu_context* ctx, uint64_t vm, uint64_t source, uint32_t job, uint32_t user,
                         std::vector<MagRenderMainImport>& imports, std::vector<uint64_t>& generations) noexcept {
     MagRenderV212MainInput input{};
     input.abi_version = MAG_RENDER_V212_MAIN_ABI;
@@ -741,6 +792,7 @@ uint64_t prepare_packet(ppu_context* ctx, uint64_t vm, uint64_t source, uint32_t
     }
     std::lock_guard lock(mutex);
     count(stats.packet_codes[code < MAG_RENDER_V212_MAIN_CODES ? code : MAG_RENDER_V212_MAIN_CODES - 1]);
+    if (code >= kFirstWindowCode) report_decline(code, job, user);
     count(packet ? stats.packets_prepared : stats.packets_declined);
     stats.last_packet_code = code;
     stats.last_packet_reason = result.packet_reason;
@@ -791,7 +843,7 @@ bool own(ppu_context* ctx, uint32_t job, uint32_t user, const uint8_t (&block)[0
         // empty Main: a position-only reservation, as without a packet.
         std::vector<MagRenderMainImport> imports;
         std::vector<uint64_t> generations;
-        packet = prepare_packet(ctx, vm, source, user, imports, generations);
+        packet = prepare_packet(ctx, vm, source, job, user, imports, generations);
         if (packet) {
             const MagRenderMainOutcome reserved =
                 owner.reserve(imports.empty() ? nullptr : imports.data(), uint32_t(imports.size()), &ticket, nullptr,
@@ -811,21 +863,14 @@ bool own(ppu_context* ctx, uint32_t job, uint32_t user, const uint8_t (&block)[0
 #else
     (void)user;
 #endif
-    if (!packet) {
-        const MagRenderMainOutcome reserved = owner.reserve(nullptr, 0, &ticket);
-        if (reserved.status != MagRenderMainStatus::Ok) {
-            std::lock_guard lock(mutex);
-            stats.last_owner_status = uint32_t(reserved.status);
-            stats.last_owner_detail = reserved.detail;
-            count(stats.reserve);
-            report_reserve_refusal(reserved, stats.reserve);
-            trace_locked();
-            return false;
-        }
-    }
-    Slot* slot = take_slot(ticket);
+    // An empty Main draws nothing natively, so it takes no native position:
+    // on Vulkan a held position holds the runtime's original queue work until
+    // the watch reports, which can deadlock a present (PC arm B4). Its slot is
+    // resolved locally when the watch reports.
+    const bool native = packet != 0;
+    Slot* slot = take_slot(ticket, native);
     if (!slot) {
-        (void)owner.abandon(ticket);
+        if (native) (void)owner.abandon(ticket);
 #if MAG_MAIN_PACKET
         if (packet && mag_render_adapter_v212_main_release(packet)) {
             std::lock_guard lock(mutex);
@@ -915,6 +960,8 @@ MagRenderMainSubmissionArm::~MagRenderMainSubmissionArm() noexcept {
 
 bool mag_render_main_submission(ppu_context* ctx) noexcept {
     if (!ctx || !mag_render_hooks_enabled()) return false;
+    // The lab capture switches (mag_render_main_capture.h) read before any decision; off, inert.
+    mag_render_main_capture_submission(ctx, arm.depth && arm.context == ctx ? arm.occurrence : 0);
     {
         std::lock_guard lock(mutex);
         count(stats.calls);
@@ -958,6 +1005,7 @@ bool mag_render_main_submission(ppu_context* ctx) noexcept {
         }
     }
 #if defined(MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN) && MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN
+    if (!cutover_armed()) return decline(stats.cutover_unarmed);
     return own(ctx, uint32_t(job), user, block);
 #else
     return decline(stats.compiled_out);

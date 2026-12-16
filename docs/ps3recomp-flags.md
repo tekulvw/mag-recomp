@@ -11,7 +11,7 @@ it reads at run time and CMake options it reads at configure time. This page lis
 mag-recomp sets, with the value, the platforms, the file that sets it, the reason and how to turn
 it off for a comparison. It applies to the runtime pinned in
 [`profiles/framework.json`](../profiles/framework.json) (`mag-recomp/runtime-2026.11.27-depthsnap`, `e01945ed`);
-retail 2.12 builds use the `runtime-v212` source commit (`0109e38b`, [v212-reviewed-runtime.md](v212-reviewed-runtime.md)).
+retail 2.12 builds use the `runtime-v212` source commit (`a9a3c96e`, [v212-reviewed-runtime.md](v212-reviewed-runtime.md)).
 
 `tools/check_ps3recomp_flags.py` extracts the switches from the sources and fails when this page
 is missing one, lists one nothing sets any more, or gives a value or file the sources no longer
@@ -199,7 +199,7 @@ and v1.0 builds are not measured and keep the runtime defaults. `LWMUTEX_FAST=0`
 
 ### Retail 2.12 A/B switches mag-recomp does not set
 
-The `runtime-v212` pin (`0109e38b`) adds opt-in runtime switches for pricing two retail 2.12
+The `runtime-v212` pin (`a9a3c96e`) adds opt-in runtime switches for pricing two retail 2.12
 costs: the semaphore wait `GCM_SEMA_ACQUIRE=1` adds, and the SPU Edge MLAA jobs it waits for
 (fork [#213](https://github.com/tekulvw/ps3recomp/pull/213) and
 [#214](https://github.com/tekulvw/ps3recomp/pull/214)), and two audio switches for the
@@ -472,8 +472,9 @@ Set only by a lab build (`MAG_V212_RENDER_ADAPTER_LAB=ON` with
 `MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=ON`, the Main cutover's arms B and C) and only when the run
 selects the cutover (`MAG_RENDER_MAIN_CUTOVER=1`). Player builds, other lab builds and lab runs
 without the cutover never set it ([render-frontend/retail-v2.12.md](render-frontend/retail-v2.12.md#main-submission-lab-arm)).
-The same builds and runs also set mag-recomp's own `MAG_RENDER_VULKAN_RESERVED_COMMIT=1`, which the
-native Vulkan backend needs to reserve Main's queue position through the runtime's queue order.
+They do not set mag-recomp's own `MAG_RENDER_VULKAN_RESERVED_COMMIT`: on Vulkan a held queue position
+holds the runtime's original submissions until the ring watch reports, which deadlocked a present
+in a lab run. An empty Main takes no position; a packet commit needs that switch set explicitly.
 
 | Switch | Kind | Value | Platforms | Set in | Why | Opt out |
 |---|---|---|---|---|---|---|

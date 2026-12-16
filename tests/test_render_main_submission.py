@@ -80,6 +80,10 @@ static std::vector<std::string> calls;
 extern "C" uint32_t mag_render_adapter_enabled(void) { return enabled; }
 extern "C" void mag_render_adapter_enable(void) { enabled = 1; }
 MagRenderCohortStats mag_render_cohort_stats() noexcept { MagRenderCohortStats s{}; s.vm = cohort_vm; return s; }
+/* The lab capture switches (mag_render_main_capture.cpp, tested on its own): the arm occurrence
+ * each submission hands them. */
+static std::vector<uint64_t> captures;
+void mag_render_main_capture_submission(const ppu_context*, uint64_t occurrence) noexcept { captures.push_back(occurrence); }
 extern "C" uint32_t mag_render_adapter_v212_root_input(uint32_t kind, const uint8_t* block, uint32_t bytes,
                                                        MagRenderV212RootInput* out) {
     calls.push_back("decode");
@@ -338,6 +342,11 @@ extern "C" uint32_t mag_render_adapter_v212_main_prepare_with_surfaces(const Mag
     out->handle = prepare_code ? 0 : HANDLE;
     return prepare_code;
 }
+extern "C" uint32_t mag_render_adapter_v212_main_last_decline(char* out, uint32_t capacity) {
+    static const char detail[] = "2.12 Main declined (Stub): record word +0x1c = 0x0";
+    if (out && capacity) std::snprintf(out, capacity, "%s", detail);
+    return sizeof detail - 1;
+}
 extern "C" uint32_t mag_render_adapter_v212_main_imports(uint64_t handle, void* out, uint32_t capacity) {
     CHECK(handle == HANDLE);
     const MagRenderMainImport import{0, 1, 5, 3, 0};
@@ -436,6 +445,16 @@ int main(int argc, char** argv) {
             submit();
         }
         CHECK(mag_render_main_submission_stats().not_armed == 2);
+    } else if (scenario == "capture-hand-off") {
+        // Every submission with the switch on reaches the captures first, cutover or not, with the
+        // arm's occurrence inside an armed Main phase and 0 outside one.
+        enabled = 0; build();
+        CHECK(!armed_submit() && captures.empty());
+        enabled = 1;
+        CHECK(!submit());
+        armed_submit();
+        armed_submit();
+        CHECK((captures == std::vector<uint64_t>{0, 1, 2}));
     } else if (scenario == "native-owner-env") {
         const char* value = std::getenv("PS3RECOMP_RSX_NATIVE_OWNER");
         const char* order = std::getenv("MAG_RENDER_VULKAN_RESERVED_COMMIT");
@@ -463,13 +482,14 @@ int main(int argc, char** argv) {
         for (unsigned i = 0; i < 4; ++i) CHECK(last_input.main_counters[i] == 0);
         CHECK(last_binding.vm_identity == 9 && last_binding.source_observation == 1 && last_binding.watched);
         CHECK(!last_binding.consume);
-        CHECK(contains("create:9") && contains("decline:31") && !contains("abandon:31"));
+        // An empty Main takes no native position: nothing is reserved, declined or abandoned,
+        // and the watch's report resolves the slot locally.
+        CHECK(contains("create:9") && !contains("reserve") && !contains("decline:") && !contains("abandon:"));
         // A later report for the same position does nothing.
         report_now(RSX_NATIVE_WATCH_EXPIRED);
-        CHECK(occurrences("decline:31") == 1);
         const auto s = mag_render_main_submission_stats();
         CHECK(s.owned == 1 && s.jobs_returned == 1 && s.watch_arrived == 1 && s.watch_expired == 1);
-        CHECK(s.position_declines == 1 && s.position_abandons == 0);
+        CHECK(s.local_resolved == 1 && s.position_declines == 0 && s.position_abandons == 0);
         // The next update reuses the owner.
         build();
         CHECK(armed_submit() && creates == 1);
@@ -488,10 +508,10 @@ int main(int argc, char** argv) {
         build();
         report_before = 0;
         CHECK(armed_submit());
-        CHECK(!contains("decline:31") && !contains("abandon:31"));
+        CHECK(mag_render_main_submission_stats().local_resolved == 0);
         report_now(RSX_NATIVE_WATCH_SKIPPED);
-        CHECK(occurrences("decline:31") == 1);
-        CHECK(mag_render_main_submission_stats().watch_skipped == 1);
+        CHECK(mag_render_main_submission_stats().local_resolved == 1);
+        CHECK(mag_render_main_submission_stats().watch_skipped == 1 && !contains("decline:"));
     } else if (scenario == "declined") {
         report_before = 0;
         build();
@@ -501,16 +521,16 @@ int main(int argc, char** argv) {
         build();
         terminal_status = MAG_RENDER_TERMINAL_WAITING;
         CHECK(!armed_submit());
-        CHECK(occurrences("abandon:31") == 2 && !contains("decline:31"));
+        CHECK(!contains("abandon:") && !contains("decline:"));
         const auto s = mag_render_main_submission_stats();
-        CHECK(s.terminal_declined == 1 && s.terminal_waiting == 1 && s.position_abandons == 2);
+        CHECK(s.terminal_declined == 1 && s.terminal_waiting == 1 && s.local_resolved == 2);
         CHECK(s.last_terminal_detail == 57 && !s.session_latched);
     } else if (scenario == "failed") {
         report_before = 0;
         build();
         terminal_status = MAG_RENDER_TERMINAL_FAILED;
         CHECK(armed_submit());
-        CHECK(vm_read32(JOB + 0x288) == 0 && contains("abandon:31"));
+        CHECK(vm_read32(JOB + 0x288) == 0 && mag_render_main_submission_stats().local_resolved == 1);
         build();
         CHECK(!armed_submit());
         const auto s = mag_render_main_submission_stats();
@@ -524,8 +544,8 @@ int main(int argc, char** argv) {
         build();
         terminal_status = MAG_RENDER_TERMINAL_FAILED;
         CHECK(armed_submit());
-        // The report claimed the position first: declined once, never abandoned.
-        CHECK(occurrences("decline:31") == 1 && !contains("abandon:31"));
+        // The report claimed the position first: resolved once.
+        CHECK(mag_render_main_submission_stats().local_resolved == 1 && !contains("abandon:"));
     } else if (scenario == "failed-report-running") {
         // The cancel was refused because the report is running; it has not claimed
         // the position yet. The host leaves the slot to it.
@@ -534,9 +554,9 @@ int main(int argc, char** argv) {
         terminal_status = MAG_RENDER_TERMINAL_FAILED;
         pending_override = 1;
         CHECK(armed_submit());
-        CHECK(!contains("decline:31") && !contains("abandon:31"));
+        CHECK(mag_render_main_submission_stats().local_resolved == 0);
         report_now(RSX_NATIVE_WATCH_ARRIVED);
-        CHECK(occurrences("decline:31") == 1 && !contains("abandon:31"));
+        CHECK(mag_render_main_submission_stats().local_resolved == 1);
     } else if (scenario == "owner-refusals") {
         build();
         cohort_vm = 0;
@@ -555,18 +575,19 @@ int main(int argc, char** argv) {
         const auto s = mag_render_main_submission_stats();
         CHECK(s.last_owner_status == uint32_t(MagRenderMainStatus::BorrowOwnerFailed) && s.last_owner_detail == -2);
     } else if (scenario == "reserve-refused") {
+        // An empty Main never asks the worker for a position, so a worker that would refuse one
+        // cannot stop it.
         build();
         reserve_status = -4;
+        CHECK(armed_submit());
+        const auto s = mag_render_main_submission_stats();
+        CHECK(s.reserve == 0 && s.owned == 1 && !contains("reserve"));
+    } else if (scenario == "unarmed") {
+        // Without its arm file the cutover owns nothing: the original submit runs.
+        build();
         CHECK(!armed_submit());
         const auto s = mag_render_main_submission_stats();
-        CHECK(s.reserve == 1 && !contains("terminal") && vm_read32(JOB + 0x288) == MAIN);
-        CHECK(s.last_owner_status == uint32_t(MagRenderMainStatus::Refused) && s.last_owner_detail == -4);
-    } else if (scenario == "reserve-unsupported") {
-        build();
-        reserve_status = -2;
-        for (int i = 0; i < 20; ++i) CHECK(!armed_submit());
-        const auto s = mag_render_main_submission_stats();
-        CHECK(s.reserve == 20 && s.last_owner_detail == -2);
+        CHECK(s.cutover_unarmed == 1 && s.owned == 0 && !contains("create:9") && vm_read32(JOB + 0x288) == MAIN);
 #endif
 #ifdef PACKET
     } else if (scenario == "packet-commit") {
@@ -674,7 +695,7 @@ int main(int argc, char** argv) {
         CHECK(armed_submit());
         CHECK(contains("prepare-unresolved") && !contains("prepare") && !contains("reserve-imported"));
     } else if (scenario == "packet-declined") {
-        // A declined window leaves exactly the empty Main: a position-only reservation, declined
+        // A declined window leaves exactly the empty Main: no native position, resolved locally
         // on arrival, and the submission still owned.
         build();
         prepare_code = 28;
@@ -686,8 +707,9 @@ int main(int argc, char** argv) {
         build();
         prepare_code = 99;
         CHECK(armed_submit());
-        CHECK(occurrences("reserve") == 3 && !contains("reserve-imported"));
-        CHECK(occurrences("decline:31") == 3 && !contains("commit:77") && !contains("release:77"));
+        CHECK(!contains("reserve") && !contains("reserve-imported"));
+        CHECK(!contains("decline:31") && !contains("commit:77") && !contains("release:77"));
+        CHECK(mag_render_main_submission_stats().local_resolved == 3);
         const auto s = mag_render_main_submission_stats();
         CHECK(s.owned == 3 && s.jobs_returned == 3 && s.packets_declined == 3 && s.packets_prepared == 0);
         CHECK(s.packet_codes[28] == 1 && s.packet_codes[MAG_RENDER_V212_MAIN_PACKET_DECLINED] == 1);
@@ -697,10 +719,20 @@ int main(int argc, char** argv) {
         build();
         import_reserve_status = -4;
         CHECK(armed_submit());
-        CHECK(contains("reserve-imported") && contains("reserve") && occurrences("release:77") == 1);
-        CHECK(occurrences("decline:31") == 1 && !contains("commit:77"));
+        // The packet is released and the run stays an empty Main, with no native position.
+        CHECK(contains("reserve-imported") && !contains("reserve") && occurrences("release:77") == 1);
+        CHECK(!contains("decline:31") && !contains("commit:77"));
         const auto s = mag_render_main_submission_stats();
-        CHECK(s.import_reserve_refused == 1 && s.packets_released == 1 && s.owned == 1);
+        CHECK(s.import_reserve_refused == 1 && s.packets_released == 1 && s.owned == 1 && s.local_resolved == 1);
+    } else if (scenario == "import-refusals-logged") {
+        // A refused imported reservation names its native detail, bounded.
+        import_reserve_status = -2;
+        for (int i = 0; i < 20; ++i) {
+            build();
+            CHECK(armed_submit());
+        }
+        const auto s = mag_render_main_submission_stats();
+        CHECK(s.import_reserve_refused == 20 && s.last_owner_detail == -2);
     } else if (scenario == "packet-commit-refused") {
         build();
         commit_status = MagRenderMainStatus::Refused;
@@ -865,10 +897,15 @@ class MainSubmission(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
-    def run_scenario(self, binary, name, cutover=True, trace=False, prepare=None, extra=None):
+    def run_scenario(self, binary, name, cutover=True, trace=False, prepare=None, extra=None, armed=True):
         env = {key: value for key, value in os.environ.items()
                if key not in ('MAG_RENDER_MAIN_CUTOVER', 'MAG_RENDER_ADAPTER_SEAM_TRACE', 'PREPARE_CODE',
-                              'PS3RECOMP_RSX_NATIVE_OWNER', 'MAG_RENDER_VULKAN_RESERVED_COMMIT')}
+                              'PS3RECOMP_RSX_NATIVE_OWNER', 'MAG_RENDER_VULKAN_RESERVED_COMMIT',
+                              'MAG_RENDER_MAIN_CUTOVER_ARM', 'MAG_RENDER_ADAPTER_SEAM_TRACE_ARM')}
+        # The cutover owns only while its arm file exists.
+        arm = self.tmp / 'cutover-armed'
+        arm.touch()
+        env['MAG_RENDER_MAIN_CUTOVER_ARM'] = str(arm if armed else self.tmp / 'not-armed')
         env.update(extra or {})
         if prepare is not None:
             env['PREPARE_CODE'] = str(prepare)
@@ -890,6 +927,11 @@ class MainSubmission(unittest.TestCase):
     def test_every_refusal_runs_the_original_submit(self):
         for binary in self.binaries:
             self.run_scenario(binary, 'refusals')
+
+    def test_every_submission_reaches_the_lab_captures_first(self):
+        for binary in self.binaries:
+            self.run_scenario(binary, 'capture-hand-off')
+            self.run_scenario(binary, 'capture-hand-off', cutover=False)
 
     def test_ownership_compiled_out_declines_last(self):
         self.run_scenario('observe', 'compiled-out')
@@ -930,19 +972,25 @@ class MainSubmission(unittest.TestCase):
     def test_the_cutover_selects_the_native_owner_in_owned_builds_only(self):
         def switches(binary, cutover, **preset):
             return self.run_scenario(binary, 'native-owner-env', cutover=cutover, extra=preset).strip()
-        both = 'native-owner=1 reserved-commit=1'
-        self.assertEqual(switches('own', True), both)
-        self.assertEqual(switches('packet', True), both)
-        # An explicit value wins, each switch on its own.
-        self.assertEqual(switches('own', True, PS3RECOMP_RSX_NATIVE_OWNER='0'), 'native-owner=0 reserved-commit=1')
-        self.assertEqual(switches('own', True, MAG_RENDER_VULKAN_RESERVED_COMMIT='0'),
-                         'native-owner=1 reserved-commit=0')
+        # The native owner only: the Vulkan reserved order stays an explicit opt-in (a held
+        # position can deadlock a present on Vulkan, PC arm B4).
+        owner = 'native-owner=1 reserved-commit=(unset)'
+        self.assertEqual(switches('own', True), owner)
+        self.assertEqual(switches('packet', True), owner)
+        # An explicit value wins.
+        self.assertEqual(switches('own', True, PS3RECOMP_RSX_NATIVE_OWNER='0'), 'native-owner=0 reserved-commit=(unset)')
+        self.assertEqual(switches('packet', True, MAG_RENDER_VULKAN_RESERVED_COMMIT='1'),
+                         'native-owner=1 reserved-commit=1')
         unset = 'native-owner=(unset) reserved-commit=(unset)'
         self.assertEqual(switches('own', False), unset)
         self.assertEqual(switches('observe', True), unset)
 
+    def test_an_unarmed_cutover_owns_nothing(self):
+        for binary in ('own', 'packet'):
+            self.run_scenario(binary, 'unarmed', armed=False)
+
     def test_a_refused_reservation_is_named_in_the_log(self):
-        lines = self.run_scenario('own', 'reserve-unsupported').splitlines()
+        lines = self.run_scenario('packet', 'import-refusals-logged').splitlines()
         refused = [line for line in lines if line.startswith('[mag-render-main-owner] reserve refused: ')]
         # The first eight, then 16: bounded.
         self.assertEqual([line.split()[3] for line in refused], [f'count={n}' for n in (1, 2, 3, 4, 5, 6, 7, 8, 16)])
@@ -956,6 +1004,16 @@ class MainSubmission(unittest.TestCase):
                      'failed-while-reported', 'failed-report-running', 'owner-refusals', 'reserve-refused'):
             with self.subTest(scenario=name):
                 self.run_scenario('packet', name, prepare=28)
+
+    def test_a_window_decline_prints_its_detail_bounded(self):
+        lines = self.run_scenario('packet', 'owned', prepare=28).splitlines()
+        self.assertTrue(lines)
+        for n, line in enumerate(lines, 1):  # one per preparation here: under the bound of four
+            self.assertRegex(line, rf'^\[mag-render-main-decline\] code=28 count={n} job=0x[0-9a-f]+ user=0x[0-9a-f]+ '
+                                   r'commands=0x[0-9a-f]+/\d+/\d+ '
+                                   r'2\.12 Main declined \(Stub\): record word \+0x1c = 0x0$')
+        # A prepared packet prints nothing.
+        self.assertNotIn('[mag-render-main-decline]', self.run_scenario('packet', 'packet-commit'))
 
     def test_an_arrived_packet_is_committed_once(self):
         self.run_scenario('packet', 'packet-commit')

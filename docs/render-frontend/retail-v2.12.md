@@ -402,6 +402,15 @@ With the seam trace, each counter line is followed by a `[mag-render-main-packet
 | `predictions=given/missing` | preparations given a predicted inherited state, and those with none yet |
 | `inherited=mismatch/unreadable` | packets whose boundary did not confirm the prediction, or could not be read; each declined |
 
+Each window decline (code 16 and up) also prints, with or without the seam trace, a
+`[mag-render-main-decline] code=<code> count=<n> job=… user=… commands=<address>/<count>/<bytes> <detail>`
+line for the first four of each code and then at powers of two of its count. `commands=` is the
+job's own command-list header (job `+0x280`), to compare with the window's assumption that the
+command list is the ten commands before the user block (address `user − 0x50`, 10, 80). The
+detail is the window's own: what it read and which check failed. A `CohortRecord` (17) decline names the record word (command `+0x1C`) and the command list's
+ten commands, or the shard, the failing field (`address`, `placement` or `length`) and the record's
+twenty words (`mag_render_adapter_v212_main_last_decline`).
+
 ### Main's sort completion
 
 Main's sort jobs write the cohort lists and the marker block. They are submitted inside the Main
@@ -533,27 +542,35 @@ cargo fetch --manifest-path crates/mag-render-adapter-link/Cargo.toml --locked
 #   -DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET=ON
 ```
 
-The owned arms (B and C) need two switches that are read once, before the owned path runs:
-
-- `PS3RECOMP_RSX_NATIVE_OWNER=1`: the runtime's native owner, read when its backend starts. Without
-  it every owner create fails: the counter line shows `owner=` rising with last status 8
-  (`BorrowOwnerFailed`), `owner_detail=-2` and `owned=0`.
-- `MAG_RENDER_VULKAN_RESERVED_COMMIT=1` (Vulkan: Windows and Linux): the native backend's reserved
-  queue order, read when the worker's device is created, using the runtime's queue order (which
-  needs the native owner). Without it every position reservation is unsupported: `reserve=` rises
-  with last status 12 (`Refused`), `owner_detail=-2` and `owned=0`, and every Main runs the
-  original submit. Metal reserves positions without a switch. The empty Main reserves its position
-  before any import is known (a position-only reservation); the Vulkan backend supports that since
-  this change, and validates a later commit's imports under a short owner lease of their own. When
-  the switch is set, each native device prints once
-  `[mag native vulkan] reserved queue order on|unavailable: provider=linked|unresolved status=… lifetime=…`.
-
-A build with `MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=ON` sets both itself, before `main()`, when the
-run sets `MAG_RENDER_MAIN_CUTOVER=1` and the variable is absent
+The owned arms (B and C) need the runtime's native owner, `PS3RECOMP_RSX_NATIVE_OWNER=1`, read
+when its backend starts. Without it every owner create fails: the counter line shows `owner=` rising
+with last status 8 (`BorrowOwnerFailed`), `owner_detail=-2` and `owned=0`. A build with
+`MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=ON` sets it itself, before `main()`, when the run sets
+`MAG_RENDER_MAIN_CUTOVER=1` and the variable is absent
 ([ps3recomp-flags.md](../ps3recomp-flags.md#retail-212-render-adapter-lab)); an explicit value wins.
-Builds from before this change need both in the environment. With or without the seam trace, every
-failed owner create (at most eight per process) and the first eight refused reservations, then each
-at a power of two of the count, print
+
+**The cutover owns only while its arm file exists:** `MAG_RENDER_MAIN_CUTOVER_ARM=<path>`, or else the
+seam trace's `MAG_RENDER_ADAPTER_SEAM_TRACE_ARM`. With neither named it owns nothing. The harness
+creates the file once the game is in-world, so front-menu Mains are never owned (PC arm B4 wedged at
+the title screen owning them). Submissions declined while unarmed count as `unarmed=` on the
+counter line.
+
+**An empty Main takes no native queue position.** It draws nothing natively, so it needs none, and
+on Vulkan a position is dangerous: a reservation holds the runtime's original queue submissions on
+the CPU until the ring watch reports Main's arrival, and a present or fence wait that comes first
+blocks until then, which can be never (PC arm B4: the present thread parked in
+`vk_hold_wait_locked`, the FIFO stopped, "Not Responding"). Its slot is resolved locally when the
+watch reports (`local=` on the counter line).
+
+**A packet commit (arm C) still reserves** its imported position, which on Vulkan needs
+`MAG_RENDER_VULKAN_RESERVED_COMMIT=1` set explicitly (no build sets it) and carries the same hold.
+Until the runtime can take the position at the watch's arrival, run arm C on Vulkan *prepare-only*:
+leave the switch unset, so the imported reservation is unsupported, the packet is released and the
+run stays an empty Main. When the switch is set, each native device prints once
+`[mag native vulkan] reserved queue order on|unavailable: provider=linked|unresolved status=… lifetime=…`.
+
+With or without the seam trace, every failed owner create (at most eight per process) and the first
+eight refused imported reservations, then each at a power of two of the count, print
 
 ```text
 [mag-render-main-owner] create failed: attempt=<n>/8 status=<status> detail=<native status> PS3RECOMP_RSX_NATIVE_OWNER=<value or (unset)>
@@ -561,7 +578,7 @@ at a power of two of the count, print
 ```
 
 and detail -2 in either adds a line naming the switch. The counter line ends with `owner_detail=`,
-the native status behind the last owner or reservation failure.
+the native status behind the last owner or reservation failure, then `unarmed=` and `local=`.
 
 Four runs, each a Training session of a few minutes, then the same in 256-bot Domination:
 
@@ -569,8 +586,8 @@ Four runs, each a Training session of a few minutes, then the same in 256-bot Do
 |---|---|---|---|
 | 0, control | arm A | `MAG_RENDER_ADAPTER=1 MAG_RENDER_ADAPTER_SEAM_TRACE=1` | `cutover_off` equals `calls`; the game as before |
 | A, decision only | arm A | as 0, plus `MAG_RENDER_MAIN_CUTOVER=1` | `compiled_out` about once per update, every other decline near 0; the game as before |
-| B, empty Main | arm B | as A | `owned` about once per update, `jobs_returned` equal to it; no Main pass on screen; no hang |
-| C, with packet | arm C | as A | as B, and a `[mag-render-main-packet]` line after each counter line. Expected now: `sort=` mostly `confirmed`; `prepared=0`; `codes` at 30 (`InheritedStateUnavailable`) on the first owned update of a VM and mostly at 32 (`Packet`, packet reason 8 `UnsupportedProducerEvent`: the window reads an enabled producer-generation flag, runs the stencil mask and stops at the lighting producer, "The producers the builder does not run"; reason 10 `Producer` instead is the stencil mask declining, reason 30 `Packet` a colour-target selector other than 1, reason 1 `ProducerInputs` a renderer or selection read that failed, and reason 7 `Target` a surface finding, see `[mag-render-main-surfaces]`) after it, each after a full cohort copy, and at 27 (`SortUnconfirmed`) for each update whose sort was not confirmed; another packet reason, or code 33, is a finding about the pass record ("The pass record") or a specification to re-verify; `items` the cohort size; `commits=0`. Any code from 16 to 26, or 28, is a finding about the cohort or setup inputs ("Assumptions a PC run could overturn"). `boundary` should count one read per owned update with no failures, and `boundary_compare` how often the state at Main's boundary repeats. `[mag-render-main-textures]`: `windows` near the owned count, `maps` equal to it on the local side (a smaller local count means the runtime served no local memory), and `uploaded=0` with no `declines` while windows stop before their items (reason 8). `inherited=mismatch` now also counts a colour-target selector that changed between the prediction and the boundary |
+| B, empty Main | arm B | as A, plus `MAG_RENDER_MAIN_CUTOVER_ARM=<file>` created in-world | `unarmed` until the file exists, then `owned` about once per update, `jobs_returned` and `local` equal to it, `reserve=0`; no Main pass on screen; no hang |
+| C, with packet | arm C | as B (prepare-only on Vulkan: `MAG_RENDER_VULKAN_RESERVED_COMMIT` unset) | as B, and a `[mag-render-main-packet]` line after each counter line. Expected now: `sort=` mostly `confirmed`; `prepared=0`; `codes` at 30 (`InheritedStateUnavailable`) on the first owned update of a VM and mostly at 32 (`Packet`, packet reason 8 `UnsupportedProducerEvent`: the window reads an enabled producer-generation flag, runs the stencil mask and stops at the lighting producer, "The producers the builder does not run"; reason 10 `Producer` instead is the stencil mask declining, reason 30 `Packet` a colour-target selector other than 1, reason 1 `ProducerInputs` a renderer or selection read that failed, and reason 7 `Target` a surface finding, see `[mag-render-main-surfaces]`) after it, each after a full cohort copy, and at 27 (`SortUnconfirmed`) for each update whose sort was not confirmed; another packet reason, or code 33, is a finding about the pass record ("The pass record") or a specification to re-verify; `items` the cohort size; `commits=0`. Any code from 16 to 26, or 28, is a finding about the cohort or setup inputs ("Assumptions a PC run could overturn"). `boundary` should count one read per owned update with no failures, and `boundary_compare` how often the state at Main's boundary repeats. `[mag-render-main-textures]`: `windows` near the owned count, `maps` equal to it on the local side (a smaller local count means the runtime served no local memory), and `uploaded=0` with no `declines` while windows stop before their items (reason 8). `inherited=mismatch` now also counts a colour-target selector that changed between the prediction and the boundary |
 
 Collect from each run:
 - the `[mag-render-main-submission]` lines, and the `[mag-render-seam]` and
@@ -730,6 +747,195 @@ Main's invocation values ("Main's invocation values") rest on these:
 26. **Main's target index is 0.** The Main phase sets it just before generating the banks.
     Overturned: `Packet`/`Target` declines, or a packet drawing into the other index's target in
     frame dumps.
+
+## Lab capture switches
+
+Three default-off captures for a PC run that can build and set switches but cannot attach a
+debugger. They answer three open questions: what the setup banks hold ("Main's setup on 2.12",
+"Open on 2.12" in [material-setup.md](behavior/material-setup.md#open-on-212)), whether the
+producer-generation flag the bank generator receives matches the renderer's selection words at the
+flush submission ("Main's invocation values", which arrives with the window-inputs change), and
+what lighting unit 0 samples ("The producers the builder does not run"). They are in
+`src/render_adapter/mag_render_main_capture.cpp`, built only with the main-submission stage. They
+read registers and guest memory and write only their own output. The original submission runs as
+it would without them, whatever `MAG_RENDER_MAIN_CUTOVER` says.
+
+**Build.** Arm A of the "PC run recipe": the lift prepared with `--candidate-seams` and the stages
+`configuration shadow-view update-loop cohort main-submission`, configured with
+`-DMAG_V212_RENDER_ADAPTER_LAB=ON -DMAG_RENDER_FRONTEND_RUST=ON -DMAG_RENDER_FRONTEND_NATIVE=ON
+-DMAG_RENDER_ADAPTER=ON -DMAG_RENDER_ADAPTER_SHADOW_VIEW=ON -DMAG_RENDER_ADAPTER_COHORT=ON
+-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION=ON`. Arms B and C carry the same captures. Without the
+candidate seams the update identity is never accepted and every `update=` reads 0; the captures
+still work. No hook stage was added. The generator seam is the cohort stage's existing `Producer`
+entry scope on `0x001BD278` (pinned), and the capture keeps only the call returning to `0x001B3998`,
+the bank generator's call in Main's preparation `0x001B3114`. No `PS3RECOMP_*` switch is involved.
+
+**The output is game data.** Bank bytes, descriptors and surface records come from the running game.
+Keep the trace directory and the stderr log under the run's own directory (`runs/`, Git-ignored).
+Never commit, attach or upload them. Report only identities: hashes, sizes, offsets, end kinds and
+counts. Each output file begins with a `# PRIVATE:` line, and stderr bank lines follow a
+`PRIVATE:` notice.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `MAG_RENDER_ADAPTER=1` | off | the adapter's master switch; every capture needs it |
+| `MAG_RENDER_ADAPTER_TRACE_SETUP_BANKS=1` | off | setup-bank capture (below) |
+| `MAG_RENDER_ADAPTER_TRACE_SETUP_BANKS_MAX=<n>` | 8 | armed updates captured, 1 to 256 |
+| `MAG_RENDER_ADAPTER_TRACE_SETUP_BANKS_BYTES=<n>` | 4096 | per-bank cap in bytes, 64 to 32768 (the spec's 8192-word copy budget), rounded down to 4 |
+| `MAG_RENDER_ADAPTER_TRACE_GENFLAG=1` | off | generation-flag capture (below) |
+| `MAG_RENDER_ADAPTER_TRACE_GENFLAG_MAX=<n>` | 16 | lines printed of each kind before only powers of two of the count, 1 to 1024 |
+| `MAG_RENDER_ADAPTER_TRACE_LIGHTING=1` | off | lighting unit-0 capture (below); needs the directory |
+| `MAG_RENDER_ADAPTER_TRACE_DIR=<directory>` | unset | an existing directory for the private files. Unset, or not writable: bank bytes go to stderr |
+| `MAG_RENDER_ADAPTER_TRACE_ARM=<path>` | unset | when set, the setup-bank and generation-flag captures count and print only while this file exists, looked for at most every 250 ms |
+
+A switch is on only when its value is exactly `1`. An override outside its range keeps the default.
+Every capture is per armed update: a flush submission inside an armed Main phase on its thread (r2
+the engine TOC, r3 and the job's `+0x288` Main's flush type), at most once per arm.
+
+### Setup banks
+
+At the flush submission the pass record is r19. It must name itself at `+0x1FC`; otherwise every
+reference reads `0xffffffff` and `pass_valid=0`. Each of the seventeen u32 references at
+`+0x208 + 4·slot` is an I/O offset. `0xffffffff` is unresolved, as the game writes it. The runtime's
+located-range accessor (`cellGcmNativeReadLocatedRange`, location main) resolves each offset. It
+serves at most to the end of the offset's 1 MiB I/O page, and that is `mapped`.
+
+A bank has no size field. It is a command subroutine that ends at a top-level return
+([material-setup.md](behavior/material-setup.md), "Command-stream format"), so the capture walks
+its words in order. It steps over each method packet's payload and keeps the bytes through the end
+word:
+- `return` ends the bank;
+- `jump` ends the walk: the bytes after it are not the bank's, and the target is named;
+- `header` is an invalid header word, which also ends the walk;
+- a call does not end the bank: its target is named (`calls=<count>:<first four targets>`) and the
+  walk goes on after it. Call targets are not dumped;
+- `cap` means no end was found within the cap or the mapped bytes, and the bytes are kept to there.
+
+Other values are `unresolved`, `unmapped` (the accessor maps nothing) and `pass` (the pass record
+did not name itself).
+
+One stderr line per capture:
+
+```text
+[mag-render-setup-banks] capture=<n>/<max> arm=<arm occurrence> update=<update id> pass=0x<r19> pass_valid=<0|1> offsets=<17 I/O offsets> addresses=<17 guest addresses, 0 when none> bytes=<17 kept sizes> out=<file|stderr>
+```
+
+Then, in `<trace dir>/mag-setup-banks-<pid>.txt` (or stderr), seventeen bank lines per capture,
+each followed by its bytes as hex, 32 bytes per line:
+
+```text
+[mag-render-setup-bank] capture=<n> slot=<0..16> offset=0x<I/O offset> address=0x<guest> mapped=<bytes> bytes=<kept> end=<return|jump|header|cap|unresolved|unmapped|pass> at=0x<I/O offset of the end word> target=0x<jump target> calls=<count>:0x<t0>,0x<t1>,0x<t2>,0x<t3>
+[mag-render-setup-bank-data] capture=<n> slot=<s> +0x<byte offset> <64 hex digits>
+```
+
+The bytes are the bank as it stands at the submission, before the RSX reads it. Slots follow v1.0's
+roles ("Main's setup on 2.12").
+
+### Generation flag
+
+Two seams, each logged separately:
+- **Generator.** At the entry of the bank generator `0x001BD278` returning to `0x001B3998`: the
+  low byte of r6 (`flag`), the whole r6, the renderer as r3 minus `0x31D0`, and that renderer's
+  words `+0x3174` and `+0x317C`. `words_flag` is the flag the Main window computes from those
+  words: 1 when `+0x3174` is zero or `+0x317C` is nonzero. `arms` counts the Main phases armed so
+  far, so the next Main is `arms + 1`.
+- **Submission.** At the flush submission: the renderer through its TOC slot (`TOC+0x233C`, the
+  producer global `RENDERER`), its two words, the flag computed from them, and the last generator
+  call seen since the previous submission. `match=1` when the generator's flag equals the
+  submission's, `0` when it does not, and `-` when no generator call came between. `mismatches`
+  counts the disagreements so far.
+
+```text
+[mag-render-genflag] generator n=<n> arms=<arms so far> update=<update id> flag=<r6 low byte> r6=0x<r6> renderer=0x<renderer> read=<0|1> w3174=0x<word> w317c=0x<word> words_flag=<0|1>
+[mag-render-genflag] submission n=<n> arm=<arm occurrence> update=<update id> renderer=0x<renderer> read=<0|1> w3174=0x<word> w317c=0x<word> flag=<0|1> generator=<flag|-> generator_n=<n> generator_update=<id> generator_renderer=0x<renderer> same_thread=<0|1> match=<1|0|-> mismatches=<count>
+```
+
+Each kind prints its first `MAG_RENDER_ADAPTER_TRACE_GENFLAG_MAX` lines, then only at powers of two
+of its count. A submission with `match=0` prints as well, up to 64. These lines hold no game bytes,
+only two words and a flag.
+
+### Lighting unit 0
+
+With `MAG_RENDER_ADAPTER_TRACE_LIGHTING=1` and a trace directory, each time the file
+`<trace dir>/arm-lighting-capture` appears, the next flush submission removes it and writes
+`<trace dir>/mag-lighting-<pid>-<n>.txt`. The file is looked for at most every 250 ms, and there are
+at most 16 captures per process. Touch the file again for another. If the file cannot be removed,
+the capture stops for the session, so one file never captures every update. The capture holds:
+- the renderer, its two selection words and the flag;
+- for each candidate unit-0 source, the compact descriptor (32 bytes) at renderer `+0x3120` (bank
+  zero enabled) and `+0x3140` (disabled);
+- each source's owning surface record (84 bytes): `+0x2CB8` (role 1, index 0) and `+0x2BAC` (the
+  downsample depth record) ([main-producer-inputs.md](behavior/main-producer-inputs.md));
+- each owning record's depth plane: offset `+0x40`, pitch `+0x44`, DMA context `+0x48`
+  (`0xFEED0000` local, `0xFEED0001` main, else location -1), and the guest address the
+  located-range accessor gives the plane;
+- lighting unit 1's full descriptor: the 48 bytes at `PARAMS+0x1530`, where `PARAMS` is the word
+  at `TOC+0x235C` ("Producer inputs").
+
+```text
+[mag-render-lighting] capture=<n> arm=<arm occurrence> update=<id> renderer=0x<renderer> read=<0|1> w3174=0x<word> w317c=0x<word> flag=<0|1>
+[mag-render-lighting] source=+0x3120 address=0x<guest> record=+0x2cb8 record_address=0x<guest> depth_offset=0x<offset> depth_pitch=<bytes> depth_dma=0x<context> depth_location=<0|1|-1> depth_guest_address=0x<guest, 0 when none>
+[mag-render-lighting-data] descriptor=+0x3120 +0x<byte offset> <hex>
+[mag-render-lighting-data] record=+0x2cb8 +0x<byte offset> <hex>
+[mag-render-lighting] params=0x<PARAMS> unit1=+0x1530 address=0x<guest, 0 when unreadable> read=<0|1>
+[mag-render-lighting-data] params=+0x1530 +0x<byte offset> <hex>
+```
+
+Each capture also prints one stderr summary:
+
+```text
+[mag-render-lighting] capture=<n>/16 arm=<occurrence> update=<id> renderer=0x<renderer> params=0x<PARAMS> flag=<0|1> sources=<readable>/2 unit1=<0|1> written
+```
+
+**Not captured: the depth bytes.** The capture keeps the plane's address, not its bytes, for two
+reasons. At the PPU's flush submission the RSX has not yet run this update's commands, which
+produce the depth lighting samples. And the runtime keeps a depth plane on the GPU: it writes one
+to guest memory only for its own reads. So the guest bytes behind the plane at that moment are
+neither this update's depth nor, in general, any finished depth. A dump would mislead. A correct
+capture belongs on the command consumer, after the depth pass and before lighting's draw. That is a
+runtime capture, not an adapter seam.
+
+### PC recipe: Training and Domination
+
+Build arm A as in "PC run recipe". For each run, make a fresh run directory under the checkout's
+`runs\` (Git-ignored), with a `capture` directory in it. Then start the lab engine the usual way with
+this environment (PowerShell):
+
+```powershell
+$run = "runs\v212-capture-training-<date>"   # or ...-dom-<date>
+New-Item -ItemType Directory -Force "$run\capture" | Out-Null
+$env:MAG_RENDER_ADAPTER = "1"
+$env:MAG_RENDER_ADAPTER_TRACE_SETUP_BANKS = "1"
+$env:MAG_RENDER_ADAPTER_TRACE_GENFLAG = "1"
+$env:MAG_RENDER_ADAPTER_TRACE_LIGHTING = "1"
+$env:MAG_RENDER_ADAPTER_TRACE_DIR = (Resolve-Path "$run\capture").Path
+$env:MAG_RENDER_ADAPTER_TRACE_ARM = (Join-Path $env:MAG_RENDER_ADAPTER_TRACE_DIR "arm")
+# Leave MAG_RENDER_MAIN_CUTOVER unset: the captures need no cutover, and the game renders as before.
+# Start the engine as usual, with stderr redirected to "$run\stderr.log".
+```
+
+1. **Training.** Start a Training session and wait about 30 s in-world. Then
+   `New-Item "$env:MAG_RENDER_ADAPTER_TRACE_ARM"`. The next eight updates write their setup banks,
+   and the generation-flag lines start.
+2. Once `[mag-render-setup-banks] capture=8/8` appears, `New-Item
+   "$env:MAG_RENDER_ADAPTER_TRACE_DIR\arm-lighting-capture"`. Wait for `[mag-render-lighting]
+   capture=1/16 ... written`. Turn the camera or move, then touch the file again for a second
+   capture.
+3. Play for about two minutes, then end the session normally.
+4. **Domination.** The same in 256-bot Domination, with a new run directory and process: arm after
+   spawning, take two lighting captures (one while firing, if possible), and play to the match end
+   or about five minutes.
+
+Report from each run, and keep the files themselves private:
+- for each slot, the `end` kind, `bytes` and `calls` of each capture. Whether each slot's bytes
+  are identical across the eight captures, as a SHA-256 per slot and capture computed locally;
+- any `pass_valid=0`, `unresolved` or `unmapped` slot;
+- the generation-flag `flag`/`words_flag` values, the final `mismatches` count, any `match=0` line
+  in full (words and flags only), and whether `generator_renderer` equals the submission's
+  `renderer`;
+- for each lighting capture, the first descriptor byte of each source (the masked format), the
+  `depth_location`, `depth_pitch` and `depth_dma`, whether `depth_guest_address` is nonzero, and
+  whether the unit-1 descriptor was read.
 
 ## The 2.12 Main window
 

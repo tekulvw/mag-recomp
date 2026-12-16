@@ -95,7 +95,8 @@ function(mag_render_adapter_apply target root)
             endif()
             list(APPEND _definitions MAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET=1)
         endif()
-        list(APPEND _sources "${_bridges}/mag_render_main_submission.cpp" "${_bridges}/mag_render_terminal_io.cpp")
+        list(APPEND _sources "${_bridges}/mag_render_main_submission.cpp" "${_bridges}/mag_render_terminal_io.cpp"
+            "${_bridges}/mag_render_main_capture.cpp")
         if(MAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET)
             # The packet's targets are resolved by surface key with the runtime's image lookup.
             file(STRINGS "${_handoff}" _lookup REGEX "rsx_draw_engine_native_image\\(")

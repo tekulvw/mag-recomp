@@ -451,7 +451,14 @@ fn take_packet(handle: u64) -> Option<V212MainPacket> {
     packets().kept.remove(&handle)
 }
 
+/// The detail of the last declined preparation, for [`mag_render_adapter_v212_main_last_decline`].
+static LAST_DECLINE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
 fn declined(result: &mut V212MainResult, decline: &V212MainDecline) {
+    if let Ok(mut last) = LAST_DECLINE.lock() {
+        last.clear();
+        last.push_str(&decline.to_string());
+    }
     result.code = decline.reason.code();
     result.packet_reason = decline.packet.map_or(0, packet_reason_code);
     result.item = decline
@@ -735,6 +742,34 @@ pub unsafe extern "C" fn mag_render_adapter_v212_main_prepare_with_surfaces(
     // SAFETY: a non-null `out` is writable, per this function's contract.
     unsafe { out.write(result) };
     result.code
+}
+
+/// Copies the detail of the last declined preparation (the window's decline and what it read)
+/// to `out` as a NUL-terminated string, truncated to `capacity − 1` bytes, and returns the
+/// detail's full length (0 when no preparation has declined). For the host's bounded decline
+/// lines.
+///
+/// # Safety
+///
+/// `out` is null or writable for `capacity` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mag_render_adapter_v212_main_last_decline(
+    out: *mut u8,
+    capacity: u32,
+) -> u32 {
+    let Ok(last) = LAST_DECLINE.lock() else {
+        return 0;
+    };
+    if !out.is_null() && capacity != 0 {
+        let n = last.len().min(capacity as usize - 1);
+        // SAFETY: `out` is writable for `capacity` bytes, per this function's contract, and
+        // `n < capacity`.
+        unsafe {
+            std::ptr::copy_nonoverlapping(last.as_ptr(), out, n);
+            out.add(n).write(0);
+        }
+    }
+    u32::try_from(last.len()).unwrap_or(u32::MAX)
 }
 
 /// Writes up to `capacity` of the packet's imports to `out` and returns how many the packet has
