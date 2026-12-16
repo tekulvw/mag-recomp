@@ -28,9 +28,7 @@ use mag_render_behavior::fragment_builtins::builtin_rows;
 use mag_render_behavior::geometry_streams::{
     Lookup, StreamBases, decode_partition, partition_chain, read_partition_streams,
 };
-use mag_render_behavior::material_sources::{
-    GeometrySource, ItemSources, PassSources, item_sources,
-};
+use mag_render_behavior::material_sources::{GeometrySource, PassSources, item_sources};
 use mag_render_behavior::pass_layout::{
     PassLayout, RETAIL_V1 as PASS_V1, RETAIL_V212 as PASS_V212,
 };
@@ -58,8 +56,9 @@ use mag_render_behavior_glue::abi::{
 };
 use mag_render_behavior_glue::deformation::{DeformationKey, DeformationStore};
 use mag_render_behavior_glue::main_packet::{
-    ItemTextureSources, MainBudgets, MainDecline, MainDeclineReason, MainPacket, MainSetupSource,
-    MainTargets, MainWindow, MaterialTextureBinding, TextureRequest, build_main_packet,
+    ItemTextureInputs, ItemTextureSources, MainBudgets, MainDecline, MainDeclineReason, MainPacket,
+    MainSetupSource, MainTargets, MainWindow, MaterialTextureBinding, TextureRequest,
+    build_main_packet,
 };
 use mag_render_behavior_glue::packet::PRODUCER_IDENTITY;
 use mag_render_behavior_glue::programs::RsxTranslator;
@@ -1768,9 +1767,9 @@ impl MainTargets for Textures {
 
     fn item_textures(
         &mut self,
-        item: usize,
-        source: &ItemSources,
+        inputs: &ItemTextureInputs<'_>,
     ) -> Option<Result<ItemTextureSources, String>> {
+        let (item, source) = (inputs.item, inputs.source);
         if self.unsupplied.contains(&item) {
             return None;
         }

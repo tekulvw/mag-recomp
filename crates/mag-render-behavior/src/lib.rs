@@ -24,6 +24,7 @@
 //! | [`group_zero`] | `group-zero-deformation.md` |
 //! | [`material_sources`] | `material-sources.md` |
 //! | [`material_values`] | `material-values.md` |
+//! | [`material_textures`] | `material-textures.md` (retail 2.12) |
 //! | [`pass_layout`] | the pass-record offsets of `scene-plan.md`, "Pass-record layouts" |
 //! | [`fragment_builtins`] | `fragment-builtins.md` |
 //! | [`program_compilation`] | `program-compilation.md` (frontend side of the translator contract) |
@@ -57,6 +58,7 @@ pub mod group_zero;
 pub mod guest;
 pub mod lighting;
 pub mod material_sources;
+pub mod material_textures;
 pub mod material_values;
 pub mod noninstanced;
 pub mod normals;

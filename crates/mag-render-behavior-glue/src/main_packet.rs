@@ -22,8 +22,9 @@
 //! Declined:
 //! - the lighting, fog, quincunx and downsample producers, and update-only observation;
 //! - an item that samples a texture unit when the caller supplied no texture sources for it or
-//!   for an earlier item ([`MainDeclineReason::TexturedMaterial`]): `material-sources.md` leaves
-//!   the guest texture records out of scope, so this module never reads them;
+//!   for an earlier item ([`MainDeclineReason::TexturedMaterial`]): the guest texture records are
+//!   build-specific (retail 2.12: `material-textures.md`), so this module never reads them; the
+//!   caller does, through [`MainTargets::item_textures`];
 //! - a sampled unit without an image, with a depth-classified request, with a packet image format
 //!   outside the planner's list, or with controls the planner or the native sampler refuses;
 //! - direct geometry, group-3 wind and any other deformation this module does not run;
@@ -176,19 +177,19 @@ pub trait MainTargets {
         main: &SelectedSurface,
     ) -> Result<Vec<SurfaceBinding>, String>;
 
-    /// The texture sources of the prepared item `item` (`scene-plan.md`, "Material sources":
+    /// The texture sources of one prepared item (`scene-plan.md`, "Material sources":
     /// ordinary texture bindings, producer texture bindings and the attribute-6 source), asked
     /// once per prepared item in plan order. `None`: not supplied. `Some(Err)`: the caller could
     /// not produce them, and the window declines.
     ///
-    /// The guest records these come from are outside `material-sources.md`; the caller owns
-    /// that association.
+    /// The guest records these come from are outside `material-sources.md`: the build's own
+    /// specification names them (retail 2.12: `material-textures.md`), and the caller reads them
+    /// through `inputs.memory`, the window's own copy.
     fn item_textures(
         &mut self,
-        item: usize,
-        source: &ItemSources,
+        inputs: &ItemTextureInputs<'_>,
     ) -> Option<Result<ItemTextureSources, String>> {
-        let _ = (item, source);
+        let _ = inputs;
         None
     }
 
@@ -204,6 +205,20 @@ pub trait MainTargets {
         let _ = (builder, request);
         None
     }
+}
+
+/// What [`MainTargets::item_textures`] may read for one prepared item.
+#[derive(Clone, Copy)]
+pub struct ItemTextureInputs<'a> {
+    /// The item's ordinal in the window's cohort.
+    pub item: usize,
+    pub source: &'a ItemSources,
+    /// The item record.
+    pub mbi: &'a [u8; 32],
+    /// The Main pass object.
+    pub pass: u32,
+    /// The window's view of the caller's owned copy, never live memory.
+    pub memory: &'a dyn GuestMemory,
 }
 
 /// One texture binding of an item's material (`scene-plan.md` §7).
@@ -1733,7 +1748,13 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
             .or_decline(R::MaterialValues)?;
         let textures = self
             .targets
-            .item_textures(item, source)
+            .item_textures(&ItemTextureInputs {
+                item,
+                source,
+                mbi: &mbi,
+                pass: self.window.pass,
+                memory,
+            })
             .transpose()
             .map_err(|e| MainDecline::new(R::TextureSources, e))?;
         // A changed binding applies the primary material state with the window's render mode,
