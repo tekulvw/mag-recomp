@@ -437,12 +437,29 @@ game gates each pack's mode by itself, as it did on the PS3.
   licence (RIF or RAP).
 
 ### What a player sees
+- **Which modes are owned.** After NP sign-in, the client builds a per-game-type
+  owned set from the owned products and their game types. A base mode, one no
+  product lists, is always owned.
+  - The front end asks for each mode's queue status.
+  - A mode whose pack is not owned reads `kQueueNotEntitled`. The client
+    decides this itself; it is not a server reply.
 - **Pack installed:** the mode is offered and plays.
-- **Pack not installed:** the game treats the mode as not owned and locks it.
-  The engine's store and purchase flows stay explicitly unsupported.
-- **The server:** after NP sign-in the client sends its owned product indices
-  (message 0x0257). With this change they are true, so the server can refuse a
-  queue for a pack the player does not own.
+- **Pack not installed:** the mode's tile is shown locked, not hidden.
+  - On the deploy screen, the tile dims and shows the game's "not entitled"
+    message. Selecting it does nothing.
+  - The auto-match widget shows the mode's lock icon and queues it as off.
+  - The queue and deploy screens offer no purchase.
+  - The pack's Armory items are locked too, as on the PS3.
+- **The server.** After NP sign-in, the client sends its owned product indices
+  in message 0x0257. With this change they are true, so the server can refuse a
+  join for a pack the player does not own.
+  - The refusal to use is `kNetJoinGNotEntitled` (NetResult 24).
+  - The client shows it as a recoverable join-error popup, like Game Full.
+
+The engine's store and purchase flows stay explicitly unsupported. The
+main-menu Store entry and a locked character slot both call the store, and
+both stop the menu's input first. With no store they probably leave the menu
+without input. A pack that is not installed reaches neither.
 
 ### What each launch logs
 - `src/v212_addon_packs.h` reports what the game will see. Its list of packs
