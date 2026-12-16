@@ -13,16 +13,24 @@
 //! An owned run writes the shortest stream that meets the contract, in 128-byte
 //! chunks:
 //!
-//! 1. the *opening chunk* at the cursor: the opening progress marker and, for
-//!    Main, the final report pair (`GET_REPORT` type 1 at `16 × B`, then at
-//!    `16 × A`). The rest of the chunk is zero.
-//! 2. When fewer than the wrap threshold's bytes are left before the ring end
-//!    after the opening chunk, that chunk also ends with a wrap marker and a
-//!    jump to the ring start. The put is published after the wrap marker, and
-//!    the stream continues at the ring start with the next generation.
+//! 1. the *body*, from the cursor: the opening progress marker, then
+//!    - for Main without its closing state, the final report pair
+//!      (`GET_REPORT` type 1 at `16 × B`, then at `16 × A`);
+//!    - for Main with its closing state ([`MainTail`]), that state, which
+//!      carries the pair ("Main's closing state" below);
+//!    - for the other runs, nothing.
+//!
+//!    The body fills whole chunks (the first is the *opening chunk*). A command
+//!    never straddles two chunks; the words after a chunk's last command are
+//!    zero, which the command consumer reads as empty commands.
+//! 2. After each body chunk, when fewer than the wrap threshold's bytes are
+//!    left before the ring end, that chunk also ends with a wrap marker and a
+//!    jump to the ring start (the chunk keeps room for both). The put is
+//!    published after the wrap marker, and the stream continues at the ring
+//!    start with the next generation. A stream wraps at most once.
 //! 3. the 128-byte *terminal chunk*: a no-operation (method `0x100`, value 0),
-//!    for Depth the final report pair, then the closing progress marker. The
-//!    rest is zero.
+//!    for Depth the final report pair unless the report writer owns it
+//!    ([`DepthPair`]), then the closing progress marker. The rest is zero.
 //!
 //! A progress marker is the semaphore offset `0x480`, then a release whose
 //! value is the offset of the release word itself with the generation in bits
@@ -31,9 +39,57 @@
 //!
 //! The specification places Main's report pair a few hundred bytes before its
 //! terminal chunk, after the run's draws. The owned stream has no draws, so the
-//! pair follows the opening marker directly. The ring hand-off, when used,
-//! watches the opening marker, so the native packet is drawn before both
-//! report pairs, as the original's draws come before them.
+//! pair (or the closing state that carries it) follows the opening marker
+//! directly. The ring hand-off, when used, watches the opening marker, so the
+//! native packet is drawn before the pair and the closing state, as the
+//! original's draws come before them.
+//!
+//! ## Main's closing state
+//!
+//! After its last draw, the original Main leaves the RSX in a fixed state for
+//! the passes after it, partly through setup banks the RSX calls and partly
+//! through register writes. An owned Main given a [`MainTail`] reproduces it,
+//! after the opening marker, in this order
+//! (`docs/render-frontend/behavior/material-flush-job-v212.md`, "What a skipped
+//! run must still produce"):
+//!
+//! 1. a call of the restore bank;
+//! 2. the final report pair;
+//! 3. texture unit 10 off (its control word 0) and polygon-offset fill off;
+//! 4. the restore bank again;
+//! 5. the blended state: colour writes to red, green and blue only (and the
+//!    same on the other three targets), blend factors source alpha and one
+//!    minus source alpha, depth test on, depth writes off, blending on, alpha
+//!    test off;
+//! 6. the terminal render state: sRGB output off, every colour channel on, on
+//!    every target, depth writes on, blending off, texture units 11 and 15
+//!    off;
+//! 7. the sixteen vertex arrays reset (format float, size 0, one command
+//!    each), the end-of-Main banks of slots 8 to 11, the reset again, then the
+//!    banks of slots 12, 15, 16, 13 and 14.
+//!
+//! Each register write is a one-value method command on subchannel 0, except
+//! the blend factors, which are one two-value command. A bank call is the
+//! RSX's call command to the bank's IO offset. Main's *set reference* command
+//! is not part of it ("Main's reference effects").
+//!
+//! The initial, group-13, group-15 and auxiliary banks are not called: they
+//! set the state of Main's own draws, which the native packet replaces.
+//!
+//! ## Depth's final pair and the report writer
+//!
+//! With [`DepthPair::ReportWriter`], an owned Depth's terminal chunk carries
+//! no report pair: the native report writer
+//! (`crate::v212_depth_reports`) writes the per-item records and then the
+//! pair after GPU completion. In the stream, the RSX would complete the
+//! record at `16 × B` as soon as its consumer passed the terminal chunk,
+//! before the per-item records are in place, and Main's sort jobs, which a
+//! job-chain gate holds until that record completes, could read the previous
+//! update's counts. The host that chooses the report writer takes on the
+//! pair's obligation: for every published run, exactly one of
+//! `DepthQueryTable::write_reports` or `DepthQueryTable::release_final_pair`
+//! must run, including when the counts are lost or the packet fails, or
+//! Main's sort jobs wait for ever.
 //!
 //! ## The ring hand-off: a watch, not an arm
 //!
@@ -76,8 +132,8 @@
 //! 1. arm the ring watch at the opening marker (when asked for);
 //! 2. Depth only: re-arm its gate, the countdown at `+4` back to the bias,
 //!    then the arrivals word at `+8`;
-//! 3. the opening chunk;
-//! 4. after a wrap: the put after the wrap marker;
+//! 3. the opening chunk, then each further body chunk in stream order;
+//! 4. after the chunk that wraps, the put after its wrap marker;
 //! 5. the terminal chunk;
 //! 6. Main only: its two counter additions, when the caller names them;
 //! 7. the final put: the closing marker's offset + 16;
@@ -100,7 +156,10 @@
 //! [`StreamParameters`], never as built-in constants: the chunk limit, the
 //! wrap threshold, the writer-state limit, the job-chain wake, Main's counters
 //! and Depth's record values. [`recorded`] holds the values the specification
-//! records, for a caller that chooses them.
+//! records, for a caller that chooses them. Main's bank offsets change every
+//! update and come from its decoded setup ([`MainTail::from_setup`]). The
+//! closing state's register values are part of the specification's stream
+//! contract and are built in ([`closing`]).
 //!
 //! The consumer-reference check is this writer's own guard, not part of the
 //! specification: it never overwrites ring bytes the consumer has not yet
@@ -138,6 +197,7 @@
 //!
 //! Nothing here runs unless a host calls it.
 use crate::ring_writer::{IoError, POSITION, TerminalIo, advance_epoch, reusable};
+use mag_render_behavior::setup::{V212MainSetup, v212 as setup_v212};
 
 /// Bytes of the user block this writer decodes (fields up to `+0x4F`).
 pub const USER_BLOCK_BYTES: usize = 0x50;
@@ -148,8 +208,12 @@ pub const FENCE_ENTRIES: u16 = 16;
 /// Compare-exchange attempts for one atomic update before it is reported as
 /// contention.
 pub const ATOMIC_ATTEMPTS: usize = 64;
+/// IO offsets a bank call may name: below the end of IO memory.
+pub const BANK_LIMIT: u32 = 0x1000_0000;
 
 const CHUNK_WORDS: usize = (CHUNK / 4) as usize;
+/// Words a wrapping chunk keeps free for its wrap marker and jump.
+const WRAP_WORDS: usize = 5;
 /// Progress semaphore offset of writer slot 0, the only slot 2.12 uses.
 const PROGRESS_SEMAPHORE: u32 = 0x480;
 const SEMAPHORE_OFFSET: u32 = 0x0004_1d6c;
@@ -159,8 +223,63 @@ const GET_REPORT: u32 = 0x0004_1800;
 const REPORT_TYPE_ZPASS: u32 = 1 << 24;
 const JUMP: u32 = 0x2000_0000;
 const JUMP_OFFSET: u32 = 0x1fff_ffff;
+const CALL: u32 = 2;
 const IN_PROGRESS: u32 = 1;
 const DONE: u32 = 2;
+
+/// Main's closing register writes ("Main's closing state"), as (method,
+/// values) pairs in stream order. Methods are public RSX method offsets.
+pub mod closing {
+    /// Texture unit `u`'s control word 0; 0 turns the unit off.
+    pub const fn texture_control(unit: u32) -> u32 {
+        0x1a0c + 32 * unit
+    }
+    pub const ALPHA_TEST_ENABLE: u32 = 0x304;
+    pub const BLEND_ENABLE: u32 = 0x310;
+    /// Source factors, then destination factors (`0x318`).
+    pub const BLEND_FACTORS: u32 = 0x314;
+    pub const COLOR_MASK: u32 = 0x324;
+    /// The colour masks of targets 1 to 3.
+    pub const COLOR_MASK_TARGETS: u32 = 0x370;
+    pub const POLYGON_OFFSET_FILL: u32 = 0xa68;
+    pub const DEPTH_WRITE: u32 = 0xa70;
+    pub const DEPTH_TEST_ENABLE: u32 = 0xa74;
+    pub const SRGB_OUTPUT: u32 = 0x1fec;
+    /// The first of the sixteen vertex-array formats.
+    pub const VERTEX_FORMATS: u32 = 0x1740;
+    /// A vertex-array format of type float and size 0: the array is off.
+    pub const VERTEX_FORMAT_OFF: u32 = 2;
+
+    /// Between the report pair and the second restore call.
+    pub const AFTER_REPORTS: [(u32, &[u32]); 2] =
+        [(texture_control(10), &[0]), (POLYGON_OFFSET_FILL, &[0])];
+    /// The blended state, after the second restore call.
+    pub const BLENDED: [(u32, &[u32]); 7] = [
+        (COLOR_MASK, &[0x0001_0101]),
+        (COLOR_MASK_TARGETS, &[0xeee0]),
+        (BLEND_FACTORS, &[0x0302_0302, 0x0303_0303]),
+        (DEPTH_TEST_ENABLE, &[1]),
+        (DEPTH_WRITE, &[0]),
+        (BLEND_ENABLE, &[1]),
+        (ALPHA_TEST_ENABLE, &[0]),
+    ];
+    /// The terminal render state, after the blended state.
+    pub const TERMINAL: [(u32, &[u32]); 7] = [
+        (SRGB_OUTPUT, &[0]),
+        (COLOR_MASK, &[0x0101_0101]),
+        (COLOR_MASK_TARGETS, &[0xfff0]),
+        (DEPTH_WRITE, &[1]),
+        (BLEND_ENABLE, &[0]),
+        (texture_control(11), &[0]),
+        (texture_control(15), &[0]),
+    ];
+    /// The end-of-Main banks ([`super::MainTail::end_of_main`] indices, so
+    /// slot − 8) called after the first vertex-array reset, in order.
+    pub const FIRST_BANKS: [usize; 4] = [0, 1, 2, 3];
+    /// The end-of-Main banks called after the second reset, in order: slots
+    /// 12, 15, 16, 13 and 14.
+    pub const SECOND_BANKS: [usize; 5] = [4, 7, 8, 5, 6];
+}
 
 /// The values the 2.12 specification records. They are observations, so a
 /// caller passes them explicitly in [`StreamParameters`].
@@ -266,6 +385,47 @@ pub struct ReportPair {
     pub b: u16,
 }
 
+/// Main's closing banks, by IO offset: what an owned Main calls after its
+/// opening marker ("Main's closing state").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MainTail {
+    /// The restore bank: pass `+0x208` slot 7.
+    pub restore: u32,
+    /// The nine end-of-Main banks, slots 8 to 16 in slot order (v1.0 user
+    /// `+0x70` to `+0x90`).
+    pub end_of_main: [u32; 9],
+}
+impl MainTail {
+    /// The banks Main's decoded setup names for this update.
+    pub fn from_setup(setup: &V212MainSetup) -> Self {
+        Self {
+            restore: setup.references[setup_v212::RESTORE],
+            end_of_main: setup.terminal_targets(),
+        }
+    }
+    /// Every bank with its slot, restore first.
+    fn slots(&self) -> impl Iterator<Item = (u8, u32)> + '_ {
+        core::iter::once((setup_v212::RESTORE as u8, self.restore)).chain(
+            self.end_of_main
+                .iter()
+                .enumerate()
+                .map(|(i, &bank)| ((setup_v212::TERMINAL + i) as u8, bank)),
+        )
+    }
+}
+
+/// Where an owned Depth's final report pair is written.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DepthPair {
+    /// In the terminal chunk, as the original writes it. The only choice for
+    /// the other runs.
+    #[default]
+    Stream,
+    /// By the native report writer after GPU completion; the terminal chunk
+    /// leaves it out. See "Depth's final pair and the report writer".
+    ReportWriter,
+}
+
 /// A run's root input, decoded from its user block. Ring positions are guest
 /// addresses; ring offsets are guest addresses minus `address_base`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -351,6 +511,13 @@ pub enum Refusal {
     /// The run's own fence slot does not hold its start offset marked in
     /// progress. What the stream must do then is not specified.
     OwnFence { expected: u32, observed: u32 },
+    /// A closing bank (pass `+0x208` slot `slot`) is zero, not a multiple of
+    /// 4 or not below [`BANK_LIMIT`].
+    Bank { slot: u8, value: u32 },
+    /// Only Main has a closing state.
+    UnexpectedMainTail,
+    /// Only Depth's pair may be left to the report writer.
+    UnexpectedDepthPair,
 }
 
 /// A word store at a fixed guest address.
@@ -398,6 +565,12 @@ pub struct StreamParameters {
     pub main_counters: Option<[CounterAdd; 2]>,
     /// Depth's record update. Required for Depth, refused for the other runs.
     pub depth_record: Option<DepthRecordUpdate>,
+    /// Main's closing state, or `None` for the stream without it (the report
+    /// pair only). Refused for the other runs.
+    pub main_tail: Option<MainTail>,
+    /// Where Depth's final pair is written. [`DepthPair::ReportWriter`] is
+    /// refused for the other runs.
+    pub depth_pair: DepthPair,
 }
 
 /// A step of the run, named in waits, declines and failures.
@@ -420,6 +593,8 @@ pub enum Step {
     WriterState,
     /// Depth only: the read of its gate's countdown, a check.
     ReadDepthGate,
+    /// A body chunk after the opening chunk.
+    BodyChunk,
 }
 
 /// One guest effect, in the order the run applies them.
@@ -434,6 +609,11 @@ pub enum Effect {
     },
     DepthRecordWord(WordStore),
     OpeningChunk {
+        address: u32,
+        words: [u32; CHUNK_WORDS],
+    },
+    /// A body chunk after the opening chunk, in stream order.
+    BodyChunk {
         address: u32,
         words: [u32; CHUNK_WORDS],
     },
@@ -462,6 +642,7 @@ impl Effect {
             Self::DepthRecordHalfword { .. } => Step::DepthRecordHalfword,
             Self::DepthRecordWord(_) => Step::DepthRecordWord,
             Self::OpeningChunk { .. } => Step::OpeningChunk,
+            Self::BodyChunk { .. } => Step::BodyChunk,
             Self::WrapPut(_) => Step::WrapPut,
             Self::TerminalChunk { .. } => Step::TerminalChunk,
             Self::Counter { index: 0, .. } => Step::FirstCounter,
@@ -731,6 +912,72 @@ fn report_pair(pair: ReportPair) -> [u32; 4] {
         REPORT_TYPE_ZPASS | (u32::from(pair.a) << 4),
     ]
 }
+/// The body's commands, each kept whole within one chunk.
+#[derive(Default)]
+struct Commands {
+    words: Vec<u32>,
+    /// The end of each command in `words`.
+    ends: Vec<usize>,
+}
+impl Commands {
+    fn push(&mut self, words: &[u32]) {
+        self.words.extend_from_slice(words);
+        self.ends.push(self.words.len());
+    }
+    /// A method command on subchannel 0 writing `values` from `method` on.
+    fn method(&mut self, method: u32, values: &[u32]) {
+        self.words.push(((values.len() as u32) << 18) | method);
+        self.words.extend_from_slice(values);
+        self.ends.push(self.words.len());
+    }
+    fn methods(&mut self, writes: &[(u32, &[u32])]) {
+        for &(method, values) in writes {
+            self.method(method, values);
+        }
+    }
+    fn call(&mut self, bank: u32) {
+        self.push(&[bank | CALL]);
+    }
+    fn report_pair(&mut self, pair: ReportPair) {
+        let words = report_pair(pair);
+        self.push(&words[..2]);
+        self.push(&words[2..]);
+    }
+    fn vertex_reset(&mut self) {
+        for array in 0..16 {
+            self.method(
+                closing::VERTEX_FORMATS + 4 * array,
+                &[closing::VERTEX_FORMAT_OFF],
+            );
+        }
+    }
+    /// Main's closing state ("Main's closing state").
+    fn main_tail(&mut self, tail: &MainTail, pair: ReportPair) {
+        self.call(tail.restore);
+        self.report_pair(pair);
+        self.methods(&closing::AFTER_REPORTS);
+        self.call(tail.restore);
+        self.methods(&closing::BLENDED);
+        self.methods(&closing::TERMINAL);
+        self.vertex_reset();
+        for index in closing::FIRST_BANKS {
+            self.call(tail.end_of_main[index]);
+        }
+        self.vertex_reset();
+        for index in closing::SECOND_BANKS {
+            self.call(tail.end_of_main[index]);
+        }
+    }
+}
+
+/// One body chunk as planned: where it goes, its words and, when it wraps,
+/// the put after its wrap marker.
+struct PlannedChunk {
+    address: u32,
+    words: [u32; CHUNK_WORDS],
+    wrap_put: Option<u32>,
+}
+
 /// Words of one chunk at ring offset `offset`, with room to add words.
 struct ChunkWords {
     offset: u32,
@@ -786,6 +1033,21 @@ impl StreamTerminal {
         {
             return Err(Refusal::RingTooSmall);
         }
+        match (input.kind, p.main_tail) {
+            (RunKind::Main, Some(tail)) => {
+                if let Some((slot, value)) = tail
+                    .slots()
+                    .find(|&(_, bank)| bank == 0 || !bank.is_multiple_of(4) || bank >= BANK_LIMIT)
+                {
+                    return Err(Refusal::Bank { slot, value });
+                }
+            }
+            (_, Some(_)) => return Err(Refusal::UnexpectedMainTail),
+            (_, None) => {}
+        }
+        if p.depth_pair == DepthPair::ReportWriter && input.kind != RunKind::Depth {
+            return Err(Refusal::UnexpectedDepthPair);
+        }
         match (input.kind, p.main_counters) {
             (RunKind::Main, Some(counters)) => {
                 for (index, counter) in counters.iter().enumerate() {
@@ -807,52 +1069,96 @@ impl StreamTerminal {
             return Err(Refusal::WatchFlips);
         }
 
-        let generation = input.epoch;
         let end = input.ring_end();
+        let ring = input.offset(input.ring_start);
         let start = input.offset(input.cursor);
-        let mut opening = ChunkWords::new(start);
-        opening.marker(generation);
+        let mut body = Commands::default();
+        body.push(&marker(start, input.epoch));
         if input.kind == RunKind::Main
             && let Some(pair) = input.reports
         {
-            opening.push(&report_pair(pair));
+            match p.main_tail {
+                Some(tail) => body.main_tail(&tail, pair),
+                None => body.report_pair(pair),
+            }
         }
-        let wrapped = end - (input.cursor + CHUNK) < p.wrap_threshold;
-        let mut spans = vec![(generation, start, start + CHUNK)];
-        let (terminal_address, terminal_generation, wrap_put) = if wrapped {
-            let put = opening.marker(generation);
-            opening.push(&[JUMP | input.offset(input.ring_start)]);
-            let next = advance_epoch(generation);
-            let ring = input.offset(input.ring_start);
-            spans.push((next, ring, ring + CHUNK));
-            (input.ring_start, next, Some(put))
-        } else {
-            spans[0].2 += CHUNK;
-            (input.cursor + CHUNK, generation, None)
-        };
+
+        // The body in whole chunks, each checked for the wrap after it.
+        let mut generation = input.epoch;
+        let mut address = input.cursor;
+        let mut wrapped = false;
+        let mut spans = vec![(generation, start, start)];
+        let mut chunks = Vec::new();
+        let mut taken = 0;
+        let mut command = 0;
+        while command < body.ends.len() {
+            let wraps = !wrapped && end - (address + CHUNK) < p.wrap_threshold;
+            let room = CHUNK_WORDS - if wraps { WRAP_WORDS } else { 0 };
+            let first = command;
+            while command < body.ends.len() && body.ends[command] - taken <= room {
+                command += 1;
+            }
+            debug_assert!(command > first, "every command fits a chunk");
+            let mut chunk = ChunkWords::new(input.offset(address));
+            chunk.push(&body.words[taken..body.ends[command - 1]]);
+            taken = body.ends[command - 1];
+            spans.last_mut().expect("a span").2 += CHUNK;
+            let wrap_put = wraps.then(|| {
+                let put = chunk.marker(generation);
+                chunk.push(&[JUMP | ring]);
+                put
+            });
+            chunks.push(PlannedChunk {
+                address,
+                words: chunk.words,
+                wrap_put,
+            });
+            if wraps {
+                wrapped = true;
+                generation = advance_epoch(generation);
+                address = input.ring_start;
+                spans.push((generation, ring, ring));
+            } else {
+                address = address.checked_add(CHUNK).ok_or(Refusal::RingTooSmall)?;
+            }
+        }
+        // At most one wrap: the ring holds the threshold and every chunk, the
+        // terminal chunk included.
+        let stream_bytes = (chunks.len() as u32 + 1) * CHUNK;
+        if p.wrap_threshold
+            .checked_add(stream_bytes)
+            .is_none_or(|needed| input.ring_bytes < needed)
+        {
+            return Err(Refusal::RingTooSmall);
+        }
+
+        let (terminal_address, terminal_generation) = (address, generation);
         let mut terminal = ChunkWords::new(input.offset(terminal_address));
         terminal.push(&[NO_OPERATION, 0]);
         if input.kind == RunKind::Depth
+            && p.depth_pair == DepthPair::Stream
             && let Some(pair) = input.reports
         {
             terminal.push(&report_pair(pair));
         }
+        spans.last_mut().expect("a span").2 += CHUNK;
         let put = terminal.marker(terminal_generation);
         let next = terminal_address + CHUNK;
         let limit = next
             .checked_add(p.state_limit)
             .ok_or(Refusal::StateLimit(p.state_limit))?;
 
-        let mut effects = Vec::with_capacity(16);
+        let mut effects = Vec::with_capacity(16 + chunks.len());
         if let Some(watch) = p.handoff {
+            let opening = &chunks[0].words;
             effects.push(Effect::WatchRing(RingWatch {
                 writer_state_address: input.state_address,
                 ring_begin: input.ring_start,
                 ring_bytes: input.ring_bytes,
                 header_address: input.cursor,
-                header: opening.words[0],
-                argument: opening.words[1],
-                tail: [opening.words[2], opening.words[3]],
+                header: opening[0],
+                argument: opening[1],
+                tail: [opening[2], opening[3]],
                 tail_mask: [u32::MAX; 2],
                 max_flips: watch.max_flips,
             }));
@@ -867,15 +1173,19 @@ impl StreamTerminal {
                 value: update.word_at_8,
             }));
         }
-        effects.push(Effect::OpeningChunk {
-            address: input.cursor,
-            words: opening.words,
-        });
-        if let Some(value) = wrap_put {
-            effects.push(Effect::WrapPut(WordStore {
-                address: input.put_address,
-                value,
-            }));
+        for (index, chunk) in chunks.iter().enumerate() {
+            let (address, words) = (chunk.address, chunk.words);
+            effects.push(if index == 0 {
+                Effect::OpeningChunk { address, words }
+            } else {
+                Effect::BodyChunk { address, words }
+            });
+            if let Some(value) = chunk.wrap_put {
+                effects.push(Effect::WrapPut(WordStore {
+                    address: input.put_address,
+                    value,
+                }));
+            }
         }
         effects.push(Effect::TerminalChunk {
             address: terminal_address,
@@ -1068,7 +1378,9 @@ fn apply(io: &mut impl WatchIo, effect: &Effect, cookie: &mut u64) -> Result<(),
                 Ok((old & 0xffff) | (u32::from(value) << 16))
             })?;
         }
-        Effect::OpeningChunk { address, words } | Effect::TerminalChunk { address, words } => {
+        Effect::OpeningChunk { address, words }
+        | Effect::BodyChunk { address, words }
+        | Effect::TerminalChunk { address, words } => {
             io.copy_bytes(address, &bytes(&words))?;
         }
         Effect::WrapPut(store) | Effect::FinalPut(store) => {

@@ -294,7 +294,9 @@ The seventeen references take the slots of v1.0's record, in v1.0's order: `s = 
    change: `BOUNDS_RANGE` is `[0.55, 1.0]` (`0x3f0ccccd`, `0x3f800000`; `setup::v212::BOUNDS_RANGE`),
    wherever the v1.0 rules set it (the walk's start and group 3).
 5. **End of Main.** The nine end-of-Main references are kept for the terminal
-   (`V212MainSetup::terminal_targets`); the planner does not read them.
+   (`V212MainSetup::terminal_targets`); the planner does not read them. The 2.12 stream terminal
+   calls them and the restore bank in Main's closing state (`MainTail::from_setup`;
+   [material-flush-job-v212.md](material-flush-job-v212.md#mains-closing-state)).
 
 ### Open on 2.12
 

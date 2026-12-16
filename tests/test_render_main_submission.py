@@ -98,6 +98,9 @@ static void build(uint32_t type = MAIN) {
     put32(JOB + 0x288, type);
     put32(JOB + 0x28c, USER);
     put32(USER + 4, 0x00120400);
+    // The pass record names itself; its bank table (+0x208) holds seventeen synthetic IO offsets.
+    put32(PASS + 0x1fc, PASS);
+    for (uint32_t slot = 0; slot < 17; ++slot) put32(PASS + 0x208 + 4 * slot, 0x700000 + 0x100 * slot);
     ctx = ppu_context{};
     ctx.gpr[2] = 0x15eca10; ctx.gpr[3] = type; ctx.gpr[4] = JOB; ctx.gpr[5] = 5;
     ctx.gpr[19] = PASS; ctx.gpr[25] = MARKER; ctx.thread_id = 41;
@@ -408,8 +411,10 @@ int main(int argc, char** argv) {
         CHECK(return_lr == 0x1ad8bc && return_r4 == JOB && vm_read32(JOB + 0x288) == 0 && !g_trampoline_fn);
         CHECK(last_input.abi_version == MAG_RENDER_V212_STREAM_INPUT_ABI && last_input.struct_bytes == sizeof last_input);
         CHECK(last_input.kind == MAG_RENDER_V212_RUN_MAIN);
-        // No counter additions: an owned Main reproduces none of its reference effects.
-        CHECK(last_input.flags == MAG_RENDER_V212_FLAG_WATCH);
+        // No counter additions: an owned Main reproduces none of its reference effects. It writes
+        // its closing state with the restore bank and the nine end-of-Main banks (slots 7 to 16).
+        CHECK(last_input.flags == (MAG_RENDER_V212_FLAG_WATCH | MAG_RENDER_V212_FLAG_MAIN_TAIL));
+        for (uint32_t i = 0; i < 10; ++i) CHECK(last_input.main_tail[i] == 0x700000 + 0x100 * (7 + i));
         CHECK(last_input.user_block[5] == 0x12 && last_input.max_flips == 4);
         CHECK(last_input.chunk_limit == 8192 && last_input.wrap_threshold == 8320 && last_input.state_limit == 0x1fec);
         for (unsigned i = 0; i < 4; ++i) CHECK(last_input.main_counters[i] == 0);
@@ -425,6 +430,17 @@ int main(int argc, char** argv) {
         // The next update reuses the owner.
         build();
         CHECK(armed_submit() && creates == 1);
+    } else if (scenario == "owned-unnamed-pass") {
+        // A pass record that does not name itself gives no banks: the terminal refuses the zeros.
+        build();
+        put32(PASS + 0x1fc, 0);
+        CHECK(armed_submit());
+        CHECK(last_input.flags == (MAG_RENDER_V212_FLAG_WATCH | MAG_RENDER_V212_FLAG_MAIN_TAIL));
+        for (uint32_t i = 0; i < 10; ++i) CHECK(last_input.main_tail[i] == 0);
+        build();
+        ctx.gpr[19] = 0x100000000ull + PASS;
+        CHECK(armed_submit());
+        for (uint32_t i = 0; i < 10; ++i) CHECK(last_input.main_tail[i] == 0);
     } else if (scenario == "report-later") {
         build();
         report_before = 0;
@@ -810,6 +826,7 @@ class MainSubmission(unittest.TestCase):
 
     def test_an_owned_main_returns_its_job_and_declines_its_position(self):
         self.run_scenario('own', 'owned')
+        self.run_scenario('own', 'owned-unnamed-pass')
         self.run_scenario('own', 'report-later')
 
     def test_a_declined_or_waiting_terminal_runs_the_original_submit(self):

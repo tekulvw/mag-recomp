@@ -17,7 +17,7 @@ extern "C" { extern uint32_t ppu_vm_size; extern uint8_t* vm_base; }
 static_assert(sizeof(MagRenderRingHeader) == 24, "ring header ABI");
 static_assert(sizeof(MagRenderTerminalHost) == 8 + 10 * sizeof(void*), "terminal host ABI");
 static_assert(sizeof(MagRenderRingWatch) == 44, "ring watch ABI");
-static_assert(sizeof(MagRenderV212StreamInput) == 144, "2.12 stream input ABI");
+static_assert(sizeof(MagRenderV212StreamInput) == 184, "2.12 stream input ABI");
 static_assert(sizeof(MagRenderV212StreamResult) == 40, "2.12 stream result ABI");
 static_assert(sizeof(MagRenderV212RootInput) == 84, "2.12 root input ABI");
 static_assert(offsetof(MagRenderMainTerminalInput, auxiliary_records) == 200 &&
