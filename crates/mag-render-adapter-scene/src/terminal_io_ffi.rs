@@ -1,10 +1,11 @@
 //! Main's terminal transport over a host's guest services, behind a C ABI.
 //!
 //! [`TerminalHost`] is a versioned table of host callbacks, one per
-//! [`TerminalIo`] operation, with fixed-width arguments and `i32` statuses.
-//! [`HostTerminalIo`] implements [`TerminalIo`] over such a table, and
+//! [`TerminalIo`] and [`WatchIo`] operation, with fixed-width arguments and
+//! `i32` statuses. [`HostTerminalIo`] implements both over such a table, and
 //! [`mag_render_adapter_main_terminal`] runs one [`TerminalJob`] for an
-//! [`OwnedMainFinish`] through it, synchronously.
+//! [`OwnedMainFinish`] through it, synchronously. The retail 2.12 stream
+//! terminal's entry points are in [`crate::v212_stream_ffi`].
 //!
 //! ## Callback statuses
 //!
@@ -52,12 +53,13 @@ use crate::{
     main_terminal_job::{JobError, TerminalJob},
     material_finish::{OwnedMainFinish, SourceFinishWords, decode_auxiliary_records},
     ring_writer::{CasResult, IoError, RingHeader, TerminalIo, WriterError},
+    v212_stream_terminal::{RingWatch, WatchIo},
 };
 use core::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-/// Version of [`TerminalHost`].
-pub const TERMINAL_HOST_ABI: u32 = 1;
+/// Version of [`TerminalHost`]. Version 2 added `watch_ring`.
+pub const TERMINAL_HOST_ABI: u32 = 2;
 /// Version of [`MainTerminalInput`].
 pub const MAIN_TERMINAL_INPUT_ABI: u32 = 1;
 
@@ -107,11 +109,14 @@ pub type CompareExchangeFn = unsafe extern "C" fn(
 pub type ArmRingFn =
     unsafe extern "C" fn(context: *mut c_void, header: *const RingHeader, cookie: *mut u64) -> i32;
 pub type PublishRingFn = unsafe extern "C" fn(context: *mut c_void, cookie: u64) -> i32;
+pub type WatchRingFn =
+    unsafe extern "C" fn(context: *mut c_void, watch: *const RingWatch, cookie: *mut u64) -> i32;
 
 /// The host's guest services. Words are host-order values of big-endian guest
 /// words; `copy_bytes` takes guest-order bytes. `read_words` fills `count`
 /// consecutive words (the fence table: 16). `publish_put` must use the host's
-/// store that wakes the command consumer.
+/// store that wakes the command consumer. `watch_ring` arms the runtime's ring
+/// watch and returns its cookie; a host that cannot watch returns an error.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct TerminalHost {
@@ -126,6 +131,7 @@ pub struct TerminalHost {
     pub arm_ring: Option<ArmRingFn>,
     pub publish_ring: Option<PublishRingFn>,
     pub publish_put: Option<WriteWordFn>,
+    pub watch_ring: Option<WatchRingFn>,
 }
 
 /// Why a table was refused.
@@ -147,6 +153,7 @@ pub struct HostTerminalIo {
     arm_ring: ArmRingFn,
     publish_ring: PublishRingFn,
     publish_put: WriteWordFn,
+    watch_ring: WatchRingFn,
 }
 
 fn status(code: i32) -> Result<(), IoError> {
@@ -183,6 +190,7 @@ impl HostTerminalIo {
             Some(arm_ring),
             Some(publish_ring),
             Some(publish_put),
+            Some(watch_ring),
         ) = (
             host.read_word,
             host.read_words,
@@ -192,6 +200,7 @@ impl HostTerminalIo {
             host.arm_ring,
             host.publish_ring,
             host.publish_put,
+            host.watch_ring,
         )
         else {
             return Err(TableError::Callback);
@@ -206,6 +215,7 @@ impl HostTerminalIo {
             arm_ring,
             publish_ring,
             publish_put,
+            watch_ring,
         })
     }
 }
@@ -268,6 +278,14 @@ impl TerminalIo for HostTerminalIo {
         status(unsafe { (self.publish_put)(self.context, address, value) })
     }
 }
+impl WatchIo for HostTerminalIo {
+    fn watch_ring(&mut self, watch: RingWatch) -> Result<u64, IoError> {
+        let mut cookie = 0;
+        // SAFETY: as for the calls above.
+        status(unsafe { (self.watch_ring)(self.context, &watch, &mut cookie) })?;
+        Ok(cookie)
+    }
+}
 
 /// One Main terminal: the pass's 160-byte setup record as the job input names
 /// it (decoded by [`OwnedMainFinish::decode`]), its finish words, and an
@@ -311,7 +329,7 @@ pub struct MainTerminalResult {
 }
 #[cfg(target_pointer_width = "64")]
 const _: () = {
-    assert!(size_of::<TerminalHost>() == 80);
+    assert!(size_of::<TerminalHost>() == 88);
     assert!(size_of::<MainTerminalInput>() == 216);
     assert!(size_of::<MainTerminalResult>() == 32);
     assert!(size_of::<RingHeader>() == 24);
@@ -335,7 +353,7 @@ fn writer_detail(error: WriterError) -> u32 {
         WriterError::Io(io) => io_detail(io),
     }
 }
-fn io_detail(error: IoError) -> u32 {
+pub(crate) fn io_detail(error: IoError) -> u32 {
     detail::IO
         + match error {
             IoError::Stale => 0,
@@ -359,7 +377,7 @@ fn job_detail(error: JobError) -> u32 {
 ///
 /// `pointer` is null or points to at least eight readable bytes, and to
 /// `size_of::<T>()` readable bytes when those words say so.
-unsafe fn versioned<T: Copy>(pointer: *const T, version: u32) -> Option<T> {
+pub(crate) unsafe fn versioned<T: Copy>(pointer: *const T, version: u32) -> Option<T> {
     if pointer.is_null() {
         return None;
     }

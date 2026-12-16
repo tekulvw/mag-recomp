@@ -11,6 +11,10 @@ use mag_render_adapter_scene::{
         MAIN_TERMINAL_INPUT_ABI, MainTerminalInput, TERMINAL_DECLINED, TERMINAL_HOST_ABI,
         TerminalHost, detail, mag_render_adapter_main_terminal,
     },
+    v212_stream_ffi::{
+        V212_STREAM_INPUT_ABI, V212RootInputView, V212StreamInput,
+        mag_render_adapter_v212_root_input, mag_render_adapter_v212_stream_terminal,
+    },
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -123,6 +127,7 @@ fn every_entry_point_refuses_without_reading_while_the_switch_is_off() {
         arm_ring: None,
         publish_ring: None,
         publish_put: None,
+        watch_ring: None,
     };
     let input = MainTerminalInput {
         abi_version: MAIN_TERMINAL_INPUT_ABI,
@@ -145,4 +150,29 @@ fn every_entry_point_refuses_without_reading_while_the_switch_is_off() {
         (terminal.status, terminal.error),
         (TERMINAL_DECLINED, detail::SWITCH_OFF)
     );
+    let stream = V212StreamInput {
+        abi_version: V212_STREAM_INPUT_ABI,
+        struct_bytes: size_of::<V212StreamInput>() as u32,
+        kind: 3,
+        flags: 0,
+        user_block: [0; 0x50],
+        chunk_limit: 0,
+        wrap_threshold: 0,
+        state_limit: 0,
+        max_flips: 0,
+        job_chain_wake: [0; 2],
+        main_counters: [0; 4],
+        depth_record_halfword: 0,
+        depth_record_word: 0,
+    };
+    let stream = unsafe { mag_render_adapter_v212_stream_terminal(&stream, &host) };
+    assert_eq!(
+        (stream.status, stream.detail),
+        (TERMINAL_DECLINED, detail::SWITCH_OFF)
+    );
+    let mut view = V212RootInputView::default();
+    let block = [0u8; 0x50];
+    let decoded = unsafe { mag_render_adapter_v212_root_input(3, block.as_ptr(), 0x50, &mut view) };
+    assert_eq!(decoded, detail::SWITCH_OFF);
+    assert_eq!(view, V212RootInputView::default());
 }

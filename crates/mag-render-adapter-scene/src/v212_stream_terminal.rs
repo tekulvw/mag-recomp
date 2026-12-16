@@ -31,11 +31,33 @@
 //!
 //! The specification places Main's report pair a few hundred bytes before its
 //! terminal chunk, after the run's draws. The owned stream has no draws, so the
-//! pair follows the opening marker directly. The ring hand-off, when used, is
-//! armed at the opening marker, so the native packet is drawn before both
-//! report pairs, as the original's draws come before them. It is also the only
-//! position the runtime's ring hand-off admits: the writer state's next
-//! position.
+//! pair follows the opening marker directly. The ring hand-off, when used,
+//! watches the opening marker, so the native packet is drawn before both
+//! report pairs, as the original's draws come before them.
+//!
+//! ## The ring hand-off: a watch, not an arm
+//!
+//! A 2.12 run's cursor can follow other writers' commands, so it is in general
+//! not the next position of the writer-state record. The runtime's
+//! source-owned ring arm admits a header only at that position, and it checks
+//! the four state words again when it publishes. It cannot name a 2.12 cursor.
+//! The writer therefore uses the runtime's ring *watch* ([`WatchIo`]):
+//!
+//! - nothing is read when it is armed, and it has no publish step;
+//! - it is armed before the first guest write, so before any put can expose
+//!   the header;
+//! - when the command consumer reaches the opening marker, the watch compares
+//!   all four of its words (the header, the argument and, through the tail
+//!   words, the release method and the release value with its generation) and
+//!   reports once, before the marker is decoded. Only a report that the words
+//!   arrived may commit native work into the reserved position; every other
+//!   report (a mismatch, a jump past the header, a consumer resynchronisation,
+//!   expiry after [`HandoffWatch::max_flips`] flips, or a new VM) declines it;
+//! - the consumer never waits for a watch.
+//!
+//! Every progress marker begins with the same two words, so the release words
+//! are what tie the watch to this stream: a stale marker from an earlier lap
+//! at the same address carries another generation.
 //!
 //! ## Order
 //!
@@ -48,23 +70,25 @@
 //!
 //! Then, in order ([`StreamTerminal::effects`]):
 //!
-//! 1. arm the ring hand-off at the opening marker (when asked for);
+//! 1. arm the ring watch at the opening marker (when asked for);
 //! 2. Depth only: the record its input names, the halfword at `+4`, then the
 //!    word at `+8`;
 //! 3. the opening chunk;
-//! 4. publish the ring hand-off;
-//! 5. after a wrap: the put after the wrap marker;
-//! 6. the terminal chunk;
-//! 7. Main only: its two counter additions;
-//! 8. the final put: the closing marker's offset + 16;
-//! 9. the run's fence slot: the final put marked done (`| 2`);
-//! 10. the job-chain wake, when the caller names one;
-//! 11. the epoch word: the generation the next stream starts with;
-//! 12. the 16-byte writer-state record: next, next + limit, next, `0xFFFFFFFF`,
+//! 4. after a wrap: the put after the wrap marker;
+//! 5. the terminal chunk;
+//! 6. Main only: its two counter additions;
+//! 7. the final put: the closing marker's offset + 16;
+//! 8. the run's fence slot: the final put marked done (`| 2`);
+//! 9. the job-chain wake, when the caller names one;
+//! 10. the epoch word: the generation the next stream starts with;
+//! 11. the 16-byte writer-state record: next, next + limit, next, `0xFFFFFFFF`,
 //!     where next is the address just after the terminal chunk.
 //!
 //! A failure after the first effect is final: nothing is replayed, and the
-//! result names the step that failed and how many effects completed.
+//! result names the step that failed and how many effects completed. A watch
+//! that was armed by a run that did not publish must be cancelled by the host
+//! (the watch may still report while it is cancelled; its consumer must then
+//! decline the position).
 //!
 //! ## What is an input
 //!
@@ -85,7 +109,7 @@
 //! atomic. Their readers are not yet identified.
 //!
 //! Nothing here runs unless a host calls it.
-use crate::ring_writer::{IoError, POSITION, RingHeader, TerminalIo, advance_epoch, reusable};
+use crate::ring_writer::{IoError, POSITION, TerminalIo, advance_epoch, reusable};
 
 /// Bytes of the user block this writer decodes (fields up to `+0x4F`).
 pub const USER_BLOCK_BYTES: usize = 0x50;
@@ -141,6 +165,39 @@ pub mod recorded {
         halfword_at_4: 0xffff,
         word_at_8: 0,
     };
+}
+
+/// The runtime's ring watch at one header (`cellGcm_native_handoff_ring_watch`):
+/// the ring it lies in, the writer-state record it belongs to (reported back,
+/// never read), the header's address and the four words expected there. A
+/// tail word is compared under its mask; a zero mask ignores it. The watch
+/// expires after `max_flips` consumer flips.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RingWatch {
+    pub writer_state_address: u32,
+    pub ring_begin: u32,
+    pub ring_bytes: u32,
+    pub header_address: u32,
+    pub header: u32,
+    pub argument: u32,
+    pub tail: [u32; 2],
+    pub tail_mask: [u32; 2],
+    pub max_flips: u32,
+}
+
+/// [`TerminalIo`] with the runtime's ring watch. `watch_ring` returns the
+/// watch's nonzero cookie. Implementations call the host's real watch, never
+/// a fabricated token, and must cancel a watch whose run did not publish.
+pub trait WatchIo: TerminalIo {
+    fn watch_ring(&mut self, watch: RingWatch) -> Result<u64, IoError>;
+}
+
+/// The ring hand-off of an owned run: a watch at its opening marker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HandoffWatch {
+    /// Consumer flips after which the watch expires unreached (1 or more).
+    pub max_flips: u32,
 }
 
 /// Which material flush run a root input belongs to.
@@ -249,6 +306,8 @@ pub enum Refusal {
     RingTooSmall,
     /// The writer-state record's limit overflows.
     StateLimit(u32),
+    /// A ring watch must expire after at least one flip.
+    WatchFlips,
     /// Main needs its counter additions as an input.
     MissingCounters,
     /// Only Main adds to counters.
@@ -291,8 +350,8 @@ pub struct StreamParameters {
     pub wrap_threshold: u32,
     /// The writer-state record's limit above its next position.
     pub state_limit: u32,
-    /// Arm and publish the ring hand-off at the opening marker.
-    pub handoff: bool,
+    /// Watch the opening marker with the ring hand-off, or `None`.
+    pub handoff: Option<HandoffWatch>,
     /// The job-chain wake, or `None` (an owned run enqueues no children).
     pub job_chain_wake: Option<WordStore>,
     /// Main's counter additions, in order. Required for Main, refused for the
@@ -307,11 +366,10 @@ pub struct StreamParameters {
 pub enum Step {
     ReadReference,
     ReadFences,
-    ArmHandoff,
+    WatchRing,
     DepthRecordHalfword,
     DepthRecordWord,
     OpeningChunk,
-    PublishHandoff,
     WrapPut,
     TerminalChunk,
     FirstCounter,
@@ -326,7 +384,7 @@ pub enum Step {
 /// One guest effect, in the order the run applies them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
-    ArmHandoff(RingHeader),
+    WatchRing(RingWatch),
     /// Atomically replace the big-endian halfword at `address` (the high half
     /// of the word there).
     DepthRecordHalfword {
@@ -338,7 +396,6 @@ pub enum Effect {
         address: u32,
         words: [u32; CHUNK_WORDS],
     },
-    PublishHandoff,
     WrapPut(WordStore),
     TerminalChunk {
         address: u32,
@@ -360,11 +417,10 @@ pub enum Effect {
 impl Effect {
     pub fn step(&self) -> Step {
         match self {
-            Self::ArmHandoff(_) => Step::ArmHandoff,
+            Self::WatchRing(_) => Step::WatchRing,
             Self::DepthRecordHalfword { .. } => Step::DepthRecordHalfword,
             Self::DepthRecordWord(_) => Step::DepthRecordWord,
             Self::OpeningChunk { .. } => Step::OpeningChunk,
-            Self::PublishHandoff => Step::PublishHandoff,
             Self::WrapPut(_) => Step::WrapPut,
             Self::TerminalChunk { .. } => Step::TerminalChunk,
             Self::Counter { index: 0, .. } => Step::FirstCounter,
@@ -382,7 +438,7 @@ impl Effect {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StepError {
     Io(IoError),
-    /// The host armed the hand-off with a zero cookie.
+    /// The host armed the watch with a zero cookie.
     ZeroCookie,
     /// An atomic update lost [`ATOMIC_ATTEMPTS`] compare-exchanges in a row.
     Contention,
@@ -416,7 +472,7 @@ pub struct Waiting {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Decline {
     Refused(Refusal),
-    /// A check's read, or the hand-off arm, failed.
+    /// A check's read, or the watch's arm, failed.
     Step {
         step: Step,
         error: StepError,
@@ -425,8 +481,7 @@ pub enum Decline {
 
 /// A failure after a possible guest effect. Final: the caller must not run the
 /// original work or this run again. `completed` effects completed before
-/// `step` failed; a hand-off armed but not published must be cancelled by the
-/// host.
+/// `step` failed; an armed watch must be cancelled by the host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Failure {
     pub step: Step,
@@ -445,7 +500,7 @@ pub struct Published {
     pub put: u32,
     /// Whether the stream wrapped to the ring start.
     pub wrapped: bool,
-    /// The ring hand-off cookie, 0 without a hand-off.
+    /// The ring watch's cookie, 0 without a hand-off.
     pub ring_cookie: u64,
 }
 
@@ -703,6 +758,9 @@ impl StreamTerminal {
         if let Some(wake) = p.job_chain_wake {
             word_address(wake.address, Field::JobChainWake)?;
         }
+        if p.handoff.is_some_and(|watch| watch.max_flips == 0) {
+            return Err(Refusal::WatchFlips);
+        }
 
         let generation = input.epoch;
         let end = input.ring_end();
@@ -741,14 +799,17 @@ impl StreamTerminal {
             .ok_or(Refusal::StateLimit(p.state_limit))?;
 
         let mut effects = Vec::with_capacity(16);
-        if p.handoff {
-            effects.push(Effect::ArmHandoff(RingHeader {
+        if let Some(watch) = p.handoff {
+            effects.push(Effect::WatchRing(RingWatch {
                 writer_state_address: input.state_address,
                 ring_begin: input.ring_start,
                 ring_bytes: input.ring_bytes,
                 header_address: input.cursor,
                 header: opening.words[0],
                 argument: opening.words[1],
+                tail: [opening.words[2], opening.words[3]],
+                tail_mask: [u32::MAX; 2],
+                max_flips: watch.max_flips,
             }));
         }
         if let (Some(address), Some(update)) = (input.depth_record_address, p.depth_record) {
@@ -765,9 +826,6 @@ impl StreamTerminal {
             address: input.cursor,
             words: opening.words,
         });
-        if p.handoff {
-            effects.push(Effect::PublishHandoff);
-        }
         if let Some(value) = wrap_put {
             effects.push(Effect::WrapPut(WordStore {
                 address: input.put_address,
@@ -839,7 +897,7 @@ impl StreamTerminal {
     /// Runs the checks, then the effects. Returns [`Outcome::Waiting`] with
     /// this terminal when a check must be retried later; nothing was written
     /// then. Never waits inside.
-    pub fn run(self, io: &mut impl TerminalIo) -> Outcome {
+    pub fn run(self, io: &mut impl WatchIo) -> Outcome {
         let input = self.input;
         let reference = match io.read_word(input.reference_address) {
             Ok(value) => value,
@@ -878,8 +936,8 @@ impl StreamTerminal {
         for (completed, effect) in self.effects.iter().enumerate() {
             if let Err(error) = apply(io, effect, &mut cookie) {
                 let step = effect.step();
-                // A failed arm changed nothing: it is the first effect.
-                return if step == Step::ArmHandoff {
+                // A failed watch changed nothing: it is the first effect.
+                return if step == Step::WatchRing {
                     declined(step, error)
                 } else {
                     Outcome::Failed(Failure {
@@ -926,10 +984,10 @@ fn atomic_update(
     Err(StepError::Contention)
 }
 
-fn apply(io: &mut impl TerminalIo, effect: &Effect, cookie: &mut u64) -> Result<(), StepError> {
+fn apply(io: &mut impl WatchIo, effect: &Effect, cookie: &mut u64) -> Result<(), StepError> {
     match *effect {
-        Effect::ArmHandoff(header) => {
-            let armed = io.arm_ring(header)?;
+        Effect::WatchRing(watch) => {
+            let armed = io.watch_ring(watch)?;
             if armed == 0 {
                 return Err(StepError::ZeroCookie);
             }
@@ -941,7 +999,6 @@ fn apply(io: &mut impl TerminalIo, effect: &Effect, cookie: &mut u64) -> Result<
         Effect::OpeningChunk { address, words } | Effect::TerminalChunk { address, words } => {
             io.copy_bytes(address, &bytes(&words))?;
         }
-        Effect::PublishHandoff => io.publish_ring(*cookie)?,
         Effect::WrapPut(store) | Effect::FinalPut(store) => {
             io.publish_put(store.address, store.value)?;
         }

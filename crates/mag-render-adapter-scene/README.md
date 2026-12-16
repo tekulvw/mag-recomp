@@ -55,8 +55,13 @@ Current contents:
   pass's state block and reports; the Depth profile (slot 3) is defined.
   Nothing here runs unless a host calls it;
 - `terminal_io_ffi`: the versioned C table of host guest services that
-  `HostTerminalIo` implements `TerminalIo` over, and the C entry point that
-  runs Main's terminal job through it (`mag_render_adapter_main_terminal`);
+  `HostTerminalIo` implements `TerminalIo` and the ring watch (`WatchIo`)
+  over, and the C entry point that runs Main's terminal job through it
+  (`mag_render_adapter_main_terminal`);
+- `v212_stream_terminal`, `v212_stream_ffi`: the retail 2.12 stream terminal
+  of an owned material flush run, which watches its opening marker with the
+  runtime's ring watch, and its C entry points (root-input decode and one
+  owned run through the host table);
 - `client_scene`: a position-only client scene prepared from the captured
   geometry, with every omission kept explicit;
 - `fragment_builtin_rows`: fragment constant rows for a material's decoded

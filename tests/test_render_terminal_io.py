@@ -47,6 +47,18 @@ typedef struct rsx_native_handoff_ring_arm {
 } rsx_native_handoff_ring_arm;
 int cellGcm_native_handoff_ring_arm(const rsx_native_handoff_ring_arm*, uint64_t* cookie);
 int cellGcm_native_handoff_ring_publish(uint64_t cookie);
+typedef void (*rsx_native_handoff_watch_fn)(void*, const rsx_native_handoff_ring_event*, int32_t status);
+typedef struct rsx_native_handoff_ring_watch {
+    uint32_t abi_version, struct_size;
+    uint64_t vm_identity, source_observation;
+    uint32_t writer_state_ea, ring_begin_ea, ring_bytes, header_ea;
+    uint32_t expected_header, expected_argument;
+    uint32_t expected_tail[2], tail_mask[2];
+    uint32_t max_flips, reserved;
+    void* userdata;
+    rsx_native_handoff_watch_fn consume;
+} rsx_native_handoff_ring_watch;
+int cellGcm_native_handoff_ring_watch(const rsx_native_handoff_ring_watch*, uint64_t* cookie);
 int cellGcm_native_handoff_cancel(uint64_t cookie);
 }
 '''
@@ -64,7 +76,9 @@ extern "C" { uint8_t* vm_base = memory; uint32_t ppu_vm_size = sizeof memory; }
 static int enabled = 1, lost_reservations = 0, scenario = 0;
 static std::vector<uint32_t> stores;
 static uint64_t armed_cookie = 0, cancelled = 0, published = 0;
+static int cancel_status = 0;
 static rsx_native_handoff_ring_arm last_arm;
+static rsx_native_handoff_ring_watch last_watch;
 extern "C" uint32_t mag_render_adapter_enabled(void) { return enabled; }
 extern "C" void mag_render_adapter_enable(void) { enabled = 1; }
 extern "C" uint32_t vm_read32(uint64_t a) {
@@ -91,8 +105,12 @@ extern "C" int cellGcm_native_handoff_ring_publish(uint64_t cookie) {
     if (cookie != armed_cookie) return -3;
     published = cookie; return 0;
 }
-extern "C" int cellGcm_native_handoff_cancel(uint64_t cookie) { cancelled = cookie; return 0; }
+extern "C" int cellGcm_native_handoff_ring_watch(const rsx_native_handoff_ring_watch* w, uint64_t* cookie) {
+    last_watch = *w; *cookie = armed_cookie = 88; return 0;
+}
+extern "C" int cellGcm_native_handoff_cancel(uint64_t cookie) { cancelled = cookie; return cancel_status; }
 static void consume(void*, const rsx_native_handoff_ring_event*) {}
+static void watched(void*, const rsx_native_handoff_ring_event*, int32_t) {}
 static int failures = 0;
 #define CHECK(x) do { if (!(x)) { std::printf("failed: %s (line %d)\n", #x, __LINE__); ++failures; } } while (0)
 extern "C" MagRenderMainTerminalResult mag_render_adapter_main_terminal(const MagRenderMainTerminalInput* input,
@@ -157,8 +175,46 @@ extern "C" MagRenderMainTerminalResult mag_render_adapter_main_terminal(const Ma
     }
     return r;
 }
+extern "C" MagRenderV212StreamResult mag_render_adapter_v212_stream_terminal(const MagRenderV212StreamInput* input,
+                                                                            const MagRenderTerminalHost* t) {
+    MagRenderV212StreamResult r{};
+    CHECK(input && input->kind == MAG_RENDER_V212_RUN_MAIN);
+    CHECK(t->abi_version == MAG_RENDER_TERMINAL_HOST_ABI && t->struct_bytes == sizeof *t && t->watch_ring);
+    void* c = t->context;
+    uint64_t cookie = 0;
+    const MagRenderRingHeader header{0x10010, 0x20000, 0x8000, 0x20100, 0x41d6c, 0x480};
+    const MagRenderRingWatch watch{0x10010, 0x20000, 0x8000, 0x20100, 0x41d6c, 0x480,
+                                   {0x41d74, 0x40000010}, {0xffffffff, 0xffffffff}, 6};
+    switch (scenario) {
+    case 10:  // watched, then published: the consumer keeps it
+        CHECK(t->arm_ring(c, &header, &cookie) == MAG_RENDER_TERMINAL_IO_STALE && cookie == 0);
+        CHECK(t->watch_ring(c, &watch, &cookie) == 0 && cookie == 88);
+        CHECK(last_watch.abi_version == RSX_NATIVE_HANDOFF_ABI && last_watch.struct_size == sizeof last_watch);
+        CHECK(last_watch.vm_identity == 5 && last_watch.source_observation == 6 && last_watch.consume == watched);
+        CHECK(last_watch.writer_state_ea == 0x10010 && last_watch.ring_begin_ea == 0x20000 &&
+              last_watch.ring_bytes == 0x8000 && last_watch.header_ea == 0x20100);
+        CHECK(last_watch.expected_header == 0x41d6c && last_watch.expected_argument == 0x480);
+        CHECK(last_watch.expected_tail[0] == 0x41d74 && last_watch.expected_tail[1] == 0x40000010);
+        CHECK(last_watch.tail_mask[0] == 0xffffffff && last_watch.tail_mask[1] == 0xffffffff);
+        CHECK(last_watch.max_flips == 6 && last_watch.reserved == 0);
+        CHECK(t->watch_ring(c, &watch, &cookie) == MAG_RENDER_TERMINAL_IO_BUSY && cookie == 0);
+        r.status = MAG_RENDER_TERMINAL_PUBLISHED;
+        r.ring_cookie = 88;
+        break;
+    case 11:  // watched, then failed: cancelled
+    case 12:  // watched, then waiting is impossible, but a decline is cancelled too
+        CHECK(t->watch_ring(c, &watch, &cookie) == 0);
+        r.status = scenario == 11 ? MAG_RENDER_TERMINAL_FAILED : MAG_RENDER_TERMINAL_DECLINED;
+        break;
+    case 13:  // the v1.0 binding has no watch report
+        CHECK(t->watch_ring(c, &watch, &cookie) == MAG_RENDER_TERMINAL_IO_STALE && cookie == 0);
+        r.status = MAG_RENDER_TERMINAL_DECLINED;
+        break;
+    }
+    return r;
+}
 int main() {
-    const MagRenderTerminalBinding binding{5, 6, consume, nullptr};
+    const MagRenderTerminalBinding binding{5, 6, consume, nullptr, nullptr};
     MagRenderMainTerminalInput input{};
     input.step_budget = 9;
     for (scenario = 0; scenario < 4; ++scenario) {
@@ -168,12 +224,41 @@ int main() {
         CHECK(cancelled == (scenario == 2 ? 77u : 0u));
     }
     scenario = 99;
-    const MagRenderTerminalBinding unbound{0, 6, consume, nullptr};
+    const MagRenderTerminalBinding unbound{0, 6, consume, nullptr, nullptr};
     auto r = mag_render_terminal_io_run(unbound, input);
     CHECK(r.status == MAG_RENDER_TERMINAL_DECLINED && r.error == MAG_RENDER_TERMINAL_DETAIL_INPUT);
+
+    const MagRenderTerminalBinding watching{5, 6, nullptr, nullptr, watched};
+    MagRenderV212StreamInput stream{};
+    stream.kind = MAG_RENDER_V212_RUN_MAIN;
+    stream.flags = MAG_RENDER_V212_FLAG_WATCH;
+    for (scenario = 10; scenario < 13; ++scenario) {
+        cancelled = 0;
+        const auto v = mag_render_terminal_io_run_v212(watching, stream);
+        CHECK(v.status == (scenario == 10 ? MAG_RENDER_TERMINAL_PUBLISHED
+                           : scenario == 11 ? MAG_RENDER_TERMINAL_FAILED : MAG_RENDER_TERMINAL_DECLINED));
+        CHECK(cancelled == (scenario == 10 ? 0u : 88u));
+    }
+    // A cancel refused while the report runs is reported, not retried.
+    scenario = 11;
+    cancel_status = -4;
+    CHECK(mag_render_terminal_io_run_v212(watching, stream).status == MAG_RENDER_TERMINAL_FAILED);
+    cancel_status = 0;
+    scenario = 13;
+    stream.flags = 0;
+    cancelled = 0;
+    CHECK(mag_render_terminal_io_run_v212(binding, stream).status == MAG_RENDER_TERMINAL_DECLINED && !cancelled);
+    stream.flags = MAG_RENDER_V212_FLAG_WATCH;
+    auto v = mag_render_terminal_io_run_v212(binding, stream);
+    CHECK(v.status == MAG_RENDER_TERMINAL_DECLINED && v.detail == MAG_RENDER_TERMINAL_DETAIL_INPUT);
+    v = mag_render_terminal_io_run_v212(MagRenderTerminalBinding{0, 6, nullptr, nullptr, watched}, stream);
+    CHECK(v.status == MAG_RENDER_TERMINAL_DECLINED && v.detail == MAG_RENDER_TERMINAL_DETAIL_INPUT);
+
     enabled = 0;
     r = mag_render_terminal_io_run(binding, input);
     CHECK(r.status == MAG_RENDER_TERMINAL_DECLINED && r.error == MAG_RENDER_TERMINAL_DETAIL_SWITCH_OFF);
+    v = mag_render_terminal_io_run_v212(watching, stream);
+    CHECK(v.status == MAG_RENDER_TERMINAL_DECLINED && v.detail == MAG_RENDER_TERMINAL_DETAIL_SWITCH_OFF);
     return failures != 0;
 }
 '''
