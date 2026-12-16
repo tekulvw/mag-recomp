@@ -20,8 +20,8 @@ with its own evidence.
   needs it declines. The first seam-trace runs qualified the job types, the join dependency, the
   Regular barrier's identity, the root frame and the marker register ("Seam trace results"). The
   registers holding camera, bucket and pass, the corner block and the producer sources are still
-  unqualified, so the 2.12 Main and Depth captures still decline. The update-loop bridge binds no
-  guest identity.
+  unqualified, so the 2.12 Main and Depth captures still decline. The producer inputs' locations
+  are established ("Producer inputs"). The update-loop bridge binds no guest identity.
 - **Lab only.** `cmake/MagRetailTarget.cmake` refuses the frontend and the adapter on 2.12 unless the
   lab option `MAG_V212_RENDER_ADAPTER_LAB` is on (see "Lab build"). Only an installer lab build from a
   lab kit sets it, never a release, and nothing changes for players.
@@ -116,7 +116,8 @@ RSX method layout and formats are hardware interface facts and do not change.
 | Hold | texture-unit-controls, raster-state, vertex-inputs, program-compilation, geometry-normals, edge-geometry-job ([qualified on 2.12](behavior/edge-geometry-job-v212.md)) | version-independent, or already qualified |
 | Re-verify | material-setup, scene-plan, material-sources, geometry-streams, material-values, fragment-builtins, main-group-transitions, main-group-twelve, skinning-deformation, noninstanced-deformation, group-zero-deformation, shadow-pass | material flush and BindMaterial job-I/O recordings: what each job reads from the cohort, pass object, setup record and assets |
 | Re-verify | main-lighting, main-fog-values, main-fog, main-quincunx, main-downsample, main-finish | a 2.12 observer snapshot of the producer inputs, plus the game-chosen values in an original frame's RSX state |
-| Likely different | material-producers, main-producer-inputs, main-effects | TOC globals and renderer offsets are build-specific; re-derive them from the 2.12 producer functions before the producer specifications above can be used |
+| Locations re-derived | material-producers, main-fog-values (camera) | the 2.12 producer layout ("Producer inputs"): TOC globals, the parameter descriptor and four registry indices moved; the renderer offsets did not. The behaviour still needs the re-verification above |
+| Re-verify | main-producer-inputs, main-effects | the guest locations they use are in the 2.12 producer layout; their rules need the same re-verification as the producers' |
 
 Where the v1.0 evidence is itself partial (see each document's "Open questions"), the same gap applies
 on 2.12.
@@ -607,14 +608,58 @@ match the packet's images) and `Packet` 32. `packet_reason_code` numbers `MainDe
 in declaration order. The C ABI uses 1 (switch off), 2 (input), 3 (panic), 4 (too many packets kept)
 and 5 (unknown handle).
 
+## Producer inputs
+
+The Main producers' inputs ([material-producers.md](behavior/material-producers.md)) are read with
+the 2.12 layout table `RETAIL_V212` in `crates/mag-render-behavior/src/producers.rs`
+(`acquire_with_layout`); the v1.0 table `RETAIL_V1` is unchanged. Each
+location was established by identity matching: the 2.12 twin of each v1.0 function that reads it
+(call graph and statement similarity), then the TOC loads or field offsets at the aligned
+statements, then the slot's static contents in the 2.12 ELF where it holds an address. Function
+addresses are v1.0 → 2.12. "Lift" names the twins whose aligned loads agree; "ELF" is the static
+check. Nothing in the producer input set is left unqualified, so no producer declines for its
+layout.
+
+| Global | v1.0 | 2.12 | Evidence |
+|---|---|---|---|
+| `RENDERER` | `TOC−0x2294` | `TOC+0x233C` | lift: lighting `0x00D1CAD4` → `0x001C2E3C`, fog `0x00D1A430` → `0x001C36E8`, downsample `0x00D1C34C` → `0x001C2B70`; ELF: the slot holds the renderer object `0x01785480` |
+| `PARAMS` | `TOC−0x227C` | `TOC+0x235C` | lift: lighting; ELF: a 16-aligned data address |
+| `JITTER` | `TOC−0x6FC` | `TOC+0x3D90` | lift: `0x00D7F864` → `0x0021A1C4`, `0x00D7F2DC` → `0x00219CAC`, `0x00D7EBE0` → `0x002194EC`, `0x00D7ECE0` → `0x00219750`; ELF: a data address, the one the fog camera's slot also holds |
+| `COMMON_VC` | `TOC−0x2B9C` | `TOC+0x1AC4` | lift: the common-block writer `0x00CFCC38` → `0x001AA9F0`, a weaker twin whose stores into the block use the same offsets in both builds; ELF: a 16-aligned data address |
+| `VP_TABLE` | `TOC−0x550` | `TOC+0x3F18` | lift: vertex registry getter `0x00D8780C` → `0x002204BC`; ELF: a data address |
+| `FP_TABLE` | `TOC−0x54C` | `TOC+0x3F1C` | lift: fragment registry getters `0x00D8783C` → `0x002204EC`, `0x00D87864` → `0x00220514`; ELF: a data address |
+| `V_ONE`, `S_DEPTH` | `TOC−0x21E8`, `−0x21E4` | `TOC+0x2430`, `+0x2434` | lift: lighting; ELF: a 16-aligned read-only vector, a read-only `f32` |
+| `BASIS_B`, `BASIS_A`, `BASIS_C` | `TOC−0x243C`, `−0x2438`, `−0x2434` | `TOC+0x2194`, `+0x2198`, `+0x219C` | lift: the parameter-transform helper `0x00D14970` → `0x001BAC10`; ELF: 16-aligned read-only vectors |
+| `Z0`, `Z1`, `ZH` | `TOC−0x22A0`, `−0x22A8`, `−0x22A4` | `TOC+0x2330`, `+0x2328`, `+0x232C` | lift: lighting and fog (`Z0` and `Z1` also downsample); ELF: `f32` constants |
+| `PA`, `PB`, `PC`, `PD` | `TOC−0x221C`, `−0x2218`, `−0x2214`, `−0x2210` | `TOC+0x243C`, `+0x2440`, `+0x2444`, `+0x2448` | lift: lighting and fog; ELF: `f32` constants |
+| `LOFF` | `TOC−0x21E0` | `TOC+0x2438` | lift: lighting; ELF: an `f32` constant |
+| `FTOP` | `TOC−0x220C` | `TOC+0x245C` | lift: fog; ELF: an `f32` constant |
+| `T_LO`, `T_HI`, `T_UVFAR`, `T_FAR` | `TOC−0x754`, `−0x750`, `−0x74C`, `−0x748` | `TOC+0x3D38`, `+0x3D3C`, `+0x3D40`, `+0x3D44` | lift: full-screen triangle helpers `0x00D7B8E4` → `0x0021667C`, `0x00D7BAC4` → `0x0021685C`; ELF: `f32` constants |
+| `VP_HX`, `VP_HY` | `TOC−0x6F8`, `−0x6F4` | `TOC+0x3D94`, `+0x3D98` | lift: `0x00D7F864` → `0x0021A1C4`, `0x00D7EBE8` → `0x002194F4`; ELF: `f32` constants |
+| `CLIP_MIN`, `CLIP_MAX` | `TOC−0x27D8`, `−0x27DC` | `TOC+0x1E4C`, `+0x1E48` | lift: the surface viewport clip `0x00D084E8` → `0x001AED48`; ELF: `f32` constants |
+| Fog camera variable | `TOC−0x223C` | `TOC+0x23E4` | lift: fog; ELF: a data address (see `JITTER`) |
+
+| Object field | v1.0 | 2.12 | Evidence |
+|---|---|---|---|
+| Renderer offsets (`+0x30` to `+0x329F`, projection fields) | as specified | the same | lift: the producer twins above, the stencil prepass `0x00D17468` → `0x001BD564`, the quincunx `0x00D1AD40` → `0x001C288C`, surface selection `0x00D0860C` → `0x001AEE6C` (strides `0x54` and `0xA8`) and descriptor selection `0x00D082F4` → `0x001AFD5C` use the same renderer offsets; the depth record through the identical helpers `0x00D20030`/`0x00D20040` → `0x001CB0C8`/`0x001CB0D8`; the fog block at record `+0x20` in `0x00D21580` → `0x001CDA80`; the camera fields through the identical `0x00D7EAB8` → `0x00219480`; the fog controls through the identical `0x00D7FD70` → `0x0021A740` |
+| `PARAMS` transforms | `+0xD0`, `+0xB50` | the same | lift: `0x00D14970` → `0x001BAC10` (stride `0xA80`), called with `PARAMS` by the lighting twin |
+| `PARAMS` lighting unit 1 descriptor | `+0x1520` | `+0x1530` | lift: the accessor `0x00D12B64` → `0x001B8DE0`, called with `PARAMS` by the lighting twin |
+| `PARAMS` bytes read | `0x15AC` | `0x15BC` | moved with the descriptor; fits the `0x10` move after the shadow manager's parameters in `mag_render_frontend_seams.h` |
+| Registry indices (vertex, fragment) | stencil `(3, 0x41)`, lighting `(0x12, 0x44)`, downsample `(0xE, 0xE)`, quincunx `(0xC, 0x3C)`, fog `0xD`; `3`, `4` | stencil `(3, 0x48)`, lighting `(0x13, 0x4B)`, downsample and fog the same, quincunx `(0xC, 0x43)` | lift: the argument at each getter call in the producer twins; the getters' last valid index grew (vertex `0x12` → `0x13`, fragment `0x45` → `0x4C`), with the same 12- and 16-byte entries |
+
+Not covered here: the program object formats (the getters and entry strides are unchanged, but
+the vertex and fragment object headers were not re-derived), and the producers' behaviour on 2.12
+("Behaviour specifications on 2.12"). Spec differences are listed in each specification's status
+([material-producers.md](behavior/material-producers.md#per-target-layouts),
+[main-fog-values.md](behavior/main-fog-values.md#camera)).
+
 ## Next steps
 
 1. **Lab run.** Done for the job types, the join dependency, the Regular barrier's identity, the
    root frame and the marker register ("Seam trace results"). A second run with the refined trace,
    armed in-world, settles the corner block and the candidate seams.
-2. **Rust layout table.** Move the adapter crates' TOC displacements and runtime-object offsets into a
-   per-target layout table, with v1.0 values unchanged.
+2. **Rust layout table.** Done for the producer inputs (`producers::RETAIL_V1` and `RETAIL_V212`).
+   The adapter crates' other TOC displacements and runtime-object offsets still need one.
 3. **Game-run qualification on Windows.** Run the observer stages to confirm the candidate seams, the
    job-type records and the corner block.
-4. **Re-verification.** Re-verify the specifications from the recordings, and re-derive the producer
-   inputs.
+4. **Re-verification.** Re-verify the specifications from the recordings.

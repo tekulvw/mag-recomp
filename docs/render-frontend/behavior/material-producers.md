@@ -12,7 +12,9 @@ it locates that data, and when acquisition must fail. The producers themselves a
 [main-downsample.md](main-downsample.md), [main-quincunx.md](main-quincunx.md) and
 [main-finish.md](main-finish.md).
 
-Applies to retail v1.0 only. All addresses below are data addresses in that build.
+Applies to retail v1.0. All addresses below are data addresses in that build. Retail 2.12 keeps
+the same inputs, read and checked the same way, at other locations; see
+[Per-target layouts](#per-target-layouts).
 
 Out of scope: how the frontend obtains a consistent, immutable read window of guest memory for one
 Main invocation (that is the source-window contract of the adapter), and the opt-in diagnostic
@@ -245,6 +247,29 @@ producer that uses them.
    lighting producer declines (acquisition may succeed; see [main-lighting.md](main-lighting.md)).
 9. **Common rows.** `COMMON_VC = 0x10000`. Row 22 is read from `0x10160`. With a value of
    `0x10008`, acquisition fails.
+
+## Per-target layouts
+
+Every location above (the global displacements, the renderer and parameter object offsets and the
+registry indices) belongs to one retail build. A replacement reads them from a per-build layout
+table and never applies one build's locations to another; a build without an established table
+declines. The rules do not change between builds: each global is the word at `TOC + d` for its
+signed displacement `d` (negative on v1.0), and `TOC` is valid when it is a multiple of 4 and puts
+every global of the build's table inside the 32-bit address space, which on v1.0 is the
+`TOC ≥ 0x2B9C` rule above.
+
+**Status on retail 2.12** (lab only). The table is in
+[../retail-v2.12.md](../retail-v2.12.md#producer-inputs) with its evidence. These statements of
+this document differ there:
+
+- every global is above `TOC` (`d > 0`), so the `0x2B9C` lower bound does not apply;
+- the full texture descriptor for lighting texture unit 1 is at `PARAMS+0x1530`, and `0x15BC`
+  bytes of the parameter object are read;
+- registry indices: stencil prepass fragment `0x48`, lighting vertex `0x13` and fragment `0x4B`,
+  quincunx fragment `0x43`; the others are unchanged.
+
+The renderer object offsets, the projection fields, the parameter transforms and the fog camera's
+fields are the same as on v1.0.
 
 ## Open questions
 

@@ -38,6 +38,11 @@ object address (null is an error). Two `f32` fields are read: `cs = camera+0x60`
 slope) and `ca = camera+0xA24` (aspect ratio). These are the same offsets as in the projection
 block of [material-producers.md](material-producers.md).
 
+On retail 2.12 (lab only) the camera global is at `TOC+0x23E4`; the variable, the camera fields,
+the fog parameter block and the constants are read as above, from the 2.12 locations in
+[../retail-v2.12.md](../retail-v2.12.md#producer-inputs). The game object the prepared rows are
+derived from has a different layout on 2.12; the prepared rows stay an input here.
+
 ### Constants
 
 `Z0`, `Z1`, `PA`, `PB`, `PC`, `PD`, `ZH`, `FTOP` from [material-producers.md](material-producers.md).
