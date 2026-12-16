@@ -182,9 +182,10 @@ and [performance-findings.md](development/performance-findings.md).
 same kinds (`raw_wws`: all of them; `known_policy`: register promotion and inline
 channels; `embedded_elf`: none). `SPEC` is applied left to right: `v1` (the four v1.0 uses),
 `none`, an option name (`promote-regs`, `inline-channels`, `merge-chunks`,
-`static-indirect`, `const-indirect`, `byte-idioms`, `inline-machstat`), or `-name`, to remove
-one. For example, `v1,-merge-chunks` selects v1's options except chunk merging. `v1` does not
-include `const-indirect`, `byte-idioms` or `inline-machstat`, which v1.0 does not use. The tool's own default is `none`, which
+`static-indirect`, `const-indirect`, `byte-idioms`, `inline-machstat`, `lean-calls`), or `-name`,
+to remove one. For example, `v1,-merge-chunks` selects v1's options except chunk merging. `v1`
+does not include `const-indirect`, `byte-idioms`, `inline-machstat` or `lean-calls`, which v1.0 does
+not use. The tool's own default is `none`, which
 gives the same generated sources and receipt as a preparation without the options. A
 selection is recorded as `lift_options` in `provenance.json`.
 
@@ -243,24 +244,41 @@ except where the drain would take an interrupt at it. In the fork's synthetic DM
 44.5 ns. The WWS policy and the embedded SPU ELFs lift as with `v1`, so the native Edge geometry
 seam below pins the same function.
 
-`byte-idioms` and `inline-machstat` are further opt-ins that the default does not select (for
-example `MAG_V212_SPU_LIFT=v1,const-indirect,byte-idioms,inline-machstat`), for raw job modules
-only. They need a runtime pin whose SPU lifter has the options (ps3recomp fork #229); with an older
-pin the lift fails. `inline-machstat` also needs `inline-channels`.
+`byte-idioms`, `inline-machstat` and `lean-calls` are further opt-ins that the default does not
+select (for example `MAG_V212_SPU_LIFT=v1,const-indirect,byte-idioms`), for raw job modules only.
+They need a runtime pin whose SPU lifter has the options (ps3recomp fork #229 for the first two,
+#230 for `lean-calls`); with an older pin the lift fails. `inline-machstat` also needs
+`inline-channels`, and `lean-calls` needs `promote-regs`.
 
-- `byte-idioms`: the material flush jobs write each scalar field as
-  `lqd` / `cwd` / `shufb` / `stqd`. The `shufb` takes a mask from `cwd` (or `cbd`, `chd`, `cdd`)
-  in 827 of the 1409 shufbs of module `0x01362900`, and the lift ran it as a general byte shuffle
-  of about 15 x86-64-v3 instructions. With the option, such a `shufb` (generator in the same
-  straight-line run, mask register not written since) is the insertion, about 3 instructions,
-  and `rotqby`/`shlqby` by a register is one table-driven permute. The fork's synthetic store loop
-  (`tools/test_spu_byte_idioms.py --bench`, Mac M4 Pro) is 1.34x faster on arm64 and 1.11x as
-  x86-64-v3 under Rosetta. The module's x86-64-v3 code is 3.8% shorter.
-- `inline-machstat`: `rdch SPU_RdMachStat` (the interrupt-enable bit, read around every
-  interrupt window) is read in the lifted code under `PS3RECOMP_SPU_CHANNEL_INLINE`, with no
-  runtime call and no register store and reload around it.
+- `byte-idioms`: the material flush jobs write each scalar field as `lqd` / `cwd` / `shufb` /
+  `stqd`. In module `0x01362900`, 827 of the 1409 shufbs take a mask from `cwd` (or `cbd`, `chd`,
+  `cdd`), and the lift ran each as a general byte shuffle of about 15 x86-64-v3 instructions.
+  With the option, such a `shufb` (generator in the same straight-line run, mask register not
+  written since) is the insertion, about 3 instructions. `rotqby`/`shlqby` by a register is one
+  table-driven permute.
+- `inline-machstat`: `rdch SPU_RdMachStat` (the interrupt-enable bit, read around every interrupt
+  window) is read in the lifted code under `PS3RECOMP_SPU_CHANNEL_INLINE`, with no runtime call and
+  no register store and reload around it. Measured slower: the registers it leaves dirty are
+  stored at the next call instead. Not recommended.
+- `lean-calls`: a direct call stores and re-reads only the registers its callee, and everything it
+  can call or branch to, names, instead of every dirty and live one.
 
-Not yet measured in the game.
+**Replay measurements.** These are Mac (M4 Pro) replays of 240 recorded job runs
+(`tools/jobio.py` recordings, 24 each of Main, DepthNormal, Shadow, Other and the material bind job,
+in Training and 256-bot Domination). Each replay supplies the recorded entry state, transfer inputs
+and service answers, forces the recorded lost reservations, and uses a deterministic decrementer.
+Every arm reproduced the same transfers and exit state as `v1,const-indirect` in all 240. Mean per
+job against `v1,const-indirect`, Training / Domination:
+
+| Module | `+byte-idioms` arm64 | `+byte-idioms,lean-calls` arm64 | `+byte-idioms` x86-64-v3 (Rosetta) | `+byte-idioms,lean-calls` x86-64-v3 (Rosetta) |
+|---|---|---|---|---|
+| Main `0x01362900` | −2.9% / −2.5% | −2.9% / −2.6% | −4.9% / −4.8% | −4.2% / −5.1% |
+| DepthNormal `0x01378F00` | −3.2% / −2.5% | −3.7% / −3.6% | −4.0% / −3.9% | −7.0% / −5.9% |
+| Shadow `0x01389B00` | −2.1% / −1.7% | −4.2% / −3.8% | −6.9% / −7.1% | −9.6% / −10.2% |
+| Other `0x0139A780` | −3.6% / −3.1% | −4.3% / −4.2% | −4.7% / −4.7% | −6.6% / −6.7% |
+
+`inline-machstat` with `byte-idioms`, on three Main recordings: +15% to +25% on x86-64-v3 under
+Rosetta, against −5% for `byte-idioms` alone. Not yet measured in the game.
 
 A/B of `const-indirect` on Windows (RTX 5090 PC, the 2.12 player build at main `15ceffa` with
 the `runtime-v212` pin `ec154993`), with A (`v1`, the default then) and B

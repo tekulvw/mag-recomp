@@ -36,10 +36,12 @@ V1_LIFT_OPTIONS = ('promote-regs', 'inline-channels', 'merge-chunks', 'static-in
 # `byte-idioms` (ps3recomp fork #229) lifts a shufb whose control is an insertion mask (cwd/cbd/chd/cdd and
 # their x forms) as the insertion, and rotqby/shlqby by a register as one table permute;
 # `inline-machstat` (same PR, with inline-channels) reads SPU_RdMachStat without a runtime call.
-# Both need a runtime pin with those lifter options; both are opt-in, for A/B builds.
-LIFT_OPTIONS = V1_LIFT_OPTIONS + ('const-indirect', 'byte-idioms', 'inline-machstat')
+# `lean-calls` (fork #230, with promote-regs) stores and re-reads around a call only the registers
+# its callee can touch. All three need a runtime pin with those lifter options and are opt-in, for
+# A/B builds (docs/retail-v2.12-branch.md has the replay measurements).
+LIFT_OPTIONS = V1_LIFT_OPTIONS + ('const-indirect', 'byte-idioms', 'inline-machstat', 'lean-calls')
 # Options the SDK lifter refuses without another one.
-REQUIRES = {'inline-machstat': 'inline-channels'}
+REQUIRES = {'inline-machstat': 'inline-channels', 'lean-calls': 'promote-regs'}
 KIND_OPTIONS = {'raw_wws': frozenset(LIFT_OPTIONS),
                 'known_policy': frozenset({'promote-regs', 'inline-channels'}),
                 'embedded_elf': frozenset()}
