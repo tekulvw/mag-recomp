@@ -59,6 +59,7 @@ supply their guest inputs.
 | Specification | Behaviour | Status |
 | --- | --- | --- |
 | [material-sources.md](material-sources.md) | Mesh record, primary material, technique chunk and selection, fragment microcode, primary flags and alpha, geometry-source dispatch | Complete |
+| [material-textures.md](material-textures.md) | Retail 2.12: material texture records, units, ordinary and producer-set bindings, the attribute-6 source | Partial: non-resident objects are declined |
 | [geometry-streams.md](geometry-streams.md) | Partition stream roles, attribute codecs, counts and the large-stream rule | Complete |
 | [fragment-builtins.md](fragment-builtins.md) | Fragment built-in rows | Complete (kind 31 uses own tuning values) |
 

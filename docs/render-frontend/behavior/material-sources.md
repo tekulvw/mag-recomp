@@ -13,7 +13,7 @@ Out of scope:
 - decoding the vertex and fragment program objects inside the chunk (the published
   `material_programs` reader and [program-compilation.md](program-compilation.md));
 - parameter and value composition ([material-values.md](material-values.md));
-- textures;
+- textures (retail 2.12: [material-textures.md](material-textures.md));
 - partition contents (the geometry stream specification);
 - the item's transform slot.
 
