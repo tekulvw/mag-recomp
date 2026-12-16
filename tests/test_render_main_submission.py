@@ -212,11 +212,11 @@ int main(int argc, char** argv) {
         CHECK(return_lr == 0x1ad8bc && return_r4 == JOB && vm_read32(JOB + 0x288) == 0 && !g_trampoline_fn);
         CHECK(last_input.abi_version == MAG_RENDER_V212_STREAM_INPUT_ABI && last_input.struct_bytes == sizeof last_input);
         CHECK(last_input.kind == MAG_RENDER_V212_RUN_MAIN);
-        CHECK(last_input.flags == (MAG_RENDER_V212_FLAG_WATCH | MAG_RENDER_V212_FLAG_MAIN_COUNTERS));
+        // No counter additions: an owned Main reproduces none of its reference effects.
+        CHECK(last_input.flags == MAG_RENDER_V212_FLAG_WATCH);
         CHECK(last_input.user_block[5] == 0x12 && last_input.max_flips == 4);
         CHECK(last_input.chunk_limit == 8192 && last_input.wrap_threshold == 8320 && last_input.state_limit == 0x1fec);
-        CHECK(last_input.main_counters[0] == 0x1788648 && last_input.main_counters[1] == 1);
-        CHECK(last_input.main_counters[2] == 0x162427c && last_input.main_counters[3] == 1000);
+        for (unsigned i = 0; i < 4; ++i) CHECK(last_input.main_counters[i] == 0);
         CHECK(last_binding.vm_identity == 9 && last_binding.source_observation == 1 && last_binding.watched);
         CHECK(!last_binding.consume);
         CHECK(contains("create:9") && contains("decline:31") && !contains("abandon:31"));

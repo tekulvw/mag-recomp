@@ -224,13 +224,12 @@ bool own(ppu_context* ctx, uint32_t job, const uint8_t (&block)[0x50]) noexcept 
     input.abi_version = MAG_RENDER_V212_STREAM_INPUT_ABI;
     input.struct_bytes = sizeof input;
     input.kind = MAG_RENDER_V212_RUN_MAIN;
-    input.flags = MAG_RENDER_V212_FLAG_WATCH | MAG_RENDER_V212_FLAG_MAIN_COUNTERS;
+    input.flags = MAG_RENDER_V212_FLAG_WATCH;
     for (unsigned i = 0; i < 0x50; ++i) input.user_block[i] = block[i];
     input.chunk_limit = stream.chunk_limit;
     input.wrap_threshold = stream.wrap_threshold;
     input.state_limit = stream.state_limit;
     input.max_flips = stream.max_flips;
-    for (unsigned i = 0; i < 4; ++i) input.main_counters[i] = stream.counters[i];
     bool report_pending = false;
     const MagRenderV212StreamResult result = mag_render_terminal_io_run_v212(binding, input, &report_pending);
     {

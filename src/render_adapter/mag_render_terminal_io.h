@@ -121,6 +121,7 @@ enum : uint32_t {
 enum : uint32_t {
     MAG_RENDER_V212_DETAIL_WAIT_REFERENCE = 56,
     MAG_RENDER_V212_DETAIL_WAIT_FENCE = 57,
+    MAG_RENDER_V212_DETAIL_WAIT_DEPTH_GATE = 58,
     MAG_RENDER_V212_DETAIL_REFUSAL = 64,
 };
 /* One owned 2.12 run: its kind, its 0x50-byte user block as the PPU wrote it, and
@@ -129,12 +130,13 @@ struct MagRenderV212StreamInput {
     uint32_t abi_version, struct_bytes, kind, flags;
     uint8_t user_block[0x50];
     uint32_t chunk_limit, wrap_threshold, state_limit, max_flips;
-    uint32_t job_chain_wake[2];   /* address, value */
-    uint32_t main_counters[4];    /* address, increment, twice */
+    uint32_t job_chain_wake[2];   /* ready-count byte address, value (0-255) */
+    uint32_t main_counters[4];    /* address, increment, twice; owned runs pass none */
     uint32_t depth_record_halfword, depth_record_word;
 };
 /* status: MAG_RENDER_TERMINAL_*. step: the failed or declined step (1-based), else 0.
- * completed: effects before a failure, or the fence slot a WAIT_FENCE waits for. */
+ * completed: effects before a failure, the fence slot a WAIT_FENCE waits for, or the
+ * countdown a WAIT_DEPTH_GATE read. */
 struct MagRenderV212StreamResult {
     uint32_t status, detail, step, completed, next, epoch, put, wrapped;
     uint64_t ring_cookie;

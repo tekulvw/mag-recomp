@@ -36,15 +36,16 @@ constexpr MagRenderMainSubmissionSeams mag_render_main_submission_seams{
 };
 
 /* Recorded values of the 2.12 stream contract
- * (docs/render-frontend/behavior/material-flush-job-v212.md): the stream limits
- * and Main's two end-of-run counter additions. Inputs to the terminal, never
- * built into it. */
+ * (docs/render-frontend/behavior/material-flush-job-v212.md): the stream limits.
+ * Inputs to the terminal, never built into it. An owned Main passes no counter
+ * additions: they go with a set-reference command the terminal does not emit,
+ * and reproducing none of the three is consistent with every reader found
+ * ("Readers of the other effects"). */
 struct MagRenderMainSubmissionStream {
     uint32_t chunk_limit, wrap_threshold, state_limit, max_flips;
-    uint32_t counters[4];  // address, increment, twice
 };
 constexpr MagRenderMainSubmissionStream mag_render_main_submission_stream{
-    8192, 8320, 0x1fec, 4, {0x1788648, 1, 0x162427c, 1000},
+    8192, 8320, 0x1fec, 4,
 };
 
 /* The Main phase's arm scope: armed while the phase runs, when entered from one
