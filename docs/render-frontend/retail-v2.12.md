@@ -148,6 +148,15 @@ identity on that thread (for the fog seam, the accepted update's), or 0 outside 
 seam's calls since that identity last changed, so `call=1` in every record means the seam fires once
 per update.
 
+**Arming.** The caps fill before the game is in-world, so a run can arm the trace with a file:
+`MAG_RENDER_ADAPTER_SEAM_TRACE_ARM=<path>` (with the trace on). Records then count and print only
+while that file exists, as `MAG_JOB_IO_ARM` does for the job-I/O recordings. Records seen while it is
+absent do not count toward the caps. This applies to every record kind: the cohort seams' entry, exit,
+`callee-saved` and `submit-input` records, the `shadow-helper` records, and the two candidate-seam
+records. The candidate seams still count their calls while the trace is unarmed, so `call=` stays
+right from the first armed record. The file is looked for at most every 250 ms. Unset, every record
+counts, as before. Touch the file once the game is in-world, for example 30 s after spawning.
+
 The trace reads registers and guest memory only and changes nothing. It is off by default and works
 only in an adapter build (`src/render_adapter/mag_render_seam_trace.h`).
 
@@ -166,6 +175,8 @@ it comes from. Also observed:
   [material-flush-job-v212.md](behavior/material-flush-job-v212.md#submission-on-212).
 - **Not covered.** The corner block (inconclusive) and the candidate seams (no records then). The
   refined trace above covers both.
+- **Not in-world.** The caps filled before the game was in-world: the submission records cover the
+  first updates, mostly ones where Main ran alone. The arm file ("Arming") records in-world updates.
 
 ## Lab build
 
@@ -192,7 +203,8 @@ cargo fetch --manifest-path crates/mag-render-adapter-link/Cargo.toml --locked
 # and on Windows, where 2.12 renders with Vulkan, -DPS3RECOMP_VULKAN_INCLUDE_DIR=<Vulkan SDK include>.
 ```
 
-Run the engine with `MAG_RENDER_ADAPTER=1 MAG_RENDER_ADAPTER_SEAM_TRACE=1`.
+Run the engine with `MAG_RENDER_ADAPTER=1 MAG_RENDER_ADAPTER_SEAM_TRACE=1`, and add
+`MAG_RENDER_ADAPTER_SEAM_TRACE_ARM=<path>` to record in-world updates only ("Seam trace").
 
 A lab engine without `MAG_INPUT_RUST` is the tested shape. The Rust input engine is a second Rust
 static library, and linking it next to the adapter's has not been tried.
@@ -200,8 +212,8 @@ static library, and linking it next to the adapter's has not been tried.
 ## Next steps
 
 1. **Lab run.** Done for the job types, the join dependency, the Regular barrier's identity, the
-   root frame and the marker register ("Seam trace results"). A second run with the refined trace
-   settles the corner block and the candidate seams.
+   root frame and the marker register ("Seam trace results"). A second run with the refined trace,
+   armed in-world, settles the corner block and the candidate seams.
 2. **Rust layout table.** Move the adapter crates' TOC displacements and runtime-object offsets into a
    per-target layout table, with v1.0 values unchanged.
 3. **Game-run qualification on Windows.** Run the observer stages to confirm the candidate seams, the

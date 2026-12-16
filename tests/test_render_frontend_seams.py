@@ -1,4 +1,5 @@
 """Per-target guest identities of the render adapter observers (synthetic, no game files)."""
+import os
 import shutil
 import subprocess
 import tempfile
@@ -90,6 +91,32 @@ class FrontendSeams(unittest.TestCase):
                 subprocess.run(['c++', '-std=c++20', '-fsyntax-only', f'-I{self.tmp}', f'-I{BRIDGES}',
                                 f'-I{ROOT / "src"}', '-DMAG_RENDER_ADAPTER_COHORT=1', *target,
                                 str(BRIDGES / 'mag_render_cohort_bridge.cpp')], check=True)
+
+    def test_the_seam_trace_counts_only_while_armed(self):
+        # The program prints the trace state at each step; between steps it creates or removes the
+        # arm file and waits past the 250 ms re-check interval.
+        source = self.tmp / 'arm.cpp'
+        source.write_text('#include "mag_render_seam_trace.h"\n#include <chrono>\n#include <cstdio>\n#include <thread>\n'
+                          'int main(int argc, char** argv) {\n'
+                          '    auto step = [] { std::this_thread::sleep_for(std::chrono::milliseconds(300)); };\n'
+                          '    std::printf("%d", mag_render_seam_trace_active());\n'
+                          '    if (argc > 1) { std::fclose(std::fopen(argv[1], "wb")); step(); }\n'
+                          '    std::printf("%d", mag_render_seam_trace_active());\n'
+                          '    if (argc > 1) { std::remove(argv[1]); step(); }\n'
+                          '    std::printf("%d", mag_render_seam_trace_active());\n}\n')
+        binary = self.tmp / 'arm'
+        subprocess.run(['c++', '-std=c++17', f'-I{BRIDGES}', str(source), '-o', str(binary)], check=True)
+        arm = self.tmp / 'armed'
+
+        def run(**env):
+            environment = {k: v for k, v in os.environ.items() if not k.startswith('MAG_RENDER_ADAPTER_SEAM_TRACE')}
+            return subprocess.run([str(binary), str(arm)], env={**environment, **env}, capture_output=True,
+                                  text=True, check=True).stdout
+
+        self.assertEqual(run(), '000')
+        self.assertEqual(run(MAG_RENDER_ADAPTER_SEAM_TRACE='1'), '111')
+        self.assertEqual(run(MAG_RENDER_ADAPTER_SEAM_TRACE='1', MAG_RENDER_ADAPTER_SEAM_TRACE_ARM=str(arm)), '010')
+        self.assertEqual(run(MAG_RENDER_ADAPTER_SEAM_TRACE_ARM=str(arm)), '000')
 
     def test_the_update_loop_bridge_compiles_for_both_targets(self):
         for target in ([], ['-DMAG_RETAIL_V212=1']):

@@ -58,8 +58,8 @@ bool range(uint64_t p,uint64_t n){const uint64_t end=ppu_vm_size?ppu_vm_size:(1u
 // The cohort marker base, read through its TOC slot from r2 at a root call; 0 if unreadable.
 uint32_t marker_base(uint64_t toc){const uint64_t a=uint64_t(int64_t(toc)+S.marker_slot);return toc<=UINT32_MAX&&S.marker_slot&&range(a,4)?vm_read32(a):0;}
 // The seam trace (mag_render_seam_trace.h): each cohort seam's return address, r1-r7 and, at a
-// submission, r14-r31.
-bool seam_trace_enabled()noexcept{return mag_render_seam_trace_enabled();}
+// submission, r14-r31. Records count toward the caps only while the trace is armed.
+bool seam_trace_enabled()noexcept{return mag_render_seam_trace_active();}
 // Records per role: more for the roles that run several times per update.
 unsigned seam_trace_cap(MagRenderCohortRole role)noexcept{
  using R=MagRenderCohortRole;return role==R::Submit||role==R::Allocate||role==R::Barrier||role==R::Join?256:32;}
@@ -486,13 +486,14 @@ MagRenderCohortScope::~MagRenderCohortScope()noexcept{try{impl.reset();}catch(..
 // accepted update identity (0: none) and the seam's call count within that update, to
 // show whether the seam fires once per update.
 void mag_render_cohort_fog_parameters(ppu_context*c) noexcept {
- if(!c||!mag_render_hooks_enabled()||!seam_trace_enabled())return;
+ // Calls are counted whenever the trace is on, so the count is right once the trace is armed.
+ if(!c||!mag_render_hooks_enabled()||!mag_render_seam_trace_enabled())return;
  thread_local uint64_t traced_update{};thread_local unsigned calls{};
  const uint64_t update=mag_render_update_current(c);
  if(update!=traced_update){traced_update=update;calls=0;}
  if(calls<std::numeric_limits<unsigned>::max())++calls;
  static std::atomic<unsigned> records{};
- if(records.fetch_add(1,std::memory_order_relaxed)<32)
+ if(seam_trace_enabled()&&records.fetch_add(1,std::memory_order_relaxed)<32)
   std::fprintf(stderr,"[mag-render-seam] fog-parameters lr=0x%llx update=%llu call=%u\n",(unsigned long long)c->lr,(unsigned long long)update,calls);
 }
 void mag_render_cohort_vm(uint64_t vm)noexcept{if(!mag_render_hooks_enabled())return;try{std::unique_lock pin(source_gate);

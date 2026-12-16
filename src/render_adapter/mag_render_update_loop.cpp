@@ -15,7 +15,8 @@ thread_local bool accepted{};
 
 // Seam trace (a candidate seam on 2.12): the thread's update identity (0: outside an update
 // scope for this context) and the seam's call count within that update, so a run shows whether
-// the accepted step fires once per update.
+// the accepted step fires once per update. Calls are counted whenever the trace is on; records
+// count toward the cap and print only while it is armed.
 void trace_accepted(uint64_t update) noexcept {
     thread_local uint64_t traced_update{};
     thread_local unsigned calls{};
@@ -25,7 +26,7 @@ void trace_accepted(uint64_t update) noexcept {
     }
     if (calls < std::numeric_limits<unsigned>::max()) ++calls;
     static std::atomic<unsigned> records{};
-    if (records.fetch_add(1, std::memory_order_relaxed) < 32)
+    if (mag_render_seam_trace_active() && records.fetch_add(1, std::memory_order_relaxed) < 32)
         std::fprintf(stderr, "[mag-render-seam] update-accepted update=%llu call=%u\n", (unsigned long long)update, calls);
 }
 }  // namespace

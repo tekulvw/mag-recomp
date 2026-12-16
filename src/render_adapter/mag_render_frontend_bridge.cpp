@@ -283,7 +283,7 @@ MagRenderShadowViewStats mag_render_frontend_shadow_view_stats() noexcept {
 MagRenderShadowCornerScope::MagRenderShadowCornerScope(ppu_context* c) noexcept
     : context(c), exceptions(std::uncaught_exceptions()), host_owner(std::this_thread::get_id()) {
     if (!shadow_view_enabled || !mag_render_hooks_enabled()) return;
-    if (mag_render_seam_trace_enabled() && c && c->gpr[3] <= UINT32_MAX && !(c->gpr[3] & 15)) {
+    if (mag_render_seam_trace_active() && c && c->gpr[3] <= UINT32_MAX && !(c->gpr[3] & 15)) {
         trace_manager = uint32_t(c->gpr[3]);
         for (unsigned i = 0; i < 2; ++i) trace_blocks[i] = corner_digest(trace_manager, corner_ends[i]);
         static std::atomic<unsigned> entries{};
@@ -325,7 +325,7 @@ MagRenderShadowCornerScope::MagRenderShadowCornerScope(ppu_context* c) noexcept
 }
 
 MagRenderShadowCornerScope::~MagRenderShadowCornerScope() noexcept {
-    if (trace_manager) {
+    if (trace_manager && mag_render_seam_trace_active()) {
         // A still view leaves the corners unchanged, so only calls that changed either end are
         // recorded, each with the number of unchanged calls since the previous record.
         static std::atomic<unsigned> exits{};
