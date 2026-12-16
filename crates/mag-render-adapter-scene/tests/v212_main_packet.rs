@@ -1,0 +1,1164 @@
+//! One retail 2.12 Main window end to end, with uploaded asset textures:
+//! a generated guest image → `build_v212_main` (cohort and setup copy, the 2.12 producer and pass
+//! layouts, `material-textures.md`) with the surface targets wrapped by the texture upload →
+//! `mag_render_native::validate_scene_packet_v3`.
+//!
+//! The window has one static item whose fragment program samples four units: a DXT1 and a DXT5
+//! texture in RSX local memory (units 0 and 1, ordinary bindings), a render target of the
+//! surface table (unit 2, still imported) and a cube in local memory (unit 14, the producer
+//! binding from the item's lighting object `C`).
+//!
+//! A 2.12 setup resolves all seventeen bank references, so its finish raises the group-13 and
+//! group-15 producers, which the builder does not run yet. The validated packet is therefore
+//! planned over the 2.12 window (`main_window` over the held copy) with those finish references
+//! cleared; the whole window (`build_v212_main`) uploads the same textures and then declines in
+//! the finish. The same image through the C ABI shows where a window prepared by the host stops
+//! today. Every byte is synthetic.
+#![allow(unsafe_code)]
+
+use core::ffi::c_void;
+use mag_render_adapter_scene::v212_main_ffi::{
+    FLAG_SORT_COMPLETE, IO_PAGE_UNMAPPED, V212_MAIN_ABI, V212_MAIN_ABI_V2,
+    V212_MAIN_INPUT_V2_BYTES, V212MainInput, V212MainResult, V212TextureStats, code,
+    mag_render_adapter_v212_main_prepare_with_surfaces,
+    mag_render_adapter_v212_main_reset_textures, mag_render_adapter_v212_main_texture_declines,
+    mag_render_adapter_v212_main_texture_stats,
+};
+use mag_render_adapter_scene::v212_main_targets::{
+    KIND_COLOUR, RETAIL_V212_SURFACE_TABLE, ResolveRefusal, ResolvedSurface, SurfaceKey,
+    V212Surfaces, host_format,
+};
+use mag_render_adapter_scene::v212_main_window::{
+    HeldCopy, PacketImport, V212CopyBudgets, V212FrameInputs, V212MainDeclineReason as D,
+    V212MainIdentity, V212MainPacket, V212MainSubmission, V212Targets, build_v212_main,
+    check_imports, copy_cohort, copy_setup, decode_boundary, layout as L, main_window,
+    packet_reason_code,
+};
+use mag_render_behavior::guest::{GuestMemory, SourceError};
+use mag_render_behavior::material_textures::RETAIL_V212_DEFAULT_UNIT14;
+use mag_render_behavior::pass_layout::RETAIL_V212 as PASS_V212;
+use mag_render_behavior::producers::{RETAIL_V212, renderer};
+use mag_render_behavior::program_compilation::ProgramCompiler;
+use mag_render_behavior::rsx_location::FixedAddressMap;
+use mag_render_behavior::setup::{InheritedMainState, inherited_snapshot_methods, v212};
+use mag_render_behavior::surfaces::{DMA_LOCAL, table_position};
+use mag_render_behavior::texture_upload::plan_upload;
+use mag_render_behavior_glue::abi::{DIMENSION_CUBE, SceneBuilder};
+use mag_render_behavior_glue::deformation::DeformationStore;
+use mag_render_behavior_glue::main_packet::{
+    MainBudgets, MainDeclineReason, MainPacket, build_main_packet,
+};
+use mag_render_behavior_glue::packet::PRODUCER_IDENTITY;
+use mag_render_behavior_glue::programs::RsxTranslator;
+use mag_render_behavior_glue::texture_upload::{
+    TextureUploadCache, TextureUploadDeclineReason, UploadLimits, UploadedTextures,
+};
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+// --- Guest memory ----------------------------------------------------------------------------
+
+const PAGE: u32 = 0x1000;
+
+/// Guest memory in 4 KiB pages: a page exists once written or reserved (zero-filled); a read
+/// that touches a missing page fails.
+#[derive(Default)]
+struct Guest {
+    pages: BTreeMap<u32, Vec<u8>>,
+}
+
+impl Guest {
+    fn page(&mut self, address: u32) -> &mut Vec<u8> {
+        self.pages
+            .entry(address / PAGE)
+            .or_insert_with(|| vec![0; PAGE as usize])
+    }
+    fn reserve(&mut self, address: u32, bytes: u32) {
+        let mut at = address & !(PAGE - 1);
+        while at < address + bytes {
+            self.page(at);
+            at += PAGE;
+        }
+    }
+    fn bytes(&mut self, address: u32, bytes: &[u8]) {
+        for (i, byte) in bytes.iter().enumerate() {
+            let at = address + i as u32;
+            self.page(at)[(at % PAGE) as usize] = *byte;
+        }
+    }
+    fn u8(&mut self, address: u32, value: u8) {
+        self.bytes(address, &[value]);
+    }
+    fn u16(&mut self, address: u32, value: u16) {
+        self.bytes(address, &value.to_be_bytes());
+    }
+    fn u32(&mut self, address: u32, value: u32) {
+        self.bytes(address, &value.to_be_bytes());
+    }
+    fn f32(&mut self, address: u32, value: f32) {
+        self.u32(address, value.to_bits());
+    }
+    fn words(&mut self, address: u32, words: &[u32]) {
+        for (i, w) in words.iter().enumerate() {
+            self.u32(address + 4 * i as u32, *w);
+        }
+    }
+    fn floats(&mut self, address: u32, values: &[f32]) {
+        for (i, v) in values.iter().enumerate() {
+            self.f32(address + 4 * i as u32, *v);
+        }
+    }
+}
+
+impl GuestMemory for Guest {
+    fn read(&self, address: u32, length: u32) -> Result<Vec<u8>, SourceError> {
+        let mut out = Vec::with_capacity(length as usize);
+        let end = u64::from(address) + u64::from(length);
+        let mut at = u64::from(address);
+        while at < end {
+            let page = self
+                .pages
+                .get(&((at / u64::from(PAGE)) as u32))
+                .ok_or(SourceError {
+                    address,
+                    length,
+                    reason: "unmapped".into(),
+                })?;
+            let within = (at % u64::from(PAGE)) as usize;
+            let take = (end - at).min(u64::from(PAGE) - within as u64) as usize;
+            out.extend_from_slice(&page[within..within + take]);
+            at += take as u64;
+        }
+        Ok(out)
+    }
+}
+
+// --- Layout of the generated image -----------------------------------------------------------
+
+/// The executable's TOC, where the C ABI reads the producer inputs.
+const TOC: u32 = RETAIL_V212.toc;
+const RENDERER: u32 = 0x2_0000;
+const PARAMS: u32 = 0x2_4000;
+const JITTER: u32 = 0x2_5800;
+const COMMON_VC: u32 = 0x2_5a00;
+const VP_TABLE: u32 = 0x2_6000;
+const FP_TABLE: u32 = 0x2_6400;
+const VECTORS: u32 = 0x2_7000;
+const PRODUCER_VP: u32 = 0x2_8000;
+const PRODUCER_FP: u32 = 0x2_8200;
+const GROUP12_DESCRIPTORS: u32 = 0x3_1000;
+const ENVIRONMENT: u32 = 0x3_1800;
+const DEFAULT_UNIT14: u32 = 0x3_1900;
+const MATERIAL: u32 = 0x3_2000;
+/// Texture objects: the two asset textures, the render target, and the lighting objects.
+const OBJECT_DXT1: u32 = 0x3_4000;
+const OBJECT_DXT5: u32 = 0x3_4100;
+const OBJECT_TARGET: u32 = 0x3_4200;
+const OBJECT_A: u32 = 0x3_4300;
+const OBJECT_B: u32 = 0x3_4400;
+const OBJECT_C: u32 = 0x3_4500;
+const CHUNK: u32 = 0x3_8000;
+const ASSET_BANK: u32 = 0x3_c000;
+const MARKER: u32 = 0x4_0000;
+const PASS: u32 = MARKER + L::PASS_FIRST;
+const MESH: u32 = 0x4_4000;
+const PARTITION: u32 = 0x4_6000;
+const STREAMS: u32 = 0x5_0000;
+const USER: u32 = 0x6_0050;
+const COMMAND: u32 = USER - L::COMMAND_TO_USER;
+const RECORD: u32 = 0x6_1000;
+const LISTS: u32 = 0x6_2000;
+const ITEMS: u32 = 0x7_0000;
+const TRANSFORMS: u32 = 0x7_8000;
+
+/// RSX local memory: its guest base and size.
+const LOCAL: u32 = 0xc000_0000;
+const LOCAL_SIZE: u32 = 0x1000_0000;
+/// Local offsets of the asset textures.
+const DXT1_AT: u32 = 0x0400_0000;
+const DXT5_AT: u32 = 0x0400_1000;
+const CUBE_AT: u32 = 0x0400_2000;
+
+const W: u32 = 64;
+const H: u32 = 64;
+/// The camera of the pass, and the cohort's one item.
+const CAMERA: u16 = 1;
+const ITEM_INDEX: u16 = 4;
+/// The surface-table position whose colour plane unit 2 samples.
+const TARGET_POSITION: u32 = 5;
+/// Units the fragment program samples.
+const UNITS: [u32; 4] = [0, 1, 2, 14];
+
+const IDENTITY: V212MainIdentity = V212MainIdentity {
+    vm: 7,
+    invocation: 11,
+    ppu_owner: 3,
+    pass_occurrence: 5,
+    execution_update: 13,
+    publication: 17,
+};
+const SUBMISSION: V212MainSubmission = V212MainSubmission {
+    user_block: USER,
+    marker_base: MARKER,
+    pass: PASS,
+    identity: IDENTITY,
+    sort_complete: true,
+};
+
+fn colour_offset(position: u32) -> u32 {
+    0x0100_0000 + 0x10_0000 * position
+}
+
+/// A `W`×`H` record: A8R8G8B8 colour and Z24S8 depth in local memory, no anti-aliasing.
+fn surface_record(position: u32) -> [u32; 21] {
+    let mut w = [0u32; 21];
+    w[1] = W << 16;
+    w[2] = H << 16;
+    w[3] = 8 | (2 << 5);
+    w[4] = 4 * W;
+    w[8] = colour_offset(position);
+    w[12] = DMA_LOCAL;
+    w[16] = 0x0200_0000 + 0x10_0000 * position;
+    w[17] = 4 * W;
+    w[18] = DMA_LOCAL;
+    w
+}
+
+/// The words of a one-level 2-D or cube descriptor at local `offset` with border colour, clamp
+/// to edge on every axis, `format` and size `width`×`height`, and `pitch`.
+fn descriptor(
+    offset: u32,
+    format: u32,
+    cube: bool,
+    (width, height): (u32, u32),
+    pitch: u32,
+) -> [u32; 8] {
+    [
+        offset,
+        (1 << 16) | (format << 8) | (2 << 4) | 8 | (u32::from(cube) << 2) | 1,
+        0x0003_0303,
+        0x8000_0000,
+        0xaae4,
+        0x0202_0000,
+        (width << 16) | height,
+        pitch,
+    ]
+}
+
+fn dxt1() -> [u32; 8] {
+    descriptor(DXT1_AT, 0x86, false, (8, 8), 0)
+}
+fn dxt5() -> [u32; 8] {
+    descriptor(DXT5_AT, 0x88, false, (8, 8), 0)
+}
+fn cube() -> [u32; 8] {
+    descriptor(CUBE_AT, 0x85, true, (4, 4), 0)
+}
+/// The colour plane of the surface at [`TARGET_POSITION`], as a texture.
+fn render_target() -> [u32; 8] {
+    descriptor(colour_offset(TARGET_POSITION), 0x85, false, (W, H), 4 * W)
+}
+
+/// The IO offset of setup-bank reference `slot`.
+fn reference(slot: u32) -> u32 {
+    0x0012_0400 + 0x80 * slot
+}
+
+// --- Programs ----------------------------------------------------------------------------------
+
+fn half_exchanged(words: &[u32]) -> Vec<u8> {
+    words
+        .iter()
+        .flat_map(|w| w.rotate_left(16).to_be_bytes())
+        .collect()
+}
+
+/// One-instruction vertex program object: input 0 to the position output.
+fn vertex_object() -> Vec<u8> {
+    let src: u32 = 0x1b02;
+    let mov: [u32; 4] = [
+        (1 << 30) | (63 << 15),
+        (1 << 22) | (src >> 9),
+        (src & 511) << 23,
+        (15 << 13) | 1,
+    ];
+    let mut b = vec![0u8; 48];
+    b[0..2].copy_from_slice(&1u16.to_be_bytes());
+    b[4..8].copy_from_slice(&1u32.to_be_bytes());
+    b[8..12].copy_from_slice(&1u32.to_be_bytes());
+    b[18..20].copy_from_slice(&32u16.to_be_bytes());
+    for (i, w) in mov.iter().enumerate() {
+        b[32 + 4 * i..36 + 4 * i].copy_from_slice(&w.to_be_bytes());
+    }
+    b
+}
+
+/// A fragment program that samples unit 0.
+fn producer_fragment() -> Vec<u8> {
+    half_exchanged(&[
+        (0x17 << 24) | (15 << 9) | (4 << 13) | 1,
+        1 | 0x1c800 | (7 << 18),
+        0x1c800,
+        0x1c800,
+    ])
+}
+
+/// The item's fragment program: `TEX R0..R3` from texture coordinate 0 through units 0, 1, 2 and
+/// 14, then `MUL R0, R0, c` with the constant row after it (row 5).
+fn item_fragment() -> Vec<u8> {
+    let mut words = Vec::new();
+    for (register, unit) in UNITS.iter().enumerate() {
+        words.extend([
+            (0x17 << 24) | (unit << 17) | (15 << 9) | (4 << 13) | ((register as u32) << 1),
+            1 | 0x1c800 | (7 << 18),
+            0x1c800,
+            0x1c800,
+        ]);
+    }
+    words.extend([
+        (2 << 24) | (15 << 9) | 1,
+        0x1c800 | (7 << 18),
+        2 | 0x1c800,
+        0x1c800,
+        1f32.to_bits(),
+        0,
+        0,
+        1f32.to_bits(),
+    ]);
+    half_exchanged(&words)
+}
+
+const VERTICES: [[f32; 3]; 3] = [[-0.5, -0.5, 0.25], [0.5, -0.5, 0.25], [0.0, 0.5, 0.25]];
+
+/// Synthetic texels for `descriptor`: its whole source span, a ramp.
+fn texels(descriptor: &[u32; 8]) -> Vec<u8> {
+    let layout = plan_upload(descriptor, u64::MAX).unwrap();
+    (0..layout.source_bytes)
+        .map(|n| (n * 7 + 3) as u8)
+        .collect()
+}
+
+// --- The image ---------------------------------------------------------------------------------
+
+fn build_guest() -> Guest {
+    let mut g = Guest::default();
+    g.reserve(0x1_0000, 0x7_0000);
+    g.reserve(TOC, 0x4000);
+    g.reserve(ITEMS, 0x1_0000);
+    let at = |displacement: i32| TOC.wrapping_add_signed(displacement);
+    let slots = &RETAIL_V212.globals;
+
+    // Producer globals at the TOC, with the 2.12 layout.
+    for (displacement, value) in [
+        (slots.renderer, RENDERER),
+        (slots.params, PARAMS),
+        (slots.jitter, JITTER),
+        (slots.common_vc, COMMON_VC),
+        (slots.vp_table, VP_TABLE),
+        (slots.fp_table, FP_TABLE),
+        (slots.v_one, VECTORS),
+        (slots.s_depth, VECTORS + 0x10),
+        (slots.basis_a, VECTORS + 0x20),
+        (slots.basis_b, VECTORS + 0x30),
+        (slots.basis_c, VECTORS + 0x40),
+    ] {
+        g.u32(at(displacement), value);
+    }
+    for (displacement, value) in [
+        (slots.z0, 0.0),
+        (slots.z1, 1.0),
+        (slots.t_lo, -1.0),
+        (slots.t_hi, 1.0),
+        (slots.t_far, 3.0),
+        (slots.t_uvfar, 2.0),
+        (slots.vp_hx, 0.5),
+        (slots.vp_hy, -0.5),
+        (slots.clip_min, 0.0),
+        (slots.clip_max, 1.0),
+    ] {
+        g.f32(at(displacement), value);
+    }
+
+    // Renderer: the surface table where 2.12 keeps it, Main's descriptor, bank zero enabled.
+    assert_eq!(renderer::SURFACE_TABLE, RETAIL_V212_SURFACE_TABLE);
+    for position in 0..8 {
+        g.words(
+            RENDERER + renderer::SURFACE_TABLE + 84 * position,
+            &surface_record(position),
+        );
+    }
+    let s = table_position(1, 0) as u32;
+    assert_ne!(s, TARGET_POSITION);
+    g.words(
+        RENDERER + renderer::SURFACE_DESCRIPTORS + 32 * s,
+        &descriptor(colour_offset(s), 0x85, false, (W, H), 4 * W),
+    );
+    g.u32(RENDERER + renderer::SURFACE_BRANCH, 1);
+    g.u8(RENDERER + renderer::STENCIL_BRANCH, 1);
+
+    // The stencil-mask producer's programs, where 2.12 registers them.
+    let (stencil_vertex, stencil_fragment) = RETAIL_V212.registry.stencil;
+    g.u32(VP_TABLE + 12 * stencil_vertex + 4, PRODUCER_VP);
+    g.bytes(PRODUCER_VP, &vertex_object());
+    let fragment = producer_fragment();
+    g.u32(FP_TABLE + 16 * stencil_fragment + 4, PRODUCER_FP);
+    g.u32(
+        FP_TABLE + 16 * stencil_fragment + 8,
+        24 + fragment.len() as u32,
+    );
+    g.u32(PRODUCER_FP, fragment.len() as u32);
+    g.u32(PRODUCER_FP + 8, 0x40);
+    g.u32(PRODUCER_FP + 16, 24);
+    g.bytes(PRODUCER_FP + 24, &fragment);
+
+    // The pass record, with the 2.12 layout, on the marker grid.
+    let pass = PASS_V212;
+    let p = |offset: u32| PASS + offset;
+    g.u32(p(pass.self_reference), PASS);
+    g.u32(p(pass.asset_bank), ASSET_BANK);
+    g.f32(p(pass.alpha_modulation), 0.5);
+    g.f32(p(pass.depth_anchor), 2.0);
+    g.floats(
+        p(pass.view),
+        &[
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ],
+    );
+    g.f32(p(pass.binding_lane3), 7.0);
+    g.u32(p(pass.unit11_full), GROUP12_DESCRIPTORS);
+    g.floats(p(pass.distance_words), &[10.0, 20.0, 30.0, 1.0, 2.0, 4.0]);
+    g.u32(p(pass.control), 3);
+    g.floats(
+        p(pass.water_rows),
+        &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
+    );
+    g.u32(p(pass.unit12_compact), GROUP12_DESCRIPTORS + 0x40);
+    g.u32(p(pass.unit13_compact), GROUP12_DESCRIPTORS + 0x60);
+    g.f32(p(pass.depth_scale), 1.0);
+    g.u32(p(pass.workers), 2);
+    g.u32(p(pass.geometry_mode), 8);
+    g.u32(p(pass.environment), ENVIRONMENT);
+    g.floats(p(pass.wind), &[1.0, 0.0, 0.5, 0.5, 12.5]);
+    g.u32(p(RETAIL_V212_DEFAULT_UNIT14), DEFAULT_UNIT14);
+    g.words(DEFAULT_UNIT14, &cube());
+    for (offset, address) in [(0, 0x10), (0x40, 0x20), (0x60, 0x30)] {
+        g.words(
+            GROUP12_DESCRIPTORS + offset,
+            &[
+                address,
+                0x0001_8521,
+                0,
+                0x8000_0000,
+                0xaae4,
+                0x0202_0000,
+                0x0010_0010,
+                64,
+            ],
+        );
+    }
+    for row in 0..4u32 {
+        let mut values = [0.0f32; 4];
+        values[row as usize] = 1.0;
+        g.floats(ENVIRONMENT + 0x10 + 16 * row, &values);
+    }
+
+    // Main's setup on 2.12: the user block's group word, lists enabled, depth control 0, and
+    // seventeen resolved setup-bank references at pass +0x208.
+    g.u32(USER + 0x40, 0x0001_ffff);
+    g.u32(USER + 0x44, 0x015a_5a5a);
+    for slot in 0..v212::REFERENCES as u32 {
+        g.u32(PASS + L::PASS_SETUP_REFERENCES + 4 * slot, reference(slot));
+    }
+
+    // The cohort: one item, group 1, in shard 0, for camera 1.
+    g.u32(COMMAND + L::COHORT_RECORD_WORD, RECORD);
+    g.u32(RECORD, 0x0430_0400);
+    for shard in 0..4 {
+        let entry = RECORD + L::SHARD_ENTRIES + 16 * shard;
+        g.words(
+            entry,
+            &[
+                LISTS + 0x2000 * shard,
+                16 * shard,
+                L::LIST_BYTES,
+                0x0008_0002,
+            ],
+        );
+        g.reserve(LISTS + 0x2000 * shard, L::LIST_BYTES);
+    }
+    g.u16(LISTS, ITEM_INDEX);
+    g.u32(MARKER + L::MARKER_ITEMS, ITEMS);
+    g.u32(MARKER + L::MARKER_TRANSFORMS, TRANSFORMS);
+    g.u32(PASS + L::PASS_ITEMS, ITEMS);
+    g.u32(PASS + L::PASS_TRANSFORMS, TRANSFORMS);
+    g.u16(PASS + L::PASS_CAMERA, CAMERA);
+    let block = MARKER + L::MARKER_BLOCK;
+    g.reserve(block, 4 * L::MARKER_SHARD_BYTES);
+    g.u32(block + 4, 1);
+    g.u32(block + L::MARKER_TOTAL, 1);
+
+    // The item record: group 1, technique selector 0, the material, lighting object A at +9 (its
+    // last byte is the mesh index's first, 0 here), B at +0x10 with one earlier camera bit, C at
+    // +0x14 with camera 1's transform bit, three lighting objects (+0x1B bit 0), and the
+    // transform base slot 0 above the material's length (0x30 units).
+    let item = ITEMS + L::ITEM_BYTES * u32::from(ITEM_INDEX);
+    let mut mbi = [0u8; 32];
+    mbi[0] = 1 << 4;
+    mbi[6..9].copy_from_slice(&MATERIAL.to_be_bytes()[0..3]);
+    mbi[9..13].copy_from_slice(&OBJECT_A.to_be_bytes());
+    assert_eq!((MESH / 16) >> 24, OBJECT_A & 0xff);
+    mbi[13..16].copy_from_slice(&(MESH / 16).to_be_bytes()[1..]);
+    mbi[0x10..0x14].copy_from_slice(&(OBJECT_B | 0b0001).to_be_bytes());
+    mbi[0x14..0x18].copy_from_slice(&(OBJECT_C | 0b0110).to_be_bytes());
+    mbi[0x1b] = 1;
+    mbi[0x1c..0x20].copy_from_slice(&0x30u32.to_be_bytes());
+    g.bytes(item, &mbi);
+    // Slot 0 + one earlier camera bit.
+    let transform = TRANSFORMS + L::TRANSFORM_BYTES;
+    g.f32(transform + 0x0c, 1.0);
+    g.f32(transform + 0x1c, 1.0);
+    for row in 0..4 {
+        g.f32(transform + 0x20 + 20 * row, 1.0);
+    }
+
+    // The material: values, technique map at +0x280 and table at +0x2C0, one parameter, and
+    // four texture records at +0x60 for technique 0.
+    let m = MATERIAL;
+    g.floats(
+        m,
+        &[0.5, 1.0, 0.0, 1.0, 0.5, 0.25, 2.0, 0.0, 0.25, 1.0, 4.0, 0.0],
+    );
+    g.u32(m + 0x38, CHUNK);
+    g.u16(m + 0x44, 0x100);
+    g.u16(m + 0x46, 0x200);
+    g.u16(m + 0x48, 0x280);
+    g.u16(m + 0x4a, 0x2c0);
+    g.u16(m + 0x4c, 1);
+    g.u8(m + 0x5c, 51);
+    g.u8(m + 0x280 + 1, 0);
+    g.bytes(m + 0x288, &(1u64 << 7).to_be_bytes());
+    g.words(m + 0x2c0, &[0, 0x140]);
+    g.u32(m + 0x100 + 4, 1);
+    g.u8(m + 0x100 + 10, 7);
+    g.u16(m + 0x100 + 12, 0x100);
+    g.floats(m + 0x200, &[0.25, 0.5, 0.75, 1.0]);
+    // Records: (object, semantic code, cube flag, destination offset in the chunk).
+    let records = [
+        (OBJECT_DXT1, 3, 1, 0x110),
+        (OBJECT_DXT5, 3, 1, 0x114),
+        (OBJECT_TARGET, 3, 1, 0x118),
+        (OBJECT_C, 2, 3, 0x11c),
+    ];
+    g.u8(m + 0x55, records.len() as u8);
+    for (i, &(object, semantic, cube_flag, offset)) in records.iter().enumerate() {
+        let r = m + 0x60 + 32 * i as u32;
+        g.words(r, &[CHUNK + offset, object, 1]);
+        g.u8(r + 12, semantic);
+        g.u8(r + 13, cube_flag);
+        g.u32(r + 16, offset);
+    }
+
+    // Texture objects: resident, each with its descriptor at +0x30. A and B are placeholders.
+    for (object, words, residency) in [
+        (OBJECT_DXT1, dxt1(), 2),
+        (OBJECT_DXT5, dxt5(), 2),
+        (OBJECT_TARGET, render_target(), 2),
+        (OBJECT_A, dxt1(), 1),
+        (OBJECT_B, dxt1(), 1),
+        (OBJECT_C, cube(), 2),
+    ] {
+        g.u8(object + 0x10, residency);
+        g.words(object + 0x30, &words);
+    }
+
+    // The technique chunk: objects, vertex and fragment descriptors, the parameter's
+    // destination word at +0x100, and the four texture destination words (units 0, 1, 2, 14).
+    g.u32(CHUNK, 0x10);
+    g.u32(CHUNK + 0x10 + 12, 0x10);
+    g.u32(CHUNK + 0x20 + 12, 0x20);
+    g.u32(CHUNK + 0x20 + 16, 0x40);
+    g.u32(CHUNK + 0x40 + 16, 0x40);
+    g.u32(CHUNK + 0x60 + 16, 0x60);
+    g.bytes(CHUNK + 0x80, &vertex_object());
+    let microcode = item_fragment();
+    g.u32(CHUNK + 0xc0, microcode.len() as u32);
+    g.u32(CHUNK + 0xc0 + 8, 0x40);
+    g.u32(CHUNK + 0xc0 + 12, 0x2);
+    // Relocation directory: slot 0 → the inline constant row 5.
+    g.u32(CHUNK + 0xc0 + 24, 0x30);
+    g.u16(CHUNK + 0xc0 + 0x30, 1);
+    g.u16(CHUNK + 0xc0 + 0x32, 5);
+    g.u32(CHUNK + 0x100, 3 << 24);
+    g.u32(CHUNK + 0x104, 3 << 24);
+    for (n, unit) in UNITS.iter().enumerate() {
+        g.u32(CHUNK + 0x110 + 4 * n as u32, 0x6000_0012 | (unit << 14));
+    }
+    g.bytes(ASSET_BANK, &microcode);
+
+    // The mesh and its one static partition: float positions, three indices.
+    g.floats(MESH + 0x20, &[1.0, 2.0, 3.0, 4.0]);
+    g.u32(MESH + 0x34, 2);
+    g.u32(MESH + 0x50, 0x8000_0000 | (PARTITION - ASSET_BANK));
+    g.u32(MESH + 0x9c, 0x1000);
+    g.u8(MESH + 0xa2, 1);
+    g.u16(MESH + 0xbc, 1);
+    let stream = |k: u32| PARTITION + 0x30 + 8 * k;
+    let mut config = [0u8; 16];
+    config[3] = 255;
+    config[4] = 4;
+    config[8..10].copy_from_slice(&3u16.to_be_bytes());
+    config[10..12].copy_from_slice(&3u16.to_be_bytes());
+    g.bytes(STREAMS + 0x600, &config);
+    g.words(stream(19), &[16, STREAMS + 0x600]);
+    g.bytes(
+        STREAMS + 0x700,
+        &[1, 16, 0, 0, 0, 0, 0, 0, 0, 2, 3, 1, 12, 0, 0, 0],
+    );
+    g.words(stream(0), &[16, STREAMS + 0x700]);
+    g.bytes(STREAMS + 0x400, &[0, 0, 0, 1, 0, 2]);
+    g.words(stream(1), &[6, STREAMS + 0x400]);
+    for (v, position) in VERTICES.iter().enumerate() {
+        g.floats(STREAMS + 12 * v as u32, position);
+    }
+    g.words(stream(7), &[36, STREAMS]);
+    g.u32(PARTITION + 0xfc, 1);
+
+    // The asset textures' texels in local memory.
+    for words in [dxt1(), dxt5(), cube()] {
+        g.bytes(LOCAL + words[0], &texels(&words));
+    }
+    g
+}
+
+/// The values of a fully known boundary snapshot, in method order (`main_frame.rs`'s).
+fn boundary() -> Vec<u32> {
+    let mut pairs: Vec<(u32, u32)> = inherited_snapshot_methods()
+        .into_iter()
+        .map(|m| (m, 0))
+        .collect();
+    let mut set = |method: u32, value: u32| {
+        pairs.iter_mut().find(|(m, _)| *m == method).unwrap().1 = value;
+    };
+    for (method, value) in [
+        (0x1834, 0x901),
+        (0x1830, 0x405),
+        (0x314, 0x0001_0001),
+        (0x320, 0x8006_8006),
+        (0xa6c, 0x203),
+        (0x308, 0x207),
+        (0x324, 0x0101_0101),
+        (0x370, 0xffff),
+        (0x388, 0x3f80_0000),
+    ] {
+        set(method, value);
+    }
+    for base in [0x32c, 0x34c] {
+        for (i, value) in [0xff, 0x207, 0, 0xff, 0x1e00, 0x1e00, 0x1e00]
+            .into_iter()
+            .enumerate()
+        {
+            set(base + 4 * i as u32, value);
+        }
+    }
+    pairs.into_iter().map(|(_, value)| value).collect()
+}
+
+fn inherited() -> InheritedMainState {
+    decode_boundary(&boundary()).unwrap()
+}
+
+/// A host that has every allocation asked for, at the key's size, every plane cleared.
+fn resolve(key: &SurfaceKey) -> Result<ResolvedSurface, ResolveRefusal> {
+    let format = if key.kind == KIND_COLOUR {
+        match key.format {
+            8 => host_format::RGBA8,
+            _ => return Err(ResolveRefusal::Unborrowable),
+        }
+    } else {
+        host_format::D32S8
+    };
+    Ok(ResolvedSurface {
+        surface: 1 + key.offset,
+        format,
+        width: key.width,
+        height: key.height,
+        cleared_planes: 7,
+        reserved: 0,
+        generation: 1,
+    })
+}
+
+fn local_map() -> FixedAddressMap {
+    FixedAddressMap {
+        local: Some((LOCAL, LOCAL_SIZE)),
+        io_pages: Vec::new(),
+    }
+}
+
+/// The window's inputs with the colour target and the producer-generation flag supplied: the
+/// generation flag disabled, so the setup banks' producers do nothing (`main-effects.md`,
+/// "Generation guard"). The C ABI supplies neither yet.
+fn inputs(map: &FixedAddressMap) -> V212FrameInputs<'_> {
+    V212FrameInputs {
+        toc: Some(TOC),
+        inherited: Some(inherited()),
+        address_map: map,
+        sample_grid: (1, 1),
+        target_index: 0,
+        colour_target: Some(1),
+        generation: Some(0),
+        alpha_window_tail: [0; 3],
+        budgets: MainBudgets::default(),
+    }
+}
+
+type Decline = mag_render_adapter_scene::v212_main_window::V212MainDecline;
+
+/// The texture outcome of one window: its declines and how many images it uploaded.
+type Textures = (Vec<TextureUploadDeclineReason>, usize);
+
+fn textures<T>(targets: &UploadedTextures<'_, T>) -> Textures {
+    (
+        targets
+            .declines()
+            .iter()
+            .map(|d| d.reason.clone())
+            .collect(),
+        targets.uploaded().len(),
+    )
+}
+
+/// The whole window over `guest` (`build_v212_main`), its targets wrapped with `cache`.
+fn build(
+    guest: &Guest,
+    inputs: &V212FrameInputs<'_>,
+    cache: &mut TextureUploadCache,
+) -> (Result<V212MainPacket, Decline>, Textures) {
+    let mut host = resolve;
+    let mut targets = UploadedTextures::new(
+        V212Surfaces::retail_v212(Some(&mut host)),
+        cache,
+        guest,
+        inputs.address_map,
+    );
+    let built = build_v212_main(
+        guest,
+        &SUBMISSION,
+        inputs,
+        &V212CopyBudgets::default(),
+        &mut targets,
+        &mut ProgramCompiler::new(RsxTranslator, true),
+        &mut DeformationStore::new(),
+    );
+    (built, textures(&targets))
+}
+
+/// The 2.12 window over `guest` as `build_v212_main` plans it, with the setup's group-13 and
+/// group-15 references cleared: the planned packet and its imports.
+fn build_without_finish_producers(
+    guest: &Guest,
+    inputs: &V212FrameInputs<'_>,
+    cache: &mut TextureUploadCache,
+) -> ((MainPacket, Vec<PacketImport>), Textures) {
+    let budgets = V212CopyBudgets::default();
+    let copy = HeldCopy::new(guest, budgets.copy_bytes);
+    let cohort = copy_cohort(&copy, &SUBMISSION, &budgets).unwrap();
+    let (_, mut record) = copy_setup(&copy, &SUBMISSION, &cohort).unwrap();
+    assert_ne!(record.group_thirteen, 0);
+    record.group_thirteen = 0;
+    record.group_fifteen = [0; 2];
+    let window = main_window(&copy, &cohort, &IDENTITY, record, inputs).unwrap();
+    let mut host = resolve;
+    let mut targets = UploadedTextures::new(
+        V212Surfaces::retail_v212(Some(&mut host)),
+        cache,
+        guest,
+        inputs.address_map,
+    );
+    let packet = build_main_packet(
+        &window,
+        &mut targets,
+        &mut ProgramCompiler::new(RsxTranslator, true),
+        &mut DeformationStore::new(),
+    )
+    .unwrap();
+    let imports: Vec<PacketImport> = targets
+        .imports(&packet.builder)
+        .unwrap()
+        .into_iter()
+        .map(|(import, _)| import)
+        .collect();
+    check_imports(&packet.builder, &imports).unwrap();
+    let outcome = textures(&targets);
+    ((packet, imports), outcome)
+}
+
+fn validate(builder: &SceneBuilder) {
+    let view = builder.view();
+    // SAFETY: the descriptor points into `builder` and `view`, both alive and unchanged.
+    let status = unsafe { mag_render_native::validate_scene_packet_v3(view.desc()) };
+    assert_eq!(status, Ok(()));
+}
+
+// --- The window --------------------------------------------------------------------------------
+
+#[test]
+fn a_textured_window_uploads_its_asset_textures_and_validates() {
+    let guest = build_guest();
+    let map = local_map();
+    let mut cache = TextureUploadCache::new(UploadLimits::default());
+    let ((packet, imports), (declines, uploaded)) =
+        build_without_finish_producers(&guest, &inputs(&map), &mut cache);
+    assert!(declines.is_empty(), "{declines:?}");
+    assert_eq!(packet.stats.emitted_items, 1);
+    validate(&packet.builder);
+    let b = &packet.builder;
+
+    // The item's draw samples the four units, in unit order, each through a view of its image.
+    let draw = b
+        .passes
+        .iter()
+        .flat_map(|p| &p.draws)
+        .find(|d| d.source_item & PRODUCER_IDENTITY == 0)
+        .unwrap();
+    assert_eq!(draw.textures.len(), 4);
+    let images: Vec<u32> = (0..4)
+        .map(|n| b.views[draw.textures[n].3 as usize].0.image)
+        .collect();
+
+    // Units 0, 1 and 14 are uploaded: owned images with their texels, never imports. DXT1 and
+    // DXT5 stay block-compressed (BC1, BC3); the cube is six RGBA8 faces.
+    assert_eq!(uploaded, 3);
+    for (n, format, layers) in [(0, 6, 1), (1, 8, 1), (3, 1, 6)] {
+        let image = &b.images[images[n] as usize];
+        assert_eq!(
+            (image.format, image.layers),
+            (format, layers),
+            "unit {}",
+            UNITS[n]
+        );
+        assert_eq!(image.subresources.len(), layers as usize);
+        assert!(imports.iter().all(|i| i.image != images[n]));
+    }
+    assert_eq!(b.images[images[3] as usize].dimension, DIMENSION_CUBE);
+    assert_eq!(b.views[draw.textures[3].3 as usize].1, DIMENSION_CUBE);
+
+    // Unit 2 names a render target: imported, by the surface key of its colour plane, with no
+    // texels, and its colour plane required.
+    assert!(b.images[images[2] as usize].subresources.is_empty());
+    let import = imports
+        .iter()
+        .find(|i| i.image == images[2])
+        .expect("the render target stays an import");
+    assert_eq!(import.surface, 1 + colour_offset(TARGET_POSITION));
+    assert_eq!(import.required_planes, 1);
+
+    // The cache read each source once (no write watch: counted snapshot reads) and decoded it.
+    let stats = cache.stats();
+    assert_eq!(
+        (stats.decodes, stats.snapshot_reads, stats.entries),
+        (3, 3, 3)
+    );
+
+    // A second window over the same memory reuses the decoded images by content.
+    let ((again, _), (declines, uploaded)) =
+        build_without_finish_producers(&guest, &inputs(&map), &mut cache);
+    assert!(declines.is_empty());
+    assert_eq!(uploaded, 3);
+    validate(&again.builder);
+    let stats = cache.stats();
+    assert_eq!(
+        (stats.decodes, stats.content_hits, stats.snapshot_reads),
+        (3, 3, 6)
+    );
+}
+
+#[test]
+fn the_whole_window_uploads_its_textures_then_declines_in_the_finish() {
+    // With every setup reference resolved, as on 2.12, the finish raises the group-13 producer,
+    // which the builder does not run: the window gets past its textures and declines there.
+    let guest = build_guest();
+    let map = local_map();
+    let mut cache = TextureUploadCache::new(UploadLimits::default());
+    let (built, (declines, uploaded)) = build(&guest, &inputs(&map), &mut cache);
+    let decline = built.unwrap_err();
+    assert_eq!(
+        (decline.reason, decline.packet),
+        (D::Packet, Some(MainDeclineReason::UnsupportedProducerEvent))
+    );
+    assert_eq!(
+        packet_reason_code(MainDeclineReason::UnsupportedProducerEvent),
+        8
+    );
+    assert!(decline.detail.contains("Group13"), "{}", decline.detail);
+    assert!(declines.is_empty(), "{declines:?}");
+    assert_eq!(uploaded, 3);
+}
+
+#[test]
+fn asset_textures_decline_by_name_without_a_map() {
+    let guest = build_guest();
+    // No local mapping: the asset textures cannot be read, and the window declines at the first.
+    let map = FixedAddressMap::default();
+    let mut cache = TextureUploadCache::new(UploadLimits::default());
+    let (built, (declines, uploaded)) = build(&guest, &inputs(&map), &mut cache);
+    let decline = built.unwrap_err();
+    assert_eq!(
+        (decline.reason, decline.packet),
+        (D::Packet, Some(MainDeclineReason::TextureImageUnavailable))
+    );
+    assert_eq!(uploaded, 0);
+    assert!(!declines.is_empty());
+    assert!(
+        declines
+            .iter()
+            .all(|d| matches!(d, TextureUploadDeclineReason::Upload(_)))
+    );
+    assert_eq!(
+        cache.stats().declines.get("unreadable"),
+        Some(&(declines.len() as u64))
+    );
+
+    // A local map too small for the texels declines the same way.
+    let short = FixedAddressMap {
+        local: Some((LOCAL, DXT1_AT + 16)),
+        io_pages: Vec::new(),
+    };
+    let (built, _) = build(&guest, &inputs(&short), &mut cache);
+    assert_eq!(
+        built.unwrap_err().packet,
+        Some(MainDeclineReason::TextureImageUnavailable)
+    );
+}
+
+#[test]
+fn the_host_inputs_stop_the_window_before_its_textures() {
+    // With the inputs the C ABI gives today (no producer-generation flag, no colour target), the
+    // first producer event of the setup declines the window: the setup's initial references are
+    // all resolved on 2.12, so the walk starts with them, before any item is prepared.
+    let guest = build_guest();
+    let map = local_map();
+    let mut cache = TextureUploadCache::new(UploadLimits::default());
+    let host = V212FrameInputs {
+        colour_target: None,
+        generation: None,
+        ..inputs(&map)
+    };
+    let (built, (declines, uploaded)) = build(&guest, &host, &mut cache);
+    let decline = built.unwrap_err();
+    assert_eq!(
+        (decline.reason, decline.packet),
+        (D::Packet, Some(MainDeclineReason::Producer))
+    );
+    assert_eq!(packet_reason_code(MainDeclineReason::Producer), 10);
+    assert!(
+        decline.detail.contains("GenerationFlag"),
+        "{}",
+        decline.detail
+    );
+    assert!(declines.is_empty() && uploaded == 0);
+    // With the generation flag but no colour target, the Main pass does not open.
+    let host = V212FrameInputs {
+        colour_target: None,
+        ..inputs(&map)
+    };
+    let (built, _) = build(&guest, &host, &mut cache);
+    let decline = built.unwrap_err();
+    assert_eq!(decline.packet, Some(MainDeclineReason::Packet));
+    assert_eq!(packet_reason_code(MainDeclineReason::Packet), 30);
+}
+
+// --- The C ABI ---------------------------------------------------------------------------------
+
+// The adapter's texture counters are process-wide: the ABI tests take turns.
+static TURN: Mutex<()> = Mutex::new(());
+
+unsafe extern "C" fn read_guest(
+    userdata: *mut c_void,
+    address: u32,
+    bytes: u32,
+    out: *mut u8,
+) -> i32 {
+    // SAFETY: the tests pass a live `Guest` and the callee's buffer.
+    let guest = unsafe { &*userdata.cast::<Guest>() };
+    match guest.read(address, bytes) {
+        Ok(copy) => {
+            // SAFETY: `out` has `bytes` writable bytes.
+            unsafe { core::ptr::copy_nonoverlapping(copy.as_ptr(), out, copy.len()) };
+            0
+        }
+        Err(_) => -1,
+    }
+}
+
+unsafe extern "C" fn resolve_surface(
+    _: *mut c_void,
+    key: *const SurfaceKey,
+    out: *mut ResolvedSurface,
+) -> i32 {
+    // SAFETY: the window passes a key and a writable record.
+    match resolve(unsafe { &*key }) {
+        Ok(found) => {
+            unsafe { out.write(found) };
+            0
+        }
+        Err(_) => -3,
+    }
+}
+
+fn stats() -> V212TextureStats {
+    let mut stats = V212TextureStats::default();
+    assert_eq!(
+        unsafe { mag_render_adapter_v212_main_texture_stats(&mut stats) },
+        1
+    );
+    stats
+}
+
+fn host_input(io: &[u32]) -> V212MainInput {
+    V212MainInput {
+        abi_version: V212_MAIN_ABI,
+        struct_bytes: size_of::<V212MainInput>() as u32,
+        user_block: USER,
+        marker_base: MARKER,
+        pass: PASS,
+        flags: FLAG_SORT_COMPLETE,
+        vm: IDENTITY.vm,
+        invocation: IDENTITY.invocation,
+        ppu_owner: IDENTITY.ppu_owner,
+        pass_occurrence: IDENTITY.pass_occurrence,
+        execution_update: IDENTITY.execution_update,
+        publication: IDENTITY.publication,
+        local_address: LOCAL,
+        local_size: LOCAL_SIZE,
+        io_pages: if io.is_empty() {
+            std::ptr::null()
+        } else {
+            io.as_ptr()
+        },
+        io_page_count: io.len() as u32,
+        ..V212MainInput::default()
+    }
+}
+
+#[test]
+fn the_c_abi_takes_the_address_map_and_counts_the_window() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    mag_render_adapter_core::runtime::enable();
+    let mut guest = build_guest();
+    let userdata = (&mut guest as *mut Guest).cast::<c_void>();
+    let values = boundary();
+    let prepare = |input: &V212MainInput, out: &mut V212MainResult| unsafe {
+        mag_render_adapter_v212_main_prepare_with_surfaces(
+            input,
+            Some(read_guest),
+            userdata,
+            Some(resolve_surface),
+            std::ptr::null_mut(),
+            out,
+        )
+    };
+
+    // A version-3 input with local memory and two mapped I/O pages. The window reaches the
+    // planner and its targets, and declines at the first producer event: the C ABI gives no
+    // producer-generation flag yet.
+    let mut io = vec![IO_PAGE_UNMAPPED; 8];
+    io[2] = 0x3020_0000;
+    let mut input = host_input(&io);
+    input.inherited = values.as_ptr();
+    input.inherited_count = values.len() as u32;
+    let before = stats();
+    let mut out = V212MainResult::default();
+    let status = prepare(&input, &mut out);
+    assert_eq!((status, out.packet_reason), (D::Packet.code(), 10));
+    assert_eq!(
+        (out.abi_version, out.cohort_items, out.handle),
+        (V212_MAIN_ABI, 1, 0)
+    );
+    let after = stats();
+    assert_eq!(after.abi_version, 1);
+    assert_eq!(after.struct_bytes as usize, size_of::<V212TextureStats>());
+    assert_eq!(after.windows - before.windows, 1);
+    assert_eq!(after.local_maps - before.local_maps, 1);
+    assert_eq!(after.io_maps - before.io_maps, 1);
+    assert_eq!(after.declines, before.declines);
+
+    // A version-2 record (96 bytes) is still accepted, and has no map.
+    let mut old = input;
+    old.abi_version = V212_MAIN_ABI_V2;
+    old.struct_bytes = V212_MAIN_INPUT_V2_BYTES;
+    let status = prepare(&old, &mut out);
+    assert_eq!(
+        (status, out.abi_version),
+        (D::Packet.code(), V212_MAIN_ABI_V2)
+    );
+    let later = stats();
+    assert_eq!(later.windows - after.windows, 1);
+    assert_eq!(later.local_maps - after.local_maps, 0);
+    assert_eq!(later.io_maps - after.io_maps, 0);
+
+    // Malformed maps and records are refused before any read.
+    let pages = vec![IO_PAGE_UNMAPPED; 4097];
+    let mut bad = Vec::new();
+    let mut long = host_input(&pages);
+    long.inherited = values.as_ptr();
+    bad.push(long);
+    let mut null_table = input;
+    null_table.io_pages = std::ptr::null();
+    bad.push(null_table);
+    let mut no_count = input;
+    no_count.io_page_count = 0;
+    bad.push(no_count);
+    let mut past_end = input;
+    past_end.local_address = 0xf000_0000;
+    past_end.local_size = 0x1000_0001;
+    bad.push(past_end);
+    let mut reserved = input;
+    reserved.map_reserved = 1;
+    bad.push(reserved);
+    let mut short_v3 = input;
+    short_v3.struct_bytes = V212_MAIN_INPUT_V2_BYTES;
+    bad.push(short_v3);
+    let mut long_v2 = old;
+    long_v2.struct_bytes = size_of::<V212MainInput>() as u32;
+    bad.push(long_v2);
+    for record in &bad {
+        assert_eq!(prepare(record, &mut out), code::INPUT, "{record:?}");
+    }
+    assert_eq!(stats().windows, later.windows);
+}
+
+#[test]
+fn texture_declines_are_listed_by_name_and_the_reset_drops_the_cache() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut text = [0 as core::ffi::c_char; 256];
+    let length = unsafe {
+        mag_render_adapter_v212_main_texture_declines(text.as_mut_ptr(), text.len() as u32)
+    };
+    let written = unsafe { core::ffi::CStr::from_ptr(text.as_ptr()) }
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(written.len(), length as usize);
+    assert!(
+        written.is_empty()
+            || written.split(',').all(|pair| pair
+                .split_once(':')
+                .is_some_and(|(_, n)| n.parse::<u64>().is_ok()))
+    );
+    // A short buffer still ends in a NUL, cut at a pair.
+    let mut tiny = [1 as core::ffi::c_char; 1];
+    unsafe { mag_render_adapter_v212_main_texture_declines(tiny.as_mut_ptr(), 1) };
+    assert_eq!(tiny[0], 0);
+    assert_eq!(
+        unsafe { mag_render_adapter_v212_main_texture_declines(std::ptr::null_mut(), 0) },
+        length
+    );
+    assert_eq!(
+        unsafe { mag_render_adapter_v212_main_texture_stats(std::ptr::null_mut()) },
+        0
+    );
+    // Nothing is cached while windows decline before their textures; the reset says so.
+    assert_eq!(mag_render_adapter_v212_main_reset_textures(), 0);
+    assert_eq!(stats().entries, 0);
+}

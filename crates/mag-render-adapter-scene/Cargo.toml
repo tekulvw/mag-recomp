@@ -27,5 +27,9 @@ mag-render-behavior-glue = { path = "../mag-render-behavior-glue" }
 mag-render-programs = { path = "../mag-render-programs", optional = true, features = ["native-compiler"] }
 sha2 = "=0.10.9"
 
+[dev-dependencies]
+# The real packet validator, for the 2.12 Main window's end-to-end packet test.
+mag-render-native = { path = "../mag-render-native" }
+
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

@@ -10,7 +10,10 @@
  *
  * In a packet build the PPU side first prepares the 2.12 Main window: it copies
  * Main's sources through the guest reader below, while the submission is held,
- * and plans the packet, which Rust keeps under a handle. The position is then
+ * and plans the packet, which Rust keeps under a handle. Its asset textures are
+ * read through the same reader at the guest addresses the RSX address map gives
+ * (rsx_address_map, from the runtime's located-range accessor) and kept as owned
+ * packet images; only render targets are imports. The position is then
  * reserved with the packet's imports. An *arrived* report, the only one that may
  * commit, hands the packet to the owner's commit; every other report, and every
  * position without a packet, is declined as above. The handle is consumed by
@@ -67,6 +70,10 @@ extern "C" { extern uint32_t ppu_vm_size; extern uint8_t* vm_base; }
 extern "C" uint16_t vm_read16(uint64_t);
 struct CellSpurs;
 extern "C" int32_t cellSpursReadyCountStore(CellSpurs*, uint32_t, uint32_t);
+/* The runtime's located-range accessor (libs/video/cellGcmSys.h): the guest address and the
+ * contiguous bytes behind an RSX (location, offset, size), or nonzero when it maps none. */
+extern "C" int32_t cellGcmNativeReadLocatedRange(uint32_t location, uint32_t offset, uint32_t requested,
+                                                 uint32_t* host_ea, uint32_t* host_bytes);
 #endif
 #if defined(MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN) && MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN
 /* The game's single-job return, through its TOC-switching stub (job in r4). */
@@ -162,6 +169,20 @@ void trace_locked() noexcept {
     const uint32_t known = mag_render_adapter_v212_main_surface_declines(surfaces + 1, MAG_RENDER_V212_SURFACE_REASONS);
     list(codes, sizeof codes, surfaces, (known < MAG_RENDER_V212_SURFACE_REASONS ? known : MAG_RENDER_V212_SURFACE_REASONS) + 1);
     std::fprintf(stderr, "[mag-render-main-surfaces] declines=%s\n", codes);
+    // Asset-texture uploads, and their declines by name (texture-upload.md).
+    MagRenderV212TextureStats t{};
+    char names[512] = "";
+    if (mag_render_adapter_v212_main_texture_stats(&t)) {
+        (void)mag_render_adapter_v212_main_texture_declines(names, sizeof names);
+        std::fprintf(stderr,
+                     "[mag-render-main-textures] windows=%" PRIu64 " maps=%" PRIu64 "/%" PRIu64 " uploaded=%" PRIu64
+                     " decodes=%" PRIu64 " hits=%" PRIu64 "/%" PRIu64 " reads=%" PRIu64 "/%" PRIu64
+                     " uncached=%" PRIu64 " evictions=%" PRIu64 " revoked=%" PRIu64 " entries=%" PRIu64
+                     " bytes=%" PRIu64 " declined=%" PRIu64 " declines=%s\n",
+                     t.windows, t.local_maps, t.io_maps, t.uploaded, t.decodes, t.version_hits, t.content_hits,
+                     t.snapshot_reads, t.version_reads, t.uncached, t.evictions, t.revocations, t.entries,
+                     t.resident_bytes, t.declines, names);
+    }
 #endif
 }
 bool decline(uint64_t& reason) noexcept {
@@ -557,6 +578,38 @@ int32_t read_guest(void*, uint32_t address, uint32_t bytes, uint8_t* out) {
     return 0;
 }
 uint32_t low_word(uint64_t value) noexcept { return value <= UINT32_MAX ? uint32_t(value) : 0; }
+/* The RSX address map the window reads asset textures through, from the runtime's located-range
+ * accessor, which serves the same mapping the runtime's own texture reads use. RSX local memory
+ * (CELL_GCM_LOCATION_LOCAL, 0): the guest address of offset 0, and the longest prefix the
+ * accessor maps (bounded there by the configuration's local size and the guest), found by
+ * bisection. I/O (CELL_GCM_LOCATION_MAIN, 1): each 1 MiB page's guest address, or unmapped. A
+ * runtime with no local memory gives size 0, and the window's local textures decline. */
+constexpr uint32_t kGcmLocal = 0, kGcmMain = 1;
+bool located(uint32_t location, uint32_t offset, uint32_t bytes, uint32_t& ea) noexcept {
+    uint32_t mapped = 0;
+    return !cellGcmNativeReadLocatedRange(location, offset, bytes, &ea, &mapped) && mapped == bytes;
+}
+using IoPages = std::array<uint32_t, MAG_RENDER_V212_IO_PAGES>;
+void rsx_address_map(MagRenderV212MainInput& input, IoPages& io) noexcept {
+    uint32_t base = 0;
+    if (located(kGcmLocal, 0, 1, base)) {
+        uint64_t good = 1, bad = uint64_t(1) << 32;
+        while (bad - good > 1) {
+            const uint64_t mid = good + (bad - good) / 2;
+            uint32_t at = 0;
+            if (located(kGcmLocal, 0, uint32_t(mid), at) && at == base) good = mid;
+            else bad = mid;
+        }
+        input.local_address = base;
+        input.local_size = uint32_t(good);
+    }
+    for (uint32_t page = 0; page < MAG_RENDER_V212_IO_PAGES; ++page) {
+        uint32_t ea = 0;
+        io[page] = located(kGcmMain, page << 20, 1, ea) ? ea : MAG_RENDER_V212_IO_UNMAPPED;
+    }
+    input.io_pages = io.data();
+    input.io_page_count = MAG_RENDER_V212_IO_PAGES;
+}
 /* Copies Main's sources and plans its packet, binding its targets through the
  * surface resolver under the owner's lifetime. Returns the packet's handle with
  * its imports and their borrowed generations, or 0 after counting why not. */
@@ -588,6 +641,9 @@ uint64_t prepare_packet(ppu_context* ctx, uint64_t vm, uint64_t source, uint32_t
         std::lock_guard lock(mutex);
         count(input.inherited_count ? stats.predictions_given : stats.predictions_missing);
     }
+    // The RSX address map, read now (the mapping can change between updates).
+    IoPages io_pages{};
+    rsx_address_map(input, io_pages);
     MagRenderV212MainResult result{};
     // Without a host lifetime the window gets no resolver, and its targets decline.
     MagRenderMainSurfaceResolver resolver{&mag_render_main_surface_ops(), owner.host_lifetime()};
@@ -748,6 +804,10 @@ bool own(ppu_context* ctx, uint32_t job, uint32_t user, const uint8_t (&block)[0
                                                                      : stats.terminal_declined);
     // A guest effect may have happened: never run the original after it.
     const bool returned = return_job(ctx, job);
+#if MAG_MAIN_PACKET
+    // The session latches: no window follows, so its cached texture images are dropped.
+    (void)mag_render_adapter_v212_main_reset_textures();
+#endif
     std::lock_guard lock(mutex);
     count(stats.terminal_failed);
     count(returned ? stats.jobs_returned : stats.job_return_failed);
