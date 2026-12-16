@@ -60,7 +60,8 @@ def _kit_note(supported):
     if supported == (_RETAIL_V212,):
         return ('This installer builds retail 2.12 for the 2.12 server world; it holds no retail 1.0 build kit. '
                 'Choosing a folder that holds a retail 1.0 MAG updates it to 2.12 and keeps its saves, settings, '
-                'logs and the previous version (Go back in MAG\'s settings).')
+                'logs and the previous version (Go back in MAG\'s settings). To keep playing retail 1.0 as well, '
+                'choose another folder: the two keep separate saves, settings and account links.')
     if supported == (_RETAIL_V1,):
         return 'This installer builds retail 1.0. Retail 2.12 is built by the Windows installer.'
     return ''

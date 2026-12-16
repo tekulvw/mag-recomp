@@ -192,6 +192,15 @@ class PlayerBuildTests(unittest.TestCase):
                 install('linux-x86_64', voice=True)
             with patch.dict('os.environ', {'MAG_VOICE': '1'}), self.assertRaisesRegex(InstallerError, 'Windows and macOS only'):
                 install('linux-x86_64')
+            # The remembered choice is shared with this computer's retail 1.0 builds: a Linux 2.12
+            # build, which has no voice chat, leaves it for them unless the player chooses off.
+            voice_option.remember(cache, True)
+            with self.assertRaisesRegex(InstallerError, 'gate passed'):
+                install('linux-x86_64')
+            self.assertTrue(voice_option.remembered(cache))
+            with patch.dict('os.environ', {'MAG_VOICE': ''}), self.assertRaisesRegex(InstallerError, 'gate passed'):
+                install('linux-x86_64')
+            self.assertTrue(voice_option.remembered(cache))
             with self.assertRaisesRegex(InstallerError, 'gate passed'):
                 install('linux-x86_64', voice=False)
             self.assertFalse(voice_option.remembered(cache))
