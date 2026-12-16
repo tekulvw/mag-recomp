@@ -165,8 +165,13 @@ class RenderAdapterBuild(unittest.TestCase):
         report = self.report_after(*options, '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=ON')
         self.assertTrue(report['lifted'].endswith('MAG_RENDER_ADAPTER_MAIN_SUBMISSION=1;'
                                                   'MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=1'))
-        report = self.report_after(*options, '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=ON',
-                                   '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET=ON')
+        packet = ('-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=ON', '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET=ON')
+        # The packet arm also needs the runtime's bounded register snapshot.
+        self.assertIn('needs rsx_draw_engine_native_registers',
+                      ' '.join(self.configure(*options, *packet, expected=1).stderr.split()))
+        handoff.write_text('int cellGcm_native_handoff_ring_watch(const void*, unsigned long long*);\n'
+                           'int rsx_draw_engine_native_registers(const unsigned*, unsigned*, unsigned);\n')
+        report = self.report_after(*options, *packet)
         self.assertTrue(report['lifted'].endswith('MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=1;'
                                                   'MAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET=1'))
         self.assertEqual(report['sources'].split(';')[-2:], [

@@ -13,8 +13,9 @@ covers:
 4. copying the full set of setup banks named by one Main pass;
 5. decoding an inherited register snapshot taken just before Main.
 
-Applies to retail v1.0. A copied or analysed bank is never evidence that the game's own
-preparation of that bank can be removed; every result carries that status (see "Outputs").
+Applies to retail v1.0. "Retail 2.12" below gives where 2.12 keeps the setup record's fields and
+what is established about them there. A copied or analysed bank is never evidence that the game's
+own preparation of that bank can be removed; every result carries that status (see "Outputs").
 
 Out of scope: executing obligations (clears, draws, target changes; see
 [scene-plan.md](scene-plan.md) and the producer specifications), the group transitions in
@@ -255,6 +256,54 @@ no bank is copied.
 - A consumer that uses prepared direct geometry requires both vertex bases to be zero; otherwise it
   fails with `DirectVertexBases { offset, index }`.
 
+## Retail 2.12
+
+**Status: located and qualified for the lab-only 2.12 Main window; the banks' contents are not
+analysed.** On 2.12 the flush job's user block carries the ring fields at the offsets v1.0's record
+used ([material-flush-job-v212.md](material-flush-job-v212.md), "Root input on 2.12"). The setup
+record's fields are split between the user block and the pass record. The evidence is in
+[../retail-v2.12.md](../retail-v2.12.md#mains-setup-on-212).
+
+### Inputs on 2.12
+
+| Source | Offset | Type | Meaning |
+| --- | --- | --- | --- |
+| user block | `+0x40` | `u32` | group-enable word; its low half is the enabled-group mask, as in v1.0 |
+| user block | `+0x44` | `u8` | lists enabled (nonzero = enabled). The three bytes after it are not part of the field |
+| user block | `+0x4E` | `u16` | depth control |
+| pass record | `+0x208 + 4s`, `s = 0..16` | `u32` | setup-bank reference `s`, an IO offset, or `0xFFFFFFFF` when the game could not resolve it |
+
+The seventeen references take the slots of v1.0's record, in v1.0's order: `s = 0..2` initial,
+`3` group 13, `4..5` group 15, `6` auxiliary, `7` restore, `8..16` the nine end-of-Main banks
+(v1.0 user `+0x70` to `+0x90`).
+
+### Behaviour on 2.12
+
+1. **Decode.** `V212MainSetup::decode` takes exactly the first `0x50` bytes of the user block and
+   the 68 bytes at pass `+0x208`; any other length fails with `Bounds`.
+2. **Qualification.** `V212MainSetup::record` produces the v1.0-shaped record the planner reads,
+   and refuses every value 2.12 was not observed with, in this order:
+   - lists disabled: `ListsDisabled`;
+   - depth control other than 0: `DepthControl(value)`, the whole halfword;
+   - a reference that is zero, not a multiple of 4 or not below `0x10000000` (so also
+     `0xFFFFFFFF`): `Reference { slot, value }`, for the first such slot. All seventeen are
+     checked, including those the planner does not read.
+3. **Record.** The enabled-group mask is the low half of the group-enable word; lists enabled and
+   depth control 0 are carried; the reference slots map as listed above.
+4. **Group transitions.** [main-group-transitions.md](main-group-transitions.md) applies with one
+   change: `BOUNDS_RANGE` is `[0.55, 1.0]` (`0x3f0ccccd`, `0x3f800000`; `setup::v212::BOUNDS_RANGE`),
+   wherever the v1.0 rules set it (the walk's start and group 3).
+5. **End of Main.** The nine end-of-Main references are kept for the terminal
+   (`V212MainSetup::terminal_targets`); the planner does not read them.
+
+### Open on 2.12
+
+- What each bank holds. Job recordings show where the run calls a bank, not what the bank does,
+  because the RSX, not the job, reads it. The planner routes producers by slot as on v1.0.
+- Lists disabled, a nonzero depth control and an unresolved reference: never observed for Main,
+  so refused.
+- Whether the high half of the group-enable word means anything.
+
 ## Edge cases and errors
 
 - Budgets are hard limits: exhausting either budget is an error, never a truncated success.
@@ -323,6 +372,15 @@ Memory images list (IO offset: word).
 10. Group-enable word. Setup record bytes `+0x48..+0x4b` = `00 07 00 FE`: the enabled-group
     mask is `0x00FE`, groups 1–7. Reading the high half instead would give `0x0007` (groups 0–2),
     which is wrong.
+
+11. Retail 2.12 setup. A user block whose first `0x50` bytes are `0xA5` except
+    `+0x40..+0x43` = `00 01 FF FF`, `+0x44..+0x47` = `01 5A 5A 5A`, `+0x4C..+0x4F` =
+    `80 01 00 00`, and references `0x00120400 + 0x40·s` for `s = 0..16`: group-enable word
+    `0x0001FFFF`, mask `0xFFFF`, lists enabled, depth control 0; initial
+    `[0x120400, 0x120440, 0x120480]`, group 13 `0x1204C0`, group 15 `[0x120500, 0x120540]`,
+    auxiliary `0x120580`, restore `0x1205C0`, end-of-Main banks from `0x120600`. With `+0x44` = 0:
+    `ListsDisabled`. With `+0x4F` = 1: `DepthControl(1)`. With reference 16 = `0xFFFFFFFF`, 7 = 0
+    or 3 = `0x1204C2`: `Reference` for that slot. A 79-byte user block or a 64-byte table: `Bounds`.
 
 ## Open questions
 

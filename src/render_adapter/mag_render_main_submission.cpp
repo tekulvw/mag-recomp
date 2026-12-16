@@ -14,7 +14,15 @@
  * reserved with the packet's imports. An *arrived* report, the only one that may
  * commit, hands the packet to the owner's commit; every other report, and every
  * position without a packet, is declined as above. The handle is consumed by
- * the commit or released with the slot, so a packet is committed at most once. */
+ * the commit or released with the slot, so a packet is committed at most once.
+ *
+ * The inherited state is planned early and checked at the boundary. Every
+ * arrived report reads the RSX registers the plan depends on (the runtime's
+ * bounded register snapshot; the report runs on the command consumer before the
+ * header is decoded, where the runtime takes its own dispatch-target snapshot)
+ * and keeps them. The next preparation plans with that snapshot as its
+ * prediction. On arrival a packet is committed only if the registers read there
+ * confirm the prediction; otherwise its position is declined. */
 #include "mag_render_main_submission.h"
 #include "mag_render_adapter_switch.h"
 #include "mag_render_cohort_bridge.h"
@@ -115,10 +123,15 @@ void trace_locked() noexcept {
                  "[mag-render-main-packet] prepared=%" PRIu64 " declined=%" PRIu64 " codes=%s reasons=%s"
                  " last=%u/%u items=%u import_reserve_refused=%" PRIu64 " released=%" PRIu64 " commits=%" PRIu64
                  " commit_refused=%" PRIu64 " commit_indeterminate=%" PRIu64 " commit_failed=%" PRIu64
-                 " commit_lost=%" PRIu64 " commit_status=%u\n",
+                 " commit_lost=%" PRIu64 " commit_status=%u boundary=%" PRIu64 "/%" PRIu64 "/%d"
+                 " boundary_compare=%" PRIu64 "/%" PRIu64 "/%" PRIu64 " predictions=%" PRIu64 "/%" PRIu64
+                 " inherited=%" PRIu64 "/%" PRIu64 "\n",
                  s.packets_prepared, s.packets_declined, codes, reasons, s.last_packet_code, s.last_packet_reason,
                  s.last_cohort_items, s.import_reserve_refused, s.packets_released, s.commits, s.commit_refused,
-                 s.commit_indeterminate, s.commit_failed, s.commit_lost, s.last_commit_status);
+                 s.commit_indeterminate, s.commit_failed, s.commit_lost, s.last_commit_status, s.boundary_snapshots,
+                 s.boundary_snapshot_failed, s.last_snapshot_status, s.boundary_same, s.boundary_changed,
+                 s.boundary_unreadable, s.predictions_given, s.predictions_missing, s.inherited_mismatch,
+                 s.inherited_unreadable);
 #endif
 }
 bool decline(uint64_t& reason) noexcept {
@@ -161,6 +174,7 @@ struct Slot {
     std::atomic<uint32_t> state{};
     uint64_t ticket{};
     std::atomic<uint64_t> packet{};  // the planned packet's handle, or 0 (packet builds only)
+    uint64_t vm{};                   // the VM the position was reserved in
 };
 std::array<Slot, 8> slots;
 
@@ -187,6 +201,7 @@ void release(Slot& slot) noexcept {
     }
 #endif
     slot.ticket = 0;
+    slot.vm = 0;
     slot.state.store(0, std::memory_order_release);
 }
 /* The position's receipt was published with the stream: decline it (an empty
@@ -245,6 +260,65 @@ void commit_position(Slot& slot) noexcept {
     if (decline_failed) count(stats.position_decline_failed);
 }
 #endif
+#if MAG_MAIN_PACKET
+/* The boundary registers: the method list (from Rust, once) and the last
+ * snapshot read on arrival, with its VM (0: none yet). Guarded by
+ * boundary_mutex, which is never taken while mutex is held. */
+constexpr uint32_t kBoundaryCapacity = 256;
+std::mutex boundary_mutex;
+struct {
+    uint32_t methods[kBoundaryCapacity];
+    uint32_t count;
+    uint32_t values[kBoundaryCapacity]{};
+    uint64_t vm;
+} boundary{};
+bool boundary_methods_locked() noexcept {
+    if (!boundary.count) {
+        const uint32_t n = mag_render_adapter_v212_inherited_methods(boundary.methods, kBoundaryCapacity);
+        if (n && n <= kBoundaryCapacity) boundary.count = n;
+    }
+    return boundary.count != 0;
+}
+/* Reads the boundary registers on the command consumer and keeps them as the
+ * next prediction for vm (nonzero), after comparing them with the previous
+ * snapshot of that VM. Returns how many values were read into values, or 0. */
+uint32_t observe_boundary(uint64_t vm, uint32_t (&values)[kBoundaryCapacity]) noexcept {
+    std::lock_guard boundary_lock(boundary_mutex);
+    int status = -1;
+    if (boundary_methods_locked()) status = rsx_draw_engine_native_registers(boundary.methods, values, boundary.count);
+    uint32_t compared = UINT32_MAX;
+    if (!status && vm && boundary.vm == vm)
+        compared = mag_render_adapter_v212_inherited_same(boundary.values, values, boundary.count);
+    if (!status && vm) {
+        std::memcpy(boundary.values, values, boundary.count * sizeof *values);
+        boundary.vm = vm;
+    }
+    std::lock_guard lock(mutex);
+    stats.last_snapshot_status = status;
+    count(status ? stats.boundary_snapshot_failed : stats.boundary_snapshots);
+    if (compared == 0) count(stats.boundary_same);
+    else if (compared == MAG_RENDER_V212_MAIN_INHERITED_MISMATCH) count(stats.boundary_changed);
+    else if (compared != UINT32_MAX) count(stats.boundary_unreadable);
+    return status ? 0 : boundary.count;
+}
+/* The prediction for a preparation in vm: the last snapshot of that VM. */
+uint32_t predict_boundary(uint64_t vm, uint32_t (&values)[kBoundaryCapacity]) noexcept {
+    std::lock_guard boundary_lock(boundary_mutex);
+    if (!vm || boundary.vm != vm || !boundary.count) return 0;
+    std::memcpy(values, boundary.values, boundary.count * sizeof *values);
+    return boundary.count;
+}
+/* True when the registers read on arrival confirm the packet's prediction. */
+bool confirm_inherited(Slot& slot, const uint32_t* values, uint32_t count_read) noexcept {
+    const uint64_t packet = slot.packet.load(std::memory_order_acquire);
+    const uint32_t code = count_read ? mag_render_adapter_v212_main_verify(packet, values, count_read)
+                                     : MAG_RENDER_V212_MAIN_INHERITED_UNREADABLE;
+    if (!code) return true;
+    std::lock_guard lock(mutex);
+    count(code == MAG_RENDER_V212_MAIN_INHERITED_MISMATCH ? stats.inherited_mismatch : stats.inherited_unreadable);
+    return false;
+}
+#endif
 /* The ring watch's report, on the command consumer. Never waits for the GPU. */
 void watched(void* userdata, const rsx_native_handoff_ring_event*, int32_t status) {
     auto* slot = static_cast<Slot*>(userdata);
@@ -259,11 +333,18 @@ void watched(void* userdata, const rsx_native_handoff_ring_event*, int32_t statu
         default: count(stats.watch_other); break;
         }
     }
+#if MAG_MAIN_PACKET
+    // The boundary is read on every arrival, with or without a packet: it is the
+    // next update's prediction.
+    uint32_t values[kBoundaryCapacity]{};
+    const uint32_t read = status == RSX_NATIVE_WATCH_ARRIVED && slot ? observe_boundary(slot->vm, values) : 0;
+#endif
     if (!slot || !claim(*slot)) return;
 #if MAG_MAIN_PACKET
-    // Only an arrived report may commit.
+    // Only an arrived report whose boundary confirms the prediction may commit.
     if (status == RSX_NATIVE_WATCH_ARRIVED && slot->packet.load(std::memory_order_acquire)) {
-        commit_position(*slot);
+        if (confirm_inherited(*slot, values, read)) commit_position(*slot);
+        else decline_position(*slot);
         return;
     }
 #endif
@@ -314,6 +395,14 @@ uint64_t prepare_packet(ppu_context* ctx, uint64_t vm, uint64_t source, uint32_t
     }
     input.execution_update = 0;
     input.publication = source;
+    // The predicted inherited state: the boundary the last arrival read.
+    uint32_t predicted[kBoundaryCapacity]{};
+    input.inherited_count = predict_boundary(vm, predicted);
+    input.inherited = input.inherited_count ? predicted : nullptr;
+    {
+        std::lock_guard lock(mutex);
+        count(input.inherited_count ? stats.predictions_given : stats.predictions_missing);
+    }
     MagRenderV212MainResult result{};
     uint32_t code = mag_render_adapter_v212_main_prepare(&input, read_guest, nullptr, &result);
     uint64_t packet = code ? 0 : result.handle;
@@ -407,6 +496,7 @@ bool own(ppu_context* ctx, uint32_t job, uint32_t user, const uint8_t (&block)[0
         return decline(stats.slots);
     }
     slot->packet.store(packet, std::memory_order_release);
+    slot->vm = vm;
     MagRenderTerminalBinding binding{};
     binding.vm_identity = vm;
     binding.source_observation = source;

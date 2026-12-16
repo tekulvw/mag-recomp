@@ -2,8 +2,9 @@
 
 **Status: design. Stage 1 has a lab arm that leaves Main's flush job unkicked and draws an empty
 Main ([../retail-v2.12.md](../retail-v2.12.md#main-submission-lab-arm)), and a packet arm that plans
-Main's packet from the copied 2.12 window and commits it on arrival
-([../retail-v2.12.md](../retail-v2.12.md#packet-arm)); its window still declines on 2.12.** This note is how the frontend takes over the frame's rendering in a
+Main's packet from the copied 2.12 window with a predicted inherited state, and commits it on an
+arrival whose boundary confirms the prediction ([../retail-v2.12.md](../retail-v2.12.md#packet-arm));
+its window still declines on 2.12.** This note is how the frontend takes over the frame's rendering in a
 running game on **retail 2.12**. It starts with Main and DepthNormal and works towards the whole
 frame. It is written from:
 - the public behaviour specifications ([../behavior/](../behavior/README.md));
@@ -173,6 +174,29 @@ The terminal (`crates/mag-render-adapter-scene/src/v212_stream_terminal.rs`) and
 I/O (`src/render_adapter/mag_render_terminal_io.cpp`, host table version 2) use the watch. Main's
 v1.0 terminal keeps the arm. No runtime change is needed.
 
+### The inherited state: planned early, checked at the boundary
+
+The packet starts from the pipeline state and texture units in force where the run's stream
+begins, which the writers before it leave behind. At the submission that state does not exist yet:
+the command consumer reaches the boundary later. Two ways were weighed:
+
+- (a) read the state at the boundary, in the *arrived* report, and plan there. The plan would run
+  on the command consumer, which must not wait, so it would have to be cheap or prepared.
+- (b) plan at the submission with a predicted state, and at the boundary only check the
+  prediction, declining the position on any difference.
+
+The arm does (b). The runtime exposes what (b) needs: a bounded register snapshot
+(`rsx_draw_engine_native_registers`, at most 256 registers, no mutation, allocation or wait) for a
+caller that holds the serialized consumer, which the *arrived* report does. The runtime takes its
+own dispatch-target snapshot at the same point and in the same way. The prediction is the
+boundary the previous update's arrival read in the same VM; the check compares the decoded pipeline
+state and texture units with the ones the plan used. The first owned update of a VM has no
+prediction and is declined. Every arrival reads the boundary, with or without a packet, so the lab
+counts how often the prediction would have held before any packet is prepared
+([../retail-v2.12.md](../retail-v2.12.md#the-inherited-state)). If the boundary state turns out not
+to repeat, the prediction needs another source (for example the final state of the writers before
+Main); the check itself stays.
+
 ## Completion and waits
 
 A skipped job never reaches the job manager. So no ticket is taken for it, no lane counter advances,
@@ -242,8 +266,14 @@ A stage becomes a lab default only after its exit holds, and a player default on
 3. **Main window from the copy.** The `MainWindow` of `main_packet` over the copied sources. The
    copy, the cohort from the root input and the window with its unestablished inputs as named
    declines are in `v212_main_window.rs` ([../retail-v2.12.md](../retail-v2.12.md#the-212-main-window)).
-   Still needed:
-   - Main's sort completion at the submission, the setup record and the inherited state;
+   The setup is read from the copy ([../retail-v2.12.md](../retail-v2.12.md#mains-setup-on-212)),
+   and the inherited state is predicted and checked at the boundary ("The inherited state: planned
+   early, checked at the boundary"). Still needed:
+   - Main's sort completion at the submission;
+   - the 2.12 offsets of the pass-record fields the planner reads (it reads v1.0's, some of which
+     are inside the 2.12 setup-reference table; the window declines with `PassLayoutUnqualified`);
+   - the end-of-Main and restore setup-bank calls in the 2.12 terminal, or evidence that a native
+     Main does not need them;
    - texture bindings and the attribute-6 source, whose guest location still needs a specification
      ([behavior-integration.md](../behavior-integration.md));
    - producer inputs read through the 2.12 TOC and renderer layouts;
@@ -283,6 +313,12 @@ A stage becomes a lab default only after its exit holds, and a player default on
   runs go Depth, Other, Shadow cascade 0, Shadow cascade 1, Main, each with its own fence slot. The
   seam trace adds that fence slots are given out in submission order, so Main's slot is not fixed
   (5 in the recorded updates, 4 in traced updates without Other, 0 when Main runs alone).
+- **Main's setup record. Answered from the lift and the recordings.** The flag fields are in the
+  user block and the seventeen setup-bank references in the pass record, in v1.0's slot order
+  ([../retail-v2.12.md](../retail-v2.12.md#mains-setup-on-212)). Still open: what each bank holds,
+  which job recordings cannot show.
+- **The state at Main's boundary.** Whether it repeats from update to update, which the
+  prediction relies on: the packet arm's `boundary_compare` counter answers it in a lab run.
 - **Where a run's cursor and epoch come from.** Partly answered. The seam trace's submission records
   show the PPU side filling the cursor and setting the run's own fence slot to its start offset ORed
   with 1 before the submission returns, and every earlier slot already done

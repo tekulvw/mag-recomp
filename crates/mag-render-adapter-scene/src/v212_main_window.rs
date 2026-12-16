@@ -9,10 +9,14 @@
 //!    submission is held, and every byte the window reads comes out of it.
 //! 2. [`copy_cohort`]: the run's cohort, from its root input, its cohort input record, its pass
 //!    record and the cohort marker block, into an [`OwnedVisibilityCohort`].
-//! 3. [`main_window`]: a [`MainWindow`] over the copy. Inputs whose 2.12 location is not
+//! 3. [`copy_setup`]: Main's setup sources, from the user block and the pass record
+//!    (`setup::V212MainSetup`), qualified for the planner or declined by name.
+//! 4. [`main_window`]: a [`MainWindow`] over the copy. Inputs whose 2.12 location is not
 //!    established are explicit ([`V212FrameInputs`]); while one is absent the window declines
-//!    with a named reason instead of guessing a v1.0 location.
-//! 4. [`build_v212_main`]: the three steps, then `main_packet::build_main_packet`, and the
+//!    with a named reason instead of guessing a v1.0 location. The inherited state is a
+//!    prediction ([`V212FrameInputs::inherited`]) that the host verifies at the boundary
+//!    ([`verify_inherited`]) before it commits the packet.
+//! 5. [`build_v212_main`]: the four steps, then `main_packet::build_main_packet`, and the
 //!    surfaces the packet imports ([`V212Targets`]). A cohort copied before Main's sort jobs are
 //!    known to have completed is checked and then declined
 //!    ([`V212MainSubmission::sort_complete`]).
@@ -31,14 +35,16 @@ use mag_render_behavior::producers::{RETAIL_V212, RendererObject};
 use mag_render_behavior::program_compilation::{ProgramCompiler, ProgramTranslator};
 use mag_render_behavior::rsx_location::RsxAddressMap;
 use mag_render_behavior::scene_plan::SourceIdentity;
-use mag_render_behavior::setup::PipelineState;
+use mag_render_behavior::setup::{
+    InheritedMainState, MainSetupRecord, SnapshotError, V212MainSetup, decode_inherited_snapshot,
+    v212 as setup_v212,
+};
 use mag_render_behavior::surfaces::SelectedSurface;
-use mag_render_behavior::texture::TextureUnitRecord;
 use mag_render_behavior_glue::abi::SceneBuilder;
 use mag_render_behavior_glue::deformation::DeformationStore;
 use mag_render_behavior_glue::main_packet::{
-    ItemTextureSources, MainBudgets, MainDeclineReason, MainTargets, MainWindow, TextureRequest,
-    build_main_packet,
+    ItemTextureSources, MainBudgets, MainDeclineReason, MainSetupSource, MainTargets, MainWindow,
+    TextureRequest, build_main_packet,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -86,6 +92,11 @@ pub mod layout {
     /// Bytes of an item record and of a transform.
     pub const ITEM_BYTES: u32 = 32;
     pub const TRANSFORM_BYTES: u32 = 112;
+    /// Main's setup sources (`setup::v212`): the user block's first bytes, and the pass
+    /// record's table of setup-bank references.
+    pub const SETUP_USER_BYTES: u32 = mag_render_behavior::setup::v212::USER_BYTES as u32;
+    pub const PASS_SETUP_REFERENCES: u32 = mag_render_behavior::setup::v212::PASS_REFERENCES;
+    pub const SETUP_REFERENCE_BYTES: u32 = 4 * mag_render_behavior::setup::v212::REFERENCES as u32;
 }
 
 use layout as L;
@@ -122,17 +133,22 @@ pub enum V212MainDeclineReason {
     CopyBudget,
     /// Main's sort jobs are not known to have completed, so the copied lists may be torn.
     SortUnconfirmed,
-    /// The 2.12 location of Main's setup record is not established.
+    /// Main's 2.12 setup sources could not be read, or hold a value 2.12 was not observed with
+    /// (`setup::V212SetupError`).
     SetupRecordUnqualified,
     /// No TOC was given for the producer inputs. (Their 2.12 layout itself is established:
     /// `producers::RETAIL_V212`.)
     ProducerLayoutUnqualified,
-    /// The pipeline state and texture units inherited at Main's position are not known.
+    /// No predicted state inherited at Main's position was given, or it does not decode.
     InheritedStateUnavailable,
     /// The packet's imports are inconsistent with its images.
     Imports,
     /// `build_main_packet` declined; [`V212MainDecline::packet`] says why.
     Packet,
+    /// The planner reads pass-record fields at their v1.0 offsets, and their 2.12 offsets are not
+    /// established. Several v1.0 offsets it reads (`+0x220`, `+0x22C`, `+0x230`, `+0x238`) lie
+    /// inside the 2.12 setup-reference table.
+    PassLayoutUnqualified,
 }
 
 impl V212MainDeclineReason {
@@ -156,6 +172,7 @@ impl V212MainDeclineReason {
             Self::InheritedStateUnavailable => 14,
             Self::Imports => 15,
             Self::Packet => 16,
+            Self::PassLayoutUnqualified => 17,
         }
     }
 }
@@ -633,17 +650,53 @@ fn cohort_error(error: CohortError) -> V212MainDecline {
 
 // --- The window -------------------------------------------------------------------------------
 
+/// Main's setup sources from the copy: the user block's first bytes and the pass record's
+/// reference table (`setup::V212MainSetup`), and the planner's record once each value is one
+/// 2.12 was observed with. Declines with [`V212MainDeclineReason::SetupRecordUnqualified`].
+pub fn copy_setup(
+    copy: &HeldCopy<'_>,
+    submission: &V212MainSubmission,
+    cohort: &V212MainCohort,
+) -> Result<(V212MainSetup, MainSetupRecord), V212MainDecline> {
+    let user = read(
+        copy,
+        submission.user_block,
+        L::SETUP_USER_BYTES,
+        D::SetupRecordUnqualified,
+    )?;
+    let at = add(
+        cohort.pass,
+        u64::from(L::PASS_SETUP_REFERENCES),
+        D::SetupRecordUnqualified,
+    )?;
+    let references = read(
+        copy,
+        at,
+        L::SETUP_REFERENCE_BYTES,
+        D::SetupRecordUnqualified,
+    )?;
+    let setup = V212MainSetup::decode(&user, &references)
+        .map_err(|error| decline(D::SetupRecordUnqualified, error))?;
+    let record = setup
+        .record()
+        .map_err(|error| decline(D::SetupRecordUnqualified, error))?;
+    Ok((setup, record))
+}
+
 /// The inputs of a [`MainWindow`] that are not read from the copy. Those whose 2.12 location is
-/// not established are options: the window declines while one is `None`.
+/// not established are options or flags: the window declines while one is absent.
 pub struct V212FrameInputs<'a> {
-    /// Main's setup record. Not established on 2.12: the v1.0 record is Main's user block, whose
-    /// 2.12 layout carries the ring fields instead.
-    pub setup_record: Option<u32>,
     /// The TOC the producer inputs are read from, with the 2.12 producer layout
     /// (`producers::RETAIL_V212`, whose `toc` is the executable's).
     pub toc: Option<u32>,
-    /// The pipeline state and texture units inherited at Main's position.
-    pub inherited: Option<(PipelineState, [TextureUnitRecord; 16])>,
+    /// The predicted state inherited at Main's position: the last boundary state the host
+    /// observed (`setup::decode_inherited_snapshot`). The packet is planned with it, and the host
+    /// verifies it at the boundary before the commit ([`verify_inherited`]).
+    pub inherited: Option<InheritedMainState>,
+    /// The planner's pass-record offsets are established for 2.12. Until they are, the host
+    /// passes `false` and the window declines with
+    /// [`V212MainDeclineReason::PassLayoutUnqualified`].
+    pub pass_layout_qualified: bool,
     pub address_map: &'a dyn RsxAddressMap,
     pub sample_grid: (u32, u32),
     pub target_index: u32,
@@ -653,41 +706,46 @@ pub struct V212FrameInputs<'a> {
     pub budgets: MainBudgets,
 }
 
-/// The Main window over `copy`, or the first input that is not established.
+/// The Main window over `copy` with the decoded `setup`, or the first input that is not
+/// established.
 pub fn main_window<'a>(
     copy: &'a HeldCopy<'_>,
     cohort: &'a V212MainCohort,
     identity: &V212MainIdentity,
+    setup: MainSetupRecord,
     inputs: &V212FrameInputs<'a>,
 ) -> Result<MainWindow<'a>, V212MainDecline> {
-    let setup_record = inputs.setup_record.ok_or_else(|| {
-        V212MainDecline::new(
-            D::SetupRecordUnqualified,
-            "the 2.12 location of Main's setup record is not established",
-        )
-    })?;
     let toc = inputs.toc.ok_or_else(|| {
         V212MainDecline::new(
             D::ProducerLayoutUnqualified,
             "no TOC was given for the producer inputs",
         )
     })?;
-    let (pipeline, units) = inputs.inherited.ok_or_else(|| {
+    let inherited = inputs.inherited.as_ref().ok_or_else(|| {
         V212MainDecline::new(
             D::InheritedStateUnavailable,
-            "the state inherited at Main's position is not known",
+            "no predicted state inherited at Main's position",
         )
     })?;
+    if !inputs.pass_layout_qualified {
+        return Err(V212MainDecline::new(
+            D::PassLayoutUnqualified,
+            "the planner's pass-record offsets are not established on 2.12",
+        ));
+    }
     Ok(MainWindow {
         memory: copy,
         toc,
         producer_layout: &RETAIL_V212,
         pass: cohort.pass,
-        setup_record,
+        setup: MainSetupSource::Decoded {
+            record: setup,
+            bounds_range: setup_v212::BOUNDS_RANGE,
+        },
         cohort: &cohort.cohort,
         source: identity.source(),
-        pipeline,
-        units,
+        pipeline: inherited.pipeline,
+        units: inherited.texture_units,
         address_map: inputs.address_map,
         sample_grid: inputs.sample_grid,
         target_index: inputs.target_index,
@@ -696,6 +754,43 @@ pub fn main_window<'a>(
         alpha_window_tail: inputs.alpha_window_tail,
         budgets: inputs.budgets,
     })
+}
+
+// --- The inherited state at the boundary ------------------------------------------------------
+
+/// Why an observed boundary state does not confirm a prediction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InheritedCheck {
+    /// The snapshot does not decode (`setup::SnapshotError`).
+    Unreadable(SnapshotError),
+    /// It decodes to another pipeline state or other texture units.
+    Mismatch,
+}
+
+/// Decodes a boundary snapshot given as values in `setup::inherited_snapshot_methods` order.
+pub fn decode_boundary(values: &[u32]) -> Result<InheritedMainState, SnapshotError> {
+    let methods = mag_render_behavior::setup::inherited_snapshot_methods();
+    if values.len() != methods.len() {
+        return Err(SnapshotError::Shape);
+    }
+    let pairs: Vec<(u32, u32)> = methods.into_iter().zip(values.iter().copied()).collect();
+    decode_inherited_snapshot(&pairs)
+}
+
+/// Checks the state observed at the boundary (`values`, as [`decode_boundary`] takes them)
+/// against the prediction a packet was planned with. The plan used the decoded pipeline state
+/// and the sixteen texture units, so those must be equal; the other snapshot words are not
+/// compared.
+pub fn verify_inherited(
+    predicted: &InheritedMainState,
+    values: &[u32],
+) -> Result<(), InheritedCheck> {
+    let observed = decode_boundary(values).map_err(InheritedCheck::Unreadable)?;
+    if observed.pipeline != predicted.pipeline || observed.texture_units != predicted.texture_units
+    {
+        return Err(InheritedCheck::Mismatch);
+    }
+    Ok(())
 }
 
 // --- Targets and imports ----------------------------------------------------------------------
@@ -770,6 +865,12 @@ pub struct V212MainPacket {
     pub items: usize,
     pub draws: u32,
     pub copied_bytes: u64,
+    /// The setup the packet was planned with, including the end-of-Main references a 2.12
+    /// terminal would have to call (`V212MainSetup::terminal_targets`).
+    pub setup: Option<V212MainSetup>,
+    /// The predicted inherited state the packet was planned with; the host verifies it at the
+    /// boundary ([`verify_inherited`]) before the commit.
+    pub inherited: Option<InheritedMainState>,
 }
 
 impl fmt::Debug for V212MainPacket {
@@ -781,7 +882,8 @@ impl fmt::Debug for V212MainPacket {
             .field("items", &self.items)
             .field("draws", &self.draws)
             .field("copied_bytes", &self.copied_bytes)
-            .finish()
+            .field("setup", &self.setup)
+            .finish_non_exhaustive()
     }
 }
 
@@ -829,7 +931,8 @@ pub fn build_v212_main<T: ProgramTranslator>(
                 "Main's sort jobs are not known to have completed",
             ));
         }
-        let window = main_window(&copy, &cohort, &submission.identity, inputs)?;
+        let (setup, record) = copy_setup(&copy, submission, &cohort)?;
+        let window = main_window(&copy, &cohort, &submission.identity, record, inputs)?;
         let packet = build_main_packet(&window, targets, compiler, store).map_err(|decline| {
             if copy.over_budget() {
                 V212MainDecline::new(D::CopyBudget, decline.to_string())
@@ -849,6 +952,8 @@ pub fn build_v212_main<T: ProgramTranslator>(
             imports,
             items: cohort.cohort.items().len(),
             copied_bytes: copy.copied_bytes(),
+            setup: Some(setup),
+            inherited: inputs.inherited.clone(),
         })
     })();
     copy.seal();

@@ -40,6 +40,7 @@ typedef struct rsx_native_handoff_ring_event rsx_native_handoff_ring_event;
 #define RSX_NATIVE_WATCH_SKIPPED (-4)
 #define RSX_NATIVE_WATCH_EXPIRED (-6)
 #define RSX_NATIVE_WATCH_VM_RETIRED (-7)
+int rsx_draw_engine_native_registers(const uint32_t* methods, uint32_t* values, uint32_t count);
 }
 '''
 HARNESS = r'''
@@ -171,11 +172,43 @@ static bool commit_calls_back = true;
 static MagRenderMainStatus commit_status = MagRenderMainStatus::Ok;
 static MagRenderV212MainInput last_main{};
 constexpr uint64_t HANDLE = 77;
+/* The boundary: three methods, the registers the runtime reports (or its status), the
+ * prediction each preparation was given, and the window's verdict on arrival. */
+static const uint32_t METHODS[3] = {0x304, 0xa6c, 0x1a00};
+static uint32_t registers[3] = {1, 0x203, 0x40};
+static int register_status = 0;
+static unsigned register_reads = 0;
+static std::vector<uint32_t> last_prediction;
+static uint32_t verify_code = 0;
+extern "C" int rsx_draw_engine_native_registers(const uint32_t* methods, uint32_t* values, uint32_t count) {
+    ++register_reads;
+    CHECK(count == 3 && std::memcmp(methods, METHODS, sizeof METHODS) == 0);
+    if (register_status) return register_status;
+    std::memcpy(values, registers, sizeof registers);
+    return 0;
+}
+extern "C" uint32_t mag_render_adapter_v212_inherited_methods(uint32_t* out, uint32_t capacity) {
+    CHECK(capacity >= 3);
+    std::memcpy(out, METHODS, sizeof METHODS);
+    return 3;
+}
+extern "C" uint32_t mag_render_adapter_v212_main_verify(uint64_t handle, const uint32_t* values, uint32_t count) {
+    calls.push_back("verify:" + std::to_string(handle));
+    CHECK(handle == HANDLE && count == 3 && std::memcmp(values, registers, sizeof registers) == 0);
+    return verify_code;
+}
+extern "C" uint32_t mag_render_adapter_v212_inherited_same(const uint32_t* previous, const uint32_t* current,
+                                                           uint32_t count) {
+    CHECK(count == 3);
+    return std::memcmp(previous, current, 3 * sizeof *current) ? MAG_RENDER_V212_MAIN_INHERITED_MISMATCH : 0;
+}
 extern "C" uint32_t mag_render_adapter_v212_main_prepare(const MagRenderV212MainInput* input,
                                                          MagRenderV212GuestRead read, void* userdata,
                                                          MagRenderV212MainResult* out) {
     calls.push_back("prepare");
     last_main = *input;
+    last_prediction.assign(input->inherited, input->inherited + input->inherited_count);
+    CHECK(!input->inherited == !input->inherited_count && !input->reserved);
     // The reader copies guest bytes and refuses outside the guest.
     uint8_t probe[4] = {};
     CHECK(read(userdata, USER + 4, 4, probe) == 0 && probe[1] == 0x12);
@@ -369,9 +402,13 @@ int main(int argc, char** argv) {
         CHECK(last_main.flags == 0 && last_main.vm == 9 && last_main.ppu_owner == 41);
         CHECK(last_main.invocation == last_binding.source_observation && last_main.publication == last_main.invocation);
         CHECK(last_main.pass_occurrence == 1);
-        // Reserved with its import, before the terminal; committed once on arrival.
+        // The first preparation has no prediction of the inherited state yet.
+        CHECK(!last_main.inherited && last_prediction.empty());
+        // Reserved with its import, before the terminal; committed once on arrival, after the
+        // boundary registers read there confirmed the prediction.
         CHECK(contains("reserve-imported") && !contains("reserve"));
         CHECK(occurrences("commit:77") == 1 && occurrences("owner-commit:31") == 1);
+        CHECK(occurrences("verify:77") == 1 && register_reads == 1);
         CHECK(!contains("decline:31") && !contains("release:77") && !contains("abandon:31"));
         CHECK(vm_read32(JOB + 0x288) == 0);
         // No replay: a later report finds the position resolved.
@@ -380,6 +417,46 @@ int main(int argc, char** argv) {
         const auto s = mag_render_main_submission_stats();
         CHECK(s.owned == 1 && s.commits == 1 && s.packets_prepared == 1 && s.packet_codes[0] == 1);
         CHECK(s.position_declines == 0 && s.packets_released == 0 && s.watch_arrived == 2);
+        // The late report reads the boundary too, but its position is gone: no VM, no comparison.
+        CHECK(s.boundary_snapshots == 2 && s.boundary_same == 0 && s.predictions_missing == 1);
+        CHECK(s.inherited_mismatch == 0 && s.inherited_unreadable == 0);
+    } else if (scenario == "packet-prediction") {
+        // The boundary an arrival reads is the next preparation's prediction.
+        build();
+        CHECK(armed_submit());
+        registers[1] = 0x201;
+        build();
+        CHECK(armed_submit());
+        CHECK(last_main.inherited_count == 3 && last_prediction == std::vector<uint32_t>({1, 0x203, 0x40}));
+        registers[1] = 0x203;
+        build();
+        CHECK(armed_submit());
+        CHECK(last_prediction == std::vector<uint32_t>({1, 0x201, 0x40}));
+        const auto s = mag_render_main_submission_stats();
+        CHECK(s.predictions_missing == 1 && s.predictions_given == 2 && s.boundary_snapshots == 3);
+        CHECK(s.boundary_same == 0 && s.boundary_changed == 2 && s.commits == 3);
+    } else if (scenario == "packet-inherited-mismatch") {
+        // A boundary that does not confirm the prediction declines the position and drops the packet.
+        build();
+        verify_code = MAG_RENDER_V212_MAIN_INHERITED_MISMATCH;
+        CHECK(armed_submit());
+        CHECK(occurrences("verify:77") == 1 && !contains("commit:77") && occurrences("decline:31") == 1);
+        CHECK(occurrences("release:77") == 1);
+        // A boundary that cannot be read cannot confirm anything: no verify, no commit, and no
+        // prediction for the next update.
+        build();
+        verify_code = 0;
+        register_status = -4;
+        CHECK(armed_submit());
+        CHECK(occurrences("verify:77") == 1 && !contains("commit:77") && occurrences("decline:31") == 2);
+        register_status = 0;
+        build();
+        CHECK(armed_submit());
+        CHECK(last_prediction == std::vector<uint32_t>({1, 0x203, 0x40}) && occurrences("commit:77") == 1);
+        const auto s = mag_render_main_submission_stats();
+        CHECK(s.inherited_mismatch == 1 && s.inherited_unreadable == 1 && s.commits == 1);
+        CHECK(s.boundary_snapshot_failed == 1 && s.boundary_snapshots == 2 && s.last_snapshot_status == 0);
+        CHECK(s.position_declines == 2 && s.packets_released == 2 && s.owned == 3);
     } else if (scenario == "packet-report-later") {
         build();
         report_before = 0;
@@ -544,7 +621,7 @@ class MainSubmission(unittest.TestCase):
         self.run_scenario('own', 'reserve-refused')
 
     def test_a_declined_window_keeps_every_owned_run_of_the_own_build(self):
-        # The packet build with every window declined (28: the setup record is not established)
+        # The packet build with every window declined (28: a setup 2.12 was not observed with)
         # behaves exactly as the empty-Main build.
         for name in ('switch-off', 'refusals', 'owned', 'report-later', 'declined', 'failed',
                      'failed-while-reported', 'failed-report-running', 'owner-refusals', 'reserve-refused'):
@@ -554,6 +631,10 @@ class MainSubmission(unittest.TestCase):
     def test_an_arrived_packet_is_committed_once(self):
         self.run_scenario('packet', 'packet-commit')
         self.run_scenario('packet', 'packet-report-later')
+
+    def test_the_inherited_state_is_predicted_and_confirmed_at_the_boundary(self):
+        self.run_scenario('packet', 'packet-prediction')
+        self.run_scenario('packet', 'packet-inherited-mismatch')
 
     def test_any_other_report_or_decline_leaves_the_empty_main(self):
         for name in ('packet-not-arrived', 'packet-declined', 'packet-import-refused', 'packet-commit-refused',
@@ -567,6 +648,8 @@ class MainSubmission(unittest.TestCase):
         self.assertTrue(packet and all(line.startswith('[mag-render-main-') for line in lines))
         self.assertIn('codes=28:1 reasons= last=28/0 items=6', packet[0])
         self.assertIn('codes=28:1,32:1 reasons=7:1 last=32/7', packet[-1])
+        # Every arrival read the boundary; the second preparation was given the first one's.
+        self.assertIn('boundary=2/0/0 boundary_compare=1/0/0 predictions=1/1 inherited=0/0', packet[-1])
         self.assertNotIn('[mag-render-main-packet]', self.run_scenario('own', 'owned', trace=True))
 
     @unittest.skipUnless((RUNTIME / 'libs/video/rsx_native_handoff.h').is_file(), 'needs a pinned runtime checkout')

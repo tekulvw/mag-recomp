@@ -261,6 +261,19 @@ where
     }
 }
 
+/// Where a window's Main setup record comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MainSetupSource {
+    /// Retail v1.0: the 160-byte record at this guest address, read from the window's memory.
+    Record(u32),
+    /// A record the caller decoded from its build's own sources (retail 2.12:
+    /// `setup::V212MainSetup`), with the depth-bounds range that build's group transitions use.
+    Decoded {
+        record: MainSetupRecord,
+        bounds_range: [u32; 2],
+    },
+}
+
 /// One owned Main source window.
 pub struct MainWindow<'a> {
     /// A view over the caller's owned copy of guest memory, never live memory (for example a
@@ -274,7 +287,7 @@ pub struct MainWindow<'a> {
     /// The Main pass object.
     pub pass: u32,
     /// The Main setup record (`material-setup.md`).
-    pub setup_record: u32,
+    pub setup: MainSetupSource,
     pub cohort: &'a OwnedVisibilityCohort,
     /// The window's identity; the packet's source.
     pub source: SourceIdentity,
@@ -831,13 +844,22 @@ pub fn build_main_packet<T: ProgramTranslator>(
         DEFAULT_READ_BUDGET,
     )
     .or_decline(R::ProducerInputs)?;
-    let setup = MainSetupRecord::decode(&read_exact(
-        memory,
-        window.setup_record,
-        SETUP_RECORD_BYTES,
-        R::SetupRecord,
-    )?)
-    .or_decline(R::SetupRecord)?;
+    let (setup, bounds_range) = match window.setup {
+        MainSetupSource::Record(address) => (
+            MainSetupRecord::decode(&read_exact(
+                memory,
+                address,
+                SETUP_RECORD_BYTES,
+                R::SetupRecord,
+            )?)
+            .or_decline(R::SetupRecord)?,
+            None,
+        ),
+        MainSetupSource::Decoded {
+            record,
+            bounds_range,
+        } => (record, Some(bounds_range)),
+    };
     let references = SetupReferences {
         lists_enabled: setup.lists_enabled,
         initial: setup.initial,
@@ -856,6 +878,7 @@ pub fn build_main_packet<T: ProgramTranslator>(
         group_fifteen: setup.group_fifteen,
         stencil_use: pass.word(0x114) >> 24 != 0,
         shader_packer: pass.word(0x220) != 0,
+        bounds_range,
     };
     let walk_transitions = TransitionSources {
         initial: [0; 3],
