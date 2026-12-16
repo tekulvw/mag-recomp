@@ -319,7 +319,7 @@ User block fields (offsets from the start of the user block, big-endian):
 | `+0x1C` | u32 | epoch: the ring generation in bits 30–31 | carried by every release before a wrap |
 | `+0x20` | u32 | address base: ring offsets are guest addresses minus this | every release and put value |
 | `+0x24` | u16 | writer slot: 0 in every run | the native ring writer's slot field |
-| `+0x26` | u16 | fence slot: the run's place among the update's writers, in submission order. In the recorded updates: Depth 0, Other 1, Shadow 2 and 3 (one per cascade), Main 5 (slot 4: another writer) | the run's only fence-table write; the order rule is from the seam trace ("Submission on 2.12") |
+| `+0x26` | u16 | fence slot: the run's place among the update's writers, handed out by the PPU in submission order. In the recorded updates: Depth 0, Other 1, Shadow 2 and 3 (one per cascade), Main 5 (slot 4: another writer). The seam trace also shows Main with slot 0 when it runs alone, and with slot 4 after Depth, both Shadow runs and one other writer | the run's only fence-table write; the order rule is from the seam trace ("Submission on 2.12") |
 | `+0x28` | u32 | address of the fence table (u32 entries; read as one 128-byte line) | read twice, written once |
 | `+0x30` | u16 | report index *A*: the run's last report goes to offset `16 × A` | Depth and Main; 48 of 48 runs each |
 | `+0x48` | u32 | Depth only: address of a 16-byte record that Depth updates first ("Other effects") | 48 of 48 runs |

@@ -7,8 +7,9 @@
  * retail 2.12 stream terminal (mag_render_terminal_io_run_v212, src/v212_stream_ffi.rs,
  * the ring watch).
  *
- * Not built by any target yet. A later change adds it to the adapter build behind
- * its own switches; until then nothing calls it, and every build is unchanged. */
+ * Built only by the retail 2.12 lab option MAG_RENDER_ADAPTER_MAIN_SUBMISSION,
+ * whose Main submission hook calls the 2.12 run in an ownership build
+ * (mag_render_main_submission.cpp). Every other build is unchanged. */
 #include <cstdint>
 struct ppu_context;
 struct rsx_native_handoff_ring_event;
@@ -180,6 +181,9 @@ MagRenderMainTerminalResult mag_render_terminal_io_run(const MagRenderTerminalBi
  * publish is cancelled before this returns. Cancelling fails only while its
  * report runs, which needs a put of this run past the header; that report's
  * decision stands (an owned run is never replayed). A published run's watch
- * belongs to the consumer. Declines while the adapter's master switch is off. */
+ * belongs to the consumer. *report_pending (optional) is set when a watch report
+ * is still to come or running: the run published, or the cancel was refused.
+ * Declines while the adapter's master switch is off. */
 MagRenderV212StreamResult mag_render_terminal_io_run_v212(const MagRenderTerminalBinding&,
-                                                          const MagRenderV212StreamInput&) noexcept;
+                                                          const MagRenderV212StreamInput&,
+                                                          bool* report_pending = nullptr) noexcept;

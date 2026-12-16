@@ -1,0 +1,338 @@
+/* Stage 1 of the Main cutover on retail 2.12, lab only (see the header).
+ *
+ * The decision runs on the PPU thread at the flush submission. In an ownership
+ * build the owned path reserves a position-only slot of Main's native worker,
+ * writes the run's stream terminal (an empty Main: no packet yet) and hands the
+ * position to the ring watch at the run's opening marker. The watch's report,
+ * on the command consumer, declines the position: its ticket completes with
+ * nothing drawn. Whoever resolves a position first (the report, or the PPU side
+ * of a run that did not publish) claims it, so it is released exactly once. */
+#include "mag_render_main_submission.h"
+#include "mag_render_adapter_switch.h"
+#include "mag_render_cohort_bridge.h"
+#include "mag_render_seam_trace.h"
+#include "mag_render_terminal_io.h"
+#include "libs/video/rsx_native_handoff.h"
+#include "ppu_recomp.h"
+#include <array>
+#include <atomic>
+#include <cinttypes>
+#include <cstdio>
+#include <cstdlib>
+#include <mutex>
+#if defined(MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN) && MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN
+#include "mag_render_main_owner.h"
+#endif
+extern "C" { extern uint32_t ppu_vm_size; extern uint8_t* vm_base; }
+#if defined(MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN) && MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN
+/* The game's single-job return, through its TOC-switching stub (job in r4). */
+void func_00B7F874(ppu_context*);
+#endif
+
+namespace {
+constexpr const MagRenderMainSubmissionSeams& seams = mag_render_main_submission_seams;
+
+std::mutex mutex;  // guards stats and the owner's lifetime
+MagRenderMainSubmissionStats stats{};
+std::atomic<uint64_t> reported_calls{};
+thread_local struct {
+    ppu_context* context;
+    unsigned depth;
+} arm{};
+
+void count(uint64_t& value) noexcept {
+    if (value != UINT64_MAX) ++value;
+}
+bool cutover() noexcept {
+    static const bool on = [] {
+        const char* value = std::getenv("MAG_RENDER_MAIN_CUTOVER");
+        return value && value[0] == '1' && !value[1];
+    }();
+    return on;
+}
+bool range(uint64_t address, uint64_t bytes) noexcept {
+    const uint64_t end = ppu_vm_size ? ppu_vm_size : (uint64_t(1) << 32);
+    return vm_base && address >= 0x10000 && address < end && bytes <= end - address;
+}
+/* Bounded counters under the seam trace: at powers of two of the calls, then
+ * every 4096th, at most 64 lines. */
+void trace_locked() noexcept {
+    if (!mag_render_seam_trace_enabled()) return;
+    const uint64_t calls = stats.calls;
+    if (!calls || ((calls & (calls - 1)) && calls % 4096)) return;
+    if (reported_calls.fetch_add(1, std::memory_order_relaxed) >= 64) return;
+    const auto& s = stats;
+    std::fprintf(stderr,
+                 "[mag-render-main-submission] arms=%" PRIu64 " calls=%" PRIu64 " cutover_off=%" PRIu64
+                 " not_armed=%" PRIu64 " toc=%" PRIu64 " job_range=%" PRIu64 " job_type=%" PRIu64 " not_main=%" PRIu64
+                 " user_range=%" PRIu64 " root_input=%" PRIu64 "/%u latched=%" PRIu64 " compiled_out=%" PRIu64
+                 " no_vm=%" PRIu64 " owner=%" PRIu64 "/%u reserve=%" PRIu64 " slots=%" PRIu64
+                 " terminal_declined=%" PRIu64 " terminal_waiting=%" PRIu64 " terminal_failed=%" PRIu64
+                 " detail=%u step=%u owned=%" PRIu64 " jobs_returned=%" PRIu64 " job_return_failed=%" PRIu64
+                 " watch=%" PRIu64 "/%" PRIu64 "/%" PRIu64 "/%" PRIu64 "/%" PRIu64 "/%" PRIu64
+                 " declines=%" PRIu64 "/%" PRIu64 " abandons=%" PRIu64 "/%" PRIu64 " session_latched=%u\n",
+                 s.arms, s.calls, s.cutover_off, s.not_armed, s.toc, s.job_range, s.job_type, s.not_main, s.user_range,
+                 s.root_input, s.last_root_refusal, s.latched, s.compiled_out, s.no_vm, s.owner, s.last_owner_status,
+                 s.reserve, s.slots, s.terminal_declined, s.terminal_waiting, s.terminal_failed, s.last_terminal_detail,
+                 s.last_terminal_step, s.owned, s.jobs_returned, s.job_return_failed, s.watch_arrived,
+                 s.watch_mismatch, s.watch_skipped, s.watch_expired, s.watch_vm_retired, s.watch_other,
+                 s.position_declines, s.position_decline_failed, s.position_abandons, s.position_abandon_failed,
+                 unsigned(s.session_latched));
+}
+bool decline(uint64_t& reason) noexcept {
+    std::lock_guard lock(mutex);
+    count(reason);
+    trace_locked();
+    return false;
+}
+
+#if defined(MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN) && MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN
+/* Returns the job's record to the pool as the game does for a job it no longer
+ * needs: its single-job return, reached through the stub the game calls, with
+ * the call's own return address. The registers it changes are the ones the
+ * submit call would have changed; the continuation reloads r2 itself. */
+bool return_job(ppu_context* ctx, uint32_t job) noexcept {
+    ctx->gpr[4] = job;
+    ctx->lr = seams.submit_lr;
+    func_00B7F874(ctx);
+    while (g_trampoline_fn) {
+        void (*next)(void*) = g_trampoline_fn;
+        g_trampoline_fn = nullptr;
+        next(ctx);
+    }
+    return vm_read32(job + seams.job_type_offset) == 0;
+}
+
+constexpr const MagRenderMainSubmissionStream& stream = mag_render_main_submission_stream;
+constexpr uint32_t kOwnerDraws = 4096;
+constexpr uint64_t kOwnerBytes = uint64_t(32) << 20;
+constexpr unsigned kOwnerAttempts = 8;
+constexpr uint32_t kReceiptPeriodUs = 2000;
+MagRenderMainOwner owner;
+uint64_t owner_vm{};
+unsigned owner_attempts{};
+std::atomic<uint64_t> observation{};
+
+/* One reserved position from reservation until it is released. Slots outlive
+ * every watch report (static storage). state: 0 free, 1 pending, 2 claimed. */
+struct Slot {
+    std::atomic<uint32_t> state{};
+    uint64_t ticket{};
+};
+std::array<Slot, 8> slots;
+
+Slot* take_slot(uint64_t ticket) noexcept {
+    for (Slot& slot : slots) {
+        uint32_t free = 0;
+        if (slot.state.compare_exchange_strong(free, 1, std::memory_order_acq_rel)) {
+            slot.ticket = ticket;
+            return &slot;
+        }
+    }
+    return nullptr;
+}
+bool claim(Slot& slot) noexcept {
+    uint32_t pending = 1;
+    return slot.state.compare_exchange_strong(pending, 2, std::memory_order_acq_rel);
+}
+void release(Slot& slot) noexcept {
+    slot.ticket = 0;
+    slot.state.store(0, std::memory_order_release);
+}
+/* The position's receipt was published with the stream: decline it (an empty
+ * Main draws nothing), whatever the watch reports. */
+void decline_position(Slot& slot) noexcept {
+    const MagRenderMainOutcome outcome = owner.decline(slot.ticket);
+    release(slot);
+    std::lock_guard lock(mutex);
+    count(outcome.status == MagRenderMainStatus::Ok ? stats.position_declines : stats.position_decline_failed);
+}
+/* A position whose run published nothing: release it unused. */
+void abandon_position(Slot& slot) noexcept {
+    const MagRenderMainOutcome outcome = owner.abandon(slot.ticket);
+    release(slot);
+    std::lock_guard lock(mutex);
+    count(outcome.status == MagRenderMainStatus::Ok ? stats.position_abandons : stats.position_abandon_failed);
+}
+/* The ring watch's report, on the command consumer. Never waits for the GPU. */
+void watched(void* userdata, const rsx_native_handoff_ring_event*, int32_t status) {
+    auto* slot = static_cast<Slot*>(userdata);
+    {
+        std::lock_guard lock(mutex);
+        switch (status) {
+        case RSX_NATIVE_WATCH_ARRIVED: count(stats.watch_arrived); break;
+        case RSX_NATIVE_WATCH_MISMATCH: count(stats.watch_mismatch); break;
+        case RSX_NATIVE_WATCH_SKIPPED: count(stats.watch_skipped); break;
+        case RSX_NATIVE_WATCH_EXPIRED: count(stats.watch_expired); break;
+        case RSX_NATIVE_WATCH_VM_RETIRED: count(stats.watch_vm_retired); break;
+        default: count(stats.watch_other); break;
+        }
+    }
+    if (slot && claim(*slot)) decline_position(*slot);
+}
+
+/* The worker owner for the cohort's VM lifetime, created on first use. Called
+ * with mutex held. */
+bool owner_ready_locked(uint64_t vm) noexcept {
+    if (owner_vm) return owner_vm == vm;
+    if (owner_attempts >= kOwnerAttempts) return false;
+    ++owner_attempts;
+    const MagRenderMainOutcome created = owner.create(vm, kOwnerDraws, kOwnerBytes);
+    stats.last_owner_status = uint32_t(created.status);
+    if (created.status != MagRenderMainStatus::Ok) return false;
+    owner_vm = vm;
+    (void)owner.start_receipt_thread(kReceiptPeriodUs);
+    return true;
+}
+
+/* The owned path. True: skip the submit (the job's record is returned). */
+bool own(ppu_context* ctx, uint32_t job, const uint8_t (&block)[0x50]) noexcept {
+    const uint64_t vm = mag_render_cohort_stats().vm;
+    {
+        std::lock_guard lock(mutex);
+        if (!vm) {
+            count(stats.no_vm);
+            trace_locked();
+            return false;
+        }
+        if (!owner_ready_locked(vm)) {
+            count(stats.owner);
+            trace_locked();
+            return false;
+        }
+    }
+    uint64_t ticket = 0;
+    const MagRenderMainOutcome reserved = owner.reserve(nullptr, 0, &ticket);
+    if (reserved.status != MagRenderMainStatus::Ok) {
+        std::lock_guard lock(mutex);
+        stats.last_owner_status = uint32_t(reserved.status);
+        count(stats.reserve);
+        trace_locked();
+        return false;
+    }
+    Slot* slot = take_slot(ticket);
+    if (!slot) {
+        (void)owner.abandon(ticket);
+        return decline(stats.slots);
+    }
+    MagRenderTerminalBinding binding{};
+    binding.vm_identity = vm;
+    binding.source_observation = observation.fetch_add(1, std::memory_order_relaxed) + 1;
+    binding.consume_userdata = slot;
+    binding.watched = watched;
+    MagRenderV212StreamInput input{};
+    input.abi_version = MAG_RENDER_V212_STREAM_INPUT_ABI;
+    input.struct_bytes = sizeof input;
+    input.kind = MAG_RENDER_V212_RUN_MAIN;
+    input.flags = MAG_RENDER_V212_FLAG_WATCH | MAG_RENDER_V212_FLAG_MAIN_COUNTERS;
+    for (unsigned i = 0; i < 0x50; ++i) input.user_block[i] = block[i];
+    input.chunk_limit = stream.chunk_limit;
+    input.wrap_threshold = stream.wrap_threshold;
+    input.state_limit = stream.state_limit;
+    input.max_flips = stream.max_flips;
+    for (unsigned i = 0; i < 4; ++i) input.main_counters[i] = stream.counters[i];
+    bool report_pending = false;
+    const MagRenderV212StreamResult result = mag_render_terminal_io_run_v212(binding, input, &report_pending);
+    {
+        std::lock_guard lock(mutex);
+        stats.last_terminal_detail = result.detail;
+        stats.last_terminal_step = result.step;
+    }
+    if (result.status == MAG_RENDER_TERMINAL_PUBLISHED) {
+        // The watch's report resolves the position from here on.
+        const bool returned = return_job(ctx, job);
+        std::lock_guard lock(mutex);
+        count(stats.owned);
+        count(returned ? stats.jobs_returned : stats.job_return_failed);
+        trace_locked();
+        return true;
+    }
+    // Unless a report is still running (its cancel was refused), no report can
+    // come: release the position unused. A running report claims it instead, so
+    // the slot is never reused under a report that could still touch it.
+    if (!report_pending && claim(*slot)) abandon_position(*slot);
+    if (result.status != MAG_RENDER_TERMINAL_FAILED)
+        return decline(result.status == MAG_RENDER_TERMINAL_WAITING ? stats.terminal_waiting
+                                                                     : stats.terminal_declined);
+    // A guest effect may have happened: never run the original after it.
+    const bool returned = return_job(ctx, job);
+    std::lock_guard lock(mutex);
+    count(stats.terminal_failed);
+    count(returned ? stats.jobs_returned : stats.job_return_failed);
+    stats.session_latched = true;
+    trace_locked();
+    return true;
+}
+#endif
+}  // namespace
+
+MagRenderMainSubmissionArm::MagRenderMainSubmissionArm(ppu_context* ctx) noexcept {
+    if (!ctx || !mag_render_hooks_enabled()) return;
+    if (ctx->lr != seams.main_phase_lr[0] && ctx->lr != seams.main_phase_lr[1]) return;
+    if (arm.depth && arm.context != ctx) return;
+    arm.context = ctx;
+    ++arm.depth;
+    armed_ = true;
+    std::lock_guard lock(mutex);
+    count(stats.arms);
+}
+
+MagRenderMainSubmissionArm::~MagRenderMainSubmissionArm() noexcept {
+    if (armed_ && !--arm.depth) arm.context = nullptr;
+}
+
+bool mag_render_main_submission(ppu_context* ctx) noexcept {
+    if (!ctx || !mag_render_hooks_enabled()) return false;
+    {
+        std::lock_guard lock(mutex);
+        count(stats.calls);
+        if (!cutover()) {
+            count(stats.cutover_off);
+            trace_locked();
+            return false;
+        }
+    }
+    if (!arm.depth || arm.context != ctx) return decline(stats.not_armed);
+    if (ctx->gpr[2] != seams.engine_toc) return decline(stats.toc);
+    const uint64_t job = uint32_t(ctx->gpr[4]);
+    if (ctx->gpr[4] != job || !range(job, seams.job_bytes)) return decline(stats.job_range);
+    const uint32_t type = vm_read32(job + seams.job_type_offset);
+    if (uint32_t(ctx->gpr[3]) != type) return decline(stats.job_type);
+    if (type != seams.main_flush_type) return decline(stats.not_main);
+    const uint32_t user = vm_read32(job + seams.job_user_offset);
+    if (!range(user, 0x50)) return decline(stats.user_range);
+    uint8_t block[0x50];
+    for (unsigned i = 0; i < 0x50; i += 4) {
+        const uint32_t word = vm_read32(user + i);
+        for (unsigned b = 0; b < 4; ++b) block[i + b] = uint8_t(word >> (24 - 8 * b));
+    }
+    // Main is told by its job type alone: the PPU hands fence slots out in
+    // submission order, so the root input's own slot is the one to use.
+    MagRenderV212RootInput root{};
+    const uint32_t refusal = mag_render_adapter_v212_root_input(MAG_RENDER_V212_RUN_MAIN, block, 0x50, &root);
+    if (refusal) {
+        {
+            std::lock_guard lock(mutex);
+            stats.last_root_refusal = refusal;
+        }
+        return decline(stats.root_input);
+    }
+    {
+        std::lock_guard lock(mutex);
+        if (stats.session_latched) {
+            count(stats.latched);
+            trace_locked();
+            return false;
+        }
+    }
+#if defined(MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN) && MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN
+    return own(ctx, uint32_t(job), block);
+#else
+    return decline(stats.compiled_out);
+#endif
+}
+
+MagRenderMainSubmissionStats mag_render_main_submission_stats() noexcept {
+    std::lock_guard lock(mutex);
+    return stats;
+}

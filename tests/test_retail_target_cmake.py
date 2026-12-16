@@ -55,6 +55,21 @@ class RetailTargetCmakeTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('MAG_RENDER_ADAPTER_UI_HANDOFF is not ported', result.stderr)
 
+    def test_the_main_submission_hook_is_a_v212_lab_option_only(self):
+        lab = ['-DMAG_V212_RENDER_ADAPTER_LAB=ON']
+        for switch in ('MAG_RENDER_ADAPTER_MAIN_SUBMISSION', 'MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN'):
+            with self.subTest(switch=switch):
+                result = self.configure_guard('retail-v2.12', experimental=True, extra=lab + [f'-D{switch}=ON'])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                result = self.configure_guard('retail-v2.12', experimental=True, extra=[f'-D{switch}=ON'])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f'{switch} applies only to retail-v2.12 with MAG_V212_RENDER_ADAPTER_LAB=ON',
+                              ' '.join(result.stderr.split()))
+                for target in (None, 'retail-v1.0'):
+                    result = self.configure_guard(target, extra=[f'-D{switch}=ON'])
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('applies only to retail-v2.12', result.stderr)
+
     def test_v212_render_adapter_lab_is_not_a_v1_option(self):
         for target in (None, 'retail-v1.0'):
             with self.subTest(target=target):

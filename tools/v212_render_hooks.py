@@ -16,6 +16,12 @@ qualification build only, and the record names each one that was applied. Seams
 with no 2.12 match yet are not installed at all (`UNQUALIFIED`). The UI handoff
 stage is not offered: its v1.0 stage is refused at configure time too.
 
+The `main-submission` stage has no v1.0 counterpart. It is the lab-only stage-1
+Main cutover (docs/render-frontend/design/main-cutover.md): an arm scope over the
+Main phase and, at the material flush submission, a guarded skip of the
+submit call that the adapter may take for Main's flush job. Its own guard and
+bridge header keep it inert unless that lab option is on.
+
 The base lift is left untouched and must be the complete, unprepared lift of the
 exact 2.12 engine by the pinned lifter. The output directory must be new. Its
 provenance.json keeps every base field, updates the hashes of the rewritten sources
@@ -256,7 +262,8 @@ class Cohort(Stage):
         '00B39E98': _pin('166ad2b41a8c420cde6fa1b0480c0f1888956b831f824fa3ecc1a068e4c90ae1', 4),
         '00B3A0E0': _pin('3e89ff7e97b8120a24b686a840e296930707a57ce2779d0eec4ea5cbde901fb2', 4),
     }
-    SHARED = {UPDATE}
+    # The Main phase is shared with the main-submission stage's arm scope.
+    SHARED = {UPDATE, '001B7518'}
     # Callees the scoped calls reach; verified, never changed.
     DEPENDENCIES = {
         '001AC834': _pin('23661a87d1c564c7d11e54d726069774fef8bda6e57ae2396ca7c16eae0aedfd', 0),
@@ -297,8 +304,65 @@ class Cohort(Stage):
         return [(self.FOG_SEAM, self.FOG_SEAM + common.guarded(self.GUARD, '        mag_render_cohort_fog_parameters(ctx);'))]
 
 
-STAGE_TYPES = {stage.NAME: stage for stage in (Configuration, ShadowView, UpdateLoop, Cohort)}
-REQUIRES = {'shadow-view': {'configuration'}, 'cohort': {'configuration', 'update-loop'}}
+class MainSubmission(Stage):
+    """Stage 1 of the Main cutover: Main's material flush job may be left unkicked (lab only).
+
+    Seam facts (2.12 lift, in our words):
+    - The flush chunk 0x001AC8C4 ends by submitting the job it built through the
+      TOC-switching stub 0x00B7F864 (to the submit entry 0x00B38964), with the job's
+      type record in r3, the job in r4 and 5 in r5; the call returns to 0x001AD8BC.
+    - The submit only pushes the job to the job queue and stores the queue's ticket
+      in the job (+0x2A0, +0x2A4). Its caller reads no register the call sets: at
+      0x001AD8BC it reloads r2 from its frame's TOC slot (which the previous stub call
+      in the chunk filled with the same TOC), overwrites r3 and goes on to the
+      chunk's epilogue. So the continuation of a skipped call is the return address
+      itself. The lift has no label there, so the stage adds its own guarded label.
+    - A job that is never pushed is never waited for by ticket, but the per-type
+      reaps (0x00B39E98) collect every allocated job of a type and wait on its
+      ticket. The adapter therefore returns a skipped job's record at once through
+      the game's single-job return (stub 0x00B7F874 to 0x00B3A0E0, job in r4).
+    """
+
+    NAME = 'main-submission'
+    GUARD = 'defined(MAG_RENDER_ADAPTER_MAIN_SUBMISSION) && MAG_RENDER_ADAPTER_MAIN_SUBMISSION'
+    INCLUDE = '#if ' + GUARD + '\n#include "mag_render_main_submission.h"\n#endif\n'
+    FLUSH = '001AC8C4'
+    SUBMIT = '        ctx->lr = 0x001AD8BC; func_00B7F864(ctx); DRAIN_TRAMPOLINE(ctx);\n'
+    CONTINUATION = 'mag_render_main_submission_001AD8BC'
+    # The arm scope: the Main phase's entry. Its only callers are the calls returning to
+    # 0x001B7D74 and 0x001B7E68 (the trace sees only the first); the bridge checks the
+    # return address, so the scope is the Main phase call. An entry scope leaves the
+    # cohort stage's wrappers of those calls untouched.
+    MAIN_PHASE = '001B7518'
+    PINS = {
+        FLUSH: Cohort.DEPENDENCIES[FLUSH],
+        MAIN_PHASE: Cohort.PINS[MAIN_PHASE],
+    }
+    SHARED = {MAIN_PHASE}
+    # The submit stub the hook may skip, and the single-job return stub the bridge calls.
+    DEPENDENCIES = {
+        '00B7F864': _pin('312862323b03c34cb0ad9b572f9a7f1f17bbdd0cf409eee9f255df937bd6d33d', 4),
+        '00B7F874': _pin('0b9c25420ef0289a1a4b7130ec07f60ca8e04e6838a2ba18a69e70800448a1e8', 4),
+    }
+
+    def entry_patches(self, name):
+        if name != self.MAIN_PHASE:
+            return []
+        entry = common.signature(name)
+        return [(entry, entry + common.guarded(
+            self.GUARD, '        MagRenderMainSubmissionArm mag_render_main_submission_arm(ctx);'))]
+
+    def point_patches(self, name):
+        if name != self.FLUSH:
+            return []
+        skip = f'        if (mag_render_main_submission(ctx)) goto {self.CONTINUATION};'
+        return [(self.SUBMIT, common.guarded(self.GUARD, skip) + self.SUBMIT
+                 + common.guarded(self.GUARD, f'{self.CONTINUATION}:;'))]
+
+
+STAGE_TYPES = {stage.NAME: stage for stage in (Configuration, ShadowView, UpdateLoop, Cohort, MainSubmission)}
+REQUIRES = {'shadow-view': {'configuration'}, 'cohort': {'configuration', 'update-loop'},
+            'main-submission': {'configuration', 'update-loop', 'cohort'}}
 
 
 def select(names, candidates=False):
@@ -310,7 +374,18 @@ def select(names, candidates=False):
         missing = REQUIRES.get(name, set()) - set(names)
         if missing:
             raise HookError(f'stage {name} requires {", ".join(sorted(missing))}')
-    return [stage(candidates) for name, stage in STAGE_TYPES.items() if name in names]
+    chosen = [stage(candidates) for name, stage in STAGE_TYPES.items() if name in names]
+    # A dependency that another chosen stage instruments is verified by that stage's
+    # pin, which must be the same; the dependent stage then leaves it to that stage.
+    owners = {name: stage for stage in chosen for name in stage.PINS}
+    for stage in chosen:
+        taken = {name for name in stage.DEPENDENCIES if name in owners}
+        for name in taken:
+            if owners[name].PINS[name] != stage.DEPENDENCIES[name]:
+                raise HookError(f'{stage.NAME} dependency {name} is pinned differently by {owners[name].NAME}')
+        if taken:
+            stage.DEPENDENCIES = {name: pin for name, pin in stage.DEPENDENCIES.items() if name not in taken}
+    return chosen
 
 
 def check_tables(stages):

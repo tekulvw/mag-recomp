@@ -27,6 +27,12 @@ endfunction()
 if(MAG_V212_RENDER_ADAPTER_LAB AND NOT MAG_RETAIL_TARGET STREQUAL "retail-v2.12")
     message(FATAL_ERROR "MAG_V212_RENDER_ADAPTER_LAB applies only to MAG_RETAIL_TARGET=retail-v2.12")
 endif()
+# The stage-1 Main submission hook is a 2.12 lab seam (tools/v212_render_hooks.py, main-submission).
+foreach(_switch MAG_RENDER_ADAPTER_MAIN_SUBMISSION MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN)
+    if(${_switch} AND NOT MAG_V212_RENDER_ADAPTER_LAB)
+        message(FATAL_ERROR "${_switch} applies only to retail-v2.12 with MAG_V212_RENDER_ADAPTER_LAB=ON")
+    endif()
+endforeach()
 if(MAG_RETAIL_TARGET STREQUAL "retail-v2.12")
     if(NOT MAG_V212_EXPERIMENTAL_BUILD)
         message(FATAL_ERROR
