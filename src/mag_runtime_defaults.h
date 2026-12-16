@@ -289,8 +289,10 @@ inline int mag_apply_runtime_defaults()
 #endif
 #if defined(MAG_RETAIL_V212)
              // Retail 2.12 only: every entitlement and upgrade license the game asks
-             // about by ID is owned (fork #207; docs/retail-v2.12-branch.md,
-             // "Entitlements"). Not a performance switch; v1.0 builds never set it.
+             // about by NP ID is owned (fork #207). Add-on packs are not among them:
+             // the game checks each pack's licence file, so a pack that is not
+             // installed stays unowned (docs/retail-v2.12-branch.md, "Entitlements").
+             // Not a performance switch; v1.0 builds never set it.
              Setting{"PS3RECOMP_NP_ENTITLEMENTS", "*"},
 #endif
          }) {

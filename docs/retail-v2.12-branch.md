@@ -403,53 +403,81 @@ the launcher's in-memory identity is not transferred implicitly.
 
 ## Entitlements
 
-Retail 2.12 treats all content as owned. The game decides ownership in two
-places, and each place has its own switch.
+Retail 2.12 grants an add-on pack only to a player who has it installed. The
+game gates each pack's mode by itself, as it did on the PS3.
 
-- **The engine's ownership checks: the settings.** These checks decide which
-  unlock products (DLC gear and similar) a player owns. They depend on
-  `MAGClientNetConfig.CheckEntitlements`.
-  - The retail root settings set it to `true`. With it on, the engine asks NP
-    DRM about each product's license EDAT and upgrade license.
-  - With it `false`, every one of those checks reports "owned". The DLC EDATs
-    are license tokens, not content, so no additional files are loaded.
-  - Every authored 2.12 override must therefore end with
-    `MAGClientNetConfig.CheckEntitlements = false`.
-    `tools/v212_boot_probe.parse_literal_settings` refuses settings that leave
-    it out or set it otherwise, so a prepared runtime without the grant fails
-    validation before launch.
-  - `tools/v212_settings_author.py` adds the grant to a prepared override, as
-    one literal line. Its receipt is chained to the prior one.
-    `tools/v212_news_bootstrap.py` pins the resulting identities as its prior
-    settings.
-- **NP queries the settings do not cover: the runtime.**
-  `PS3RECOMP_NP_ENTITLEMENTS=*` is a compiled runtime default for 2.12 builds
-  only ([ps3recomp-flags.md](ps3recomp-flags.md)). The runtime reports any
-  entitlement or upgrade license asked about by ID as owned (fork #207).
-  - An owned entitlement is non-consumable and has nothing left to consume, so
-    the engine's consumable products never start a consumption ticket.
-  - `*` lists no entitlement IDs. Consumables stay unowned until the server
-    economy is ready and their IDs are listed explicitly.
+| Pack | Content ID | Licence file the game checks | Game type ID |
+|---|---|---|---|
+| Interdiction | `UP9000-BCUS98110_00-MAGPOWERPACK0001` | `/dev_hdd0/game/BCUS98110/USRDIR/edat/power_pack_1.edat` | 3 |
+| Escalation | `UP9000-BCUS98110_00-MAGPOWERPACK0002` | `/dev_hdd0/game/BCUS98110/USRDIR/edat/power_pack_2.edat` | 1 |
 
-The settings and the runtime grant change nothing else:
-- the store and purchase flows stay explicitly unsupported;
-- DRM checks on real files answer for the file;
-- `UnlockAllItems` keeps its retail value. It is a local-host debug switch that
-  unlocks every item, not an entitlement grant.
+### How the game decides
+- **Products.** The game's unlock table lists its add-on products by name:
+  `power_pack_1`, `power_pack_2`, `gear_pack_1`, `demo_mag_unlock` and
+  `mag_unlock`. Each pack product names the game type it unlocks.
+- **A licence file, not an NP entitlement ID.** At start the engine asks
+  `sceNpDrmIsAvailable2` about `edat/<product>.edat` for each product, and
+  records "owned" when the answer is `CELL_OK`. A pack's EDAT is a 320-byte
+  licence token, copied with the pack's maps.
+  - No NP entitlement ID is involved: no `sceNpManagerGetEntitlement*` or
+    `sceNpDrmVerifyUpgradeLicense*` query names a pack.
+  - `gear_pack_1.edat` comes with the base 2.12 update, so it stays owned.
+- **The switch.** `MAGClientNetConfig.CheckEntitlements` makes the engine use
+  those answers. With it `false`, every product reads as owned.
+  - The retail root settings set it to `true`.
+  - The player settings overlay (`src/player_server_overlay_portable.cpp`)
+    also writes `true` as its last line.
+  - Overlays from earlier versions wrote `false`. Their identity line was
+    `entitlement_policy=retail-v212-all-owned-v1`, so they are rebuilt.
+- **The runtime answers for the file** (fork
+  [#232](https://github.com/tekulvw/ps3recomp/pull/232)). An installed licence
+  answers `CELL_OK`. A missing one answers `CELL_ENOENT`, so the game sees the
+  pack as not owned. Each answer is logged as `available` or `not installed`.
+  A present licence is not verified, so an installed pack needs no console
+  licence (RIF or RAP).
 
-A prepared runtime from before this change needs its settings re-authored,
-followed by the news step:
+### What a player sees
+- **Pack installed:** the mode is offered and plays.
+- **Pack not installed:** the game treats the mode as not owned and locks it.
+  The engine's store and purchase flows stay explicitly unsupported.
+- **The server:** after NP sign-in the client sends its owned product indices
+  (message 0x0257). With this change they are true, so the server can refuse a
+  queue for a pack the player does not own.
 
-```sh
-python3 tools/v212_settings_author.py --prior-archive <before-news tpps.psarc.sdat> \
-    --prior-receipt <before-news prepared-settings-receipt.json> --output <fresh ignored dir A>
-python3 tools/v212_news_bootstrap.py --hdd-root <A>/hdd0 \
-    --settings-receipt <A>/prepared-settings-receipt.json --news-url <same 34-byte URL> \
-    --output <fresh ignored dir B>
-```
+### What each launch logs
+- `src/v212_addon_packs.h` reports what the game will see. Its list of packs
+  matches the installer's DLC profile (`profiles/retail-v2.12-dlc.json`), and
+  `tests/test_v212_addon_packs.py` checks that.
+- At start, both the launcher log and the engine log carry one line per pack,
+  then the granted set:
 
-Then install `<B>/hdd0/game/BCUS98110/USRDIR/tpps.psarc.sdat` into the
-disposable HDD, and use `<B>`'s settings and news receipts.
+  ```text
+  [mag-2.12] add-on Escalation (UP9000-BCUS98110_00-MAGPOWERPACK0002): not installed; no entitlement, so the game locks its mode
+  [mag-2.12] add-on entitlements granted: Interdiction
+  ```
+
+- A licence without all of its maps is reported as `INCOMPLETE`: the game would
+  offer the mode and then fail to load the map. Add the pack again with the
+  installer.
+
+### NP queries: the runtime grant
+`PS3RECOMP_NP_ENTITLEMENTS=*` stays a compiled runtime default for 2.12 builds
+only ([ps3recomp-flags.md](ps3recomp-flags.md)). It answers queries by NP ID,
+which the add-on packs never use:
+- upgrade licences: the demo-to-full-game unlock IDs;
+- entitlements by ID: an owned entitlement is non-consumable, with nothing left
+  to consume.
+
+`*` lists no IDs, so the engine's consumable products stay unowned until the
+server economy is ready. The store and purchase flows stay explicitly
+unsupported. `UnlockAllItems` keeps its retail value: it is a local-host debug
+switch that unlocks every item, not an entitlement grant.
+
+### Lab-prepared settings
+The private lab chain (`tools/v212_settings_author.py`, `tools/v212_boot_probe.py`)
+still writes and requires `CheckEntitlements = false` in its prepared settings
+archives, so lab runs keep every pack owned. The player path described above
+does not use those archives.
 
 ## Original movie playback
 

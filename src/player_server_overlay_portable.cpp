@@ -98,7 +98,8 @@ std::string identity(const fs::path &source, const mag::ServerChoice &choice, co
            "\nmember_sha256=" + member + "\nconnection_profile=" +
            (choice.np_ticket ? "portal-ticket-v1" : "community-no-ticket-v1") + "\n";
 #if defined(MAG_RETAIL_V212)
-    result += "entitlement_policy=retail-v212-all-owned-v1\n";
+    // An overlay written under the earlier all-owned policy is rebuilt.
+    result += "entitlement_policy=retail-v212-installed-packs-v1\n";
 #endif
     return result;
 }
@@ -176,8 +177,10 @@ std::string mag::server_override_text(const std::string &host, int tcp_port, int
     if (tcp_port) text += "MAGClientNetConfig.MAPSServerTCPPort = " + std::to_string(tcp_port) + "\n";
     if (udp_port) text += "MAGClientNetConfig.MAPSServerUDPPort = " + std::to_string(udp_port) + "\n";
 #if defined(MAG_RETAIL_V212)
-    // Engine unlock checks use this policy independently of the NP provider.
-    text += "MAGClientNetConfig.CheckEntitlements = false\n";
+    // The retail value: the engine asks about each add-on pack's licence file, so a pack that is
+    // not installed is not owned and its mode stays locked (docs/retail-v2.12-branch.md,
+    // "Entitlements"). It is written explicitly so the last word is always the retail check.
+    text += "MAGClientNetConfig.CheckEntitlements = true\n";
 #endif
     return text;
 }

@@ -63,27 +63,32 @@ class V212PlayerSettingsTests(unittest.TestCase):
         payload = psarc.parse((overlay / ARCHIVE).read_bytes())[2](1)
         self.assertTrue(payload.startswith(portable.RETAIL_LIKE))
         self.assertIn(b'MAPSServerAddr = "127.0.0.1"', payload)
-        # The 2.12 engine has its own ownership policy in addition to NP queries.
-        # This must be the final setting, matching the documented 2.12 grant.
-        self.assertTrue(payload.rstrip().endswith(b'MAGClientNetConfig.CheckEntitlements = false'))
+        # The 2.12 engine's own add-on checks keep their retail value as the final setting:
+        # a pack that is not installed is not owned (docs/retail-v2.12-branch.md, "Entitlements").
+        self.assertTrue(payload.rstrip().endswith(b'MAGClientNetConfig.CheckEntitlements = true'))
+        self.assertNotIn(b'CheckEntitlements = false', payload)
         self.assertEqual(archive.read_bytes(), original)
         self.assertEqual((disc / portable.ARCHIVE).read_bytes(), b'disc settings must stay unused')
         inode = (overlay / ARCHIVE).stat().st_ino
         self.assertEqual(prepare()['PS3_HDD0_OVERLAY'], str(overlay))
         self.assertEqual((overlay / ARCHIVE).stat().st_ino, inode)
 
-        # A previous same-server overlay without the engine grant must be rebuilt,
-        # even when its cached archive digest is internally consistent.
-        legacy_payload = payload.removesuffix(b'MAGClientNetConfig.CheckEntitlements = false\n')
+        # A same-server overlay from the earlier all-owned policy (CheckEntitlements = false)
+        # must be rebuilt, even when its cached archive digest is internally consistent.
+        legacy_payload = payload.removesuffix(b'MAGClientNetConfig.CheckEntitlements = true\n') + \
+            b'MAGClientNetConfig.CheckEntitlements = false\n'
         legacy_archive, _ = psarc.replace((overlay / ARCHIVE).read_bytes(), portable.MEMBER, legacy_payload)
         (overlay / ARCHIVE).write_bytes(legacy_archive)
         marker = owned / 'server-v212/server-overlay.txt'
         identity = marker.read_text().split('archive_sha256=', 1)[0]
-        identity = identity.replace('entitlement_policy=retail-v212-all-owned-v1\n', '')
+        self.assertIn('entitlement_policy=retail-v212-installed-packs-v1\n', identity)
+        identity = identity.replace('entitlement_policy=retail-v212-installed-packs-v1\n',
+                                    'entitlement_policy=retail-v212-all-owned-v1\n')
         marker.write_text(identity + 'archive_sha256=' + hashlib.sha256(legacy_archive).hexdigest() + '\n')
         prepare()
         restored = psarc.parse((overlay / ARCHIVE).read_bytes())[2](1)
-        self.assertTrue(restored.rstrip().endswith(b'MAGClientNetConfig.CheckEntitlements = false'))
+        self.assertTrue(restored.rstrip().endswith(b'MAGClientNetConfig.CheckEntitlements = true'))
+        self.assertNotIn(b'CheckEntitlements = false', restored)
         self.assertEqual(archive.read_bytes(), original)
 
         # A ticket-backed server uses the same HDD resource, with ticket policy retained

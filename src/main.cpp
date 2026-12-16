@@ -2,6 +2,7 @@
 #include "mag_window_title.h"
 #ifdef MAG_RETAIL_V212
 #include "v212_boot.h"
+#include "v212_addon_packs.h"
 #ifdef MAG_V212_GCM_REF_OBSERVER
 #include "v212_gcm_ref_observer.h"
 #endif
@@ -573,6 +574,10 @@ int main(int argc, char** argv)
         return 89;
     }
     snprintf(sfo, sizeof(sfo), "%s", mounts.paramsfo.c_str());
+    /* Which add-on packs the game will find owned: each one whose licence file is installed
+     * (src/v212_addon_packs.h). Logged so a launch shows its entitlements. */
+    for (const auto& line : mag::v212_addon_report(mag::v212_addon_status(mounts.hdd_root)))
+        fprintf(stderr, "[mag-2.12] %s\n", line.c_str());
 #else
     snprintf(sfo, sizeof(sfo), "%s/PS3_GAME/PARAM.SFO", ppu_vfs_root);
 #endif
