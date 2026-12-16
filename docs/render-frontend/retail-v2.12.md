@@ -122,7 +122,9 @@ writes a bounded record to stderr, at most 32 per role:
 
 At a submission a second line lists r14–r31. When each seam returns, an `exit` record gives r1 and r3
 as the call left them, and for a submission the job's type and ticket. The cap is 32 records per role,
-or 256 for submissions, allocations, barriers and joins. Roles are numbered as `MagRenderCohortRole` in
+or 256 for submissions, allocations, barriers and joins. After each submission a `submit-input` record
+lists the job's first 0x50 bytes of user block (the 2.12 root input) and its fence table, as they stand
+when the submission returns. That shows which fields the PPU fills before the job runs. Roles are numbered as `MagRenderCohortRole` in
 `src/render_adapter/mag_render_cohort_bridge.h`.
 
 The Shadow view helper records its entry registers (`shadow-helper lr=…`). On return it reports which

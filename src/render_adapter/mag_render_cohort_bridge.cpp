@@ -79,6 +79,17 @@ void seam_trace_exit(MagRenderCohortRole role,uint64_t caller,const ppu_context*
  if(submission){type=vm_read32(job+0x288);ticket=vm_read16(job+0x2a0);}
  std::fprintf(stderr,"[mag-render-seam] exit role=%u lr=0x%llx r1=0x%llx r3=0x%llx job=0x%llx type=0x%x ticket=%u\n",r,
   (unsigned long long)caller,(unsigned long long)c->gpr[1],(unsigned long long)c->gpr[3],(unsigned long long)(submission?job:0),type,ticket);
+ if(!submission)return;
+ // The job's user block as the submission left it (material-flush-job-v212.md, "The interface on
+ // 2.12": cursor +0x04, epoch +0x1C, fence slot +0x26, fence table +0x28) and the fence table, to
+ // show what the PPU has filled in before the job runs.
+ const uint32_t user=vm_read32(job+0x28c);
+ if(!range(user,0x50))return;
+ char line[768];int n=std::snprintf(line,sizeof line,"[mag-render-seam] submit-input job=0x%llx user=0x%x",(unsigned long long)job,user);
+ for(unsigned at=0;at<0x50&&n>0&&unsigned(n)<sizeof line;at+=4)n+=std::snprintf(line+n,sizeof line-n," %08x",vm_read32(uint64_t(user)+at));
+ const uint32_t fences=vm_read32(uint64_t(user)+0x28);
+ if(range(fences,64))for(unsigned i=0;i<16&&n>0&&unsigned(n)<sizeof line;++i)n+=std::snprintf(line+n,sizeof line-n,i?" %08x":" fences %08x",vm_read32(uint64_t(fences)+4*i));
+ std::fprintf(stderr,"%s\n",line);
 }
 void seam_trace_callee_saved(unsigned r,const ppu_context*c)noexcept{
  char line[512];int n=std::snprintf(line,sizeof line,"[mag-render-seam] role=%u lr=0x%llx callee-saved",r,(unsigned long long)c->lr);
