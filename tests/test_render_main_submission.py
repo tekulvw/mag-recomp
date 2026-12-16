@@ -57,7 +57,7 @@ HARNESS = r'''
 
 static uint8_t memory[0x40000];
 extern "C" { uint8_t* vm_base = memory; uint32_t ppu_vm_size = sizeof memory; }
-extern "C" thread_local void (*g_trampoline_fn)(void*) = nullptr;
+extern "C" { thread_local void (*g_trampoline_fn)(void*) = nullptr; }
 extern "C" uint32_t vm_read32(uint64_t a) {
     return uint32_t(memory[a]) << 24 | uint32_t(memory[a + 1]) << 16 | uint32_t(memory[a + 2]) << 8 | memory[a + 3];
 }

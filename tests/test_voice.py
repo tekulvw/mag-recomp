@@ -298,7 +298,7 @@ class VoiceBuildSwitch(unittest.TestCase):
         self.assertIn('mag_enable_player_settings(${PROJECT_NAME} "${PS3RECOMP_DIR}")', apple)
         self.assertNotIn('MAG_RETAIL_V212', apple)
         guard = (ROOT / 'cmake/MagRetailTarget.cmake').read_text()
-        rejected = guard[guard.index('set(_unported'):guard.index('foreach(_switch')]
+        rejected = guard[guard.index('set(_unported'):guard.index('foreach(_switch IN LISTS _unported')]
         self.assertNotIn('MAG_VOICE', rejected)
         self.assertNotIn('MAG_GAME_CONTROLS', rejected)
         self.assertIn('MAG_RENDER_ADAPTER', rejected)
