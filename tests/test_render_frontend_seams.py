@@ -86,7 +86,11 @@ class FrontendSeams(unittest.TestCase):
             self.assertNotEqual(V1[index], V212[index])
 
     def test_the_cohort_bridge_compiles_for_both_targets(self):
-        for target in ([], ['-DMAG_RETAIL_V212=1']):
+        # The last: a 2.12 packet build, where the Submit and Reset seams also feed the Main
+        # submission's sort confirmation.
+        for target in ([], ['-DMAG_RETAIL_V212=1'],
+                       ['-DMAG_RETAIL_V212=1', '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION=1',
+                        '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=1', '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET=1']):
             with self.subTest(target=target):
                 subprocess.run(['c++', '-std=c++20', '-fsyntax-only', f'-I{self.tmp}', f'-I{BRIDGES}',
                                 f'-I{ROOT / "src"}', '-DMAG_RENDER_ADAPTER_COHORT=1', *target,
