@@ -502,6 +502,146 @@ fn textured_draw_round_trips_through_the_validator() {
     assert!(validate(&bad).is_err());
 }
 
+/// A textured draw whose image is uploaded from synthetic guest memory by the texture upload
+/// cache (`texture-upload.md`), with a BC1 mip chain and an RGBA8 cube beside it.
+#[test]
+fn uploaded_texture_round_trips_through_the_validator() {
+    use mag_render_behavior::guest::SparseMemory;
+    use mag_render_behavior::rsx_location::FixedAddressMap;
+    use mag_render_behavior::texture_upload::swizzle;
+    use mag_render_behavior_glue::texture_upload::{TextureUploadCache, UploadLimits};
+
+    const LOCAL: u32 = 0x4000_0000;
+    let map = FixedAddressMap {
+        local: Some((LOCAL, 0x0100_0000)),
+        io_pages: Vec::new(),
+    };
+    let mut memory = SparseMemory::new();
+    let linear: Vec<u8> = (0..4u8)
+        .flat_map(|t| [255, t * 16, 255 - t, 0x80])
+        .collect();
+    memory.put(LOCAL + 0x1000, &swizzle(&linear, 2, 2, 4).unwrap());
+    memory.put(LOCAL + 0x2000, &[0x5a; 56]);
+    memory.put(LOCAL + 0x3000, &[0x33; 724]);
+    // Words as texture-unit-controls.md's vector 1, with border colour (bit 3) set.
+    let texture = [
+        0x1000,
+        0x0001_8529,
+        0x0003_0303,
+        0x8000_0000,
+        0xaae4,
+        0x0202_0000,
+        0x0002_0002,
+        0,
+    ];
+    let mut bc1 = texture;
+    bc1[0] = 0x2000;
+    bc1[1] = 0x0004_8629;
+    bc1[6] = 0x0008_0008;
+    let mut cube = texture;
+    cube[0] = 0x3000;
+    cube[1] = 0x0003_852d;
+    cube[6] = 0x0004_0004;
+    let mut cache = TextureUploadCache::new(UploadLimits::default());
+    let upload = |cache: &mut TextureUploadCache, words: &[u32; 8]| {
+        cache
+            .upload(words, &memory, &map, None)
+            .unwrap()
+            .image
+            .clone()
+    };
+    let uploaded = upload(&mut cache, &texture);
+    let bc1_image = upload(&mut cache, &bc1);
+    let cube_image = upload(&mut cache, &cube);
+
+    let mut builder = SceneBuilder::new(SOURCE);
+    let target = builder.add_image(OwnedImage::attachment(1, 64, 64));
+    builder.output_image = target;
+    let (pipeline, vertex_uniform, fragment_uniform) =
+        add_compiled(&mut builder, texture_fragment(), true);
+    let image = builder.add_image(uploaded);
+    let unit = TextureUnitRecord {
+        compact: Some(texture),
+        ..Default::default()
+    };
+    let DecodedUnit::Enabled(controls) = decode(&unit).unwrap() else {
+        panic!("enabled unit")
+    };
+    let view = builder.add_view(view_parameters(&controls).to_packet(image), DIMENSION_2D);
+    let sampler = builder.add_sampler(native_sampler(&controls).unwrap());
+    // Beside it, a BC1 chain and a cube, each with a full view.
+    let bc1_index = builder.add_image(bc1_image);
+    builder.add_view(
+        ImageView {
+            image: bc1_index,
+            base_mip: 0,
+            mip_count: 4,
+            base_layer: 0,
+            layer_count: 1,
+            remap: [2, 3, 4, 5],
+            reserved: 0,
+        },
+        DIMENSION_2D,
+    );
+    let cube_index = builder.add_image(cube_image);
+    builder.add_view(
+        ImageView {
+            image: cube_index,
+            base_mip: 0,
+            mip_count: 3,
+            base_layer: 0,
+            layer_count: 6,
+            remap: [2, 3, 4, 5],
+            reserved: 0,
+        },
+        DIMENSION_CUBE,
+    );
+    let vertices: Vec<u8> = POSITIONS
+        .iter()
+        .flatten()
+        .flat_map(|w| w.to_le_bytes())
+        .collect();
+    let vb = builder.add_buffer(OwnedBuffer::Bytes(vertices));
+    let ib = builder.add_buffer(OwnedBuffer::Bytes(ne_indices(&[0, 1, 2])));
+    let vu = builder.add_buffer(OwnedBuffer::Bytes(vertex_uniform.clone()));
+    let fu = builder.add_buffer(OwnedBuffer::Bytes(fragment_uniform.clone()));
+    let mut assembler = PacketAssembler::<OwnedDraw>::new();
+    assembler
+        .apply(PlanStep::OpenPass, &main_binding(target), Some(1))
+        .unwrap();
+    assembler
+        .apply(
+            PlanStep::Prepare { item: 0, group: 2 },
+            &main_binding(target),
+            Some(1),
+        )
+        .unwrap();
+    assembler
+        .add_draw(OwnedDraw {
+            source_item: 0,
+            source_partition: 0,
+            obligations: 0,
+            pipeline,
+            index_count: 3,
+            vertices: (vb, 0, 48),
+            indices: (ib, 0, 12),
+            buffers: vec![
+                (0, 0, vu, 0, vertex_uniform.len() as u64),
+                (1, 1, fu, 0, fragment_uniform.len() as u64),
+            ],
+            textures: vec![(1, 0, 0, view, sampler)],
+        })
+        .unwrap();
+    builder
+        .add_assembled(assembler, &[viewport(64, 64)])
+        .unwrap();
+    assert_eq!(validate(&builder), Ok(()));
+    // A subresource with a wrong row size is refused, so the shapes above were checked.
+    let mut bad = builder.clone();
+    bad.images[bc1_index as usize].subresources[1].row_bytes = 16;
+    assert!(validate(&bad).is_err());
+}
+
 /// A producer pass with a depth/stencil attachment and the stencil table.
 #[test]
 fn producer_stencil_pass_round_trips_through_the_validator() {
