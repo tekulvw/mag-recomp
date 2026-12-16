@@ -149,8 +149,16 @@ class ObserverTests(unittest.TestCase):
         docs=census.normalise(files,trigger='any')
         doc=docs['sab/synthetic_map/row-1_join_']
         self.assertTrue(doc['consistent'])
-        self.assertEqual(doc['families']['45']['rows'],[dict(slot=0,packed_id='0x2d800000',token='0x45000000'),
-            dict(slot=1,packed_id='0x2d800001',token='0x45000001')])
+        self.assertEqual(doc['families']['45']['rows'],[
+            dict(family=45,slot=0,packed_id='0x2d800000',token='0x45000000',allocation_ordinal=0),
+            dict(family=45,slot=1,packed_id='0x2d800001',token='0x45000001',allocation_ordinal=1)])
+        self.assertEqual(doc['families']['45']['kind'],'supply_point')
+        self.assertTrue(doc['families']['39']['allocation']['contiguous_from_zero'])
+        # Objective slots 0, 1 and 5 leave a hole: the order is not derivable from one snapshot.
+        self.assertEqual(doc['families']['13']['allocation']['order'],'not_derivable_from_one_snapshot')
+        self.assertEqual({r['allocation_ordinal'] for r in doc['families']['13']['rows']},{None})
+        self.assertIsNone(doc['row'])
+        self.assertIn('unknown map name form',doc['row_error'])
         self.assertEqual(doc['families']['13']['observations'],3)
 
     def test_raw_prefix_is_opt_in(self):
@@ -218,6 +226,32 @@ class NormaliserTests(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in out.iterdir()),['dom_x_r1.bindings.json','dom_x_r2.bindings.json'])
             with self.assertRaises(SystemExit),contextlib.redirect_stderr(io.StringIO()):
                 census.main([td,'--out',str(out)])
+
+    def test_labels_become_structured_rows(self):
+        self.assertEqual(census.parse_row('sab/mag_cosmodrome_final/mode0-attack1-defend2'),
+            dict(mode='sab',mode_enum=0,map='mag_cosmodrome_final',profile_id='mode0-attack1-defend2',
+                 attack_faction=1,attack_faction_name='Raven',defend_faction=2,defend_faction_name='SVER'))
+        row=census.parse_row('dom/mag_canal_final/mag_canal_final-Valor')
+        self.assertEqual((row['mode_enum'],row['attack_faction'],row['defend_faction']),(2,0,1))
+        row=census.parse_row('acq/mag_example_new_final/mode1-attack0-defend2')
+        self.assertEqual((row['attack_faction'],row['defend_faction']),(0,2))
+        for label in ('training','sab/mag_cosmodrome_final','sab/mag_cosmodrome_final/mode1-attack1-defend2',
+                'sab/mag_cosmodrome_final/mode0-attack1-defend0','sab/mag_cosmodrome_final/mode0-attack2-defend2',
+                'dom/mag_canal_final/mag_canal_final-Raven','dom/mag_canal_final/mag_baku_final-Valor',
+                'dom/mag_new_final/mag_new_final-Valor','esc/mag_cosmodrome_final/x','sab/Cosmodrome/mode0-attack1-defend2'):
+            with self.subTest(label=label),self.assertRaises(ValueError):census.parse_row(label)
+
+    def test_allocation_order_needs_a_contiguous_pool(self):
+        with tempfile.TemporaryDirectory() as td:
+            label='sab/mag_kennicott_final/mode0-attack2-defend0'
+            a=self.write(td,'pool-census-001.json',synthetic_snapshot(1,label,{0:0xa0,1:0xa1,2:0xa2},type_=39))
+            doc=census.normalise([a],families=(39,))[label]
+            family=doc['families']['39']
+            self.assertEqual(family['allocation']['order'],'ascending_slot')
+            self.assertEqual([(r['allocation_ordinal'],r['token']) for r in family['rows']],
+                [(0,'0x000000a0'),(1,'0x000000a1'),(2,'0x000000a2')])
+            self.assertEqual(doc['row']['defend_faction_name'],'Valor')
+            self.assertIn('ObjectCreationInfo',doc['token_semantics'])
 
     def test_inconsistent_snapshots_are_rejected(self):
         good=synthetic_snapshot(1,'l',{1:0x11})
