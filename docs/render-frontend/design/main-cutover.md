@@ -1,7 +1,9 @@
 # Owning the frame at the render submission
 
 **Status: design. Stage 1 has a lab arm that leaves Main's flush job unkicked and draws an empty
-Main ([../retail-v2.12.md](../retail-v2.12.md#main-submission-lab-arm)).** This note is how the frontend takes over the frame's rendering in a
+Main ([../retail-v2.12.md](../retail-v2.12.md#main-submission-lab-arm)), and a packet arm that plans
+Main's packet from the copied 2.12 window and commits it on arrival
+([../retail-v2.12.md](../retail-v2.12.md#packet-arm)); its window still declines on 2.12.** This note is how the frontend takes over the frame's rendering in a
 running game on **retail 2.12**. It starts with Main and DepthNormal and works towards the whole
 frame. It is written from:
 - the public behaviour specifications ([../behavior/](../behavior/README.md));

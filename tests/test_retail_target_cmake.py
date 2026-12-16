@@ -57,7 +57,8 @@ class RetailTargetCmakeTests(unittest.TestCase):
 
     def test_the_main_submission_hook_is_a_v212_lab_option_only(self):
         lab = ['-DMAG_V212_RENDER_ADAPTER_LAB=ON']
-        for switch in ('MAG_RENDER_ADAPTER_MAIN_SUBMISSION', 'MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN'):
+        for switch in ('MAG_RENDER_ADAPTER_MAIN_SUBMISSION', 'MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN',
+                       'MAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET'):
             with self.subTest(switch=switch):
                 result = self.configure_guard('retail-v2.12', experimental=True, extra=lab + [f'-D{switch}=ON'])
                 self.assertEqual(result.returncode, 0, result.stderr)

@@ -2,10 +2,11 @@
 
 `src/render_adapter/mag_render_main_submission.cpp` is compiled on its own against stand-ins for
 the lifted header, the runtime's hand-off header, the host terminal I/O, the adapter's root-input
-decode, the cohort bridge's statistics, Main's worker owner and the game's single-job return. Two
-binaries: one with ownership compiled out (it must not even reference the job return) and one with
-MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN. Each scenario runs in its own process, because the runtime
-switch MAG_RENDER_MAIN_CUTOVER is read once.
+decode, the cohort bridge's statistics, Main's worker owner, the game's single-job return and, in
+the packet build, the 2.12 Main window's C ABI. Three binaries: one with ownership compiled out (it
+must not even reference the job return), one with MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN, and one
+with MAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET as well. Each scenario runs in its own process,
+because the runtime switch MAG_RENDER_MAIN_CUTOVER is read once.
 """
 import os
 import shutil
@@ -48,6 +49,7 @@ HARNESS = r'''
 #include "ppu_recomp.h"
 #include "libs/video/rsx_native_handoff.h"
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -81,7 +83,7 @@ extern "C" uint32_t mag_render_adapter_v212_root_input(uint32_t kind, const uint
     return root_refusal;
 }
 
-constexpr uint32_t JOB = 0x20000, USER = 0x21000, MAIN = 0x1769730;
+constexpr uint32_t JOB = 0x20000, USER = 0x21000, MAIN = 0x1769730, MARKER = 0x2f000, PASS = 0x2f0b0;
 static ppu_context ctx{};
 static void build(uint32_t type = MAIN) {
     std::memset(memory, 0, sizeof memory);
@@ -90,6 +92,7 @@ static void build(uint32_t type = MAIN) {
     put32(USER + 4, 0x00120400);
     ctx = ppu_context{};
     ctx.gpr[2] = 0x15eca10; ctx.gpr[3] = type; ctx.gpr[4] = JOB; ctx.gpr[5] = 5;
+    ctx.gpr[19] = PASS; ctx.gpr[25] = MARKER; ctx.thread_id = 41;
 }
 static bool submit() { return mag_render_main_submission(&ctx); }
 static bool armed_submit() {
@@ -106,6 +109,7 @@ void func_00B7F874(ppu_context* c) { return_lr = c->lr; return_r4 = c->gpr[4]; g
 
 /* Main's worker owner, at link time. */
 static int create_status = 0, reserve_status = 0;
+[[maybe_unused]] static int import_reserve_status = 0;
 static unsigned creates = 0;
 MagRenderMainOwner::~MagRenderMainOwner() {}
 MagRenderMainOutcome MagRenderMainOwner::create(uint64_t vm, uint32_t, uint64_t) noexcept {
@@ -115,9 +119,17 @@ MagRenderMainOutcome MagRenderMainOwner::create(uint64_t vm, uint32_t, uint64_t)
 MagRenderMainOutcome MagRenderMainOwner::start_receipt_thread(uint32_t) noexcept { return {MagRenderMainStatus::Ok, 0}; }
 MagRenderMainOutcome MagRenderMainOwner::reserve(const MagRenderMainImport* imports, uint32_t count, uint64_t* ticket,
                                                  MagRenderClientReceipt*) noexcept {
-    calls.push_back("reserve");
+    calls.push_back(count ? "reserve-imported" : "reserve");
+#ifndef PACKET
     CHECK(!imports && !count);
-    if (reserve_status) return {MagRenderMainStatus::Refused, reserve_status};
+#else
+    if (count) {
+        CHECK(imports && count == 1 && imports[0].image == 0 && imports[0].required_planes == 1);
+        CHECK(imports[0].source_key == 5 && imports[0].surface == 3);
+        if (import_reserve_status) return {MagRenderMainStatus::Refused, import_reserve_status};
+    }
+#endif
+    if (!count && reserve_status) return {MagRenderMainStatus::Refused, reserve_status};
     *ticket = 31;
     return {MagRenderMainStatus::Ok, 0};
 }
@@ -148,6 +160,58 @@ MagRenderV212StreamResult mag_render_terminal_io_run_v212(const MagRenderTermina
     return r;
 }
 static void report_now(int status) { last_binding.watched(last_binding.consume_userdata, nullptr, status); }
+#endif
+
+#ifdef PACKET
+/* The 2.12 Main window's C ABI: a scripted preparation, imports and commit. PREPARE_CODE
+ * scripts the first preparations' code (the empty-Main scenarios). */
+static uint32_t prepare_code = std::getenv("PREPARE_CODE") ? uint32_t(std::atoi(std::getenv("PREPARE_CODE"))) : 0;
+static uint32_t prepare_reason = 0;
+static bool commit_calls_back = true;
+static MagRenderMainStatus commit_status = MagRenderMainStatus::Ok;
+static MagRenderV212MainInput last_main{};
+constexpr uint64_t HANDLE = 77;
+extern "C" uint32_t mag_render_adapter_v212_main_prepare(const MagRenderV212MainInput* input,
+                                                         MagRenderV212GuestRead read, void* userdata,
+                                                         MagRenderV212MainResult* out) {
+    calls.push_back("prepare");
+    last_main = *input;
+    // The reader copies guest bytes and refuses outside the guest.
+    uint8_t probe[4] = {};
+    CHECK(read(userdata, USER + 4, 4, probe) == 0 && probe[1] == 0x12);
+    CHECK(read(userdata, 0x8, 4, probe) != 0 && read(userdata, sizeof memory - 2, 4, probe) != 0);
+    *out = MagRenderV212MainResult{};
+    out->code = prepare_code;
+    out->packet_reason = prepare_reason;
+    out->cohort_items = 6;
+    out->imports = prepare_code ? 0 : 1;
+    out->handle = prepare_code ? 0 : HANDLE;
+    return prepare_code;
+}
+extern "C" uint32_t mag_render_adapter_v212_main_imports(uint64_t handle, void* out, uint32_t capacity) {
+    CHECK(handle == HANDLE);
+    const MagRenderMainImport import{0, 1, 5, 3, 0};
+    if (capacity) std::memcpy(out, &import, sizeof import);
+    return 1;
+}
+extern "C" uint32_t mag_render_adapter_v212_main_commit(uint64_t handle, MagRenderV212PacketCommit commit,
+                                                        void* userdata, int32_t* status) {
+    calls.push_back("commit:" + std::to_string(handle));
+    if (!commit_calls_back) return MAG_RENDER_V212_MAIN_UNKNOWN_HANDLE;
+    static const uint32_t desc[2] = {3, 0};
+    *status = commit(userdata, desc);
+    return 0;
+}
+extern "C" uint32_t mag_render_adapter_v212_main_release(uint64_t handle) {
+    calls.push_back("release:" + std::to_string(handle));
+    return 1;
+}
+MagRenderMainOutcome MagRenderMainOwner::commit(uint64_t ticket, const MagRenderScenePacketV3Desc* packet,
+                                                MagRenderClientReceipt*) noexcept {
+    calls.push_back("owner-commit:" + std::to_string(ticket));
+    CHECK(packet != nullptr);
+    return {commit_status, commit_status == MagRenderMainStatus::Ok ? 0 : -3};
+}
 #endif
 
 [[maybe_unused]] static bool contains(const std::string& call) {
@@ -295,6 +359,102 @@ int main(int argc, char** argv) {
         const auto s = mag_render_main_submission_stats();
         CHECK(s.reserve == 1 && !contains("terminal") && vm_read32(JOB + 0x288) == MAIN);
 #endif
+#ifdef PACKET
+    } else if (scenario == "packet-commit") {
+        build();
+        CHECK(armed_submit());
+        // The window saw the held submission's own inputs.
+        CHECK(last_main.abi_version == MAG_RENDER_V212_MAIN_ABI && last_main.struct_bytes == sizeof last_main);
+        CHECK(last_main.user_block == USER && last_main.marker_base == MARKER && last_main.pass == PASS);
+        CHECK(last_main.flags == 0 && last_main.vm == 9 && last_main.ppu_owner == 41);
+        CHECK(last_main.invocation == last_binding.source_observation && last_main.publication == last_main.invocation);
+        CHECK(last_main.pass_occurrence == 1);
+        // Reserved with its import, before the terminal; committed once on arrival.
+        CHECK(contains("reserve-imported") && !contains("reserve"));
+        CHECK(occurrences("commit:77") == 1 && occurrences("owner-commit:31") == 1);
+        CHECK(!contains("decline:31") && !contains("release:77") && !contains("abandon:31"));
+        CHECK(vm_read32(JOB + 0x288) == 0);
+        // No replay: a later report finds the position resolved.
+        report_now(RSX_NATIVE_WATCH_ARRIVED);
+        CHECK(occurrences("commit:77") == 1 && occurrences("owner-commit:31") == 1);
+        const auto s = mag_render_main_submission_stats();
+        CHECK(s.owned == 1 && s.commits == 1 && s.packets_prepared == 1 && s.packet_codes[0] == 1);
+        CHECK(s.position_declines == 0 && s.packets_released == 0 && s.watch_arrived == 2);
+    } else if (scenario == "packet-report-later") {
+        build();
+        report_before = 0;
+        CHECK(armed_submit());
+        CHECK(!contains("commit:77"));
+        report_now(RSX_NATIVE_WATCH_ARRIVED);
+        CHECK(occurrences("owner-commit:31") == 1 && !contains("decline:31"));
+    } else if (scenario == "packet-not-arrived") {
+        // Every other report declines the position and drops the packet.
+        for (int status : {RSX_NATIVE_WATCH_SKIPPED, RSX_NATIVE_WATCH_MISMATCH, RSX_NATIVE_WATCH_EXPIRED,
+                           RSX_NATIVE_WATCH_VM_RETIRED}) {
+            build();
+            report_status = status;
+            CHECK(armed_submit());
+        }
+        CHECK(!contains("commit:77") && occurrences("decline:31") == 4 && occurrences("release:77") == 4);
+        const auto s = mag_render_main_submission_stats();
+        CHECK(s.owned == 4 && s.commits == 0 && s.position_declines == 4 && s.packets_released == 4);
+    } else if (scenario == "packet-declined") {
+        // A declined window leaves exactly the empty Main: a position-only reservation, declined
+        // on arrival, and the submission still owned.
+        build();
+        prepare_code = 28;
+        CHECK(armed_submit());
+        build();
+        prepare_code = MAG_RENDER_V212_MAIN_PACKET_DECLINED;
+        prepare_reason = 7;
+        CHECK(armed_submit());
+        build();
+        prepare_code = 99;
+        CHECK(armed_submit());
+        CHECK(occurrences("reserve") == 3 && !contains("reserve-imported"));
+        CHECK(occurrences("decline:31") == 3 && !contains("commit:77") && !contains("release:77"));
+        const auto s = mag_render_main_submission_stats();
+        CHECK(s.owned == 3 && s.jobs_returned == 3 && s.packets_declined == 3 && s.packets_prepared == 0);
+        CHECK(s.packet_codes[28] == 1 && s.packet_codes[MAG_RENDER_V212_MAIN_PACKET_DECLINED] == 1);
+        CHECK(s.packet_codes[MAG_RENDER_V212_MAIN_CODES - 1] == 1 && s.packet_reasons[7] == 1);
+        CHECK(s.last_packet_code == 99 && s.last_cohort_items == 6);
+    } else if (scenario == "packet-import-refused") {
+        build();
+        import_reserve_status = -4;
+        CHECK(armed_submit());
+        CHECK(contains("reserve-imported") && contains("reserve") && occurrences("release:77") == 1);
+        CHECK(occurrences("decline:31") == 1 && !contains("commit:77"));
+        const auto s = mag_render_main_submission_stats();
+        CHECK(s.import_reserve_refused == 1 && s.packets_released == 1 && s.owned == 1);
+    } else if (scenario == "packet-commit-refused") {
+        build();
+        commit_status = MagRenderMainStatus::Refused;
+        CHECK(armed_submit());
+        // The owner declines a definitely refused commit itself.
+        build();
+        commit_status = MagRenderMainStatus::Indeterminate;
+        CHECK(armed_submit());
+        CHECK(occurrences("owner-commit:31") == 2 && !contains("decline:31"));
+        build();
+        commit_status = MagRenderMainStatus::Latched;
+        CHECK(armed_submit());
+        build();
+        commit_calls_back = false;
+        CHECK(armed_submit());
+        CHECK(occurrences("decline:31") == 2);
+        const auto s = mag_render_main_submission_stats();
+        CHECK(s.commit_refused == 1 && s.commit_indeterminate == 1 && s.commit_failed == 1 && s.commit_lost == 1);
+        CHECK(s.commits == 0 && s.position_declines == 2 && s.owned == 4);
+    } else if (scenario == "packet-terminal-declined") {
+        report_before = 0;
+        build();
+        terminal_status = MAG_RENDER_TERMINAL_DECLINED;
+        CHECK(!armed_submit());
+        CHECK(contains("abandon:31") && occurrences("release:77") == 1 && !contains("commit:77"));
+        CHECK(vm_read32(JOB + 0x288) == MAIN);
+        const auto s = mag_render_main_submission_stats();
+        CHECK(s.terminal_declined == 1 && s.packets_released == 1 && s.owned == 0);
+#endif
     } else {
         std::printf("unknown scenario %s\n", scenario.c_str());
         return 2;
@@ -320,7 +480,9 @@ class MainSubmission(unittest.TestCase):
         harness = cls.tmp / 'harness.cpp'
         harness.write_text(HARNESS)
         cls.binaries = {}
-        for name, defines in (('observe', []), ('own', ['-DOWN', '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=1'])):
+        own = ['-DOWN', '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=1']
+        packet = own + ['-DPACKET', '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET=1']
+        for name, defines in (('observe', []), ('own', own), ('packet', packet)):
             binary = cls.tmp / name
             subprocess.run(['c++', '-std=c++20', '-Wall', '-Wextra', '-Werror', '-pthread', *defines,
                             f'-I{cls.tmp}', f'-I{cls.tmp / "stub"}', f'-I{ROOT / "src"}', f'-I{NATIVE}',
@@ -331,9 +493,11 @@ class MainSubmission(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
-    def run_scenario(self, binary, name, cutover=True, trace=False):
+    def run_scenario(self, binary, name, cutover=True, trace=False, prepare=None):
         env = {key: value for key, value in os.environ.items()
-               if key not in ('MAG_RENDER_MAIN_CUTOVER', 'MAG_RENDER_ADAPTER_SEAM_TRACE')}
+               if key not in ('MAG_RENDER_MAIN_CUTOVER', 'MAG_RENDER_ADAPTER_SEAM_TRACE', 'PREPARE_CODE')}
+        if prepare is not None:
+            env['PREPARE_CODE'] = str(prepare)
         if cutover:
             env['MAG_RENDER_MAIN_CUTOVER'] = '1'
         if trace:
@@ -379,9 +543,36 @@ class MainSubmission(unittest.TestCase):
         self.run_scenario('own', 'owner-refusals')
         self.run_scenario('own', 'reserve-refused')
 
+    def test_a_declined_window_keeps_every_owned_run_of_the_own_build(self):
+        # The packet build with every window declined (28: the setup record is not established)
+        # behaves exactly as the empty-Main build.
+        for name in ('switch-off', 'refusals', 'owned', 'report-later', 'declined', 'failed',
+                     'failed-while-reported', 'failed-report-running', 'owner-refusals', 'reserve-refused'):
+            with self.subTest(scenario=name):
+                self.run_scenario('packet', name, prepare=28)
+
+    def test_an_arrived_packet_is_committed_once(self):
+        self.run_scenario('packet', 'packet-commit')
+        self.run_scenario('packet', 'packet-report-later')
+
+    def test_any_other_report_or_decline_leaves_the_empty_main(self):
+        for name in ('packet-not-arrived', 'packet-declined', 'packet-import-refused', 'packet-commit-refused',
+                     'packet-terminal-declined'):
+            with self.subTest(scenario=name):
+                self.run_scenario('packet', name)
+
+    def test_the_packet_counters_print_under_the_seam_trace(self):
+        lines = self.run_scenario('packet', 'packet-declined', trace=True).splitlines()
+        packet = [line for line in lines if line.startswith('[mag-render-main-packet] ')]
+        self.assertTrue(packet and all(line.startswith('[mag-render-main-') for line in lines))
+        self.assertIn('codes=28:1 reasons= last=28/0 items=6', packet[0])
+        self.assertIn('codes=28:1,32:1 reasons=7:1 last=32/7', packet[-1])
+        self.assertNotIn('[mag-render-main-packet]', self.run_scenario('own', 'owned', trace=True))
+
     @unittest.skipUnless((RUNTIME / 'libs/video/rsx_native_handoff.h').is_file(), 'needs a pinned runtime checkout')
     def test_the_bridge_compiles_against_the_pinned_hand_off_header(self):
-        for defines in ([], ['-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=1']):
+        for defines in ([], ['-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=1'],
+                        ['-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=1', '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET=1']):
             subprocess.run(['c++', '-std=c++20', '-fsyntax-only', *defines, f'-I{self.tmp}', f'-I{RUNTIME}',
                             f'-I{ROOT / "src"}', f'-I{NATIVE}', f'-I{BRIDGES}', str(SOURCE)], check=True)
 
