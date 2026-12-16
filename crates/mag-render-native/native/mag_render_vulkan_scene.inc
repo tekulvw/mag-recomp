@@ -1261,9 +1261,10 @@ static void reservation_release(frontend_vk *c){
  * without the lease, in submit_scene_v5. */
 static int reserve_scene(void *opaque,const mag_native_scene_import *imports,uint32_t count,mag_native_ticket *out){
  frontend_vk *c=opaque;
- /* Not a refusal: no queue order here; the commit is synchronous. Position-
-  * only reservations (count 0) are not implemented here either. */
- if(!c->order_ok||!count)return MAG_NATIVE_UNSUPPORTED;
+ /* Not a refusal: no queue order here; the commit is synchronous. A
+  * position-only reservation (count 0) fixes the position alone; its encoding
+  * validates the scene's own imports under a short lease (submit_scene_v5_v6). */
+ if(!c->order_ok)return MAG_NATIVE_UNSUPPORTED;
  if(c->failed||c->next_submission==UINT64_MAX)return MAG_NATIVE_DEVICE_FAILED;
  if(c->reserved||(c->slots[0].occupied&&c->slots[1].occupied))return MAG_NATIVE_BUSY;
  for(uint32_t i=0;i<count;++i)for(uint32_t j=0;j<i;++j)if(imports[j].image==imports[i].image)return VK_REFUSE(MAG_NATIVE_INVALID);
@@ -1279,7 +1280,7 @@ static int reserve_scene(void *opaque,const mag_native_scene_import *imports,uin
  c->owner.host.end(c->owner.host.userdata,c->owner.host.lifetime);
  if(status)return status;
  c->reserved=1;c->reserved_token=token;c->reserved_count=count;
- memcpy(c->reserved_imports,imports,count*sizeof(*imports));memcpy(c->reserved_info,info,count*sizeof(*info));
+ if(count){memcpy(c->reserved_imports,imports,count*sizeof(*imports));memcpy(c->reserved_info,info,count*sizeof(*info));}
  c->reserved_ticket=(mag_native_ticket){c->generation,++c->next_submission};
  *out=c->reserved_ticket;
  return MAG_NATIVE_OK;
@@ -1296,6 +1297,25 @@ static int submit_scene_v5_v6(void *opaque,const mag_native_scene_v5 *desc,const
   /* Encode the reservation; on any failure before it was submitted, release
    * the position so the held original work proceeds. */
   const mag_native_scene_v3 *v3=&desc->base.base;
+  if(!c->reserved_count&&desc->import_count){
+   /* Position-only: validate the scene's own imports under a short owner
+    * lease of their own, then encode as into a full reservation. */
+   const uint32_t n=desc->import_count;int status=0;
+   if(n>MAG_NATIVE_SCENE_MAX_IMAGES||!desc->imports)status=VK_REFUSE(MAG_NATIVE_INVALID);
+   for(uint32_t i=0;i<n&&!status;++i)for(uint32_t j=0;j<i;++j)
+    if(desc->imports[j].image==desc->imports[i].image){status=VK_REFUSE(MAG_NATIVE_INVALID);break;}
+   if(!status){
+    status=c->owner.host.try_begin(c->owner.host.userdata,c->owner.host.lifetime);
+    if(status)status=status<0?status:MAG_NATIVE_DEVICE_FAILED;
+    else{
+     for(uint32_t i=0;i<n&&!status;++i)
+      status=scene_import_info(c,desc->imports[i].ref,desc->imports[i].required_initialized_planes,&c->reserved_info[i]);
+     c->owner.host.end(c->owner.host.userdata,c->owner.host.lifetime);
+    }
+   }
+   if(status){reservation_release(c);return status;}
+   memcpy(c->reserved_imports,desc->imports,n*sizeof(*desc->imports));c->reserved_count=n;
+  }
   c->reserved_encoding=1;
   int result=submit_scene_owned(c,v3->base.scene,out,v3->base.samplers,v3->base.sampler_count,v3,&desc->base,desc,v6);
   c->reserved_encoding=0;

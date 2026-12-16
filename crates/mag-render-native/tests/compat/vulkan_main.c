@@ -165,7 +165,13 @@ static void check_reserved_submission(const MagRenderHostOwner *owner, const Mag
     assert(mag_native_close(device) == MAG_NATIVE_BUSY);
     assert(mag_native_abandon_scene_reservation(device) == 0);
     assert(mag_native_abandon_scene_reservation(device) == MAG_NATIVE_STALE);
-    assert(mag_native_reserve_scene_v5(device, &import, 1, &second) == 0 && second.submission_id > first.submission_id);
+    /* A position-only reservation fixes the position alone, is BUSY to a second
+     * one and is released unused. */
+    mag_native_ticket position = {0};
+    assert(mag_native_reserve_scene_v5(device, NULL, 0, &position) == 0 && position.submission_id > first.submission_id);
+    assert(mag_native_reserve_scene_v5(device, NULL, 0, &busy) == MAG_NATIVE_BUSY && !busy.submission_id);
+    assert(mag_native_abandon_scene_reservation(device) == 0);
+    assert(mag_native_reserve_scene_v5(device, &import, 1, &second) == 0 && second.submission_id > position.submission_id);
     mag_native_scene_image image = {MAG_NATIVE_SCENE_RGBA8, target->width, target->height, 0, {0}};
     mag_native_scene_pass pass = {0};
     pass.color.image = 0; pass.color.load = MAG_NATIVE_SCENE_CLEAR; pass.color.store = 1;
@@ -204,9 +210,25 @@ static void check_reserved_submission(const MagRenderHostOwner *owner, const Mag
         else usleep(1000);
     }
     assert(completed);
+    /* An encode into a position-only reservation validates its own imports
+     * under a short lease and takes the reserved ticket. */
+    assert(mag_native_reserve_scene_v5(device, NULL, 0, &position) == 0 && position.submission_id > second.submission_id);
+    mag_native_ticket positioned = {0};
+    assert(mag_native_submit_scene_v5(device, &v5, NULL, NULL, &positioned) == 0);
+    assert(positioned.device_generation == position.device_generation && positioned.submission_id == position.submission_id);
+    assert(mag_native_abandon_scene_reservation(device) == MAG_NATIVE_STALE);
+    completed = 0;
+    for (int i = 0; i < 2000 && !completed; ++i) {
+        mag_native_event event = {0};
+        uint32_t count = 0;
+        assert(mag_native_poll(device, &event, 1, &count) == 0);
+        if (count) { assert(event.ticket.submission_id == position.submission_id && event.succeeded); completed = 1; }
+        else usleep(1000);
+    }
+    assert(completed);
     assert(mag_native_image_release(device, ref) == 0);
     assert(mag_native_close(device) == 0);
-    fprintf(stderr, "[reserved submission] reserve=%llu abandoned, busy/close refused, encoded=%llu from another thread, completed\n",
+    fprintf(stderr, "[reserved submission] reserve=%llu abandoned, position-only reserved and released, busy/close refused, encoded=%llu from another thread, completed\n",
             (unsigned long long)first.submission_id, (unsigned long long)second.submission_id);
 }
 /* Stored-depth bounds through the device's depth bounds test. Pass 0 writes

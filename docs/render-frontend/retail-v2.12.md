@@ -326,7 +326,8 @@ adds the packet to the owned path. Before step 1, on the PPU thread, inside the 
    the guest. The host passes the user block, r25 (marker base) and r19 (pass record), the
    predicted inherited state ("The inherited state") and the surface resolver under the worker
    owner's host lifetime ("Surface identities"; none while the owner has no lifetime, and then
-   the targets decline). It sets `FLAG_SORT_COMPLETE` only when the sort is confirmed; otherwise
+   the targets decline), and the RSX address map its asset textures are read through ("Asset
+   textures"). It sets `FLAG_SORT_COMPLETE` only when the sort is confirmed; otherwise
    the window copies and checks the cohort and declines with `SortUnconfirmed` (27).
 2. **Reserve.** A prepared packet's position is reserved with its imports: each surface the
    window resolved ("Surface identities") is borrowed again by its backend handle, and the
@@ -509,6 +510,17 @@ That is the per-update cost on the PPU thread.
 A third line, `[mag-render-main-surfaces] declines=code:count,…`, gives the surface declines so
 far by `SurfaceDeclineReason` code ("Surface identities", "Declines").
 
+A fourth line, `[mag-render-main-textures]`, gives the asset-texture uploads ("Asset textures"):
+
+| Field | Meaning |
+|---|---|
+| `windows` | preparations whose targets were wrapped for upload (every one past the input checks) |
+| `maps=local/io` | those whose input carried a local-memory mapping, and an I/O mapping |
+| `uploaded` | uploaded images added to packets (once per image and window) |
+| `decodes`, `hits=version/content`, `reads=snapshot/version` | the upload cache: images decoded, lookups answered without a decode, and source spans read (every read is a counted snapshot read until texture writers have a write watch) |
+| `uncached`, `evictions`, `revoked`, `entries`, `bytes` | images too large to keep, entries evicted and revoked, and what the cache holds now |
+| `declined`, `declines=name:count,…` | texture requests declined, by name: `not-bound`, `aliases-render-target`, or the upload's own (`location`, `border-texels`, `format`, `extent`, `levels`, `pitch`, `source-range`, `budget`, `unreadable`, …; `texture_upload::decline_name`) |
+
 ### PC run recipe
 
 On the Windows lab PC, from a 2.12 lift by the pinned PPU lifter:
@@ -529,6 +541,36 @@ cargo fetch --manifest-path crates/mag-render-adapter-link/Cargo.toml --locked
 #   -DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET=ON
 ```
 
+The owned arms (B and C) need two switches that are read once, before the owned path runs:
+
+- `PS3RECOMP_RSX_NATIVE_OWNER=1`: the runtime's native owner, read when its backend starts. Without
+  it every owner create fails: the counter line shows `owner=` rising with last status 8
+  (`BorrowOwnerFailed`), `owner_detail=-2` and `owned=0`.
+- `MAG_RENDER_VULKAN_RESERVED_COMMIT=1` (Vulkan: Windows and Linux): the native backend's reserved
+  queue order, read when the worker's device is created, using the runtime's queue order (which
+  needs the native owner). Without it every position reservation is unsupported: `reserve=` rises
+  with last status 12 (`Refused`), `owner_detail=-2` and `owned=0`, and every Main runs the
+  original submit. Metal reserves positions without a switch. The empty Main reserves its position
+  before any import is known (a position-only reservation); the Vulkan backend supports that since
+  this change, and validates a later commit's imports under a short owner lease of their own. When
+  the switch is set, each native device prints once
+  `[mag native vulkan] reserved queue order on|unavailable: provider=linked|unresolved status=… lifetime=…`.
+
+A build with `MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=ON` sets both itself, before `main()`, when the
+run sets `MAG_RENDER_MAIN_CUTOVER=1` and the variable is absent
+([ps3recomp-flags.md](../ps3recomp-flags.md#retail-212-render-adapter-lab)); an explicit value wins.
+Builds from before this change need both in the environment. With or without the seam trace, every
+failed owner create (at most eight per process) and the first eight refused reservations, then each
+at a power of two of the count, print
+
+```text
+[mag-render-main-owner] create failed: attempt=<n>/8 status=<status> detail=<native status> PS3RECOMP_RSX_NATIVE_OWNER=<value or (unset)>
+[mag-render-main-owner] reserve refused: count=<n> status=<status> detail=<native status> MAG_RENDER_VULKAN_RESERVED_COMMIT=<value or (unset)>
+```
+
+and detail -2 in either adds a line naming the switch. The counter line ends with `owner_detail=`,
+the native status behind the last owner or reservation failure.
+
 Four runs, each a Training session of a few minutes, then the same in 256-bot Domination:
 
 | Run | Build | Environment | Expected |
@@ -536,7 +578,7 @@ Four runs, each a Training session of a few minutes, then the same in 256-bot Do
 | 0, control | arm A | `MAG_RENDER_ADAPTER=1 MAG_RENDER_ADAPTER_SEAM_TRACE=1` | `cutover_off` equals `calls`; the game as before |
 | A, decision only | arm A | as 0, plus `MAG_RENDER_MAIN_CUTOVER=1` | `compiled_out` about once per update, every other decline near 0; the game as before |
 | B, empty Main | arm B | as A | `owned` about once per update, `jobs_returned` equal to it; no Main pass on screen; no hang |
-| C, with packet | arm C | as A | as B, and a `[mag-render-main-packet]` line after each counter line. Expected now: `sort=` mostly `confirmed`; `prepared=0`; `codes` at 30 (`InheritedStateUnavailable`) on the first owned update of a VM and mostly at 32 (`Packet`, packet reason 17 `TextureImageUnavailable`; reason 15 `TextureSources` names a case [material-textures.md](behavior/material-textures.md) declines) after it, each after a full cohort copy, and at 27 (`SortUnconfirmed`) for each update whose sort was not confirmed; another packet reason, or code 33, is a finding about the pass record ("The pass record") or a specification to re-verify; `items` the cohort size; `commits=0`. Any code from 16 to 26, or 28, is a finding about the cohort or setup inputs ("Assumptions a PC run could overturn"). `boundary` should count one read per owned update with no failures, and `boundary_compare` how often the state at Main's boundary repeats |
+| C, with packet | arm C | as A | as B, and a `[mag-render-main-packet]` line after each counter line. Expected now: `sort=` mostly `confirmed`; `prepared=0`; `codes` at 30 (`InheritedStateUnavailable`) on the first owned update of a VM and mostly at 32 (`Packet`, packet reason 10 `Producer`: the window has no producer-generation flag, and the walk starts with the setup's initial producer events; reason 7 `Target` instead is a surface finding, see `[mag-render-main-surfaces]`) after it, each after a full cohort copy, and at 27 (`SortUnconfirmed`) for each update whose sort was not confirmed; another packet reason, or code 33, is a finding about the pass record ("The pass record") or a specification to re-verify; `items` the cohort size; `commits=0`. Any code from 16 to 26, or 28, is a finding about the cohort or setup inputs ("Assumptions a PC run could overturn"). `boundary` should count one read per owned update with no failures, and `boundary_compare` how often the state at Main's boundary repeats. `[mag-render-main-textures]`: `windows` near the owned count, `maps` equal to it on the local side (a smaller local count means the runtime served no local memory), and `uploaded=0` with no `declines` while windows stop before their items (reason 10) |
 
 Collect from each run:
 - the `[mag-render-main-submission]` lines, and the `[mag-render-seam]` and
@@ -560,6 +602,8 @@ Collect from each run:
   targets, which a window does once its sort is confirmed and its inherited state predicted; then
   they show which surface
   keys resolve.
+- in arm C, the `[mag-render-main-textures]` lines: the `maps` counts and, once windows reach
+  their items, `uploaded`, the cache counters and the decline names.
   The `[mag-render-seam]` `callee-saved` records at `0x001AD8BC` under the Main root show r19 and
   r25 for Main's own submissions.
 
@@ -586,8 +630,8 @@ codes show which one failed:
 7. **The copy's cost on the PPU thread is acceptable** in a lab run (about 2,000 items and
    transforms per update). Overturned: arm C is clearly slower than arm B.
 8. **The ring watch's *arrived* report can run the owner's commit** on the command consumer
-   without stalling it. This is untested in a game until a packet is prepared: no 2.12 window gets
-   past the images of its asset textures (`Packet`, `TextureImageUnavailable`) yet.
+   without stalling it. This is untested in a game until a packet is prepared: no 2.12 window
+   gets past its producer events yet ("Not established: named declines").
 
 The sort confirmation ("Main's sort completion") rests on these. Each one makes it decline rather
 than confirm, and its counters show which one failed:
@@ -817,16 +861,37 @@ the item texture sources come from [material-textures.md](behavior/material-text
 | Main's sort completion | `SortUnconfirmed` | the sort jobs write the lists and the marker block. The Main phase orders them before the flush job only inside the job queue (its barrier), so at the submission they may still run. The packet arm's host sets `FLAG_SORT_COMPLETE` only after it has seen this update's four sort tickets complete ("Main's sort completion"). Otherwise the cohort is copied and checked, then the window declines |
 | Setup sources with a value 2.12 was not observed with | `SetupRecordUnqualified` | lists disabled, a nonzero depth control, or a reference that is unresolved, zero, unaligned or outside IO memory ("Main's setup on 2.12") |
 | Inherited pipeline state and texture units | `InheritedStateUnavailable` | the host gives no prediction until it has read a boundary in the VM ("The inherited state"); a prediction that does not decode is none |
-| Asset texture images | `Packet` with the builder's `TextureImageUnavailable` | the targets read each item's texture sources by [material-textures.md](behavior/material-textures.md), but import only render targets ("Surface identities"), so the first item that samples an asset texture declines. Cases that specification does not establish (a non-resident texture object, for example) decline with `TextureSources` |
+| The producer-generation flag | `Packet` with the builder's `Producer` (`GenerationFlag`) | the flag says whether the game generates the initial producer banks for this Main ([main-effects.md](behavior/main-effects.md), "Generation guard"); its 2.12 source is not established, so the window has none. A 2.12 setup resolves all three initial references, so the walk starts with their producer events and the first one declines, before the Main pass opens or any item is prepared |
+| The colour-target selector | `Packet` with the builder's `Packet` (`ColourTarget`) | its 2.12 source is not established; the Main pass cannot open without it |
+| The finish's producers | `Packet` with the builder's `UnsupportedProducerEvent` (`Group13 … in the finish`) | a 2.12 setup resolves the group-13 and group-15 references, so the finish raises the fog producer (and the group-15 ones after it), which the builder does not run |
+
+Asset textures are no longer a decline of their own: the window uploads them ("Asset textures").
+A texture whose upload declines still declines the window with the builder's
+`TextureImageUnavailable` (packet reason 17), named in `[mag-render-main-textures]`; cases
+[material-textures.md](behavior/material-textures.md) does not establish (a non-resident texture
+object, for example) decline with `TextureSources` (15).
 
 So on 2.12 a window that copies its cohort declines at `SortUnconfirmed` when its sort was not
 confirmed, and at `InheritedStateUnavailable` on a VM's first owned update. Otherwise it reaches the
 planner, which reads the pass record with the 2.12 layout ("The pass record") and then its targets;
 the surfaces are established ("Surface identities"). The next decline expected there is `Packet`
-(32) with the builder's `TextureImageUnavailable` (packet reason 17), for the first item that
-samples an asset texture. The planned packet, its imports and the commit are exercised by
-the synthetic tests (`crates/mag-render-adapter-scene/tests/v212_main_window.rs`,
-`v212_main_targets.rs`).
+(32) with the builder's `Producer` (packet reason 10), at the first initial producer event. The
+ladder after it, each step reached only once the one before is established:
+
+1. reason 10 `Producer` (`GenerationFlag`): no generation flag. With an enabled flag the second
+   initial event routes to the lighting producer instead, reason 8 `UnsupportedProducerEvent`;
+   a disabled flag makes the initial events do nothing;
+2. reason 30 `Packet` (`ColourTarget`): no colour-target selector, at the Main pass's opening;
+3. the items, with their textures uploaded; a texture that cannot be uploaded is reason 17, named
+   in `[mag-render-main-textures]`;
+4. reason 8 `UnsupportedProducerEvent` (`Group13 … in the finish`): the finish's producers.
+
+The synthetic tests run that ladder over one generated 2.12 image
+(`crates/mag-render-adapter-scene/tests/v212_main_packet.rs`): with a disabled flag and a colour
+target, the whole window uploads a DXT1, a DXT5 and a cube texture from local memory, keeps a
+render-target texture imported, and declines in the finish; with the finish references cleared,
+the same window plans a packet the native validator accepts. The planned packet, its imports and
+the commit are also exercised by `v212_main_window.rs` and `v212_main_targets.rs`.
 
 The producer inputs are established ("Producer inputs"): the window reads them with
 `producers::RETAIL_V212`, and the C ABI passes the engine TOC. `ProducerLayoutUnqualified` remains
@@ -840,7 +905,8 @@ for a caller that gives no TOC.
 match the packet's images) and `Packet` 32. Code 33, `PassLayoutUnqualified`, is retired: windows
 declined there until the pass layout was established, and no window returns it now; the code stays
 reserved for the host's counters. `packet_reason_code` numbers
-`MainDeclineReason` from 1 in declaration order. The C ABI (version 2) uses 1 (switch off), 2
+`MainDeclineReason` from 1 in declaration order. The C ABI (version 3; version 2 inputs, which
+have no address map, are still accepted) uses 1 (switch off), 2
 (input), 3 (panic), 4 (too many packets kept), 5 (unknown handle), and for the boundary checks 6
 (the boundary differs from the prediction) and 7 (a boundary or prediction that is missing or does
 not decode).
@@ -966,13 +1032,42 @@ is at `renderer + 0x2C10 + 84·position`. A table anywhere else declines (`Table
   the table's records, imports that record's colour plane through the same key: the attachment's
   own image when the same plane is bound. Formats `0x85`, `0x9A`, `0x9B` and `0x9C`, one 2D mip.
 - **Asset textures** do not import: the runtime keeps them in its texture cache, which has no
-  borrow (`NotARenderTarget`). Depth descriptors never reach the lookup (the builder classifies
-  them first). Wrapped in the upload resolver (`v212_texture_upload`, "Guest texture upload" in
-  [render-frontend.md](../render-frontend.md#guest-texture-upload-lab-only)), the targets keep this
-  import for render targets and upload asset textures from the window's guest memory instead;
-  nothing wraps them yet.
-- **Item texture sources** are not supplied, as before, so no material texture reaches the lookup
-  yet ("Not established: named declines").
+  borrow (`NotARenderTarget` for the bare targets). Depth descriptors never reach the lookup (the
+  builder classifies them first). The window's targets are wrapped in the upload
+  (`v212_texture_upload`, "Guest texture upload" in
+  [render-frontend.md](../render-frontend.md#guest-texture-upload-lab-only)): they keep this
+  import for render targets and upload asset textures ("Asset textures").
+- **Item texture sources** are read by [material-textures.md](behavior/material-textures.md).
+
+### Asset textures
+
+The packet arm's window uploads every texture that does not name a render target
+([texture-upload.md](behavior/texture-upload.md); the recordings put every 2.12 Main texture in
+RSX local memory, [material-textures.md](behavior/material-textures.md), "Observed descriptor
+distributions"):
+
+- **The address map.** Input version 3 of `mag_render_adapter_v212_main_prepare_with_surfaces`
+  carries local memory's guest address and size and a table of the 4,096 I/O pages' guest
+  addresses (`IO_PAGE_UNMAPPED` for a page with none). The host fills it at every preparation
+  from the runtime's located-range accessor (`cellGcmNativeReadLocatedRange`): the guest address
+  of local offset 0, the longest local prefix it serves (found by bisection; it is bounded by the
+  configuration's local size and by the guest), and each I/O page's address. That is the mapping
+  the runtime's own located texture reads use, and the same values the guest's
+  `cellGcmGetConfiguration` reports for local memory. Without a local mapping every local texture
+  declines `unreadable`; without an I/O table every main-memory one does.
+- **The source bytes** are read through the host's guest reader during the preparation, while
+  the submission is held, not through the window's held copy: the copy's byte budget is sized
+  for the cohort and setup sources, and the upload cache keeps its own owned copy of each span
+  (and the decoded image) anyway. Each read is counted as a snapshot read: nothing vouches for a
+  texture's bytes between windows yet. A span that overlaps a render target's memory without
+  naming it declines (`aliases-render-target`).
+- **The cache** lives with the window's program compiler and deformation store, bounded by the
+  upload's default limits (2,048 entries, 256 MiB, 64 MiB per texture). It is dropped when the
+  VM changes, when a preparation panics, and when the session latches
+  (`mag_render_adapter_v212_main_reset_textures`). Native residency keys stay off, so every
+  packet carries its images' bytes, charged to the Main owner's packet budget (32 MiB).
+- **In the packet** uploaded images are owned images with their texels. They are not imports:
+  the reservation and the commit see only the render-target imports and their generations.
 
 ### Declines
 

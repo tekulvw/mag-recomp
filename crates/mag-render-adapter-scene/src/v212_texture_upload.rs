@@ -1,5 +1,6 @@
 //! Retail 2.12 Main targets with uploaded asset textures (`texture-upload.md`). Lab-only and
-//! inert: nothing here runs unless a caller wraps its targets.
+//! inert: nothing here runs unless a caller wraps its targets, as the 2.12 Main window's C ABI
+//! does (`crate::v212_main_ffi`).
 //!
 //! [`V212Surfaces`] imports render-target textures by surface key and declines everything else
 //! (`NotARenderTarget`). Wrapping it in

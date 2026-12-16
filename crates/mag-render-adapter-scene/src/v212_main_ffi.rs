@@ -13,6 +13,9 @@
 //!   generation each was borrowed at.
 //! - [`mag_render_adapter_v212_main_surface_declines`] reports the surface declines counted so
 //!   far, by reason.
+//! - [`mag_render_adapter_v212_main_texture_stats`] and
+//!   [`mag_render_adapter_v212_main_texture_declines`] report the asset-texture uploads so far
+//!   (below), and [`mag_render_adapter_v212_main_reset_textures`] drops every cached image.
 //! - [`mag_render_adapter_v212_main_verify`] checks the state the host observed at the
 //!   boundary against the prediction the packet was planned with. The host calls it from the
 //!   ring watch's *arrived* report, before the commit, and declines the position on a mismatch.
@@ -35,6 +38,18 @@
 //! [`crate::v212_main_targets::RETAIL_V212_SURFACE_TABLE`] and resolve each plane through the
 //! host.
 //!
+//! Asset textures are uploaded (`texture_upload::UploadedTextures` around the surface targets,
+//! [`crate::v212_texture_upload`]): a texture that names a render target keeps its import, and
+//! any other is decoded from the guest through the RSX address map the host passes with the input
+//! ([`V212MainInput::local_address`], [`V212MainInput::io_pages`]; ABI version 3). Without a map
+//! every asset texture declines (`unreadable`). The source bytes are read through the host's
+//! guest reader during the preparation, while the submission is held, and every read is counted
+//! as a snapshot read. The decoded images live in a cache kept with the window's compiler and
+//! deformation store; they are packet-owned images, never imports. The cache is bounded
+//! ([`UploadLimits::default`]), and dropped when the VM changes, when a preparation panics and on
+//! [`mag_render_adapter_v212_main_reset_textures`]. Native residency keys stay off: each packet
+//! carries its images' bytes.
+//!
 //! [`mag_render_adapter_v212_inherited_same`] compares two observed boundary states the same way
 //! [`mag_render_adapter_v212_main_verify`] does, so the host can count how often the prediction
 //! would have held before any packet is prepared.
@@ -50,18 +65,32 @@ use crate::v212_main_window::{
 use mag_render_behavior::guest::{GuestMemory, SourceError};
 use mag_render_behavior::producers::RETAIL_V212;
 use mag_render_behavior::program_compilation::ProgramCompiler;
-use mag_render_behavior::rsx_location::RsxAddressMap;
+use mag_render_behavior::rsx_location::FixedAddressMap;
 use mag_render_behavior::setup::inherited_snapshot_methods;
 use mag_render_behavior_glue::deformation::DeformationStore;
 use mag_render_behavior_glue::main_packet::MainBudgets;
 use mag_render_behavior_glue::programs::RsxTranslator;
-use std::collections::HashMap;
-use std::ffi::c_void;
+use mag_render_behavior_glue::texture_upload::{
+    TextureUploadCache, TextureUploadDeclineReason, UploadLimits, UploadStats, UploadedTextures,
+    decline_name,
+};
+use std::collections::{BTreeMap, HashMap};
+use std::ffi::{c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
-/// Version of [`V212MainInput`] and [`V212MainResult`].
-pub const V212_MAIN_ABI: u32 = 2;
+/// Version of [`V212MainInput`] and [`V212MainResult`]. Version 3 appends the RSX address map
+/// to the input; a version-2 input ([`V212_MAIN_ABI_V2`], [`V212_MAIN_INPUT_V2_BYTES`]) is still
+/// accepted and gives no map. The result is unchanged and carries the input's version.
+pub const V212_MAIN_ABI: u32 = 3;
+/// The previous input version, still accepted.
+pub const V212_MAIN_ABI_V2: u32 = 2;
+/// Bytes of a version-2 input: the version-3 record up to [`V212MainInput::local_address`].
+pub const V212_MAIN_INPUT_V2_BYTES: u32 = 96;
+/// I/O pages an address map can name: the 4 GiB RSX main-memory offset space in 1 MiB pages.
+pub const MAX_IO_PAGES: u32 = 4096;
+/// An [`V212MainInput::io_pages`] entry for a page that is not mapped.
+pub const IO_PAGE_UNMAPPED: u32 = u32::MAX;
 
 /// Result codes below the window's own decline codes
 /// ([`crate::v212_main_window::V212MainDeclineReason::code`], 16 and up).
@@ -95,6 +124,9 @@ pub const MAX_PACKETS: usize = 8;
 /// [`V212MainIdentity`]). `copy_budget` 0 takes the default. `inherited` is null, or points to
 /// `inherited_count` values of the predicted boundary state, in the order of
 /// [`mag_render_adapter_v212_inherited_methods`]; it is read during the call only.
+///
+/// Version 3 appends the RSX address map the window reads asset textures through. A version-2
+/// record ends before [`Self::local_address`] and has no map.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct V212MainInput {
@@ -115,6 +147,18 @@ pub struct V212MainInput {
     pub inherited: *const u32,
     pub inherited_count: u32,
     pub reserved: u32,
+    /// RSX local memory (location 1 of a texture descriptor) as the runtime maps it: the guest
+    /// address of local offset 0 and the bytes mapped from there. A size of 0 gives no local
+    /// mapping, and every local-memory texture declines. The range must lie below `2^32`.
+    pub local_address: u32,
+    pub local_size: u32,
+    /// Null, or `io_page_count` (at most [`MAX_IO_PAGES`]) guest addresses: entry `n` is where I/O
+    /// page `n` (RSX main-memory offsets `n · 1 MiB` onward) is mapped, or [`IO_PAGE_UNMAPPED`].
+    /// Read during the call only. Null gives no I/O mapping, and every main-memory texture
+    /// declines.
+    pub io_pages: *const u32,
+    pub io_page_count: u32,
+    pub map_reserved: u32,
 }
 
 impl Default for V212MainInput {
@@ -136,6 +180,11 @@ impl Default for V212MainInput {
             inherited: std::ptr::null(),
             inherited_count: 0,
             reserved: 0,
+            local_address: 0,
+            local_size: 0,
+            io_pages: std::ptr::null(),
+            io_page_count: 0,
+            map_reserved: 0,
         }
     }
 }
@@ -161,7 +210,11 @@ pub struct V212MainResult {
 
 #[cfg(target_pointer_width = "64")]
 const _: () = {
-    assert!(size_of::<V212MainInput>() == 96);
+    assert!(size_of::<V212MainInput>() == 120);
+    assert!(
+        std::mem::offset_of!(V212MainInput, local_address) == V212_MAIN_INPUT_V2_BYTES as usize
+    );
+    assert!(size_of::<V212TextureStats>() == 128);
     assert!(size_of::<V212MainResult>() == 48);
     assert!(size_of::<PacketImport>() == 24);
     assert!(size_of::<SurfaceKey>() == 32);
@@ -230,21 +283,27 @@ impl GuestMemory for HostReader {
     }
 }
 
-/// No RSX location is mapped until the 2.12 GCM address map is supplied.
-struct Unmapped;
-
-impl RsxAddressMap for Unmapped {
-    fn local_memory(&self) -> Option<(u32, u32)> {
-        None
-    }
-    fn io_page(&self, _page: u32) -> Option<u32> {
-        None
+/// The RSX address map of an input. `io` is the host's page table, when it gave one.
+fn address_map(input: &V212MainInput, io: Option<&[u32]>) -> FixedAddressMap {
+    FixedAddressMap {
+        local: (input.local_size != 0).then_some((input.local_address, input.local_size)),
+        io_pages: io
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+            .filter(|(_, guest)| **guest != IO_PAGE_UNMAPPED)
+            .map(|(page, guest)| (page as u32, *guest))
+            .collect(),
     }
 }
 
 struct Session {
     compiler: ProgramCompiler<RsxTranslator>,
     store: DeformationStore,
+    /// Decoded asset textures, kept across the windows of one VM.
+    textures: TextureUploadCache,
+    /// The VM the cached textures were read in (0: none yet).
+    textures_vm: u64,
 }
 
 #[derive(Default)]
@@ -260,10 +319,103 @@ fn session() -> MutexGuard<'static, Session> {
             Mutex::new(Session {
                 compiler: ProgramCompiler::new(RsxTranslator, true),
                 store: DeformationStore::new(),
+                textures: TextureUploadCache::new(UploadLimits::default()),
+                textures_vm: 0,
             })
         })
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The asset-texture counters since the process started
+/// ([`mag_render_adapter_v212_main_texture_stats`]). Every count saturates.
+///
+/// - `windows`: preparations whose targets were wrapped (every one that got past the input
+///   checks); `local_maps` and `io_maps`: those whose input carried a local or an I/O mapping.
+/// - `uploaded`: uploaded images added to packets (an image used twice in one window counts
+///   once).
+/// - `declines`: texture requests declined, by name in
+///   [`mag_render_adapter_v212_main_texture_declines`].
+/// - The rest are the cache's counters (`texture_upload::UploadStats`) after the latest
+///   preparation or reset.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct V212TextureStats {
+    pub abi_version: u32,
+    pub struct_bytes: u32,
+    pub windows: u64,
+    pub local_maps: u64,
+    pub io_maps: u64,
+    pub uploaded: u64,
+    pub version_hits: u64,
+    pub content_hits: u64,
+    pub decodes: u64,
+    pub snapshot_reads: u64,
+    pub version_reads: u64,
+    pub uncached: u64,
+    pub evictions: u64,
+    pub revocations: u64,
+    pub entries: u64,
+    pub resident_bytes: u64,
+    pub declines: u64,
+}
+
+/// Version of [`V212TextureStats`].
+pub const V212_TEXTURE_STATS_ABI: u32 = 1;
+
+#[derive(Default)]
+struct TextureCounters {
+    windows: u64,
+    local_maps: u64,
+    io_maps: u64,
+    uploaded: u64,
+    declines: BTreeMap<&'static str, u64>,
+    cache: UploadStats,
+}
+
+/// The texture counters. No other lock is taken while they are held.
+fn texture_counters() -> MutexGuard<'static, TextureCounters> {
+    static COUNTERS: OnceLock<Mutex<TextureCounters>> = OnceLock::new();
+    COUNTERS
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn bump(value: &mut u64, by: u64) {
+    *value = value.saturating_add(by);
+}
+
+/// The counted name of a texture decline: the wrapper's own reasons, or the upload's
+/// (`texture_upload::decline_name`).
+pub fn texture_decline_name(reason: &TextureUploadDeclineReason) -> &'static str {
+    match reason {
+        TextureUploadDeclineReason::NotBound => "not-bound",
+        TextureUploadDeclineReason::AliasesRenderTarget => "aliases-render-target",
+        TextureUploadDeclineReason::Upload(decline) => decline_name(decline),
+    }
+}
+
+/// Keeps the cached textures for windows of `vm`: images read in another VM name nothing in
+/// this one, so a change of VM drops them all.
+fn enter_vm(textures: &mut TextureUploadCache, textures_vm: &mut u64, vm: u64) {
+    if *textures_vm != vm {
+        textures.revoke_all();
+        *textures_vm = vm;
+    }
+}
+
+/// Drops every cached texture and forgets their VM. Returns how many entries were dropped.
+fn revoke_textures() -> u64 {
+    let (dropped, cache) = {
+        let mut session = session();
+        let dropped = session.textures.stats().entries as u64;
+        session.textures.revoke_all();
+        session.textures_vm = 0;
+        (dropped, session.textures.stats())
+    };
+    texture_counters().cache = cache;
+    dropped
 }
 
 fn packets() -> MutexGuard<'static, Packets> {
@@ -332,6 +484,7 @@ unsafe fn snapshot<'a>(values: *const u32, count: u32) -> Option<&'a [u32]> {
 fn prepare(
     input: &V212MainInput,
     inherited: Option<&[u32]>,
+    io_pages: Option<&[u32]>,
     reader: &HostReader,
     resolver: Option<&mut dyn SurfaceResolver>,
     result: &mut V212MainResult,
@@ -354,11 +507,12 @@ fn prepare(
     if input.copy_budget != 0 {
         budgets.copy_bytes = input.copy_budget;
     }
+    let map = address_map(input, io_pages);
     let inputs = V212FrameInputs {
         toc: Some(RETAIL_V212.toc),
         // A prediction that does not decode is no prediction.
         inherited: inherited.and_then(|values| decode_boundary(values).ok()),
-        address_map: &Unmapped,
+        address_map: &map,
         sample_grid: (1, 1),
         target_index: 0,
         colour_target: None,
@@ -366,11 +520,24 @@ fn prepare(
         alpha_window_tail: [0; 3],
         budgets: MainBudgets::default(),
     };
-    let mut targets = V212Surfaces::retail_v212(resolver);
-    let built = {
+    let (built, window) = {
         let mut session = session();
-        let Session { compiler, store } = &mut *session;
-        build_v212_main(
+        let Session {
+            compiler,
+            store,
+            textures,
+            textures_vm,
+        } = &mut *session;
+        enter_vm(textures, textures_vm, input.vm);
+        // Asset textures are read through the host's reader, while the submission is held, and
+        // kept as owned images; render targets keep their import.
+        let mut targets = UploadedTextures::new(
+            V212Surfaces::retail_v212(resolver),
+            textures,
+            reader as &dyn GuestMemory,
+            &map,
+        );
+        let built = build_v212_main(
             reader,
             &submission,
             &inputs,
@@ -378,14 +545,35 @@ fn prepare(
             &mut targets,
             compiler,
             store,
-        )
-    };
-    if !targets.declines().is_empty() {
-        let mut counts = surface_declines();
-        for decline in targets.declines() {
-            let slot = &mut counts[decline.reason.code() as usize - 1];
-            *slot = slot.saturating_add(1);
+        );
+        let surfaces = targets.inner().declines();
+        if !surfaces.is_empty() {
+            let mut counts = surface_declines();
+            for decline in surfaces {
+                let slot = &mut counts[decline.reason.code() as usize - 1];
+                *slot = slot.saturating_add(1);
+            }
         }
+        let declines: Vec<&'static str> = targets
+            .declines()
+            .iter()
+            .map(|decline| texture_decline_name(&decline.reason))
+            .collect();
+        let uploaded = targets.uploaded().len() as u64;
+        drop(targets);
+        (built, (declines, uploaded, textures.stats()))
+    };
+    {
+        let (declines, uploaded, cache) = window;
+        let mut counters = texture_counters();
+        bump(&mut counters.windows, 1);
+        bump(&mut counters.local_maps, u64::from(map.local.is_some()));
+        bump(&mut counters.io_maps, u64::from(!map.io_pages.is_empty()));
+        bump(&mut counters.uploaded, uploaded);
+        for name in declines {
+            bump(counters.declines.entry(name).or_default(), 1);
+        }
+        counters.cache = cache;
     }
     match built {
         Ok(packet) => {
@@ -408,17 +596,63 @@ fn prepare(
     }
 }
 
+/// The input record behind `input`: a version-3 record whole, or a version-2 record's first
+/// [`V212_MAIN_INPUT_V2_BYTES`] with no address map. `None` for another version or size, a
+/// flag or reserved word that is set, a local range past `2^32`, or an I/O table that is null
+/// with a count, has a count without a table, or is longer than [`MAX_IO_PAGES`].
+///
+/// # Safety
+///
+/// `input` is non-null and readable for the size its `struct_bytes` names, which must be at least
+/// its first two words.
+unsafe fn read_input(input: *const V212MainInput) -> Option<V212MainInput> {
+    // SAFETY: the record begins with its version and size, per this function's contract.
+    let (version, bytes) = unsafe {
+        (
+            std::ptr::addr_of!((*input).abi_version).read(),
+            std::ptr::addr_of!((*input).struct_bytes).read(),
+        )
+    };
+    let record = match (version, bytes) {
+        // SAFETY: a version-3 record is readable whole.
+        (V212_MAIN_ABI, b) if b as usize == size_of::<V212MainInput>() => unsafe { input.read() },
+        (V212_MAIN_ABI_V2, V212_MAIN_INPUT_V2_BYTES) => {
+            let mut record = V212MainInput::default();
+            // SAFETY: the caller's record is readable for its 96 bytes, which end on a field
+            // boundary of this one (asserted at compile time); the rest keeps its defaults.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    input.cast::<u8>(),
+                    (&mut record as *mut V212MainInput).cast::<u8>(),
+                    V212_MAIN_INPUT_V2_BYTES as usize,
+                )
+            };
+            record
+        }
+        _ => return None,
+    };
+    let local_end = u64::from(record.local_address) + u64::from(record.local_size);
+    let valid = record.flags & !FLAG_SORT_COMPLETE == 0
+        && record.reserved == 0
+        && record.map_reserved == 0
+        && local_end <= 1 << 32
+        && record.io_pages.is_null() == (record.io_page_count == 0)
+        && record.io_page_count <= MAX_IO_PAGES;
+    valid.then_some(record)
+}
+
 /// Copies one Main run's sources through `read` and plans its packet, writing the outcome to
 /// `out`. Returns `out.code` (see [`code`] and the window's decline codes). The host must call
 /// it while the submission is held.
 ///
 /// # Safety
 ///
-/// `input` is null or points to a readable [`V212MainInput`] that begins with its version and
-/// size, whose `inherited` is null or readable for `inherited_count` values; `out` is null or
-/// points to a writable [`V212MainResult`]. `read` must be safe to call
-/// with `userdata` for the duration of the call, write at most the requested bytes, and not
-/// unwind.
+/// `input` is null or points to a [`V212MainInput`] that begins with its version and size and is
+/// readable for the size it names (a version-2 record is [`V212_MAIN_INPUT_V2_BYTES`]), whose
+/// `inherited` is null or readable for `inherited_count` values and, in version 3, whose
+/// `io_pages` is null or readable for `io_page_count` values; `out` is null or points to a
+/// writable [`V212MainResult`]. `read` must be safe to call with `userdata` for the duration of
+/// the call, write at most the requested bytes, and not unwind.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mag_render_adapter_v212_main_prepare(
     input: *const V212MainInput,
@@ -465,19 +699,19 @@ pub unsafe extern "C" fn mag_render_adapter_v212_main_prepare_with_surfaces(
         return code::INPUT;
     };
     // SAFETY: a non-null `input` is readable for its record, per this function's contract.
-    let input = unsafe { input.read() };
-    if input.abi_version != V212_MAIN_ABI
-        || input.struct_bytes as usize != size_of::<V212MainInput>()
-        || input.flags & !FLAG_SORT_COMPLETE != 0
-        || input.reserved != 0
-    {
+    let Some(input) = (unsafe { read_input(input) }) else {
         return code::INPUT;
-    }
+    };
     // SAFETY: a non-null `inherited` is readable for `inherited_count` values, per this
     // function's contract.
     let inherited = unsafe { snapshot(input.inherited, input.inherited_count) };
+    // SAFETY: a non-null `io_pages` is readable for `io_page_count` values, per this function's
+    // contract; `read_input` refused a null table with a count.
+    let io_pages = (!input.io_pages.is_null()).then(|| unsafe {
+        std::slice::from_raw_parts(input.io_pages, input.io_page_count as usize)
+    });
     let mut result = V212MainResult {
-        abi_version: V212_MAIN_ABI,
+        abi_version: input.abi_version,
         struct_bytes: size_of::<V212MainResult>() as u32,
         item: u32::MAX,
         cohort_items: u32::MAX,
@@ -492,9 +726,13 @@ pub unsafe extern "C" fn mag_render_adapter_v212_main_prepare_with_surfaces(
         let resolver = resolver
             .as_mut()
             .map(|resolver| resolver as &mut dyn SurfaceResolver);
-        prepare(&input, inherited, &reader, resolver, &mut result)
+        prepare(&input, inherited, io_pages, &reader, resolver, &mut result)
     }))
-    .unwrap_or(code::PANIC);
+    .unwrap_or_else(|_| {
+        // A cache left mid-update is not trusted: every retained image is dropped.
+        let _ = catch_unwind(revoke_textures);
+        code::PANIC
+    });
     if result.code != code::PREPARED {
         result.handle = 0;
     }
@@ -612,6 +850,97 @@ pub unsafe extern "C" fn mag_render_adapter_v212_main_surface_declines(
         }
     }
     counts.len() as u32
+}
+
+/// Writes the asset-texture counters ([`V212TextureStats`]) to `out` and returns 1, or returns 0
+/// when `out` is null.
+///
+/// # Safety
+///
+/// `out` is null or points to a writable [`V212TextureStats`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mag_render_adapter_v212_main_texture_stats(
+    out: *mut V212TextureStats,
+) -> u32 {
+    if out.is_null() {
+        return 0;
+    }
+    let stats = {
+        let c = texture_counters();
+        V212TextureStats {
+            abi_version: V212_TEXTURE_STATS_ABI,
+            struct_bytes: size_of::<V212TextureStats>() as u32,
+            windows: c.windows,
+            local_maps: c.local_maps,
+            io_maps: c.io_maps,
+            uploaded: c.uploaded,
+            version_hits: c.cache.version_hits,
+            content_hits: c.cache.content_hits,
+            decodes: c.cache.decodes,
+            snapshot_reads: c.cache.snapshot_reads,
+            version_reads: c.cache.version_reads,
+            uncached: c.cache.uncached,
+            evictions: c.cache.evictions,
+            revocations: c.cache.revocations,
+            entries: c.cache.entries as u64,
+            resident_bytes: c.cache.resident_bytes,
+            declines: c
+                .declines
+                .values()
+                .fold(0u64, |sum, n| sum.saturating_add(*n)),
+        }
+    };
+    // SAFETY: a non-null `out` is writable, per this function's contract.
+    unsafe { out.write(stats) };
+    1
+}
+
+/// Writes the texture declines counted so far as `name:count` pairs joined by commas, in name
+/// order ([`texture_decline_name`]), to `out`: at most `capacity − 1` bytes, cut at a pair
+/// boundary, then a NUL. Returns the length of the whole list, without its NUL, so a return of
+/// `capacity` or more means the list was cut.
+///
+/// # Safety
+///
+/// `out` is null or writable for `capacity` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mag_render_adapter_v212_main_texture_declines(
+    out: *mut c_char,
+    capacity: u32,
+) -> u32 {
+    let pairs: Vec<String> = texture_counters()
+        .declines
+        .iter()
+        .map(|(name, count)| format!("{name}:{count}"))
+        .collect();
+    let list = pairs.join(",");
+    if !out.is_null() && capacity != 0 {
+        let room = capacity as usize - 1;
+        let mut used = 0;
+        for pair in &pairs {
+            let next = used + usize::from(used != 0) + pair.len();
+            if next > room {
+                break;
+            }
+            used = next;
+        }
+        // SAFETY: `used < capacity`, and a non-null `out` is writable for `capacity` bytes.
+        unsafe {
+            std::ptr::copy_nonoverlapping(list.as_ptr(), out.cast::<u8>(), used);
+            out.add(used).write(0);
+        }
+    }
+    u32::try_from(list.len()).unwrap_or(u32::MAX)
+}
+
+/// Drops every cached texture image and forgets their VM: the host calls it when its Main
+/// session ends or latches. Returns how many cached images were dropped. Packets already planned
+/// keep their own images.
+#[unsafe(no_mangle)]
+pub extern "C" fn mag_render_adapter_v212_main_reset_textures() -> u32 {
+    catch_unwind(revoke_textures)
+        .map(|dropped| u32::try_from(dropped).unwrap_or(u32::MAX))
+        .unwrap_or(0)
 }
 
 /// Writes up to `capacity` methods of the boundary snapshot, in order, to `out` and returns how
@@ -745,4 +1074,60 @@ pub unsafe extern "C" fn mag_render_adapter_v212_main_commit(
 #[unsafe(no_mangle)]
 pub extern "C" fn mag_render_adapter_v212_main_release(handle: u64) -> u32 {
     u32::from(take_packet(handle).is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mag_render_behavior::guest::SparseMemory;
+
+    #[test]
+    fn a_change_of_vm_drops_the_cached_textures() {
+        // One 2 × 2 A8R8G8B8 texture in local memory, swizzled (a 2 × 2 square is its own
+        // Morton order).
+        let mut memory = SparseMemory::new();
+        memory.put(0x4000_0100, &[7; 16]);
+        let map = FixedAddressMap {
+            local: Some((0x4000_0000, 0x1000)),
+            io_pages: Vec::new(),
+        };
+        let descriptor = [
+            0x100,
+            0x0001_8529,
+            0x0003_0303,
+            0x8000_0000,
+            0xaae4,
+            0x0202_0000,
+            0x0002_0002,
+            0,
+        ];
+        let mut cache = TextureUploadCache::new(UploadLimits::default());
+        let mut vm = 0;
+        enter_vm(&mut cache, &mut vm, 7);
+        cache.upload(&descriptor, &memory, &map, None).unwrap();
+        // Another window of the same VM keeps it.
+        enter_vm(&mut cache, &mut vm, 7);
+        assert_eq!((cache.stats().entries, vm), (1, 7));
+        // A window of another VM drops it.
+        enter_vm(&mut cache, &mut vm, 8);
+        let stats = cache.stats();
+        assert_eq!((stats.entries, stats.revocations, vm), (0, 1, 8));
+    }
+
+    #[test]
+    fn an_input_map_names_local_memory_and_the_mapped_pages() {
+        let input = V212MainInput {
+            local_address: 0xc000_0000,
+            local_size: 0x1000,
+            ..V212MainInput::default()
+        };
+        let io = [IO_PAGE_UNMAPPED, 0x3010_0000, IO_PAGE_UNMAPPED, 0x3000_0000];
+        let map = address_map(&input, Some(&io));
+        assert_eq!(map.local, Some((0xc000_0000, 0x1000)));
+        assert_eq!(map.io_pages, vec![(1, 0x3010_0000), (3, 0x3000_0000)]);
+        assert_eq!(
+            address_map(&V212MainInput::default(), None),
+            FixedAddressMap::default()
+        );
+    }
 }

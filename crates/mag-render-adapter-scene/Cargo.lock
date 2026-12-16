@@ -244,6 +244,7 @@ dependencies = [
  "mag-render-adapter-core",
  "mag-render-behavior",
  "mag-render-behavior-glue",
+ "mag-render-native",
  "mag-render-programs",
  "sha2",
 ]
@@ -263,6 +264,15 @@ dependencies = [
  "mag-render-adapter-core",
  "mag-render-behavior",
  "mag-render-programs",
+ "mag-render-shaders",
+]
+
+[[package]]
+name = "mag-render-native"
+version = "0.1.0"
+dependencies = [
+ "mag-render",
+ "mag-render-abi",
  "mag-render-shaders",
 ]
 

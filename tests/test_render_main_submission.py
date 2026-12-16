@@ -3,8 +3,8 @@
 `src/render_adapter/mag_render_main_submission.cpp` is compiled on its own against stand-ins for
 the lifted header, the runtime's hand-off header, the host terminal I/O, the adapter's root-input
 decode, the cohort bridge's statistics, Main's worker owner, the game's single-job return and, in
-the packet build, the 2.12 Main window's C ABI and the SPURS ready-count store its sort wait
-repeats. Three binaries: one with ownership compiled out (it must not even reference the job
+the packet build, the 2.12 Main window's C ABI, the SPURS ready-count store its sort wait
+repeats and the runtime's located-range accessor its RSX address map comes from. Three binaries: one with ownership compiled out (it must not even reference the job
 return), one with MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN, and one with
 MAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET as well, whose sort wait is shortened to 50 ms. Each
 scenario runs in its own process, because the runtime switch MAG_RENDER_MAIN_CUTOVER is read once.
@@ -158,6 +158,7 @@ static unsigned creates = 0;
 MagRenderMainOwner::~MagRenderMainOwner() {}
 MagRenderMainOutcome MagRenderMainOwner::create(uint64_t vm, uint32_t, uint64_t) noexcept {
     ++creates; calls.push_back("create:" + std::to_string(vm));
+    if (create_status == -2) return {MagRenderMainStatus::BorrowOwnerFailed, -2};  // the native owner is off
     return {create_status ? MagRenderMainStatus::CreateFailed : MagRenderMainStatus::Ok, create_status};
 }
 MagRenderMainOutcome MagRenderMainOwner::start_receipt_thread(uint32_t) noexcept { return {MagRenderMainStatus::Ok, 0}; }
@@ -264,6 +265,41 @@ extern "C" uint32_t mag_render_adapter_v212_inherited_same(const uint32_t* previ
     CHECK(count == 3);
     return std::memcmp(previous, current, 3 * sizeof *current) ? MAG_RENDER_V212_MAIN_INHERITED_MISMATCH : 0;
 }
+/* The runtime's located-range accessor: local memory at LOCAL_EA for LOCAL_BYTES, and I/O pages
+ * 2 and 5 mapped; nothing at all while gcm_ready is clear. */
+constexpr uint32_t LOCAL_EA = 0xc0000000u, LOCAL_BYTES = 0x0f000000u;
+static int gcm_ready = 1;
+extern "C" int32_t cellGcmNativeReadLocatedRange(uint32_t location, uint32_t offset, uint32_t requested,
+                                                 uint32_t* ea, uint32_t* bytes) {
+    if (!gcm_ready || !requested || uint64_t(offset) + requested > (uint64_t(1) << 32)) return -1;
+    if (location == 0) {
+        if (uint64_t(offset) + requested > LOCAL_BYTES) return -1;
+        *ea = LOCAL_EA + offset;
+        *bytes = requested;
+        return 0;
+    }
+    const uint32_t page = offset >> 20, within = offset & 0xfffff;
+    if (location != 1 || (page != 2 && page != 5)) return -1;
+    *ea = 0x30000000u + (page << 20) + within;
+    *bytes = 0x100000u - within < requested ? 0x100000u - within : requested;
+    return 0;
+}
+/* The texture counters and the reset, at link time. */
+static unsigned texture_resets = 0;
+extern "C" uint32_t mag_render_adapter_v212_main_texture_stats(MagRenderV212TextureStats* out) {
+    if (!out) return 0;
+    *out = MagRenderV212TextureStats{};
+    out->windows = 3; out->local_maps = 3; out->uploaded = 5; out->decodes = 4;
+    out->snapshot_reads = 6; out->content_hits = 2; out->entries = 4; out->resident_bytes = 4096; out->declines = 2;
+    return 1;
+}
+extern "C" uint32_t mag_render_adapter_v212_main_texture_declines(char* out, uint32_t capacity) {
+    static const char list[] = "format:1,unreadable:1";
+    if (out && capacity) std::snprintf(out, capacity, "%s", list);
+    return sizeof list - 1;
+}
+extern "C" uint32_t mag_render_adapter_v212_main_reset_textures(void) { ++texture_resets; return 0; }
+static std::vector<uint32_t> last_io;
 /* The surface resolver, at link time: only its identity and its userdata are checked here
  * (tests/test_render_main_targets.py runs it). */
 static const MagRenderMainSurfaceOps stub_ops{};
@@ -287,6 +323,9 @@ extern "C" uint32_t mag_render_adapter_v212_main_prepare_with_surfaces(const Mag
     last_main = *input;
     last_prediction.assign(input->inherited, input->inherited + input->inherited_count);
     CHECK(!input->inherited == !input->inherited_count && !input->reserved);
+    // The address map is read during the call only.
+    last_io.assign(input->io_pages, input->io_pages + input->io_page_count);
+    CHECK(!input->io_pages == !input->io_page_count && !input->map_reserved);
     // The reader copies guest bytes and refuses outside the guest.
     uint8_t probe[4] = {};
     CHECK(read(userdata, USER + 4, 4, probe) == 0 && probe[1] == 0x12);
@@ -402,6 +441,10 @@ int main(int argc, char** argv) {
             submit();
         }
         CHECK(mag_render_main_submission_stats().not_armed == 2);
+    } else if (scenario == "native-owner-env") {
+        const char* value = std::getenv("PS3RECOMP_RSX_NATIVE_OWNER");
+        const char* order = std::getenv("MAG_RENDER_VULKAN_RESERVED_COMMIT");
+        std::fprintf(stderr, "native-owner=%s reserved-commit=%s\n", value ? value : "(unset)", order ? order : "(unset)");
 #ifndef OWN
     } else if (scenario == "compiled-out") {
         build();
@@ -478,6 +521,10 @@ int main(int argc, char** argv) {
         const auto s = mag_render_main_submission_stats();
         CHECK(s.terminal_failed == 1 && s.session_latched && s.latched == 1 && s.jobs_returned == 1);
         CHECK(occurrences("terminal") == 1);
+#ifdef PACKET
+        // The latched session drops its cached texture images.
+        CHECK(texture_resets == 1);
+#endif
     } else if (scenario == "failed-while-reported") {
         build();
         terminal_status = MAG_RENDER_TERMINAL_FAILED;
@@ -504,13 +551,27 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 10; ++i) CHECK(!armed_submit());
         CHECK(creates == 8);
         auto s = mag_render_main_submission_stats();
-        CHECK(s.no_vm == 1 && s.owner == 10 && s.last_owner_status == uint32_t(MagRenderMainStatus::CreateFailed));
+        CHECK(s.no_vm == 1 && s.owner == 10 && s.last_owner_status == uint32_t(MagRenderMainStatus::CreateFailed) &&
+              s.last_owner_detail == -5);
+    } else if (scenario == "owner-switch-off") {
+        build();
+        create_status = -2;
+        CHECK(!armed_submit());
+        const auto s = mag_render_main_submission_stats();
+        CHECK(s.last_owner_status == uint32_t(MagRenderMainStatus::BorrowOwnerFailed) && s.last_owner_detail == -2);
     } else if (scenario == "reserve-refused") {
         build();
         reserve_status = -4;
         CHECK(!armed_submit());
         const auto s = mag_render_main_submission_stats();
         CHECK(s.reserve == 1 && !contains("terminal") && vm_read32(JOB + 0x288) == MAIN);
+        CHECK(s.last_owner_status == uint32_t(MagRenderMainStatus::Refused) && s.last_owner_detail == -4);
+    } else if (scenario == "reserve-unsupported") {
+        build();
+        reserve_status = -2;
+        for (int i = 0; i < 20; ++i) CHECK(!armed_submit());
+        const auto s = mag_render_main_submission_stats();
+        CHECK(s.reserve == 20 && s.last_owner_detail == -2);
 #endif
 #ifdef PACKET
     } else if (scenario == "packet-commit") {
@@ -522,6 +583,12 @@ int main(int argc, char** argv) {
         CHECK(last_main.flags == 0 && last_main.vm == 9 && last_main.ppu_owner == 41);
         CHECK(last_main.invocation == last_binding.source_observation && last_main.publication == last_main.invocation);
         CHECK(last_main.pass_occurrence == 1);
+        // The RSX address map: local memory's base and mapped size, and every I/O page.
+        CHECK(last_main.local_address == LOCAL_EA && last_main.local_size == LOCAL_BYTES);
+        CHECK(last_io.size() == MAG_RENDER_V212_IO_PAGES && last_io[2] == 0x30200000u && last_io[5] == 0x30500000u);
+        unsigned mapped = 0;
+        for (uint32_t page : last_io) mapped += page != MAG_RENDER_V212_IO_UNMAPPED;
+        CHECK(mapped == 2);
         // The first preparation has no prediction of the inherited state yet.
         CHECK(!last_main.inherited && last_prediction.empty());
         // Reserved with its import, before the terminal; committed once on arrival, after the
@@ -577,6 +644,14 @@ int main(int argc, char** argv) {
         CHECK(s.inherited_mismatch == 1 && s.inherited_unreadable == 1 && s.commits == 1);
         CHECK(s.boundary_snapshot_failed == 1 && s.boundary_snapshots == 2 && s.last_snapshot_status == 0);
         CHECK(s.position_declines == 2 && s.packets_released == 2 && s.owned == 3);
+    } else if (scenario == "packet-no-map") {
+        // A runtime that maps nothing gives an empty map: no local memory, every page unmapped.
+        gcm_ready = 0;
+        build();
+        CHECK(armed_submit());
+        CHECK(last_main.local_address == 0 && last_main.local_size == 0);
+        CHECK(last_io.size() == MAG_RENDER_V212_IO_PAGES);
+        for (uint32_t page : last_io) CHECK(page == MAG_RENDER_V212_IO_UNMAPPED);
     } else if (scenario == "packet-report-later") {
         build();
         report_before = 0;
@@ -795,9 +870,11 @@ class MainSubmission(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
-    def run_scenario(self, binary, name, cutover=True, trace=False, prepare=None):
+    def run_scenario(self, binary, name, cutover=True, trace=False, prepare=None, extra=None):
         env = {key: value for key, value in os.environ.items()
-               if key not in ('MAG_RENDER_MAIN_CUTOVER', 'MAG_RENDER_ADAPTER_SEAM_TRACE', 'PREPARE_CODE')}
+               if key not in ('MAG_RENDER_MAIN_CUTOVER', 'MAG_RENDER_ADAPTER_SEAM_TRACE', 'PREPARE_CODE',
+                              'PS3RECOMP_RSX_NATIVE_OWNER', 'MAG_RENDER_VULKAN_RESERVED_COMMIT')}
+        env.update(extra or {})
         if prepare is not None:
             env['PREPARE_CODE'] = str(prepare)
         if cutover:
@@ -843,8 +920,39 @@ class MainSubmission(unittest.TestCase):
         self.run_scenario('own', 'failed-report-running')
 
     def test_owner_and_reservation_refusals_run_the_original_submit(self):
-        self.run_scenario('own', 'owner-refusals')
+        lines = self.run_scenario('own', 'owner-refusals').splitlines()
+        # One line per create attempt with the native detail, without the seam trace.
+        self.assertEqual(len(lines), 8)
+        self.assertTrue(all(line.startswith('[mag-render-main-owner] create failed: ') and ' detail=-5 ' in line
+                            for line in lines), lines)
         self.run_scenario('own', 'reserve-refused')
+
+    def test_a_disabled_native_owner_is_named_in_the_log(self):
+        stderr = self.run_scenario('own', 'owner-switch-off')
+        self.assertIn('status=8 detail=-2', stderr)
+        self.assertIn('needs PS3RECOMP_RSX_NATIVE_OWNER=1', stderr)
+
+    def test_the_cutover_selects_the_native_owner_in_owned_builds_only(self):
+        def switches(binary, cutover, **preset):
+            return self.run_scenario(binary, 'native-owner-env', cutover=cutover, extra=preset).strip()
+        both = 'native-owner=1 reserved-commit=1'
+        self.assertEqual(switches('own', True), both)
+        self.assertEqual(switches('packet', True), both)
+        # An explicit value wins, each switch on its own.
+        self.assertEqual(switches('own', True, PS3RECOMP_RSX_NATIVE_OWNER='0'), 'native-owner=0 reserved-commit=1')
+        self.assertEqual(switches('own', True, MAG_RENDER_VULKAN_RESERVED_COMMIT='0'),
+                         'native-owner=1 reserved-commit=0')
+        unset = 'native-owner=(unset) reserved-commit=(unset)'
+        self.assertEqual(switches('own', False), unset)
+        self.assertEqual(switches('observe', True), unset)
+
+    def test_a_refused_reservation_is_named_in_the_log(self):
+        lines = self.run_scenario('own', 'reserve-unsupported').splitlines()
+        refused = [line for line in lines if line.startswith('[mag-render-main-owner] reserve refused: ')]
+        # The first eight, then 16: bounded.
+        self.assertEqual([line.split()[3] for line in refused], [f'count={n}' for n in (1, 2, 3, 4, 5, 6, 7, 8, 16)])
+        self.assertTrue(all(' status=12 detail=-2 ' in line for line in refused), refused)
+        self.assertEqual(sum('needs MAG_RENDER_VULKAN_RESERVED_COMMIT=1' in line for line in lines), 1)
 
     def test_a_declined_window_keeps_every_owned_run_of_the_own_build(self):
         # The packet build with every window declined (28: a setup 2.12 was not observed with)
@@ -868,6 +976,10 @@ class MainSubmission(unittest.TestCase):
         self.run_scenario('packet', 'packet-commit')
         self.run_scenario('packet', 'packet-report-later')
 
+    def test_the_window_gets_the_runtimes_rsx_address_map(self):
+        self.run_scenario('packet', 'packet-commit')
+        self.run_scenario('packet', 'packet-no-map')
+
     def test_the_inherited_state_is_predicted_and_confirmed_at_the_boundary(self):
         self.run_scenario('packet', 'packet-prediction')
         self.run_scenario('packet', 'packet-inherited-mismatch')
@@ -887,6 +999,11 @@ class MainSubmission(unittest.TestCase):
         surfaces = [line for line in lines if line.startswith('[mag-render-main-surfaces] ')]
         self.assertEqual(len(surfaces), len(packet))
         self.assertEqual(surfaces[-1], '[mag-render-main-surfaces] declines=11:2')
+        textures = [line for line in lines if line.startswith('[mag-render-main-textures] ')]
+        self.assertEqual(len(textures), len(packet))
+        self.assertEqual(textures[-1], '[mag-render-main-textures] windows=3 maps=3/0 uploaded=5 decodes=4'
+                         ' hits=0/2 reads=6/0 uncached=0 evictions=0 revoked=0 entries=4 bytes=4096 declined=2'
+                         ' declines=format:1,unreadable:1')
         # Every arrival read the boundary; the second preparation was given the first one's.
         self.assertIn('boundary=2/0/0 boundary_compare=1/0/0 predictions=1/1 inherited=0/0', packet[-1])
         self.assertNotIn('[mag-render-main-packet]', self.run_scenario('own', 'owned', trace=True))

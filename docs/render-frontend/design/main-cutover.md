@@ -291,16 +291,23 @@ A stage becomes a lab default only after its exit holds, and a player default on
    the inherited state is predicted and checked at the boundary ("The inherited state: planned
    early, checked at the boundary"), and the targets bind Main's colour and depth, and
    render-target textures, as imports by surface key (`v212_main_targets.rs`,
-   [../retail-v2.12.md](../retail-v2.12.md#surface-identities)). The planner reads the pass record
+   [../retail-v2.12.md](../retail-v2.12.md#surface-identities)). Item texture sources are read by
+   [material-textures.md](../behavior/material-textures.md), and asset textures are uploaded
+   through the RSX address map the host passes, into a cache kept with the window's compiler
+   ([../retail-v2.12.md](../retail-v2.12.md#asset-textures)). The planner reads the pass record
    with the 2.12 pass layout ([../retail-v2.12.md](../retail-v2.12.md#the-pass-record)). Still
    needed:
    - a PC run of Main's sort confirmation at the submission, which the packet arm does;
    - a PC run of Main's closing state (the 2.12 terminal writes it with the restore and end-of-Main
      banks), and the auxiliary records, which neither the terminal nor the packet draws;
-   - texture bindings and the attribute-6 source, whose guest location still needs a specification
-     ([behavior-integration.md](../behavior-integration.md));
-   - producer inputs read through the 2.12 TOC and renderer layouts;
-   - the remaining producers (lighting, fog, quincunx, downsample).
+   - the producer-generation flag and the colour-target selector on 2.12, which the window does
+     not have: without the flag it declines at the setup's first producer event, before any item
+     ([../retail-v2.12.md](../retail-v2.12.md#not-established-named-declines));
+   - the remaining producers (lighting, fog, quincunx, downsample): a 2.12 setup resolves every
+     bank reference, so the finish raises the fog producer even when the items plan;
+   - a texture write watch, so uploaded images are reused by version instead of a counted
+     snapshot read of every span, and native residency keys, so a packet need not carry every
+     image's bytes.
 4. **Game-side worker owner.** Create the scene worker on the borrowed Vulkan device, reserve and
    commit, and drain receipts off the FIFO thread.
 5. **The host terminal.** A 2.12 stream terminal writer from the recorded contract, over the host

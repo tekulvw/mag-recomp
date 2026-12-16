@@ -10,7 +10,10 @@
  *
  * In a packet build the PPU side first prepares the 2.12 Main window: it copies
  * Main's sources through the guest reader below, while the submission is held,
- * and plans the packet, which Rust keeps under a handle. The position is then
+ * and plans the packet, which Rust keeps under a handle. Its asset textures are
+ * read through the same reader at the guest addresses the RSX address map gives
+ * (rsx_address_map, from the runtime's located-range accessor) and kept as owned
+ * packet images; only render targets are imports. The position is then
  * reserved with the packet's imports. An *arrived* report, the only one that may
  * commit, hands the packet to the owner's commit; every other report, and every
  * position without a packet, is declined as above. The handle is consumed by
@@ -67,6 +70,10 @@ extern "C" { extern uint32_t ppu_vm_size; extern uint8_t* vm_base; }
 extern "C" uint16_t vm_read16(uint64_t);
 struct CellSpurs;
 extern "C" int32_t cellSpursReadyCountStore(CellSpurs*, uint32_t, uint32_t);
+/* The runtime's located-range accessor (libs/video/cellGcmSys.h): the guest address and the
+ * contiguous bytes behind an RSX (location, offset, size), or nonzero when it maps none. */
+extern "C" int32_t cellGcmNativeReadLocatedRange(uint32_t location, uint32_t offset, uint32_t requested,
+                                                 uint32_t* host_ea, uint32_t* host_bytes);
 #endif
 #if defined(MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN) && MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN
 /* The game's single-job return, through its TOC-switching stub (job in r4). */
@@ -95,6 +102,41 @@ bool cutover() noexcept {
     }();
     return on;
 }
+#if defined(MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN) && MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN
+/* The owned path needs two opt-ins that are read once, before it runs:
+ * - the runtime's native owner (PS3RECOMP_RSX_NATIVE_OWNER=1, read at backend
+ *   initialization, libs/video/rsx_native_owner.h). Without it every owner
+ *   create fails with BorrowOwnerFailed (detail -2);
+ * - the native Vulkan backend's reserved queue order
+ *   (MAG_RENDER_VULKAN_RESERVED_COMMIT=1, read when the worker's device is
+ *   created, crates/mag-render-native/native/mag_render_vulkan.c). Without it
+ *   every position reservation is UNSUPPORTED (Refused, detail -2), so nothing
+ *   is owned. Metal reserves positions without a switch.
+ * A lab build with the cutover on selects both before main(), each unless the
+ * environment already names a value (an explicit 0 wins); with the cutover
+ * off, or in any other build, nothing is set. Documented in
+ * docs/ps3recomp-flags.md and docs/render-frontend/retail-v2.12.md. */
+bool select_switch(const char* name) noexcept {
+    if (std::getenv(name)) return false;
+#ifdef _WIN32
+    return _putenv_s(name, "1") == 0;
+#else
+    return setenv(name, "1", 0) == 0;
+#endif
+}
+[[maybe_unused]] const bool native_owner_selected = [] {
+    if (!cutover()) return false;
+    // Spelled out for tools/check_ps3recomp_flags.py, which lists the switches set here.
+    if (!std::getenv("PS3RECOMP_RSX_NATIVE_OWNER")) {
+#ifdef _WIN32
+        (void)_putenv_s("PS3RECOMP_RSX_NATIVE_OWNER", "1");
+#else
+        (void)setenv("PS3RECOMP_RSX_NATIVE_OWNER", "1", 0);
+#endif
+    }
+    return select_switch("MAG_RENDER_VULKAN_RESERVED_COMMIT");
+}();
+#endif
 bool range(uint64_t address, uint64_t bytes) noexcept {
     const uint64_t end = ppu_vm_size ? ppu_vm_size : (uint64_t(1) << 32);
     return vm_base && address >= 0x10000 && address < end && bytes <= end - address;
@@ -115,14 +157,14 @@ void trace_locked() noexcept {
                  " terminal_declined=%" PRIu64 " terminal_waiting=%" PRIu64 " terminal_failed=%" PRIu64
                  " detail=%u step=%u owned=%" PRIu64 " jobs_returned=%" PRIu64 " job_return_failed=%" PRIu64
                  " watch=%" PRIu64 "/%" PRIu64 "/%" PRIu64 "/%" PRIu64 "/%" PRIu64 "/%" PRIu64
-                 " declines=%" PRIu64 "/%" PRIu64 " abandons=%" PRIu64 "/%" PRIu64 " session_latched=%u\n",
+                 " declines=%" PRIu64 "/%" PRIu64 " abandons=%" PRIu64 "/%" PRIu64 " session_latched=%u owner_detail=%d\n",
                  s.arms, s.calls, s.cutover_off, s.not_armed, s.toc, s.job_range, s.job_type, s.not_main, s.user_range,
                  s.root_input, s.last_root_refusal, s.latched, s.compiled_out, s.no_vm, s.owner, s.last_owner_status,
                  s.reserve, s.slots, s.terminal_declined, s.terminal_waiting, s.terminal_failed, s.last_terminal_detail,
                  s.last_terminal_step, s.owned, s.jobs_returned, s.job_return_failed, s.watch_arrived,
                  s.watch_mismatch, s.watch_skipped, s.watch_expired, s.watch_vm_retired, s.watch_other,
                  s.position_declines, s.position_decline_failed, s.position_abandons, s.position_abandon_failed,
-                 unsigned(s.session_latched));
+                 unsigned(s.session_latched), s.last_owner_detail);
 #if MAG_MAIN_PACKET
     // Codes and builder reasons with a nonzero count, as code:count.
     char codes[512], reasons[512];
@@ -162,6 +204,20 @@ void trace_locked() noexcept {
     const uint32_t known = mag_render_adapter_v212_main_surface_declines(surfaces + 1, MAG_RENDER_V212_SURFACE_REASONS);
     list(codes, sizeof codes, surfaces, (known < MAG_RENDER_V212_SURFACE_REASONS ? known : MAG_RENDER_V212_SURFACE_REASONS) + 1);
     std::fprintf(stderr, "[mag-render-main-surfaces] declines=%s\n", codes);
+    // Asset-texture uploads, and their declines by name (texture-upload.md).
+    MagRenderV212TextureStats t{};
+    char names[512] = "";
+    if (mag_render_adapter_v212_main_texture_stats(&t)) {
+        (void)mag_render_adapter_v212_main_texture_declines(names, sizeof names);
+        std::fprintf(stderr,
+                     "[mag-render-main-textures] windows=%" PRIu64 " maps=%" PRIu64 "/%" PRIu64 " uploaded=%" PRIu64
+                     " decodes=%" PRIu64 " hits=%" PRIu64 "/%" PRIu64 " reads=%" PRIu64 "/%" PRIu64
+                     " uncached=%" PRIu64 " evictions=%" PRIu64 " revoked=%" PRIu64 " entries=%" PRIu64
+                     " bytes=%" PRIu64 " declined=%" PRIu64 " declines=%s\n",
+                     t.windows, t.local_maps, t.io_maps, t.uploaded, t.decodes, t.version_hits, t.content_hits,
+                     t.snapshot_reads, t.version_reads, t.uncached, t.evictions, t.revocations, t.entries,
+                     t.resident_bytes, t.declines, names);
+    }
 #endif
 }
 bool decline(uint64_t& reason) noexcept {
@@ -381,6 +437,37 @@ void watched(void* userdata, const rsx_native_handoff_ring_event*, int32_t statu
     decline_position(*slot);
 }
 
+/* One line per owner create failure (at most kOwnerAttempts per process), with
+ * the native detail, whether or not the seam trace is on: a lab run with the
+ * cutover on owns nothing until create succeeds, so the log must say why. */
+void report_owner_failure(const MagRenderMainOutcome& created) noexcept {
+    const char* owner_switch = std::getenv("PS3RECOMP_RSX_NATIVE_OWNER");
+    std::fprintf(stderr,
+                 "[mag-render-main-owner] create failed: attempt=%u/%u status=%u detail=%d"
+                 " PS3RECOMP_RSX_NATIVE_OWNER=%s\n",
+                 owner_attempts, kOwnerAttempts, unsigned(created.status), created.detail,
+                 owner_switch ? owner_switch : "(unset)");
+    if (created.status == MagRenderMainStatus::BorrowOwnerFailed && created.detail == -2)
+        std::fprintf(stderr,
+                     "[mag-render-main-owner] the runtime's native owner is off: it needs "
+                     "PS3RECOMP_RSX_NATIVE_OWNER=1 before backend initialization\n");
+}
+
+/* A refused reservation, with its native detail: the first eight, then at
+ * powers of two of the count, whether or not the seam trace is on. */
+void report_reserve_refusal(const MagRenderMainOutcome& reserved, uint64_t refusals) noexcept {
+    if (refusals > 8 && (refusals & (refusals - 1))) return;
+    const char* order = std::getenv("MAG_RENDER_VULKAN_RESERVED_COMMIT");
+    std::fprintf(stderr,
+                 "[mag-render-main-owner] reserve refused: count=%" PRIu64 " status=%u detail=%d"
+                 " MAG_RENDER_VULKAN_RESERVED_COMMIT=%s\n",
+                 refusals, unsigned(reserved.status), reserved.detail, order ? order : "(unset)");
+    if (reserved.status == MagRenderMainStatus::Refused && reserved.detail == -2 && refusals == 1)
+        std::fprintf(stderr,
+                     "[mag-render-main-owner] the native backend reserves no positions: Vulkan needs "
+                     "MAG_RENDER_VULKAN_RESERVED_COMMIT=1 and the runtime's queue order (native owner on)\n");
+}
+
 /* The worker owner for the cohort's VM lifetime, created on first use. Called
  * with mutex held. */
 bool owner_ready_locked(uint64_t vm) noexcept {
@@ -389,7 +476,11 @@ bool owner_ready_locked(uint64_t vm) noexcept {
     ++owner_attempts;
     const MagRenderMainOutcome created = owner.create(vm, kOwnerDraws, kOwnerBytes);
     stats.last_owner_status = uint32_t(created.status);
-    if (created.status != MagRenderMainStatus::Ok) return false;
+    if (created.status != MagRenderMainStatus::Ok) {
+        stats.last_owner_detail = created.detail;
+        report_owner_failure(created);
+        return false;
+    }
     owner_vm = vm;
     (void)owner.start_receipt_thread(kReceiptPeriodUs);
     return true;
@@ -578,6 +669,38 @@ void report_decline(uint32_t code, uint32_t job, uint32_t user) noexcept {
                  "[mag-render-main-decline] code=%u count=%" PRIu64 " job=0x%x user=0x%x commands=0x%x/%u/%u %s\n",
                  code, n, job, user, list, shape & 0xFFFF, (shape >> 16) & 0xFFF, detail);
 }
+/* The RSX address map the window reads asset textures through, from the runtime's located-range
+ * accessor, which serves the same mapping the runtime's own texture reads use. RSX local memory
+ * (CELL_GCM_LOCATION_LOCAL, 0): the guest address of offset 0, and the longest prefix the
+ * accessor maps (bounded there by the configuration's local size and the guest), found by
+ * bisection. I/O (CELL_GCM_LOCATION_MAIN, 1): each 1 MiB page's guest address, or unmapped. A
+ * runtime with no local memory gives size 0, and the window's local textures decline. */
+constexpr uint32_t kGcmLocal = 0, kGcmMain = 1;
+bool located(uint32_t location, uint32_t offset, uint32_t bytes, uint32_t& ea) noexcept {
+    uint32_t mapped = 0;
+    return !cellGcmNativeReadLocatedRange(location, offset, bytes, &ea, &mapped) && mapped == bytes;
+}
+using IoPages = std::array<uint32_t, MAG_RENDER_V212_IO_PAGES>;
+void rsx_address_map(MagRenderV212MainInput& input, IoPages& io) noexcept {
+    uint32_t base = 0;
+    if (located(kGcmLocal, 0, 1, base)) {
+        uint64_t good = 1, bad = uint64_t(1) << 32;
+        while (bad - good > 1) {
+            const uint64_t mid = good + (bad - good) / 2;
+            uint32_t at = 0;
+            if (located(kGcmLocal, 0, uint32_t(mid), at) && at == base) good = mid;
+            else bad = mid;
+        }
+        input.local_address = base;
+        input.local_size = uint32_t(good);
+    }
+    for (uint32_t page = 0; page < MAG_RENDER_V212_IO_PAGES; ++page) {
+        uint32_t ea = 0;
+        io[page] = located(kGcmMain, page << 20, 1, ea) ? ea : MAG_RENDER_V212_IO_UNMAPPED;
+    }
+    input.io_pages = io.data();
+    input.io_page_count = MAG_RENDER_V212_IO_PAGES;
+}
 /* Copies Main's sources and plans its packet, binding its targets through the
  * surface resolver under the owner's lifetime. Returns the packet's handle with
  * its imports and their borrowed generations, or 0 after counting why not. */
@@ -609,6 +732,9 @@ uint64_t prepare_packet(ppu_context* ctx, uint64_t vm, uint64_t source, uint32_t
         std::lock_guard lock(mutex);
         count(input.inherited_count ? stats.predictions_given : stats.predictions_missing);
     }
+    // The RSX address map, read now (the mapping can change between updates).
+    IoPages io_pages{};
+    rsx_address_map(input, io_pages);
     MagRenderV212MainResult result{};
     // Without a host lifetime the window gets no resolver, and its targets decline.
     MagRenderMainSurfaceResolver resolver{&mag_render_main_surface_ops(), owner.host_lifetime()};
@@ -697,7 +823,9 @@ bool own(ppu_context* ctx, uint32_t job, uint32_t user, const uint8_t (&block)[0
                 packet = ticket = 0;
                 std::lock_guard lock(mutex);
                 stats.last_owner_status = uint32_t(reserved.status);
+                stats.last_owner_detail = reserved.detail;
                 count(stats.import_reserve_refused);
+                report_reserve_refusal(reserved, stats.import_reserve_refused);
                 count(stats.packets_released);
             }
         }
@@ -710,7 +838,9 @@ bool own(ppu_context* ctx, uint32_t job, uint32_t user, const uint8_t (&block)[0
         if (reserved.status != MagRenderMainStatus::Ok) {
             std::lock_guard lock(mutex);
             stats.last_owner_status = uint32_t(reserved.status);
+            stats.last_owner_detail = reserved.detail;
             count(stats.reserve);
+            report_reserve_refusal(reserved, stats.reserve);
             trace_locked();
             return false;
         }
@@ -770,6 +900,10 @@ bool own(ppu_context* ctx, uint32_t job, uint32_t user, const uint8_t (&block)[0
                                                                      : stats.terminal_declined);
     // A guest effect may have happened: never run the original after it.
     const bool returned = return_job(ctx, job);
+#if MAG_MAIN_PACKET
+    // The session latches: no window follows, so its cached texture images are dropped.
+    (void)mag_render_adapter_v212_main_reset_textures();
+#endif
     std::lock_guard lock(mutex);
     count(stats.terminal_failed);
     count(returned ? stats.jobs_returned : stats.job_return_failed);
