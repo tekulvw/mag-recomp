@@ -21,17 +21,23 @@
 //!   image with the planes the packet needs initialized, and declines when one of those planes
 //!   has not been cleared since its allocation.
 //!
-//! Every refusal is a typed [`SurfaceDeclineReason`]. Nothing here reads or writes guest memory;
-//! the surface records come from the producer inputs the window already read.
+//! - `item_textures` reads each item's texture sources by `material-textures.md`
+//!   ([`v212_item_textures`]) from the window's own copy.
+//!
+//! Every surface refusal is a typed [`SurfaceDeclineReason`]. Nothing here writes guest memory,
+//! and nothing reads it outside the window's copy; the surface records come from the producer
+//! inputs the window already read.
 use crate::v212_main_window::{
     PLANE_COLOUR, PLANE_DEPTH, PLANE_STENCIL, PacketImport, V212Targets,
 };
 use mag_render_behavior::effects::{AttachmentImage, LoadOp, SurfaceBinding};
-use mag_render_behavior::material_sources::ItemSources;
+use mag_render_behavior::material_textures;
 use mag_render_behavior::producers::RendererObject;
 use mag_render_behavior::surfaces::{Location, SelectedSurface, SurfaceRecord, associate_colour};
 use mag_render_behavior_glue::abi::{OwnedImage, SceneBuilder};
-use mag_render_behavior_glue::main_packet::{ItemTextureSources, MainTargets, TextureRequest};
+use mag_render_behavior_glue::main_packet::{
+    ItemTextureInputs, ItemTextureSources, MainTargets, MaterialTextureBinding, TextureRequest,
+};
 use mag_render_behavior_glue::packet::LOAD_LOAD;
 use std::fmt;
 
@@ -724,15 +730,14 @@ impl MainTargets for V212Surfaces<'_> {
         Ok(bindings)
     }
 
-    /// Not supplied: the guest records an item's texture bindings come from are outside
-    /// `material-sources.md` and not located on 2.12, so every item that samples a texture
-    /// unit declines.
+    /// The item's texture sources by `material-textures.md`
+    /// (`material_textures::read_retail_v212`), read from the window's copy. Every case the
+    /// specification does not establish declines the window with the reader's error.
     fn item_textures(
         &mut self,
-        _item: usize,
-        _source: &ItemSources,
+        inputs: &ItemTextureInputs<'_>,
     ) -> Option<Result<ItemTextureSources, String>> {
-        None
+        Some(v212_item_textures(inputs))
     }
 
     fn texture_image(
@@ -775,6 +780,25 @@ impl MainTargets for V212Surfaces<'_> {
             }
         }
     }
+}
+
+/// One item's texture sources on retail 2.12 (`material-textures.md`), in the planner's types.
+pub fn v212_item_textures(inputs: &ItemTextureInputs<'_>) -> Result<ItemTextureSources, String> {
+    let textures =
+        material_textures::read_retail_v212(inputs.memory, inputs.source, inputs.mbi, inputs.pass)
+            .map_err(|error| error.to_string())?;
+    let binding = |b: &material_textures::TextureBinding| MaterialTextureBinding {
+        unit: b.unit,
+        selection: b.selection,
+        address: b.address,
+        descriptor: b.descriptor,
+        inherited_border: None,
+    };
+    Ok(ItemTextureSources {
+        ordinary: textures.ordinary.iter().map(binding).collect(),
+        producer: textures.producer.iter().map(binding).collect(),
+        attribute6: Ok(textures.attribute6),
+    })
 }
 
 impl V212Targets for V212Surfaces<'_> {

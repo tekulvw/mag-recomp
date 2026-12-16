@@ -725,3 +725,102 @@ fn surface_decline_codes_are_stable_and_distinct() {
     }
     assert_eq!(ResolveRefusal::from_status(-99), ResolveRefusal::Failed);
 }
+
+/// `material-textures.md` through the 2.12 targets: the item's ordinary binding, the producer
+/// unit-14 binding from its lighting object `C`, no attribute-6 value; a non-resident ordinary
+/// object is a supplied error, so the window declines visibly.
+#[test]
+fn item_textures_follow_the_v212_material_texture_records() {
+    use mag_render_behavior::guest::SparseMemory;
+    use mag_render_behavior::material_sources::{GeometrySource, ItemSources, MESH_BYTES};
+    use mag_render_behavior::scene_plan::Attribute6Source;
+    use mag_render_behavior_glue::main_packet::{ItemTextureInputs, MaterialTextureBinding};
+
+    const OBJECT: u32 = 0x0200_0000;
+    const LIGHT: u32 = 0x0300_0200;
+    let words = |d: u32| {
+        [
+            d,
+            0x0001_8629,
+            0x0003_0121,
+            0x8007_8020,
+            0x0000_AAE4,
+            0x0206_2000,
+            0x0100_0100,
+            0x0010_0000,
+        ]
+    };
+    let mut memory = SparseMemory::new();
+    for (object, residency) in [(OBJECT, 2u8), (LIGHT, 2)] {
+        memory.put(object, &[0u8; 0x50]);
+        memory.put(object + 0x10, &[residency]);
+        memory.put_words(object + 0x30, &words(object));
+    }
+    let mut material = vec![0u8; 0x100];
+    material[0x55] = 2;
+    let mut chunk = vec![0u8; 0x80];
+    for (index, (object, code, offset, word)) in [
+        (OBJECT, 3u8, 0x40u32, 0x6000_0012u32),
+        (LIGHT, 2, 0x48, 0x6003_8012),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = 0x60 + 32 * index;
+        material[at + 4..at + 8].copy_from_slice(&object.to_be_bytes());
+        material[at + 8..at + 12].copy_from_slice(&1u32.to_be_bytes());
+        material[at + 12] = code;
+        material[at + 16..at + 20].copy_from_slice(&offset.to_be_bytes());
+        chunk[offset as usize..offset as usize + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    let source = ItemSources {
+        mesh_address: 0x0700_0000,
+        mesh: [0; MESH_BYTES],
+        mesh_group: 5,
+        material_address: 0x0100_0000,
+        material,
+        selector: 0,
+        table_index: 0,
+        chunk_address: 0x0400_0000,
+        chunk,
+        microcode_address: 0,
+        microcode: Vec::new(),
+        flags: 0,
+        alpha: 0,
+        geometry: GeometrySource::Static { first: 0 },
+        recorded_partitions: 1,
+    };
+    let mut mbi = [0u8; 32];
+    mbi[0x1b] = 1;
+    mbi[9..13].copy_from_slice(&0x0300_0001u32.to_be_bytes());
+    mbi[0x10..0x14].copy_from_slice(&0x0300_0108u32.to_be_bytes());
+    mbi[0x14..0x18].copy_from_slice(&(LIGHT | 8).to_be_bytes());
+
+    let mut targets = V212Surfaces::retail_v212(None);
+    let ask = |targets: &mut V212Surfaces<'_>, memory: &SparseMemory| {
+        targets.item_textures(&ItemTextureInputs {
+            item: 0,
+            source: &source,
+            mbi: &mbi,
+            pass: 0x0600_0000,
+            memory,
+        })
+    };
+    let sources = ask(&mut targets, &memory)
+        .expect("2.12 targets supply texture sources")
+        .expect("the records qualify");
+    let binding = |unit, object| MaterialTextureBinding {
+        unit,
+        selection: Selection::ResidentObject,
+        address: object + 0x30,
+        descriptor: words(object),
+        inherited_border: None,
+    };
+    assert_eq!(sources.ordinary, vec![binding(0, OBJECT)]);
+    assert_eq!(sources.producer, vec![binding(14, LIGHT)]);
+    assert_eq!(sources.attribute6, Ok(Attribute6Source::None));
+
+    memory.put(OBJECT + 0x10, &[1]);
+    let declined = ask(&mut targets, &memory).expect("supplied");
+    assert!(declined.unwrap_err().contains("NotResident"));
+}

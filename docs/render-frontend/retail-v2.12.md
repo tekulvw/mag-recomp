@@ -527,7 +527,7 @@ Four runs, each a Training session of a few minutes, then the same in 256-bot Do
 | 0, control | arm A | `MAG_RENDER_ADAPTER=1 MAG_RENDER_ADAPTER_SEAM_TRACE=1` | `cutover_off` equals `calls`; the game as before |
 | A, decision only | arm A | as 0, plus `MAG_RENDER_MAIN_CUTOVER=1` | `compiled_out` about once per update, every other decline near 0; the game as before |
 | B, empty Main | arm B | as A | `owned` about once per update, `jobs_returned` equal to it; no Main pass on screen; no hang |
-| C, with packet | arm C | as A | as B, and a `[mag-render-main-packet]` line after each counter line. Expected now: `sort=` mostly `confirmed`; `prepared=0`; `codes` at 30 (`InheritedStateUnavailable`) on the first owned update of a VM and mostly at 32 (`Packet`, packet reason 14 `TexturedMaterial`) after it, each after a full cohort copy, and at 27 (`SortUnconfirmed`) for each update whose sort was not confirmed; another packet reason, or code 33, is a finding about the pass record ("The pass record") or a specification to re-verify; `items` the cohort size; `commits=0`. Any code from 16 to 26, or 28, is a finding about the cohort or setup inputs ("Assumptions a PC run could overturn"). `boundary` should count one read per owned update with no failures, and `boundary_compare` how often the state at Main's boundary repeats |
+| C, with packet | arm C | as A | as B, and a `[mag-render-main-packet]` line after each counter line. Expected now: `sort=` mostly `confirmed`; `prepared=0`; `codes` at 30 (`InheritedStateUnavailable`) on the first owned update of a VM and mostly at 32 (`Packet`, packet reason 17 `TextureImageUnavailable`; reason 15 `TextureSources` names a case [material-textures.md](behavior/material-textures.md) declines) after it, each after a full cohort copy, and at 27 (`SortUnconfirmed`) for each update whose sort was not confirmed; another packet reason, or code 33, is a finding about the pass record ("The pass record") or a specification to re-verify; `items` the cohort size; `commits=0`. Any code from 16 to 26, or 28, is a finding about the cohort or setup inputs ("Assumptions a PC run could overturn"). `boundary` should count one read per owned update with no failures, and `boundary_compare` how often the state at Main's boundary repeats |
 
 Collect from each run:
 - the `[mag-render-main-submission]` lines, and the `[mag-render-seam]` and
@@ -578,7 +578,7 @@ codes show which one failed:
    transforms per update). Overturned: arm C is clearly slower than arm B.
 8. **The ring watch's *arrived* report can run the owner's commit** on the command consumer
    without stalling it. This is untested in a game until a packet is prepared: no 2.12 window gets
-   past the item texture sources (`Packet`, `TexturedMaterial`) yet.
+   past the images of its asset textures (`Packet`, `TextureImageUnavailable`) yet.
 
 The sort confirmation ("Main's sort completion") rests on these. Each one makes it decline rather
 than confirm, and its counters show which one failed:
@@ -799,7 +799,7 @@ is established:
 "recordings" are the 48 Main and 46 Depth job-I/O recordings, whose runs carry the record in their
 input. The fields the 2.12 Main path does not read are not established: v1.0 `+0x104..+0x10C`
 (2.12 `+0x108..+0x110`) and `+0x21C`, which only the v1.0 adapter's texture capture reads; on 2.12
-the item texture sources are not supplied at all ("Not established: named declines").
+the item texture sources come from [material-textures.md](behavior/material-textures.md) instead.
 
 ### Not established: named declines
 
@@ -808,14 +808,14 @@ the item texture sources are not supplied at all ("Not established: named declin
 | Main's sort completion | `SortUnconfirmed` | the sort jobs write the lists and the marker block. The Main phase orders them before the flush job only inside the job queue (its barrier), so at the submission they may still run. The packet arm's host sets `FLAG_SORT_COMPLETE` only after it has seen this update's four sort tickets complete ("Main's sort completion"). Otherwise the cohort is copied and checked, then the window declines |
 | Setup sources with a value 2.12 was not observed with | `SetupRecordUnqualified` | lists disabled, a nonzero depth control, or a reference that is unresolved, zero, unaligned or outside IO memory ("Main's setup on 2.12") |
 | Inherited pipeline state and texture units | `InheritedStateUnavailable` | the host gives no prediction until it has read a boundary in the VM ("The inherited state"); a prediction that does not decode is none |
-| Item texture sources | `Packet` with the builder's `TexturedMaterial` | the guest records an item's texture bindings come from are outside `material-sources.md` and not located on 2.12, so the targets supply none, and every item that samples a texture unit declines ("Surface identities") |
+| Asset texture images | `Packet` with the builder's `TextureImageUnavailable` | the targets read each item's texture sources by [material-textures.md](behavior/material-textures.md), but import only render targets ("Surface identities"), so the first item that samples an asset texture declines. Cases that specification does not establish (a non-resident texture object, for example) decline with `TextureSources` |
 
 So on 2.12 a window that copies its cohort declines at `SortUnconfirmed` when its sort was not
 confirmed, and at `InheritedStateUnavailable` on a VM's first owned update. Otherwise it reaches the
 planner, which reads the pass record with the 2.12 layout ("The pass record") and then its targets;
 the surfaces are established ("Surface identities"). The next decline expected there is `Packet`
-(32) with the builder's `TexturedMaterial` (packet reason 14), for the first item that samples a
-texture unit. The planned packet, its imports and the commit are exercised by
+(32) with the builder's `TextureImageUnavailable` (packet reason 17), for the first item that
+samples an asset texture. The planned packet, its imports and the commit are exercised by
 the synthetic tests (`crates/mag-render-adapter-scene/tests/v212_main_window.rs`,
 `v212_main_targets.rs`).
 
