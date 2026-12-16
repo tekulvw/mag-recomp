@@ -110,8 +110,8 @@ use mag_render_behavior::scene_plan::{
 use mag_render_behavior::setup::{MainSetupRecord, PipelineState};
 use mag_render_behavior::skinning::{SkinningAdmission, SkinningInputs, admit_skinning};
 use mag_render_behavior::surfaces::{
-    NativeViewport, SelectedSurface, ViewportConstants, map_viewport, select, source_viewport,
-    table_position,
+    DepthSource, NativeViewport, SelectedSurface, ViewportConstants, map_viewport, select,
+    source_viewport, table_position,
 };
 use mag_render_behavior::texture::TextureUnitRecord;
 use mag_render_behavior::transitions::{TransitionSources, primary, transition, water_rows};
@@ -208,6 +208,34 @@ pub trait MainTargets {
         let _ = (builder, request);
         None
     }
+
+    /// The packet image of a depth plane a producer samples through a derived colour image
+    /// (`main-producer-inputs.md`, "Producer texture bindings") when no bound surface record
+    /// owns it: the shadow map lighting's unit 1 names, or the downsample record's plane. The
+    /// image must already be in `builder` (the caller may add it now), with a depth packet
+    /// format (2, 15 or 16) and at least the plane's size. `None`: the caller has none, and the
+    /// producer that samples it declines.
+    fn depth_plane_image(
+        &mut self,
+        builder: &mut SceneBuilder,
+        request: &DepthPlaneRequest,
+    ) -> Option<u32> {
+        let _ = (builder, request);
+        None
+    }
+}
+
+/// A request for the packet image of a depth plane a producer texture names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DepthPlaneRequest {
+    pub unit: u32,
+    /// The guest address of the producer's descriptor.
+    pub address: u32,
+    pub descriptor: [u32; 8],
+    /// The plane, from the descriptor's depth classification. Its size is the descriptor's
+    /// `IMAGE_RECT`; the plane is Z24S8 (`main-producer-inputs.md`, "Depth classification of the
+    /// lighting source").
+    pub plane: DepthSource,
 }
 
 /// What [`MainTargets::item_textures`] may read for one prepared item.

@@ -13,9 +13,11 @@ use mag_render_adapter_scene::v212_main_window::{
 use mag_render_behavior::effects::{LoadOp, consistent_binding};
 use mag_render_behavior::producers::{ProjectionBlock, RendererObject, Tagged};
 use mag_render_behavior::scene_plan::Selection;
-use mag_render_behavior::surfaces::{DMA_LOCAL, DMA_MAIN, SurfaceRecord, select};
+use mag_render_behavior::surfaces::{
+    DMA_LOCAL, DMA_MAIN, DepthPlaneKind, DepthSource, Location, SurfaceRecord, select,
+};
 use mag_render_behavior_glue::abi::{DIMENSION_2D, OwnedPassRecord, SceneBuilder};
-use mag_render_behavior_glue::main_packet::{MainTargets, TextureRequest};
+use mag_render_behavior_glue::main_packet::{DepthPlaneRequest, MainTargets, TextureRequest};
 use mag_render_behavior_glue::packet::{LOAD_CLEAR, LOAD_LOAD};
 use std::collections::BTreeMap;
 
@@ -699,6 +701,92 @@ fn imports_require_the_planes_the_packet_loads_or_samples() {
     let refused = targets.imports(&b).unwrap_err();
     assert!(refused.contains("Uninitialised"), "{refused}");
     assert_eq!(targets.declines().last().unwrap().reason, R::Uninitialised);
+}
+
+/// A depth-plane request for a linear DEPTH24_D8 descriptor at local `offset`, `width`×`height`.
+fn depth_plane(offset: u32, (width, height): (u32, u32)) -> DepthPlaneRequest {
+    DepthPlaneRequest {
+        unit: 1,
+        address: 0x0004_1530,
+        descriptor: descriptor(offset, 1, 0xB0, width, 4 * width),
+        plane: DepthSource {
+            kind: DepthPlaneKind::NormalisedDepth,
+            location: Location::Local,
+            offset,
+            pitch: 4 * width,
+            width,
+            height,
+            owner: None,
+        },
+    }
+}
+
+#[test]
+fn a_depth_plane_outside_the_table_imports_by_its_depth_key() {
+    // The shadow map: a Z24S8 plane no surface record names, which the host keeps as D32S8 at
+    // a larger size.
+    const SHADOW: u32 = 0x00C0_0000;
+    let mut host = Host::game();
+    let request = depth_plane(SHADOW, (512, 256));
+    let key = V212Surfaces::depth_plane_key(&request).unwrap();
+    assert_eq!(
+        key,
+        SurfaceKey {
+            kind: KIND_DEPTH,
+            location: LOCATION_LOCAL,
+            offset: SHADOW,
+            pitch: 2048,
+            format: 2,
+            width: 512,
+            height: 256,
+            aa_grid: 0,
+        }
+    );
+    host.add(key, host_format::D32S8, (1024, 512), PLANE_DEPTH);
+    // A plane the host keeps as colour, and a plane smaller than the descriptor, refuse.
+    let colour = depth_plane(0x00D0_0000, (64, 64));
+    host.add(
+        V212Surfaces::depth_plane_key(&colour).unwrap(),
+        host_format::RGBA8,
+        (64, 64),
+        PLANE_COLOUR,
+    );
+
+    let r = renderer();
+    let main = select(&r, 0, 1).unwrap();
+    let mut b = builder();
+    let mut targets = V212Surfaces::retail_v212(Some(&mut host));
+    targets.bind(&mut b, &r, &main).unwrap();
+    let image = targets.depth_plane_image(&mut b, &request).unwrap();
+    assert_eq!(
+        (
+            b.images[image as usize].format,
+            b.images[image as usize].width
+        ),
+        (host_format::D32S8, 1024)
+    );
+    // Asked again, the same key gives the same image.
+    assert_eq!(targets.depth_plane_image(&mut b, &request), Some(image));
+    assert_eq!(targets.depth_plane_image(&mut b, &colour), None);
+    assert_eq!(targets.declines().last().unwrap().reason, R::FormatMismatch);
+    assert_eq!(
+        targets.depth_plane_image(&mut b, &depth_plane(0x00E0_0000, (64, 64))),
+        None
+    );
+    assert_eq!(targets.declines().last().unwrap().reason, R::Absent);
+
+    // A depth-colour step that reads it requires its depth plane, which was cleared.
+    b.add_depth_colour_step(
+        0,
+        image,
+        mag_render_abi::packet::DEPTH_COLOUR_NORMALISED,
+        512,
+        256,
+    );
+    let imports = targets.imports(&b).unwrap();
+    let (import, generation) = imports.iter().find(|(i, _)| i.image == image).unwrap();
+    assert_eq!(import.required_planes, PLANE_DEPTH);
+    assert_ne!(*generation, 0);
 }
 
 #[test]

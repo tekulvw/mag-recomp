@@ -222,6 +222,33 @@ A bound image therefore never has a depth packet format. A producer that finds a
 has a depth packet format (D32 = 2, D24S8 = 15 or D32S8 = 16) declines, because a depth image cannot be
 read through an ordinary colour view.
 
+**When the list is built.** The list is built when the first producer that binds a producer texture
+runs, and is kept for the rest of the window. With the generation flag disabled no producer runs,
+so no list is built and an unsupported classification is never seen.
+
+**The depth image a derived image is made from.** A derived image is made once, by a depth-colour
+step placed before the first pass that samples it ([depth-as-colour.md](depth-as-colour.md), "The
+packet step"); every later request bound to it (fog's unit 1, the downsample's unit 0) samples the
+same image. The step reads a packet image of the depth plane:
+
+- a packed alias whose owning record is one of the window's bound surface records reads that
+  record's bound depth image, the image that record's passes attach as their depth;
+- any other depth request (a native-depth descriptor such as the shadow map, or a packed alias of
+  the downsample depth record, which is not in the surface table) reads the image the caller
+  supplies for the plane: a Z24S8 plane at the descriptor's location, offset and pitch, at least
+  `IMAGE_RECT` in size. The caller never invents it; on retail 2.12 it is the existing allocation
+  found by its depth surface key ([../retail-v2.12.md](../retail-v2.12.md), "Surface identities").
+
+The depth image must have a depth packet format and be at least `IMAGE_RECT` in both dimensions;
+the derived image is exactly `IMAGE_RECT`. A depth request whose descriptor lacks the linear bit
+(`0x20` of the format byte) is not derived ([depth-as-colour.md](depth-as-colour.md), "Layout"). Any
+of these failing, or a missing depth image, declines the producer that samples it. A request whose
+unit the producer's program does not sample makes no image and no step.
+
+Group-twelve requests are not in the list the packet builder plans yet: its group-twelve setup
+binds units 11 to 13 itself ([main-group-twelve.md](main-group-twelve.md)), and the recorded 2.12
+group-twelve descriptors are colour.
+
 ### Required surfaces before Main
 
 Main declines with *unsupported* unless: the Main setup record has lists enabled, its setup
