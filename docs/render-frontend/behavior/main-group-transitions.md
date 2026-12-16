@@ -149,6 +149,14 @@ references all zero.
    greater-or-equal, reference `0x40`, alpha test still on, cull off, destination factors one.
    `primary(flags 0x02, …)`: no change. `primary(…, mode 16)`: `RenderMode`.
 
+## Retail 2.12 pass record
+
+**Status on retail 2.12** (lab only). Read on 2.12 at the offsets of the 2.12 pass layout ([../retail-v2.12.md](../retail-v2.12.md#the-pass-record); [scene-plan.md](scene-plan.md#pass-record-layouts)).
+Stencil use moves from `+0x114` to `+0x118` and the shader-packer word from `+0x220` to `+0x258`;
+the water rows stay at `+0x19C`. The three default words at `+0x40..+0x48` are not read by the
+2.12 window. The depth-bounds range differs ([material-setup.md](material-setup.md#retail-212)); the
+recorded streams show the other transitions with v1.0's values.
+
 ## Open questions
 
 - The specific values (bounds 0.46..1.0, offset −1/−100, stencil reference 255, the group rows) are

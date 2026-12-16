@@ -307,6 +307,13 @@ sub-micrometre placement error at game scale.
     `[10]`: `UnknownVertexConstant(10)`. Dynamic indexing: `UnknownVertexConstant(10)`.
 14. **Invalidate.** Invalidate `[5, 600]`: every row becomes unknown.
 
+## Retail 2.12 pass record
+
+**Status on retail 2.12** (lab only). Read on 2.12 at the offsets of the 2.12 pass layout ([../retail-v2.12.md](../retail-v2.12.md#the-pass-record); [scene-plan.md](scene-plan.md#pass-record-layouts)).
+The distance words move from `+0x118` to `+0x11C` (denominators `+0x128`) and the
+parameter-column table base from `+0x140` to `+0x144`; `+0x68`, `+0x80`, `+0xD0` and `+0x1DC` are
+unchanged. The composition rules are not yet re-verified on 2.12.
+
 ## Open questions
 
 1. **Game-chosen values.** These are stated as observable behaviour:

@@ -92,3 +92,9 @@ No arithmetic. Every word is copied bit for bit.
    sampling units 12 and 14. Required set = {11, 12}.
 6. **Unparseable program.** A group-12 prepare item with an empty fragment program. Expected: error.
 7. **Null source.** `PASS+0x1C0` holds 0. Expected: error.
+
+## Retail 2.12 pass record
+
+**Status on retail 2.12** (lab only). Read on 2.12 at the offsets of the 2.12 pass layout ([../retail-v2.12.md](../retail-v2.12.md#the-pass-record); [scene-plan.md](scene-plan.md#pass-record-layouts)).
+Unit 11's full-descriptor address moves from `+0x110` to `+0x114`; units 12 and 13 stay at `+0x1BC`
+and `+0x1C0`, and the pass check covers the last of the three addresses.

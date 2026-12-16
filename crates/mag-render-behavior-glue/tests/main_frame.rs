@@ -31,6 +31,9 @@ use mag_render_behavior::geometry_streams::{
 use mag_render_behavior::material_sources::{
     GeometrySource, ItemSources, PassSources, item_sources,
 };
+use mag_render_behavior::pass_layout::{
+    PassLayout, RETAIL_V1 as PASS_V1, RETAIL_V212 as PASS_V212,
+};
 use mag_render_behavior::producers::{
     ProducerLayout, RETAIL_V1, RETAIL_V212, RendererObject, acquire, renderer,
 };
@@ -226,8 +229,14 @@ fn build_guest() -> Guest {
 }
 
 /// The frame's guest memory, with the producer globals and registry entries where `layout`
-/// puts them.
+/// puts them, and v1.0's pass record.
 fn build_guest_for(layout: &ProducerLayout) -> Guest {
+    build_guest_with(layout, &PASS_V1)
+}
+
+/// The frame's guest memory, with the producer inputs where `layout` puts them and the pass
+/// record's fields where `pass` puts them.
+fn build_guest_with(layout: &ProducerLayout, pass: &PassLayout) -> Guest {
     let mut g = Guest::new();
     let at = |displacement: i32| TOC.wrapping_add_signed(displacement);
     let slots = &layout.globals;
@@ -308,28 +317,32 @@ fn build_guest_for(layout: &ProducerLayout) -> Guest {
     g.u32(SETUP_RECORD + 0x6c, RESTORE_BANK);
 
     // Pass object: its own binding payload, render mode 0, no override, the asset bank.
-    g.u32(PASS + 0x1fc, PASS);
-    g.u32(PASS + 0x284, ASSET_BANK);
-    g.f32(PASS + 0xd8, 0.5);
-    g.f32(PASS + 0x68, 2.0);
+    let at = |offset: u32| PASS + offset;
+    g.u32(at(pass.self_reference), PASS);
+    g.u32(at(pass.asset_bank), ASSET_BANK);
+    g.f32(at(pass.alpha_modulation), 0.5);
+    g.f32(at(pass.depth_anchor), 2.0);
     g.floats(
-        PASS + 0x80,
+        at(pass.view),
         &[
             1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
         ],
     );
-    g.f32(PASS + 0xd0, 7.0);
-    g.u32(PASS + 0x110, GROUP12_DESCRIPTORS);
-    g.floats(PASS + 0x118, &[10.0, 20.0, 30.0, 1.0, 2.0, 4.0]);
-    g.u32(PASS + 0x144, 3);
-    g.floats(PASS + 0x19c, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
-    g.u32(PASS + 0x1bc, GROUP12_DESCRIPTORS + 0x40);
-    g.u32(PASS + 0x1c0, GROUP12_DESCRIPTORS + 0x60);
-    g.f32(PASS + 0x1dc, 1.0);
-    g.u32(PASS + 0x22c, 2);
-    g.u32(PASS + 0x230, 8);
-    g.u32(PASS + 0x238, ENVIRONMENT);
-    g.floats(PASS + 0x260, &[1.0, 0.0, 0.5, 0.5, 12.5]);
+    g.f32(at(pass.binding_lane3), 7.0);
+    g.u32(at(pass.unit11_full), GROUP12_DESCRIPTORS);
+    g.floats(at(pass.distance_words), &[10.0, 20.0, 30.0, 1.0, 2.0, 4.0]);
+    g.u32(at(pass.control), 3);
+    g.floats(
+        at(pass.water_rows),
+        &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
+    );
+    g.u32(at(pass.unit12_compact), GROUP12_DESCRIPTORS + 0x40);
+    g.u32(at(pass.unit13_compact), GROUP12_DESCRIPTORS + 0x60);
+    g.f32(at(pass.depth_scale), 1.0);
+    g.u32(at(pass.workers), 2);
+    g.u32(at(pass.geometry_mode), 8);
+    g.u32(at(pass.environment), ENVIRONMENT);
+    g.floats(at(pass.wind), &[1.0, 0.0, 0.5, 0.5, 12.5]);
     g.words(
         GROUP12_DESCRIPTORS,
         &[
@@ -714,12 +727,24 @@ fn window_for<'a>(
     source: SourceIdentity,
     layout: &'a ProducerLayout,
 ) -> MainWindow<'a> {
+    window_with(memory, cohort, map, source, layout, &PASS_V1)
+}
+
+fn window_with<'a>(
+    memory: &'a SnapshotMemory<'a>,
+    cohort: &'a OwnedVisibilityCohort,
+    map: &'a FixedAddressMap,
+    source: SourceIdentity,
+    layout: &'a ProducerLayout,
+    pass_layout: &'a PassLayout,
+) -> MainWindow<'a> {
     let (pipeline, units) = snapshot_state();
     MainWindow {
         memory,
         toc: TOC,
         producer_layout: layout,
         pass: PASS,
+        pass_layout,
         setup: MainSetupSource::Record(SETUP_RECORD),
         cohort,
         source,
@@ -797,12 +822,25 @@ fn build_for<T: ProgramTranslator>(
     compiler: &mut ProgramCompiler<T>,
     store: &mut DeformationStore,
 ) -> Result<MainPacket, MainDecline> {
+    build_with_pass(guest, layout, &PASS_V1, source, compiler, store)
+}
+
+/// Builds one frame over `guest`, reading the producer inputs with `layout` and the pass record
+/// with `pass`.
+fn build_with_pass<T: ProgramTranslator>(
+    guest: &Guest,
+    layout: &ProducerLayout,
+    pass: &PassLayout,
+    source: SourceIdentity,
+    compiler: &mut ProgramCompiler<T>,
+    store: &mut DeformationStore,
+) -> Result<MainPacket, MainDecline> {
     let memory = SnapshotMemory(GuestSnapshot::new(BASE, &guest.0).unwrap());
     let cohort = cohort(&source);
     let map = address_map();
     let mut targets = targets;
     build_main_packet(
-        &window_for(&memory, &cohort, &map, source, layout),
+        &window_with(&memory, &cohort, &map, source, layout, pass),
         &mut targets,
         compiler,
         store,
@@ -847,7 +885,7 @@ fn item_draws(builder: &SceneBuilder) -> Vec<(u32, usize, f32, Vec<u8>)> {
 fn cross_check_sources(guest: &Guest) {
     let snapshot = GuestSnapshot::new(BASE, &guest.0).unwrap();
     let memory = SnapshotMemory(GuestSnapshot::new(BASE, &guest.0).unwrap());
-    let pass_sources = PassSources::read(&memory, PASS).unwrap();
+    let pass_sources = PassSources::read(&memory, PASS, &PASS_V1).unwrap();
     let pass_control = be(&snapshot.copy_bytes(PASS as u64 + 0x144, 4).unwrap(), 0);
     for (i, &(group, material)) in ITEMS.iter().enumerate() {
         let mbi = item_mbi(i, group, material);
@@ -863,7 +901,8 @@ fn cross_check_sources(guest: &Guest) {
             Ok(MainItemRoute::Prepare(_))
         ));
         // Material 0 carries one alpha-transfer built-in: α = 51, μ = 0.5.
-        let builtins = builtin_rows(&memory, PASS, &source.material, &source.chunk, 0).unwrap();
+        let builtins =
+            builtin_rows(&memory, PASS, &PASS_V1, &source.material, &source.chunk, 0).unwrap();
         assert_eq!(builtins.len(), usize::from(material == 0));
         if let Some(row) = builtins.first() {
             assert_eq!(f32::from_bits(row.1[0]), 5.0);
@@ -1058,6 +1097,92 @@ fn one_main_frame_from_a_retail_v212_image() {
         )
         .unwrap_err();
         assert_eq!(decline.reason, MainDeclineReason::ProducerInputs);
+    }
+}
+
+/// The packets of two builds agree in everything the frame's pass record feeds.
+fn assert_same_packet(packet: &MainPacket, reference: &MainPacket) {
+    assert_eq!(packet.stats, reference.stats);
+    assert_eq!(packet.last_group, reference.last_group);
+    assert_eq!(packet.main_viewport, reference.main_viewport);
+    assert_eq!(packet.carried.pipeline, reference.carried.pipeline);
+    assert_eq!(packet.builder.buffers, reference.builder.buffers);
+    assert_eq!(packet.builder.programs, reference.builder.programs);
+    assert_eq!(item_draws(&packet.builder), item_draws(&reference.builder));
+}
+
+/// Sets the stencil-use and shader-packer words, which the frame otherwise leaves clear, where
+/// `pass` keeps them.
+fn with_stencil_and_shader_packer(mut guest: Guest, pass: &PassLayout) -> Guest {
+    guest.u32(PASS + pass.stencil_use, 0x0100_0000);
+    guest.u32(PASS + pass.shader_packer, 0xffff_ffff);
+    guest
+}
+
+#[test]
+fn one_main_frame_with_the_retail_v212_pass_record() {
+    let build_one = |guest: &Guest, layout: &ProducerLayout, pass: &PassLayout| {
+        build_with_pass(
+            guest,
+            layout,
+            pass,
+            SOURCE,
+            &mut ProgramCompiler::new(RsxTranslator, true),
+            &mut DeformationStore::new(),
+        )
+    };
+    // The frame's pass record laid out as 2.12 keeps it, and the setup-reference table filled
+    // where v1.0 keeps the shader packer, the worker count, the geometry mode and the
+    // environment record. Read with the 2.12 producer and pass layouts, it gives the v1.0
+    // frame's packet: every group-0, group-4, group-11 and group-12 input reaches the planner.
+    let v212_guest = || {
+        let mut guest = build_guest_with(&RETAIL_V212, &PASS_V212);
+        for slot in 0..v212::REFERENCES as u32 {
+            guest.u32(
+                PASS + v212::PASS_REFERENCES + 4 * slot,
+                0x0080_0000 + 0x100 * slot,
+            );
+        }
+        guest
+    };
+    let reference = build_one(&build_guest(), &RETAIL_V1, &PASS_V1).unwrap();
+    let packet = build_one(&v212_guest(), &RETAIL_V212, &PASS_V212).unwrap();
+    assert_same_packet(&packet, &reference);
+    validate(&packet.builder);
+
+    // The stencil-use and shader-packer words are read where each build keeps them: set in both
+    // images they change the frame's state the same way.
+    let flagged_reference = build_one(
+        &with_stencil_and_shader_packer(build_guest(), &PASS_V1),
+        &RETAIL_V1,
+        &PASS_V1,
+    )
+    .unwrap();
+    assert_ne!(
+        flagged_reference.carried.pipeline,
+        reference.carried.pipeline
+    );
+    let flagged = build_one(
+        &with_stencil_and_shader_packer(v212_guest(), &PASS_V212),
+        &RETAIL_V212,
+        &PASS_V212,
+    )
+    .unwrap();
+    assert_same_packet(&flagged, &flagged_reference);
+
+    // Neither image plans through the other build's pass layout: the geometry resource base is
+    // read where the other build keeps it, so the first item's sources are not found.
+    for (guest, layout, pass) in [
+        (v212_guest(), &RETAIL_V212, &PASS_V1),
+        (build_guest(), &RETAIL_V1, &PASS_V212),
+    ] {
+        let decline = build_one(&guest, layout, pass).unwrap_err();
+        assert_eq!(
+            (decline.reason, decline.item),
+            (MainDeclineReason::ItemSources, Some(0)),
+            "{}",
+            pass.target
+        );
     }
 }
 

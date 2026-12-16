@@ -85,6 +85,7 @@ use mag_render_behavior::material_values::{
 use mag_render_behavior::noninstanced::{
     DeformationAdmission, DeformationInputs, admit_noninstanced,
 };
+use mag_render_behavior::pass_layout::PassLayout;
 use mag_render_behavior::producers::{
     DEFAULT_READ_BUDGET, ProducerInputs, ProducerLayout, RendererObject, acquire_with_layout,
 };
@@ -118,9 +119,6 @@ use std::fmt;
 
 // --- Inputs -----------------------------------------------------------------------------------
 
-/// Bytes of the Main pass object read for pass values (`material-values.md`,
-/// `group-zero-deformation.md`: a 688-byte record).
-const PASS_BYTES: usize = 0x2b0;
 /// Bytes of the Main setup record (`material-setup.md`).
 const SETUP_RECORD_BYTES: usize = 160;
 /// Bytes of the object transform record.
@@ -286,6 +284,9 @@ pub struct MainWindow<'a> {
     pub producer_layout: &'a ProducerLayout,
     /// The Main pass object.
     pub pass: u32,
+    /// Where the window's build keeps the pass-record fields: `pass_layout::RETAIL_V1`, or
+    /// `pass_layout::RETAIL_V212` for the lab-only 2.12 window.
+    pub pass_layout: &'a PassLayout,
     /// The Main setup record (`material-setup.md`).
     pub setup: MainSetupSource,
     pub cohort: &'a OwnedVisibilityCohort,
@@ -758,35 +759,49 @@ fn texture_decline(unit: Option<u32>, error: PlanError) -> MainDecline {
 // --- The window's fixed inputs ----------------------------------------------------------------
 
 /// The pass object fields the plan reads (`material-values.md`, `main-group-transitions.md`,
-/// the deformation specifications).
+/// the deformation specifications), at the window's pass layout. The whole record is read once.
 struct PassObject {
     bytes: Vec<u8>,
+    layout: PassLayout,
 }
 
 impl PassObject {
-    fn word(&self, at: usize) -> u32 {
-        be(&self.bytes, at)
+    fn word(&self, at: u32) -> u32 {
+        be(&self.bytes, at as usize)
+    }
+    fn words<const N: usize>(&self, at: u32) -> [u32; N] {
+        std::array::from_fn(|i| self.word(at + 4 * i as u32))
     }
     fn control(&self) -> u32 {
-        self.word(0x144)
+        self.word(self.layout.control)
     }
     fn mode(&self) -> u32 {
-        self.word(0x230)
+        self.word(self.layout.geometry_mode)
     }
     fn workers(&self) -> u32 {
-        self.word(0x22c)
+        self.word(self.layout.workers)
     }
     fn wind(&self) -> [u32; 5] {
-        std::array::from_fn(|i| self.word(0x260 + 4 * i))
+        self.words(self.layout.wind)
+    }
+    fn stencil_use(&self) -> bool {
+        self.word(self.layout.stencil_use) >> 24 != 0
+    }
+    fn shader_packer(&self) -> bool {
+        self.word(self.layout.shader_packer) != 0
+    }
+    fn environment(&self) -> u32 {
+        self.word(self.layout.environment)
     }
     fn values(&self) -> PassValues {
+        let l = &self.layout;
         PassValues {
-            depth_anchor: self.word(0x68),
-            depth_scale: self.word(0x1dc),
-            view: std::array::from_fn(|i| self.word(0x80 + 4 * i)),
-            lane3: self.word(0xd0),
-            distance_words: std::array::from_fn(|i| self.word(0x118 + 4 * i)),
-            parameter_column_base: self.word(0x140),
+            depth_anchor: self.word(l.depth_anchor),
+            depth_scale: self.word(l.depth_scale),
+            view: self.words(l.view),
+            lane3: self.word(l.binding_lane3),
+            distance_words: self.words(l.distance_words),
+            parameter_column_base: self.word(l.parameter_column),
             control: self.control(),
         }
     }
@@ -866,18 +881,28 @@ pub fn build_main_packet<T: ProgramTranslator>(
         group_thirteen: setup.group_thirteen,
         group_fifteen: setup.group_fifteen,
     };
+    // The pass record (`material-values.md`, `group-zero-deformation.md`), at the build's
+    // layout: 688 bytes on v1.0, 752 on 2.12.
+    let pass_layout = *window.pass_layout;
     let pass = PassObject {
-        bytes: read_exact(memory, window.pass, PASS_BYTES, R::PassObject)?,
+        bytes: read_exact(
+            memory,
+            window.pass,
+            pass_layout.bytes as usize,
+            R::PassObject,
+        )?,
+        layout: pass_layout,
     };
-    let pass_sources = PassSources::read(memory, window.pass).or_decline(R::PassObject)?;
+    let pass_sources =
+        PassSources::read(memory, window.pass, &pass_layout).or_decline(R::PassObject)?;
     let finish_transitions = TransitionSources {
         lists_enabled: setup.lists_enabled,
         depth_control: setup.depth_control,
         initial: setup.initial,
         group_thirteen: setup.group_thirteen,
         group_fifteen: setup.group_fifteen,
-        stencil_use: pass.word(0x114) >> 24 != 0,
-        shader_packer: pass.word(0x220) != 0,
+        stencil_use: pass.stencil_use(),
+        shader_packer: pass.shader_packer(),
         bounds_range,
     };
     let walk_transitions = TransitionSources {
@@ -1046,7 +1071,12 @@ pub fn build_main_packet<T: ProgramTranslator>(
                 .or_decline(R::Transition)?;
             }
             CallerWork::Step(PlanStep::WaterRows) => {
-                write_water_rows(&mut frame.values, window.memory, window.pass)?;
+                write_water_rows(
+                    &mut frame.values,
+                    window.memory,
+                    window.pass,
+                    window.pass_layout,
+                )?;
             }
             CallerWork::Step(other) => {
                 return Err(MainDecline::new(R::UnsupportedStep, format!("{other:?}")));
@@ -1102,8 +1132,10 @@ fn write_water_rows(
     values: &mut MaterialValueState,
     memory: &dyn GuestMemory,
     pass: u32,
+    layout: &PassLayout,
 ) -> Result<(), MainDecline> {
-    let rows = water_rows(memory, pass).ok_or_else(|| missing(R::PassObject, "water rows"))?;
+    let rows =
+        water_rows(memory, pass, layout).ok_or_else(|| missing(R::PassObject, "water rows"))?;
     values
         .bank
         .write(46, rows[0])
@@ -1132,6 +1164,7 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
             self.setup.lists_enabled,
             self.window.pass,
             self.window.pass,
+            self.window.pass_layout,
             &self.units,
             &self.pipeline,
         )
@@ -1156,6 +1189,7 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
         let outcome = {
             let memory = self.window.memory;
             let pass = self.window.pass;
+            let layout = self.window.pass_layout;
             let lists_enabled = self.setup.lists_enabled;
             let values = &mut self.values;
             let mut run_step = |step: PlanStep, state: &mut CarriedState| {
@@ -1165,6 +1199,7 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
                         lists_enabled,
                         pass,
                         pass,
+                        layout,
                         &state.units,
                         &state.pipeline,
                     )
@@ -1175,7 +1210,7 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
                             state.pipeline = out.state;
                         }
                     }),
-                    PlanStep::WaterRows => write_water_rows(values, memory, pass),
+                    PlanStep::WaterRows => write_water_rows(values, memory, pass, layout),
                     other => Err(MainDecline::new(
                         R::UnsupportedProducerEvent,
                         format!("{other:?} in the finish"),
@@ -1664,6 +1699,7 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
         let builtins = builtin_rows(
             memory,
             self.window.pass,
+            self.window.pass_layout,
             material_bytes,
             &source.chunk,
             source.selector,
@@ -2089,7 +2125,7 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
                     entries,
                 )
                 .or_decline(R::DeformationRefused)?;
-                let environment = self.pass.word(0x238);
+                let environment = self.pass.environment();
                 let rows = read_exact(
                     memory,
                     environment.wrapping_add(0x10),
