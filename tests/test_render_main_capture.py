@@ -123,7 +123,7 @@ static void selection(uint32_t forcing, uint32_t chosen) {
 static void touch(const std::string& path) {
     if (std::FILE* f = std::fopen(path.c_str(), "wb")) std::fclose(f);
 }
-static void pause() { std::this_thread::sleep_for(std::chrono::milliseconds(300)); }
+static void settle() { std::this_thread::sleep_for(std::chrono::milliseconds(300)); }
 
 int main(int argc, char** argv) {
     const std::string scenario = argc > 1 ? argv[1] : "";
@@ -166,19 +166,19 @@ int main(int argc, char** argv) {
         selection(2, 7);
         submit(1);
         touch(arm);
-        pause();
+        settle();
         submit(2);
         submit(3);  // taken: nothing until the file is back
-        pause();
+        settle();
         touch(arm);
-        pause();
+        settle();
         submit(4);
     } else if (scenario == "arm") {
         const char* path = std::getenv("MAG_RENDER_ADAPTER_TRACE_ARM");
         submit(1);
         generator(1);
         touch(path);
-        pause();
+        settle();
         generator(1);
         submit(2);
     } else {
