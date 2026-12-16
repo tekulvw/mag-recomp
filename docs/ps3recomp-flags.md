@@ -472,8 +472,9 @@ Set only by a lab build (`MAG_V212_RENDER_ADAPTER_LAB=ON` with
 `MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=ON`, the Main cutover's arms B and C) and only when the run
 selects the cutover (`MAG_RENDER_MAIN_CUTOVER=1`). Player builds, other lab builds and lab runs
 without the cutover never set it ([render-frontend/retail-v2.12.md](render-frontend/retail-v2.12.md#main-submission-lab-arm)).
-The same builds and runs also set mag-recomp's own `MAG_RENDER_VULKAN_RESERVED_COMMIT=1`, which the
-native Vulkan backend needs to reserve Main's queue position through the runtime's queue order.
+They do not set mag-recomp's own `MAG_RENDER_VULKAN_RESERVED_COMMIT`: on Vulkan a held queue position
+holds the runtime's original submissions until the ring watch reports, which deadlocked a present
+in a lab run. An empty Main takes no position; a packet commit needs that switch set explicitly.
 
 | Switch | Kind | Value | Platforms | Set in | Why | Opt out |
 |---|---|---|---|---|---|---|

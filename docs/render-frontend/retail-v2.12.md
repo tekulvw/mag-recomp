@@ -541,27 +541,35 @@ cargo fetch --manifest-path crates/mag-render-adapter-link/Cargo.toml --locked
 #   -DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET=ON
 ```
 
-The owned arms (B and C) need two switches that are read once, before the owned path runs:
-
-- `PS3RECOMP_RSX_NATIVE_OWNER=1`: the runtime's native owner, read when its backend starts. Without
-  it every owner create fails: the counter line shows `owner=` rising with last status 8
-  (`BorrowOwnerFailed`), `owner_detail=-2` and `owned=0`.
-- `MAG_RENDER_VULKAN_RESERVED_COMMIT=1` (Vulkan: Windows and Linux): the native backend's reserved
-  queue order, read when the worker's device is created, using the runtime's queue order (which
-  needs the native owner). Without it every position reservation is unsupported: `reserve=` rises
-  with last status 12 (`Refused`), `owner_detail=-2` and `owned=0`, and every Main runs the
-  original submit. Metal reserves positions without a switch. The empty Main reserves its position
-  before any import is known (a position-only reservation); the Vulkan backend supports that since
-  this change, and validates a later commit's imports under a short owner lease of their own. When
-  the switch is set, each native device prints once
-  `[mag native vulkan] reserved queue order on|unavailable: provider=linked|unresolved status=… lifetime=…`.
-
-A build with `MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=ON` sets both itself, before `main()`, when the
-run sets `MAG_RENDER_MAIN_CUTOVER=1` and the variable is absent
+The owned arms (B and C) need the runtime's native owner, `PS3RECOMP_RSX_NATIVE_OWNER=1`, read
+when its backend starts. Without it every owner create fails: the counter line shows `owner=` rising
+with last status 8 (`BorrowOwnerFailed`), `owner_detail=-2` and `owned=0`. A build with
+`MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=ON` sets it itself, before `main()`, when the run sets
+`MAG_RENDER_MAIN_CUTOVER=1` and the variable is absent
 ([ps3recomp-flags.md](../ps3recomp-flags.md#retail-212-render-adapter-lab)); an explicit value wins.
-Builds from before this change need both in the environment. With or without the seam trace, every
-failed owner create (at most eight per process) and the first eight refused reservations, then each
-at a power of two of the count, print
+
+**The cutover owns only while its arm file exists:** `MAG_RENDER_MAIN_CUTOVER_ARM=<path>`, or else the
+seam trace's `MAG_RENDER_ADAPTER_SEAM_TRACE_ARM`. With neither named it owns nothing. The harness
+creates the file once the game is in-world, so front-menu Mains are never owned (PC arm B4 wedged at
+the title screen owning them). Submissions declined while unarmed count as `unarmed=` on the
+counter line.
+
+**An empty Main takes no native queue position.** It draws nothing natively, so it needs none, and
+on Vulkan a position is dangerous: a reservation holds the runtime's original queue submissions on
+the CPU until the ring watch reports Main's arrival, and a present or fence wait that comes first
+blocks until then, which can be never (PC arm B4: the present thread parked in
+`vk_hold_wait_locked`, the FIFO stopped, "Not Responding"). Its slot is resolved locally when the
+watch reports (`local=` on the counter line).
+
+**A packet commit (arm C) still reserves** its imported position, which on Vulkan needs
+`MAG_RENDER_VULKAN_RESERVED_COMMIT=1` set explicitly (no build sets it) and carries the same hold.
+Until the runtime can take the position at the watch's arrival, run arm C on Vulkan *prepare-only*:
+leave the switch unset, so the imported reservation is unsupported, the packet is released and the
+run stays an empty Main. When the switch is set, each native device prints once
+`[mag native vulkan] reserved queue order on|unavailable: provider=linked|unresolved status=… lifetime=…`.
+
+With or without the seam trace, every failed owner create (at most eight per process) and the first
+eight refused imported reservations, then each at a power of two of the count, print
 
 ```text
 [mag-render-main-owner] create failed: attempt=<n>/8 status=<status> detail=<native status> PS3RECOMP_RSX_NATIVE_OWNER=<value or (unset)>
@@ -569,7 +577,7 @@ at a power of two of the count, print
 ```
 
 and detail -2 in either adds a line naming the switch. The counter line ends with `owner_detail=`,
-the native status behind the last owner or reservation failure.
+the native status behind the last owner or reservation failure, then `unarmed=` and `local=`.
 
 Four runs, each a Training session of a few minutes, then the same in 256-bot Domination:
 
@@ -577,8 +585,8 @@ Four runs, each a Training session of a few minutes, then the same in 256-bot Do
 |---|---|---|---|
 | 0, control | arm A | `MAG_RENDER_ADAPTER=1 MAG_RENDER_ADAPTER_SEAM_TRACE=1` | `cutover_off` equals `calls`; the game as before |
 | A, decision only | arm A | as 0, plus `MAG_RENDER_MAIN_CUTOVER=1` | `compiled_out` about once per update, every other decline near 0; the game as before |
-| B, empty Main | arm B | as A | `owned` about once per update, `jobs_returned` equal to it; no Main pass on screen; no hang |
-| C, with packet | arm C | as A | as B, and a `[mag-render-main-packet]` line after each counter line. Expected now: `sort=` mostly `confirmed`; `prepared=0`; `codes` at 30 (`InheritedStateUnavailable`) on the first owned update of a VM and mostly at 32 (`Packet`, packet reason 10 `Producer`: the window has no producer-generation flag, and the walk starts with the setup's initial producer events; reason 7 `Target` instead is a surface finding, see `[mag-render-main-surfaces]`) after it, each after a full cohort copy, and at 27 (`SortUnconfirmed`) for each update whose sort was not confirmed; another packet reason, or code 33, is a finding about the pass record ("The pass record") or a specification to re-verify; `items` the cohort size; `commits=0`. Any code from 16 to 26, or 28, is a finding about the cohort or setup inputs ("Assumptions a PC run could overturn"). `boundary` should count one read per owned update with no failures, and `boundary_compare` how often the state at Main's boundary repeats. `[mag-render-main-textures]`: `windows` near the owned count, `maps` equal to it on the local side (a smaller local count means the runtime served no local memory), and `uploaded=0` with no `declines` while windows stop before their items (reason 10) |
+| B, empty Main | arm B | as A, plus `MAG_RENDER_MAIN_CUTOVER_ARM=<file>` created in-world | `unarmed` until the file exists, then `owned` about once per update, `jobs_returned` and `local` equal to it, `reserve=0`; no Main pass on screen; no hang |
+| C, with packet | arm C | as B (prepare-only on Vulkan: `MAG_RENDER_VULKAN_RESERVED_COMMIT` unset) | as B, and a `[mag-render-main-packet]` line after each counter line. Expected now: `sort=` mostly `confirmed`; `prepared=0`; `codes` at 30 (`InheritedStateUnavailable`) on the first owned update of a VM and mostly at 32 (`Packet`, packet reason 10 `Producer`: the window has no producer-generation flag, and the walk starts with the setup's initial producer events; reason 7 `Target` instead is a surface finding, see `[mag-render-main-surfaces]`) after it, each after a full cohort copy, and at 27 (`SortUnconfirmed`) for each update whose sort was not confirmed; another packet reason, or code 33, is a finding about the pass record ("The pass record") or a specification to re-verify; `items` the cohort size; `commits=0`. Any code from 16 to 26, or 28, is a finding about the cohort or setup inputs ("Assumptions a PC run could overturn"). `boundary` should count one read per owned update with no failures, and `boundary_compare` how often the state at Main's boundary repeats. `[mag-render-main-textures]`: `windows` near the owned count, `maps` equal to it on the local side (a smaller local count means the runtime served no local memory), and `uploaded=0` with no `declines` while windows stop before their items (reason 10) |
 
 Collect from each run:
 - the `[mag-render-main-submission]` lines, and the `[mag-render-seam]` and
