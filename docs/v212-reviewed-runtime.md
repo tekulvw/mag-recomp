@@ -3,7 +3,7 @@
 Native builds for the explicit `retail-v2.12` target select the optional
 `runtime-v212` role in `profiles/framework.json`:
 
-- Source commit: `3242c9a8d048c9672e7b63c22a86417ac24f77e8`
+- Source commit: `f4afd6b58df13fbe02e1f3c7df7f412642139f42`
 - Checkout: `local/ps3recomp-runtime-v212`
 - Fetch explicitly: `python3 tools/fetch_ps3recomp.py --role runtime-v212`
 
@@ -33,8 +33,9 @@ The source commit also carries fork PRs
 [228](https://github.com/tekulvw/ps3recomp/pull/228),
 [229](https://github.com/tekulvw/ps3recomp/pull/229),
 [230](https://github.com/tekulvw/ps3recomp/pull/230),
-[231](https://github.com/tekulvw/ps3recomp/pull/231) and
-[232](https://github.com/tekulvw/ps3recomp/pull/232). PR215's PPU hot-path fixes, PR221's
+[231](https://github.com/tekulvw/ps3recomp/pull/231),
+[232](https://github.com/tekulvw/ps3recomp/pull/232) and
+[233](https://github.com/tekulvw/ps3recomp/pull/233). PR215's PPU hot-path fixes, PR221's
 indirect-call fast path and PR224's library-free VMX conversion scaling (`vmx_ldexpf`, bit-identical
 to the C library's `ldexpf`) have no switch and are active in every 2.12 build at this pin. PRs 213,
 214, 216, 219, 220 and 222 add opt-in semaphore, MLAA-pricing, audio, PPU read snapshot, SPU job
@@ -79,8 +80,20 @@ about each add-on pack's licence file, so a pack that is not installed is no lon
 ([retail-v2.12-branch.md](retail-v2.12-branch.md#entitlements)). The other paths 2.12 asks about
 (the engine SELF, the PACE PRX) exist in every installation. It changes no SPU lifter source and
 none of the coherent-read SDK semantic sources.
+PR233 changes only the Vulkan backend's reserved queue order and the GCM ring watch, all opt-in
+([its design note](https://github.com/tekulvw/ps3recomp/blob/main/docs/native-queue-order-at-arrival.md)).
+`PS3RECOMP_VK_ORDER_HOLD_TIMEOUT_MS=N` (1 to 60000) puts a deadline on every reserved-order hold. The
+API `rsx_vulkan_backend_queue_order_v2` does the same with its own timeout, and adds reservations that
+start at a ring watch's arrival on the FIFO consumer, with a watch observer that sees each outcome.
+A hold past its deadline releases the held work in order, refuses the late native batch, and refuses
+further reservations for that owner lifetime. Without either, nothing registers or changes: holds stay
+untimed, and the watch report is the same. mag-recomp sets neither
+([ps3recomp-flags.md](ps3recomp-flags.md#retail-212-ab-switches-mag-recomp-does-not-set)). D3D12 and
+Metal report the version-2 API as unsupported. It changes no SPU lifter source (`tools/` gains only its test) and
+none of the coherent-read SDK semantic sources.
 
-This is a full source commit pin without a tag or release. Fetching it produces
+This is a full source commit pin without a release. The profile names no tag for it; the fork's
+`mag-recomp/runtime-2026.12.16-arrival` tag points at the same commit. Fetching it produces
 a clean detached checkout. The default fetch continues to fetch the original
 four roles and skips optional roles.
 
