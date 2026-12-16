@@ -466,6 +466,19 @@ Diagnostic switches that `tools/` sets for its own runs. Packaged players never 
 | `PS3RECOMP_METAL_HEADLESS` | env | `1` | macOS | `tools/boot.py`, `tools/v212_boot_probe.py` | Runs without a window; the bounded 2.12 probe always selects headless mode. | `tools/boot.py --visible`; no visible-mode option in the 2.12 probe |
 | `PS3RECOMP_VK_DEVICE` | env | the selected GPU index | Linux, Windows | `tools/check_render_frontend_native.py`, `tools/check_render_frontend_sdk.py` | The GPU checks pick a device. | `--gpu-index` |
 
+## Retail 2.12 render adapter lab
+
+Set only by a lab build (`MAG_V212_RENDER_ADAPTER_LAB=ON` with
+`MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=ON`, the Main cutover's arms B and C) and only when the run
+selects the cutover (`MAG_RENDER_MAIN_CUTOVER=1`). Player builds, other lab builds and lab runs
+without the cutover never set it ([render-frontend/retail-v2.12.md](render-frontend/retail-v2.12.md#main-submission-lab-arm)).
+The same builds and runs also set mag-recomp's own `MAG_RENDER_VULKAN_RESERVED_COMMIT=1`, which the
+native Vulkan backend needs to reserve Main's queue position through the runtime's queue order.
+
+| Switch | Kind | Value | Platforms | Set in | Why | Opt out |
+|---|---|---|---|---|---|---|
+| `PS3RECOMP_RSX_NATIVE_OWNER` | env | `1` | all; retail 2.12 lab builds with the owned Main path and `MAG_RENDER_MAIN_CUTOVER=1` only | `src/render_adapter/mag_render_main_submission.cpp` | The owned Main path borrows the runtime's native owner (`libs/video/rsx_native_owner.h`), which the runtime enables only with this switch, read once at backend initialization. Without it every owner create fails (`BorrowOwnerFailed`, detail -2) and nothing is owned. Set before `main()`, only when absent. Enabling the owner adds the runtime's owner gate around its own encoding, so arm B and C timings include it. | `PS3RECOMP_RSX_NATIVE_OWNER=0` (the owned path then refuses every create and runs the original submits) |
+
 ## Set but not read by the pinned runtime
 
 | Switch | Kind | Value | Platforms | Set in | Why | Opt out |
