@@ -23,10 +23,10 @@
 //! The host passes no setup record, producer TOC or inherited state: none is established on
 //! 2.12 yet, so every prepared window declines with a named reason once its cohort is copied
 //! ([`crate::v212_main_window::V212FrameInputs`]). The same holds for Main's sort completion
-//! unless the host sets [`FLAG_SORT_COMPLETE`]. The surface identity is established: the
-//! targets read the renderer's surface table at
-//! [`crate::v212_main_targets::RETAIL_V212_SURFACE_TABLE`] and resolve each plane through the
-//! host.
+//! unless the host sets [`FLAG_SORT_COMPLETE`], which it does only after it has seen this
+//! update's sort tickets complete. The surface identity is established: the targets read the
+//! renderer's surface table at [`crate::v212_main_targets::RETAIL_V212_SURFACE_TABLE`] and
+//! resolve each plane through the host.
 use crate::v212_main_targets::{
     ResolveRefusal, ResolvedSurface, SurfaceDeclineReason, SurfaceKey, SurfaceResolver,
     V212Surfaces,

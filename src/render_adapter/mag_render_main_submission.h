@@ -27,6 +27,14 @@
  * failure before the commit leaves the empty Main above unchanged: the position
  * is declined, the submission still owned. Nothing is replayed after a commit.
  *
+ * Before the copy, the packet build confirms that Main's sort jobs for this update have
+ * completed: the cohort's Submit seam records the ticket of each of Main's four sort
+ * submissions inside the armed phase, and the flush submission repeats the queue's own
+ * workload wake and waits, bounded, until the queue's completion lanes pass every ticket. Only
+ * then does it tell the window the sort is complete (MAG_RENDER_V212_MAIN_SORT_COMPLETE). A
+ * missing, rejected or stale ticket, a failed wake or the deadline leaves the flag clear, and
+ * the window declines with SortUnconfirmed (27) as before. Completion is never assumed.
+ *
  * Every outcome is counted; MAG_RENDER_ADAPTER_SEAM_TRACE=1 prints the counters
  * (bounded). Built only with MAG_RENDER_ADAPTER_MAIN_SUBMISSION. */
 #include <cstdint>
@@ -57,6 +65,42 @@ struct MagRenderMainSubmissionStream {
 constexpr MagRenderMainSubmissionStream mag_render_main_submission_stream{
     8192, 8320, 0x1fec, 4,
 };
+
+/* Main's sort jobs and their job queue on retail 2.12, for the sort confirmation of the packet
+ * build (docs/render-frontend/retail-v2.12.md, "Main's sort completion"). Identities and
+ * guest-data offsets only. */
+struct MagRenderMainSortSeams {
+    uint64_t submit_lr[4];                  // the sort's four submissions' return addresses
+    uint32_t sort_type;                     // Main's sort job type (job +0x288)
+    uint32_t ticket_offset, queue_offset;   // job: the ticket (u16) and its queue container (u32)
+    uint32_t shard_offset, family_offset;   // user block: the shard (0..3) and the family (0: Main)
+    uint32_t record_offset, array_offset;   // container: the container and array that record tickets
+    uint32_t spurs_offset, workload_offset; // container: the wake's SPURS instance and workload id
+    uint32_t lanes_offset;                  // lane block (container +0): the ticket array's eight u16 lanes
+    uint32_t ticket_array;                  // the array the tickets use
+};
+constexpr MagRenderMainSortSeams mag_render_main_sort_seams{
+    {0x1abd74, 0x1abe74, 0x1abf74, 0x1ac074}, 0x1769c10, 0x2a0, 0x2a4, 0x0c, 0x14, 0x28, 0x2c, 0x04, 0x08, 0x70, 3,
+};
+/* The wait's bound: the v1.0 cohort observer's 2 s, never more. A lab test may shorten it. After
+ * this many timeouts in a row the session stops waiting, and every later window declines at
+ * SortUnconfirmed without a wait. */
+#ifndef MAG_RENDER_MAIN_SORT_WAIT_LIMIT_MS
+#define MAG_RENDER_MAIN_SORT_WAIT_LIMIT_MS 2000
+#endif
+static_assert(MAG_RENDER_MAIN_SORT_WAIT_LIMIT_MS > 0 && MAG_RENDER_MAIN_SORT_WAIT_LIMIT_MS <= 2000,
+              "the sort wait is bounded by the v1.0 observer's deadline");
+constexpr uint32_t mag_render_main_sort_timeouts_to_stop = 3;
+
+/* The cohort's Submit seam, on the submission's return (packet builds; otherwise it does
+ * nothing). Inside the armed Main phase on this thread, a submission returning to one of Main's
+ * sort submissions records the job's ticket. wake: r5 at the submission's entry, the ready count
+ * the submission stores. */
+void mag_render_main_submission_submitted(ppu_context*, uint64_t return_lr, uint64_t job, uint64_t wake) noexcept;
+/* The cohort's Reset and ResetAll seams, on entry (packet builds; otherwise it does nothing):
+ * the ticket lanes of a queue container's array (every array when `all`) are about to be
+ * rewritten, so a recorded ticket of that queue is stale. */
+void mag_render_main_submission_queue_reset(uint64_t container, uint64_t array, bool all) noexcept;
 
 /* The Main phase's arm scope: armed while the phase runs, when entered from one
  * of its two calls (checked by return address) with the master switch on. */
@@ -93,5 +137,14 @@ struct MagRenderMainSubmissionStats {
     uint64_t packets_prepared, packets_declined, import_reserve_refused, packets_released;
     uint64_t commits, commit_refused, commit_indeterminate, commit_failed, commit_lost;
     uint32_t last_packet_code, last_packet_reason, last_cohort_items, last_commit_status;
+    // Main's sort confirmation (packet builds; zero otherwise). Each preparation lands in exactly
+    // one of sort_confirmed .. sort_stopped. sort_recorded and sort_rejected count the sort
+    // submissions seen in armed phases; sort_reset_hits the queue resets that made a ticket stale.
+    // Wait times are from the wake to the outcome, for the updates that waited.
+    uint64_t sort_recorded, sort_rejected, sort_reset_hits;
+    uint64_t sort_confirmed, sort_shape, sort_stale, sort_wake_failed, sort_timeout, sort_stopped;
+    uint64_t sort_waits, sort_wait_us_total, sort_wait_us_max;
+    uint64_t sort_wait_buckets[5];  // under 0.1 ms, 1 ms, 4 ms, 16 ms, and longer
+    uint32_t sort_last_wait_us, sort_last_pending, sort_timeouts_in_row;
 };
 MagRenderMainSubmissionStats mag_render_main_submission_stats() noexcept;

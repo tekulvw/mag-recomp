@@ -373,8 +373,9 @@ pub struct V212MainSubmission {
     pub pass: u32,
     pub identity: V212MainIdentity,
     /// The host has seen Main's sort jobs complete. The sort jobs write the lists and the
-    /// marker block and may still run at the submission; until the host can wait for them, the
-    /// cohort is copied for its checks and the window then declines.
+    /// marker block and may still run at the submission. The packet arm's host sets this only
+    /// after this update's sort tickets have completed; without it the cohort is copied for its
+    /// checks and the window then declines.
     pub sort_complete: bool,
 }
 

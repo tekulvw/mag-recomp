@@ -14,7 +14,16 @@
  * reserved with the packet's imports. An *arrived* report, the only one that may
  * commit, hands the packet to the owner's commit; every other report, and every
  * position without a packet, is declined as above. The handle is consumed by
- * the commit or released with the slot, so a packet is committed at most once. */
+ * the commit or released with the slot, so a packet is committed at most once.
+ *
+ * The packet build also confirms Main's sort completion before the copy. The
+ * cohort's Submit seam hands this file each submission's return; inside the
+ * armed Main phase, Main's four sort submissions are recorded with their queue
+ * tickets. At the flush submission the tickets are checked against their queue's
+ * completion lanes, the rule the game's own per-job wait uses. If one is still
+ * pending, the queue's workload wake is repeated once and the lanes are polled
+ * until a bounded deadline. Only a set of four current, completed tickets sets
+ * the window's sort-complete flag; anything else leaves it clear. */
 #include "mag_render_main_submission.h"
 #include "mag_render_adapter_switch.h"
 #include "mag_render_cohort_bridge.h"
@@ -22,13 +31,16 @@
 #include "mag_render_terminal_io.h"
 #include "libs/video/rsx_native_handoff.h"
 #include "ppu_recomp.h"
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <thread>
 #include <vector>
 #if defined(MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN) && MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN
 #include "mag_render_main_owner.h"
@@ -43,6 +55,11 @@
 #define MAG_MAIN_PACKET 0
 #endif
 extern "C" { extern uint32_t ppu_vm_size; extern uint8_t* vm_base; }
+#if MAG_MAIN_PACKET
+extern "C" uint16_t vm_read16(uint64_t);
+struct CellSpurs;
+extern "C" int32_t cellSpursReadyCountStore(CellSpurs*, uint32_t, uint32_t);
+#endif
 #if defined(MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN) && MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN
 /* The game's single-job return, through its TOC-switching stub (job in r4). */
 void func_00B7F874(ppu_context*);
@@ -57,6 +74,7 @@ std::atomic<uint64_t> reported_calls{};
 thread_local struct {
     ppu_context* context;
     unsigned depth;
+    uint64_t occurrence;  // the outermost arm's count (stats.arms)
 } arm{};
 
 void count(uint64_t& value) noexcept {
@@ -116,10 +134,17 @@ void trace_locked() noexcept {
                  "[mag-render-main-packet] prepared=%" PRIu64 " declined=%" PRIu64 " codes=%s reasons=%s"
                  " last=%u/%u items=%u import_reserve_refused=%" PRIu64 " released=%" PRIu64 " commits=%" PRIu64
                  " commit_refused=%" PRIu64 " commit_indeterminate=%" PRIu64 " commit_failed=%" PRIu64
-                 " commit_lost=%" PRIu64 " commit_status=%u\n",
+                 " commit_lost=%" PRIu64 " commit_status=%u sort=%" PRIu64 "/%" PRIu64 "/%" PRIu64 "/%" PRIu64
+                 "/%" PRIu64 "/%" PRIu64 " sort_recorded=%" PRIu64 " sort_rejected=%" PRIu64 " sort_resets=%" PRIu64
+                 " sort_wait_us=%u/%" PRIu64 "/%" PRIu64 "/%" PRIu64 " sort_wait_buckets=%" PRIu64 "/%" PRIu64
+                 "/%" PRIu64 "/%" PRIu64 "/%" PRIu64 "\n",
                  s.packets_prepared, s.packets_declined, codes, reasons, s.last_packet_code, s.last_packet_reason,
                  s.last_cohort_items, s.import_reserve_refused, s.packets_released, s.commits, s.commit_refused,
-                 s.commit_indeterminate, s.commit_failed, s.commit_lost, s.last_commit_status);
+                 s.commit_indeterminate, s.commit_failed, s.commit_lost, s.last_commit_status, s.sort_confirmed,
+                 s.sort_shape, s.sort_stale, s.sort_wake_failed, s.sort_timeout, s.sort_stopped, s.sort_recorded,
+                 s.sort_rejected, s.sort_reset_hits, s.sort_last_wait_us, s.sort_wait_us_max, s.sort_wait_us_total,
+                 s.sort_waits, s.sort_wait_buckets[0], s.sort_wait_buckets[1], s.sort_wait_buckets[2],
+                 s.sort_wait_buckets[3], s.sort_wait_buckets[4]);
     // Surface declines by reason (mag_render_v212_main.h), as code:count.
     uint64_t surfaces[MAG_RENDER_V212_SURFACE_REASONS + 1] = {};
     const uint32_t known = mag_render_adapter_v212_main_surface_declines(surfaces + 1, MAG_RENDER_V212_SURFACE_REASONS);
@@ -291,6 +316,159 @@ bool owner_ready_locked(uint64_t vm) noexcept {
 }
 
 #if MAG_MAIN_PACKET
+/* Main's sort confirmation (see the header and the file comment). */
+constexpr const MagRenderMainSortSeams& sort_seams = mag_render_main_sort_seams;
+struct SortTicket {
+    uint32_t container, lanes, spurs, workload, wake;
+    uint16_t value;
+    bool stale;  // a reset of its queue's ticket lanes was seen after it was recorded
+};
+/* The sort tickets of the armed Main phase. Guarded by mutex. */
+struct SortSet {
+    uint64_t occurrence;
+    const ppu_context* context;
+    std::array<SortTicket, 4> tickets;
+    uint32_t shards;  // one bit per recorded shard
+    bool rejected;    // a sort submission of this phase did not qualify
+};
+SortSet sorts{};
+std::atomic<uint32_t> sort_lines{};
+enum class SortOutcome : uint32_t { Confirmed, Shape, Stale, Wake, Timeout, Stopped };
+const char* sort_name(SortOutcome outcome) noexcept {
+    switch (outcome) {
+    case SortOutcome::Confirmed: return "confirmed";
+    case SortOutcome::Shape: return "shape";
+    case SortOutcome::Stale: return "stale";
+    case SortOutcome::Wake: return "wake_failed";
+    case SortOutcome::Timeout: return "timeout";
+    case SortOutcome::Stopped: return "stopped";
+    }
+    return "other";
+}
+
+/* Reads a ticket's queue: the container records tickets in its own ticket array, its lane block
+ * holds that array, and its wake names a SPURS instance and a workload. False when any of it is
+ * out of shape. */
+bool sort_queue(uint32_t container, SortTicket& ticket) noexcept {
+    if (!range(container, 0x30) || vm_read32(container + sort_seams.record_offset) != container ||
+        vm_read32(container + sort_seams.array_offset) != sort_seams.ticket_array)
+        return false;
+    const uint64_t lanes = uint64_t(vm_read32(container)) + sort_seams.lanes_offset;
+    const uint32_t spurs = vm_read32(container + sort_seams.spurs_offset);
+    const uint32_t workload = vm_read32(container + sort_seams.workload_offset);
+    if (!range(lanes, 16) || (spurs & 127) || !range(spurs, 128) || workload >= 32) return false;
+    ticket.container = container;
+    ticket.lanes = uint32_t(lanes);
+    ticket.spurs = spurs;
+    ticket.workload = workload;
+    return true;
+}
+uint16_t lane(const SortTicket& ticket, unsigned n) noexcept { return vm_read16(uint64_t(ticket.lanes) + 2 * n); }
+/* The queue is still the one the ticket was taken from: no reset seen, the same lane block, and
+ * the highest pushed ticket (lane 0) not below this one. */
+bool sort_current(const SortTicket& ticket) noexcept {
+    return !ticket.stale && range(ticket.container, 4) &&
+           uint64_t(vm_read32(ticket.container)) + sort_seams.lanes_offset == ticket.lanes &&
+           lane(ticket, 0) >= ticket.value;
+}
+/* The game's own completion rule: lanes 1 to 7 have all reached the ticket. */
+bool sort_done(const SortTicket& ticket) noexcept {
+    uint16_t minimum = lane(ticket, 1);
+    for (unsigned n = 2; n < 8; ++n) minimum = std::min(minimum, lane(ticket, n));
+    std::atomic_thread_fence(std::memory_order_acquire);
+    return minimum >= ticket.value;
+}
+/* Counts one preparation's outcome, with mutex held, and under the seam trace prints one line
+ * per update (at most 256). */
+SortOutcome sort_finish_locked(SortOutcome outcome, bool waited, uint64_t wait_us, unsigned pending) noexcept {
+    auto& s = stats;
+    switch (outcome) {
+    case SortOutcome::Confirmed: count(s.sort_confirmed); break;
+    case SortOutcome::Shape: count(s.sort_shape); break;
+    case SortOutcome::Stale: count(s.sort_stale); break;
+    case SortOutcome::Wake: count(s.sort_wake_failed); break;
+    case SortOutcome::Timeout: count(s.sort_timeout); break;
+    case SortOutcome::Stopped: count(s.sort_stopped); break;
+    }
+    if (outcome == SortOutcome::Timeout) ++s.sort_timeouts_in_row;
+    else if (outcome == SortOutcome::Confirmed) s.sort_timeouts_in_row = 0;
+    s.sort_last_pending = pending;
+    if (waited) {
+        count(s.sort_waits);
+        s.sort_last_wait_us = wait_us > UINT32_MAX ? UINT32_MAX : uint32_t(wait_us);
+        s.sort_wait_us_max = std::max(s.sort_wait_us_max, wait_us);
+        s.sort_wait_us_total = wait_us > UINT64_MAX - s.sort_wait_us_total ? UINT64_MAX : s.sort_wait_us_total + wait_us;
+        count(s.sort_wait_buckets[wait_us < 100 ? 0 : wait_us < 1000 ? 1 : wait_us < 4000 ? 2 : wait_us < 16000 ? 3 : 4]);
+    }
+    if (mag_render_seam_trace_active() && sort_lines.fetch_add(1, std::memory_order_relaxed) < 256) {
+        const auto& t = sorts.tickets;
+        std::fprintf(stderr,
+                     "[mag-render-main-sort] phase=%" PRIu64 " outcome=%s waited=%u wait_us=%" PRIu64
+                     " pending=%u shards=%x tickets=%u/%u/%u/%u queue=0x%x\n",
+                     arm.occurrence, sort_name(outcome), unsigned(waited), wait_us, pending, sorts.shards,
+                     unsigned(t[0].value), unsigned(t[1].value), unsigned(t[2].value), unsigned(t[3].value),
+                     t[0].container);
+    }
+    return outcome;
+}
+/* Confirms, on the PPU thread inside the held submission, that this update's four Main sort
+ * tickets have completed. Never assumes completion: every doubt is an outcome other than
+ * Confirmed. */
+SortOutcome confirm_sorts(const ppu_context* ctx) noexcept {
+    using clock = std::chrono::steady_clock;
+    std::vector<std::array<uint32_t, 3>> wakes;
+    {
+        std::lock_guard lock(mutex);
+        if (stats.sort_timeouts_in_row >= mag_render_main_sort_timeouts_to_stop)
+            return sort_finish_locked(SortOutcome::Stopped, false, 0, 0);
+        if (sorts.occurrence != arm.occurrence || sorts.context != ctx || sorts.rejected || sorts.shards != 0xf)
+            return sort_finish_locked(SortOutcome::Shape, false, 0, 0);
+        unsigned pending = 0;
+        for (const SortTicket& ticket : sorts.tickets) {
+            if (!sort_current(ticket)) return sort_finish_locked(SortOutcome::Stale, false, 0, 0);
+            if (sort_done(ticket)) continue;
+            ++pending;
+            const std::array<uint32_t, 3> wake{ticket.spurs, ticket.workload, ticket.wake};
+            if (std::find(wakes.begin(), wakes.end(), wake) == wakes.end()) {
+                try {
+                    wakes.push_back(wake);
+                } catch (...) {
+                    return sort_finish_locked(SortOutcome::Wake, false, 0, pending);
+                }
+            }
+        }
+        if (!pending) return sort_finish_locked(SortOutcome::Confirmed, false, 0, 0);
+    }
+    // Repeat the queue's own workload wake, as its push did; never a completion of our own.
+    const auto start = clock::now();
+    const auto elapsed = [&] {
+        return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(clock::now() - start).count());
+    };
+    for (const auto& wake : wakes)
+        if (cellSpursReadyCountStore(reinterpret_cast<CellSpurs*>(uintptr_t(wake[0])), wake[1], wake[2])) {
+            std::lock_guard lock(mutex);
+            return sort_finish_locked(SortOutcome::Wake, true, elapsed(), unsigned(wakes.size()));
+        }
+    const auto deadline = start + std::chrono::milliseconds(MAG_RENDER_MAIN_SORT_WAIT_LIMIT_MS);
+    for (;;) {
+        {
+            std::lock_guard lock(mutex);
+            // Another arm would have replaced the set: nothing confirms these tickets any more.
+            if (sorts.occurrence != arm.occurrence || sorts.context != ctx)
+                return sort_finish_locked(SortOutcome::Stale, true, elapsed(), 0);
+            unsigned pending = 0;
+            for (const SortTicket& ticket : sorts.tickets) {
+                if (!sort_current(ticket)) return sort_finish_locked(SortOutcome::Stale, true, elapsed(), 0);
+                if (!sort_done(ticket)) ++pending;
+            }
+            if (!pending) return sort_finish_locked(SortOutcome::Confirmed, true, elapsed(), 0);
+            if (clock::now() >= deadline) return sort_finish_locked(SortOutcome::Timeout, true, elapsed(), pending);
+        }
+        std::this_thread::yield();
+    }
+}
+#endif
+#if MAG_MAIN_PACKET
 /* The window's guest reader: valid only during the preparation, which runs on
  * the PPU thread inside the held submission. */
 int32_t read_guest(void*, uint32_t address, uint32_t bytes, uint8_t* out) {
@@ -310,8 +488,9 @@ uint64_t prepare_packet(ppu_context* ctx, uint64_t vm, uint64_t source, uint32_t
     input.user_block = user;
     input.marker_base = low_word(ctx->gpr[25]);
     input.pass = low_word(ctx->gpr[19]);
-    // Main's sort completion is not established at the submission yet.
-    input.flags = 0;
+    // Set only when this update's Main sort tickets are confirmed complete; else the window
+    // copies and checks the cohort, then declines at SortUnconfirmed.
+    input.flags = confirm_sorts(ctx) == SortOutcome::Confirmed ? MAG_RENDER_V212_MAIN_SORT_COMPLETE : 0;
     input.vm = vm;
     input.invocation = source;
     input.ppu_owner = ctx->thread_id;
@@ -483,6 +662,12 @@ MagRenderMainSubmissionArm::MagRenderMainSubmissionArm(ppu_context* ctx) noexcep
     armed_ = true;
     std::lock_guard lock(mutex);
     count(stats.arms);
+    if (arm.depth != 1) return;
+    arm.occurrence = stats.arms;
+#if MAG_MAIN_PACKET
+    // A new phase starts with no sort tickets.
+    if (cutover()) sorts = SortSet{arm.occurrence, ctx, {}, 0, false};
+#endif
 }
 
 MagRenderMainSubmissionArm::~MagRenderMainSubmissionArm() noexcept {
@@ -537,6 +722,60 @@ bool mag_render_main_submission(ppu_context* ctx) noexcept {
     return own(ctx, uint32_t(job), user, block);
 #else
     return decline(stats.compiled_out);
+#endif
+}
+
+void mag_render_main_submission_submitted(ppu_context* ctx, uint64_t return_lr, uint64_t job,
+                                          uint64_t wake) noexcept {
+#if MAG_MAIN_PACKET
+    if (!ctx || !mag_render_hooks_enabled() || !cutover() || !arm.depth || arm.context != ctx) return;
+    unsigned site = 0;
+    while (site < 4 && sort_seams.submit_lr[site] != return_lr) ++site;
+    if (site == 4) return;
+    std::lock_guard lock(mutex);
+    if (sorts.occurrence != arm.occurrence || sorts.context != ctx) return;
+    // Main's sort job, of family 0, with a ticket of a queue in shape that is still current.
+    SortTicket ticket{};
+    uint32_t shard = 4;
+    if (job <= UINT32_MAX && range(job, seams.job_bytes) &&
+        vm_read32(job + seams.job_type_offset) == sort_seams.sort_type) {
+        const uint32_t user = vm_read32(job + seams.job_user_offset);
+        if (range(user, sort_seams.family_offset + 4) && vm_read32(user + sort_seams.family_offset) == 0 &&
+            sort_queue(vm_read32(job + sort_seams.queue_offset), ticket)) {
+            ticket.value = vm_read16(job + sort_seams.ticket_offset);
+            ticket.wake = uint32_t(wake);
+            if (ticket.value && wake && wake <= 0xff && sort_current(ticket))
+                shard = vm_read32(user + sort_seams.shard_offset);
+        }
+    }
+    // Each shard once; anything else makes this phase's sort unconfirmable.
+    if (shard >= 4 || (sorts.shards >> shard & 1)) {
+        sorts.rejected = true;
+        count(stats.sort_rejected);
+        return;
+    }
+    sorts.tickets[shard] = ticket;
+    sorts.shards |= 1u << shard;
+    count(stats.sort_recorded);
+#else
+    (void)ctx, (void)return_lr, (void)job, (void)wake;
+#endif
+}
+
+void mag_render_main_submission_queue_reset(uint64_t container, uint64_t array, bool all) noexcept {
+#if MAG_MAIN_PACKET
+    if (!mag_render_hooks_enabled() || !cutover()) return;
+    // Arrays past the four a lane block holds are not understood: treated as a reset too.
+    if (!all && array != sort_seams.ticket_array && array < 4) return;
+    std::lock_guard lock(mutex);
+    for (unsigned shard = 0; shard < 4; ++shard) {
+        SortTicket& ticket = sorts.tickets[shard];
+        if (!(sorts.shards >> shard & 1) || ticket.stale || ticket.container != container) continue;
+        ticket.stale = true;
+        count(stats.sort_reset_hits);
+    }
+#else
+    (void)container, (void)array, (void)all;
 #endif
 }
 
