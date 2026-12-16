@@ -163,5 +163,8 @@ struct MagRenderMainSubmissionStats {
     int32_t last_snapshot_status;
     // The native status behind the last owner create failure (MagRenderMainOutcome::detail).
     int32_t last_owner_detail;
+    // Owned-build submissions declined because the cutover's arm file was absent, and empty-Main
+    // slots resolved locally (no native position) when their watch reported.
+    uint64_t cutover_unarmed, local_resolved;
 };
 MagRenderMainSubmissionStats mag_render_main_submission_stats() noexcept;
