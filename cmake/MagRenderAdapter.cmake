@@ -27,7 +27,9 @@ function(mag_render_adapter_apply target root)
     set(_stages configuration)
     set(_definitions MAG_RENDER_ADAPTER_CONFIGURATION=1)
     set(_bridges "${root}/src/render_adapter")
-    set(_sources "${_bridges}/mag_render_frontend_bridge.cpp")
+    # The Main worker owner needs only the native frontend, which the adapter requires. Nothing
+    # calls it yet, so it is inert in every adapter build.
+    set(_sources "${_bridges}/mag_render_frontend_bridge.cpp" "${_bridges}/mag_render_main_owner.cpp")
     if(MAG_RENDER_ADAPTER_SHADOW_VIEW)
         list(APPEND _stages shadow-view)
         list(APPEND _definitions MAG_RENDER_ADAPTER_SHADOW_VIEW=1)

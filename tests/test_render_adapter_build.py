@@ -50,6 +50,7 @@ class RenderAdapterBuild(unittest.TestCase):
         report = self.report()
         self.assertEqual(report['receipt'], '')
         self.assertEqual(report['sources'], str(self.tmp / 'build/fixture.cpp'))
+        self.assertNotIn('mag_render_main_owner', report['sources'])
         self.assertEqual(report['lifted'], 'ppu_recomp_000.cpp:NOTFOUND;ppu_recomp_001.cpp:NOTFOUND')
 
     def test_default_off_render_frontend_receipt_is_unchanged(self):
@@ -71,7 +72,9 @@ class RenderAdapterBuild(unittest.TestCase):
         self.record(stages=['configuration', 'shadow-view'])
         self.configure('-DMAG_RENDER_ADAPTER=ON', '-DMAG_RENDER_ADAPTER_SHADOW_VIEW=ON')
         report = self.report()
-        self.assertEqual(report['sources'], str(self.tmp / 'build/fixture.cpp') + ';' + str(ROOT / 'src/render_adapter/mag_render_frontend_bridge.cpp'))
+        bridges = ROOT / 'src/render_adapter'
+        self.assertEqual(report['sources'].split(';'), [str(self.tmp / 'build/fixture.cpp')] + [
+            str(bridges / name) for name in ('mag_render_frontend_bridge.cpp', 'mag_render_main_owner.cpp')])
         # Only the rewritten lifted file gets the stage guards.
         self.assertEqual(report['lifted'], 'ppu_recomp_000.cpp:NOTFOUND;ppu_recomp_001.cpp:'
                          'MAG_RENDER_ADAPTER_CONFIGURATION=1;MAG_RENDER_ADAPTER_SHADOW_VIEW=1')
@@ -106,8 +109,8 @@ class RenderAdapterBuild(unittest.TestCase):
         report = self.report()
         bridges = ROOT / 'src/render_adapter'
         self.assertEqual(report['sources'].split(';')[1:], [str(bridges / name) for name in (
-            'mag_render_frontend_bridge.cpp', 'mag_render_update_loop.cpp', 'mag_render_cohort_bridge.cpp',
-            'mag_render_texture_bridge.cpp')])
+            'mag_render_frontend_bridge.cpp', 'mag_render_main_owner.cpp', 'mag_render_update_loop.cpp',
+            'mag_render_cohort_bridge.cpp', 'mag_render_texture_bridge.cpp')])
         self.assertTrue(report['lifted'].endswith('ppu_recomp_001.cpp:MAG_RENDER_ADAPTER_CONFIGURATION=1;'
                                                   'MAG_RENDER_ADAPTER_UPDATE_LOOP=1;MAG_RENDER_ADAPTER_COHORT=1'))
         self.record(stages=['configuration', 'cohort'])
