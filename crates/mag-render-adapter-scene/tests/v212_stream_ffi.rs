@@ -234,6 +234,7 @@ fn main_input(cursor: u32) -> V212StreamInput {
         main_counters: [0; 4],
         depth_record_halfword: 0,
         depth_record_word: 0,
+        main_tail: [0; 10],
     }
 }
 /// Every earlier slot done, Main's own slot in progress at the cursor, the
@@ -361,10 +362,11 @@ fn step_code_of_watch() -> u32 {
 fn malformed_inputs_and_tables_make_no_call() {
     let cursor = RING + 0x400;
     let changes: [fn(&mut V212StreamInput); 7] = [
-        |i| i.abi_version = 2,
+        // A version-1 record (before the closing banks) is refused.
+        |i| i.abi_version = 1,
         |i| i.struct_bytes -= 4,
         |i| i.kind = 4,
-        |i| i.flags |= 16,
+        |i| i.flags |= 64,
         |i| {
             i.flags |= FLAG_JOB_CHAIN_WAKE;
             i.job_chain_wake = [0x1578_010a, 0x100];
@@ -510,4 +512,83 @@ fn the_root_input_decodes_without_a_host() {
     let status =
         unsafe { mag_render_adapter_v212_root_input(RUN_MAIN, core::ptr::null(), 0x50, &mut view) };
     assert_eq!(status, detail::INPUT);
+}
+
+#[test]
+fn main_closing_banks_cross_the_c_abi() {
+    let cursor = RING + 0x400;
+    let mut input = main_input(cursor);
+    input.flags |= FLAG_MAIN_TAIL;
+    // The restore bank, then slots 8 to 16.
+    input.main_tail = core::array::from_fn(|i| 0x0070_0000 + 0x100 * i as u32);
+    let mut m = ring(cursor);
+    let result = run(&mut m, &input);
+    assert_eq!(
+        (result.status, result.detail),
+        (TERMINAL_PUBLISHED, detail::NONE)
+    );
+    // Four body chunks, then the terminal chunk.
+    let terminal = cursor + 4 * 128;
+    assert_eq!(result.next, terminal + 128);
+    assert_eq!(result.put, terminal - BASE + 24);
+    // The restore call follows the opening marker, then the report pair.
+    assert_eq!(m.word(cursor + 16), 0x0070_0002);
+    assert_eq!(m.word(cursor + 20), 0x0004_1800);
+    assert_eq!(m.word(cursor + 24), 0x0100_0000 | (0x8001 << 4));
+    // The last command is the call of slot 14 (main_tail[7]).
+    let last = cursor + 3 * 128 + 4 * 20;
+    assert_eq!(m.word(last), 0x0070_0702);
+    assert_eq!(m.word(last + 4), 0);
+    assert_eq!(m.word(terminal), 0x0004_0100);
+
+    // Refusals: a bad bank, banks on another run, the report writer for a
+    // run other than Depth.
+    let changes: [fn(&mut V212StreamInput); 3] = [
+        |i| i.main_tail[3] = 0x0070_0001,
+        |i| i.kind = RUN_SHADOW,
+        |i| i.flags |= FLAG_DEPTH_PAIR_BY_WRITER,
+    ];
+    for (change, code) in changes.into_iter().zip([20, 21, 22]) {
+        let mut changed = input;
+        change(&mut changed);
+        let mut m = ring(cursor);
+        let result = run(&mut m, &changed);
+        assert_eq!(
+            (result.status, result.detail),
+            (TERMINAL_DECLINED, detail::REFUSAL + code)
+        );
+        assert!(m.calls.is_empty());
+    }
+}
+
+#[test]
+fn depth_leaves_its_pair_to_the_report_writer_through_the_c_abi() {
+    const RECORD: u32 = 0x0020_0200;
+    let cursor = RING + 0x400;
+    let mut user_block = block(cursor, 0);
+    user_block[0x48..0x4c].copy_from_slice(&RECORD.to_be_bytes());
+    let depth = |flags| V212StreamInput {
+        kind: RUN_DEPTH,
+        flags: FLAG_DEPTH_RECORD | flags,
+        user_block,
+        depth_record_halfword: 0xffff,
+        depth_record_word: 0,
+        ..main_input(cursor)
+    };
+    let terminal = cursor + 128;
+    for (flags, pair) in [(0, true), (FLAG_DEPTH_PAIR_BY_WRITER, false)] {
+        let mut m = Model::default();
+        m.set(FENCES, (cursor - BASE) | 1);
+        m.set(REFERENCE, cursor - BASE);
+        m.set(RECORD + 4, 0x0000_0605);
+        m.set(RECORD + 8, 5);
+        let result = run(&mut m, &depth(flags));
+        assert_eq!(result.status, TERMINAL_PUBLISHED);
+        // No-operation, then the pair or directly the closing marker.
+        assert_eq!(m.word(terminal), 0x0004_0100);
+        assert_eq!(m.word(terminal + 8) == 0x0004_1800, pair);
+        let marker = if pair { terminal + 24 } else { terminal + 8 };
+        assert_eq!(m.word(marker), 0x0004_1d6c);
+        assert_eq!(result.put, marker - BASE + 16);
+    }
 }

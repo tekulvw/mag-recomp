@@ -9,6 +9,7 @@
 //! | Module | Specification |
 //! | --- | --- |
 //! | [`texture`] | `texture-unit-controls.md` |
+//! | [`texture_upload`] | `texture-upload.md` |
 //! | [`setup`] | `material-setup.md` |
 //! | [`producers`] | `material-producers.md` |
 //! | [`surfaces`] | `main-producer-inputs.md` |
@@ -75,6 +76,7 @@ pub mod shadow;
 pub mod skinning;
 pub mod surfaces;
 pub mod texture;
+pub mod texture_upload;
 pub mod transitions;
 pub mod vertex_inputs;
 pub mod waveform;

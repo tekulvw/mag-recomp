@@ -37,6 +37,7 @@ documentation or captures.
 | Specification | Behaviour | Status |
 | --- | --- | --- |
 | [texture-unit-controls.md](texture-unit-controls.md) | Texture unit decoding and native sampler translation | Complete |
+| [texture-upload.md](texture-upload.md) | Guest texture storage layouts and their conversion into packet images | Partial: linear mip chains and border texels decline |
 | [material-setup.md](material-setup.md) | Setup command banks and register knowledge | Complete |
 | [main-group-transitions.md](main-group-transitions.md) | Fixed-function state across mesh groups | Complete |
 | [scene-plan.md](scene-plan.md) | Main scene planning | Complete |

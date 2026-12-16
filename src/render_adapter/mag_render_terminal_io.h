@@ -104,7 +104,7 @@ MagRenderMainTerminalResult mag_render_adapter_main_terminal(const MagRenderMain
                                                              const MagRenderTerminalHost*);
 
 /* The retail 2.12 stream terminal (src/v212_stream_ffi.rs). */
-enum : uint32_t { MAG_RENDER_V212_STREAM_INPUT_ABI = 1, MAG_RENDER_V212_ROOT_INPUT_ABI = 1 };
+enum : uint32_t { MAG_RENDER_V212_STREAM_INPUT_ABI = 2, MAG_RENDER_V212_ROOT_INPUT_ABI = 1 };
 enum : uint32_t {
     MAG_RENDER_V212_RUN_DEPTH = 0,
     MAG_RENDER_V212_RUN_OTHER = 1,
@@ -116,6 +116,8 @@ enum : uint32_t {
     MAG_RENDER_V212_FLAG_JOB_CHAIN_WAKE = 2,
     MAG_RENDER_V212_FLAG_MAIN_COUNTERS = 4,
     MAG_RENDER_V212_FLAG_DEPTH_RECORD = 8,
+    MAG_RENDER_V212_FLAG_MAIN_TAIL = 16,           /* Main: its closing state, banks in main_tail */
+    MAG_RENDER_V212_FLAG_DEPTH_PAIR_BY_WRITER = 32, /* Depth: the report writer owns the final pair */
 };
 /* Result details beyond the shared ones (v212_stream_ffi.rs, `detail`). */
 enum : uint32_t {
@@ -133,6 +135,10 @@ struct MagRenderV212StreamInput {
     uint32_t job_chain_wake[2];   /* ready-count byte address, value (0-255) */
     uint32_t main_counters[4];    /* address, increment, twice; owned runs pass none */
     uint32_t depth_record_halfword, depth_record_word;
+    /* IO offsets: the restore bank (pass +0x208 slot 7), then the nine end-of-Main banks
+     * (slots 8 to 16). With FLAG_DEPTH_PAIR_BY_WRITER the host must later run exactly one of
+     * the report writer's writes or its final-pair release (v212_depth_reports.rs). */
+    uint32_t main_tail[10];
 };
 /* status: MAG_RENDER_TERMINAL_*. step: the failed or declined step (1-based), else 0.
  * completed: effects before a failure, the fence slot a WAIT_FENCE waits for, or the
