@@ -33,6 +33,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       render: ${{ steps.diff.outputs.render }}
+      render_lab: ${{ steps.diff.outputs.render_lab }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -529,3 +530,53 @@ jobs:
             build/vulkan-sdk-cpu/*.log
             build/vulkan-sdk-cpu/native/report.json
           if-no-files-found: error
+
+  adapter-lab-link:
+    name: Render adapter 2.12 lab link (${{ matrix.os }})
+    # Compiles every adapter source a retail 2.12 lab engine build compiles (every stage 2.12
+    # admits; the Main submission hook alone, with _OWN and with _OWN and _PACKET), the host bridge and
+    # synthetic hooked lifted units against the pinned runtime-v212 headers, and links each set
+    # into one module: a lab-only compile break or duplicate symbol fails here instead of in a
+    # PC build. Synthetic lift, no game files (tools/check_render_adapter_lab_link.py).
+    needs: changes
+    if: needs.changes.outputs.render_lab == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [mag-recomp, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/self-hosted-linux
+        with:
+          packages: libsdl2-dev libvulkan-dev
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Windows compiler environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - uses: ./.github/actions/windows-llvm
+      - name: Build tools
+        run: python -m pip install cmake ninja
+      - name: Pinned 2.12 runtime and PPU lifter
+        run: python tools/fetch_ps3recomp.py --role runtime-v212 --role lifter-ppu-v212
+      - name: Compile and link the lab adapter (Linux, clang, Vulkan runtime)
+        if: runner.os == 'Linux'
+        env:
+          CC: clang
+          CXX: clang++
+        run: python tools/check_render_adapter_lab_link.py --vulkan --vulkan-include /usr/include --jobs 4
+      # The PC's configuration: clang-cl, lld-link and the runtime's Vulkan backend. The runtime is
+      # configured, never built, so it needs neither SDL2 (cellPad's backend) nor Vulkan headers.
+      - name: Compile and link the lab adapter (Windows, clang-cl, lld-link, Vulkan runtime)
+        if: runner.os == 'Windows'
+        env:
+          CC: clang-cl
+          CXX: clang-cl
+        run: python tools/check_render_adapter_lab_link.py --vulkan --jobs 4 --cmake-arg=-DCMAKE_LINKER=lld-link --cmake-arg=-DPS3RECOMP_PAD_USE_SDL2=OFF

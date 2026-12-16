@@ -44,6 +44,13 @@ class ClassifyTests(unittest.TestCase):
                          {'python', 'render'})
         self.assertEqual(ran(['shaders/render_frontend/scene_vertex.wgsl']), {'python', 'render'})
 
+    def test_render_adapter_lab_link_inputs(self):
+        # The 2.12 hook tools and the pins shape only the lab link check, not the frontend builds.
+        for path in ('tools/v212_render_hooks.py', 'profiles/framework.json', 'cmake/MagRetailTarget.cmake'):
+            self.assertEqual(ran([path]) & {'render', 'render_lab'}, {'render_lab'}, path)
+        self.assertTrue({'render', 'render_lab'} <= ran(['src/render_adapter/mag_render_cohort_seams.h']))
+        self.assertNotIn('render_lab', ran(['crates/mag-render-native/native/mag_render_vulkan.cpp']))
+
     def test_render_boundary_sources_run_render_and_installers(self):
         result = ran(['src/mag_render_host_bridge.cpp'])
         self.assertTrue({'render', 'installers', 'python', 'windows_native'} <= result)

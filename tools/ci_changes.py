@@ -14,6 +14,9 @@ Filter map (fnmatch patterns over repository paths; `*` also matches `/`):
   Windows legs that compile parts of src/.
 - macos_settings: the macOS settings panel's sources and fixtures.
 - render: the rendering crates, shaders, the render C/C++ boundary and their checks.
+- render_lab: what the retail 2.12 render adapter lab compile-and-link check reads: the adapter
+  and host bridge sources, the CMake it configures, the 2.12 hook and lift tools its synthetic lift
+  comes from and the runtime and lifter pins.
 - installers: everything a source kit, an installer build or its native compile reads.
 - installer_toolchain: the same without src/; gates the Linux managed toolchain build, which reads
   no MAG source.
@@ -66,6 +69,19 @@ FILTERS = {
         'tools/__init__.py', 'tools/provenance.py',
         'tools/check_render_frontend_*', 'tools/test_render_frontend_*',
         'rust-toolchain.toml', ACTIONS, '.github/workflows/render-frontend.yml',
+    ),
+    'render_lab': (
+        'src/mag_render_*', 'src/render_adapter/*', 'src/win32/posix/*',
+        'crates/mag-render-native/native/*.h',
+        'cmake/MagRetailTarget.cmake', 'cmake/MagRender.cmake', 'cmake/MagRenderAdapter.cmake',
+        'cmake/MagX86Level.cmake', 'cmake/MagWindowsCTls.cmake', 'cmake/MagLinuxRuntime.cmake',
+        'cmake/MagRuntimeOptions.cmake', 'cmake/MagWin32Posix.cmake',
+        'tests/fixtures/cmake_render_adapter_lab/*',
+        'tools/__init__.py', 'tools/check_render_adapter_lab_link.py', 'tools/prepare_inputs.py',
+        'tools/fetch_ps3recomp.py', 'tools/check_runtime_pin_gates.py',
+        'tools/render_hooks/*', 'tools/v212_render_hooks.py', 'tools/v212_ppu_coherent_reads.py',
+        'profiles/framework.json', 'profiles/retail-v2.12-ppu-coherent-reads.json',
+        ACTIONS, '.github/workflows/render-frontend.yml',
     ),
     'installers': (
         'installer/*', 'src/*', 'tools/*', 'cmake/*', 'CMakeLists.txt', 'profiles/*',
