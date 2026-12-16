@@ -554,9 +554,33 @@ static int metal_scene_owned(void *opaque, const mag_native_scene *scene, mag_na
         id<MTLTexture> snapshot=[c->device newTextureWithDescriptor:shape];if(!snapshot)return MAG_NATIVE_ALLOCATION_FAILED;
         [snapshots addObject:snapshot];[retained addObject:snapshot];
     }
+    /* Scene V6: one zeroed shared visibility result buffer (a count per
+     * slot) for each pass with a counted range. A query never leaves its pass,
+     * so it stays inside one render encoder and one command buffer, chunked
+     * or not. Ranges of zero draws and passes skipped by an empty scissor
+     * keep their zero. */
+    const mag_native_scene_v6 *queries=c->encoding_queries;
+    NSMutableArray *visibility=nil;
+    if(queries){
+        const NSUInteger bytes=(NSUInteger)queries->query_count*sizeof(uint64_t);
+        visibility=[NSMutableArray arrayWithCapacity:scene->pass_count];
+        for(uint32_t n=0;n<scene->pass_count;++n){
+            int counted=0;
+            for(uint32_t k=0;k<queries->query_count&&!counted;++k)counted=queries->queries[k].pass==n&&queries->queries[k].draw_count;
+            if(!counted){[visibility addObject:[NSNull null]];continue;}
+            id<MTLBuffer> buffer=[c->device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+            if(!buffer||!buffer.contents)return MAG_NATIVE_ALLOCATION_FAILED;
+            memset(buffer.contents,0,bytes);
+            [visibility addObject:buffer];[retained addObject:buffer];
+        }
+    }
     MagRenderSubmission *submission = [MagRenderSubmission new];
     submission->uses = uses;
     submission->retained = retained;
+    if(queries){
+        submission->queries=[NSData dataWithBytes:queries->queries length:(NSUInteger)queries->query_count*sizeof(*queries->queries)];
+        submission->visibility=visibility;
+    }
     if (scene->diagnostic_readback.id) {
         const mag_native_scene_image *im = &scene->images[scene->output_image];
         uint32_t pitch = (im->width * 4 + 255) & ~255u;
@@ -634,9 +658,13 @@ static int metal_scene_owned(void *opaque, const mag_native_scene *scene, mag_na
         [e endEncoding];
     }
     flattened=0;
+    uint32_t next_query=0;
     for (uint32_t n = 0; n < scene->pass_count; ++n) {
         const mag_native_scene_pass *p = &scene->passes[n];
         id<MTLTexture> snapshot=snapshots[n]==[NSNull null]?nil:snapshots[n];
+        /* Queries are sorted by pass: skip those of earlier passes. */
+        if(queries)while(next_query<queries->query_count&&queries->queries[next_query].pass<n)++next_query;
+        id<MTLBuffer> counted=visibility&&visibility[n]!=[NSNull null]?visibility[n]:nil;
         if(slots){
             uint64_t want=weight_prefix*slot_count/weight_total;if(want>=slot_count)want=slot_count-1;
             weight_prefix+=(uint64_t)p->draw_count+1;
@@ -675,9 +703,11 @@ static int metal_scene_owned(void *opaque, const mag_native_scene *scene, mag_na
                 pd.stencilAttachment.storeAction=ops->store==0?MTLStoreActionStore:MTLStoreActionDontCare;pd.stencilAttachment.clearStencil=ops->clear_value;
             }
         }
+        if(counted)pd.visibilityResultBuffer=counted;
         id<MTLRenderCommandEncoder> e = [submission->command renderCommandEncoderWithDescriptor:pd];
         if (!e)
             MAG_METAL_ENCODE_FAIL(MAG_NATIVE_DEVICE_FAILED);
+        uint64_t counting_until=UINT64_MAX;
         [e setCullMode:MTLCullModeNone];
         if(v3&&v3->viewport_count){const mag_native_viewport *v=&v3->viewports[n];
             [e setViewport:(MTLViewport){v->x,v->y,v->width,v->height,v->min_depth,v->max_depth}];
@@ -735,11 +765,26 @@ static int metal_scene_owned(void *opaque, const mag_native_scene *scene, mag_na
                     [e setFragmentSamplerState:chosen_sampler atIndex:t.sampler_slot];
                 }
             }
+            if(counted){
+                /* Zero-draw ranges at this draw count nothing; then a counted
+                 * range may start here (ranges never overlap). */
+                while(next_query<queries->query_count&&queries->queries[next_query].pass==n&&
+                      queries->queries[next_query].first_draw==j&&!queries->queries[next_query].draw_count)++next_query;
+                if(next_query<queries->query_count&&queries->queries[next_query].pass==n&&queries->queries[next_query].first_draw==j){
+                    const mag_native_occlusion_query *q=&queries->queries[next_query++];
+                    [e setVisibilityResultMode:MTLVisibilityResultModeCounting offset:(NSUInteger)q->slot*sizeof(uint64_t)];
+                    counting_until=(uint64_t)q->first_draw+q->draw_count;
+                }
+            }
             [e drawIndexedPrimitives:MTLPrimitiveTypeTriangle
                           indexCount:d->index_count
                            indexType:MTLIndexTypeUInt32
                          indexBuffer:i->gpu
                    indexBufferOffset:d->index_offset];
+            if(counting_until==(uint64_t)j+1){
+                [e setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
+                counting_until=UINT64_MAX;
+            }
         }
         [e endEncoding];
         flattened+=p->draw_count;
@@ -911,9 +956,48 @@ static int metal_submit_scene_v4(void *opaque,const mag_native_scene_v4 *desc,co
  return metal_submit_scene_impl(opaque,desc->base.base.scene,out,desc->base.base.samplers,desc->base.base.sampler_count,&desc->base,desc,NULL);
 }
 
+/* Copy a terminal V6 submission's counts, in slot order, into the held set
+ * (bounded; the oldest is dropped first). Called by poll after completion. */
+static void metal_hold_query_counts(MagRenderMetal *c,MagRenderSubmission *s){
+    const mag_native_occlusion_query *table=s->queries.bytes;
+    const NSUInteger count=s->queries.length/sizeof(*table);
+    NSMutableData *counts=[NSMutableData dataWithLength:count*sizeof(uint64_t)];
+    if(!counts)return;
+    uint64_t *out=counts.mutableBytes;
+    for(NSUInteger k=0;k<count;++k){
+        const mag_native_occlusion_query *q=&table[k];
+        id buffer=q->pass<s->visibility.count?s->visibility[q->pass]:nil;
+        out[q->slot]=q->draw_count&&buffer&&buffer!=[NSNull null]?((const uint64_t *)((id<MTLBuffer>)buffer).contents)[q->slot]:0;
+    }
+    if(c->held_queries.count>=MAG_NATIVE_OCCLUSION_HELD)[c->held_queries removeObjectAtIndex:0];
+    MagRenderQueryCounts *held=[MagRenderQueryCounts new];held->ticket=s->ticket;held->counts=counts;
+    [c->held_queries addObject:held];
+}
+static int metal_scene_query_results(void *opaque,mag_native_ticket ticket,uint64_t *out,uint32_t count){
+    MagRenderMetal *c=context(opaque);
+    for(NSUInteger k=0;k<c->held_queries.count;++k){
+        MagRenderQueryCounts *held=c->held_queries[k];
+        if(held->ticket.device_generation!=ticket.device_generation||held->ticket.submission_id!=ticket.submission_id)continue;
+        if(held->counts.length!=(NSUInteger)count*sizeof(uint64_t))return MAG_NATIVE_INVALID;
+        memcpy(out,held->counts.bytes,held->counts.length);
+        [c->held_queries removeObjectAtIndex:k];
+        return MAG_NATIVE_OK;
+    }
+    return MAG_NATIVE_STALE;
+}
 static int metal_submit_scene_v5(void *opaque,const mag_native_scene_v5 *v5,const mag_native_image *target,const MagRenderHostFrame *frame,mag_native_ticket *out){
  const mag_native_scene_v4 *v4=&v5->base;const mag_native_scene_v3 *v3=&v4->base;const mag_native_scene_v2 *desc=&v3->base;
  if(frame)return metal_submit_scene_frame_impl(opaque,desc->scene,*target,frame,out,desc->samplers,desc->sampler_count,v3,v4,v5);
  if(target)return metal_submit_scene_target_impl(opaque,desc->scene,*target,out,desc->samplers,desc->sampler_count,v3,v4,v5);
  return metal_submit_scene_impl(opaque,desc->scene,out,desc->samplers,desc->sampler_count,v3,v4,v5);
+}
+/* V5 with an occlusion query set (already checked by the common entry):
+ * the same target/frame, reservation and import paths, encoding each query
+ * as a counting visibility range. Counting mode is exact, so PRECISE holds. */
+static int metal_submit_scene_v6(void *opaque,const mag_native_scene_v6 *v6,const mag_native_image *target,const MagRenderHostFrame *frame,mag_native_ticket *out){
+ MagRenderMetal *c=context(opaque);
+ c->encoding_queries=v6;
+ const int status=metal_submit_scene_v5(opaque,&v6->base,target,frame,out);
+ c->encoding_queries=NULL;
+ return status;
 }
