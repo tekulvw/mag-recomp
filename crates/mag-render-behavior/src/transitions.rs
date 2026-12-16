@@ -1,6 +1,7 @@
 //! Main fixed-function state across mesh groups (`main-group-transitions.md`).
 
 use crate::guest::{GuestMemory, be_words};
+use crate::pass_layout::PassLayout;
 use crate::setup::{
     BlendEquation, BlendEquations, BlendFactor, BlendFactors, Comparison, CullFace, PipelineState,
     StencilFace, StencilOperation,
@@ -50,9 +51,14 @@ pub enum TransitionError {
     ExternalSetupReference(u32),
 }
 
-/// The water-constant rows at pass `+0x19C` (vertex rows 46 and 47 from group 12).
-pub fn water_rows<M: GuestMemory + ?Sized>(memory: &M, pass: u32) -> Option<[[u32; 4]; 2]> {
-    let bytes = memory.read(pass.checked_add(0x19c)?, 32).ok()?;
+/// The water-constant rows at pass `+0x19C` (vertex rows 46 and 47 from group 12), at the
+/// build's `layout`.
+pub fn water_rows<M: GuestMemory + ?Sized>(
+    memory: &M,
+    pass: u32,
+    layout: &PassLayout,
+) -> Option<[[u32; 4]; 2]> {
+    let bytes = memory.read(pass.checked_add(layout.water_rows)?, 32).ok()?;
     (bytes.len() == 32).then(|| [be_words(&bytes, 0), be_words(&bytes, 16)])
 }
 
@@ -547,7 +553,16 @@ mod tests {
     fn water_rows_read() {
         let mut m = crate::guest::SparseMemory::new();
         m.put_words(0x1000 + 0x19c, &[1, 2, 3, 4, 5, 6, 7, 8]);
-        assert_eq!(water_rows(&m, 0x1000), Some([[1, 2, 3, 4], [5, 6, 7, 8]]));
-        assert_eq!(water_rows(&m, 0x2000), None);
+        let v1 = &crate::pass_layout::RETAIL_V1;
+        assert_eq!(
+            water_rows(&m, 0x1000, v1),
+            Some([[1, 2, 3, 4], [5, 6, 7, 8]])
+        );
+        assert_eq!(water_rows(&m, 0x2000, v1), None);
+        // Retail 2.12 keeps the rows at the same offset.
+        assert_eq!(
+            water_rows(&m, 0x1000, &crate::pass_layout::RETAIL_V212),
+            Some([[1, 2, 3, 4], [5, 6, 7, 8]])
+        );
     }
 }

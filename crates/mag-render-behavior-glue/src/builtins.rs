@@ -9,6 +9,7 @@
 //! the scale factors and every refusal are the behaviour crate's.
 use mag_render_behavior::fragment_builtins::{BuiltinError, builtin_rows};
 use mag_render_behavior::guest::SparseMemory;
+use mag_render_behavior::pass_layout::RETAIL_V1;
 
 /// Role values `R_0 … R_7`, three words each; `None` for a role no record carries.
 pub type RoleWords = [Option<[u32; 3]>; 8];
@@ -64,8 +65,9 @@ pub fn animated_rows(
     // Destination kind 3 (fragment constants), slot 0.
     let chunk = (3u32 << 24).to_be_bytes();
     let mut pass = SparseMemory::new();
-    pass.put(PASS + 0x1e0, &time.to_be_bytes());
-    Ok(builtin_rows(&pass, PASS, &material, &chunk, 0)?
+    // A synthetic pass holding only the time word, at the v1.0 offset.
+    pass.put(PASS + RETAIL_V1.time, &time.to_be_bytes());
+    Ok(builtin_rows(&pass, PASS, &RETAIL_V1, &material, &chunk, 0)?
         .into_iter()
         .map(|(_, row)| row)
         .collect())

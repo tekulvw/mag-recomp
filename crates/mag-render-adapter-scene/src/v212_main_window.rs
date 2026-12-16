@@ -11,11 +11,12 @@
 //!    record and the cohort marker block, into an [`OwnedVisibilityCohort`].
 //! 3. [`copy_setup`]: Main's setup sources, from the user block and the pass record
 //!    (`setup::V212MainSetup`), qualified for the planner or declined by name.
-//! 4. [`main_window`]: a [`MainWindow`] over the copy. Inputs whose 2.12 location is not
-//!    established are explicit ([`V212FrameInputs`]); while one is absent the window declines
-//!    with a named reason instead of guessing a v1.0 location. The inherited state is a
-//!    prediction ([`V212FrameInputs::inherited`]) that the host verifies at the boundary
-//!    ([`verify_inherited`]) before it commits the packet.
+//! 4. [`main_window`]: a [`MainWindow`] over the copy, which the planner reads with the 2.12
+//!    producer and pass-record layouts (`producers::RETAIL_V212`, `pass_layout::RETAIL_V212`).
+//!    Inputs whose 2.12 location is not established are explicit ([`V212FrameInputs`]); while
+//!    one is absent the window declines with a named reason instead of guessing a v1.0 location.
+//!    The inherited state is a prediction ([`V212FrameInputs::inherited`]) that the host
+//!    verifies at the boundary ([`verify_inherited`]) before it commits the packet.
 //! 5. [`build_v212_main`]: the four steps, then `main_packet::build_main_packet`, and the
 //!    surfaces the packet imports ([`V212Targets`]). A cohort copied before Main's sort jobs are
 //!    known to have completed is checked and then declined
@@ -29,6 +30,7 @@ use mag_render_adapter_core::cohort::{
 };
 use mag_render_adapter_core::guest_memory::GuestSnapshot;
 use mag_render_behavior::guest::{GuestMemory, SourceError};
+use mag_render_behavior::pass_layout::RETAIL_V212 as PASS_V212;
 use mag_render_behavior::producers::RETAIL_V212;
 use mag_render_behavior::program_compilation::{ProgramCompiler, ProgramTranslator};
 use mag_render_behavior::rsx_location::RsxAddressMap;
@@ -49,6 +51,8 @@ use std::fmt;
 /// Guest-data offsets of the 2.12 Main window. Identities and interface facts only; the
 /// evidence for each is in `docs/render-frontend/retail-v2.12.md`, "The 2.12 Main window".
 pub mod layout {
+    use mag_render_behavior::pass_layout::RETAIL_V212 as PASS;
+
     /// Main's user block follows its job command list of ten 8-byte commands.
     pub const COMMAND_TO_USER: u32 = 0x50;
     /// The command-list word that holds the cohort input record's guest address.
@@ -76,17 +80,18 @@ pub mod layout {
     pub const MARKER_TRANSFORMS: u32 = 0xC;
     /// Pass records: the first at the marker base + this, then one every [`PASS_BYTES`].
     pub const PASS_FIRST: u32 = 0xB0;
-    /// Bytes of a 2.12 pass record (v1.0: 0x2B0).
-    pub const PASS_BYTES: u32 = 0x2F0;
+    /// Bytes of a 2.12 pass record (v1.0: 0x2B0), from the 2.12 pass layout
+    /// (`pass_layout::RETAIL_V212`), as are the pass-record offsets below.
+    pub const PASS_BYTES: u32 = PASS.bytes;
     /// Pass records one update can use.
     pub const PASS_RECORDS: u32 = 15;
     /// The pass record's word that holds its own address.
-    pub const PASS_SELF: u32 = 0x1FC;
+    pub const PASS_SELF: u32 = PASS.self_reference;
     /// The pass record's transform base and item-record base words.
-    pub const PASS_TRANSFORMS: u32 = 0xE0;
-    pub const PASS_ITEMS: u32 = 0xE4;
+    pub const PASS_TRANSFORMS: u32 = PASS.transforms;
+    pub const PASS_ITEMS: u32 = PASS.items;
     /// The pass record's camera (u16, 0..=3).
-    pub const PASS_CAMERA: u32 = 0x19A;
+    pub const PASS_CAMERA: u32 = PASS.camera;
     /// Bytes of an item record and of a transform.
     pub const ITEM_BYTES: u32 = 32;
     pub const TRANSFORM_BYTES: u32 = 112;
@@ -144,9 +149,10 @@ pub enum V212MainDeclineReason {
     Imports,
     /// `build_main_packet` declined; [`V212MainDecline::packet`] says why.
     Packet,
-    /// The planner reads pass-record fields at their v1.0 offsets, and their 2.12 offsets are not
-    /// established. Several v1.0 offsets it reads (`+0x220`, `+0x22C`, `+0x230`, `+0x238`) lie
-    /// inside the 2.12 setup-reference table.
+    /// Retired, never returned: the planner reads the pass record with the established 2.12
+    /// layout (`pass_layout::RETAIL_V212`). Until that layout was established every window that
+    /// reached the planner declined here; the code stays reserved so the host's counters keep
+    /// their meaning.
     PassLayoutUnqualified,
 }
 
@@ -693,10 +699,6 @@ pub struct V212FrameInputs<'a> {
     /// observed (`setup::decode_inherited_snapshot`). The packet is planned with it, and the host
     /// verifies it at the boundary before the commit ([`verify_inherited`]).
     pub inherited: Option<InheritedMainState>,
-    /// The planner's pass-record offsets are established for 2.12. Until they are, the host
-    /// passes `false` and the window declines with
-    /// [`V212MainDeclineReason::PassLayoutUnqualified`].
-    pub pass_layout_qualified: bool,
     pub address_map: &'a dyn RsxAddressMap,
     pub sample_grid: (u32, u32),
     pub target_index: u32,
@@ -727,17 +729,12 @@ pub fn main_window<'a>(
             "no predicted state inherited at Main's position",
         )
     })?;
-    if !inputs.pass_layout_qualified {
-        return Err(V212MainDecline::new(
-            D::PassLayoutUnqualified,
-            "the planner's pass-record offsets are not established on 2.12",
-        ));
-    }
     Ok(MainWindow {
         memory: copy,
         toc,
         producer_layout: &RETAIL_V212,
         pass: cohort.pass,
+        pass_layout: &PASS_V212,
         setup: MainSetupSource::Decoded {
             record: setup,
             bounds_range: setup_v212::BOUNDS_RANGE,

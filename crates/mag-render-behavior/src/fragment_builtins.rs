@@ -5,6 +5,7 @@
 //! request needs them.
 
 use crate::guest::{GuestMemory, be_u16, be_u32};
+use crate::pass_layout::PassLayout;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BuiltinError {
@@ -123,10 +124,12 @@ fn roles(material: &[u8]) -> Result<[Option<[u32; 3]>; 8], BuiltinError> {
 /// The fragment built-in rows of one item.
 ///
 /// `material` is the material's copied bytes, `chunk` the selected technique's program chunk,
-/// `selector` the technique selector and `pass` the Main pass object's address.
+/// `selector` the technique selector and `pass` the Main pass object's address, whose values are
+/// read at the build's `layout`.
 pub fn builtin_rows<M: GuestMemory + ?Sized>(
     memory: &M,
     pass: u32,
+    layout: &PassLayout,
     material: &[u8],
     chunk: &[u8],
     selector: u32,
@@ -166,7 +169,7 @@ pub fn builtin_rows<M: GuestMemory + ?Sized>(
         match kind {
             3 => {
                 let alpha = span(material, 0x5c, 1, "alpha")?[0] as f64;
-                let [mu] = pass.words::<1>(0xd8)?;
+                let [mu] = pass.words::<1>(layout.alpha_modulation)?;
                 let mu = input(mu, "alpha modulation")?;
                 let a = alpha / 255.0;
                 let modulated = a * mu;
@@ -192,7 +195,7 @@ pub fn builtin_rows<M: GuestMemory + ?Sized>(
                 if slot > 1020 {
                     return Err(BuiltinError::Mapping("pass matrix slot"));
                 }
-                let x = pass.words::<16>(0)?;
+                let x = pass.words::<16>(layout.pass_matrix)?;
                 for j in 0..4 {
                     rows.push((slot + j as u32, std::array::from_fn(|l| x[4 * j + l])));
                 }
@@ -218,7 +221,7 @@ pub fn builtin_rows<M: GuestMemory + ?Sized>(
                     role(r)?;
                 }
                 if time.is_none() {
-                    let [t] = pass.words::<1>(0x1e0)?;
+                    let [t] = pass.words::<1>(layout.time)?;
                     time = Some(t);
                 }
                 let t = input(time.expect("read above"), "time")?;
@@ -328,7 +331,14 @@ mod tests {
             self.material[0x52] += 1;
         }
         fn rows(&self) -> Result<Vec<(u32, [u32; 4])>, BuiltinError> {
-            builtin_rows(&self.memory, PASS, &self.material, &self.chunk, 0)
+            builtin_rows(
+                &self.memory,
+                PASS,
+                &crate::pass_layout::RETAIL_V1,
+                &self.material,
+                &self.chunk,
+                0,
+            )
         }
     }
 

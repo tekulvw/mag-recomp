@@ -1,17 +1,14 @@
 //! Main group-twelve texture and state setup (`main-group-twelve.md`).
 
 use crate::guest::{GuestMemory, SourceError, be_u32, be_words};
+use crate::pass_layout::PassLayout;
 use crate::setup::{Comparison, PipelineState};
 use crate::texture::TextureUnitRecord;
 
-/// Pass-object offsets of the three descriptor addresses.
-pub const UNIT11_FULL: u32 = 0x110;
-pub const UNIT12_COMPACT: u32 = 0x1bc;
-pub const UNIT13_COMPACT: u32 = 0x1c0;
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GroupTwelveError {
-    /// `PASS` is zero, misaligned, or `PASS+0x1C4` overflows.
+    /// `PASS` is zero, misaligned, or the end of its last descriptor address (`PASS+0x1C4` on
+    /// v1.0) overflows.
     Pass(u32),
     /// The sources belong to a different pass object than the one being planned.
     ForeignPass {
@@ -68,18 +65,29 @@ fn read<M: GuestMemory + ?Sized>(
 }
 
 /// Runs the group-twelve setup. Returns `Ok(None)` when lists are disabled (nothing happens).
+/// The descriptor addresses are read at the build's `layout`.
 pub fn run_group_twelve<M: GuestMemory + ?Sized>(
     memory: &M,
     lists_enabled: bool,
     pass: u32,
     planned_pass: u32,
+    layout: &PassLayout,
     units: &[TextureUnitRecord; 16],
     state: &PipelineState,
 ) -> Result<Option<GroupTwelveOutput>, GroupTwelveError> {
     if !lists_enabled {
         return Ok(None);
     }
-    if pass == 0 || !pass.is_multiple_of(4) || pass.checked_add(0x1c4).is_none() {
+    let end = [
+        layout.unit11_full,
+        layout.unit12_compact,
+        layout.unit13_compact,
+    ]
+    .into_iter()
+    .max()
+    .unwrap_or(0)
+        + 4;
+    if pass == 0 || !pass.is_multiple_of(4) || pass.checked_add(end).is_none() {
         return Err(GroupTwelveError::Pass(pass));
     }
     if pass != planned_pass {
@@ -95,9 +103,9 @@ pub fn run_group_twelve<M: GuestMemory + ?Sized>(
         }
         Ok(address)
     };
-    let full_address = pointer(11, UNIT11_FULL)?;
-    let address12 = pointer(12, UNIT12_COMPACT)?;
-    let address13 = pointer(13, UNIT13_COMPACT)?;
+    let full_address = pointer(11, layout.unit11_full)?;
+    let address12 = pointer(12, layout.unit12_compact)?;
+    let address13 = pointer(13, layout.unit13_compact)?;
     let full: [u32; 12] = be_words(&read(memory, full_address, 48)?, 0);
     let compact12: [u32; 8] = be_words(&read(memory, address12, 32)?, 0);
     let compact13: [u32; 8] = be_words(&read(memory, address13, 32)?, 0);
@@ -184,15 +192,20 @@ pub fn required_group_twelve_units(
 mod tests {
     use super::*;
     use crate::guest::SparseMemory;
+    use crate::pass_layout::{RETAIL_V1, RETAIL_V212};
 
     const PASS: u32 = 0x1_0000;
 
     fn memory() -> SparseMemory {
+        memory_with(&RETAIL_V1)
+    }
+
+    fn memory_with(l: &PassLayout) -> SparseMemory {
         let mut m = SparseMemory::new();
-        m.put(PASS, &[0; 0x1c4]);
-        m.put_u32(PASS + UNIT11_FULL, 0x3000);
-        m.put_u32(PASS + UNIT12_COMPACT, 0x2000);
-        m.put_u32(PASS + UNIT13_COMPACT, 0x2040);
+        m.put(PASS, &[0; 0x2f0]);
+        m.put_u32(PASS + l.unit11_full, 0x3000);
+        m.put_u32(PASS + l.unit12_compact, 0x2000);
+        m.put_u32(PASS + l.unit13_compact, 0x2040);
         let full: Vec<u32> = (0x10..0x1c).collect();
         m.put_words(0x3000, &full);
         m.put_words(0x2000, &[0x120; 8]);
@@ -205,7 +218,35 @@ mod tests {
         units: &[TextureUnitRecord; 16],
         state: &PipelineState,
     ) -> Result<Option<GroupTwelveOutput>, GroupTwelveError> {
-        run_group_twelve(m, true, PASS, PASS, units, state)
+        run_group_twelve(m, true, PASS, PASS, &RETAIL_V1, units, state)
+    }
+
+    #[test]
+    fn retail_v1_descriptor_offsets() {
+        let l = RETAIL_V1;
+        assert_eq!(
+            (l.unit11_full, l.unit12_compact, l.unit13_compact),
+            (0x110, 0x1bc, 0x1c0)
+        );
+    }
+
+    #[test]
+    fn retail_v212_reads_unit_eleven_at_its_offset() {
+        let mut m = memory_with(&RETAIL_V212);
+        // The v1.0 unit-11 offset holds another address of the 2.12 record.
+        m.put_u32(PASS + RETAIL_V1.unit11_full, 0x4000);
+        m.put_words(0x4000, &[0x40; 12]);
+        let units = Default::default();
+        let state = PipelineState::default();
+        let out = run_group_twelve(&m, true, PASS, PASS, &RETAIL_V212, &units, &state)
+            .unwrap()
+            .unwrap();
+        assert_eq!(out.requests[0].source_address, 0x3000);
+        assert_eq!(out.requests[0].descriptor[7], 0x18);
+        let v1 = run_group_twelve(&m, true, PASS, PASS, &RETAIL_V1, &units, &state)
+            .unwrap()
+            .unwrap();
+        assert_eq!(v1.requests[0].source_address, 0x4000);
     }
 
     #[test]
@@ -344,7 +385,7 @@ mod tests {
     #[test]
     fn vector_7_null_source_and_other_errors() {
         let mut m = memory();
-        m.put_u32(PASS + UNIT13_COMPACT, 0);
+        m.put_u32(PASS + RETAIL_V1.unit13_compact, 0);
         assert_eq!(
             run(&m, &Default::default(), &PipelineState::default()),
             Err(GroupTwelveError::Source {
@@ -353,7 +394,7 @@ mod tests {
             })
         );
         let mut m = memory();
-        m.put_u32(PASS + UNIT12_COMPACT, 0x2002);
+        m.put_u32(PASS + RETAIL_V1.unit12_compact, 0x2002);
         assert_eq!(
             run(&m, &Default::default(), &PipelineState::default()),
             Err(GroupTwelveError::Source {
@@ -367,6 +408,7 @@ mod tests {
                 true,
                 PASS,
                 PASS + 0x400,
+                &RETAIL_V1,
                 &Default::default(),
                 &PipelineState::default()
             ),
@@ -381,6 +423,7 @@ mod tests {
                 true,
                 0,
                 0,
+                &RETAIL_V1,
                 &Default::default(),
                 &PipelineState::default()
             ),
@@ -392,6 +435,7 @@ mod tests {
                 true,
                 0xffff_fe40,
                 0xffff_fe40,
+                &RETAIL_V1,
                 &Default::default(),
                 &PipelineState::default()
             ),
@@ -399,7 +443,7 @@ mod tests {
         );
         // A short descriptor.
         let mut m = memory();
-        m.put_u32(PASS + UNIT13_COMPACT, 0x9000);
+        m.put_u32(PASS + RETAIL_V1.unit13_compact, 0x9000);
         m.put_words(0x9000, &[1; 4]);
         assert!(matches!(
             run(&m, &Default::default(), &PipelineState::default()),
@@ -415,6 +459,7 @@ mod tests {
                 false,
                 0,
                 1,
+                &RETAIL_V1,
                 &Default::default(),
                 &PipelineState::default()
             ),

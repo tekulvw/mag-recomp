@@ -64,9 +64,9 @@ the geometry attribute-6 source (none, a known current value, or a vertex stream
 fragment template.
 
 For the whole window: the pass control word (`u32` at Main pass object `+0x144`), the render mode
-(`i32` at pass `+0xdc`), the setup sources of [material-setup.md](material-setup.md) and
-[main-group-transitions.md](main-group-transitions.md), and the built-in pass values used by the
-reduced-fidelity policy.
+(`i32` at pass `+0xdc`) (v1.0 offsets; see "Pass-record layouts"), the setup sources of
+[material-setup.md](material-setup.md) and [main-group-transitions.md](main-group-transitions.md),
+and the built-in pass values used by the reduced-fidelity policy.
 
 ### Prepared geometry
 
@@ -453,6 +453,22 @@ Clear replay (target 8 × 8, colour format 8, depth format 2, scissor full):
     same. `0x1d94 = 0xf0` with no colour value written: `Source("clear color")`. Method `0x1814`:
     `Unsupported("non-clear retained bank effect")`. Scissor `(0, 0, 4, 8)`:
     `Unsupported("scissored retained clear")`. In every refusal no pass is added.
+
+## Pass-record layouts
+
+This document and the ones it depends on name each field of the Main pass object by its retail
+v1.0 offset: `+0x144` pass control and `+0xDC` render mode here, and the fields that
+[material-sources.md](material-sources.md), [material-values.md](material-values.md),
+[fragment-builtins.md](fragment-builtins.md), [main-group-transitions.md](main-group-transitions.md),
+[main-group-twelve.md](main-group-twelve.md) and the three deformation specifications read. Those
+offsets belong to one retail build. A replacement reads every pass-object field from a per-build
+layout table (the record's size and each field's offset), and never applies one build's offsets to
+another; a build without an established table declines. The rules do not change between builds.
+
+**Status on retail 2.12** (lab only). The 2.12 table is in
+[../retail-v2.12.md](../retail-v2.12.md#the-pass-record) with its evidence. The record is 752 bytes.
+The pass control is at `+0x148`; the render mode stays at `+0xDC`. Each dependent specification's
+"Retail 2.12 pass record" section lists its moved fields.
 
 ## Open questions
 

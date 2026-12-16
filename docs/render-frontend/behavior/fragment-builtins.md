@@ -253,6 +253,12 @@ Common setup: `m = 0`, every built-in record has membership mask `1`, and each d
 11. **Domain.** Kind 31 with `R_1 = 0`: the item fails. Kind 3 with `μ` = NaN: the item fails.
     Kind 32 with `R_5` subnormal: `R_5` is treated as zero, so row `L` lane 1 = `0`.
 
+## Retail 2.12 pass record
+
+**Status on retail 2.12** (lab only). Read on 2.12 at the offsets of the 2.12 pass layout ([../retail-v2.12.md](../retail-v2.12.md#the-pass-record); [scene-plan.md](scene-plan.md#pass-record-layouts)).
+`X` (`+0x00`), `μ` (`+0xD8`), `t` (`+0x1E0`) and the self reference (`+0x1FC`) are at the same
+offsets as on v1.0. The rows are not yet re-verified on 2.12.
+
 ## Open questions
 
 1. **Kind-31 direction constant.** The spec uses the exact `√3/2` (cos 30°). The game's own value

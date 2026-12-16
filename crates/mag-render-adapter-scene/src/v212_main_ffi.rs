@@ -27,13 +27,13 @@
 //! (`producers::RETAIL_V212`), and the setup from the copied user block and pass record
 //! ([`crate::v212_main_window::copy_setup`]). The inherited state is the host's prediction: the
 //! boundary state it last observed ([`V212MainInput::inherited`], in the order of
-//! [`mag_render_adapter_v212_inherited_methods`]). The planner's 2.12 pass-record offsets are
-//! not established, so a window that gets that far declines with `PassLayoutUnqualified`
-//! ([`crate::v212_main_window::V212FrameInputs`]). The same holds for Main's sort completion
+//! [`mag_render_adapter_v212_inherited_methods`]). The planner reads the pass record with the
+//! 2.12 pass layout (`pass_layout::RETAIL_V212`). Main's sort completion is not established
 //! unless the host sets [`FLAG_SORT_COMPLETE`], which it does only after it has seen this
-//! update's sort tickets complete. The surface identity is established: the targets read the
-//! renderer's surface table at [`crate::v212_main_targets::RETAIL_V212_SURFACE_TABLE`] and
-//! resolve each plane through the host.
+//! update's sort tickets complete; otherwise the window declines with `SortUnconfirmed`. The
+//! surface identity is established: the targets read the renderer's surface table at
+//! [`crate::v212_main_targets::RETAIL_V212_SURFACE_TABLE`] and resolve each plane through the
+//! host.
 //!
 //! [`mag_render_adapter_v212_inherited_same`] compares two observed boundary states the same way
 //! [`mag_render_adapter_v212_main_verify`] does, so the host can count how often the prediction
@@ -351,7 +351,6 @@ fn prepare(
         toc: Some(RETAIL_V212.toc),
         // A prediction that does not decode is no prediction.
         inherited: inherited.and_then(|values| decode_boundary(values).ok()),
-        pass_layout_qualified: false,
         address_map: &Unmapped,
         sample_grid: (1, 1),
         target_index: 0,
