@@ -806,8 +806,10 @@ cutover:
     after an `aliases-render-target` or `NotARenderTarget` decline.
 28. **The shadow map has an allocation the host finds by its depth key.** The Shadow job renders
     it as a depth target, so the runtime keeps a depth allocation at its location and offset, at
-    least the descriptor's size. Overturned: `[mag-render-main-surfaces]` `Absent` for that key
-    and reason 10 `unit 1: no image for the depth plane …`.
+    least the descriptor's size, and its depth plane counts as cleared since the allocation.
+    Overturned: `[mag-render-main-surfaces]` `Absent` for that key and reason 10 `unit 1: no
+    image for the depth plane …`; or code 31 `Imports` with `Uninitialised` for that key, if the
+    runtime does not count the Shadow job's depth clear as a full clear.
 29. **Lighting's fragment rows are its program's logical constant slots 0–7.** The program file's
     relocation directory maps them as it maps a technique's (behavior/main-lighting.md, "In a
     packet"). Overturned: reason 27 `Programs` with a `Mapping` or `Bounds` detail at lighting, or
