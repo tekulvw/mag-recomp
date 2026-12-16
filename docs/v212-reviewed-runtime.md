@@ -3,7 +3,7 @@
 Native builds for the explicit `retail-v2.12` target select the optional
 `runtime-v212` role in `profiles/framework.json`:
 
-- Source commit: `d0aef7cdb97b387bf5bed3ebaae8526fd9d0e47f`
+- Source commit: `0109e38bdb2ebd6b4d09febecf16698065f0e518`
 - Checkout: `local/ps3recomp-runtime-v212`
 - Fetch explicitly: `python3 tools/fetch_ps3recomp.py --role runtime-v212`
 
@@ -30,8 +30,9 @@ The source commit also carries fork PRs
 [225](https://github.com/tekulvw/ps3recomp/pull/225),
 [226](https://github.com/tekulvw/ps3recomp/pull/226),
 [227](https://github.com/tekulvw/ps3recomp/pull/227),
-[228](https://github.com/tekulvw/ps3recomp/pull/228) and
-[229](https://github.com/tekulvw/ps3recomp/pull/229). PR215's PPU hot-path fixes, PR221's
+[228](https://github.com/tekulvw/ps3recomp/pull/228),
+[229](https://github.com/tekulvw/ps3recomp/pull/229) and
+[230](https://github.com/tekulvw/ps3recomp/pull/230). PR215's PPU hot-path fixes, PR221's
 indirect-call fast path and PR224's library-free VMX conversion scaling (`vmx_ldexpf`, bit-identical
 to the C library's `ldexpf`) have no switch and are active in every 2.12 build at this pin. PRs 213,
 214, 216, 219, 220 and 222 add opt-in semaphore, MLAA-pricing, audio, PPU read snapshot, SPU job
@@ -52,9 +53,13 @@ PRs 224–228 change no SPU lifter source (`tools/` gains only tests). PR229 add
 lifter options `--byte-idioms` and `--inline-machstat` and the runtime helpers their output calls
 (`spu_helpers.h`, `spu_channel_inline.h`); they are the 2.12 lift tokens `byte-idioms` and
 `inline-machstat` ([retail-v2.12-branch.md](retail-v2.12-branch.md#spu-lift-options)), which the
-default (`v1,const-indirect`) does not select. A relift of the default from the same 2.12 inputs
-at this pin and at `0a4e6044` gives byte-identical generated sources, so the default 2.12 SPU lift
-output is unchanged. PRs 222, 224–227 and 229 touch none of the coherent-read SDK semantic sources.
+default (`v1,const-indirect`) does not select. PR230 adds the opt-in SPU lifter option
+`--lean-calls` (the 2.12 lift token `lean-calls`, which needs `promote-regs`) and its runtime side:
+`spu_drain_call_lean`, the context's `lean_depth` count and a report when a restart abandons a lean
+call frame; nothing changes for a lift without the option. A relift of the default from the same
+2.12 inputs at this pin, at `d0aef7cd` and at `0a4e6044` gives byte-identical generated sources (92
+files), so the default 2.12 SPU lift output is unchanged. PRs 222, 224–227, 229 and 230 touch none
+of the coherent-read SDK semantic sources.
 PRs 215, 219, 221 and 228 change them; their review is in [retail-v2.12-branch.md](retail-v2.12-branch.md#reviewed-inline-coherent-reads).
 
 This is a full source commit pin without a tag or release. Fetching it produces
