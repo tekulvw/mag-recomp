@@ -342,10 +342,11 @@ A stage becomes a lab default only after its exit holds, and a player default on
    - a PC run of Main's sort confirmation at the submission, which the packet arm does;
    - a PC run of Main's closing state (the 2.12 terminal writes it with the restore and end-of-Main
      banks), and the auxiliary records, which neither the terminal nor the packet draws;
-   - the remaining producers (lighting, fog, quincunx, downsample): with the flag enabled, as in
-     every recorded run, the walk runs the stencil mask and then declines at the lighting
-     producer, before any item; lighting, fog and the downsample need a colour image derived from
-     a depth plane, fog also a colour snapshot and its prepared rows on 2.12
+   - the remaining producers (fog, quincunx, downsample): with the flag enabled, as in every
+     recorded run, the walk runs the stencil mask and the lighting producer (its depth-derived
+     images made by ABI5 depth-colour steps, the shadow map imported by its depth key), prepares
+     the items and declines at the finish's fog event; fog also needs a colour snapshot and its
+     prepared rows on 2.12
      ([../retail-v2.12.md](../retail-v2.12.md#the-producers-the-builder-does-not-run));
    - a texture write watch, so uploaded images are reused by version instead of a counted
      snapshot read of every span, and native residency keys, so a packet need not carry every

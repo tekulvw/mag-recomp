@@ -634,8 +634,8 @@ Four runs, each a Training session of a few minutes, then the same in 256-bot Do
 | 0, control | arm A | `MAG_RENDER_ADAPTER=1 MAG_RENDER_ADAPTER_SEAM_TRACE=1` | `cutover_off` equals `calls`; the game as before |
 | A, decision only | arm A | as 0, plus `MAG_RENDER_MAIN_CUTOVER=1` | `compiled_out` about once per update, every other decline near 0; the game as before |
 | B, empty Main | arm B | as A, plus `MAG_RENDER_MAIN_CUTOVER_ARM=<file>` created in-world | `unarmed` until the file exists, then `owned` about once per update, `jobs_returned` and `local` equal to it, `reserve=0`; no Main pass on screen; no hang |
-| C, with packet | arm C | as B (prepare-only on Vulkan: `MAG_RENDER_MAIN_ARRIVAL_COMMIT` and `MAG_RENDER_VULKAN_RESERVED_COMMIT` unset) | as B, and a `[mag-render-main-packet]` line after each counter line. Expected now: `sort=` mostly `confirmed`; `prepared=0`; `codes` at 30 (`InheritedStateUnavailable`) on the first owned update of a VM and mostly at 32 (`Packet`, packet reason 8 `UnsupportedProducerEvent`: the window reads an enabled producer-generation flag, runs the stencil mask and stops at the lighting producer, "The producers the builder does not run"; reason 10 `Producer` instead is the stencil mask declining, reason 30 `Packet` a colour-target selector other than 1, reason 1 `ProducerInputs` a renderer or selection read that failed, and reason 7 `Target` a surface finding, see `[mag-render-main-surfaces]`) after it, each after a full cohort copy, and at 27 (`SortUnconfirmed`) for each update whose sort was not confirmed; another packet reason, or code 33, is a finding about the pass record ("The pass record") or a specification to re-verify; `items` the cohort size; `commits=0`. Any code from 16 to 26, or 28, is a finding about the cohort or setup inputs ("Assumptions a PC run could overturn"). `boundary` should count one read per owned update with no failures, and `boundary_compare` how often the state at Main's boundary repeats. `[mag-render-main-textures]`: `windows` near the owned count, `maps` equal to it on the local side (a smaller local count means the runtime served no local memory), and `uploaded=0` with no `declines` while windows stop before their items (reason 8). `inherited=mismatch` now also counts a colour-target selector that changed between the prediction and the boundary |
-| C, arrival commit (Vulkan) | arm C | as C, plus `MAG_RENDER_MAIN_ARRIVAL_COMMIT=1` | the native device's `arrival queue order on` line, then as C. While windows stop before their items (`prepared=0`) nothing is reserved or armed: `arrival=0/0/0/0/0/0/0`. Once windows prepare packets: `arrival` armed and taken near `prepared`, `commits` equal to taken, no `hold expired` or `reserved batch not submitted` line, and no hang |
+| C, with packet | arm C | as B (prepare-only on Vulkan: `MAG_RENDER_MAIN_ARRIVAL_COMMIT` and `MAG_RENDER_VULKAN_RESERVED_COMMIT` unset) | as B, and a `[mag-render-main-packet]` line after each counter line. Expected now: `sort=` mostly `confirmed`; `prepared=0`; `codes` at 30 (`InheritedStateUnavailable`) on the first owned update of a VM and mostly at 32 (`Packet`, packet reason 8 `UnsupportedProducerEvent` with `Group13 … in the finish routes to Fog`: the window reads an enabled producer-generation flag, runs the stencil mask and the lighting producer, prepares its items and stops at the finish's fog event, "The producers the builder does not run"; reason 10 `Producer` instead is the stencil mask or lighting declining, whose detail names the input (items 27–31 below, and the ladder in "Not established: named declines"), reason 27 `Programs` lighting's programs refused by the translator, reason 30 `Packet` a colour-target selector other than 1, reason 1 `ProducerInputs` a renderer or selection read that failed, reason 7 `Target` a surface finding, see `[mag-render-main-surfaces]`, and reasons 5 and 13 to 29 an item's sources, textures, geometry or programs) after it, each after a full cohort copy, and at 27 (`SortUnconfirmed`) for each update whose sort was not confirmed; another packet reason, or code 33, is a finding about the pass record ("The pass record") or a specification to re-verify; `items` the cohort size; `commits=0`. Any code from 16 to 26, or 28, is a finding about the cohort or setup inputs ("Assumptions a PC run could overturn"). `boundary` should count one read per owned update with no failures, and `boundary_compare` how often the state at Main's boundary repeats. `[mag-render-main-textures]`: `windows` near the owned count, `maps` equal to it on the local side (a smaller local count means the runtime served no local memory), and now that windows reach their items, `uploaded` rising and cache hits on the later windows, with any `declines` named. `[mag-render-main-surfaces]` now also counts the shadow map's depth key (location, offset and pitch of `PARAMS+0x1530`'s descriptor, format 2): an `Absent` count there with reason 10 `unit 1: no image for the depth plane` is item 28. `inherited=mismatch` now also counts a colour-target selector that changed between the prediction and the boundary |
+| C, arrival commit (Vulkan) | arm C | as C, plus `MAG_RENDER_MAIN_ARRIVAL_COMMIT=1` | the native device's `arrival queue order on` line, then as C. While windows stop at the finish's fog event (`prepared=0`) nothing is reserved or armed: `arrival=0/0/0/0/0/0/0`. Once windows prepare packets: `arrival` armed and taken near `prepared`, `commits` equal to taken, no `hold expired` or `reserved batch not submitted` line, and no hang |
 
 Collect from each run:
 - the `[mag-render-main-submission]` lines, and the `[mag-render-seam]` and
@@ -691,7 +691,7 @@ codes show which one failed:
    transforms per update). Overturned: arm C is clearly slower than arm B.
 8. **The ring watch's *arrived* report can run the owner's commit** on the command consumer
    without stalling it. This is untested in a game until a packet is prepared: no 2.12 window
-   gets past its producer events yet ("Not established: named declines").
+   gets past the finish's fog event yet ("Not established: named declines").
 
 The sort confirmation ("Main's sort completion") rests on these. Each one makes it decline rather
 than confirm, and its counters show which one failed:
@@ -798,6 +798,35 @@ Main's invocation values ("Main's invocation values") rest on these:
 26. **Main's target index is 0.** The Main phase sets it just before generating the banks.
     Overturned: `Packet`/`Target` declines, or a packet drawing into the other index's target in
     frame dumps.
+
+The lighting producer ("Lighting on 2.12") rests on these. The lighting capture
+(`MAG_RENDER_ADAPTER_TRACE_LIGHTING`, "Lab capture switches") checks items 27 and 28 without a
+cutover:
+
+27. **Lighting's descriptors have v1.0's formats.** Unit 0 at `+0x3120` is a linear `0xA5` packed
+    alias of the role-1, index-0 record's Z24S8 depth (same location, offset and pitch); unit 1 at
+    `PARAMS+0x1530` is a linear `0xB0` depth descriptor with a pitch of at least four bytes per
+    texel. Overturned: reason 10 `producer texture bindings: UnsupportedDepthSource` (an alias
+    that does not match its owner's depth plane, or another depth format), `unit <n>: a swizzled
+    descriptor …`, or, for a colour format at the lighting address, `lighting: MissingImage`
+    after an `aliases-render-target` or `NotARenderTarget` decline.
+28. **The shadow map has an allocation the host finds by its depth key.** The Shadow job renders
+    it as a depth target, so the runtime keeps a depth allocation at its location and offset, at
+    least the descriptor's size, and its depth plane counts as cleared since the allocation.
+    Overturned: `[mag-render-main-surfaces]` `Absent` for that key and reason 10 `unit 1: no
+    image for the depth plane …`; or code 31 `Imports` with `Uninitialised` for that key, if the
+    runtime does not count the Shadow job's depth clear as a full clear.
+29. **Lighting's fragment rows are its program's logical constant slots 0–7.** The program file's
+    relocation directory maps them as it maps a technique's (behavior/main-lighting.md, "In a
+    packet"). Overturned: reason 27 `Programs` with a `Mapping` or `Bounds` detail at lighting, or
+    lighting drawn with wrong values in frame dumps of a committed packet.
+30. **Lighting's vertex program reads only rows known at that point:** row 4, its own static
+    rows, and rows earlier work made known. Overturned: reason 27 `Programs` with `unknown vertex
+    constant (row)`.
+31. **The derived images hold what the original samples.** A packed alias carries a zero stencil
+    lane, as the runtime already does ([behavior/depth-as-colour.md](behavior/depth-as-colour.md),
+    open question 1), and the shadow map's value is the host's unquantised depth. Overturned:
+    lighting's alpha differs from the original's in frame dumps of a committed packet.
 
 ## Lab capture switches
 
@@ -1154,7 +1183,7 @@ planner plans with the flag enabled, and its walk starts with the initial produc
 | Main's sort completion | `SortUnconfirmed` | the sort jobs write the lists and the marker block. The Main phase orders them before the flush job only inside the job queue (its barrier), so at the submission they may still run. The packet arm's host sets `FLAG_SORT_COMPLETE` only after it has seen this update's four sort tickets complete ("Main's sort completion"). Otherwise the cohort is copied and checked, then the window declines |
 | Setup sources with a value 2.12 was not observed with | `SetupRecordUnqualified` | lists disabled, a nonzero depth control, or a reference that is unresolved, zero, unaligned or outside IO memory ("Main's setup on 2.12") |
 | Inherited pipeline state and texture units | `InheritedStateUnavailable` | the host gives no prediction until it has read a boundary in the VM ("The inherited state"); a prediction that does not decode is none |
-| The lighting producer | `Packet` with the builder's `UnsupportedProducerEvent` (`initial slot 1 routes to Lighting`) | the flag is enabled ("Main's invocation values") and a 2.12 setup resolves all three initial references, so the walk starts with the initial producers. The stencil mask runs; the second initial event routes to the lighting producer, which the builder does not run, before the Main pass opens or any item is prepared ("The producers the builder does not run") |
+| The lighting producer's inputs | `Packet` with the builder's `Producer` (reason 10), detail `producer texture bindings: …`, `unit <n>: …` or `lighting: …` | the flag is enabled and a 2.12 setup resolves all three initial references, so the walk runs the stencil mask and then the lighting producer ("Lighting on 2.12"). Its descriptors at renderer `+0x3120`/`+0x3140` and `PARAMS+0x1530`, and the records owning them, are not recorded on 2.12: lighting runs from v1.0's layouts and declines by name where a value does not qualify |
 | The finish's producers | `Packet` with the builder's `UnsupportedProducerEvent` (`Group13 … in the finish routes to Fog`) | a 2.12 setup resolves the group-13 and group-15 references, so the finish raises their events. The builder validates each against its reference and applies the generation guard: with the flag disabled they do nothing, with it enabled the first routes to the fog producer (then the quincunx and the downsample), which the builder does not run |
 
 Asset textures are no longer a decline of their own: the window uploads them ("Asset textures").
@@ -1173,10 +1202,17 @@ identities"). The ladder from there, each step reached only once the one before 
    first initial event. The flag is read from the renderer now;
 2. the stencil-mask producer (initial slot 0), when bank zero is enabled and its programs are
    registered: it runs, or declines with reason 10 and its own error;
-3. reason 8 `UnsupportedProducerEvent` (`initial slot 1 routes to Lighting`): the lighting
-   producer, which the builder does not run. Its depth-derived inputs are specified and a packet
-   can express them ("The producers the builder does not run"); running it is what remains ("What
-   lighting still needs"). **This is still the next decline of a real 2.12 window;**
+3. *passed:* reason 8 `UnsupportedProducerEvent` (`initial slot 1 routes to Lighting`), which a
+   window hit at the lighting producer until the builder ran it. Lighting now runs ("Lighting on
+   2.12"), or declines with reason 10 `Producer` and a detail naming the input: `producer texture
+   bindings: UnsupportedDepthSource`, `unit <n>: a swizzled descriptor names a depth plane`,
+   `unit <n>: no image for the depth plane …` (the host has no allocation for its key, named in
+   `[mag-render-main-surfaces]`), `unit <n>: image … cannot derive …`, or `lighting: <error>` from
+   the producer itself (`MissingImage`, `MismatchedImage`, `MissingTarget`, `MismatchedTarget`,
+   `UninitialisedTarget`, `ProgramAbsent`, `Discards`, `UnsupportedOutputs`, `SampledUnit`,
+   `StencilWrites`, `UnknownState`, `SingularCamera`, `NonFinite`, `InvertedBounds`,
+   `Misaligned`). Its compilation declines with reason 27 `Programs` (its fragment rows included),
+   a sampled unit whose native sampler does not translate with reason 21 `TextureSampler`;
 4. *passed once the producers before it run:* reason 30 `Packet` (`ColourTarget`), which a window
    without a selector hit at the Main pass's opening. The selector is the prediction's now, and
    anything but colour target A still declines there;
@@ -1184,37 +1220,38 @@ identities"). The ladder from there, each step reached only once the one before 
    in `[mag-render-main-textures]`;
 6. reason 8 `UnsupportedProducerEvent` (`Group13 … in the finish routes to Fog`): the finish's
    producers, with the flag enabled. A group-13 or group-15 event that items reach during the walk
-   declines the same way (without "in the finish").
+   declines the same way (without "in the finish"). **This is the next decline of a real 2.12
+   window** whose lighting inputs qualify.
 
 The synthetic tests run that ladder over one generated 2.12 image
 (`crates/mag-render-adapter-scene/tests/v212_main_packet.rs`). With role forcing off, as recorded,
-the window reads an enabled flag, runs the stencil mask and declines at the lighting producer, before
-any item. With role forcing on and `+0x317C` clear the flag is disabled (an image the game would not
-plan, see above): every producer event of the seventeen references is then a no-op, and the whole
-window, unmodified, uploads a DXT1, a DXT5 and a cube texture from local memory, keeps a
-render-target texture imported, and plans a packet the native validator accepts; the C ABI
-prepares it under a handle. A predicted selector other than 1 declines at the Main pass's
-opening. The planned packet, its imports and
-the commit are also exercised by `v212_main_window.rs` and `v212_main_targets.rs`.
+the window reads an enabled flag and runs the stencil mask and the lighting producer: lighting's
+unit 0 is a linear `0xA5` packed alias of Main's Z24S8 depth and its unit 1 a linear `0xB0` shadow
+map outside the surface table, imported by its depth key. The Main pass opens, the item uploads its
+asset textures, and the window declines at the finish's fog event (packet reason 8). The same
+window with its group-13 and group-15 references cleared plans the whole packet: the stencil
+mask, lighting's two passes after two depth-colour steps (RGBA8 from Main's depth, R32F from the
+shadow map), and Main's pass, which the native validator accepts as ABI5; the shadow map's import
+requires its depth plane. A swizzled alias, a shadow map the host has no allocation for, and an
+absent lighting program each decline by name. With role forcing on and `+0x317C` clear the flag is
+disabled (an image the game would not plan, see above): every producer event of the seventeen
+references is then a no-op, and the whole window, unmodified, uploads a DXT1, a DXT5 and a cube
+texture from local memory, keeps a render-target texture imported, and plans a packet the native
+validator accepts; the C ABI prepares it under a handle. A predicted selector other than 1
+declines at the Main pass's opening. The planned packet, its imports and the commit are also
+exercised by `v212_main_window.rs` and `v212_main_targets.rs`.
 
 ### The producers the builder does not run
 
-The lighting (initial slot 1), fog (group 13), quincunx (group 15 slot 0) and downsample (group 15
-slot 1) producers are specified for v1.0 and implemented in `mag-render-behavior` (`lighting`,
-`fog`, `quincunx`, `downsample`), but the packet builder routes to them and declines. They need:
+The fog (group 13), quincunx (group 15 slot 0) and downsample (group 15 slot 1) producers are
+specified for v1.0 and implemented in `mag-render-behavior` (`fog`, `quincunx`, `downsample`), but
+the packet builder routes to them and declines. The lighting producer (initial slot 1) runs on 2.12
+("Lighting on 2.12"). The others need:
 
-- **A colour image derived from a depth plane.** Lighting's unit 0 is the lighting source
-  descriptor at renderer `+0x3120` (bank zero enabled) or `+0x3140`, which is a packed alias of a
-  Z24S8 depth plane or a native depth descriptor (main-producer-inputs.md, "Depth classification
-  of the lighting source"). It binds to a colour image derived from that depth plane ("Producer
-  texture bindings"). Fog binds the same source to its unit 1, and the downsample samples it as its
-  depth source; lighting's unit 1, the shadow map, is a native-depth descriptor and binds to a
-  derived image too. **Specified and expressible, not wired:** the derivation is
-  [behavior/depth-as-colour.md](behavior/depth-as-colour.md) (the packed alias gives an RGBA8 image
-  of the Z24S8 words' A8R8G8B8 lanes with a zero stencil lane, native depth an R32F image of the
-  depth), and a packet makes it with an ABI5 depth-colour step that runs before the pass it names
-  (Metal and Vulkan; D3D12 refuses). The builder does not plan steps yet: that comes with running
-  the producers (below, "What lighting still needs").
+- **A colour image derived from a depth plane.** Fog binds lighting's unit-0 source to its unit 1,
+  and the downsample samples it as its depth source. Both requests are bound to the derived image
+  lighting's step already made when their descriptors agree (main-producer-inputs.md, "Producer
+  texture bindings"); a request that differs makes its own step.
 - **A colour snapshot** before fog's first draw, when its program samples unit 0 (main-fog.md,
   "Scene-colour feedback"): a packet step that copies the current colour target into a packet
   image.
@@ -1223,31 +1260,36 @@ slot 1) producers are specified for v1.0 and implemented in `mag-render-behavior
   read them from the group-13 setup bank's own constant writes, once a bank's contents are known.
 
 The quincunx resolve needs none of these: it samples the current colour target and writes the
-partner role-2 target. A real window reaches it only after lighting and fog run.
+partner role-2 target. A real window reaches it only after fog runs.
 
-#### What lighting still needs
+#### Lighting on 2.12
 
-With the depth-colour step in place, a window passes the lighting producer once the builder:
+The 2.12 window runs the lighting producer ([behavior/main-lighting.md](behavior/main-lighting.md),
+"In a packet" and "Retail 2.12"); the retail v1.0 window still declines there
+(`MainWindow::run_lighting`). At the second initial event the builder:
 
-1. **Plans the producer texture bindings** before the first producer event:
-   `surfaces::plan_producer_bindings` over lighting units 0 and 1 (and group-twelve units 11 to 13)
-   gives each depth request its derived image. For each derived image the builder adds a step
-   (`SceneBuilder::add_depth_colour_step`) before the next assembled pass, from the bound depth
-   image of the owning record: Main's role-1, index-0 record for `+0x3120`, the downsample record
-   for `+0x3140`. A swizzled depth descriptor declines (depth-as-colour.md, "Layout").
-2. **Imports the shadow map's depth plane.** Lighting's unit 1 names the 2048×1024 Z24S8 surface the
-   Shadow job renders, which is not in Main's surface table. The targets resolve it by its depth
-   surface key (location, offset, pitch, format 2, size) like any other depth plane, with its depth
-   plane required.
-3. **Runs `lighting::run_lighting`** the way it runs the stencil mask: the 2.12 registry entries
-   (vertex `0x13`, fragment `0x4B`), the camera, parameter and module constants, units 0 and 1 bound
-   by provenance to the derived images, and its one or two passes.
-4. **Commits ABI5.** The host's commit takes `MagRenderScenePacketV3Desc` today; a packet with steps
-   needs the ABI5 entries (`..._v5_at`) and `PacketView::desc_v5`.
+1. **Plans the producer texture bindings** over lighting units 0 and 1
+   (`surfaces::plan_producer_bindings`; main-producer-inputs.md, "Producer texture bindings"). An
+   unsupported classification declines the window.
+2. **Derives each depth request the program samples**, once, with an ABI5 depth-colour step before
+   lighting's first pass ([behavior/depth-as-colour.md](behavior/depth-as-colour.md)). The unit-0
+   source at `+0x3120` (bank zero enabled) is a packed alias of the role-1, index-0 record's
+   Z24S8 depth, which is Main's own record: the step reads Main's bound depth image into an RGBA8
+   image. The source at `+0x3140` (bank zero disabled) names the downsample depth record, which is
+   not in the surface table, so its plane is imported by its depth key like the shadow map. A
+   swizzled descriptor declines.
+3. **Imports the shadow map's depth plane.** Lighting's unit 1 (`PARAMS+0x1530`) names the
+   Z24S8 surface the Shadow job renders, which is not in Main's surface table. The targets resolve
+   it by its depth surface key, kind depth, the descriptor's location, offset and pitch, format 2
+   and the descriptor's size (`V212Surfaces::depth_plane_key`), and import it like any depth plane
+   ("Surface identities"). The import requires its depth plane, since a step reads it. The step
+   reads it into an R32F image of normalised depth.
+4. **Runs `lighting::run_lighting`** with the images by provenance, and lowers its one or two
+   draws into producer passes into `select(1, 1)` and, with bank zero enabled, `select(1, 0)`,
+   with the 2.12 registry entries (vertex `0x13`, fragment `0x4B`).
 
-The same bindings then serve fog's unit 1 and the downsample's unit 0.
-
-
+A packet with steps can be committed only through ABI5: its ABI3 form carries no steps, and its
+derived images would be sampled unwritten.
 
 The producer inputs are established ("Producer inputs"): the window reads them with
 `producers::RETAIL_V212`, and the C ABI passes the engine TOC. `ProducerLayoutUnqualified` remains
@@ -1492,6 +1534,7 @@ builder's `Target`; a texture's is the builder's `TextureImageUnavailable` once 
    renderer, takes the colour-target selector from the prediction and uses target index 0 ("Main's
    invocation values"). Still open: a PC run of items 23–26.
 8. **The remaining producers.** A depth-derived colour image as a packet step is done
-   ([behavior/depth-as-colour.md](behavior/depth-as-colour.md), packet ABI5); planning it and
-   running lighting are next ("What lighting still needs"). Still open: a colour snapshot as a packet step,
-   and fog's prepared rows on 2.12 ("The producers the builder does not run").
+   ([behavior/depth-as-colour.md](behavior/depth-as-colour.md), packet ABI5), and the 2.12 window
+   plans it and runs lighting ("Lighting on 2.12"). Still open: a PC run of items 27–31, a colour
+   snapshot as a packet step, and fog's prepared rows on 2.12 ("The producers the builder does not
+   run").
