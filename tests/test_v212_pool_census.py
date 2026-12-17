@@ -389,6 +389,26 @@ class NormaliserTests(unittest.TestCase):
             self.assertEqual(second['decoded']['spawn_type'],7)
             self.assertEqual(second['raw_mismatch'],[dict(file='pool-census-001.json',field='spawn_type',decoded=7,raw=5)])
 
+    def test_turret_parent_from_raw_bodies(self):
+        label='acq/mag_voz_final/mode1-attack0-defend2'
+        with tempfile.TemporaryDirectory() as td:
+            snap=synthetic_snapshot(1,label,{0:0xa0},type_=14)
+            snap['families'][0]['rows'][0]['object_id']='0x0e000000'
+            snap['families'][0].update(stride=800,storage_ea='0x10000000')
+            turret=synthetic_snapshot(1,label,{0:0x25ed4cb7,1:0x25ed4cb7},type_=21)['families'][0]
+            turret.update(stride=928,storage_ea='0x20000000')
+            for row in turret['rows']:
+                body=bytearray(600);body[200:204]=(0x10000000).to_bytes(4,'big');body[540:544]=(0x10000000).to_bytes(4,'big')
+                body[204:208]=(0x10000004).to_bytes(4,'big')  # not an element start
+                body[208:212]=(0x20000000+928*row['slot']).to_bytes(4,'big')  # itself
+                row['prefix_hex']=body.hex()
+            snap['families'].append(turret)
+            doc=census.normalise([self.write(td,'pool-census-001.json',snap)],families=(21,))[label]
+            first=doc['families']['21']['rows'][0]
+            self.assertEqual(first['decoded']['parent'],dict(offset=200,family=14,slot=0,packed_id='0x0e000000',
+                token='0x000000a0',source='replicated'))
+            self.assertIn('parent',first['raw_fields'])
+
     def test_partial_settled_snapshots_are_superseded(self):
         with tempfile.TemporaryDirectory() as td:
             run=Path(td)/'run';run.mkdir();other=Path(td)/'other';other.mkdir()

@@ -168,6 +168,7 @@ def load_snapshot(path):
                 prefix=row.get('prefix_hex')
                 if isinstance(prefix,str) and prefix:
                     _raw_fields(t,bytes.fromhex(prefix),details[slot])
+                    if t in REF_FAMILIES and 'element_refs' not in row:details[slot]['__prefix']=bytes.fromhex(prefix)
                 refs=row.get('element_refs')
                 if refs is not None:
                     if not isinstance(refs,list):raise ValueError(f'family {t} slot {slot} has malformed element refs')
@@ -186,6 +187,24 @@ def load_snapshot(path):
             if set(slots)!=set_bits:raise ValueError(f'family {t} rows differ from the allocation bitmap')
             if fam.get('allocated')!=len(rows):raise ValueError(f'family {t} allocated count differs from its rows')
         families[t]=(rows,reason,details)
+    # Turret parent references from raw bodies, for observers that predate the in-game reference scan.
+    ranges=[]
+    for fam in snap.get('families',[]):
+        if fam.get('configured') and type(fam.get('stride')) is int and fam['stride'] and isinstance(fam.get('storage_ea'),str):
+            ranges.append((fam['type'],int(fam['storage_ea'],16),fam['stride'],fam.get('capacity',0)))
+    for t,(rows,reason,details) in families.items():
+        for slot,d in details.items():
+            body=d.pop('__prefix',None)
+            if body is None:continue
+            refs=[]
+            for off in range(0,min(len(body),REF_BYTES)-3,4):
+                p=int.from_bytes(body[off:off+4],'big')
+                if p<0x10000 or p&3:continue
+                for family,storage,stride,capacity in ranges:
+                    if storage<=p<storage+capacity*stride and not (p-storage)%stride and (family,(p-storage)//stride)!=(t,slot):
+                        refs.append(dict(offset=off,family=family,slot=(p-storage)//stride))
+            d['__refs']=refs
+            d.setdefault('__raw',[]).append('parent')
     for obj in snap.get('trigger_objects',[]):
         _uint(obj.get('handle'),'trigger object handle')
     return snap,hashlib.sha256(raw).hexdigest(),families
@@ -275,6 +294,8 @@ NET_INDEX_IS_SLOT=(13,)
 
 
 PARENT_FAMILIES=(1,2,14,37)
+REF_FAMILIES=(21,)
+REF_BYTES=512
 
 
 def slot_index(families):
