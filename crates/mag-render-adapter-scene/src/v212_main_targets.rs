@@ -30,6 +30,7 @@
 use crate::v212_main_window::{
     PLANE_COLOUR, PLANE_DEPTH, PLANE_STENCIL, PacketImport, V212Targets,
 };
+use mag_render_abi::packet::COLOUR_SNAPSHOT;
 use mag_render_behavior::effects::{AttachmentImage, LoadOp, SurfaceBinding};
 use mag_render_behavior::material_textures;
 use mag_render_behavior::producers::RendererObject;
@@ -660,13 +661,16 @@ impl<'r> V212Surfaces<'r> {
             }
         }
         // A depth-colour step reads its source's depth plane (`depth-as-colour.md`, "The packet
-        // step"), so the host must certify it.
-        if builder
-            .depth_colour
-            .iter()
-            .any(|step| step.source_image == image)
-        {
-            planes |= PLANE_DEPTH;
+        // step") and a colour snapshot its colour plane (`colour-snapshot.md`), so the host must
+        // certify it.
+        for step in &builder.depth_colour {
+            if step.source_image == image {
+                planes |= if step.encoding == COLOUR_SNAPSHOT {
+                    PLANE_COLOUR
+                } else {
+                    PLANE_DEPTH
+                };
+            }
         }
         if builder.views.iter().any(|(view, _)| view.image == image) {
             let depth = builder

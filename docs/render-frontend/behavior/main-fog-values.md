@@ -41,7 +41,8 @@ block of [material-producers.md](material-producers.md).
 On retail 2.12 (lab only) the camera global is at `TOC+0x23E4`; the variable, the camera fields,
 the fog parameter block and the constants are read as above, from the 2.12 locations in
 [../retail-v2.12.md](../retail-v2.12.md#producer-inputs). The game object the prepared rows are
-derived from has a different layout on 2.12; the prepared rows stay an input here.
+derived from has a different layout on 2.12, so the window does not derive the prepared rows: it
+recovers them from the group-13 setup bank ("Prepared rows on retail 2.12").
 
 ### Constants
 
@@ -135,11 +136,96 @@ Further vectors:
 - **F10 (minimum rule).** `B[4] = 2`, `atm = 2`: `d = 2` (the `atm` branch; same value).
   `B[4] = 1.5`, `atm = 2`: `d = 1.5`.
 
+## Prepared rows on retail 2.12
+
+On retail 2.12 (lab only) the game writes the fog producer's work into the group-13 setup bank
+(Main setup reference slot 3, [material-setup.md](material-setup.md#retail-212)) for the current
+Main invocation, before Main's flush submission. That work holds the prepared rows: the bank loads
+vertex constant rows 0 and 1, and patches the fragment constants into the fog program's copy in
+RSX memory. The window reads the bank while the submission is held and recovers the rows from it.
+It then computes the fog values as above and checks the computed values the bank also holds.
+
+### Facts used
+
+Public RSX and GCM interface facts:
+
+- The bank is a command subroutine ([material-setup.md](material-setup.md), "Command-stream
+  format"). It is copied as in material-setup.md, "Copying a bank", with Main's budgets (8192 words,
+  32 branches), from the reference's I/O offset through the window's I/O page map. A copy that fails
+  declines.
+- Subchannel 0 is the 3-D object. A packet whose first method is `0x1EFC` (transform constant load)
+  sets the load row `r` from its first word. Its following words write methods `0x1F00 + 4k`, which
+  store lane `k mod 4` of vertex constant row `r + k div 4`. A write to `0x1F00`–`0x1F7C` in a
+  packet that does not start with the load is not understood: decline.
+- `0x08E4` (shader program) holds the fragment program's offset in its upper bits and the location
+  plus one in bits 0–1 (1 local, 2 main memory). `0x0380`, `0x0384` and `0x0388` are the
+  depth-bounds enable, minimum and maximum.
+- Subchannel 3 is the 2-D surface object, as the GCM library binds it: `0x0184`/`0x0188` the source
+  and destination DMA contexts (`0xFEED0000` local, `0xFEED0001` main memory), `0x0300` the colour
+  format (`0xB`: 32-bit texels), `0x0304` the pitches, `0x030C` the destination offset. Subchannel 5
+  is the CPU image transfer object: `0x0304` the destination point (`x | y << 16`), `0x0308` and
+  `0x030C` the output and input sizes (`width | height << 16`), and `0x0400 + 4k` its texel words,
+  in order. One transfer writes `width × height` 32-bit texels at the destination offset plus
+  `y · pitch + 4 · x`, row by row.
+
+### Recovery
+
+1. Copy the bank. Every write to `0x08E4` must hold one value `P`. Its location must be local
+   memory or main memory, and the fog program copy starts at `P`'s offset in that location.
+   Otherwise decline.
+2. Collect every CPU image transfer. Each must have colour format `0xB`, a destination DMA context
+   that names `P`'s location, a height of 1 and a width of 4: one 16-byte row. Its destination must
+   lie inside the program copy, at a byte offset `o` from its start. Any other transfer declines.
+   The row's value is its four texel words, each with its 16-bit halves exchanged: the fragment
+   program's memory format ([program-compilation.md](program-compilation.md), "Fragment
+   constants").
+3. Choose the program: the untinted fog program (fragment registry index 3) if it is present,
+   otherwise the tinted one (index 4). Each `o` must be the start of an inline constant row of the
+   chosen program's microcode; otherwise decline. The *bank row* of logical slot `s` is defined
+   when the program's relocation directory maps `s` to at least one inline row, every one of them
+   was written, and all were written with one value. A slot that maps to rows written with two
+   values, or to some rows written and some not, declines.
+4. `R0`–`R4` are the bank rows of slots 0–4. A slot whose directory list is empty is not read by
+   the program, and its row is zero. Slots 0 and 2 must have bank rows, because `tint` and `atm`
+   are read from them.
+5. If `tint > Z0` selects the other variant, and that variant is present, repeat steps 3 and 4 with
+   it. The tint read the second time must select it as well; otherwise decline.
+6. `V0` and `V1` are the last vertex constant rows 0 and 1 that the bank's loads write. Both are
+   required, with all four lanes.
+
+### Checks against the bank
+
+After the fog values are computed from the recovered rows:
+
+- each fragment row `n ≥ 5` of the values whose slot has a bank row must equal that bank row bit
+  for bit, except lane 2 of row 5, which may differ by 1 ulp (its tolerance above);
+- the last depth-bounds range the bank writes (`0x0384`, `0x0388`) must be `bounds`: the lower
+  bound within `2^-22`, the upper bound bit for bit. A bank that writes no range declines.
+
+A difference declines the window and names the row or the bound. The values are computed by the
+specified rules from the window's own inputs, so a check that fails shows that 2.12 computes fog
+differently, or that the window reads another fog block or camera than the game used.
+
+The recovered rows are copied, never interpreted beyond `tint` and `atm`.
+
+### Test vectors
+
+- **B1.** A bank with the static load of the vertex program's row `0x1D3`, loads of rows 1 and 0,
+  `0x08E4 = 0x00080001`, and seven transfers into a program whose directory maps slots 0–6 to one
+  inline row each: rows 0–4 are recovered half-exchanged, `V0` and `V1` as loaded, and the program
+  is untinted.
+- **B2.** B1 with slot 3 mapped to two inline rows written with different values: decline.
+- **B3.** B1 without the load of row 1: decline.
+- **B4.** B1 with one transfer 8 bytes past an inline row's start: decline.
+- **B5.** B1 with the bank's depth-bounds minimum moved by `2^-20`: the check declines. Moved by
+  `2^-24`: accepted.
+
 ## Open questions
 
 1. **Prepared rows.** `V0`, `V1` and `R0`–`R4` are still produced by the game's own environment and
    atmosphere computations, and observed when the game finishes preparing them for the fog pass.
-   Specifying that derivation (light direction, tint and atmosphere data) from scene data is
+   On retail 2.12 the window recovers them from the group-13 bank ("Prepared rows on retail
+   2.12"). Specifying that derivation (light direction, tint and atmosphere data) from scene data is
    outstanding. Until then, a replacement needs those seven rows supplied by the game as data, or
    recovered from the fog pass's own constant uploads.
 2. The camera reached through `TOC−0x223C` is assumed to be the active scene camera. It has not been

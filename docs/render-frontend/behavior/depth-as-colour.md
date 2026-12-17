@@ -149,7 +149,9 @@ A packet (ABI5, `MagRenderScenePacketV5Desc`) may carry *depth-colour steps*. Ea
 - `source_image`: a packet image with a depth format (D32 = 2, D24S8 = 15, D32S8 = 16);
 - `target_image`: the derived image;
 - `encoding`: 1 *packed Z24S8* (target RGBA8, format 1) or 2 *normalised depth* (target R32F,
-  format 13).
+  format 13). Encoding 3, *colour snapshot*, copies a colour image instead; it is
+  specified in [colour-snapshot.md](colour-snapshot.md), and the rules below apply to encodings 1
+  and 2.
 
 The step writes every texel `(x, y)` of the target, `0 ≤ x < width`, `0 ≤ y < height` of the
 target, from the source pixel `(x, y)` (both images' origins are the top-left texel, row 0 the
@@ -163,7 +165,7 @@ guest's row 0):
 
 Rules (the validator refuses the packet as a whole otherwise):
 
-1. At most 16 steps; `encoding` is 1 or 2; `flags` and `reserved` are zero; steps are sorted by
+1. At most 16 steps; `encoding` is 1, 2 or 3 ([colour-snapshot.md](colour-snapshot.md)); `flags` and `reserved` are zero; steps are sorted by
    `before_pass`, which is at most `pass_count`. Passes and steps together are at most 16 (the
    native pass limit), since each step runs as one native pass.
 2. The source is a 2D, single-sample, one-mip, one-layer image of a depth format. If it is an

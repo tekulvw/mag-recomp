@@ -38,6 +38,12 @@ fn main() {
             mag_render_shaders::Stage::Fragment,
             "DEPTH_COLOUR_NORMALISED",
         ),
+        // The colour-snapshot step's fragment program (colour-snapshot.md, "The packet step").
+        (
+            "colour_snapshot",
+            mag_render_shaders::Stage::Fragment,
+            "COLOUR_SNAPSHOT",
+        ),
     ] {
         let path = root
             .join("../../shaders/render_frontend")

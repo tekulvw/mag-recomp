@@ -44,8 +44,8 @@ use mag_render_behavior::setup::{
 use mag_render_behavior_glue::abi::SceneBuilder;
 use mag_render_behavior_glue::deformation::DeformationStore;
 use mag_render_behavior_glue::main_packet::{
-    MainBudgets, MainDeclineReason, MainSetupSource, MainTargets, MainWindow, OmittedItem,
-    build_main_packet,
+    FogRowSource, MainBudgets, MainDeclineReason, MainSetupSource, MainTargets, MainWindow,
+    OmittedItem, WindowProducers, build_main_packet,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -881,9 +881,13 @@ pub fn main_window<'a>(
         generation: None,
         alpha_window_tail: inputs.alpha_window_tail,
         budgets: inputs.budgets,
-        // The 2.12 window runs the lighting producer (`retail-v2.12.md`, "The producers the
-        // builder runs").
-        run_lighting: true,
+        // The 2.12 window runs the lighting producer, and the fog producer with its prepared rows
+        // recovered from the group-13 setup bank (`retail-v2.12.md`, "The producers the builder
+        // runs").
+        producers: WindowProducers {
+            lighting: true,
+            fog: Some(FogRowSource::GroupThirteenBank),
+        },
         omit_unsupported_geometry: inputs.omit_unsupported_geometry,
     })
 }

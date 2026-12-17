@@ -16,7 +16,7 @@ documentation or captures.
 | [main-producer-inputs.md](main-producer-inputs.md) | Surface selection, viewports, descriptor-to-surface association, required surfaces | Complete |
 | [main-effects.md](main-effects.md) | Producer event routing, common full-screen draw contract, stencil-mask producer | Partial |
 | [main-lighting.md](main-lighting.md) | Lighting producer: camera inverse, texture transforms, depth bounds, draws | Complete |
-| [main-fog-values.md](main-fog-values.md) | Fog constants, program variant and depth bounds | Partial: prepared rows are game-supplied |
+| [main-fog-values.md](main-fog-values.md) | Fog constants, program variant and depth bounds | Partial: prepared rows are game-supplied (on 2.12, recovered from the group-13 setup bank) |
 | [main-fog.md](main-fog.md) | Fog producer draws and state | Complete |
 | [main-group-twelve.md](main-group-twelve.md) | Group-12 texture units and depth state | Complete |
 | [main-quincunx.md](main-quincunx.md) | Group-15 quincunx resolve | Partial: known filtering approximation |
@@ -39,6 +39,7 @@ documentation or captures.
 | [texture-unit-controls.md](texture-unit-controls.md) | Texture unit decoding and native sampler translation | Complete |
 | [texture-upload.md](texture-upload.md) | Guest texture storage layouts and their conversion into packet images | Partial: linear mip chains and border texels decline |
 | [depth-as-colour.md](depth-as-colour.md) | What a sampler reads from a depth plane through a colour or depth format, and the packet step that derives it | Complete for the packed alias and native depth; stencil lane reads zero; other depth formats decline |
+| [colour-snapshot.md](colour-snapshot.md) | A copy of a colour image as a packet step, for a draw that reads the surface it writes | Complete |
 | [material-setup.md](material-setup.md) | Setup command banks and register knowledge | Complete |
 | [main-group-transitions.md](main-group-transitions.md) | Fixed-function state across mesh groups | Complete |
 | [scene-plan.md](scene-plan.md) | Main scene planning | Complete |
