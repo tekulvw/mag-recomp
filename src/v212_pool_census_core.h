@@ -245,8 +245,12 @@ inline std::string snapshot(const CensusLayout& L, const Read& read, const Meta&
                 o += ",\"error\":\"unreadable\"}"; unreadable = true; continue;
             }
             const uint32_t id = be32(e, L.object_id_offset), token = be32(e, L.token_offset);
-            const uint32_t expect = r.type << 24 | L.object_id_tag | slot;
+            // Automatic allocation sets the local tag (0x800000); a creator that names its slot passes the
+            // untagged form, which vehicles and emplacements carry as their network handle.
+            const uint32_t automatic = r.type << 24 | L.object_id_tag | slot, named = r.type << 24 | slot;
+            const uint32_t expect = id == named ? named : automatic;
             o += ",\"object_id\":" + quote(hex32(id)) + ",\"token\":" + quote(hex32(token));
+            if (id == named) o += ",\"explicit_id\":true";
             if (id != expect) o += ",\"id_mismatch\":true";
             if (!fields.empty()) {
                 o += ",\"fields\":{";

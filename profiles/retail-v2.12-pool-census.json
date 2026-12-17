@@ -35,7 +35,8 @@
       45,
       14
     ],
-    "stable_polls": 6
+    "stable_polls": 10,
+    "require_type": 13
   },
   "limits": {
     "max_types": 256,
