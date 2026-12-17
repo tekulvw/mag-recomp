@@ -189,6 +189,18 @@ def objective_triggers(hits,bodies,name_offset):
     return names,None
 
 
+def nearest_placement(decoded,placements):
+    """The authored supply placement nearest to a decoded position, with its distance and the runner-up's."""
+    position=(decoded or {}).get('position')
+    if not position or not placements:return None
+    ranked=sorted((sum((a-b)**2 for a,b in zip(position,p['center']))**0.5,p) for p in placements
+                  if isinstance(p.get('center'),list) and len(p['center'])==3)
+    if not ranked:return None
+    distance,best=ranked[0]
+    return dict(token=best.get('token'),authored_order=best.get('authored_order'),distance_m=round(distance,4),
+                next_distance_m=round(ranked[1][0],4) if len(ranked)>1 else None)
+
+
 def handle_index(families):
     """{own handle: (family, slot, token)} for handles held by exactly one element of a snapshot."""
     seen={}
@@ -307,6 +319,7 @@ def normalise(paths,families=DEFAULT_FAMILIES,trigger='settled',expected=None,tr
             tokens=set()
             for exp in (expected or {}).values():
                 if doc['row'] and exp.get('map')!=doc['row']['map']:continue
+                tokens.update(int(x,16) for x in (exp.get('trigger') or []))
                 for obj in exp.get('objective',{}).values():
                     tokens.update(int(x,16) for x in (obj.get('triggers') or []))
             name_offset,score=find_name_offset([b for bodies in bodies_by_member for b in bodies.values()],tokens)
@@ -337,6 +350,9 @@ def normalise(paths,families=DEFAULT_FAMILIES,trigger='settled',expected=None,tr
                 variants=[] if consistent else [dict(rows=_with_ordinals(t,v['rows'],v['observations']),
                     allocation=allocation(v['rows']),snapshots=v['snapshots']) for v in variants])
             doc['consistent']=doc['consistent'] and consistent
+        placements=(expected or {}).get(doc['row']['map'] if doc['row'] else None,{}).get('supply_placements') or []
+        for row in (doc['families'].get('45',{}).get('rows') or []):
+            row['supply_placement']=nearest_placement(row.get('decoded'),placements)
         out[label]=doc
     return out
 

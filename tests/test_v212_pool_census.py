@@ -223,6 +223,10 @@ class ObserverTests(unittest.TestCase):
         self.assertEqual(rows[0]['triggers'],['0x7a000001'])
         self.assertEqual(rows[5]['triggers'],[])
         self.assertNotIn('triggers_error',rows[1])
+        flat={'mag_synthetic_final':dict(format='mag_v212_census_expected_tokens',map='mag_synthetic_final',
+            trigger=['0x7a000001','0x7a000002'],objective={})}
+        doc=census.normalise([run/'pool-census-001.json'],families=(13,),expected=flat)['sab/synthetic_map/row-1_join_']
+        self.assertEqual(doc['trigger_name']['offset'],188)
         given=census.normalise([run/'pool-census-001.json'],families=(13,),trigger_name_offset=188)
         self.assertEqual(given['sab/synthetic_map/row-1_join_']['families']['13']['rows'][1]['decoded']['triggers'],
             ['0x7a000002','0x7a000001'])
@@ -319,6 +323,13 @@ class NormaliserTests(unittest.TestCase):
                 [(0,'0x000000a0'),(1,'0x000000a1'),(2,'0x000000a2')])
             self.assertEqual(doc['row']['defend_faction_name'],'Valor')
             self.assertIn('ObjectCreationInfo',doc['token_semantics'])
+
+    def test_supply_rows_report_the_nearest_placement(self):
+        placements=[dict(token='0xaa',authored_order=0,center=[1.5,-2.25,100.02]),dict(token='0xbb',authored_order=1,center=[5,0,100])]
+        self.assertEqual(census.nearest_placement(dict(position=[1.5,-2.25,100.0]),placements),
+            dict(token='0xaa',authored_order=0,distance_m=0.02,next_distance_m=4.1608))
+        self.assertIsNone(census.nearest_placement(dict(position=None),placements))
+        self.assertIsNone(census.nearest_placement(None,placements))
 
     def test_inconsistent_snapshots_are_rejected(self):
         good=synthetic_snapshot(1,'l',{1:0x11})

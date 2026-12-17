@@ -178,7 +178,11 @@ repeated joins. It then writes one `mag_v212_pool_census_bindings` file per labe
   The trigger name word's offset is not pinned statically. It is taken from `--trigger-name-offset`, or found
   from the raw trigger bodies as the single offset whose word matches the most trigger tokens in
   `--expected` (the server's `mag_v212_census_expected_tokens` files). `trigger_name` records the offset and
-  how it was found. Without it, `decoded.triggers` is null and `triggers_error` says why.
+  how it was found. Without it, `decoded.triggers` is null and `triggers_error` says why. The search uses each
+  expected file's flat `trigger` list and its objectives' `triggers`.
+- `supply_placement` on supply-point rows, when the row's map has `supply_placements` in `--expected`: the
+  nearest authored placement's token and order, its distance from `decoded.position`, and the runner-up's
+  distance.
 - the label parsed into a structured `row`: mode, map, profile id, and attacking and defending
   faction. Factions are Valor 0, Raven 1, SVER 2. Sabotage and Acquisition ids are
   `modeN-attackA-defendD`. Domination ids are `<map>-<attacker>`; their defender is the map's owner.
