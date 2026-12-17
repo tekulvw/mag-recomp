@@ -787,6 +787,19 @@ fn a_depth_plane_outside_the_table_imports_by_its_depth_key() {
     let (import, generation) = imports.iter().find(|(i, _)| i.image == image).unwrap();
     assert_eq!(import.required_planes, PLANE_DEPTH);
     assert_ne!(*generation, 0);
+
+    // A colour snapshot of Main's colour (`colour-snapshot.md`) requires its colour plane.
+    let main_colour = b.output_image;
+    let before = targets.imports(&b).unwrap();
+    let (import, _) = before.iter().find(|(i, _)| i.image == main_colour).unwrap();
+    assert_eq!(import.required_planes, 0);
+    b.add_colour_snapshot_step(0, main_colour).unwrap();
+    let imports = targets.imports(&b).unwrap();
+    let (import, _) = imports
+        .iter()
+        .find(|(i, _)| i.image == main_colour)
+        .unwrap();
+    assert_eq!(import.required_planes, PLANE_COLOUR);
 }
 
 #[test]

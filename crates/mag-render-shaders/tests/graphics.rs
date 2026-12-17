@@ -97,3 +97,18 @@ fn depth_colour_stages_read_a_depth_texture_with_a_plain_sampler() {
         assert!(compiled.manifest["buffers"].as_array().unwrap().is_empty());
     }
 }
+#[test]
+fn the_colour_snapshot_stage_reads_a_float_texture_with_a_plain_sampler() {
+    let compiled = compile_stage(&fixture("colour_snapshot.wgsl"), Stage::Fragment).unwrap();
+    let images = compiled.manifest["images"].as_array().unwrap();
+    let samplers = compiled.manifest["samplers"].as_array().unwrap();
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0]["binding"], 0);
+    assert_eq!(images[0]["group"], 1);
+    assert_eq!(images[0]["sample_kind"], "float");
+    assert_eq!(samplers.len(), 1);
+    assert_eq!(samplers[0]["binding"], 1);
+    assert_eq!(samplers[0]["comparison"], false);
+    assert!(compiled.msl.contains("texture2d<float"));
+    assert!(compiled.manifest["buffers"].as_array().unwrap().is_empty());
+}

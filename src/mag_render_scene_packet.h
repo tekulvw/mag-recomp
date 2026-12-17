@@ -391,9 +391,15 @@ int mag_render_client_worker_take_query_results(uint64_t worker,uint64_t ticket,
  * no pass attaches it and no earlier pass samples it. Steps are sorted by
  * before_pass, at most 16, and count against the native pass limit. Each runs
  * as one internal pass on Metal and Vulkan; D3D12 refuses a packet with steps
- * (-2) before any queue effect. step_count 0 (null table) is the ABI4 packet. */
+ * (-2) before any queue effect. step_count 0 (null table) is the ABI4 packet.
+ * MAG_RENDER_PACKET_COLOUR_SNAPSHOT copies a colour image instead
+ * (docs/render-frontend/behavior/colour-snapshot.md): the source is a single
+ * 2D colour image a shader reads as floats (an import must require its colour
+ * plane), the target a fresh owned image of the source's format, and every
+ * target texel is the source texel at the same position. */
 #define MAG_RENDER_PACKET_DEPTH_COLOUR_PACKED_Z24S8 1u
 #define MAG_RENDER_PACKET_DEPTH_COLOUR_NORMALISED 2u
+#define MAG_RENDER_PACKET_COLOUR_SNAPSHOT 3u
 #define MAG_RENDER_PACKET_MAX_DEPTH_COLOUR_STEPS 16u
 typedef struct MagRenderPacketDepthColourStep {
     uint32_t before_pass, source_image, target_image, encoding, flags, reserved;

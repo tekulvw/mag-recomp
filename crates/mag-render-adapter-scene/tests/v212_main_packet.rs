@@ -1,7 +1,7 @@
 //! One retail 2.12 Main window end to end, with uploaded asset textures:
 //! a generated guest image → `build_v212_main` (cohort and setup copy, the 2.12 producer and pass
 //! layouts, `material-textures.md`) with the surface targets wrapped by the texture upload →
-//! `mag_render_native::validate_scene_packet_v3`.
+//! `mag_render_native::validate_scene_packet_v3`, or `_v5` once the packet has steps.
 //!
 //! The window has one static item whose fragment program samples four units: a DXT1 and a DXT5
 //! texture in RSX local memory (units 0 and 1, ordinary bindings), a render target of the
@@ -11,14 +11,15 @@
 //! The window's invocation values are read, not supplied: the producer-generation flag from the
 //! renderer's selection controls and the colour-target selector from the predicted boundary
 //! state (`retail-v2.12.md`, "Main's invocation values"). With role forcing off, as in every
-//! recorded run, the flag is enabled: the stencil-mask producer runs and the window declines at
-//! the lighting producer. With role forcing on and `+0x317C` clear, the flag is disabled and the
-//! initial producers do nothing.
+//! recorded run, the flag is enabled: the stencil mask, lighting and, in the finish, fog run, fog
+//! with its prepared rows recovered from a group-13 setup bank the image holds on I/O page 2. With
+//! bank zero enabled the window then declines at the quincunx resolve; with bank zero disabled,
+//! as a Training capture showed, the group-15 producers do nothing and the whole window plans an
+//! ABI5 packet. With role forcing on and `+0x317C` clear, the flag is disabled and every producer
+//! event is a no-op.
 //!
-//! A 2.12 setup resolves all seventeen bank references. With the flag disabled every producer
-//! event they raise is a no-op, so the whole window (`build_v212_main`), unmodified, plans a packet
-//! the native validator accepts. The same image through the C ABI shows where a window prepared
-//! by the host stops today. Every byte is synthetic.
+//! A 2.12 setup resolves all seventeen bank references. The same images through the C ABI show
+//! where a window prepared by the host stops today. Every byte is synthetic.
 #![allow(unsafe_code)]
 
 use core::ffi::c_void;
@@ -39,6 +40,7 @@ use mag_render_adapter_scene::v212_main_window::{
     build_v212_main, copy_cohort, copy_setup, decode_boundary, layout as L, main_window,
     packet_reason_code,
 };
+use mag_render_behavior::fog_values::{FogValueInputs, FogValues, PreparedFogRows, fog_values};
 use mag_render_behavior::guest::{GuestMemory, SourceError};
 use mag_render_behavior::material_textures::RETAIL_V212_DEFAULT_UNIT14;
 use mag_render_behavior::pass_layout::RETAIL_V212 as PASS_V212;
@@ -73,6 +75,11 @@ struct Guest {
 }
 
 impl Guest {
+    fn clone_pages(&self) -> Self {
+        Self {
+            pages: self.pages.clone(),
+        }
+    }
     fn page(&mut self, address: u32) -> &mut Vec<u8> {
         self.pages
             .entry(address / PAGE)
@@ -154,6 +161,9 @@ const PRODUCER_FP: u32 = 0x2_8200;
 /// The lighting producer's vertex program object and fragment program file.
 const LIGHTING_VP: u32 = 0x2_8600;
 const LIGHTING_FP: u32 = 0x2_8800;
+/// The fog producer's vertex program object and untinted fragment program file.
+const FOG_VP: u32 = 0x2_8a00;
+const FOG_FP: u32 = 0x2_8c00;
 const GROUP12_DESCRIPTORS: u32 = 0x3_1000;
 const ENVIRONMENT: u32 = 0x3_1800;
 const DEFAULT_UNIT14: u32 = 0x3_1900;
@@ -305,7 +315,93 @@ fn shadow_map() -> [u32; 12] {
 
 /// The IO offset of setup-bank reference `slot`.
 fn reference(slot: u32) -> u32 {
-    0x0012_0400 + 0x80 * slot
+    if slot == 3 {
+        GROUP13_BANK
+    } else {
+        0x0012_0400 + 0x80 * slot
+    }
+}
+
+/// The group-13 setup bank: I/O page 2, which the window's map puts at [`IO_GUEST`].
+const GROUP13_BANK: u32 = 0x0020_0100;
+const IO_GUEST: u32 = 0x3020_0000;
+/// Where the group-13 bank says the fog program's copy is: a local offset.
+const FOG_COPY: u32 = 0x0360_0200;
+/// Logical slots the fog fragment file maps: slot `s` to the inline row after its `s`-th
+/// constant instruction, 16-byte unit `3 + 2s` of the microcode.
+const FOG_SLOTS: u32 = 7;
+/// The fog camera: its pointer variable and the camera object.
+const FOG_VARIABLE: u32 = 0x2_9000;
+const FOG_CAMERA: u32 = 0x2_9100;
+
+/// The prepared rows the game would have put in the group-13 bank (untinted: `R0.w = 0`, the
+/// atmosphere limit `R2.w = 2`).
+fn prepared_rows() -> PreparedFogRows {
+    let f = |v: [f32; 4]| v.map(f32::to_bits);
+    PreparedFogRows {
+        vertex: [f([0.25, 0.5, 0.0, 0.0]), f([1.0, 2.0, 3.0, 4.0])],
+        fragment: [
+            f([0.1, 0.2, 0.3, 0.0]),
+            f([0.4, 0.5, 0.6, 0.7]),
+            f([0.75, 0.5, 0.25, 2.0]),
+            f([1.5, 1.5, 1.5, 1.5]),
+            f([0.0, 0.0, 1.0, 1.0]),
+        ],
+    }
+}
+
+/// The fog parameter block: every lane 1 but the fog distance (4) and range (2), the
+/// specification's vector F1.
+fn fog_block() -> [f32; 16] {
+    let mut block = [1.0f32; 16];
+    block[4] = 4.0;
+    block[5] = 2.0;
+    block
+}
+
+/// The fog values the game computes from the image's inputs (`main-fog-values.md`).
+fn fog_values_of(rows: PreparedFogRows, block: [f32; 16]) -> FogValues {
+    fog_values(&FogValueInputs {
+        prepared: rows,
+        block: block.map(f32::to_bits),
+        camera_slope: 0,
+        camera_aspect: 0,
+        z0: 0f32.to_bits(),
+        z1: 1f32.to_bits(),
+        pa: (-2f32).to_bits(),
+        pb: 1f32.to_bits(),
+        pc: 0,
+        pd: 1f32.to_bits(),
+        zh: 0.5f32.to_bits(),
+        ftop: 1f32.to_bits(),
+    })
+    .unwrap()
+}
+
+/// A group-13 bank as the game writes it for `values` (`main-fog-values.md`, "Prepared rows on
+/// retail 2.12"): the vertex program's static row, vertex rows 1 and 0, the program copy, one
+/// 16-byte inline transfer per fragment row into the copy, the depth-bounds range, then return.
+fn fog_bank(values: &FogValues) -> Vec<u8> {
+    let header =
+        |subchannel: u32, method: u32, count: u32| (count << 18) | (subchannel << 13) | method;
+    let mut w = vec![header(0, 0x1efc, 5), 0x1d3, 0, 0, 0, 0];
+    for row in [1u32, 0] {
+        w.extend([header(0, 0x1efc, 5), row]);
+        w.extend(values.vertex_rows[row as usize]);
+    }
+    w.extend([header(0, 0x08e4, 1), FOG_COPY | 1]);
+    for (slot, row) in values.fragment_rows.iter().enumerate() {
+        w.extend([header(3, 0x184, 2), DMA_LOCAL, DMA_LOCAL]);
+        w.extend([header(3, 0x30c, 1), FOG_COPY]);
+        w.extend([header(3, 0x300, 2), 0xb, 0x1000_1000]);
+        let unit = 3 + 2 * slot as u32;
+        w.extend([header(5, 0x304, 3), 4 * unit, 0x0001_0004, 0x0001_0004]);
+        w.push(header(5, 0x400, 4));
+        w.extend(row.iter().map(|v| v.rotate_left(16)));
+    }
+    w.extend([header(0, 0x380, 3), 1, values.bounds[0], values.bounds[1]]);
+    w.push(0x0002_0000);
+    w.iter().flat_map(|v| v.to_be_bytes()).collect()
 }
 
 // --- Programs ----------------------------------------------------------------------------------
@@ -413,6 +509,50 @@ fn lighting_file() -> Vec<u8> {
     file
 }
 
+/// The untinted fog fragment program file: `TEX R0` through unit 0 and `TEX R1` through unit 1,
+/// then seven `MUL` instructions, each with one inline row. Its relocation directory maps
+/// logical slot `s < 7` to the row after the `s`-th `MUL` and slot 7 to none.
+fn fog_file() -> Vec<u8> {
+    let mut words = Vec::new();
+    for unit in [0u32, 1] {
+        words.extend([
+            (0x17 << 24) | (unit << 17) | (15 << 9) | (4 << 13) | (unit << 1),
+            1 | 0x1c800 | (7 << 18),
+            0x1c800,
+            0x1c800,
+        ]);
+    }
+    for n in 0..FOG_SLOTS {
+        words.extend([
+            (2 << 24) | (15 << 9) | u32::from(n + 1 == FOG_SLOTS),
+            0x1c800 | (7 << 18),
+            2 | 0x1c800,
+            0x1c800,
+            0,
+            0,
+            0,
+            0,
+        ]);
+    }
+    let microcode = half_exchanged(&words);
+    let start = 0x40usize;
+    let lists = start + microcode.len();
+    let mut file = vec![0u8; lists + 4 * 8];
+    file[0..4].copy_from_slice(&(microcode.len() as u32).to_be_bytes());
+    file[8..12].copy_from_slice(&0x40u32.to_be_bytes());
+    file[16..20].copy_from_slice(&(start as u32).to_be_bytes());
+    file[start..lists].copy_from_slice(&microcode);
+    for slot in 0..8usize {
+        let list = lists + 4 * slot;
+        file[24 + 4 * slot..28 + 4 * slot].copy_from_slice(&(list as u32).to_be_bytes());
+        if slot < FOG_SLOTS as usize {
+            file[list..list + 2].copy_from_slice(&1u16.to_be_bytes());
+            file[list + 2..list + 4].copy_from_slice(&(3 + 2 * slot as u16).to_be_bytes());
+        }
+    }
+    file
+}
+
 const VERTICES: [[f32; 3]; 3] = [[-0.5, -0.5, 0.25], [0.5, -0.5, 0.25], [0.0, 0.5, 0.25]];
 
 /// Synthetic texels for `descriptor`: its whole source span, a ramp.
@@ -474,10 +614,13 @@ fn build_guest() -> Guest {
     }
     let s = table_position(1, 0) as u32;
     assert_ne!(s, TARGET_POSITION);
-    g.words(
-        RENDERER + renderer::SURFACE_DESCRIPTORS + 32 * s,
-        &descriptor(colour_offset(s), 0x85, false, (W, H), 4 * W),
-    );
+    // Each record's colour as a texture: the descriptors fog samples the current surface with.
+    for position in 0..8 {
+        g.words(
+            RENDERER + renderer::SURFACE_DESCRIPTORS + 32 * position,
+            &descriptor(colour_offset(position), 0x85, false, (W, H), 4 * W),
+        );
+    }
     g.u32(RENDERER + renderer::SURFACE_BRANCH, 1);
     g.u8(RENDERER + renderer::STENCIL_BRANCH, 1);
 
@@ -546,6 +689,28 @@ fn build_guest() -> Guest {
     g.floats(PARAMS + RETAIL_V212.params.transform0, &identity);
     g.floats(PARAMS + RETAIL_V212.params.transform1, &identity);
     g.words(PARAMS + RETAIL_V212.params.lighting_unit1, &shadow_map());
+
+    // The fog producer (`main-fog.md`): its programs where 2.12 registers them (the untinted
+    // fragment program only), the camera through its pointer variable, the fog parameter block
+    // and `FTOP`, and the group-13 bank the game would have written for those inputs.
+    let registry = &RETAIL_V212.registry;
+    g.u32(VP_TABLE + 12 * registry.fog_vertex + 4, FOG_VP);
+    g.bytes(FOG_VP, &vertex_object());
+    let file = fog_file();
+    g.u32(FP_TABLE + 16 * registry.fog_untinted + 4, FOG_FP);
+    g.u32(FP_TABLE + 16 * registry.fog_untinted + 8, file.len() as u32);
+    g.bytes(FOG_FP, &file);
+    g.u32(at(slots.camera), FOG_VARIABLE);
+    g.u32(FOG_VARIABLE, FOG_CAMERA);
+    g.f32(FOG_CAMERA + 0x60, 0.0);
+    g.f32(FOG_CAMERA + 0xa24, 0.0);
+    g.f32(at(slots.ftop), 1.0);
+    g.floats(RENDERER + renderer::FOG_BLOCK, &fog_block());
+    g.reserve(IO_GUEST, 0x1000);
+    g.bytes(
+        IO_GUEST + (GROUP13_BANK & 0xf_ffff),
+        &fog_bank(&fog_values_of(prepared_rows(), fog_block())),
+    );
 
     // The pass record, with the 2.12 layout, on the marker grid.
     let pass = PASS_V212;
@@ -834,10 +999,11 @@ fn resolve(key: &SurfaceKey) -> Result<ResolvedSurface, ResolveRefusal> {
     })
 }
 
+/// RSX local memory, and I/O page 2 where the group-13 bank is.
 fn local_map() -> FixedAddressMap {
     FixedAddressMap {
         local: Some((LOCAL, LOCAL_SIZE)),
-        io_pages: Vec::new(),
+        io_pages: vec![(2, IO_GUEST)],
     }
 }
 
@@ -1040,9 +1206,10 @@ fn the_window_reads_its_generation_flag_and_colour_target() {
 
     // Role forcing off, as in every recorded run: the flag is enabled, so the walk starts with
     // the initial producers. The stencil mask and the lighting producer run, the Main pass
-    // opens, the item is prepared with its textures uploaded, and the finish raises the group-13
-    // event, which routes to the fog producer the builder does not run: the window declines
-    // there (packet reason 8).
+    // opens, the item is prepared with its textures uploaded, and the finish runs the fog
+    // producer from the group-13 bank. With bank zero enabled its group-15 events then route to
+    // the quincunx resolve, which the builder does not run: the window declines there (packet
+    // reason 8).
     let guest = build_guest();
     let (built, (declines, uploaded)) = build(&guest, &inputs(&map), &mut cache);
     let decline = built.unwrap_err();
@@ -1055,8 +1222,8 @@ fn the_window_reads_its_generation_flag_and_colour_target() {
         8
     );
     assert!(
-        decline.detail.contains("Group13")
-            && decline.detail.contains("in the finish routes to Fog"),
+        decline.detail.contains("Group15")
+            && decline.detail.contains("in the finish routes to Quincunx"),
         "{}",
         decline.detail
     );
@@ -1065,8 +1232,8 @@ fn the_window_reads_its_generation_flag_and_colour_target() {
 
     // Role forcing on keeps the flag enabled while `+0x317C` is set. The stencil mask then
     // samples the role-2 record of index 0, so its descriptor is the one written here. Role
-    // forcing reads no fog programs, so the finish's group-13 event is the fog producer's
-    // decline again.
+    // forcing stops the fog producer before its draws, and the finish's group-15 event declines
+    // as above.
     let mut forced = build_guest();
     without_generation(&mut forced);
     forced.u32(RENDERER + renderer::SELECTION_CONTROLS + 8, 1);
@@ -1077,7 +1244,7 @@ fn the_window_reads_its_generation_flag_and_colour_target() {
     );
     let (built, _) = build(&forced, &inputs(&map), &mut cache);
     let decline = built.unwrap_err();
-    assert!(decline.detail.contains("Fog"), "{decline:?}");
+    assert!(decline.detail.contains("Quincunx"), "{decline:?}");
 
     // With it clear the flag is disabled: the initial events do nothing, and the Main pass opens
     // with the predicted boundary's colour-target selector. Any selector but colour target A
@@ -1148,12 +1315,27 @@ fn plan_with_lighting(
     Result<mag_render_behavior_glue::main_packet::MainPacket, MainDecline>,
     Vec<PacketImport>,
 ) {
+    plan_cleared(guest, host, true)
+}
+
+/// As [`plan_with_lighting`], with only the group-15 references cleared (`clear_fog` false), so
+/// the finish runs the fog producer.
+fn plan_cleared(
+    guest: &Guest,
+    host: &mut dyn FnMut(&SurfaceKey) -> Result<ResolvedSurface, ResolveRefusal>,
+    clear_fog: bool,
+) -> (
+    Result<mag_render_behavior_glue::main_packet::MainPacket, MainDecline>,
+    Vec<PacketImport>,
+) {
     let map = local_map();
     let budgets = V212CopyBudgets::default();
     let copy = HeldCopy::new(guest, budgets.copy_bytes);
     let cohort = copy_cohort(&copy, &SUBMISSION, &budgets).unwrap();
     let (_, mut record) = copy_setup(&copy, &SUBMISSION, &cohort).unwrap();
-    record.group_thirteen = 0;
+    if clear_fog {
+        record.group_thirteen = 0;
+    }
     record.group_fifteen = [0; 2];
     let inputs = inputs(&map);
     let mut window = main_window(&copy, &cohort, &IDENTITY, record, &inputs).unwrap();
@@ -1323,6 +1505,183 @@ fn lighting_declines_by_name() {
     );
 }
 
+// --- Fog ---------------------------------------------------------------------------------------
+
+/// The image as a Training capture of 2.12 showed it: bank zero disabled, so every selection of
+/// role 0 or 1 is forced to role 2 (Main draws into the role-2 record of index 0), lighting reads
+/// its unit-0 source at `+0x3140`, an alias of the downsample record's depth, which is Main's own
+/// depth plane, and the stencil-mask, quincunx and downsample producers do nothing.
+fn training(g: &mut Guest) {
+    g.u8(RENDERER + renderer::STENCIL_BRANCH, 0);
+    let main = table_position(2, 0) as u32;
+    let mut record = surface_record(main);
+    record[8] = 0;
+    record[12] = 0;
+    g.words(RENDERER + renderer::DOWNSAMPLE_RECORD, &record);
+    g.words(
+        RENDERER + renderer::LIGHTING_SOURCE_NO_BANK_ZERO,
+        &descriptor(depth_offset(main), 0xA5, false, (W, H), 4 * W),
+    );
+}
+
+/// The texture bindings of a pass's one draw: (unit, image).
+fn sampled(b: &SceneBuilder, pass: usize) -> Vec<(u32, u32)> {
+    b.passes[pass].draws[0]
+        .textures
+        .iter()
+        .map(|t| (t.1, b.views[t.3 as usize].0.image))
+        .collect()
+}
+
+#[test]
+fn an_unmodified_training_window_runs_fog_and_validates_as_abi5() {
+    // The whole window, every setup reference resolved, the flag enabled and bank zero disabled:
+    // the stencil mask does nothing, lighting draws once, the item is prepared, and the finish
+    // runs fog with its rows recovered from the group-13 bank; the group-15 events do nothing.
+    let mut guest = build_guest();
+    training(&mut guest);
+    let map = local_map();
+    let mut cache = TextureUploadCache::new(UploadLimits::default());
+    let (built, (declines, uploaded)) = build(&guest, &inputs(&map), &mut cache);
+    let packet = built.unwrap();
+    assert!(declines.is_empty(), "{declines:?}");
+    assert_eq!(uploaded, 3);
+    let setup = packet.setup.unwrap().record().unwrap();
+    assert!(setup.group_thirteen != 0 && setup.group_fifteen.iter().all(|r| *r != 0));
+    let b = &packet.builder;
+
+    // Passes: lighting's one draw, Main's pass with the item, then fog's one draw into Main's
+    // own target.
+    let kinds: Vec<bool> = b
+        .passes
+        .iter()
+        .map(|p| p.draws[0].source_item & PRODUCER_IDENTITY != 0)
+        .collect();
+    assert_eq!(kinds, vec![true, false, true]);
+    let (main, fog) = (&b.passes[1], &b.passes[2]);
+    assert_eq!(fog.colour.image, main.colour.image);
+    assert_eq!(fog.depth.image, main.depth.image);
+
+    // Steps: the alias of Main's depth and the shadow map before lighting, then a snapshot of
+    // Main's colour before fog.
+    let steps: Vec<(u32, u32)> = b
+        .depth_colour
+        .iter()
+        .map(|s| (s.before_pass, s.encoding))
+        .collect();
+    assert_eq!(
+        steps,
+        vec![
+            (0, mag_render_abi::packet::DEPTH_COLOUR_PACKED_Z24S8),
+            (0, mag_render_abi::packet::DEPTH_COLOUR_NORMALISED),
+            (2, mag_render_abi::packet::COLOUR_SNAPSHOT),
+        ]
+    );
+    let (alias, snapshot) = (b.depth_colour[0], b.depth_colour[2]);
+    // The `+0x3140` alias names Main's own depth plane: one image.
+    assert_eq!(alias.source_image, main.depth.image);
+    assert_eq!(snapshot.source_image, main.colour.image);
+
+    // Fog samples the snapshot through unit 0 and lighting's derived alias through unit 1.
+    assert_eq!(
+        sampled(b, 2),
+        vec![(0, snapshot.target_image), (1, alias.target_image)]
+    );
+    assert_eq!(sampled(b, 0)[0], (0, alias.target_image));
+
+    // Main's colour import requires its colour plane, which the snapshot reads.
+    let import = packet
+        .imports
+        .iter()
+        .find(|i| i.image == main.colour.image)
+        .unwrap();
+    assert_eq!(import.required_planes & 1, 1);
+    assert_eq!(validate_v5(b), Ok(()));
+}
+
+#[test]
+fn fog_with_bank_zero_enabled_draws_twice_and_validates() {
+    // Bank zero enabled, the group-15 references cleared: fog's second draw targets the role-0
+    // record of index 0, and samples Main's colour through an ordinary view.
+    let guest = build_guest();
+    let (planned, _) = plan_cleared(&guest, &mut resolve, false);
+    let packet = planned.unwrap();
+    let b = &packet.builder;
+    let producers: Vec<usize> = (0..b.passes.len())
+        .filter(|&p| b.passes[p].draws[0].source_item & PRODUCER_IDENTITY != 0)
+        .collect();
+    // The stencil mask, lighting's two draws, then fog's two after Main's pass.
+    assert_eq!(producers, vec![0, 1, 2, 4, 5]);
+    let main_colour = b.passes[3].colour.image;
+    assert_eq!(b.passes[4].colour.image, main_colour);
+    assert_ne!(b.passes[5].colour.image, main_colour);
+    let snapshot = b.depth_colour.last().unwrap();
+    assert_eq!(
+        (
+            snapshot.encoding,
+            snapshot.before_pass,
+            snapshot.source_image
+        ),
+        (mag_render_abi::packet::COLOUR_SNAPSHOT, 4, main_colour)
+    );
+    assert_eq!(sampled(b, 4)[0], (0, snapshot.target_image));
+    assert_eq!(sampled(b, 5)[0], (0, main_colour));
+    assert_eq!(validate_v5(b), Ok(()));
+}
+
+#[test]
+fn fog_declines_by_name() {
+    let mut base = build_guest();
+    training(&mut base);
+    let decline = |guest: &Guest| {
+        let (planned, _) = plan_cleared(guest, &mut resolve, false);
+        let decline = planned.unwrap_err();
+        assert_eq!(decline.reason, MainDeclineReason::Producer, "{decline:?}");
+        decline.detail
+    };
+
+    // A fog block other than the one the bank was computed from: row 5 differs.
+    let mut other_block = base.clone_pages();
+    let mut block = fog_block();
+    block[12] = 3.0;
+    other_block.floats(RENDERER + renderer::FOG_BLOCK, &block);
+    let detail = decline(&other_block);
+    assert!(detail.contains("group-13 bank: Row(5)"), "{detail}");
+
+    // A depth-bounds range moved past its tolerance.
+    let mut moved = base.clone_pages();
+    let mut values = fog_values_of(prepared_rows(), fog_block());
+    values.bounds[0] = (f32::from_bits(values.bounds[0]) + 2f32.powi(-20)).to_bits();
+    moved.bytes(IO_GUEST + (GROUP13_BANK & 0xf_ffff), &fog_bank(&values));
+    let detail = decline(&moved);
+    assert!(detail.contains("group-13 bank: Bounds"), "{detail}");
+
+    // A bank that does not load vertex row 1.
+    let mut values = fog_values_of(prepared_rows(), fog_block());
+    values.fragment_rows.truncate(7);
+    let mut words = fog_bank(&values);
+    words.drain(24..48);
+    let mut short = base.clone_pages();
+    short.bytes(IO_GUEST + (GROUP13_BANK & 0xf_ffff), &words);
+    let detail = decline(&short);
+    assert!(detail.contains("group-13 bank: VertexRow(1)"), "{detail}");
+
+    // A host without an I/O mapping for the bank's page.
+    let map = FixedAddressMap {
+        local: Some((LOCAL, LOCAL_SIZE)),
+        io_pages: Vec::new(),
+    };
+    let mut cache = TextureUploadCache::new(UploadLimits::default());
+    let (built, _) = build(&base, &inputs(&map), &mut cache);
+    let decline = built.unwrap_err();
+    assert_eq!(decline.packet, Some(MainDeclineReason::Producer));
+    assert!(
+        decline.detail.contains("fog: group-13 bank: Source"),
+        "{}",
+        decline.detail
+    );
+}
+
 // --- The C ABI ---------------------------------------------------------------------------------
 
 // The adapter's texture counters are process-wide: the ABI tests take turns.
@@ -1416,8 +1775,8 @@ fn the_c_abi_takes_the_address_map_and_counts_the_window() {
 
     // A version-3 input with local memory and two mapped I/O pages. The window reaches the
     // planner and its targets, reads its generation flag (enabled) and colour target, runs the
-    // stencil mask and the lighting producer, prepares the item and declines at the finish's fog
-    // event (packet reason 8).
+    // stencil mask and the lighting producer, prepares the item, runs fog from the group-13 bank
+    // and, with bank zero enabled, declines at the finish's quincunx event (packet reason 8).
     let mut io = vec![IO_PAGE_UNMAPPED; 8];
     io[2] = 0x3020_0000;
     let mut input = host_input(&io);
@@ -1460,6 +1819,25 @@ fn the_c_abi_takes_the_address_map_and_counts_the_window() {
     assert_eq!(mag_render_adapter_v212_main_release(prepared.handle), 0);
     // Its three asset textures stay cached until the reset, which the next test relies on.
     assert_eq!(stats().uploaded - after.uploaded, 3);
+    assert_eq!(mag_render_adapter_v212_main_reset_textures(), 3);
+
+    // The Training image (flag enabled, bank zero disabled) prepares a whole packet: lighting,
+    // the item, and fog from the group-13 bank on I/O page 2.
+    let mut trained = build_guest();
+    training(&mut trained);
+    let mut prepared = V212MainResult::default();
+    let status = unsafe {
+        mag_render_adapter_v212_main_prepare_with_surfaces(
+            &input,
+            Some(read_guest),
+            (&mut trained as *mut Guest).cast::<c_void>(),
+            Some(resolve_surface),
+            std::ptr::null_mut(),
+            &mut prepared,
+        )
+    };
+    assert_eq!(status, code::PREPARED, "{prepared:?}");
+    assert_eq!(mag_render_adapter_v212_main_release(prepared.handle), 1);
     assert_eq!(mag_render_adapter_v212_main_reset_textures(), 3);
     let after = stats();
 

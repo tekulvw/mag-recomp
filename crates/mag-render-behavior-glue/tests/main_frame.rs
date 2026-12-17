@@ -760,7 +760,7 @@ fn window_with<'a>(
         alpha_window_tail: [0; 3],
         budgets: MainBudgets::default(),
         // The v1.0 window declines at the lighting producer.
-        run_lighting: false,
+        producers: Default::default(),
         omit_unsupported_geometry: false,
         // The v1.0 window declines at group-3 wind.
         group_three_wind: false,

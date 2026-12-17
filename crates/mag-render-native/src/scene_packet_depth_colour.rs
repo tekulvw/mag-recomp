@@ -1,5 +1,6 @@
 //! ABI5 depth-colour steps (`docs/render-frontend/behavior/depth-as-colour.md`, "The packet
-//! step"): their validation, their internal programs and the pass each one runs as.
+//! step") and colour snapshots (`colour-snapshot.md`, encoding 3 of the same record): their
+//! validation, their internal programs and the pass each one runs as.
 //!
 //! A step is not a packet pass. It has no item, source identity, query, depth bounds or stencil,
 //! and receipts never count it. At preparation it becomes one scene pass, placed before the
@@ -10,17 +11,25 @@ use super::*;
 
 /// The import plane bit that certifies a depth plane's contents.
 const DEPTH_PLANE: u32 = 2;
+/// The import plane bit that certifies a colour plane's contents.
+const COLOUR_PLANE: u32 = 1;
 /// Bytes of a step's geometry: three float4 corners, then three u32 indices.
 const CORNER_BYTES: u64 = 3 * 16;
 const GEOMETRY_BYTES: u64 = CORNER_BYTES + 3 * 4;
 /// Native pass limit shared by packet passes and steps.
 const MAX_SCENE_PASSES: usize = 16;
 
-/// The packet image format a step's encoding writes, or `None` for an unknown encoding.
-pub(super) fn target_format(encoding: u32) -> Option<u32> {
+/// The packet image format a step writes from a source of `source` format, or `None` for an
+/// unknown encoding or a source the encoding does not read: a depth format for the depth-colour
+/// encodings, a colour format a shader reads as floats for a snapshot (which keeps it).
+pub(super) fn target_format(encoding: u32, source: ImageFormat) -> Option<u32> {
+    let info = source.info();
     match encoding {
-        raw::DEPTH_COLOUR_PACKED_Z24S8 => Some(1),
-        raw::DEPTH_COLOUR_NORMALISED => Some(13),
+        raw::DEPTH_COLOUR_PACKED_Z24S8 if info.depth_attachment => Some(1),
+        raw::DEPTH_COLOUR_NORMALISED if info.depth_attachment => Some(13),
+        raw::COLOUR_SNAPSHOT if info.color_attachment && info.sample_kind == 0 => {
+            Some(source.native_id())
+        }
         _ => None,
     }
 }
@@ -86,6 +95,14 @@ fn internal_program(language: u32, stage: u32, encoding: u32) -> Result<Program,
             DEPTH_COLOUR_NORMALISED_SPIRV,
             DEPTH_COLOUR_NORMALISED_SPIRV_ENTRY,
         ),
+        (1, raw::COLOUR_SNAPSHOT) => (
+            COLOUR_SNAPSHOT_MSL,
+            COLOUR_SNAPSHOT_MSL_ENTRY,
+            COLOUR_SNAPSHOT_HLSL,
+            COLOUR_SNAPSHOT_HLSL_ENTRY,
+            COLOUR_SNAPSHOT_SPIRV,
+            COLOUR_SNAPSHOT_SPIRV_ENTRY,
+        ),
         _ => return Err(-1),
     };
     let (source, spirv, entry) = match language {
@@ -96,7 +113,7 @@ fn internal_program(language: u32, stage: u32, encoding: u32) -> Result<Program,
     };
     // The reflection of the authored stages (checked by mag-render-shaders' graphics tests):
     // the vertex stage reads one float4 at location 0; the fragment stage reads a depth
-    // texture at slot 0 through a plain sampler at slot 1.
+    // texture (a float texture for a snapshot) at slot 0 through a plain sampler at slot 1.
     Ok(Program {
         flags: 0,
         stage,
@@ -109,7 +126,11 @@ fn internal_program(language: u32, stage: u32, encoding: u32) -> Result<Program,
             vec![raw::TextureSlot {
                 slot: 0,
                 dimension: 2,
-                sample_kind: 3,
+                sample_kind: if encoding == raw::COLOUR_SNAPSHOT {
+                    0
+                } else {
+                    3
+                },
                 arrayed: 0,
                 multisampled: 0,
                 reserved: 0,
@@ -137,7 +158,10 @@ pub(super) fn internal_pipeline(
     source_format: u32,
     language: u32,
 ) -> Result<([Program; 2], Pipeline), i32> {
-    let color = target_format(step.encoding).ok_or(-1)?;
+    let color = ImageFormat::from_native(source_format)
+        .ok()
+        .and_then(|format| target_format(step.encoding, format))
+        .ok_or(-1)?;
     let programs = [
         internal_program(language, 0, step.encoding)?,
         internal_program(language, 1, step.encoding)?,
@@ -195,9 +219,14 @@ impl ScenePacket {
         let mut targets = BTreeSet::new();
         let mut previous = 0;
         for (index, step) in steps.iter().enumerate() {
-            let Some(format) = target_format(step.encoding) else {
+            if !matches!(
+                step.encoding,
+                raw::DEPTH_COLOUR_PACKED_Z24S8
+                    | raw::DEPTH_COLOUR_NORMALISED
+                    | raw::COLOUR_SNAPSHOT
+            ) {
                 return Err(refuse("validate/depth-colour-step", Some(index), step));
-            };
+            }
             if step.flags != 0
                 || step.reserved != 0
                 || step.before_pass < previous
@@ -213,18 +242,25 @@ impl ScenePacket {
             ) else {
                 return Err(refuse("validate/depth-colour-image", Some(index), step));
             };
-            if !source.desc.format.info().depth_attachment || !single_2d(source) {
+            let format = target_format(step.encoding, source.desc.format);
+            let Some(format) = format.filter(|_| single_2d(source)) else {
                 return Err(refuse(
                     "validate/depth-colour-source",
                     Some(index),
                     &(step.source_image, source.desc),
                 ));
-            }
+            };
+            // An imported source's requirement certifies the plane the step reads.
+            let plane = if step.encoding == raw::COLOUR_SNAPSHOT {
+                COLOUR_PLANE
+            } else {
+                DEPTH_PLANE
+            };
             if self
                 .imports
                 .iter()
                 .find(|r| r.image == step.source_image)
-                .is_some_and(|r| r.required_initialized_planes & DEPTH_PLANE == 0)
+                .is_some_and(|r| r.required_initialized_planes & plane == 0)
             {
                 return Err(refuse(
                     "validate/depth-colour-source-plane",
@@ -419,8 +455,10 @@ const PROBE_CLEARS: [u32; 6] = [
 ];
 
 /// One probe packet: a depth-only pass clears a D32S8 source to `clear` and draws
-/// `PROBE_DRAWN` over its top-left quadrant; then one packed step derives the RGBA8 output.
-fn probe_packet(clear: f32, language: u32, case: u64) -> Result<ScenePacket, i32> {
+/// `PROBE_DRAWN` over its top-left quadrant; then one packed step derives the RGBA8 output. With
+/// `snapshot`, a colour-snapshot step (`colour-snapshot.md`) copies the derived image into the
+/// output, which must then hold the same texels.
+fn probe_packet(clear: f32, language: u32, case: u64, snapshot: bool) -> Result<ScenePacket, i32> {
     use super::super::shaders::*;
     let (source, spirv, entry) = match language {
         1 => (VERTEX_MSL.as_bytes().to_vec(), Vec::new(), VERTEX_MSL_ENTRY),
@@ -507,10 +545,12 @@ fn probe_packet(clear: f32, language: u32, case: u64) -> Result<ScenePacket, i32
         ],
         produced: BTreeMap::new(),
         dispatches: Vec::new(),
-        images: vec![
+        images: [
             fresh(PROBE_SOURCE.0, PROBE_SOURCE.1, ImageFormat::Depth32Stencil8),
             fresh(PROBE_TARGET.0, PROBE_TARGET.1, ImageFormat::Rgba8),
-        ],
+            fresh(PROBE_TARGET.0, PROBE_TARGET.1, ImageFormat::Rgba8),
+        ][..2 + usize::from(snapshot)]
+            .to_vec(),
         imports: Vec::new(),
         views: Vec::new(),
         view_dimensions: Vec::new(),
@@ -558,16 +598,27 @@ fn probe_packet(clear: f32, language: u32, case: u64) -> Result<ScenePacket, i32
             source_item: 0,
             unresolved_obligations: 0,
         }],
-        output: 1,
+        output: 1 + u32::from(snapshot),
         queries: None,
-        derives: vec![raw::DepthColourStep {
-            before_pass: 1,
-            source_image: 0,
-            target_image: 1,
-            encoding: raw::DEPTH_COLOUR_PACKED_Z24S8,
-            flags: 0,
-            reserved: 0,
-        }],
+        derives: [
+            raw::DepthColourStep {
+                before_pass: 1,
+                source_image: 0,
+                target_image: 1,
+                encoding: raw::DEPTH_COLOUR_PACKED_Z24S8,
+                flags: 0,
+                reserved: 0,
+            },
+            raw::DepthColourStep {
+                before_pass: 1,
+                source_image: 1,
+                target_image: 2,
+                encoding: raw::COLOUR_SNAPSHOT,
+                flags: 0,
+                reserved: 0,
+            },
+        ][..1 + usize::from(snapshot)]
+            .to_vec(),
     })
 }
 
@@ -592,7 +643,8 @@ fn probe_value(texel: [u8; 4]) -> Option<u32> {
 
 /// Real-GPU check of the packed depth-colour step (`depth-as-colour.md`): for each cleared depth,
 /// a depth pass, one step and a readback of the derived image, compared texel by texel with
-/// `Z24`. Metal and Vulkan only; other backends return -2. Not part of CI's CPU tests.
+/// `Z24`; then the same with a colour snapshot of the derived image read back instead
+/// (`colour-snapshot.md`), so cases 6 to 11 check the copy. Metal and Vulkan only; other backends return -2. Not part of CI's CPU tests.
 /// # Safety
 /// `owner` is a genuine host owner descriptor; `report` is writable with its ABI header set.
 #[unsafe(no_mangle)]
@@ -633,8 +685,11 @@ pub unsafe extern "C" fn mag_render_native_depth_colour_probe(
         )
         .map_err(|_| -5)?;
         let mut cache = PipelineCache::default();
-        for (case, &clear_bits) in PROBE_CLEARS.iter().enumerate() {
-            let packet = probe_packet(f32::from_bits(clear_bits), language, case as u64)?;
+        let runs = [false, true]
+            .into_iter()
+            .flat_map(|snapshot| PROBE_CLEARS.iter().map(move |&bits| (snapshot, bits)));
+        for (case, (snapshot, clear_bits)) in runs.enumerate() {
+            let packet = probe_packet(f32::from_bits(clear_bits), language, case as u64, snapshot)?;
             packet.validate(16, 1 << 20)?;
             let ids = cache.resolve(&mut *backend.device().0.borrow_mut(), &packet, language)?;
             let scene = packet.prepare_scene(
@@ -890,7 +945,9 @@ mod tests {
             change(&mut packet);
             assert!(packet.validate(32, 1 << 20).is_err());
         };
-        refused(&|p| p.derives[0].encoding = 3);
+        refused(&|p| p.derives[0].encoding = 4);
+        // A snapshot reads a colour image, never a depth one.
+        refused(&|p| p.derives[0].encoding = raw::COLOUR_SNAPSHOT);
         refused(&|p| p.derives[0].flags = 1);
         refused(&|p| p.derives[0].reserved = 1);
         refused(&|p| p.derives[0].before_pass = 3);
@@ -1085,19 +1142,24 @@ mod tests {
     #[test]
     fn internal_programs_exist_in_every_backend_language() {
         for language in [1, 2, 3] {
-            for encoding in [raw::DEPTH_COLOUR_PACKED_Z24S8, raw::DEPTH_COLOUR_NORMALISED] {
+            for (encoding, source, kind, colour) in [
+                (raw::DEPTH_COLOUR_PACKED_Z24S8, 15, 3, 1),
+                (raw::DEPTH_COLOUR_NORMALISED, 15, 3, 13),
+                (raw::COLOUR_SNAPSHOT, 1, 0, 1),
+                (raw::COLOUR_SNAPSHOT, 11, 0, 11),
+            ] {
                 let step = raw::DepthColourStep {
                     encoding,
                     ..raw::DepthColourStep::default()
                 };
                 let ([vertex, fragment], pipeline) =
-                    internal_pipeline(&step, 15, language).unwrap();
+                    internal_pipeline(&step, source, language).unwrap();
                 assert_eq!(vertex.language, language);
                 assert!(!vertex.source.is_empty() || !vertex.spirv.is_empty());
                 assert!(!fragment.source.is_empty() || !fragment.spirv.is_empty());
-                assert_eq!(fragment.textures[0].sample_kind, 3);
-                assert_eq!(pipeline.color, target_format(encoding).unwrap());
-                assert_eq!(pipeline.textures[0].format, 15);
+                assert_eq!(fragment.textures[0].sample_kind, kind);
+                assert_eq!(pipeline.color, colour);
+                assert_eq!(pipeline.textures[0].format, source);
             }
         }
         assert_eq!(
@@ -1109,17 +1171,124 @@ mod tests {
             ..raw::DepthColourStep::default()
         };
         assert_eq!(internal_pipeline(&packed, 15, 0).err(), Some(-2));
+        // A snapshot of a depth image, or a depth encoding of a colour image, has no program.
+        let snapshot = raw::DepthColourStep {
+            encoding: raw::COLOUR_SNAPSHOT,
+            ..raw::DepthColourStep::default()
+        };
+        assert_eq!(internal_pipeline(&snapshot, 15, 1).err(), Some(-1));
+        assert_eq!(internal_pipeline(&packed, 1, 1).err(), Some(-1));
+    }
+
+    const SNAPSHOT: u32 = 4;
+
+    /// `stepped` plus an RGBA8 snapshot (4) of the derived target (3), taken before the same
+    /// pass, which samples the snapshot instead.
+    fn snapshotted() -> ScenePacket {
+        let mut packet = stepped();
+        packet.images.push(packet.images[TARGET as usize].clone());
+        packet.derives.push(raw::DepthColourStep {
+            before_pass: 1,
+            source_image: TARGET,
+            target_image: SNAPSHOT,
+            encoding: raw::COLOUR_SNAPSHOT,
+            flags: 0,
+            reserved: 0,
+        });
+        packet.views[0].image = SNAPSHOT;
+        packet
+    }
+
+    #[test]
+    fn a_colour_snapshot_validates_and_runs_as_one_pass() {
+        let packet = snapshotted();
+        packet.validate(32, 1 << 20).unwrap();
+        // The fixture's own colour image (0), written by its pass, snapshotted after it.
+        let mut after = stepped();
+        after.images.push(after.images[TARGET as usize].clone());
+        after.derives.push(raw::DepthColourStep {
+            before_pass: 2,
+            source_image: 0,
+            target_image: SNAPSHOT,
+            encoding: raw::COLOUR_SNAPSHOT,
+            flags: 0,
+            reserved: 0,
+        });
+        after.validate(32, 1 << 20).unwrap();
+
+        // Two internal pipelines (ids 2 and 3): the depth step's and the snapshot's.
+        let mut catalog = with_internal_pipeline(&packet);
+        let (programs, mut internal) =
+            internal_pipeline(&packet.derives[1], 1, 1).expect("snapshot pipeline");
+        internal.vertex = catalog.programs.len() as u32;
+        internal.fragment = internal.vertex + 1;
+        catalog.programs.extend(programs);
+        catalog.pipelines.push(internal);
+        let prepared = packet
+            .prepare(&Catalog(&catalog), &[1, 2, 3], 32, 1 << 20)
+            .unwrap();
+        let (commands, _) = prepared.into_submission();
+        let passes = commands.passes();
+        assert_eq!(passes.len(), 4);
+        assert_eq!(passes[1].draws[0].pipeline, 2);
+        assert_eq!(passes[2].draws[0].pipeline, 3);
+        assert!(passes[2].depth.is_none());
+        assert_eq!(passes[3].draws[0].pipeline, 1);
+    }
+
+    #[test]
+    fn every_snapshot_rule_refuses_the_packet() {
+        let refused = |change: &dyn Fn(&mut ScenePacket)| {
+            let mut packet = snapshotted();
+            change(&mut packet);
+            assert!(packet.validate(32, 1 << 20).is_err());
+        };
+        // A depth source, a block-compressed source.
+        refused(&|p| p.derives[1].source_image = DEPTH);
+        refused(&|p| p.images[TARGET as usize].desc.format = ImageFormat::Bc1);
+        // A target in another format, or larger than the source.
+        refused(&|p| p.images[SNAPSHOT as usize].desc.format = ImageFormat::R32Float);
+        refused(&|p| p.images[SNAPSHOT as usize].desc.width = 3);
+        // A target a pass attaches.
+        refused(&|p| p.passes[1].color.image = SNAPSHOT);
+        // An imported colour source whose requirement names only the depth plane.
+        let imported = |planes: u32| {
+            let mut packet = fixture();
+            packet.images.push(packet.images[0].clone());
+            let target = packet.images.len() as u32 - 1;
+            packet.imports.push(raw::ImageRequirement {
+                image: 0,
+                required_initialized_planes: planes,
+                source_key: 9,
+            });
+            packet.derives.push(raw::DepthColourStep {
+                before_pass: 1,
+                source_image: 0,
+                target_image: target,
+                encoding: raw::COLOUR_SNAPSHOT,
+                flags: 0,
+                reserved: 0,
+            });
+            packet.validate(32, 1 << 20)
+        };
+        assert!(imported(2).is_err());
+        assert!(imported(1).is_ok(), "{:?}", imported(1));
     }
 
     #[test]
     fn the_gpu_probe_packets_validate_and_expect_the_specified_texels() {
         for language in [1, 3] {
-            for (case, &bits) in PROBE_CLEARS.iter().enumerate() {
-                let packet = probe_packet(f32::from_bits(bits), language, case as u64).unwrap();
-                packet.validate(16, 1 << 20).unwrap();
+            for snapshot in [false, true] {
+                for (case, &bits) in PROBE_CLEARS.iter().enumerate() {
+                    let packet =
+                        probe_packet(f32::from_bits(bits), language, case as u64, snapshot)
+                            .unwrap();
+                    packet.validate(16, 1 << 20).unwrap();
+                    assert_eq!(packet.derives.len(), 1 + usize::from(snapshot));
+                }
             }
         }
-        assert_eq!(probe_packet(0.5, 2, 0).err(), Some(-2));
+        assert_eq!(probe_packet(0.5, 2, 0, false).err(), Some(-2));
         // Drawn top-left quadrant of the source, cleared elsewhere.
         assert_eq!(probe_expected(0x3e80_0000, 0, 0), (0xbf_ffff, true));
         assert_eq!(probe_expected(0x3e80_0000, 31, 15), (0xbf_ffff, true));

@@ -722,6 +722,9 @@ pub struct DepthColourStep {
 pub const DEPTH_COLOUR_PACKED_Z24S8: u32 = 1;
 /// DepthColourStep.encoding: the clamped depth value into an R32F target.
 pub const DEPTH_COLOUR_NORMALISED: u32 = 2;
+/// DepthColourStep.encoding: a copy of a colour image into a target of its format
+/// (`colour-snapshot.md`, "The packet step").
+pub const COLOUR_SNAPSHOT: u32 = 3;
 /// Most depth-colour steps in one packet (each runs as one native pass).
 pub const MAX_DEPTH_COLOUR_STEPS: u32 = 16;
 /// ABI5 adds depth-colour steps to an ABI4 packet. A zero `step_count` (with a null table) is
@@ -756,6 +759,7 @@ pub fn v5_layout() -> Vec<u32> {
         offset_of!(DescV5, reserved) as u32,
         DEPTH_COLOUR_PACKED_Z24S8,
         DEPTH_COLOUR_NORMALISED,
+        COLOUR_SNAPSHOT,
         MAX_DEPTH_COLOUR_STEPS,
     ]
 }
