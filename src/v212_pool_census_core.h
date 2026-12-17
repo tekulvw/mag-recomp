@@ -11,6 +11,11 @@
 struct CensusGuard { uint32_t address, length; uint64_t fnv64; };
 // One decoded element field: an ID or flag at a fixed offset. family 0xffffffff applies to every family.
 struct CensusField { uint32_t family, offset, width; const char* name; };
+// Pointer scan of an element for objects of given classes (identified by their vtable word at +0).
+struct CensusTriggerScan {
+    uint32_t max_element_bytes, deref_bytes, max_hits, object_bytes;
+    uint32_t handle_table_global, handle_entries_offset, max_handles, max_objects;
+};
 struct CensusLayout {
     uint32_t manager_ea, state_ea, ready_value;
     uint32_t type_count_offset, records_offset, record_size, stride_offset, capacity_offset;
@@ -155,6 +160,12 @@ struct Limits {
     uint32_t max_types = 256; uint64_t max_raw_read = UINT64_C(16) << 20; uint32_t raw_bytes = 0;
     std::vector<uint32_t> raw_families;  // empty: raw prefixes (when raw_bytes) for every family
     std::vector<CensusField> fields;
+    std::vector<uint32_t> scan_families, scan_vtables;
+    CensusTriggerScan scan{0, 0, 0, 0, 0, 0, 0, 0};
+    bool scans(uint32_t type) const {
+        for (uint32_t t : scan_families) if (t == type) return true;
+        return false;
+    }
     bool raw_for(uint32_t type) const {
         if (!raw_bytes) return false;
         if (raw_families.empty()) return true;
@@ -247,6 +258,47 @@ inline std::string snapshot(const CensusLayout& L, const Read& read, const Meta&
                 }
                 o += '}';
             }
+            if (limits.scans(r.type) && !limits.scan_vtables.empty()) {
+                // Pointers to trigger objects held directly in the element (depth 0) or in a buffer an element
+                // word points to (depth 1), in offset then index order. Only IDs are emitted; bodies in raw mode.
+                const uint32_t body_n = (r.stride < limits.scan.max_element_bytes ? r.stride : limits.scan.max_element_bytes) & ~3u;
+                std::vector<uint8_t> body;
+                auto is_target = [&](uint32_t p) {
+                    if (p < 0x10000 || (p & 3)) return false;
+                    std::vector<uint8_t> v;
+                    if (!budget.get(p, v, 4)) return false;
+                    const uint32_t vt = be32(v, 0);
+                    for (uint32_t t : limits.scan_vtables) if (t == vt) return true;
+                    return false;
+                };
+                o += ",\"triggers\":[";
+                if (budget.get(r.storage + slot * r.stride, body, body_n)) {
+                    uint32_t hits = 0;
+                    auto emit = [&](uint32_t off, uint32_t depth, uint32_t index, uint32_t p) {
+                        std::vector<uint8_t> object;
+                        const uint32_t want = raw ? limits.scan.object_bytes : 8;
+                        const bool got = budget.get(p, object, want);
+                        if (hits++) o += ',';
+                        o += "{\"offset\":" + std::to_string(off) + ",\"depth\":" + std::to_string(depth) +
+                            ",\"index\":" + std::to_string(index);
+                        if (got) o += ",\"handle\":" + std::to_string(be32(object, 4));
+                        if (got && raw) o += ",\"object_hex\":" + quote(hex_bytes(object));
+                        o += '}';
+                    };
+                    for (uint32_t off = 0; off + 4 <= body_n && hits < limits.scan.max_hits; off += 4) {
+                        const uint32_t p = be32(body, off);
+                        if (p < 0x10000 || (p & 3)) continue;
+                        if (is_target(p)) { emit(off, 0, 0, p); continue; }
+                        std::vector<uint8_t> buffer;
+                        if (!budget.get(p, buffer, limits.scan.deref_bytes)) continue;
+                        for (uint32_t k = 0; k + 4 <= limits.scan.deref_bytes && hits < limits.scan.max_hits; k += 4) {
+                            const uint32_t q = be32(buffer, k);
+                            if (q >= 0x10000 && !(q & 3) && is_target(q)) emit(off, 1, k / 4, q);
+                        }
+                    }
+                } else ferr.push_back("element body unreadable for the trigger scan");
+                o += ']';
+            }
             if (raw) { e.resize(limits.raw_bytes < n ? limits.raw_bytes : n); o += ",\"prefix_hex\":" + quote(hex_bytes(e)); }
             o += '}';
             if (id != expect && (ferr.empty() || ferr.back() != "object ID does not encode type and slot"))
@@ -259,6 +311,44 @@ inline std::string snapshot(const CensusLayout& L, const Read& read, const Meta&
         if (!ferr.empty()) errors.push_back("type " + std::to_string(r.type) + ": " + ferr.front());
     }
     o += "],";
+    // Objects of the scanned classes reached through the global handle table, in handle-index order.
+    if (limits.scan.handle_table_global && !limits.scan_vtables.empty()) {
+        o += "\"trigger_objects\":[";
+        std::vector<uint8_t> cell, table;
+        uint32_t listed = 0;
+        bool table_ok = false;
+        if (budget.get(limits.scan.handle_table_global, cell, 4)) {
+            const uint32_t base = be32(cell, 0);
+            const uint32_t n = limits.scan.max_handles;
+            // Read the entry array in 4 KiB pieces and stop at the first unreadable one.
+            for (uint32_t done = 0; base && !(base & 3) && done < 4 * (n + 1); done += 4096) {
+                std::vector<uint8_t> piece;
+                const uint32_t want = 4 * (n + 1) - done < 4096 ? 4 * (n + 1) - done : 4096;
+                if (!budget.get(base + limits.scan.handle_entries_offset + done, piece, want)) break;
+                table.insert(table.end(), piece.begin(), piece.end());
+            }
+            if (table.size() >= 8) {
+                table_ok = true;
+                const uint32_t entries = uint32_t(table.size() / 4) - 1;
+                const bool raw = limits.raw_for(13);
+                for (uint32_t i = 1; i <= entries && listed < limits.scan.max_objects; ++i) {
+                    const uint32_t p = be32(table, 4 * i);
+                    if (p <= 0xffff || (p & 3)) continue;
+                    std::vector<uint8_t> head;
+                    if (!budget.get(p, head, 8)) continue;
+                    bool match = false;
+                    for (uint32_t t : limits.scan_vtables) if (be32(head, 0) == t) match = true;
+                    if (!match || (uint32_t(head[4]) << 8 | head[5]) != i) continue;
+                    if (listed++) o += ',';
+                    o += "{\"handle\":" + std::to_string(be32(head, 4));
+                    std::vector<uint8_t> object;
+                    if (raw && budget.get(p, object, limits.scan.object_bytes)) o += ",\"object_hex\":" + quote(hex_bytes(object));
+                    o += '}';
+                }
+            }
+        }
+        o += "],\"trigger_objects_status\":" + quote(table_ok ? "read" : "handle table unreadable") + ",";
+    }
     // Every record again, to show whether allocation moved while the rows were read.
     std::vector<uint32_t> changed;
     bool reread_failed = false;

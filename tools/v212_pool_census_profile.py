@@ -29,7 +29,14 @@ SPANS=(
     ('objective_fsp_toggle',0x4f99f8,184,'0c9d7fa2557a287864b35980c4f19b3c3c25be44cc33c829506b5e819e8b3c07','78ed528eea45a256'),
     ('objective_map_status',0xbf640,336,'657500fe20ba55c661800b4f7644711b8cd2d06be0dc5d1fe28f51f808d89cfb','9efde65ec450cc08'),
     ('handle_lookup',0x190b08,168,'c57de0cf92c789fec9fdf5b795f700a7cfc27c267d7f040278c5bed95373ce6b','c0c14189f958151c'),
-    ('spawn_selection',0x4c2970,416,'a11dc9a27d618c26058cf4d639bfbc70ffdce6b804798ba5aa68ca1b1bbe1afe','5b706838639aac83'))
+    ('spawn_selection',0x4c2970,416,'a11dc9a27d618c26058cf4d639bfbc70ffdce6b804798ba5aa68ca1b1bbe1afe','5b706838639aac83'),
+    # Position (FIELDS position_*) and the objective trigger scan (TRIGGER_SCAN).
+    ('gameobject_position',0xba5120,8,'77723566c4d502cc291b62beba24ac50c1a5675d4847de8bff6bed3e81f2b72e','8307f14ec3f4998a'),
+    ('gameobject_set_position',0x25db94,28,'82a5f1d0ec82be033c4a5ba9a3b2c704314a0c2f625f486a5134120b44ba3739','9aade8154c87a1a0'),
+    ('objective_trigger_ctor',0x61a1c8,340,'887f90bd4ffb2d0bfc85f770d1fd53801727739eb9295abe4bc4c226f6ef8b96','488b85c27959b8cb'),
+    ('objective_trigger_vtable_cell',0x1606798,4,'b7ac88e9c0f034ae1456c4b813a7291cbe0b4af682b29fdbf4f2f8d6f729fd25','506e4478c5f5a7fa'),
+    ('handle_table_toc_cell',0x15edf04,4,'3ea612d74c9a8b6cede9be794fd35e5618ab3abe169bb16e265f38fe133196c6','7d181477bd602297'),
+    ('handle_allocate',0x190c6c,96,'2751bf08da533e418587d3082c39c43dc984dbd5b1d4cd07dfc15c016d070bfd','1fecd4d3bd1729f8'))
 ALL=0xffffffff
 # Decoded element fields, IDs and flags only: (family or ALL, name, offset, width, evidence).
 FIELDS=(
@@ -40,7 +47,19 @@ FIELDS=(
     (13,'forward_spawn_handle',464,4,'forward spawn point handle, u16 index and u16 salt (objective_fsp_toggle)'),
     (39,'enabled',125,1,'spawn point enabled byte (spawn_point_active)'),
     (39,'spawn_type',132,4,'spawn type; 4..9 are entity-linked (spawn_point_active)'),
-    (39,'linked_handle',144,4,'gating vehicle/emplacement handle, u16 index and u16 salt (spawn_point_active)'))
+    (39,'linked_handle',144,4,'gating vehicle/emplacement handle, u16 index and u16 salt (spawn_point_active)'),
+    *((fam,f'position_{axis}',32+4*i,4,'GameObject position float bits (gameobject_position: vslot 19 loads the '
+       'vector at +32, not overridden by this family; gameobject_set_position stores it)')
+      for fam in (13,39,45) for i,axis in enumerate('xyz')))
+# Objective trigger objects are heap objects (224 bytes, factory at 0xdb478c), not pooled entities. Each objective
+# element is scanned for pointers to objects whose vtable is the ClientObjectiveTrigger one (cell 0x1606798),
+# directly (depth 0) or through one pointed-to buffer (depth 1), in offset order.
+TRIGGER_SCAN=dict(families=[13],vtables=[0x1567ce8],max_element_bytes=2048,deref_bytes=256,max_hits=64,
+    object_bytes=224,
+    # The global handle table (handle_lookup/handle_allocate): the word at 0x1680370 (TOC cell 0x15edf04) points to
+    # it; entry i (1..65535) is the u32 at base + 40 + 4*i, an object pointer when live (else a free-list index).
+    # Every live entry whose object has a scanned vtable is listed, in handle-index order.
+    handle_table_global=0x1680370,handle_entries_offset=40,max_handles=65535,max_objects=512)
 SETTLE_TYPES=(13,39,45,14)
 
 
@@ -56,6 +75,7 @@ def expected_profile():
             default_poll_ms=500,min_poll_ms=50,max_poll_ms=5000,min_raw_bytes=32,max_raw_bytes=512),
         guard_spans=[dict(name=n,address=a,length=l,sha256=s,fnv64=f) for n,a,l,s,f in SPANS],
         fields=[dict(family=None if fam==ALL else fam,name=n,offset=o,width=w,evidence=e) for fam,n,o,w,e in FIELDS],
+        trigger_scan=dict(TRIGGER_SCAN),
         spawn_selection=dict(message='CharacterSpawnSelection 0x022B u16',value='family 39 pool slot',
             evidence='spawn_selection: the u16 forms 0x27800000|slot and is checked against the family 39 bitmap'),
         semantics=dict(read_only=True,guest_writes=False,guest_calls=False,blocks_guest=False,
@@ -96,7 +116,13 @@ def guard_header(profile):
         'static constexpr CensusField census_fields[] = {']
     lines+=[f"    {{0x{(0xffffffff if f['family'] is None else f['family']):08x}u, {f['offset']}u, {f['width']}u, \"{f['name']}\"}},"
             for f in profile['fields']]
-    lines+=['};','']
+    lines+=['};']
+    t=profile['trigger_scan']
+    lines+=['static constexpr uint32_t census_trigger_vtables[] = {'+', '.join(f'0x{v:08x}u' for v in t['vtables'])+'};',
+        'static constexpr uint32_t census_trigger_families[] = {'+', '.join(f'{v}u' for v in t['families'])+'};',
+        f"static constexpr CensusTriggerScan census_trigger_scan = {{{t['max_element_bytes']}u, {t['deref_bytes']}u, "
+        f"{t['max_hits']}u, {t['object_bytes']}u, 0x{t['handle_table_global']:08x}u, {t['handle_entries_offset']}u, "
+        f"{t['max_handles']}u, {t['max_objects']}u}};",'']
     return '\n'.join(lines)
 
 
