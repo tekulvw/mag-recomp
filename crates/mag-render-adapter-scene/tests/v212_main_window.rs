@@ -548,6 +548,7 @@ fn build(
         target_index: 0,
         alpha_window_tail: [0; 3],
         budgets: MainBudgets::default(),
+        omit_unsupported_geometry: false,
     };
     let mut compiler = ProgramCompiler::new(RsxTranslator, true);
     let mut store = DeformationStore::new();
@@ -675,6 +676,7 @@ fn a_complete_window_reaches_the_packet_builder() {
         target_index: 0,
         alpha_window_tail: [0; 3],
         budgets: MainBudgets::default(),
+        omit_unsupported_geometry: false,
     };
     let window = main_window(&copy, &cohort, &IDENTITY, record, &inputs).unwrap();
     assert_eq!(*window.pass_layout, pass_layout::RETAIL_V212);
@@ -900,6 +902,7 @@ mod ffi {
             imports,
             items: 0,
             draws: 0,
+            omitted: Vec::new(),
             copied_bytes: 0,
             setup: None,
             inherited: Some(inherited()),

@@ -315,6 +315,14 @@ extern "C" uint32_t mag_render_adapter_v212_main_texture_declines(char* out, uin
     return sizeof list - 1;
 }
 extern "C" uint32_t mag_render_adapter_v212_main_reset_textures(void) { ++texture_resets; return 0; }
+/* The omission diagnostic, at link time: on, one packet that left two items out. */
+extern "C" uint32_t mag_render_adapter_v212_main_omitted(MagRenderV212OmittedStats* stats, char* out,
+                                                         uint32_t capacity) {
+    static const char list[] = "DirectGeometry:1,UnsupportedGeometry:1";
+    if (stats) *stats = MagRenderV212OmittedStats{1, 0, 1, 2};
+    if (out && capacity) std::snprintf(out, capacity, "%s", list);
+    return sizeof list - 1;
+}
 static std::vector<uint32_t> last_io;
 /* The surface resolver, at link time: only its identity and its userdata are checked here
  * (tests/test_render_main_targets.py runs it). */
@@ -1221,6 +1229,8 @@ class MainSubmission(unittest.TestCase):
         self.assertTrue(packet and all(line.startswith('[mag-render-main-') for line in lines))
         self.assertTrue(any('codes=28:1 reasons= last=28/0 items=6' in line for line in packet), packet)
         self.assertTrue(any('codes=28:1,32:1 reasons=7:1 last=32/7' in line for line in packet), packet)
+        self.assertTrue(all(line.endswith(' omit=1/1/2 omitted=DirectGeometry:1,UnsupportedGeometry:1')
+                            for line in packet), packet)
         surfaces = [line for line in lines if line.startswith('[mag-render-main-surfaces] ')]
         self.assertEqual(len(surfaces), len(packet))
         self.assertIn('[mag-render-main-surfaces] declines=11:2', surfaces)

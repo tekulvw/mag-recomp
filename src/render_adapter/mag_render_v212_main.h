@@ -35,6 +35,12 @@ struct MagRenderV212TextureStats {
     uint64_t version_hits, content_hits, decodes, snapshot_reads, version_reads, uncached, evictions, revocations;
     uint64_t entries, resident_bytes, declines;
 };
+/* The omission diagnostic (MAG_RENDER_MAIN_OMIT_UNSUPPORTED_GEOMETRY=1): whether it is on, the
+ * prepared packets that left an item out, and the items they left out. */
+struct MagRenderV212OmittedStats {
+    uint32_t enabled, reserved;
+    uint64_t packets, items;
+};
 /* code: 0 prepared (handle nonzero), else why not. packet_reason: the packet builder's reason
  * (from 1) when code is MAG_RENDER_V212_MAIN_PACKET_DECLINED. item and cohort_items: UINT32_MAX
  * when none or not reached. */
@@ -89,6 +95,10 @@ uint32_t mag_render_adapter_v212_main_texture_stats(MagRenderV212TextureStats* o
 /* Writes the texture declines so far as name:count,... (cut at a pair, NUL-terminated) into out
  * and returns the whole list's length. */
 uint32_t mag_render_adapter_v212_main_texture_declines(char* out, uint32_t capacity);
+/* Writes the omission diagnostic's state to a non-null stats, and the items left out of prepared
+ * packets so far as reason:count,... (cut at a pair, NUL-terminated) into out; returns the whole
+ * list's length. */
+uint32_t mag_render_adapter_v212_main_omitted(MagRenderV212OmittedStats* stats, char* out, uint32_t capacity);
 /* Drops every cached texture image (the session ended or latched); returns how many. */
 uint32_t mag_render_adapter_v212_main_reset_textures(void);
 /* Writes up to capacity methods of the boundary snapshot and returns how many there are. */
@@ -138,6 +148,7 @@ constexpr uint32_t MAG_RENDER_V212_SURFACE_REASONS = 21;
 
 static_assert(sizeof(MagRenderV212MainInput) == 120, "matches V212MainInput");
 static_assert(sizeof(MagRenderV212TextureStats) == 128, "matches V212TextureStats");
+static_assert(sizeof(MagRenderV212OmittedStats) == 24, "matches V212OmittedStats");
 static_assert(sizeof(MagRenderV212SurfaceKey) == 32, "matches SurfaceKey");
 static_assert(sizeof(MagRenderV212ResolvedSurface) == 32, "matches ResolvedSurface");
 static_assert(sizeof(MagRenderV212MainResult) == 48, "matches V212MainResult");

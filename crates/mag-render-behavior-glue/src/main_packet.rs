@@ -34,7 +34,11 @@
 //!   caller does, through [`MainTargets::item_textures`];
 //! - a sampled unit without an image, with a depth-classified request, with a packet image format
 //!   outside the planner's list, or with controls the planner or the native sampler refuses;
-//! - direct geometry, group-3 wind and any other deformation this module does not run;
+//! - direct geometry, group-3 wind and any other deformation this module does not run
+//!   ([`geometry_support`]). Under the lab diagnostic [`MainWindow::omit_unsupported_geometry`]
+//!   such an item is left out instead: its state effects apply, it adds no draw, and the packet
+//!   declares it as an unresolved item ([`MainPacket::omitted`]; `scene-plan.md`, "Omitted
+//!   items");
 //! - every refusal of a behaviour reader, of a deformation's admission or of the deformation;
 //! - draws the packet cannot express: empty vertex or index ranges, or a vertex stride outside
 //!   4..=2048 bytes.
@@ -378,6 +382,27 @@ pub struct MainWindow<'a> {
     /// routes to it: the lab-only retail 2.12 window does. Otherwise the event declines
     /// ([`MainDeclineReason::UnsupportedProducerEvent`]), as for the other producers.
     pub run_lighting: bool,
+    /// Lab diagnostic, off by default: an item whose geometry this builder cannot produce
+    /// (direct geometry, or a group and geometry source without a preparation here; see
+    /// [`geometry_support`]) is left out of the packet instead of declining the window. Its state
+    /// effects still apply, so the items after it plan as they would; it adds no draw, and the
+    /// packet declares it as an unresolved item ([`OBLIGATION_OMITTED_GEOMETRY`]). The packet
+    /// then draws an incomplete Main (`scene-plan.md`, "Omitted items").
+    pub omit_unsupported_geometry: bool,
+}
+
+/// The unresolved obligation an omitted item carries in the packet (`scene-plan.md`, "Omitted
+/// items"): its geometry was not produced.
+pub const OBLIGATION_OMITTED_GEOMETRY: u64 = 1 << 32;
+
+/// An item left out of the packet under [`MainWindow::omit_unsupported_geometry`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OmittedItem {
+    /// The cohort item.
+    pub item: usize,
+    /// The decline it would have caused: [`MainDeclineReason::DirectGeometry`] or
+    /// [`MainDeclineReason::UnsupportedGeometry`].
+    pub reason: MainDeclineReason,
 }
 
 // --- Outputs ----------------------------------------------------------------------------------
@@ -393,6 +418,8 @@ pub struct MainPacket {
     pub last_group: i32,
     /// The mapped viewport of the Main passes.
     pub main_viewport: NativeViewport,
+    /// The items left out under [`MainWindow::omit_unsupported_geometry`], in plan order.
+    pub omitted: Vec<OmittedItem>,
 }
 
 impl fmt::Debug for MainPacket {
@@ -402,6 +429,7 @@ impl fmt::Debug for MainPacket {
             .field("items", &self.builder.items.len())
             .field("stats", &self.stats)
             .field("last_group", &self.last_group)
+            .field("omitted", &self.omitted.len())
             .finish_non_exhaustive()
     }
 }
@@ -995,6 +1023,8 @@ struct Frame<'w, 'c, T: ProgramTranslator> {
     /// Set when the lighting producer ran (`main-lighting.md`, "Outputs"); the fog producer
     /// reads it.
     lighting_ran: bool,
+    /// Items left out under [`MainWindow::omit_unsupported_geometry`].
+    omitted: Vec<OmittedItem>,
 }
 
 // --- Entry point ------------------------------------------------------------------------------
@@ -1176,6 +1206,7 @@ pub fn build_main_packet<T: ProgramTranslator>(
         producer_bindings: None,
         derived_images: Vec::new(),
         lighting_ran: false,
+        omitted: Vec::new(),
     };
 
     let mut assembler = PacketAssembler::<OwnedDraw>::new();
@@ -1292,6 +1323,7 @@ pub fn build_main_packet<T: ProgramTranslator>(
         stats,
         last_group,
         main_viewport: frame.main_viewport,
+        omitted: frame.omitted,
     })
 }
 
@@ -2272,15 +2304,16 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
         let used = program_usage(&source.microcode)
             .or_decline(R::Programs)?
             .sampled_units;
-        // Geometry (`geometry-streams.md`) from the source the dispatch chose.
+        // Geometry (`geometry-streams.md`) from the source the dispatch chose. Under the omission
+        // diagnostic, geometry this builder cannot produce is found after the item's state
+        // effects, below, and the item is left out there.
+        let omit = self.window.omit_unsupported_geometry;
         let (first, palette_base) = match source.geometry {
             GeometrySource::GroupZero { first } | GeometrySource::Static { first } => (first, 0),
             GeometrySource::Skinned { first, palette } => (first, palette),
-            GeometrySource::Direct { instanced } => {
-                return Err(MainDecline::new(
-                    R::DirectGeometry,
-                    format!("direct draw (instanced: {instanced})"),
-                ));
+            GeometrySource::Direct { .. } if omit => (0, 0),
+            GeometrySource::Direct { .. } => {
+                return geometry_support(group, source.geometry);
             }
         };
         let (technique, static_rows) = self.technique(source)?;
@@ -2385,6 +2418,19 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
                 Attribute6Source::None
             }
         };
+        // The omission diagnostic (`scene-plan.md`, "Omitted items"): the item's state effects
+        // above stand, as they do in the guest's stream; its draw-only work below (sampled units,
+        // shader controls, raster state, programs, geometry) is not done.
+        if omit && let Err(decline) = geometry_support(group, source.geometry) {
+            assembler
+                .omit_last_item(OBLIGATION_OMITTED_GEOMETRY)
+                .or_decline(R::Packet)?;
+            self.omitted.push(OmittedItem {
+                item,
+                reason: decline.reason,
+            });
+            return Ok(());
+        }
         if used != 0 && self.units_unknown {
             return Err(MainDecline::new(
                 R::TexturedMaterial,
@@ -2845,16 +2891,33 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
                 };
                 Ok(Some(self.store.prepare(key, || skinned(&inputs, budget))))
             }
-            (0 | 3 | 4 | 11, other) => Err(MainDecline::new(
-                R::UnsupportedGeometry,
-                format!("group {} with {other:?}", d.group),
-            )),
-            (_, GeometrySource::Static { .. }) => Ok(None),
-            (group, other) => Err(MainDecline::new(
-                R::UnsupportedGeometry,
-                format!("group {group} with {other:?}"),
-            )),
+            (group, geometry) => geometry_support(group, geometry).map(|()| None),
         }
+    }
+}
+
+/// Whether this builder can produce the geometry of an item of `group` with `geometry`: static
+/// geometry of a group without a deformation, group 0 with its instance source, group 4 static
+/// (ripple) and group 11 skinned. Anything else declines with [`MainDeclineReason::DirectGeometry`]
+/// or [`MainDeclineReason::UnsupportedGeometry`], or is left out under
+/// [`MainWindow::omit_unsupported_geometry`].
+pub fn geometry_support(group: u32, geometry: GeometrySource) -> Result<(), MainDecline> {
+    match (group, geometry) {
+        (_, GeometrySource::Direct { instanced }) => Err(MainDecline::new(
+            R::DirectGeometry,
+            format!("direct draw (instanced: {instanced})"),
+        )),
+        (0, GeometrySource::GroupZero { .. })
+        | (4, GeometrySource::Static { .. })
+        | (11, GeometrySource::Skinned { .. }) => Ok(()),
+        (0 | 3 | 4 | 11, _)
+        | (_, GeometrySource::GroupZero { .. } | GeometrySource::Skinned { .. }) => {
+            Err(MainDecline::new(
+                R::UnsupportedGeometry,
+                format!("group {group} with {geometry:?}"),
+            ))
+        }
+        (_, GeometrySource::Static { .. }) => Ok(()),
     }
 }
 

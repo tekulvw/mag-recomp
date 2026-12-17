@@ -407,6 +407,7 @@ With the seam trace, each counter line is followed by a `[mag-render-main-packet
 | `boundary_compare=same/changed/unreadable` | each read against the previous one of its VM: how often a prediction would have held |
 | `predictions=given/missing` | preparations given a predicted inherited state, and those with none yet |
 | `inherited=mismatch/unreadable` | packets whose boundary did not confirm the prediction, or could not be read; each declined |
+| `omit=enabled/packets/items`, `omitted=reason:count,…` | the omission diagnostic ("Omitting unsupported geometry"): 1 when `MAG_RENDER_MAIN_OMIT_UNSUPPORTED_GEOMETRY=1`, the prepared packets that left items out, the items they left out, and those items by the decline each would have caused (`DirectGeometry`, `UnsupportedGeometry`); the line's last two fields |
 
 Each window decline (code 16 and up) also prints, with or without the seam trace, a
 `[mag-render-main-decline] code=<code> count=<n> job=… user=… commands=<address>/<count>/<bytes> <detail>`
@@ -592,6 +593,19 @@ arm C then stays prepare-only, as before. The packet counter line ends with
 `arrival=armed/arm_refused/taken/take_refused/unarmed/disarmed/last_status`, then `abi5=`, the commits
 whose packet came as ABI5.
 
+**Omitting unsupported geometry** is a lab diagnostic, `MAG_RENDER_MAIN_OMIT_UNSUPPORTED_GEOMETRY=1`
+(no build sets it; read once per process). With it, an item whose geometry the packet cannot
+produce, direct geometry (packet reason 23 `DirectGeometry`) or a group and geometry source without
+a preparation in the packet (reason 24 `UnsupportedGeometry`, such as group 3 before the packet runs
+wind), is left out of the packet instead of declining the window. Everything else is unchanged: the
+item's state effects still apply, so the items after it plan as they would
+([behavior/scene-plan.md](behavior/scene-plan.md#omitted-items)); every other decline still
+declines; and the packet declares the item as an unresolved one, so the native receipt counts it in
+`omitted_items`. A window that then commits draws **an incomplete Main**: the left-out items are
+missing from the frame, and the original's depth pre-pass still has them. It exists only to see a
+committed Main past the items the packet cannot draw yet; never use it for a parity or performance
+judgement. The packet line's `omit=` and `omitted=` count what it left out.
+
 The older reserved order (`MAG_RENDER_VULKAN_RESERVED_COMMIT=1`) is unchanged. It holds from the
 reservation on the PPU thread until the arrival, the hold PC arm B4 deadlocked on, so do not use it
 for arm C. The arrival order takes precedence when both are set. Without either switch, arm C on
@@ -636,6 +650,7 @@ Four runs, each a Training session of a few minutes, then the same in 256-bot Do
 | A, decision only | arm A | as 0, plus `MAG_RENDER_MAIN_CUTOVER=1` | `compiled_out` about once per update, every other decline near 0; the game as before |
 | B, empty Main | arm B | as A, plus `MAG_RENDER_MAIN_CUTOVER_ARM=<file>` created in-world | `unarmed` until the file exists, then `owned` about once per update, `jobs_returned` and `local` equal to it, `reserve=0`; no Main pass on screen; no hang |
 | C, with packet | arm C | as B (prepare-only on Vulkan: `MAG_RENDER_MAIN_ARRIVAL_COMMIT` and `MAG_RENDER_VULKAN_RESERVED_COMMIT` unset) | as B, and a `[mag-render-main-packet]` line after each counter line. Expected now: `sort=` mostly `confirmed`; `prepared=0`; `codes` at 30 (`InheritedStateUnavailable`) on the first owned update of a VM and mostly at 32 (`Packet`, packet reason 8 `UnsupportedProducerEvent` with `Group13 … in the finish routes to Fog`: the window reads an enabled producer-generation flag, runs the stencil mask and the lighting producer, prepares its items and stops at the finish's fog event, "The producers the builder does not run"; reason 10 `Producer` instead is the stencil mask or lighting declining, whose detail names the input (items 27–31 below, and the ladder in "Not established: named declines"), reason 27 `Programs` lighting's programs refused by the translator, reason 30 `Packet` a colour-target selector other than 1, reason 1 `ProducerInputs` a renderer or selection read that failed, reason 7 `Target` a surface finding, see `[mag-render-main-surfaces]`, and reasons 5 and 13 to 29 an item's sources, textures, geometry or programs) after it, each after a full cohort copy, and at 27 (`SortUnconfirmed`) for each update whose sort was not confirmed; another packet reason, or code 33, is a finding about the pass record ("The pass record") or a specification to re-verify; `items` the cohort size; `commits=0`. Any code from 16 to 26, or 28, is a finding about the cohort or setup inputs ("Assumptions a PC run could overturn"). `boundary` should count one read per owned update with no failures, and `boundary_compare` how often the state at Main's boundary repeats. `[mag-render-main-textures]`: `windows` near the owned count, `maps` equal to it on the local side (a smaller local count means the runtime served no local memory), and now that windows reach their items, `uploaded` rising and cache hits on the later windows, with any `declines` named. `[mag-render-main-surfaces]` now also counts the shadow map's depth key (location, offset and pitch of `PARAMS+0x1530`'s descriptor, format 2): an `Absent` count there with reason 10 `unit 1: no image for the depth plane` is item 28. `inherited=mismatch` now also counts a colour-target selector that changed between the prediction and the boundary |
+| C, omitting unsupported geometry | arm C | as C, arrival commit, plus `MAG_RENDER_MAIN_OMIT_UNSUPPORTED_GEOMETRY=1` | as C, arrival commit, with the windows that declined at an item's geometry (packet reasons 23 and 24) prepared and committed instead: `omit=1/<packets>/<items>` with `<packets>` near `prepared`, and `omitted=` by reason. Training has about 711 group-3 items per Main run, so `items` should grow by about that much per prepared packet while the packet has no group-3 wind; any reason other than `DirectGeometry` and `UnsupportedGeometry` there is a defect. The committed Main is missing those items (wind-swayed foliage and the like) and nothing else; the next decline, if any, is the one after the items in "Not established: named declines" |
 | C, arrival commit (Vulkan) | arm C | as C, plus `MAG_RENDER_MAIN_ARRIVAL_COMMIT=1` | the native device's `arrival queue order on` line, then as C. While windows stop at the finish's fog event (`prepared=0`) nothing is reserved or armed: `arrival=0/0/0/0/0/0/0`. Once windows prepare packets: `arrival` armed and taken near `prepared`, `commits` equal to taken, no `hold expired` or `reserved batch not submitted` line, and no hang |
 
 Collect from each run:
@@ -1224,7 +1239,11 @@ identities"). The ladder from there, each step reached only once the one before 
    without a selector hit at the Main pass's opening. The selector is the prediction's now, and
    anything but colour target A still declines there;
 5. the items, with their textures uploaded; a texture that cannot be uploaded is reason 17, named
-   in `[mag-render-main-textures]`;
+   in `[mag-render-main-textures]`. An item whose geometry the packet cannot produce declines with
+   reason 23 `DirectGeometry` or 24 `UnsupportedGeometry` (`group <g> with <source>`); group 3
+   (wind, about 711 items in a Training Main run) is the expected first of these. With
+   `MAG_RENDER_MAIN_OMIT_UNSUPPORTED_GEOMETRY=1` those items are left out instead ("Omitting
+   unsupported geometry"), and the window goes on to the next step;
 6. reason 8 `UnsupportedProducerEvent` (`Group13 … in the finish routes to Fog`): the finish's
    producers, with the flag enabled. A group-13 or group-15 event that items reach during the walk
    declines the same way (without "in the finish"). **This is the next decline of a real 2.12

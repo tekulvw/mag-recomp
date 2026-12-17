@@ -53,6 +53,12 @@
 //! [`mag_render_adapter_v212_main_reset_textures`]. Native residency keys stay off: each packet
 //! carries its images' bytes.
 //!
+//! Lab diagnostic: with `MAG_RENDER_MAIN_OMIT_UNSUPPORTED_GEOMETRY=1` (read once; nothing sets
+//! it) the window leaves items whose geometry the builder cannot produce out of the packet
+//! instead of declining ([`V212FrameInputs::omit_unsupported_geometry`]), so a committed Main
+//! draws without them. [`mag_render_adapter_v212_main_omitted`] reports the switch and the items
+//! left out of prepared packets, by reason.
+//!
 //! [`mag_render_adapter_v212_inherited_same`] compares two observed boundary states the same way
 //! [`mag_render_adapter_v212_main_verify`] does, so the host can count how often the prediction
 //! would have held before any packet is prepared.
@@ -392,6 +398,74 @@ fn bump(value: &mut u64, by: u64) {
     *value = value.saturating_add(by);
 }
 
+/// The switch of the omission diagnostic: `MAG_RENDER_MAIN_OMIT_UNSUPPORTED_GEOMETRY=1`, read
+/// once.
+pub fn omit_unsupported_geometry() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var_os("MAG_RENDER_MAIN_OMIT_UNSUPPORTED_GEOMETRY").is_some_and(|v| v == "1")
+    })
+}
+
+/// Items left out of prepared packets under the omission diagnostic, since the process started.
+#[derive(Default)]
+struct OmissionCounters {
+    /// Prepared packets that left at least one item out.
+    packets: u64,
+    items: u64,
+    /// Items by the decline they would have caused (`MainDeclineReason`'s name).
+    reasons: BTreeMap<String, u64>,
+}
+
+/// The omission counters. No other lock is taken while they are held.
+fn omission_counters() -> MutexGuard<'static, OmissionCounters> {
+    static COUNTERS: OnceLock<Mutex<OmissionCounters>> = OnceLock::new();
+    COUNTERS
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The omission diagnostic's state ([`mag_render_adapter_v212_main_omitted`]).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct V212OmittedStats {
+    /// 1 when `MAG_RENDER_MAIN_OMIT_UNSUPPORTED_GEOMETRY=1`.
+    pub enabled: u32,
+    pub reserved: u32,
+    /// Prepared packets that left at least one item out.
+    pub packets: u64,
+    /// Items left out of prepared packets.
+    pub items: u64,
+}
+
+/// Writes `pairs` joined by commas to `out`: at most `capacity − 1` bytes, cut at a pair
+/// boundary, then a NUL. Returns the length of the whole list, without its NUL.
+///
+/// # Safety
+///
+/// `out` is null or writable for `capacity` bytes.
+unsafe fn write_pairs(pairs: &[String], out: *mut c_char, capacity: u32) -> u32 {
+    let list = pairs.join(",");
+    if !out.is_null() && capacity != 0 {
+        let room = capacity as usize - 1;
+        let mut used = 0;
+        for pair in pairs {
+            let next = used + usize::from(used != 0) + pair.len();
+            if next > room {
+                break;
+            }
+            used = next;
+        }
+        // SAFETY: `used < capacity`, and a non-null `out` is writable for `capacity` bytes.
+        unsafe {
+            std::ptr::copy_nonoverlapping(list.as_ptr(), out.cast::<u8>(), used);
+            out.add(used).write(0);
+        }
+    }
+    u32::try_from(list.len()).unwrap_or(u32::MAX)
+}
+
 /// The counted name of a texture decline: the wrapper's own reasons, or the upload's
 /// (`texture_upload::decline_name`).
 pub fn texture_decline_name(reason: &TextureUploadDeclineReason) -> &'static str {
@@ -524,6 +598,7 @@ fn prepare(
         target_index: 0,
         alpha_window_tail: [0; 3],
         budgets: MainBudgets::default(),
+        omit_unsupported_geometry: omit_unsupported_geometry(),
     };
     let (built, window) = {
         let mut session = session();
@@ -582,6 +657,20 @@ fn prepare(
     }
     match built {
         Ok(packet) => {
+            if !packet.omitted.is_empty() {
+                let mut counters = omission_counters();
+                bump(&mut counters.packets, 1);
+                bump(&mut counters.items, packet.omitted.len() as u64);
+                for omitted in &packet.omitted {
+                    bump(
+                        counters
+                            .reasons
+                            .entry(format!("{:?}", omitted.reason))
+                            .or_default(),
+                        1,
+                    );
+                }
+            }
             result.cohort_items = u32::try_from(packet.items).unwrap_or(u32::MAX - 1);
             result.imports = packet.imports.len() as u32;
             result.draws = packet.draws;
@@ -918,24 +1007,48 @@ pub unsafe extern "C" fn mag_render_adapter_v212_main_texture_declines(
         .iter()
         .map(|(name, count)| format!("{name}:{count}"))
         .collect();
-    let list = pairs.join(",");
-    if !out.is_null() && capacity != 0 {
-        let room = capacity as usize - 1;
-        let mut used = 0;
-        for pair in &pairs {
-            let next = used + usize::from(used != 0) + pair.len();
-            if next > room {
-                break;
-            }
-            used = next;
-        }
-        // SAFETY: `used < capacity`, and a non-null `out` is writable for `capacity` bytes.
-        unsafe {
-            std::ptr::copy_nonoverlapping(list.as_ptr(), out.cast::<u8>(), used);
-            out.add(used).write(0);
-        }
+    // SAFETY: `out` is null or writable for `capacity` bytes, per this function's contract.
+    unsafe { write_pairs(&pairs, out, capacity) }
+}
+
+/// Writes the omission diagnostic's state ([`V212OmittedStats`]) to a non-null `stats`, and the
+/// items left out of prepared packets so far as `reason:count` pairs joined by commas, in name
+/// order, to `out`: at most `capacity − 1` bytes, cut at a pair boundary, then a NUL. Returns the
+/// length of the whole list, without its NUL.
+///
+/// # Safety
+///
+/// `stats` is null or points to a writable [`V212OmittedStats`]; `out` is null or writable for
+/// `capacity` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mag_render_adapter_v212_main_omitted(
+    stats: *mut V212OmittedStats,
+    out: *mut c_char,
+    capacity: u32,
+) -> u32 {
+    let (counts, pairs) = {
+        let c = omission_counters();
+        let pairs: Vec<String> = c
+            .reasons
+            .iter()
+            .map(|(name, count)| format!("{name}:{count}"))
+            .collect();
+        (
+            V212OmittedStats {
+                enabled: u32::from(omit_unsupported_geometry()),
+                reserved: 0,
+                packets: c.packets,
+                items: c.items,
+            },
+            pairs,
+        )
+    };
+    if !stats.is_null() {
+        // SAFETY: a non-null `stats` is writable, per this function's contract.
+        unsafe { stats.write(counts) };
     }
-    u32::try_from(list.len()).unwrap_or(u32::MAX)
+    // SAFETY: `out` is null or writable for `capacity` bytes, per this function's contract.
+    unsafe { write_pairs(&pairs, out, capacity) }
 }
 
 /// Drops every cached texture image and forgets their VM: the host calls it when its Main
@@ -1125,6 +1238,44 @@ mod tests {
         enter_vm(&mut cache, &mut vm, 8);
         let stats = cache.stats();
         assert_eq!((stats.entries, stats.revocations, vm), (0, 1, 8));
+    }
+
+    #[test]
+    fn the_omission_report_is_off_and_empty_by_default() {
+        // Nothing sets the switch in the test environment, and no packet omitted an item.
+        let mut stats = V212OmittedStats {
+            enabled: 7,
+            ..Default::default()
+        };
+        let mut out = [0x55 as c_char; 8];
+        // SAFETY: both point to writable storage of the stated size.
+        let length =
+            unsafe { mag_render_adapter_v212_main_omitted(&mut stats, out.as_mut_ptr(), 8) };
+        assert_eq!(length, 0);
+        assert_eq!(out[0], 0);
+        assert_eq!(stats, V212OmittedStats::default());
+        // SAFETY: null pointers are accepted.
+        assert_eq!(
+            unsafe {
+                mag_render_adapter_v212_main_omitted(std::ptr::null_mut(), std::ptr::null_mut(), 0)
+            },
+            0
+        );
+        // Pairs are cut at a pair boundary.
+        let pairs = [
+            "DirectGeometry:2".to_owned(),
+            "UnsupportedGeometry:711".to_owned(),
+        ];
+        let mut out = [0 as c_char; 20];
+        // SAFETY: `out` is writable for 20 bytes.
+        let length = unsafe { write_pairs(&pairs, out.as_mut_ptr(), 20) };
+        assert_eq!(length, 40);
+        let written: Vec<u8> = out
+            .iter()
+            .take_while(|&&c| c != 0)
+            .map(|&c| c as u8)
+            .collect();
+        assert_eq!(written, b"DirectGeometry:2");
     }
 
     #[test]

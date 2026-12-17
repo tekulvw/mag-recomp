@@ -852,6 +852,7 @@ fn inputs(map: &FixedAddressMap) -> V212FrameInputs<'_> {
         target_index: 0,
         alpha_window_tail: [0; 3],
         budgets: MainBudgets::default(),
+        omit_unsupported_geometry: false,
     }
 }
 
