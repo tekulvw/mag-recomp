@@ -18,6 +18,7 @@
 //! | [`group_twelve`] | `main-group-twelve.md` |
 //! | [`fog_values`] | `main-fog-values.md` (the specified parts) |
 //! | [`fog`] | `main-fog.md` |
+//! | [`fog_bank`] | `main-fog-values.md`, "Prepared rows on retail 2.12" |
 //! | [`producer`] | shared full-screen producer pieces |
 //! | [`normals`] | `geometry-normals.md` |
 //! | [`geometry_streams`] | `geometry-streams.md` |
@@ -53,6 +54,7 @@ pub mod downsample;
 pub mod effects;
 pub mod finish;
 pub mod fog;
+pub mod fog_bank;
 pub mod fog_values;
 pub mod fragment_builtins;
 pub mod geometry_streams;

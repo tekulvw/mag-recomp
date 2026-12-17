@@ -759,7 +759,7 @@ fn window_with<'a>(
         alpha_window_tail: [0; 3],
         budgets: MainBudgets::default(),
         // The v1.0 window declines at the lighting producer.
-        run_lighting: false,
+        producers: Default::default(),
     }
 }
 

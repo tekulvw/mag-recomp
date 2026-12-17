@@ -82,10 +82,9 @@ Steps run in this order. "Stop" means the producer ends with no further effects.
       is the intended fog behaviour: it reads the scene colour and writes the fogged colour back.
       A native draw must never sample its own colour attachment. Draw 0 must instead sample a
       snapshot of the current surface's colour taken after all earlier work and immediately before
-      draw 0. Draw 1 writes a different surface, so it samples the current surface's colour as it is
-      after draw 0, through an ordinary view. An implementation that cannot take the snapshot must
-      decline. That decline is the current state of the adapter, so today every fog program that
-      samples unit 0 declines.
+      draw 0 ([colour-snapshot.md](colour-snapshot.md)). Draw 1 writes a different surface, so it
+      samples the current surface's colour as it is after draw 0, through an ordinary view. An
+      implementation that cannot take the snapshot must decline.
     - Fragment constants are the fog fragment rows. Geometry is the full-screen triangle of
       [main-lighting.md](main-lighting.md).
 13. **After the draws.** Depth-bounds test off, then the stencil footer. The current values of
@@ -93,6 +92,44 @@ Steps run in this order. "Stop" means the producer ends with no further effects.
 14. **Restore.** The current surface becomes `select(i, 1)`, with its source viewport.
 
 The **stencil footer** turns two-sided stencil off and the stencil test off.
+
+### In a packet
+
+How the producer's outputs become packet work, by the common producer draw contract
+([main-effects.md](main-effects.md)), as for lighting ([main-lighting.md](main-lighting.md), "In a
+packet"):
+
+- **Programs.** The fog vertex program's static constant rows, then vertex rows 0 and 1, are
+  written into the carried vertex constant bank before compilation and stay there. The selected
+  fragment program's rows are written by logical slot of its relocation directory. The shader
+  controls use each draw's state, units 0 and 1 as the producer sets them (the others as carried),
+  the units the program samples, and the draw target's sample grid and colour format.
+- **Passes.** Each draw is one pass with one producer item, attaching the bound images of its
+  target record (colour, depth and stencil when it has them, each loaded). The pass's viewport is
+  the draw's.
+- **Textures.** Unit 1 binds the image of the lighting source's provenance: the derived image
+  lighting's step made when lighting sampled it, or a step made now ([depth-as-colour.md](depth-as-colour.md)).
+  Unit 0 binds the current surface's bound colour image. For a draw whose target is that surface,
+  unit 0 binds a colour snapshot taken just before the draw's pass instead
+  ([colour-snapshot.md](colour-snapshot.md)); draw 1 targets another surface and samples the bound
+  image after draw 0.
+- **Afterwards** the carried state is the state after the producer: units 0 and 1 keep fog's words
+  with no image associated, attributes 0 and 8 hold vertex 2, and the current surface is
+  `select(i, 1)` with its source viewport.
+
+### Retail 2.12
+
+The lab-only 2.12 window runs this producer with 2.12's input locations
+([../retail-v2.12.md](../retail-v2.12.md), "Producer inputs"): the camera through `TOC+0x23E4`,
+the programs at the same registry indices. Its prepared rows are recovered from the group-13 setup
+bank, and the values it computes are checked against that bank
+([main-fog-values.md](main-fog-values.md), "Prepared rows on retail 2.12"). The behaviour is
+otherwise assumed to be v1.0's. A Training capture of the bank (eight updates) agrees with this
+document on every point it can show: one draw with bank zero disabled, unit 1 bound to the
+`+0x3140` source with nearest filtering, unit 0 to the current surface's
+descriptor with gamma decode while the sRGB byte is set, the depth-bounds test on with an upper
+bound of `FTOP`, the full-screen triangle, then the restore of `select(i, 1)`. The retail v1.0 window
+still declines at this producer.
 
 ## Edge cases and errors
 

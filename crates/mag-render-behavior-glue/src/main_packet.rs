@@ -11,10 +11,14 @@
 //! - the initial stencil-mask producer, the group-12 texture setup, water rows, group
 //!   transitions and the finish (`main-effects.md`, `main-group-twelve.md`,
 //!   `main-group-transitions.md`, `main-finish.md`);
-//! - the lighting producer, when the window asks for it ([`MainWindow::run_lighting`], the
+//! - the lighting producer, when the window asks for it ([`WindowProducers::lighting`], the
 //!   lab-only retail 2.12 window): its producer texture bindings, an ABI5 depth-colour step for
 //!   each depth-classified texture it samples, and its one or two passes (`main-lighting.md`, "In
 //!   a packet"; `main-producer-inputs.md`, "Producer texture bindings"; `depth-as-colour.md`);
+//! - the fog producer, when the window names where its prepared rows come from
+//!   ([`WindowProducers::fog`]; the 2.12 window recovers them from the group-13 setup bank): its
+//!   one or two passes, a colour snapshot for a draw that samples the surface it writes, and the
+//!   restore of the current surface (`main-fog.md`, "In a packet"; `colour-snapshot.md`);
 //! - prepared items of every group, with static, group-0 (`group-zero-deformation.md`), group-4
 //!   (`noninstanced-deformation.md`) and group-11 (`skinning-deformation.md`) geometry, one draw
 //!   per partition;
@@ -24,8 +28,8 @@
 //!   the packet de-duplicates views and samplers.
 //!
 //! Declined:
-//! - the fog, quincunx and downsample producers, the lighting producer when the window does not
-//!   ask for it, and update-only observation. Their events are validated against the setup
+//! - the quincunx and downsample producers, the lighting and fog producers when the window does
+//!   not ask for them, and update-only observation. Their events are validated against the setup
 //!   references and the generation guard first, so a disabled flag makes them no-ops
 //!   (`main-effects.md`, "Producer events");
 //! - an item that samples a texture unit when the caller supplied no texture sources for it or
@@ -74,6 +78,11 @@ use mag_render_behavior::effects::{
     self, LoadOp, ModuleConstants, Routed, SurfaceBinding, consistent_binding,
 };
 use mag_render_behavior::finish::{CarriedState, FinishSources, finish};
+use mag_render_behavior::fog::{CurrentSurface, FogProducerInputs, run_fog};
+use mag_render_behavior::fog_bank::{FogProgram, check_against_bank, recover_fog_rows};
+use mag_render_behavior::fog_values::{
+    FogValueInputs, PreparedFogRows, acquire_fog_camera_with_layout, fog_values,
+};
 use mag_render_behavior::fragment_builtins::builtin_rows;
 use mag_render_behavior::geometry_streams::{
     Lookup, PartitionGeometry, PartitionRecord, PartitionStreams, StreamBases, decode_partition,
@@ -84,7 +93,7 @@ use mag_render_behavior::group_zero::{
     GroupZeroAdmission, GroupZeroInputs, admit_group_zero, read_colour_pool, read_instance_rows,
     required_pool_length,
 };
-use mag_render_behavior::guest::GuestMemory;
+use mag_render_behavior::guest::{GuestMemory, SourceError};
 use mag_render_behavior::lighting::run_lighting;
 use mag_render_behavior::material_sources::{
     GeometrySource, ItemSources, PassSources, item_sources,
@@ -112,19 +121,22 @@ use mag_render_behavior::program_compilation::{
 use mag_render_behavior::raster::{
     BlendConstant, KNOWN_ALL, RasterDrawInputs, Topology, translate,
 };
-use mag_render_behavior::rsx_location::RsxAddressMap;
+use mag_render_behavior::rsx_location::{RsxAddressMap, read_rsx_location};
 use mag_render_behavior::scene_plan::{
     self, Attribute6Source, BindingPayload, CpuImage, CpuImageError, DrawImage, ImageFormat,
     MainPlanStats, PacketContext, PacketImage, PacketImageBinding, PlanError, PlanStep,
     ProducerEvent, Selection, SetupReferences, SourceIdentity, TextureBindingRequest, UnitState,
     attribute6_view, bind, bind_packet_image, check_association, draw_textures, traverse,
 };
-use mag_render_behavior::setup::{MainSetupRecord, PipelineState};
+use mag_render_behavior::setup::{
+    MAIN_BANK_BRANCH_BUDGET, MAIN_BANK_WORD_BUDGET, MainSetupRecord, PipelineState, copy_setup_bank,
+};
 use mag_render_behavior::skinning::{SkinningAdmission, SkinningInputs, admit_skinning};
 use mag_render_behavior::surfaces::{
     BindingSource, DepthPlaneKind, DepthSource, NativeViewport, ProducerBindingPlan,
-    ProducerTextureRequest, SelectedSurface, SurfaceRecord, ViewportConstants, lighting_requests,
-    map_viewport, plan_producer_bindings, select, source_viewport, table_position,
+    ProducerTextureRequest, SelectedSurface, SourceViewport, SurfaceRecord, ViewportConstants,
+    lighting_requests, map_viewport, plan_producer_bindings, select, source_viewport,
+    table_position,
 };
 use mag_render_behavior::texture::{
     DecodedUnit, TextureUnitRecord, decode, native_sampler, view_parameters,
@@ -374,10 +386,30 @@ pub struct MainWindow<'a> {
     /// Words 1..3 of the fragment alpha constant (`scene-plan.md`, "Plan inputs").
     pub alpha_window_tail: [u32; 3],
     pub budgets: MainBudgets,
-    /// Whether the builder runs the lighting producer (`main-lighting.md`) when initial slot 1
-    /// routes to it: the lab-only retail 2.12 window does. Otherwise the event declines
-    /// ([`MainDeclineReason::UnsupportedProducerEvent`]), as for the other producers.
-    pub run_lighting: bool,
+    /// The producers the builder runs for this window; every other routed producer event
+    /// declines ([`MainDeclineReason::UnsupportedProducerEvent`]).
+    pub producers: WindowProducers,
+}
+
+/// The producers a window runs beyond the stencil mask and the group-12 setup.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WindowProducers {
+    /// The lighting producer (`main-lighting.md`) at initial slot 1: the lab-only retail 2.12
+    /// window runs it.
+    pub lighting: bool,
+    /// The fog producer (`main-fog.md`) at the group-13 event, with the source of its prepared
+    /// rows (`main-fog-values.md`). `None`: the event declines.
+    pub fog: Option<FogRowSource>,
+}
+
+/// Where the fog producer's prepared rows come from (`main-fog-values.md`, "Prepared rows").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FogRowSource {
+    /// Rows the caller observed.
+    Supplied(PreparedFogRows),
+    /// The group-13 setup bank the window's I/O map reaches, with the computed values checked
+    /// against it (`main-fog-values.md`, "Prepared rows on retail 2.12").
+    GroupThirteenBank,
 }
 
 // --- Outputs ----------------------------------------------------------------------------------
@@ -772,6 +804,8 @@ struct PreparedResources {
     /// `(source address, descriptor, image)`: provenance-exact images.
     images: Vec<(u32, [u32; 8], ImageInfo)>,
     targets: Vec<(u32, TargetInfo)>,
+    /// The current surface and the stand-in for its colour snapshot.
+    snapshot: Option<(u32, ImageInfo)>,
 }
 
 impl ProducerResources for PreparedResources {
@@ -787,6 +821,12 @@ impl ProducerResources for PreparedResources {
             .iter()
             .find(|(address, _)| *address == record_address)
             .map(|(_, target)| *target)
+    }
+
+    fn colour_snapshot(&self, record_address: u32) -> Option<ImageInfo> {
+        self.snapshot
+            .filter(|(address, _)| *address == record_address)
+            .map(|(_, image)| image)
     }
 }
 
@@ -973,8 +1013,10 @@ struct Frame<'w, 'c, T: ProgramTranslator> {
     finish_sources: FinishSources,
     bindings: Vec<SurfaceBinding>,
     main_surface: SelectedSurface,
-    main_binding: SurfaceBinding,
     main_viewport: NativeViewport,
+    /// The surface Main draws into now (`main-effects.md`, "Current surface"); producers change
+    /// it, and every Main pass opens on it.
+    current: CurrentTarget,
     constants: ViewportConstants,
     compiler: &'c mut ProgramCompiler<T>,
     store: &'c mut DeformationStore,
@@ -995,6 +1037,34 @@ struct Frame<'w, 'c, T: ProgramTranslator> {
     /// Set when the lighting producer ran (`main-lighting.md`, "Outputs"); the fog producer
     /// reads it.
     lighting_ran: bool,
+}
+
+/// The current Main surface with what its draws need (`main-effects.md`, "Main draw inputs
+/// after producers").
+#[derive(Clone, Copy, Debug)]
+struct CurrentTarget {
+    surface: SelectedSurface,
+    /// The role originally requested for it.
+    requested_role: u32,
+    binding: SurfaceBinding,
+    viewport: NativeViewport,
+    grid: (u32, u32),
+}
+
+/// The packet image id a producer sees for a colour snapshot before the step exists.
+const SNAPSHOT_PLACEHOLDER: u32 = u32::MAX - 1;
+
+/// The window's guest memory read by RSX I/O offset through its address map, for the setup
+/// banks.
+struct IoView<'a> {
+    memory: &'a dyn GuestMemory,
+    map: &'a dyn RsxAddressMap,
+}
+
+impl GuestMemory for IoView<'_> {
+    fn read(&self, address: u32, length: u32) -> Result<Vec<u8>, SourceError> {
+        read_rsx_location(self.memory, self.map, 0x8000_0000 | address, length)
+    }
 }
 
 // --- Entry point ------------------------------------------------------------------------------
@@ -1161,8 +1231,14 @@ pub fn build_main_packet<T: ProgramTranslator>(
         },
         bindings,
         main_surface,
-        main_binding,
         main_viewport,
+        current: CurrentTarget {
+            surface: main_surface,
+            requested_role: 1,
+            binding: main_binding,
+            viewport: main_viewport,
+            grid: window.sample_grid,
+        },
         constants,
         compiler,
         store,
@@ -1179,13 +1255,19 @@ pub fn build_main_packet<T: ProgramTranslator>(
     };
 
     let mut assembler = PacketAssembler::<OwnedDraw>::new();
+    // Each pass's viewport: a producer pass's own, a Main pass's the current surface's when it
+    // opened.
     let mut producer_viewports: Vec<(usize, Viewport)> = Vec::new();
     let mut finished: Option<(i32, CarriedState)> = None;
     for step in steps {
-        let Some(work) = assembler
-            .apply(step, &frame.main_binding, window.colour_target)
-            .or_decline(R::Packet)?
-        else {
+        let passes = assembler.passes.len();
+        let applied = assembler
+            .apply(step, &frame.current.binding, window.colour_target)
+            .or_decline(R::Packet)?;
+        if assembler.passes.len() > passes {
+            producer_viewports.push((passes, packet_viewport(&frame.current.viewport)));
+        }
+        let Some(work) = applied else {
             continue;
         };
         match work {
@@ -1205,7 +1287,7 @@ pub fn build_main_packet<T: ProgramTranslator>(
                             producer_viewports.push((assembler.passes.len() - 1, viewport));
                         }
                     }
-                    Routed::Lighting if window.run_lighting => {
+                    Routed::Lighting if window.producers.lighting => {
                         producer_viewports.extend(frame.lighting(&mut builder, &mut assembler)?);
                     }
                     other => {
@@ -1220,7 +1302,12 @@ pub fn build_main_packet<T: ProgramTranslator>(
                 frame.group_twelve()?;
             }
             CallerWork::Step(PlanStep::Event(ProducerEvent::Finish { previous_group })) => {
-                let carried = frame.finish(previous_group)?;
+                let carried = frame.finish(
+                    previous_group,
+                    &mut builder,
+                    &mut assembler,
+                    &mut producer_viewports,
+                )?;
                 frame.pipeline = carried.pipeline;
                 frame.units = carried.units;
                 finished = Some((previous_group, carried));
@@ -1228,7 +1315,12 @@ pub fn build_main_packet<T: ProgramTranslator>(
             CallerWork::Step(PlanStep::Event(
                 event @ (ProducerEvent::Group13 { .. } | ProducerEvent::Group15 { .. }),
             )) => {
-                group_producer(event, &frame.references, frame.generation, "")?;
+                producer_viewports.extend(frame.group_event(
+                    event,
+                    &mut builder,
+                    &mut assembler,
+                    "",
+                )?);
             }
             CallerWork::Step(PlanStep::Transition { from, to }) => {
                 transition(
@@ -1266,19 +1358,18 @@ pub fn build_main_packet<T: ProgramTranslator>(
         return Err(missing(R::Plan, "the plan ended without the finish"));
     };
 
-    // Pass viewports: producer passes use their own, Main passes the Main target's.
-    let main_packet_viewport = packet_viewport(&frame.main_viewport);
+    // Pass viewports: producer passes use their own, Main passes the current surface's when
+    // they opened.
     let viewports: Vec<Viewport> = assembler
         .passes
         .iter()
         .enumerate()
         .map(|(index, pass)| match pass.source {
-            PassSource::Producer { .. } => producer_viewports
+            PassSource::Producer { .. } | PassSource::Main { .. } => producer_viewports
                 .iter()
                 .find(|(at, _)| *at == index)
                 .map(|(_, v)| *v)
-                .ok_or_else(|| missing(R::Packet, "producer pass viewport")),
-            PassSource::Main { .. } => Ok(main_packet_viewport),
+                .ok_or_else(|| missing(R::Packet, "pass viewport")),
             PassSource::RetainedClear => Err(missing(R::Packet, "retained clear pass")),
         })
         .collect::<Result<_, _>>()?;
@@ -1314,25 +1405,6 @@ fn generation_flag(
                 "{} reads the generation flag from the renderer; {flag:#x} was supplied",
                 window.producer_layout.target
             ),
-        )),
-    }
-}
-
-/// A group-13 or group-15 producer event (`main-effects.md`, "Producer events"): its reference
-/// is validated and the generation guard applied. A disabled flag makes it a no-op; an enabled
-/// one routes it to the fog, quincunx or downsample producer, which this builder does not run, so
-/// the window declines naming it. `place` says where the event was raised, for the detail.
-fn group_producer(
-    event: ProducerEvent,
-    references: &SetupReferences,
-    generation: Option<u32>,
-    place: &str,
-) -> Result<(), MainDecline> {
-    match effects::route_event(event, references, generation).or_decline(R::Producer)? {
-        Routed::NoOp => Ok(()),
-        routed => Err(MainDecline::new(
-            R::UnsupportedProducerEvent,
-            format!("{event:?}{place} routes to {routed:?}"),
         )),
     }
 }
@@ -1388,31 +1460,35 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
     }
 
     /// The finish (`main-finish.md`). Its remaining transitions raise the walk's own events,
-    /// which run here exactly as in the walk; other producers decline.
-    fn finish(&mut self, previous_group: i32) -> Result<CarriedState, MainDecline> {
+    /// which run here exactly as in the walk, adding their passes; other producers decline.
+    fn finish(
+        &mut self,
+        previous_group: i32,
+        builder: &mut SceneBuilder,
+        assembler: &mut PacketAssembler<OwnedDraw>,
+        viewports: &mut Vec<(usize, Viewport)>,
+    ) -> Result<CarriedState, MainDecline> {
         let mut carried = CarriedState {
             pipeline: self.pipeline,
             units: self.units,
-            current: self.main_surface,
+            current: self.current.surface,
             viewport: None,
         };
+        let renderer = self.inputs.renderer.clone();
+        let bindings = self.bindings.clone();
+        let constants = self.constants;
+        let sources = self.finish_sources;
+        let generation = self.generation;
         let mut raised: Option<MainDecline> = None;
         let outcome = {
-            let memory = self.window.memory;
-            let pass = self.window.pass;
-            let layout = self.window.pass_layout;
-            let lists_enabled = self.setup.lists_enabled;
-            let references = self.references;
-            let generation = self.generation;
-            let values = &mut self.values;
             let mut run_step = |step: PlanStep, state: &mut CarriedState| {
                 let result = match step {
                     PlanStep::Event(ProducerEvent::Group12Textures) => run_group_twelve(
-                        memory,
-                        lists_enabled,
-                        pass,
-                        pass,
-                        layout,
+                        self.window.memory,
+                        self.setup.lists_enabled,
+                        self.window.pass,
+                        self.window.pass,
+                        self.window.pass_layout,
                         &state.units,
                         &state.pipeline,
                     )
@@ -1423,10 +1499,26 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
                             state.pipeline = out.state;
                         }
                     }),
-                    PlanStep::WaterRows => write_water_rows(values, memory, pass, layout),
+                    PlanStep::WaterRows => write_water_rows(
+                        &mut self.values,
+                        self.window.memory,
+                        self.window.pass,
+                        self.window.pass_layout,
+                    ),
                     PlanStep::Event(
                         event @ (ProducerEvent::Group13 { .. } | ProducerEvent::Group15 { .. }),
-                    ) => group_producer(event, &references, generation, " in the finish"),
+                    ) => {
+                        // The producer works on the carried state, then hands it back.
+                        self.pipeline = state.pipeline;
+                        self.units = state.units;
+                        let ran = self
+                            .group_event(event, builder, assembler, " in the finish")
+                            .map(|added| viewports.extend(added));
+                        state.pipeline = self.pipeline;
+                        state.units = self.units;
+                        state.current = self.current.surface;
+                        ran
+                    }
                     other => Err(MainDecline::new(
                         R::UnsupportedProducerEvent,
                         format!("{other:?} in the finish"),
@@ -1439,11 +1531,11 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
             };
             finish(
                 previous_group,
-                Some(&self.finish_sources),
-                self.generation,
-                &self.inputs.renderer,
-                &self.bindings,
-                &self.constants,
+                Some(&sources),
+                generation,
+                &renderer,
+                &bindings,
+                &constants,
                 &mut carried,
                 &mut run_step,
             )
@@ -1453,6 +1545,331 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
         }
         outcome.or_decline(R::Producer)?;
         Ok(carried)
+    }
+
+    /// A group-13 or group-15 producer event (`main-effects.md`, "Producer events"): its
+    /// reference is validated and the generation guard applied. A disabled flag makes it a
+    /// no-op; an enabled one runs the producer it routes to when the window runs it, and
+    /// otherwise declines naming it. `place` says where the event was raised, for the detail.
+    /// Returns each added pass's index and viewport.
+    fn group_event(
+        &mut self,
+        event: ProducerEvent,
+        builder: &mut SceneBuilder,
+        assembler: &mut PacketAssembler<OwnedDraw>,
+        place: &str,
+    ) -> Result<Vec<(usize, Viewport)>, MainDecline> {
+        match effects::route_event(event, &self.references, self.generation)
+            .or_decline(R::Producer)?
+        {
+            Routed::NoOp => Ok(Vec::new()),
+            Routed::Fog if self.window.producers.fog.is_some() => self.fog(builder, assembler),
+            // Both group-15 producers do nothing while bank zero is disabled, their first step
+            // (`main-quincunx.md`, `main-downsample.md`): no state changes.
+            Routed::Quincunx | Routed::Downsample if !self.inputs.renderer.bank_zero_enabled() => {
+                Ok(Vec::new())
+            }
+            routed => Err(MainDecline::new(
+                R::UnsupportedProducerEvent,
+                format!("{event:?}{place} routes to {routed:?}"),
+            )),
+        }
+    }
+
+    /// Makes `surface` the current Main surface (`main-effects.md`, "Current surface"), with
+    /// `viewport` as its current viewport. Its binding must be consistent.
+    fn set_current(
+        &mut self,
+        surface: SelectedSurface,
+        requested_role: u32,
+        viewport: NativeViewport,
+    ) -> Result<(), MainDecline> {
+        let binding = *consistent_binding(&self.bindings, &surface).or_decline(R::Producer)?;
+        let grid = if surface.address == self.main_surface.address {
+            self.window.sample_grid
+        } else {
+            surface
+                .record
+                .sample_grid()
+                .ok_or_else(|| missing(R::Producer, "current surface sample grid"))?
+        };
+        self.current = CurrentTarget {
+            surface,
+            requested_role,
+            binding,
+            viewport,
+            grid,
+        };
+        Ok(())
+    }
+
+    /// `surface` with its jittered source viewport mapped to its binding.
+    fn set_current_source(
+        &mut self,
+        surface: SelectedSurface,
+        requested_role: u32,
+        viewport: &SourceViewport,
+    ) -> Result<(), MainDecline> {
+        let binding = *consistent_binding(&self.bindings, &surface).or_decline(R::Producer)?;
+        let grid = surface
+            .record
+            .sample_grid()
+            .ok_or_else(|| missing(R::Producer, "current surface sample grid"))?;
+        let mapped = map_viewport(viewport, binding.physical, grid).or_decline(R::Producer)?;
+        self.set_current(surface, requested_role, mapped)
+    }
+
+    /// The fog producer's prepared rows (`main-fog-values.md`): the caller's, or recovered from
+    /// the group-13 setup bank. Returns them with the bank's own rows for the checks.
+    fn fog_rows(
+        &self,
+    ) -> Result<
+        (
+            PreparedFogRows,
+            Option<mag_render_behavior::fog_bank::BankFogRows>,
+        ),
+        MainDecline,
+    > {
+        match self.window.producers.fog {
+            Some(FogRowSource::Supplied(rows)) => Ok((rows, None)),
+            Some(FogRowSource::GroupThirteenBank) => {
+                let io = IoView {
+                    memory: self.window.memory,
+                    map: self.window.address_map,
+                };
+                let bank = copy_setup_bank(
+                    &io,
+                    self.setup.group_thirteen,
+                    MAIN_BANK_WORD_BUDGET,
+                    MAIN_BANK_BRANCH_BUDGET,
+                )
+                .map_err(|e| MainDecline::new(R::Producer, format!("fog: group-13 bank: {e:?}")))?;
+                let budget = self.budget();
+                let programs = &self.inputs.programs.fog;
+                let mut decoded = Vec::new();
+                for file in [&programs.untinted, &programs.tinted] {
+                    decoded.push(match file {
+                        Some(file) => Some((
+                            file.microcode().to_vec(),
+                            decode_fragment_program_source(
+                                &file.bytes,
+                                budget,
+                                FragmentSourceReference::AssetBankOffset(0),
+                            )
+                            .or_decline(R::Producer)?
+                            .relocation_directory,
+                        )),
+                        None => None,
+                    });
+                }
+                let program = |n: usize| {
+                    decoded[n]
+                        .as_ref()
+                        .map(|(microcode, directory)| FogProgram {
+                            microcode,
+                            directory,
+                        })
+                };
+                let recovered = recover_fog_rows(
+                    &bank,
+                    [program(0), program(1)],
+                    self.inputs.scalars.z0.value,
+                )
+                .map_err(|e| MainDecline::new(R::Producer, format!("fog: group-13 bank: {e:?}")))?;
+                Ok((recovered.prepared, Some(recovered)))
+            }
+            None => Err(missing(R::UnsupportedProducerEvent, "fog")),
+        }
+    }
+
+    /// The fog producer (`main-fog.md`) with its one or two draws, each in its own pass. Unit 1
+    /// binds the lighting source by provenance (a derived image for a depth request); a draw
+    /// that samples the surface it writes samples a colour snapshot (`colour-snapshot.md`).
+    /// Returns each pass's index and viewport.
+    fn fog(
+        &mut self,
+        builder: &mut SceneBuilder,
+        assembler: &mut PacketAssembler<OwnedDraw>,
+    ) -> Result<Vec<(usize, Viewport)>, MainDecline> {
+        let programs = self.inputs.programs.fog.clone();
+        let usage = [&programs.untinted, &programs.tinted].map(|file| {
+            file.as_ref()
+                .map(|file| program_usage(file.microcode()).or_decline(R::Producer))
+        });
+        let usage = [usage[0].clone().transpose()?, usage[1].clone().transpose()?];
+        let draws_possible = !self.inputs.renderer.role_forcing()
+            && programs.vertex.is_some()
+            && (programs.untinted.is_some() || programs.tinted.is_some());
+        let (prepared, bank) = if draws_possible {
+            let (rows, bank) = self.fog_rows()?;
+            (Some(rows), bank)
+        } else {
+            (None, None)
+        };
+        let camera = acquire_fog_camera_with_layout(
+            self.window.memory,
+            self.window.toc,
+            self.window.producer_layout,
+        )
+        .ok();
+
+        // Unit 1: the lighting source, bound by provenance, when either variant samples it.
+        let mut resources = PreparedResources::default();
+        let lighting = self.inputs.renderer.lighting_source();
+        if draws_possible && usage.iter().flatten().any(|u| u.samples(1)) {
+            let plan = self.producer_bindings()?;
+            let found = plan
+                .requests
+                .iter()
+                .find(|(request, _)| {
+                    request.source_address == lighting.address
+                        && request.descriptor == lighting.value
+                })
+                .cloned();
+            let image = match found {
+                Some((request, BindingSource::Derived(index))) => {
+                    Some(self.derived_image(builder, assembler.passes.len(), index, &request)?)
+                }
+                _ => self.targets.texture_image(
+                    builder,
+                    &TextureRequest {
+                        unit: 1,
+                        selection: Selection::Producer,
+                        address: lighting.address,
+                        descriptor: lighting.value,
+                    },
+                ),
+            };
+            if let Some(info) = image.and_then(|image| image_info(builder, image)) {
+                resources
+                    .images
+                    .push((lighting.address, lighting.value, info));
+            }
+        }
+        resources.targets = self
+            .inputs
+            .renderer
+            .surface_table
+            .iter()
+            .filter_map(|entry| {
+                let binding = self.bindings.iter().find(|b| b.address == entry.address)?;
+                Some((entry.address, target_info(binding, &entry.value)))
+            })
+            .collect();
+        // A snapshot of the current surface's colour stands in until the step exists.
+        resources.snapshot = self
+            .current
+            .binding
+            .colour
+            .and_then(|colour| image_info(builder, colour.image))
+            .map(|info| ImageInfo {
+                id: SNAPSHOT_PLACEHOLDER,
+                ..info
+            })
+            .map(|info| (self.current.surface.address, info));
+
+        let out = run_fog(
+            &self.inputs,
+            &FogProducerInputs {
+                camera,
+                prepared,
+                current: CurrentSurface {
+                    surface: self.current.surface,
+                    requested_role: self.current.requested_role,
+                },
+                lighting_ran: self.lighting_ran,
+                usage,
+            },
+            &self.units,
+            &self.pipeline,
+            &resources,
+        )
+        .map_err(|e| MainDecline::new(R::Producer, format!("fog: {e:?}")))?;
+
+        let mut viewports = Vec::new();
+        if out.stopped.is_none() {
+            // The values the bank holds must be the ones computed (`main-fog-values.md`,
+            // "Checks against the bank").
+            if let (Some(bank), Some(camera)) = (&bank, camera) {
+                let values = fog_values(&FogValueInputs::of(&self.inputs, &camera, bank.prepared))
+                    .map_err(|e| MainDecline::new(R::Producer, format!("fog: {e:?}")))?;
+                check_against_bank(&values, bank).map_err(|e| {
+                    MainDecline::new(R::Producer, format!("fog: group-13 bank: {e:?}"))
+                })?;
+            }
+            let tinted = out.tinted.unwrap_or(false);
+            let fragment_file = if tinted {
+                &programs.tinted
+            } else {
+                &programs.untinted
+            };
+            let (Some(vertex_file), Some(fragment_file), Some(usage)) =
+                (&programs.vertex, fragment_file, usage[usize::from(tinted)])
+            else {
+                return Err(missing(R::Producer, "fog programs"));
+            };
+            // The vertex program's static rows, then rows 0 and 1, which win (`main-fog.md`,
+            // step 9).
+            let technique = self.producer_technique(vertex_file, fragment_file)?;
+            self.values
+                .bank
+                .write_batch(&technique.1)
+                .or_decline(R::MaterialValues)?;
+            let rows = out
+                .vertex_rows
+                .ok_or_else(|| missing(R::Producer, "fog vertex rows"))?;
+            for (row, value) in rows.iter().enumerate() {
+                self.values
+                    .bank
+                    .write(row as u32, *value)
+                    .or_decline(R::MaterialValues)?;
+            }
+            let mut draws = out.draws.clone();
+            if draws
+                .iter()
+                .flat_map(|d| &d.textures)
+                .any(|t| t.image.id == SNAPSHOT_PLACEHOLDER)
+            {
+                let colour = self
+                    .current
+                    .binding
+                    .colour
+                    .ok_or_else(|| missing(R::Producer, "fog snapshot source"))?;
+                let snapshot = builder
+                    .add_colour_snapshot_step(assembler.passes.len() as u32, colour.image)
+                    .ok_or_else(|| missing(R::Producer, "fog snapshot source image"))?;
+                for texture in draws.iter_mut().flat_map(|d| d.textures.iter_mut()) {
+                    if texture.image.id == SNAPSHOT_PLACEHOLDER {
+                        texture.image.id = snapshot;
+                    }
+                }
+            }
+            for draw in &draws {
+                let viewport =
+                    self.producer_draw(builder, assembler, &technique.0, &usage, &out.units, draw)?;
+                viewports.push((assembler.passes.len() - 1, viewport));
+            }
+        }
+
+        // The state fog leaves (`main-fog.md`, steps 13 and 14). Units 0 and 1 keep fog's words;
+        // their images are forgotten.
+        self.pipeline = out.state;
+        self.units = out.units;
+        if out.stopped.is_none() {
+            for image in &mut self.unit_images[..2] {
+                *image = UnitImage::default();
+            }
+        }
+        if let Some(value) = out.attribute0 {
+            self.values.current[0] = Some(value);
+        }
+        if let Some(value) = out.attribute8 {
+            self.values.current[8] = Some(value);
+        }
+        if let Some((surface, viewport)) = out.current {
+            self.set_current_source(surface, 1, &viewport)?;
+        }
+        Ok(viewports)
     }
 
     /// The stencil-mask producer (`main-effects.md`, "Stencil mask") and its one draw. Returns
@@ -2399,8 +2816,8 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
             &self.pipeline,
             &self.units,
             used,
-            self.window.sample_grid,
-            self.source_colour_format(),
+            self.current.grid,
+            self.current.surface.record.colour_format(),
             self.window.alpha_window_tail,
             0,
             &alpha_reference,
@@ -2571,7 +2988,7 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
             false,
         )
         .0;
-        let (scale, offset) = shader_viewport(&self.main_viewport);
+        let (scale, offset) = shader_viewport(&self.current.viewport);
         let pair = self
             .compiler
             .compile(
@@ -2630,8 +3047,8 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
             packed.stride,
             attributes,
             (
-                self.main_binding.colour_format,
-                self.main_binding.depth_format,
+                self.current.binding.colour_format,
+                self.current.binding.depth_format,
             ),
             d.raster,
         );
