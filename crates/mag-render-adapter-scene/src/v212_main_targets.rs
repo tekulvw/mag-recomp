@@ -623,6 +623,49 @@ impl<'r> V212Surfaces<'r> {
         }
     }
 
+    /// A depth-only binding of `record`'s depth plane, or `None` when it has no depth format.
+    fn depth_only(
+        &mut self,
+        builder: &mut SceneBuilder,
+        record: &SurfaceRecord,
+        address: u32,
+    ) -> Result<Option<SurfaceBinding>, SurfaceDecline> {
+        use SurfaceDeclineReason as R;
+        if record.depth_format() == 0 {
+            return Ok(None);
+        }
+        let Some(key) = depth_key(record, address)? else {
+            return Ok(None);
+        };
+        let found = self.resolve(key, address)?;
+        if !depth_packet_format(found.format) {
+            return Err(refuse(R::FormatMismatch, address, Some(key)));
+        }
+        let stencil = record.target_uses().stencil;
+        if stencil && !has_stencil(found.format) {
+            return Err(refuse(R::NoStencil, address, Some(key)));
+        }
+        if found.width < key.width || found.height < key.height {
+            return Err(refuse(R::SizeMismatch, address, Some(key)));
+        }
+        let image = self.image(builder, address, key, found);
+        let load = AttachmentImage {
+            image,
+            load: LoadOp::Load,
+        };
+        Ok(Some(SurfaceBinding {
+            address,
+            physical: (key.width, key.height),
+            colour_format: 0,
+            depth_format: found.format,
+            colour: None,
+            depth: Some(load),
+            stencil: stencil.then_some(load),
+            depth_initialised: found.cleared_planes & PLANE_DEPTH != 0,
+            stencil_initialised: stencil && found.cleared_planes & PLANE_STENCIL != 0,
+        }))
+    }
+
     /// The key of the depth plane a producer texture names (`depth_plane_image`): a Z24S8 plane
     /// at the descriptor's location, offset and pitch, at least the descriptor's size.
     pub fn depth_plane_key(request: &DepthPlaneRequest) -> Result<SurfaceKey, SurfaceDecline> {
@@ -758,11 +801,23 @@ impl MainTargets for V212Surfaces<'_> {
                 }
             }
         }
-        let bindings: Vec<SurfaceBinding> = staged
+        let mut bindings: Vec<SurfaceBinding> = staged
             .iter()
             .map(|(address, planes)| self.binding(builder, *address, planes))
             .collect();
         builder.output_image = bindings[0].colour.expect("every binding has colour").image;
+        // The downsample record, outside the table, binds depth-only when its plane resolves
+        // (`retail-v2.12.md`, "Main's targets").
+        let q = renderer.downsample_record;
+        if bindings.iter().all(|b| b.address != q.address) {
+            match self.depth_only(builder, &q.value, q.address) {
+                Ok(Some(binding)) => bindings.push(binding),
+                Ok(None) => {}
+                Err(decline) => {
+                    self.note(decline);
+                }
+            }
+        }
         Ok(bindings)
     }
 
