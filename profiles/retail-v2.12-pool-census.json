@@ -334,6 +334,12 @@
     "max_handles": 65535,
     "max_objects": 512
   },
+  "element_refs": {
+    "families": [
+      21
+    ],
+    "ref_bytes": 512
+  },
   "spawn_selection": {
     "message": "CharacterSpawnSelection 0x022B u16",
     "value": "family 39 pool slot",

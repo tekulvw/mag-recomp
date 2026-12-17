@@ -92,6 +92,10 @@ int main(int argc, char** argv) {
     family(13, 32, 512, 0x1a00000, 13); family(39, 128, 192, 0x1a10000, 39);
     family(45, 32, 128, 0x1a20000, 45); family(14, 16, 512, 0x1a30000, 14);
     family(2, 8, 256, 0x1a40000, 2);
+    family(21, 8, 256, 0x1a60000, 21);
+    allocate(21, 0, 0x21000000, pid(21, 0));
+    w32(0x1a60000 + 200, 0x1a30000);       // turret 0 points at emplacement 0
+    w32(0x1a60000 + 204, 0x1a30004);       // not an element start: ignored
     allocate(2, 3, 0x02000003, mode == "faults" ? pid(2, 4) : pid(2, 3));
     level(true);
     triggers();

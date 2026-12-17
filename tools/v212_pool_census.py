@@ -168,6 +168,12 @@ def load_snapshot(path):
                 prefix=row.get('prefix_hex')
                 if isinstance(prefix,str) and prefix:
                     _raw_fields(t,bytes.fromhex(prefix),details[slot])
+                refs=row.get('element_refs')
+                if refs is not None:
+                    if not isinstance(refs,list):raise ValueError(f'family {t} slot {slot} has malformed element refs')
+                    for ref in refs:
+                        for key in ('offset','family','slot'):_uint(ref.get(key),'element ref '+key)
+                    details[slot]['__refs']=refs
                 hits=row.get('triggers')
                 if hits is not None:
                     if not isinstance(hits,list):raise ValueError(f'family {t} slot {slot} has malformed trigger hits')
@@ -268,7 +274,17 @@ def handle_index(families):
 NET_INDEX_IS_SLOT=(13,)
 
 
-def observed(t,slot,details,index,bodies=None,name_offset=None):
+PARENT_FAMILIES=(1,2,14,37)
+
+
+def slot_index(families):
+    """{(family, slot): link target} for every element of a snapshot."""
+    return {(t,r['slot']):dict(family=t,slot=r['slot'],packed_id=r['packed_id'],token=r['token'],
+                               source=SOURCES[r['id_kind']])
+            for t,(rows,_,_) in families.items() for r in rows}
+
+
+def observed(t,slot,details,index,bodies=None,name_offset=None,slots=None):
     """`decoded` for one element: its stable fields and resolved links, and its per-process handle."""
     decoded={}
     for name,value in details.items():
@@ -282,6 +298,12 @@ def observed(t,slot,details,index,bodies=None,name_offset=None):
         names,reason=objective_triggers(details['__trigger_hits'],bodies or {},name_offset)
         decoded['triggers']=names
         if reason:decoded['triggers_error']=reason
+    if '__refs' in details:
+        # The first word pointing at a vehicle or emplacement element names the turret's parent.
+        parents=[r for r in details['__refs'] if r['family'] in PARENT_FAMILIES]
+        decoded['parent']=None if not parents else dict(offset=parents[0]['offset'],
+            **((slots or {}).get((parents[0]['family'],parents[0]['slot']))
+               or dict(family=parents[0]['family'],slot=parents[0]['slot'],allocated=False)))
     if t in NET_INDEX_IS_SLOT:decoded['net_index']=slot
     decoded['authored_id']=None  # no authored u16 is kept in the element; see token for the authored identity
     h=details.get('handle')
@@ -449,7 +471,7 @@ def normalise(paths,families=DEFAULT_FAMILIES,trigger='settled',expected=None,tr
                     v=dict(rows=rows,snapshots=[name(path)],observations={});variants.append(v)
                 for slot,d in details.items():
                     if d:
-                        decoded,handle=observed(t,slot,d,index,bodies,name_offset)
+                        decoded,handle=observed(t,slot,d,index,bodies,name_offset,slot_index(fams))
                         v['observations'].setdefault(slot,[]).append(dict(file=name(path),decoded=decoded,handle=handle,
                             raw=d.get('__raw',[]),raw_mismatch=d.get('__raw_mismatch',[])))
             if not variants:continue

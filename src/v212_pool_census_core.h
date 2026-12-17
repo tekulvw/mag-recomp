@@ -161,6 +161,13 @@ struct Limits {
     std::vector<uint32_t> raw_families;  // empty: raw prefixes (when raw_bytes) for every family
     std::vector<CensusField> fields;
     std::vector<uint32_t> scan_families, scan_vtables;
+    // Families whose elements are scanned for words pointing at the start of another pooled element.
+    std::vector<uint32_t> ref_families;
+    uint32_t ref_bytes = 0;
+    bool refs(uint32_t type) const {
+        for (uint32_t t : ref_families) if (t == type) return true;
+        return false;
+    }
     CensusTriggerScan scan{0, 0, 0, 0, 0, 0, 0, 0};
     bool scans(uint32_t type) const {
         for (uint32_t t : scan_families) if (t == type) return true;
@@ -195,6 +202,11 @@ inline std::string snapshot(const CensusLayout& L, const Read& read, const Meta&
     else if (!m.ready) errors.push_back("manager not ready");
     o += "\"families\":[";
     const uint32_t identity_end = (L.token_offset > L.object_id_offset ? L.token_offset : L.object_id_offset) + 4;
+    // Element storage ranges of every configured family, for element-reference scans.
+    struct Range { uint32_t type, storage, stride, capacity; };
+    std::vector<Range> ranges;
+    for (const auto& r : m.records_read)
+        if (r.configured() && r.stride && r.storage && r.record_type == r.type) ranges.push_back({r.type, r.storage, r.stride, r.capacity});
     bool first_family = true;
     for (const auto& r : m.records_read) {
         if (!first_family) o += ',';
@@ -261,6 +273,29 @@ inline std::string snapshot(const CensusLayout& L, const Read& read, const Meta&
                     o += quote(fields[i]->name) + ":" + std::to_string(v);
                 }
                 o += '}';
+            }
+            if (limits.refs(r.type) && limits.ref_bytes) {
+                // Words that point exactly at the start of an allocated-or-not pooled element: {offset, family, slot}.
+                const uint32_t body_n = (r.stride < limits.ref_bytes ? r.stride : limits.ref_bytes) & ~3u;
+                std::vector<uint8_t> body;
+                o += ",\"element_refs\":[";
+                if (budget.get(r.storage + slot * r.stride, body, body_n)) {
+                    bool first_ref = true;
+                    for (uint32_t off = 0; off + 4 <= body_n; off += 4) {
+                        const uint32_t p = be32(body, off);
+                        if (p < 0x10000 || (p & 3)) continue;
+                        for (const auto& g : ranges) {
+                            if (p < g.storage || uint64_t(p) >= uint64_t(g.storage) + uint64_t(g.capacity) * g.stride) continue;
+                            if ((p - g.storage) % g.stride) continue;
+                            if (g.type == r.type && (p - g.storage) / g.stride == slot) continue;  // itself
+                            if (!first_ref) o += ',';
+                            first_ref = false;
+                            o += "{\"offset\":" + std::to_string(off) + ",\"family\":" + std::to_string(g.type) +
+                                ",\"slot\":" + std::to_string((p - g.storage) / g.stride) + "}";
+                        }
+                    }
+                } else ferr.push_back("element body unreadable for the reference scan");
+                o += ']';
             }
             if (limits.scans(r.type) && !limits.scan_vtables.empty()) {
                 // Pointers to trigger objects held directly in the element (depth 0) or in a buffer an element

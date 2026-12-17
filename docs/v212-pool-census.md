@@ -124,6 +124,10 @@ contains:
     depth 0; a hit one level down, inside a 256-byte buffer an element word points to, is depth 1.
   - Hits are listed in element-offset order, then buffer-index order. Each gives `offset`, `depth`, `index`
     and the trigger's own `handle`, plus `object_hex` in raw mode for family 13.
+- `element_refs` on each turret (21) row: the words within the element's first 512 bytes that point exactly at the
+  start of an element slot in any pooled family's storage. Each gives `{offset, family, slot}`. The element
+  itself is left out. A turret's parent vehicle or emplacement holds no list of its turrets that this scan
+  could read, so it reads the turret's own words.
 - `trigger_objects`: every live entry of the global handle table whose object is a trigger, in handle-index
   order.
   - The table's base pointer is the word at 0x1680370 (TOC cell 0x15edf04). Entry *i* is the word at
@@ -192,6 +196,10 @@ repeated joins. It then writes one `mag_v212_pool_census_bindings` file per labe
 - `supply_placement` on supply-point rows, when the row's map has `supply_placements` in `--expected`: the
   nearest authored placement's token and order, its distance from `decoded.position`, and the runner-up's
   distance.
+- `decoded.parent` on turrets: the first `element_refs` entry that points at a ground vehicle, helicopter,
+  emplacement or fixed-wing element (families 1, 2, 14 and 37). It gives that element's
+  `{offset, family, slot, packed_id, token, source}`, or `allocated: false` if the slot is free. It is null if
+  there is no such word.
 - `raw_fields` on a row lists decoded fields taken from its private raw body (`prefix_hex`). A snapshot from an
   observer that predates a field still carries the field's bytes when its family was in raw mode, so the
   normaliser decodes every profile field that the observer did not write itself. Examples are spawn `active`

@@ -153,7 +153,8 @@ class ObserverTests(unittest.TestCase):
         for f in first['families']:
             for row in f['rows']:
                 self.assertEqual(set(row),{'slot','object_id','token','fields'} | ({'triggers'} if f['type']==13 else set())
-                    | ({'explicit_id'} if f['type']==14 else set()))
+                    | ({'explicit_id'} if f['type']==14 else set()) | ({'element_refs'} if f['type']==21 else set()))
+        self.assertEqual(families[21]['rows'][0]['element_refs'],[dict(offset=200,family=14,slot=0)])
         self.assertEqual(families[14]['errors'],[])
         self.assertEqual(families[14]['rows'][0]['object_id'],'0x0e000000')
         self.assertEqual([o['handle'] for o in first['trigger_objects']],[5<<16|0x11,6<<16|0x22])
@@ -191,6 +192,9 @@ class ObserverTests(unittest.TestCase):
         self.assertIsNone(next(r for r in doc['families']['13']['rows'] if r['slot']==0)['decoded']['forward_spawn'])
         spawn=next(r for r in doc['families']['39']['rows'] if r['slot']==2)
         self.assertEqual(spawn['decoded']['linked'],dict(family=14,slot=0,token='0x14000000',source='replicated'))
+        turret=census.normalise(files,families=(21,))['sab/synthetic_map/row-1_join_']['families']['21']['rows'][0]
+        self.assertEqual(turret['decoded']['parent'],dict(offset=200,family=14,slot=0,packed_id='0x0e000000',
+            token='0x14000000',source='replicated'))
         emplacement=doc['families']['14']
         self.assertEqual((emplacement['rows'][0]['source'],emplacement['allocation']['order']),
             ('replicated','creator_named_slots'))
@@ -269,7 +273,7 @@ class ObserverTests(unittest.TestCase):
         self.assertEqual(families[46]['rows'],[])
         doc=census.normalise([run/'pool-census-001.json'])['sab/synthetic_map/row-1_join_']
         self.assertEqual(sorted(e['type'] for e in doc['excluded']),[2,39,45])
-        self.assertEqual(sorted(doc['families']),['13','14'])
+        self.assertEqual(sorted(doc['families']),['13','14','21'])
 
     def test_unready_manager_snapshot_only_on_request(self):
         run,_=self.run_mode('not-ready')

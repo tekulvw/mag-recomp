@@ -82,6 +82,9 @@ def expected_profile():
         guard_spans=[dict(name=n,address=a,length=l,sha256=s,fnv64=f) for n,a,l,s,f in SPANS],
         fields=[dict(family=None if fam==ALL else fam,name=n,offset=o,width=w,evidence=e) for fam,n,o,w,e in FIELDS],
         trigger_scan=dict(TRIGGER_SCAN),
+        # Turrets (21) are scanned for words pointing at the start of another pooled element (their parent
+        # vehicle or emplacement), within the first ref_bytes of the element.
+        element_refs=dict(families=[21],ref_bytes=512),
         spawn_selection=dict(message='CharacterSpawnSelection 0x022B u16',value='family 39 pool slot',
             evidence='spawn_selection: the u16 forms 0x27800000|slot and is checked against the family 39 bitmap'),
         semantics=dict(read_only=True,guest_writes=False,guest_calls=False,blocks_guest=False,
@@ -129,7 +132,10 @@ def guard_header(profile):
         'static constexpr uint32_t census_trigger_families[] = {'+', '.join(f'{v}u' for v in t['families'])+'};',
         f"static constexpr CensusTriggerScan census_trigger_scan = {{{t['max_element_bytes']}u, {t['deref_bytes']}u, "
         f"{t['max_hits']}u, {t['object_bytes']}u, 0x{t['handle_table_global']:08x}u, {t['handle_entries_offset']}u, "
-        f"{t['max_handles']}u, {t['max_objects']}u}};",'']
+        f"{t['max_handles']}u, {t['max_objects']}u}};"]
+    r=profile['element_refs']
+    lines+=['static constexpr uint32_t census_ref_families[] = {'+', '.join(f'{v}u' for v in r['families'])+'};',
+        f"static constexpr uint32_t census_ref_bytes = {r['ref_bytes']}u;",'']
     return '\n'.join(lines)
 
 
