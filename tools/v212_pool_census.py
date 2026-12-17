@@ -7,6 +7,13 @@ in private directories, never in Git.
 Each snapshot is re-checked:
 - every row's packed ID encodes its family and slot;
 - the rows are exactly the set bits of the allocation bitmap.
+A vehicle, emplacement or turret family (1, 2, 14, 21) whose object IDs do not encode its family and
+slot is excluded from that snapshot (`server_replicated_suspect`: likely entities our server replicates)
+instead of rejecting the snapshot.
+
+A partial settle (the map still loading) is superseded by the next settled snapshot of the same run
+directory and label when that one holds a strict superset of its rows in the settle families 13, 39, 45
+and 14; it and the timed snapshots before the next settle are left out and listed under `superseded`.
 
 Snapshots are then grouped by label (the operator's `census-label.txt`, for example
 `dom/baku/<row>/join2`). Every selected family's slot-to-token table is compared across the group,
@@ -25,8 +32,9 @@ snapshots that produced it. Joining tokens to authored level data is left to the
 
 Further fields:
 - `row`: the label `<mode>/<map>/<profile_id>` as structured fields (mode, map, profile_id,
-  attack_faction, defend_faction and their names; factions Valor 0, Raven 1, SVER 2). It is null,
-  with `row_error`, when the label does not parse.
+  attack_faction, defend_faction and their names; factions Valor 0, Raven 1, SVER 2), with
+  `canonical_label`. The PC operator's form `sabotage/cosmodrome/<profile_id>` reads as
+  `sab/mag_cosmodrome_final/<profile_id>`. It is null, with `row_error`, when the label does not parse.
 - `token_semantics`: every `token` is the authored instance name token. The engine copies the name
   token of the creating ObjectCreationInfo into the element (+0x14). No other authored name or hash
   is kept in the element identity block.
@@ -45,7 +53,8 @@ Further fields:
     them.
 - `decoded.position` `[x, y, z]` for families 13, 39 and 45, and `decoded.triggers` on objectives: the
   ordered trigger name tokens (see docs/v212-pool-census.md; `--expected` or `--trigger-name-offset`).
-- `--trigger timed` selects the timed snapshots taken after each settled one (`offset_ms`).
+- `--trigger timed` selects the timed snapshots taken after each settled one and writes one document per
+  offset, with a top-level `offset_ms` (`<label>.t<offset_ms>.bindings.json`).
 - Per family, `kind` for known families, and `allocation`. The 2.12 entity manager gives an element
   the lowest clear slot of its pool (bitmap words 0..31, least significant bit first) unless its
   creator names an explicit slot. A pool whose slots are exactly 0..n-1 therefore has allocation
@@ -71,6 +80,16 @@ FAMILY_KINDS={1:'ground_vehicle',2:'helo_vehicle',3:'character',13:'objective',1
 FACTIONS={'Valor':0,'Raven':1,'SVER':2}
 FACTION_NAMES={v:k for k,v in FACTIONS.items()}
 MODES={'sab':0,'acq':1,'dom':2}
+# The PC operator's label form names the mode in full and the map by its short name
+# (`sabotage/cosmodrome/<profile>`); parse_row reads it as `sab/mag_cosmodrome_final/<profile>`.
+MODE_ALIASES={'sabotage':'sab','acquisition':'acq','domination':'dom'}
+# The observer's settle families (census_settle_types): `settle_allocated` counts their rows.
+SETTLE_FAMILIES=(13,39,45,14)
+# Vehicle, emplacement and turret families can hold server-replicated entities whose object IDs are
+# the server's own handles, not `type<<24|0x800000|slot` (seen on Acquisition for ground 1 and
+# emplacement 14). Such a family is excluded from that snapshot instead of rejecting the snapshot.
+REPLICATED_CANDIDATES=(1,2,14,21)
+REPLICATED_REASON='server_replicated_suspect: object IDs do not encode family/slot'
 # The defending (owning) faction of each Sabotage/Acquisition/Domination map, as the server's row ids
 # name it (modeN-attackA-defendD; Domination rows name only the attacker).
 MAP_OWNER={'mag_kennicott_final':0,'mag_remote_comms_final':1,'mag_cosmodrome_final':2,
@@ -95,6 +114,16 @@ def _uint(value,what,limit=2**32-1):
     return value
 
 
+def _foreign_ids(t,rows):
+    """True when a row's object ID does not encode this family and its slot (or the observer flagged it)."""
+    for row in rows:
+        if row.get('id_mismatch'):return True
+        slot,object_id=row.get('slot'),row.get('object_id')
+        if type(slot) is not int or not isinstance(object_id,str) or not HEX32.match(object_id):continue
+        if int(object_id,16)!=(t<<24|OBJECT_ID_TAG|slot):return True
+    return False
+
+
 def load_snapshot(path):
     """Returns (snapshot, sha256, {type: (rows, reason_or_None)}). Raises ValueError for a malformed file."""
     raw=Path(path).read_bytes()
@@ -115,6 +144,8 @@ def load_snapshot(path):
         if fam.get('errors'):reason='; '.join(fam['errors'])
         elif t in changed:reason='pool record changed while it was read'
         elif snap.get('integrity') not in ('headers_unchanged','headers_changed'):reason='integrity not observed'
+        if reason is None and t in REPLICATED_CANDIDATES and _foreign_ids(t,fam.get('rows',[])):
+            reason=REPLICATED_REASON
         rows=[];details={}
         if reason is None:
             capacity=_uint(fam.get('capacity'),'capacity',1024)
@@ -240,11 +271,24 @@ def _label_name(label):
     return re.sub(r'[^A-Za-z0-9._-]+','_',label).strip('_') or 'unlabelled'
 
 
+def canonical_label(label):
+    """`sab|acq|dom/mag_<map>_final/<profile>` for a label in the PC operator's form
+    (`sabotage|acquisition|domination/<map>/<profile>`); any other label is returned unchanged."""
+    parts=label.split('/')
+    if len(parts)!=3:return label
+    mode,map_name,profile=parts
+    if mode not in MODE_ALIASES:return label
+    if map_name and not map_name.startswith('mag_'):map_name=f'mag_{map_name}_final'
+    return '/'.join((MODE_ALIASES[mode],map_name,profile))
+
+
 def parse_row(label):
-    """Structured row fields for a `<mode>/<map>/<profile_id>` label. Raises ValueError if it does not parse."""
+    """Structured row fields for a `<mode>/<map>/<profile_id>` label (or its PC operator form, see
+    canonical_label). Raises ValueError if it does not parse."""
     parts=label.split('/')
     if len(parts)!=3 or not all(parts):raise ValueError('label is not <mode>/<map>/<profile_id>')
-    mode,map_name,profile=parts
+    canonical=canonical_label(label)
+    mode,map_name,profile=canonical.split('/')
     if mode not in MODES:raise ValueError(f'unknown mode {mode!r}')
     if not re.fullmatch(r'mag_[a-z0-9_]+_final',map_name):raise ValueError(f'unknown map name form {map_name!r}')
     owner=MAP_OWNER.get(map_name)
@@ -261,7 +305,7 @@ def parse_row(label):
     if attack==defend:raise ValueError('attacker and defender are the same faction')
     return dict(mode=mode,mode_enum=MODES[mode],map=map_name,profile_id=profile,
         attack_faction=attack,attack_faction_name=FACTION_NAMES[attack],
-        defend_faction=defend,defend_faction_name=FACTION_NAMES[defend])
+        defend_faction=defend,defend_faction_name=FACTION_NAMES[defend],canonical_label=canonical)
 
 
 def allocation(rows):
@@ -293,24 +337,65 @@ def _with_ordinals(t,rows,observations=None):
     return out
 
 
+def settle_rows(fams):
+    """The (family, slot, token) rows of a snapshot's settle families (those it could read)."""
+    return {(t,r['slot'],r['token']) for t,(rows,reason,_) in fams.items() if t in SETTLE_FAMILIES and reason is None
+            for r in rows}
+
+
+def superseded_snapshots(loaded):
+    """{path: record} of partial settles and the timed snapshots taken after them.
+
+    Per run directory (one process) and label, in sequence order: a settled snapshot whose settle-family rows
+    are a strict subset of the next settled snapshot's was taken while the map was still loading (the observer
+    settles again once more entities exist). It and the timed snapshots before the next settle are left out,
+    so each join keeps the settled snapshot with the highest `settle_allocated`."""
+    runs={}
+    for path,snap,_,fams in loaded:
+        runs.setdefault((path.parent,snap.get('label') or 'unlabelled'),[]).append((path,snap,fams))
+    out={}
+    for members in runs.values():
+        members.sort(key=lambda m:m[1]['sequence'])
+        settles=[m for m in members if m[1]['trigger']=='settled']
+        for (path,snap,fams),(next_path,next_snap,next_fams) in zip(settles,settles[1:]):
+            rows,next_rows=settle_rows(fams),settle_rows(next_fams)
+            if not rows<next_rows:continue
+            for other,other_snap,_ in members:
+                if snap['sequence']<=other_snap['sequence']<next_snap['sequence'] and other_snap['trigger'] in ('settled','timed'):
+                    out[other]=dict(file=other.name,trigger=other_snap['trigger'],
+                        reason='partial settle superseded by the next settled snapshot' if other==path
+                        else 'timed snapshot after a superseded partial settle',
+                        settle_allocated=len(rows),next_file=next_path.name,next_settle_allocated=len(next_rows))
+    return out
+
+
 def normalise(paths,families=DEFAULT_FAMILIES,trigger='settled',expected=None,trigger_name_offset=None):
-    """Returns {label: bindings document} for the snapshots at `paths`.
+    """Returns {key: bindings document} for the snapshots at `paths`. The key is the label, and for
+    `trigger='timed'` the label and the offset (`<label>@<offset_ms>ms`): one document per timed offset.
 
     `expected` is an optional {map: mag_v212_census_expected_tokens document}; its trigger tokens locate the
     trigger name word when `trigger_name_offset` is not given."""
+    loaded=[(path,*load_snapshot(path)) for path in sorted(Path(p) for p in paths)]
+    superseded=superseded_snapshots(loaded)
     groups={}
-    for path in sorted(Path(p) for p in paths):
-        snap,digest,fams=load_snapshot(path)
+    for path,snap,digest,fams in loaded:
         if trigger!='any' and snap['trigger']!=trigger:continue
+        if path in superseded:continue
         label=snap.get('label') or 'unlabelled'
-        groups.setdefault(label,[]).append((path,snap,digest,fams,handle_index(fams)))
+        offset=snap.get('offset_ms') if trigger=='timed' else None
+        if trigger=='timed':_uint(offset,'timed snapshot offset_ms')
+        groups.setdefault((label,offset),[]).append((path,snap,digest,fams,handle_index(fams)))
     out={}
-    for label,members in groups.items():
+    for (label,offset),members in groups.items():
         doc=dict(format='mag_v212_pool_census_bindings',schema_version=1,label=label,
             source_image_sha256=ELF_SHA256,trigger=trigger,
-            snapshots=[dict(file=p.name,sha256=d,sequence=s['sequence'],utc=s.get('utc'),trigger=s['trigger'])
+            snapshots=[dict(file=p.name,sha256=d,sequence=s['sequence'],utc=s.get('utc'),trigger=s['trigger'],
+                            **({'offset_ms':s['offset_ms']} if s.get('offset_ms') is not None else {}))
                        for p,s,d,_,_ in members],
-            families={},consistent=True,excluded=[],token_semantics=TOKEN_SEMANTICS)
+            families={},consistent=True,excluded=[],token_semantics=TOKEN_SEMANTICS,
+            superseded=[record for path,record in sorted(superseded.items())
+                        if (loaded_label(loaded,path))==label])
+        if offset is not None:doc['offset_ms']=offset
         try:doc.update(row=parse_row(label),row_error=None)
         except ValueError as error:doc.update(row=None,row_error=str(error))
         bodies_by_member=[trigger_bodies(snap,fams) for _,snap,_,fams,_ in members]
@@ -353,8 +438,18 @@ def normalise(paths,families=DEFAULT_FAMILIES,trigger='settled',expected=None,tr
         placements=(expected or {}).get(doc['row']['map'] if doc['row'] else None,{}).get('supply_placements') or []
         for row in (doc['families'].get('45',{}).get('rows') or []):
             row['supply_placement']=nearest_placement(row.get('decoded'),placements)
-        out[label]=doc
+        out[label if offset is None else f'{label}@{offset}ms']=doc
     return out
+
+
+def loaded_label(loaded,path):
+    return next((snap.get('label') or 'unlabelled') for p,snap,_,_ in loaded if p==path)
+
+
+def output_name(doc):
+    """`<label>.bindings.json`, or `<label>.t<offset_ms>.bindings.json` for a timed document."""
+    suffix=f".t{doc['offset_ms']}" if doc.get('offset_ms') is not None else ''
+    return f"{_label_name(doc['label'])}{suffix}.bindings.json"
 
 
 def _snapshot_paths(inputs):
@@ -406,8 +501,8 @@ def main(argv=None):
         parser.exit(1,f'{error}\n')
     if args.out.exists():parser.exit(1,f'{args.out} already exists\n')
     args.out.mkdir(parents=True)
-    for label,doc in sorted(docs.items()):
-        target=args.out/f'{_label_name(label)}.bindings.json'
+    for _,doc in sorted(docs.items()):
+        target=args.out/output_name(doc)
         if target.exists():parser.exit(1,f'two labels normalise to {target.name}\n')
         target.write_text(json.dumps(doc,indent=1,sort_keys=True)+'\n')
         bad=[t for t,f in doc['families'].items() if not f['consistent']]

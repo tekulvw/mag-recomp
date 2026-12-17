@@ -147,9 +147,26 @@ so they stay in the private run directory and never enter Git (AGENTS.md).
 - the slot, type and ID encoding of every row;
 - the bitmap against the rows.
 
+A vehicle, emplacement or turret family (1, 2, 14, 21) whose object IDs do not encode
+`type<<24|0x800000|slot` is left out of that snapshot with the reason `server_replicated_suspect`
+(listed under `excluded`) instead of rejecting the snapshot. Acquisition snapshots show this for
+ground vehicles (1) and emplacements (14): they are likely entities our server replicates, carrying
+its own handles, so they are not 2.12 evidence. Any other ID or bitmap mismatch still rejects the
+snapshot.
+
+Partial settles: a map that is still loading can settle early (few entities) and settle again once
+loaded. Per run directory and label, in sequence order, a settled snapshot whose rows in the settle
+families (13, 39, 45, 14; their count is the observer's `settle_allocated`) are a strict subset of the
+next settled snapshot's is left out, together with the timed snapshots taken before that next settle.
+Each join therefore keeps its settled snapshot with the most entities. The documents list what was
+left out under `superseded` (file, trigger, reason, `settle_allocated`, and the next settle's file and
+count).
+
 It groups snapshots by label and compares the token-to-slot map of every selected family across
 repeated joins. It then writes one `mag_v212_pool_census_bindings` file per label (see the tool's
-`--help`). Each file contains:
+`--help`). With `--trigger timed` it writes one file per label and timed offset
+(`<label>.t<offset_ms>.bindings.json`, with a top-level `offset_ms`), so the 15 s and 60 s snapshots
+are compared only with their own offset. Each file contains:
 - per family: its number and known kind, and every `{family, slot, packed_id, token,
   allocation_ordinal}`;
 - per family: the allocation-order evidence (`allocation`: rule, `contiguous_from_zero`, and the
@@ -168,7 +185,7 @@ repeated joins. It then writes one `mag_v212_pool_census_bindings` file per labe
 
   `handle_observations` lists every snapshot's handle. If the snapshots disagree on anything else,
   `decoded` is null and `decoded_observations` lists them. `--trigger timed` selects the timed
-  snapshots.
+  snapshots, one offset per file.
 - `decoded.position` `[x, y, z]`: the element's world position (the GameObject origin), for families 13, 39
   and 45. Whether an authored box's centre equals this origin is not proven statically.
 - `decoded.triggers` on objectives: the trigger name tokens, in the order the objective holds its triggers:
@@ -186,6 +203,9 @@ repeated joins. It then writes one `mag_v212_pool_census_bindings` file per labe
 - the label parsed into a structured `row`: mode, map, profile id, and attacking and defending
   faction. Factions are Valor 0, Raven 1, SVER 2. Sabotage and Acquisition ids are
   `modeN-attackA-defendD`. Domination ids are `<map>-<attacker>`; their defender is the map's owner.
+  The PC operator's form `sabotage|acquisition|domination/<short map>/<profile id>` (for example
+  `sabotage/cosmodrome/mode0-attack0-defend2`) is read as `sab|acq|dom/mag_<short map>_final/<profile id>`.
+  The document keeps the original `label`; `row.canonical_label` holds the canonical one.
 
 Joining tokens to authored level data, and so naming roles, is left to the consumer.
 

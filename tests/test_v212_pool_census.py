@@ -238,7 +238,13 @@ class ObserverTests(unittest.TestCase):
             [('settled',None),('timed',1000),('timed',2000)])
         self.assertLess(snaps[1]['uptime_ms']+500,snaps[2]['uptime_ms'])
         docs=census.normalise(sorted(run.glob('pool-census-*.json')),trigger='timed')
-        self.assertEqual(docs['sab/synthetic_map/row-1_join_']['families']['13']['observations'],2)
+        # One document per timed offset, each naming its offset_ms.
+        self.assertEqual(sorted(docs),['sab/synthetic_map/row-1_join_@1000ms','sab/synthetic_map/row-1_join_@2000ms'])
+        for offset in (1000,2000):
+            doc=docs[f'sab/synthetic_map/row-1_join_@{offset}ms']
+            self.assertEqual((doc['offset_ms'],doc['families']['13']['observations']),(offset,1))
+            self.assertEqual({s['offset_ms'] for s in doc['snapshots']},{offset})
+            self.assertEqual(census.output_name(doc),f'sab_synthetic_map_row-1_join.t{offset}.bindings.json')
 
     def test_faults_are_recorded_without_crashing(self):
         run,_=self.run_mode('faults')
@@ -263,13 +269,20 @@ class ObserverTests(unittest.TestCase):
         self.assertEqual(snap['families'],[])
 
 
-def synthetic_snapshot(seq,label,tokens,trigger='settled',type_=13):
+def synthetic_family(type_,tokens,object_ids=None):
     bitmap=bytearray(128)
     for slot in tokens:bitmap[4*(slot//32):4*(slot//32)+4]=(int.from_bytes(bitmap[4*(slot//32):4*(slot//32)+4],'big')|1<<slot%32).to_bytes(4,'big')
-    rows=[dict(slot=s,object_id=f'0x{type_<<24|0x800000|s:08x}',token=f'0x{t:08x}') for s,t in sorted(tokens.items())]
-    return dict(format='mag_v212_pool_census',schema_version=1,image=dict(elf_sha256=census.ELF_SHA256),
+    rows=[dict(slot=s,object_id=(object_ids or {}).get(s,f'0x{type_<<24|0x800000|s:08x}'),token=f'0x{t:08x}')
+          for s,t in sorted(tokens.items())]
+    return dict(type=type_,configured=True,capacity=128,allocated=len(rows),bitmap_hex=bitmap.hex(),rows=rows,errors=[])
+
+
+def synthetic_snapshot(seq,label,tokens,trigger='settled',type_=13,offset_ms=None,extra=()):
+    snap=dict(format='mag_v212_pool_census',schema_version=1,image=dict(elf_sha256=census.ELF_SHA256),
         trigger=trigger,sequence=seq,label=label,utc='2026-01-01T00:00:00Z',integrity='headers_unchanged',changed_types=[],
-        families=[dict(type=type_,configured=True,capacity=128,allocated=len(rows),bitmap_hex=bitmap.hex(),rows=rows,errors=[])],errors=[])
+        families=[synthetic_family(type_,tokens),*extra],errors=[])
+    if offset_ms is not None:snap['offset_ms']=offset_ms
+    return snap
 
 
 class NormaliserTests(unittest.TestCase):
@@ -301,7 +314,14 @@ class NormaliserTests(unittest.TestCase):
     def test_labels_become_structured_rows(self):
         self.assertEqual(census.parse_row('sab/mag_cosmodrome_final/mode0-attack1-defend2'),
             dict(mode='sab',mode_enum=0,map='mag_cosmodrome_final',profile_id='mode0-attack1-defend2',
-                 attack_faction=1,attack_faction_name='Raven',defend_faction=2,defend_faction_name='SVER'))
+                 attack_faction=1,attack_faction_name='Raven',defend_faction=2,defend_faction_name='SVER',
+                 canonical_label='sab/mag_cosmodrome_final/mode0-attack1-defend2'))
+        # The PC operator's label form: the mode in full and the short map name.
+        row=census.parse_row('sabotage/cosmodrome/mode0-attack1-defend2')
+        self.assertEqual((row['mode'],row['map'],row['canonical_label']),
+            ('sab','mag_cosmodrome_final','sab/mag_cosmodrome_final/mode0-attack1-defend2'))
+        self.assertEqual(census.parse_row('domination/canal/mag_canal_final-Valor')['map'],'mag_canal_final')
+        self.assertEqual(census.parse_row('acquisition/mag_voz_final/mode1-attack0-defend2')['mode'],'acq')
         row=census.parse_row('dom/mag_canal_final/mag_canal_final-Valor')
         self.assertEqual((row['mode_enum'],row['attack_faction'],row['defend_faction']),(2,0,1))
         row=census.parse_row('acq/mag_example_new_final/mode1-attack0-defend2')
@@ -309,7 +329,9 @@ class NormaliserTests(unittest.TestCase):
         for label in ('training','sab/mag_cosmodrome_final','sab/mag_cosmodrome_final/mode1-attack1-defend2',
                 'sab/mag_cosmodrome_final/mode0-attack1-defend0','sab/mag_cosmodrome_final/mode0-attack2-defend2',
                 'dom/mag_canal_final/mag_canal_final-Raven','dom/mag_canal_final/mag_baku_final-Valor',
-                'dom/mag_new_final/mag_new_final-Valor','esc/mag_cosmodrome_final/x','sab/Cosmodrome/mode0-attack1-defend2'):
+                'dom/mag_new_final/mag_new_final-Valor','esc/mag_cosmodrome_final/x','sab/Cosmodrome/mode0-attack1-defend2',
+                'sab/cosmodrome/mode0-attack1-defend2','sabotage/Cosmodrome/mode0-attack1-defend2',
+                'sabotage/cosmodrome/mode1-attack1-defend2','escalation/cosmodrome/mode0-attack1-defend2'):
             with self.subTest(label=label),self.assertRaises(ValueError):census.parse_row(label)
 
     def test_allocation_order_needs_a_contiguous_pool(self):
@@ -323,6 +345,69 @@ class NormaliserTests(unittest.TestCase):
                 [(0,'0x000000a0'),(1,'0x000000a1'),(2,'0x000000a2')])
             self.assertEqual(doc['row']['defend_faction_name'],'Valor')
             self.assertIn('ObjectCreationInfo',doc['token_semantics'])
+
+    def test_partial_settles_are_superseded_per_join(self):
+        label='sabotage/cosmodrome/mode0-attack0-defend2'
+        full={0:0xa0,1:0xa1,2:0xa2,3:0xa3}
+        with tempfile.TemporaryDirectory() as td:
+            run1,run2=Path(td)/'p1',Path(td)/'p2'
+            run1.mkdir();run2.mkdir()
+            # Process 1, join 1: an early partial settle (2 rows) with a timed snapshot, then the full
+            # settle and its timed snapshots; join 2 settles fully once. Process 2: one full join.
+            snaps={run1:[synthetic_snapshot(1,label,{0:0xa0,1:0xa1}),
+                         synthetic_snapshot(2,label,{0:0xa0,1:0xa1},trigger='timed',offset_ms=15000),
+                         synthetic_snapshot(3,label,full),
+                         synthetic_snapshot(4,label,full,trigger='timed',offset_ms=15000),
+                         synthetic_snapshot(5,label,full,trigger='timed',offset_ms=60000),
+                         synthetic_snapshot(6,label,full),
+                         synthetic_snapshot(7,label,full,trigger='timed',offset_ms=15000)],
+                   run2:[synthetic_snapshot(1,label,full),
+                         synthetic_snapshot(2,label,full,trigger='timed',offset_ms=15000)]}
+            paths=[]
+            for run,items in snaps.items():
+                for snap in items:paths.append(self.write(run,f"pool-census-{snap['sequence']:03d}.json",snap))
+            settled=census.normalise(paths,families=(13,))[label]
+            self.assertEqual([(s['file'],s['sequence']) for s in settled['snapshots']],
+                [('pool-census-003.json',3),('pool-census-006.json',6),('pool-census-001.json',1)])
+            self.assertTrue(settled['consistent'])
+            self.assertEqual(len(settled['families']['13']['rows']),4)
+            self.assertEqual([(r['file'],r['trigger'],r['settle_allocated'],r['next_file'],r['next_settle_allocated'])
+                              for r in settled['superseded']],
+                [('pool-census-001.json','settled',2,'pool-census-003.json',4),
+                 ('pool-census-002.json','timed',2,'pool-census-003.json',4)])
+            self.assertEqual(settled['row']['canonical_label'],'sab/mag_cosmodrome_final/mode0-attack0-defend2')
+            timed=census.normalise(paths,families=(13,),trigger='timed')
+            self.assertEqual(sorted(timed),[f'{label}@15000ms',f'{label}@60000ms'])
+            early=timed[f'{label}@15000ms']
+            digest=lambda path:census.load_snapshot(path)[1]
+            # The partial settle's own timed snapshot (process 1, sequence 2) is left out.
+            self.assertEqual(sorted(s['sha256'] for s in early['snapshots']),
+                sorted(digest(p) for p in (run1/'pool-census-004.json',run1/'pool-census-007.json',
+                                           run2/'pool-census-002.json')))
+            self.assertTrue(early['consistent'])
+            out=Path(td)/'out'
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(census.main([str(run1),str(run2),'--out',str(out),'--families','13','--trigger','timed']),0)
+            self.assertEqual(sorted(p.name for p in out.iterdir()),
+                ['sabotage_cosmodrome_mode0-attack0-defend2.t15000.bindings.json',
+                 'sabotage_cosmodrome_mode0-attack0-defend2.t60000.bindings.json'])
+
+    def test_server_replicated_families_are_excluded_not_fatal(self):
+        label='acq/mag_voz_final/mode1-attack0-defend2'
+        foreign={0:'0x8000f001',1:'0x8000f002'}  # server handles, not 1<<24|0x800000|slot
+        with tempfile.TemporaryDirectory() as td:
+            snap=synthetic_snapshot(1,label,{0:0xa0},extra=[synthetic_family(1,{0:0xb0,1:0xb1},foreign),
+                                                            synthetic_family(14,{0:0xc0},{0:'0x0e800005'})])
+            path=self.write(td,'pool-census-001.json',snap)
+            _,_,fams=census.load_snapshot(path)
+            self.assertEqual((fams[1][1],fams[14][1]),(census.REPLICATED_REASON,census.REPLICATED_REASON))
+            doc=census.normalise([path],families=(13,1,14))[label]
+            self.assertEqual(sorted(doc['families']),['13'])
+            self.assertEqual(sorted((e['type'],e['reason']) for e in doc['excluded']),
+                [(1,census.REPLICATED_REASON),(14,census.REPLICATED_REASON)])
+            # A level-placed family with a foreign object ID still rejects the snapshot.
+            snap['families'][0]['rows'][0]['object_id']='0x8000f003'
+            with self.assertRaises(ValueError):census.load_snapshot(self.write(td,'bad.json',snap))
 
     def test_supply_rows_report_the_nearest_placement(self):
         placements=[dict(token='0xaa',authored_order=0,center=[1.5,-2.25,100.02]),dict(token='0xbb',authored_order=1,center=[5,0,100])]
