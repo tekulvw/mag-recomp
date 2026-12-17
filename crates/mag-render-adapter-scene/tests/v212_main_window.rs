@@ -268,6 +268,10 @@ fn every_inconsistent_source_declines_by_name() {
     let mut image = base();
     image.word(MARKER + L::MARKER_BLOCK + L::MARKER_TOTAL, 4);
     cases.push((D::MarkerBlock, image, SUBMISSION));
+    // The word before the total, which read 0 in every recorded run.
+    let mut image = base();
+    image.word(MARKER + L::MARKER_BLOCK + L::MARKER_SPARE, 1);
+    cases.push((D::MarkerBlock, image, SUBMISSION));
     let mut image = base();
     let block = MARKER + L::MARKER_BLOCK + L::MARKER_SHARD_BYTES * 2;
     image.word(block, L::LIST_CAPACITY + 1);
