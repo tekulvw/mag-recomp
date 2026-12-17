@@ -24,8 +24,11 @@
 //!   one or two passes, a colour snapshot for a draw that samples the surface it writes, and the
 //!   restore of the current surface (`main-fog.md`, "In a packet"; `colour-snapshot.md`);
 //! - prepared items of every group, with static, group-0 (`group-zero-deformation.md`), group-4
-//!   (`noninstanced-deformation.md`) and group-11 (`skinning-deformation.md`) geometry, one draw
-//!   per partition;
+//!   (`noninstanced-deformation.md`) and group-11 (`skinning-deformation.md`) geometry, and
+//!   group-3 wind with the game's wind values when the window asks for it
+//!   ([`MainWindow::group_three_wind`], the lab-only retail 2.12 window;
+//!   `noninstanced-deformation.md`, "Group 3 with the game's wind values"), one draw per
+//!   partition;
 //! - material texture binding (`scene-plan.md` §5 steps 3–5 and §7) and the textures of each
 //!   draw (§8 step 6), when the caller supplies the item's texture sources and their images
 //!   through [`MainTargets`]: units decode, sample and remap by `texture-unit-controls.md`, and
@@ -42,7 +45,8 @@
 //!   caller does, through [`MainTargets::item_textures`];
 //! - a sampled unit without an image, with a depth-classified request, with a packet image format
 //!   outside the planner's list, or with controls the planner or the native sampler refuses;
-//! - direct geometry, group-3 wind and any other deformation this module does not run
+//! - direct geometry, group-3 wind when the window does not ask for it, and any other
+//!   deformation this module does not run
 //!   ([`geometry_support`]). Under the lab diagnostic [`MainWindow::omit_unsupported_geometry`]
 //!   such an item is left out instead: its state effects apply, it adds no draw, and the packet
 //!   declares it as an unresolved item ([`MainPacket::omitted`]; `scene-plan.md`, "Omitted
@@ -68,7 +72,8 @@ use crate::abi::{
 };
 use crate::cohort::{MaterialEntry, cohort_header, traversal_items};
 use crate::deformation::{
-    DeformationKey, DeformationStore, Prepared as Deformed, group_zero, noninstanced, skinned,
+    DeformationKey, DeformationStore, Prepared as Deformed, game_wind, group_zero, noninstanced,
+    skinned,
 };
 use crate::packet::{CallerWork, PacketAssembler, PassSource};
 use crate::programs::{alpha_reference, program_usage};
@@ -406,6 +411,12 @@ pub struct MainWindow<'a> {
     /// packet declares it as an unresolved item ([`OBLIGATION_OMITTED_GEOMETRY`]). The packet
     /// then draws an incomplete Main (`scene-plan.md`, "Omitted items").
     pub omit_unsupported_geometry: bool,
+    /// Whether the builder runs group-3 wind with the game's wind values
+    /// (`noninstanced-deformation.md`, "Group 3 with the game's wind values"): the lab-only
+    /// retail 2.12 window does, because its Main tests group 3 for depth equality against the
+    /// original depth pass, which uses those values. Otherwise a group-3 item with static
+    /// geometry declines ([`MainDeclineReason::UnsupportedGeometry`]).
+    pub group_three_wind: bool,
 }
 
 /// The unresolved obligation an omitted item carries in the packet (`scene-plan.md`, "Omitted
@@ -3048,7 +3059,7 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
             GeometrySource::Skinned { first, palette } => (first, palette),
             GeometrySource::Direct { .. } if omit => (0, 0),
             GeometrySource::Direct { .. } => {
-                return geometry_support(group, source.geometry);
+                return geometry_support(group, source.geometry, self.window.group_three_wind);
             }
         };
         let (technique, static_rows) = self.technique(source)?;
@@ -3156,7 +3167,10 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
         // The omission diagnostic (`scene-plan.md`, "Omitted items"): the item's state effects
         // above stand, as they do in the guest's stream; its draw-only work below (sampled units,
         // shader controls, raster state, programs, geometry) is not done.
-        if omit && let Err(decline) = geometry_support(group, source.geometry) {
+        if omit
+            && let Err(decline) =
+                geometry_support(group, source.geometry, self.window.group_three_wind)
+        {
             assembler
                 .omit_last_item(OBLIGATION_OMITTED_GEOMETRY)
                 .or_decline(R::Packet)?;
@@ -3261,7 +3275,9 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
             item: d.item as u32,
             partition: d.ordinal as u32,
         };
-        let shared = self.deform(&d, &geometry, &streams, key)?;
+        // An output layout without declarations draws the decoded positions: no vertex is
+        // produced, whatever the group (`edge-geometry-job.md`, section 3, "Index only").
+        let shared = self.deform(&d, &geometry, &streams, key, outputs.is_empty())?;
 
         let mut draw = VertexDraw {
             output_bindings: Some(outputs),
@@ -3452,6 +3468,7 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
         geometry: &PartitionGeometry,
         streams: &PartitionStreams,
         key: DeformationKey,
+        index_only: bool,
     ) -> Result<Option<crate::deformation::Shared>, MainDecline> {
         let memory = self.window.memory;
         let bank = |semantic: u8| match geometry.lookup(semantic) {
@@ -3550,22 +3567,7 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
             }
             (4, GeometrySource::Static { .. }) => {
                 // `noninstanced-deformation.md`.
-                admit_noninstanced(&DeformationAdmission {
-                    mesh_group: d.group as u16,
-                    draw_batch_byte0: admission_byte0(d.census, mbi),
-                    pass_address: self.window.pass,
-                    draw_batch_byte18: mbi[0x18],
-                    draw_batch_byte1b: mbi[0x1b],
-                    palette_lengths: [
-                        partition.control(slot::PALETTE_0),
-                        partition.control(slot::PALETTE_1),
-                    ],
-                    pass_mode: self.pass.mode(),
-                    pass_workers: self.pass.workers(),
-                    material_flags,
-                    has_tangents: matches!(geometry.lookup(3), Lookup::Found(_)),
-                })
-                .or_decline(R::DeformationRefused)?;
+                self.noninstanced_admission(d, geometry)?;
                 let inputs = DeformationInputs {
                     group: d.group,
                     wind: self.pass.wind(),
@@ -3626,17 +3628,70 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
                 };
                 Ok(Some(self.store.prepare(key, || skinned(&inputs, budget))))
             }
-            (group, geometry) => geometry_support(group, geometry).map(|()| None),
+            (3, GeometrySource::Static { .. }) if self.window.group_three_wind && index_only => {
+                // Group 3 without produced vertices draws its decoded positions.
+                Ok(None)
+            }
+            (3, GeometrySource::Static { .. }) if self.window.group_three_wind => {
+                // `noninstanced-deformation.md`, "Group 3 with the game's wind values".
+                self.noninstanced_admission(d, geometry)?;
+                // Group 3 reads no tangent, and its 20-byte vertices carry none.
+                let inputs = DeformationInputs {
+                    group: d.group,
+                    wind: self.pass.wind(),
+                    material: material_rows()?,
+                    origin: std::array::from_fn(|i| be(transform, 0x10 + 4 * i)),
+                    positions: bank(1)?,
+                    normals: bank(2)?,
+                    weights: bank(9)?,
+                    tangents: None,
+                };
+                Ok(Some(self.store.prepare(key, || game_wind(&inputs, budget))))
+            }
+            (group, geometry) => {
+                geometry_support(group, geometry, self.window.group_three_wind).map(|()| None)
+            }
         }
+    }
+}
+
+impl<T: ProgramTranslator> Frame<'_, '_, T> {
+    /// The group-3 and group-4 admission (`noninstanced-deformation.md`, "Admission").
+    fn noninstanced_admission(
+        &self,
+        d: &PartitionDraw<'_>,
+        geometry: &PartitionGeometry,
+    ) -> Result<u32, MainDecline> {
+        admit_noninstanced(&DeformationAdmission {
+            mesh_group: d.group as u16,
+            draw_batch_byte0: admission_byte0(d.census, d.mbi),
+            pass_address: self.window.pass,
+            draw_batch_byte18: d.mbi[0x18],
+            draw_batch_byte1b: d.mbi[0x1b],
+            palette_lengths: [
+                d.partition.control(slot::PALETTE_0),
+                d.partition.control(slot::PALETTE_1),
+            ],
+            pass_mode: self.pass.mode(),
+            pass_workers: self.pass.workers(),
+            material_flags: d.source.flags,
+            has_tangents: matches!(geometry.lookup(3), Lookup::Found(_)),
+        })
+        .or_decline(R::DeformationRefused)
     }
 }
 
 /// Whether this builder can produce the geometry of an item of `group` with `geometry`: static
 /// geometry of a group without a deformation, group 0 with its instance source, group 4 static
-/// (ripple) and group 11 skinned. Anything else declines with [`MainDeclineReason::DirectGeometry`]
-/// or [`MainDeclineReason::UnsupportedGeometry`], or is left out under
-/// [`MainWindow::omit_unsupported_geometry`].
-pub fn geometry_support(group: u32, geometry: GeometrySource) -> Result<(), MainDecline> {
+/// (ripple), group 11 skinned, and group 3 static (wind) when `group_three_wind`
+/// ([`MainWindow::group_three_wind`]). Anything else declines with
+/// [`MainDeclineReason::DirectGeometry`] or [`MainDeclineReason::UnsupportedGeometry`], or is
+/// left out under [`MainWindow::omit_unsupported_geometry`].
+pub fn geometry_support(
+    group: u32,
+    geometry: GeometrySource,
+    group_three_wind: bool,
+) -> Result<(), MainDecline> {
     match (group, geometry) {
         (_, GeometrySource::Direct { instanced }) => Err(MainDecline::new(
             R::DirectGeometry,
@@ -3645,6 +3700,7 @@ pub fn geometry_support(group: u32, geometry: GeometrySource) -> Result<(), Main
         (0, GeometrySource::GroupZero { .. })
         | (4, GeometrySource::Static { .. })
         | (11, GeometrySource::Skinned { .. }) => Ok(()),
+        (3, GeometrySource::Static { .. }) if group_three_wind => Ok(()),
         (0 | 3 | 4 | 11, _)
         | (_, GeometrySource::GroupZero { .. } | GeometrySource::Skinned { .. }) => {
             Err(MainDecline::new(

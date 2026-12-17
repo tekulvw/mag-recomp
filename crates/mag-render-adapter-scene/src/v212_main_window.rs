@@ -890,6 +890,9 @@ pub fn main_window<'a>(
             group_fifteen: true,
         },
         omit_unsupported_geometry: inputs.omit_unsupported_geometry,
+        // Main's group 3 is tested for depth equality against the original depth pass, whose
+        // Edge jobs use the game's wind values (`retail-v2.12.md`, "Group-3 wind on 2.12").
+        group_three_wind: true,
     })
 }
 

@@ -1009,7 +1009,9 @@ and 3.07 on the right, and between 0.5 and 1.0 on the left, as the formula predi
 
 1. **Wind tuning values.** Resolved. This job uses the game's values, measured black-box ("Wind
    values (game-supplied)"). The frontend's deformation specifications keep their own values;
-   whether they adopt these is a separate decision for the frontend.
+   the retail 2.12 Main packet, whose depth pass is this job's, uses these for group 3
+   ([noninstanced-deformation.md](noninstanced-deformation.md), "Group 3 with the game's wind
+   values").
 2. **Ripple and group 11.** Both resolved. Ripple is the group-4 formula of the noninstanced
    specification (section 3; verified on 4 Sabotage invocations). Group 11 is the full skinning
    specification, including the object direction matrix.

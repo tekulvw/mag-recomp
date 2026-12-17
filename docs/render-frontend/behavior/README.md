@@ -29,7 +29,7 @@ documentation or captures.
 | --- | --- | --- |
 | [geometry-normals.md](geometry-normals.md) | Three-byte packed normal format | Complete |
 | [skinning-deformation.md](skinning-deformation.md) | Group-11 skinning | Complete; two cases may be refused |
-| [noninstanced-deformation.md](noninstanced-deformation.md) | Group-3 wind and group-4 ripple | Complete (group 3 uses this implementation's own tuning values) |
+| [noninstanced-deformation.md](noninstanced-deformation.md) | Group-3 wind and group-4 ripple | Complete (group 3 uses this implementation's own tuning values; the retail 2.12 Main packet uses the game's, bit-identical with the native Edge core) |
 | [group-zero-deformation.md](group-zero-deformation.md) | Group-0 instance expansion and wind | Complete (own tuning values) |
 
 ### Planning and setup
