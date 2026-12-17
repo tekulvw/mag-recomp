@@ -43,6 +43,17 @@ class NativeEdgeGeomCore(unittest.TestCase):
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn('PASS native edgegeom core', run.stdout)
 
+    def test_game_wind_vectors(self):
+        # The group-3 vectors the behaviour crate's binary32 wind also reproduces bit for bit
+        # (noninstanced::deform_game_wind), so the two implementations agree on every case.
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / ('wind.exe' if sys.platform == 'win32' else 'wind')
+            build(binary, [SOURCES / 'edgegeom_core.cpp', FIXTURES / 'native_edgegeom_wind.cpp'], [SOURCES, FIXTURES])
+            run = subprocess.run([str(binary), str(FIXTURES / 'native_edgegeom_wind_vectors.txt')],
+                                 capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn('PASS native edgegeom wind vectors (64 cases)', run.stdout)
+
 
 @unittest.skipUnless(compiler() and runtime_checkout(), 'clang++ and a ps3recomp runtime checkout required')
 class NativeEdgeGeomShim(unittest.TestCase):

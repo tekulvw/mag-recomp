@@ -5,13 +5,17 @@
 //! behaviour-crate function for its group, and both passes receive the same shared result
 //! (including the same refusal). Groups 0 and 3 use this implementation's own wind tuning
 //! values; the recompiled original depth job uses the game's, so for wind items only this shared
-//! path can feed a depth pass that Main tests for equality.
+//! path can feed a depth pass that Main tests for equality. [`game_wind`] is group 3 with the
+//! game's values instead, for a Main whose depth pass is the original's (the lab-only retail 2.12
+//! window).
 
 use crate::gpu_group_zero::{self, GpuGroupZeroWork, GpuRefusal};
 use mag_render_behavior::group_zero::{
     GroupZeroError, GroupZeroInputs, GroupZeroOutput, deform_group_zero,
 };
-use mag_render_behavior::noninstanced::{DeformError, DeformationInputs, DeformedBanks, deform};
+use mag_render_behavior::noninstanced::{
+    DeformError, DeformationInputs, DeformedBanks, deform, deform_game_wind,
+};
 use mag_render_behavior::skinning::{SkinnedBanks, SkinningError, SkinningInputs, skin};
 use mag_render_behavior::vertex_inputs::{AuxiliarySet, VertexBinding};
 use std::collections::HashMap;
@@ -92,6 +96,17 @@ pub fn noninstanced(
     max_vertices: usize,
 ) -> Result<Prepared, PreparationError> {
     deform(inputs, max_vertices)
+        .map(Prepared::Ripple)
+        .map_err(PreparationError::Noninstanced)
+}
+
+/// The shared group-3 wind with the game's wind values, in binary32
+/// (`noninstanced-deformation.md`, "Group 3 with the game's wind values").
+pub fn game_wind(
+    inputs: &DeformationInputs<'_>,
+    max_vertices: usize,
+) -> Result<Prepared, PreparationError> {
+    deform_game_wind(inputs, max_vertices)
         .map(Prepared::Ripple)
         .map_err(PreparationError::Noninstanced)
 }

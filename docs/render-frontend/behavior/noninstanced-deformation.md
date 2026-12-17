@@ -97,6 +97,46 @@ Both are observed behaviour and must be reproduced.
 
 Group 3 produces no tangent bank.
 
+### Group 3 with the game's wind values
+
+A Main pass whose depth pre-pass is the original depth job's, as the lab-only retail 2.12 Main
+packet's is, tests group 3 for depth equality against positions the Edge geometry job produced
+with the game's own wind values ([edge-geometry-job.md](edge-geometry-job.md#wind-values-game-supplied)).
+Such a pass uses this variant: the group-3 formulas above with the game's coefficients in place of
+the tuning constants,
+
+| Coefficient | Value |
+| --- | --- |
+| `KA1` | 0.375 |
+| `KA2` | 0.193 |
+| `KB1` | 1.975 |
+| `KB2` | 0.793 |
+| `KC3` | 0.33 |
+
+each the binary32 nearest the decimal, and with every operation evaluated in binary32, rounded in
+the order the formulas are written: `f = M1.x·ω0`, `A1 = M0.x·ω2`, `A2 = M0.y·ω3`,
+`Σ = (T.x + T.y) + T.z`; per vertex `t = W.y + Σ`, `a = θ + t`,
+`b = θ + (KC3 + t)·((P.x + P.y) + P.z)`, `wb = wave(KB1·b; f) + wave(KB2·b; f)`,
+`wa = wave(KA1·a; f) + wave(KA2·a; f)`, `g = W.x·A1`, `x' = P.x + (wb·g)·N.x`,
+`y' = P.y + (wa·(1 − W.z))·A2`, `z' = P.z + (wb·g)·N.y`. Here `wave` is evaluated as
+`x = f·(2·frac(φ) − 1) + 1/2`, `u = |2·frac(x) − 1|`, `wave = (u·u)·(3 − 2·u)`, with
+`frac(x) = x − floor(x)` (which may round to exactly 1 for a tiny negative `x`), and no operation
+is fused. Admission, the pass-through banks, the w lane and every refusal are the group-3 rules
+above.
+
+This order is what the native Edge geometry core (`src/native_edgegeom`, the 2.12 default on
+Windows) evaluates, so for equal decoded banks the two produce the same bits. That removes this
+deformation as a source of depth-equality misses against a depth pass the native core prepared; the
+banks' decoders and the two passes' vertex programs remain sources (Consequences of non-bit-exact
+output). Against the original job the tolerance above applies, as in
+[edge-geometry-job.md](edge-geometry-job.md) ("Tolerance").
+
+**Group 3 without produced vertices.** When the partition's output layout has no declarations, the
+Edge job produces no vertices for any group, group 3 included, and draws the decoded positions
+([edge-geometry-job.md](edge-geometry-job.md), section 3). A Main pass that follows the job does the
+same: such an item is drawn as static geometry, without this deformation, and without needing a
+normal or weight bank.
+
 ### Group 4 (ripple)
 
 Helper: `ripple(φ) = 2·S(tri(φ)) - 1`, in `[-1, 1]`, continuous, slope at most 6.
@@ -254,6 +294,16 @@ expected position `(0.5, 1, 0.25, 1)`.
 | -0.1 | 0.792 |
 | 2.3 | -0.296 |
 
+### NI-7: group 3 with the game's values
+
+- NI-2 with the game's coefficients: `b = KC3 = 0.33`, so the expected position is
+  `(1 + wb, wa, 0, 1)` with `wb = wave(1.975·0.33; f) + wave(0.793·0.33; f)` and `wa = 2·wave(0; f)`.
+- `tests/fixtures/native_edgegeom_wind_vectors.txt`: 64 generated cases of three vertices (phase sums
+  up to about 2,000, as in recordings), each with the produced positions as bit patterns. Written by
+  the native core (`tests/fixtures/native_edgegeom_wind.cpp --write`); the core
+  (`tests/test_native_edgegeom.py`) and the behaviour crate (`noninstanced::deform_game_wind`) must
+  each reproduce every bit.
+
 ### NI-6: refusals and unused lanes
 
 - Group 11 → group.
@@ -271,7 +321,24 @@ expected position `(0.5, 1, 0.25, 1)`.
 **Status on retail 2.12** (lab only). Read on 2.12 at the offsets of the 2.12 pass layout ([../retail-v2.12.md](../retail-v2.12.md#the-pass-record); [scene-plan.md](scene-plan.md#pass-record-layouts)).
 The geometry mode moves from `+0x230` to `+0x268`, the worker count from `+0x22C` to `+0x260` (larger
 on 2.12; the minimum with 1 or 2 admits the same items) and the wind values from `+0x260..+0x270` to
-`+0x2A0..+0x2B0`. The deformation itself is not yet re-verified on 2.12.
+`+0x2A0..+0x2B0`.
+
+The 2.12 Main packet runs group 3 with the game's wind values ("Group 3 with the game's wind
+values"). Its inputs on 2.12, from the 2.12 material-flush job-I/O recordings (all 144 recorded
+Main, Depth and Shadow runs; 45,849 group-3 Edge children, 11,032 of them from Main runs):
+
+- every group-3 child carries mode word `0x28` with flavour 1, and its pass record's geometry mode
+  reads 10, so the effective mode is `0x28` and group 3's materials have flags bit 0 set;
+- its wind words `ω0..ω3` and `θ` are 20 bytes of the run's input that sit `+0x2A0` into a pass
+  record whose time (`+0x1E0`) equals that `θ`, in every child;
+- its translation `t` is the item's transform record `+0x10..+0x18`, and its `M0`, `M1` rows the
+  primary material's `+0x00..+0x1F`, in every child;
+- its output layout has three declarations (20-byte vertices) in every child: none is index only.
+
+The draw-batch bytes `+0x18` and `+0x1B` the admission reads were not checked on 2.12; an item they
+refuse declines with `DeformationRefused` (`PostProcessing`), naming them. The deformation's outputs
+were not compared against the 2.12 job, whose module the native core matches
+([edge-geometry-job-v212.md](edge-geometry-job-v212.md)).
 
 ## Open questions
 

@@ -29,6 +29,7 @@ use mag_render_behavior::geometry_streams::{
     Lookup, StreamBases, decode_partition, partition_chain, read_partition_streams,
 };
 use mag_render_behavior::material_sources::{GeometrySource, PassSources, item_sources};
+use mag_render_behavior::noninstanced::{DeformationInputs, deform_game_wind};
 use mag_render_behavior::pass_layout::{
     PassLayout, RETAIL_V1 as PASS_V1, RETAIL_V212 as PASS_V212,
 };
@@ -761,6 +762,8 @@ fn window_with<'a>(
         // The v1.0 window declines at the lighting producer.
         run_lighting: false,
         omit_unsupported_geometry: false,
+        // The v1.0 window declines at group-3 wind.
+        group_three_wind: false,
     }
 }
 
@@ -1514,6 +1517,163 @@ fn group_three_without_a_preparation_is_omitted_by_name() {
         vec![0, 2, 3, 4]
     );
     validate(&packet.builder);
+}
+
+/// The guest of `one_main_frame_with_the_retail_v212_pass_record`: the frame laid out as 2.12
+/// keeps it, with the setup-reference table filled.
+fn build_v212_guest() -> Guest {
+    let mut guest = build_guest_with(&RETAIL_V212, &PASS_V212);
+    for slot in 0..v212::REFERENCES as u32 {
+        guest.u32(
+            PASS + v212::PASS_REFERENCES + 4 * slot,
+            0x0080_0000 + 0x100 * slot,
+        );
+    }
+    guest
+}
+
+/// Item 1 as a group-3 static item over item 2's partition, whose vertices carry positions,
+/// packed normals, weight bytes and tangents; its cohort says group 3 too.
+fn group_three_item(mut guest: Guest) -> (Guest, OwnedVisibilityCohort) {
+    guest.u16(MESHES + 0x100 + 0xbc, 3);
+    guest.u32(
+        MESHES + 0x100 + 0x50,
+        0x8000_0000 | (PARTITIONS + 0x300 * 2 - ASSET_BANK),
+    );
+    let records: Vec<_> = ITEMS
+        .iter()
+        .enumerate()
+        .map(|(index, &(group, material))| {
+            let group = if index == 1 { 3 } else { group };
+            (item_mbi(index, group, material), transform(index, group))
+        })
+        .collect();
+    (guest, cohort_of(&records).unwrap())
+}
+
+/// Builds `guest` over `cohort` with the 2.12 producer and pass layouts and the window's
+/// group-3 wind set as `wind`.
+fn build_v212_wind(
+    guest: &Guest,
+    cohort: &OwnedVisibilityCohort,
+    wind: bool,
+) -> Result<MainPacket, MainDecline> {
+    let memory = SnapshotMemory(GuestSnapshot::new(BASE, &guest.0).unwrap());
+    let map = address_map();
+    let mut targets = targets;
+    let window = MainWindow {
+        group_three_wind: wind,
+        ..window_with(&memory, cohort, &map, SOURCE, &RETAIL_V212, &PASS_V212)
+    };
+    build_main_packet(
+        &window,
+        &mut targets,
+        &mut ProgramCompiler::new(RsxTranslator, true),
+        &mut DeformationStore::new(),
+    )
+}
+
+#[test]
+fn group_three_runs_the_games_wind_when_the_window_asks() {
+    let (guest, cohort) = group_three_item(build_v212_guest());
+
+    // Without the window's group-3 wind, the item declines by name.
+    let decline = build_v212_wind(&guest, &cohort, false).unwrap_err();
+    assert_eq!(
+        (decline.reason, decline.item),
+        (MainDeclineReason::UnsupportedGeometry, Some(1))
+    );
+
+    // With it, the item's positions are the game's wind over its decoded banks, with the wind
+    // words read where 2.12 keeps them (`+0x2A0..+0x2B0`), the primary material's rows and the
+    // object origin.
+    let packet = build_v212_wind(&guest, &cohort, true).unwrap();
+    validate(&packet.builder);
+    let memory = SnapshotMemory(GuestSnapshot::new(BASE, &guest.0).unwrap());
+    let chain = partition_chain(&memory, PARTITIONS + 0x300 * 2, 4).unwrap();
+    let streams = read_partition_streams(
+        &memory,
+        &chain[0],
+        &StreamBases {
+            palette_base: 0,
+            extra_stream: 0,
+            environment: 0,
+        },
+        1 << 20,
+    );
+    let geometry = decode_partition(&chain[0], &streams).unwrap();
+    let bank = |semantic| match geometry.lookup(semantic) {
+        Lookup::Found(rows) => rows,
+        other => panic!("semantic {semantic}: {other:?}"),
+    };
+    let word = |address: u32| be(&guest.0, (address - BASE) as usize);
+    let material = MATERIALS;
+    let expected = deform_game_wind(
+        &DeformationInputs {
+            group: 3,
+            wind: std::array::from_fn(|i| word(PASS + PASS_V212.wind + 4 * i as u32)),
+            material: std::array::from_fn(|r| {
+                std::array::from_fn(|l| word(material + 16 * r as u32 + 4 * l as u32))
+            }),
+            origin: std::array::from_fn(|i| be(&transform(1, 3), 0x10 + 4 * i)),
+            positions: bank(1),
+            normals: bank(2),
+            weights: bank(9),
+            tangents: None,
+        },
+        1 << 20,
+    )
+    .unwrap();
+    assert_eq!(PASS_V212.wind, 0x2a0);
+    let draw = material_draws(&packet.builder)
+        .into_iter()
+        .find(|d| d.source_item == 1)
+        .expect("the group-3 draw");
+    let vertices = bytes(&packet.builder, draw.vertices.0);
+    let stride = packet.builder.pipelines[draw.pipeline as usize]
+        .record
+        .stride as usize;
+    for (v, row) in expected.positions.iter().enumerate() {
+        let got: Vec<u32> = (0..3)
+            .map(|l| {
+                let at = v * stride + 4 * l;
+                u32::from_le_bytes(vertices[at..at + 4].try_into().unwrap())
+            })
+            .collect();
+        assert_eq!(got, row[..3].to_vec(), "vertex {v}");
+    }
+    // The wind moved the positions.
+    assert_ne!(expected.positions[0][..3], bank(1)[0][..3]);
+}
+
+#[test]
+fn group_three_without_produced_vertices_plans_as_static_geometry() {
+    // Item 1's own partition with an output layout of no declarations: whatever the group, no
+    // vertex is produced and the decoded positions are drawn (`edge-geometry-job.md`, "Index
+    // only"). As group 3 it plans exactly as it does as group 1: no deformation is asked for, so
+    // the missing normal and weight banks are not looked up. (This synthetic vertex program then
+    // reads no array, so both stop at the empty draw.)
+    let plan = |group: u32| {
+        let mut guest = build_v212_guest();
+        guest.u16(MESHES + 0x100 + 0xbc, group as u16);
+        guest.u8(STREAMS + 0x1000 + 0x700, 0);
+        let records: Vec<_> = ITEMS
+            .iter()
+            .enumerate()
+            .map(|(index, &(g, material))| {
+                let g = if index == 1 { group } else { g };
+                (item_mbi(index, g, material), transform(index, g))
+            })
+            .collect();
+        build_v212_wind(&guest, &cohort_of(&records).unwrap(), true)
+    };
+    let static_item = plan(1).unwrap_err();
+    let wind_item = plan(3).unwrap_err();
+    assert_eq!(wind_item, static_item);
+    assert_eq!(
+        (wind_item.reason, wind_item.item, wind_item.detail.as_str()),
+        (MainDeclineReason::Packet, Some(1), "empty draw")
+    );
 }
 
 #[test]

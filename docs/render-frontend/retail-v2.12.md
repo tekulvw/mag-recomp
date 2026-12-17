@@ -597,7 +597,8 @@ whose packet came as ABI5.
 (no build sets it; read once per process). With it, an item whose geometry the packet cannot
 produce, direct geometry (packet reason 23 `DirectGeometry`) or a group and geometry source without
 a preparation in the packet (reason 24 `UnsupportedGeometry`, such as group 3 before the packet runs
-wind), is left out of the packet instead of declining the window. Everything else is unchanged: the
+wind before the packet ran it, or group 7 skinned), is left out of the packet instead of declining
+the window. Everything else is unchanged: the
 item's state effects still apply, so the items after it plan as they would
 ([behavior/scene-plan.md](behavior/scene-plan.md#omitted-items)); every other decline still
 declines; and the packet declares the item as an unresolved one, so the native receipt counts it in
@@ -650,7 +651,7 @@ Four runs, each a Training session of a few minutes, then the same in 256-bot Do
 | A, decision only | arm A | as 0, plus `MAG_RENDER_MAIN_CUTOVER=1` | `compiled_out` about once per update, every other decline near 0; the game as before |
 | B, empty Main | arm B | as A, plus `MAG_RENDER_MAIN_CUTOVER_ARM=<file>` created in-world | `unarmed` until the file exists, then `owned` about once per update, `jobs_returned` and `local` equal to it, `reserve=0`; no Main pass on screen; no hang |
 | C, with packet | arm C | as B (prepare-only on Vulkan: `MAG_RENDER_MAIN_ARRIVAL_COMMIT` and `MAG_RENDER_VULKAN_RESERVED_COMMIT` unset) | as B, and a `[mag-render-main-packet]` line after each counter line. Expected now: `sort=` mostly `confirmed`; `prepared=0`; `codes` at 30 (`InheritedStateUnavailable`) on the first owned update of a VM and mostly at 32 (`Packet`, packet reason 8 `UnsupportedProducerEvent` with `Group13 … in the finish routes to Fog`: the window reads an enabled producer-generation flag, runs the stencil mask and the lighting producer, prepares its items and stops at the finish's fog event, "The producers the builder does not run"; reason 10 `Producer` instead is the stencil mask or lighting declining, whose detail names the input (items 27–31 below, and the ladder in "Not established: named declines"), reason 27 `Programs` lighting's programs refused by the translator, reason 30 `Packet` a colour-target selector other than 1, reason 1 `ProducerInputs` a renderer or selection read that failed, reason 7 `Target` a surface finding, see `[mag-render-main-surfaces]`, and reasons 5 and 13 to 29 an item's sources, textures, geometry or programs) after it, each after a full cohort copy, and at 27 (`SortUnconfirmed`) for each update whose sort was not confirmed; another packet reason, or code 33, is a finding about the pass record ("The pass record") or a specification to re-verify; `items` the cohort size; `commits=0`. Any code from 16 to 26, or 28, is a finding about the cohort or setup inputs ("Assumptions a PC run could overturn"). `boundary` should count one read per owned update with no failures, and `boundary_compare` how often the state at Main's boundary repeats. `[mag-render-main-textures]`: `windows` near the owned count, `maps` equal to it on the local side (a smaller local count means the runtime served no local memory), and now that windows reach their items, `uploaded` rising and cache hits on the later windows, with any `declines` named. `[mag-render-main-surfaces]` now also counts the shadow map's depth key (location, offset and pitch of `PARAMS+0x1530`'s descriptor, format 2): an `Absent` count there with reason 10 `unit 1: no image for the depth plane` is item 28. `inherited=mismatch` now also counts a colour-target selector that changed between the prediction and the boundary |
-| C, omitting unsupported geometry | arm C | as C, arrival commit, plus `MAG_RENDER_MAIN_OMIT_UNSUPPORTED_GEOMETRY=1` | as C, arrival commit, with the windows that declined at an item's geometry (packet reasons 23 and 24) prepared and committed instead: `omit=1/<packets>/<items>` with `<packets>` near `prepared`, and `omitted=` by reason. Training has about 711 group-3 items per Main run, so `items` should grow by about that much per prepared packet while the packet has no group-3 wind; any reason other than `DirectGeometry` and `UnsupportedGeometry` there is a defect. The committed Main is missing those items (wind-swayed foliage and the like) and nothing else; the next decline, if any, is the one after the items in "Not established: named declines" |
+| C, omitting unsupported geometry | arm C | as C, arrival commit, plus `MAG_RENDER_MAIN_OMIT_UNSUPPORTED_GEOMETRY=1` | as C, arrival commit, with the windows that declined at an item's geometry (packet reasons 23 and 24) prepared and committed instead: `omit=1/<packets>/<items>` with `<packets>` near `prepared`, and `omitted=` by reason. The packet runs group-3 wind now ("Group-3 wind on 2.12"), so in Training `omitted=` should stay empty or hold only `DirectGeometry`; in Domination it holds `UnsupportedGeometry` for group 7 (skinned characters, about 20 per Main run in the recordings). Any other reason there is a defect. The committed Main is missing exactly those items; the next decline, if any, is the one after the items in "Not established: named declines" |
 | C, arrival commit (Vulkan) | arm C | as C, plus `MAG_RENDER_MAIN_ARRIVAL_COMMIT=1` | the native device's `arrival queue order on` line, then as C. While windows stop at the finish's fog event (`prepared=0`) nothing is reserved or armed: `arrival=0/0/0/0/0/0/0`. Once windows prepare packets: `arrival` armed and taken near `prepared`, `commits` equal to taken, no `hold expired` or `reserved batch not submitted` line, and no hang |
 
 Collect from each run:
@@ -1174,6 +1175,31 @@ input. The fields the 2.12 Main path does not read are not established: v1.0 `+0
 (2.12 `+0x108..+0x110`) and `+0x21C`, which only the v1.0 adapter's texture capture reads; on 2.12
 the item texture sources come from [material-textures.md](behavior/material-textures.md) instead.
 
+### Group-3 wind on 2.12
+
+Main's group-3 items (wind) are depth-tested for equality against the original depth pass, whose
+Edge geometry jobs displace them with the game's own wind values (natively on Windows, where the
+native Edge core is the 2.12 default). So the 2.12 window runs group 3 with those values
+(`MainWindow::group_three_wind`; [behavior/noninstanced-deformation.md](behavior/noninstanced-deformation.md),
+"Group 3 with the game's wind values"), evaluated in binary32 in the native core's order: for
+equal decoded banks the positions are the native core's bit for bit
+(`tests/fixtures/native_edgegeom_wind_vectors.txt`). The v1.0 window keeps declining group 3.
+
+| Input | 2.12 source | Evidence |
+|---|---|---|
+| Wind `ω0`, `ω2`, `ω3`, phase `θ` | pass record `+0x2A0`, `+0x2A8`, `+0x2AC`, `+0x2B0` ("The pass record") | recordings: in all 45,849 group-3 Edge children of the 144 recorded runs (11,032 from the 48 Main runs), the child's wind words and `θ` are the 20 bytes at `+0x2A0` of a pass record in the run's input whose time `+0x1E0` equals that `θ` |
+| Material rows `M0`, `M1` | the primary material `+0x00..+0x1F` | recordings: every group-3 child's rows are the first 32 bytes of a material copy the run read |
+| Object origin `T` | the item's transform record `+0x10..+0x18` | recordings: every group-3 child's translation is bytes `+0x10..+0x1B` of a 112-byte transform the run read |
+| Mode | pass geometry mode `+0x268` and material flags bit 0 | recordings: every group-3 child is mode `0x28`, flavour 1, and its pass record's geometry mode reads 10 (bit 1 ignored: 8, so the materials set bit 0); the worker minimum is then 1, as the admission requires |
+| Produced vertices | the partition's output layout | recordings: every group-3 child's layout has three declarations (20-byte vertices); an index-only group-3 item would draw its decoded positions |
+| Instancing | none | group 3 is not instanced: every group-3 child has instance count 1. Instanced wind is group 0 ([behavior/group-zero-deformation.md](behavior/group-zero-deformation.md)) |
+
+Not checked on 2.12: the draw-batch bytes `+0x18` and `+0x1B` the admission reads (optional
+post-processing); an item they refuse declines with `DeformationRefused` (packet reason 26) and
+`PostProcessing` in its detail. A capture that would settle them: one Training Main run's job-I/O
+recording with, for each group-3 item record the run fetched, its 32 bytes next to the Edge child it
+produced.
+
 ### Main's invocation values
 
 Besides its sources, a Main invocation has two values of its own
@@ -1240,8 +1266,12 @@ identities"). The ladder from there, each step reached only once the one before 
    anything but colour target A still declines there;
 5. the items, with their textures uploaded; a texture that cannot be uploaded is reason 17, named
    in `[mag-render-main-textures]`. An item whose geometry the packet cannot produce declines with
-   reason 23 `DirectGeometry` or 24 `UnsupportedGeometry` (`group <g> with <source>`); group 3
-   (wind, about 711 items in a Training Main run) is the expected first of these. With
+   reason 23 `DirectGeometry` or 24 `UnsupportedGeometry` (`group <g> with <source>`). *Passed:*
+   group 3 (wind, about 640 Edge children per recorded Training Main run), which the window now
+   runs ("Group-3 wind on 2.12"); a group-3 item its admission refuses declines with reason 26
+   `DeformationRefused`. Recorded Training Main runs have no other group without a preparation;
+   Domination Main runs also draw group 7 (skinned characters, about 20 Edge children per run),
+   which declines with reason 24 (`group 7 with Skinned`). With
    `MAG_RENDER_MAIN_OMIT_UNSUPPORTED_GEOMETRY=1` those items are left out instead ("Omitting
    unsupported geometry"), and the window goes on to the next step;
 6. reason 8 `UnsupportedProducerEvent` (`Group13 … in the finish routes to Fog`): the finish's

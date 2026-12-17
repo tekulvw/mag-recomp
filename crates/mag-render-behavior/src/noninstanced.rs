@@ -3,6 +3,11 @@
 //! This is the single deformation for these groups. Every pass whose depth must coincide with
 //! Main (the depth pre-pass in particular) must use these positions, or call this function with
 //! the same inputs, so that depth-equal tests hold.
+//!
+//! [`deform`] runs group 3 with this implementation's own wind tuning values. [`deform_game_wind`]
+//! runs it with the game's values in binary32 (`noninstanced-deformation.md`, "Group 3 with the
+//! game's wind values"), for a Main whose depth pass is the original job's: the lab-only retail
+//! 2.12 window.
 
 use crate::waveform::{KA1, KA2, KB1, KB2, KC, frac, ripple, wave};
 
@@ -213,6 +218,111 @@ pub fn deform(
     i: &DeformationInputs<'_>,
     max_vertices: usize,
 ) -> Result<DeformedBanks, DeformError> {
+    validate(i, max_vertices)?;
+    if i.group == 3 {
+        return wind(i);
+    }
+    ripple_banks(i)
+}
+
+/// The wind coefficients of group 3 (`noninstanced-deformation.md`, "Group 3 (wind)").
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WindCoefficients {
+    pub ka1: f32,
+    pub ka2: f32,
+    pub kb1: f32,
+    pub kb2: f32,
+    pub kc3: f32,
+}
+
+/// The game's own wind coefficients, as the Edge geometry job uses them
+/// (`edge-geometry-job.md`, "Wind values (game-supplied)").
+pub const GAME_WIND: WindCoefficients = WindCoefficients {
+    ka1: 0.375,
+    ka2: 0.193,
+    kb1: 1.975,
+    kb2: 0.793,
+    kc3: 0.33,
+};
+
+/// Group 3 with the game's wind values ([`GAME_WIND`]), evaluated in binary32 in the order the
+/// specification writes the formulas (`noninstanced-deformation.md`, "Group 3 with the game's
+/// wind values"). Admission and refusals are [`deform`]'s; any group other than 3 is refused.
+pub fn deform_game_wind(
+    i: &DeformationInputs<'_>,
+    max_vertices: usize,
+) -> Result<DeformedBanks, DeformError> {
+    if i.group != 3 {
+        return Err(DeformError::Group);
+    }
+    validate(i, max_vertices)?;
+    game_wind(i, &GAME_WIND)
+}
+
+/// `frac(x) = x − floor(x)` in binary32. A tiny negative `x` may give exactly 1, as the binary32
+/// evaluation does.
+fn frac32(x: f32) -> f32 {
+    x - x.floor()
+}
+
+/// `wave(φ; f) = S(tri(f·(2·frac(φ) − 1) + 1/2))` in binary32, each operation rounded in the
+/// written order, with `S(t) = t·t·(3 − 2·t)` and `tri(x) = |2·frac(x) − 1|`.
+pub fn wave32(phase: f32, frequency: f32) -> f32 {
+    let x = frequency * (2.0 * frac32(phase) - 1.0) + 0.5;
+    let t = (2.0 * frac32(x) - 1.0).abs();
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Group 3 in binary32 with `k`.
+fn game_wind(
+    i: &DeformationInputs<'_>,
+    k: &WindCoefficients,
+) -> Result<DeformedBanks, DeformError> {
+    let w = |index: usize| f(i.wind[index]);
+    let m = |row: usize, lane: usize| f(i.material[row][lane]);
+    let frequency = m(1, 0) * w(0);
+    let (a1, a2, theta) = (m(0, 0) * w(2), m(0, 1) * w(3), w(4));
+    let sum = f(i.origin[0]) + f(i.origin[1]) + f(i.origin[2]);
+    let mut positions = Vec::with_capacity(i.positions.len());
+    for vertex in 0..i.positions.len() {
+        let lane = |bank: &[[u32; 4]], l: usize| f(bank[vertex][l]);
+        let p = [0, 1, 2].map(|l| lane(i.positions, l));
+        let (nx, ny) = (lane(i.normals, 0), lane(i.normals, 1));
+        let weights = [0, 1, 2].map(|l| lane(i.weights, l));
+        let t = weights[1] + sum;
+        let a = theta + t;
+        let b = theta + (k.kc3 + t) * (p[0] + p[1] + p[2]);
+        let wb = wave32(k.kb1 * b, frequency) + wave32(k.kb2 * b, frequency);
+        let wa = wave32(k.ka1 * a, frequency) + wave32(k.ka2 * a, frequency);
+        let g = weights[0] * a1;
+        let out = [
+            p[0] + wb * g * nx,
+            p[1] + wa * (1.0 - weights[2]) * a2,
+            p[2] + wb * g * ny,
+        ];
+        let mut row = [0u32; 4];
+        for (l, value) in out.into_iter().enumerate() {
+            if !value.is_finite() {
+                return Err(DeformError::NonFinite(DeformWord::Output {
+                    vertex,
+                    lane: l,
+                }));
+            }
+            row[l] = value.to_bits();
+        }
+        row[3] = i.positions[vertex][3];
+        positions.push(row);
+    }
+    Ok(DeformedBanks {
+        positions,
+        normals: i.normals.to_vec(),
+        weights: i.weights.to_vec(),
+        tangents: None,
+    })
+}
+
+/// The checks of "Edge cases and errors" that need no arithmetic, in their order.
+fn validate(i: &DeformationInputs<'_>, max_vertices: usize) -> Result<(), DeformError> {
     if !matches!(i.group, 3 | 4) {
         return Err(DeformError::Group);
     }
@@ -276,11 +386,13 @@ pub fn deform(
             DeformWord::Tangent { vertex, lane }
         })?;
     }
+    Ok(())
+}
 
-    if !group4 {
-        return wind(i);
-    }
-    let tangents = i.tangents.expect("checked above");
+/// Group 4, after [`validate`].
+fn ripple_banks(i: &DeformationInputs<'_>) -> Result<DeformedBanks, DeformError> {
+    let vertices = i.positions.len();
+    let tangents = i.tangents.expect("checked by validate");
     let m = |row: usize, lane: usize| f(i.material[row][lane]) as f64;
     let mut reciprocal = [0.0f64; 2];
     for (index, row) in [1usize, 2].into_iter().enumerate() {
@@ -829,6 +941,130 @@ mod tests {
                     other
                 );
             }
+        }
+    }
+
+    /// The shared group-3 vectors (`tests/fixtures/native_edgegeom_wind_vectors.txt`), which the
+    /// native Edge geometry core reproduces bit for bit (`tests/test_native_edgegeom.py`).
+    const NATIVE_WIND_VECTORS: &str =
+        include_str!("../../../tests/fixtures/native_edgegeom_wind_vectors.txt");
+
+    fn hex_words(line: &str, tag: &str) -> Vec<u32> {
+        let mut words = line.split_whitespace();
+        assert_eq!(words.next(), Some(tag), "{line}");
+        words
+            .map(|w| u32::from_str_radix(w, 16).expect("hex word"))
+            .collect()
+    }
+
+    #[test]
+    fn game_wind_agrees_with_the_native_core_bit_for_bit() {
+        let lines: Vec<&str> = NATIVE_WIND_VECTORS
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect();
+        let mut cases = 0;
+        let mut displaced = 0;
+        for chunk in lines.chunks(4) {
+            let c = hex_words(chunk[0], "case");
+            assert_eq!(c.len(), 10);
+            let one = 1f32.to_bits();
+            let vertices: Vec<Vec<u32>> =
+                chunk[1..].iter().map(|l| hex_words(l, "vertex")).collect();
+            let positions: Vec<[u32; 4]> =
+                vertices.iter().map(|v| [v[0], v[1], v[2], one]).collect();
+            let normals: Vec<[u32; 4]> = vertices.iter().map(|v| [v[3], v[4], v[5], 0]).collect();
+            let weights: Vec<[u32; 4]> = vertices.iter().map(|v| [v[6], v[7], v[8], one]).collect();
+            let out = deform_game_wind(
+                &DeformationInputs {
+                    group: 3,
+                    wind: [c[0], 0, c[1], c[2], c[3]],
+                    material: [[c[4], c[5], 0, 0], [c[6], 0, 0, 0], [0; 4]],
+                    origin: [c[7], c[8], c[9]],
+                    positions: &positions,
+                    normals: &normals,
+                    weights: &weights,
+                    tangents: None,
+                },
+                DEFAULT_MAX_VERTICES,
+            )
+            .unwrap();
+            for (v, vertex) in vertices.iter().enumerate() {
+                assert_eq!(
+                    out.positions[v],
+                    [vertex[9], vertex[10], vertex[11], one],
+                    "case {cases} vertex {v}"
+                );
+                displaced += usize::from(out.positions[v][..3] != positions[v][..3]);
+            }
+            assert_eq!((out.normals, out.weights), (normals, weights));
+            cases += 1;
+        }
+        assert_eq!(cases, 64);
+        assert!(displaced > 150, "{displaced}");
+    }
+
+    #[test]
+    fn game_wind_uses_the_game_values() {
+        assert_eq!(
+            GAME_WIND,
+            WindCoefficients {
+                ka1: 0.375,
+                ka2: 0.193,
+                kb1: 1.975,
+                kb2: 0.793,
+                kc3: 0.33,
+            }
+        );
+        let run = |item: &Item| {
+            let owned = |v: [f32; 4]| vec![bits(v)];
+            deform_game_wind(
+                &DeformationInputs {
+                    group: item.group,
+                    wind: item.wind.map(f32::to_bits),
+                    material: item.material.map(bits),
+                    origin: item.origin.map(f32::to_bits),
+                    positions: &owned(item.position),
+                    normals: &owned(item.normal),
+                    weights: &owned(item.weight),
+                    tangents: None,
+                },
+                DEFAULT_MAX_VERTICES,
+            )
+        };
+        // NI-2 with the game's values: a = 0 and b = KC3, so wb = wave(1.975·0.33; f) +
+        // wave(0.793·0.33; f) and wa = 2·wave(0; f).
+        for f in [0.5f32, 1.0] {
+            let item = Item {
+                group: 3,
+                wind: [f, 0.0, 1.0, 1.0, 0.0],
+                material: [[1.0, 1.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [0.0; 4]],
+                origin: [0.0; 3],
+                position: [1.0, 0.0, 0.0, 1.0],
+                normal: [1.0, 0.0, 0.0, 0.0],
+                weight: [1.0, 0.0, 0.0, 0.0],
+                tangent: None,
+            };
+            let got = run(&item).unwrap().positions[0].map(f32::from_bits);
+            let b = 0.33f64;
+            let wb = wave(1.975 * b, f as f64) + wave(0.793 * b, f as f64);
+            let wa = 2.0 * wave(0.0, f as f64);
+            assert!((got[0] as f64 - (1.0 + wb)).abs() < 1e-6, "{got:?}");
+            assert!((got[1] as f64 - wa).abs() < 1e-6, "{got:?}");
+            assert_eq!((got[2], got[3]), (0.0, 1.0));
+        }
+        // Group 4, and the shared refusals.
+        let mut ripple = Item::ni3();
+        assert_eq!(run(&ripple), Err(DeformError::Group));
+        ripple.group = 3;
+        ripple.wind[4] = f32::NAN;
+        assert_eq!(
+            run(&ripple),
+            Err(DeformError::NonFinite(DeformWord::Wind { index: 4 }))
+        );
+        // The binary32 wave keeps the helper's shape.
+        for (phase, f) in [(0.0f32, 0.5f32), (0.3, 1.5), (-2.7, 0.8), (123.456, 2.0)] {
+            assert!((wave32(phase, f) as f64 - wave(phase as f64, f as f64)).abs() < 1e-5);
         }
     }
 }
