@@ -91,6 +91,8 @@ FACTION_NAMES={v:k for k,v in FACTIONS.items()}
 MODES={'sab':0,'acq':1,'dom':2}
 MODE_ALIASES={'sabotage':'sab','acquisition':'acq','domination':'dom'}
 # Labels may name a map by its short form (`voz` for mag_voz_final).
+# The PC labels also use these shorter forms.
+MAP_ALIASES={'subpen':'alaska_subpen','panama':'panama_military_base','remotecomms':'remote_comms'}
 MAP_SHORT_NAMES=('kennicott','remote_comms','cosmodrome','alaska_subpen','panama_military_base','voz',
     'unalaska','canal','baku')
 # The defending (owning) faction of each Sabotage/Acquisition/Domination map, as the server's row ids
@@ -342,6 +344,7 @@ def parse_row(label):
     mode,map_name,profile=parts
     mode=MODE_ALIASES.get(mode,mode)
     if mode not in MODES:raise ValueError(f'unknown mode {mode!r}')
+    map_name=MAP_ALIASES.get(map_name,map_name)
     if map_name in MAP_SHORT_NAMES:map_name=f'mag_{map_name}_final'
     if not re.fullmatch(r'mag_[a-z0-9_]+_final',map_name):raise ValueError(f'unknown map name form {map_name!r}')
     owner=MAP_OWNER.get(map_name)

@@ -323,6 +323,9 @@ class NormaliserTests(unittest.TestCase):
             dict(mode='sab',mode_enum=0,map='mag_cosmodrome_final',profile_id='mode0-attack1-defend2',
                  attack_faction=1,attack_faction_name='Raven',defend_faction=2,defend_faction_name='SVER',
                  canonical_label='sab/mag_cosmodrome_final/mode0-attack1-defend2'))
+        self.assertEqual(census.parse_row('acquisition/subpen/mode1-attack1-defend0')['canonical_label'],
+            'acq/mag_alaska_subpen_final/mode1-attack1-defend0')
+        self.assertEqual(census.parse_row('acquisition/panama/mode1-attack0-defend1')['map'],'mag_panama_military_base_final')
         self.assertEqual(census.parse_row('sabotage/cosmodrome/mode0-attack1-defend2')['canonical_label'],
             'sab/mag_cosmodrome_final/mode0-attack1-defend2')
         self.assertEqual(census.parse_row('acquisition/voz/mode1-attack0-defend2'),

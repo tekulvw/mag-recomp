@@ -215,7 +215,8 @@ repeated joins. It then writes one `mag_v212_pool_census_bindings` file per labe
 - the label parsed into a structured `row`: mode, map, profile id, and attacking and defending
   faction. Factions are Valor 0, Raven 1, SVER 2. Sabotage and Acquisition ids are
   `modeN-attackA-defendD`. Domination ids are `<map>-<attacker>`; their defender is the map's owner.
-  Labels may also spell the mode out in full (`acquisition/voz/...`) and give the map's short name;
+  Labels may also spell the mode out in full (`acquisition/voz/...`) and give the map's short name (also
+  `subpen`, `panama`);
   `row.canonical_label` holds the canonical `sab|acq|dom/mag_<map>_final/<profile>` form.
 
 Joining tokens to authored level data, and so naming roles, is left to the consumer.
