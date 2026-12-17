@@ -103,8 +103,8 @@ class ObserverTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):cls.tmp.cleanup()
 
-    def run_mode(self,mode):
-        run=Path(self.tmp.name)/mode;run.mkdir()
+    def run_mode(self,mode,name=None):
+        run=Path(self.tmp.name)/(name or mode);run.mkdir()
         env={k:v for k,v in os.environ.items() if not k.startswith('MAG_V212_POOL_CENSUS')}
         result=subprocess.run([str(self.binary),mode,str(run)],capture_output=True,text=True,env=env,timeout=60)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
@@ -149,23 +149,38 @@ class ObserverTests(unittest.TestCase):
         self.assertEqual(families[2]['rows'],[dict(slot=3,object_id='0x02800003',token='0x02000003',
             fields=dict(handle=(0x1000+2*0x40+3)<<16|0x55))])
         self.assertFalse(families[0]['configured'])
-        for row in (r for f in first['families'] for r in f['rows']):self.assertEqual(set(row),{'slot','object_id','token','fields'})
+        for f in first['families']:
+            for row in f['rows']:
+                self.assertEqual(set(row),{'slot','object_id','token','fields'} | ({'triggers'} if f['type']==13 else set()))
+        self.assertEqual([o['handle'] for o in first['trigger_objects']],[5<<16|0x11,6<<16|0x22])
+        self.assertNotIn('object_hex',first['trigger_objects'][0])
+        trig={r['slot']:r['triggers'] for r in families[13]['rows']}
+        self.assertEqual([(h['offset'],h['depth'],h['index'],h['handle']) for h in trig[1]],
+            [(300,1,0,6<<16|0x22),(300,1,1,5<<16|0x11)])
+        self.assertEqual([(h['offset'],h['depth']) for h in trig[0]],[(320,0)])
+        self.assertEqual(trig[5],[])
         objective=next(r for r in families[13]['rows'] if r['slot']==1)
         handle=lambda t,slot:(0x1000+t*0x40+slot)<<16|0x55
-        self.assertEqual(objective['fields'],dict(handle=handle(13,1),state=3,fsp_type=1,owner_team=1,forward_spawn_handle=handle(39,2)))
+        self.assertEqual(objective['fields'],dict(handle=handle(13,1),state=3,fsp_type=1,owner_team=1,forward_spawn_handle=handle(39,2),
+            position_x=0,position_y=0,position_z=0))
         spawn=next(r for r in families[39]['rows'] if r['slot']==2)
-        self.assertEqual(spawn['fields'],dict(handle=handle(39,2),enabled=1,spawn_type=8,linked_handle=handle(14,0)))
-        self.assertEqual(families[45]['rows'][0]['fields'],dict(handle=handle(45,0)))
+        self.assertEqual(spawn['fields'],dict(handle=handle(39,2),enabled=1,spawn_type=8,linked_handle=handle(14,0),
+            position_x=0,position_y=0,position_z=0))
+        self.assertEqual(families[45]['rows'][0]['fields'],dict(handle=handle(45,0),position_x=0x3fc00000,
+            position_y=0xc0100000,position_z=0x42c80000))
         docs=census.normalise(files,trigger='any')
         doc=docs['sab/synthetic_map/row-1_join_']
         self.assertTrue(doc['consistent'])
         supply=doc['families']['45']['rows'][0]
         self.assertEqual({k:supply[k] for k in ('family','slot','packed_id','token','allocation_ordinal')},
             dict(family=45,slot=0,packed_id='0x2d800000',token='0x45000000',allocation_ordinal=0))
-        self.assertEqual(supply['decoded'],dict(authored_id=None,handle=dict(index=0x1000+45*0x40,salt=0x55)))
+        self.assertEqual(supply['decoded'],dict(authored_id=None,position=[1.5,-2.25,100.0],
+            handle=dict(index=0x1000+45*0x40,salt=0x55)))
         self.assertEqual(len(supply['handle_observations']),3)
         objective=next(r for r in doc['families']['13']['rows'] if r['slot']==1)
         self.assertEqual(objective['decoded'],dict(state=3,fsp_type=1,owner_team=1,net_index=1,authored_id=None,
+            position=[0.0,0.0,0.0],triggers=None,
+            triggers_error='trigger name offset unknown (needs raw family 13 and --expected)',
             forward_spawn=dict(family=39,slot=2,token='0x39000002'),handle=dict(index=0x1000+13*0x40+1,salt=0x55)))
         self.assertIsNone(next(r for r in doc['families']['13']['rows'] if r['slot']==0)['decoded']['forward_spawn'])
         spawn=next(r for r in doc['families']['39']['rows'] if r['slot']==2)
@@ -196,6 +211,21 @@ class ObserverTests(unittest.TestCase):
         self.assertEqual(len(families[13]['rows'][0]['prefix_hex']),1024)  # capped at the 512-byte stride
         self.assertEqual(len(families[45]['rows'][0]['prefix_hex']),256)
         self.assertNotIn('prefix_hex',families[39]['rows'][0])
+
+    def test_trigger_names_in_objective_array_order(self):
+        run,_=self.run_mode('raw-families','raw-families-triggers')
+        expected={'mag_synthetic_final':dict(format='mag_v212_census_expected_tokens',map='mag_synthetic_final',
+            objective={'0x13000001':dict(triggers=['0x7a000002','0x7a000001']),'0x13000000':dict(triggers=['0x7a000001'])})}
+        doc=census.normalise([run/'pool-census-001.json'],families=(13,),expected=expected)['sab/synthetic_map/row-1_join_']
+        self.assertEqual(doc['trigger_name']['offset'],188)
+        rows={r['slot']:r['decoded'] for r in doc['families']['13']['rows']}
+        self.assertEqual(rows[1]['triggers'],['0x7a000002','0x7a000001'])
+        self.assertEqual(rows[0]['triggers'],['0x7a000001'])
+        self.assertEqual(rows[5]['triggers'],[])
+        self.assertNotIn('triggers_error',rows[1])
+        given=census.normalise([run/'pool-census-001.json'],families=(13,),trigger_name_offset=188)
+        self.assertEqual(given['sab/synthetic_map/row-1_join_']['families']['13']['rows'][1]['decoded']['triggers'],
+            ['0x7a000002','0x7a000001'])
 
     def test_timed_snapshots_after_a_settled_snapshot(self):
         run,_=self.run_mode('timed')

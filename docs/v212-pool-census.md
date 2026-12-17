@@ -108,6 +108,22 @@ contains:
   | 39 spawn point | `enabled` | +125 | enabled byte |
   | 39 spawn point | `spawn_type` | +132 | spawn type; types 4–9 are gated by a linked entity |
   | 39 spawn point | `linked_handle` | +144 | handle of that gating vehicle or emplacement |
+  | 13, 39, 45 | `position_x/y/z` | +32/+36/+40 | GameObject world position, as float bits. GameObject vslot 19, which these families do not override, returns the vector at +32; vslot 14 stores it there. |
+
+- `triggers` on each objective row: the objective trigger objects it points to.
+  - Objective triggers (`ClientObjectiveTrigger`) are 224-byte heap objects made by a factory (0xdb478c), not
+    pooled entities, so no family lists them.
+  - The observer scans each objective element (at most 2 KiB) for words that point to an object whose first
+    word is the ClientObjectiveTrigger vtable (0x01567ce8, stored by its constructor 0x61a1c8). A direct hit is
+    depth 0; a hit one level down, inside a 256-byte buffer an element word points to, is depth 1.
+  - Hits are listed in element-offset order, then buffer-index order. Each gives `offset`, `depth`, `index`
+    and the trigger's own `handle`, plus `object_hex` in raw mode for family 13.
+- `trigger_objects`: every live entry of the global handle table whose object is a trigger, in handle-index
+  order.
+  - The table's base pointer is the word at 0x1680370 (TOC cell 0x15edf04). Entry *i* is the word at
+    `base + 40 + 4i`, read in 4 KiB pieces up to the first unreadable one.
+  - Each entry gives the trigger's `handle`, plus its `object_hex` in raw mode. This lists triggers that no
+    objective points to.
 
 - The client's character spawn selection (message 0x022B, u16) carries the spawn point's family-39
   pool slot. The sender builds `0x27800000 | slot` from it and checks that the slot is allocated in
@@ -153,6 +169,16 @@ repeated joins. It then writes one `mag_v212_pool_census_bindings` file per labe
   `handle_observations` lists every snapshot's handle. If the snapshots disagree on anything else,
   `decoded` is null and `decoded_observations` lists them. `--trigger timed` selects the timed
   snapshots.
+- `decoded.position` `[x, y, z]`: the element's world position (the GameObject origin), for families 13, 39
+  and 45. Whether an authored box's centre equals this origin is not proven statically.
+- `decoded.triggers` on objectives: the trigger name tokens, in the order the objective holds its triggers:
+  - if any depth-1 hits exist, the buffer holding the most of them, in index order;
+  - otherwise the direct hits, in offset order.
+
+  The trigger name word's offset is not pinned statically. It is taken from `--trigger-name-offset`, or found
+  from the raw trigger bodies as the single offset whose word matches the most trigger tokens in
+  `--expected` (the server's `mag_v212_census_expected_tokens` files). `trigger_name` records the offset and
+  how it was found. Without it, `decoded.triggers` is null and `triggers_error` says why.
 - the label parsed into a structured `row`: mode, map, profile id, and attacking and defending
   faction. Factions are Valor 0, Raven 1, SVER 2. Sabotage and Acquisition ids are
   `modeN-attackA-defendD`. Domination ids are `<map>-<attacker>`; their defender is the map's owner.

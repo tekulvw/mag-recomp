@@ -43,6 +43,8 @@ Further fields:
     per process; it is null when the snapshots differ. `handle_observations` lists each one.
   - If the snapshots disagree on anything else, `decoded` is null and `decoded_observations` lists
     them.
+- `decoded.position` `[x, y, z]` for families 13, 39 and 45, and `decoded.triggers` on objectives: the
+  ordered trigger name tokens (see docs/v212-pool-census.md; `--expected` or `--trigger-name-offset`).
 - `--trigger timed` selects the timed snapshots taken after each settled one (`offset_ms`).
 - Per family, `kind` for known families, and `allocation`. The 2.12 entity manager gives an element
   the lowest clear slot of its pool (bitmap words 0..31, least significant bit first) unless its
@@ -56,6 +58,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import struct
 import sys
 
 FORMAT='mag_v212_pool_census'
@@ -131,12 +134,59 @@ def load_snapshot(path):
                                                       for k,v in fields.items()):
                     raise ValueError(f'family {t} slot {slot} has malformed decoded fields')
                 details[slot]=dict(fields)
+                hits=row.get('triggers')
+                if hits is not None:
+                    if not isinstance(hits,list):raise ValueError(f'family {t} slot {slot} has malformed trigger hits')
+                    for hit in hits:
+                        for key in ('offset','depth','index'):_uint(hit.get(key),'trigger '+key)
+                    details[slot]['__trigger_hits']=hits
                 slots.append(slot);rows.append(dict(slot=slot,packed_id=f'0x{packed:08x}',token=f'0x{token:08x}'))
             if slots!=sorted(set(slots)):raise ValueError(f'family {t} rows are not in strictly increasing slot order')
             if set(slots)!=set_bits:raise ValueError(f'family {t} rows differ from the allocation bitmap')
             if fam.get('allocated')!=len(rows):raise ValueError(f'family {t} allocated count differs from its rows')
         families[t]=(rows,reason,details)
+    for obj in snap.get('trigger_objects',[]):
+        _uint(obj.get('handle'),'trigger object handle')
     return snap,hashlib.sha256(raw).hexdigest(),families
+
+
+def trigger_bodies(snap,families):
+    """{trigger handle: object bytes} from a snapshot's trigger hits and handle-table trigger objects (raw mode)."""
+    bodies={}
+    hits=[h for rows,_,details in families.values() for d in details.values() for h in d.get('__trigger_hits',[])]
+    for item in hits+snap.get('trigger_objects',[]):
+        if 'handle' in item and 'object_hex' in item:bodies[item['handle']]=bytes.fromhex(item['object_hex'])
+    return bodies
+
+
+def find_name_offset(bodies,expected_tokens):
+    """The trigger object offset whose word names authored triggers most often (None if no unique best)."""
+    if not bodies or not expected_tokens:return None,0
+    width=min(len(b) for b in bodies)
+    scores={off:sum(1 for b in bodies if struct.unpack_from('>I',b,off)[0] in expected_tokens)
+            for off in range(0,width-3,4)}
+    best=max(scores.values())
+    winners=[off for off,score in scores.items() if score==best]
+    return (winners[0],best) if best and len(winners)==1 else (None,best)
+
+
+def objective_triggers(hits,bodies,name_offset):
+    """Ordered trigger name tokens for one objective, or (None, reason)."""
+    if not hits:return [],None
+    deep=[h for h in hits if h['depth']==1]
+    if deep:
+        containers={}
+        for h in deep:containers.setdefault(h['offset'],[]).append(h)
+        offset=max(sorted(containers),key=lambda o:len(containers[o]))
+        chosen=sorted(containers[offset],key=lambda h:h['index'])
+    else:chosen=sorted(hits,key=lambda h:h['offset'])
+    if name_offset is None:return None,'trigger name offset unknown (needs raw family 13 and --expected)'
+    names=[]
+    for h in chosen:
+        body=bodies.get(h.get('handle'))
+        if body is None or len(body)<name_offset+4:return None,'trigger object body not captured'
+        names.append(f"0x{struct.unpack_from('>I',body,name_offset)[0]:08x}")
+    return names,None
 
 
 def handle_index(families):
@@ -154,14 +204,20 @@ def handle_index(families):
 NET_INDEX_IS_SLOT=(13,)
 
 
-def observed(t,slot,details,index):
+def observed(t,slot,details,index,bodies=None,name_offset=None):
     """`decoded` for one element: its stable fields and resolved links, and its per-process handle."""
     decoded={}
     for name,value in details.items():
-        if name=='handle':continue
+        if name=='handle' or name.startswith('__') or name.startswith('position_'):continue
         if name.endswith('_handle'):
             decoded[name[:-len('_handle')]]=None if not value else index.get(value,'unresolved')
         else:decoded[name]=value
+    if all(f'position_{a}' in details for a in 'xyz'):
+        decoded['position']=[struct.unpack('>f',struct.pack('>I',details[f'position_{a}']))[0] for a in 'xyz']
+    if '__trigger_hits' in details:
+        names,reason=objective_triggers(details['__trigger_hits'],bodies or {},name_offset)
+        decoded['triggers']=names
+        if reason:decoded['triggers_error']=reason
     if t in NET_INDEX_IS_SLOT:decoded['net_index']=slot
     decoded['authored_id']=None  # no authored u16 is kept in the element; see token for the authored identity
     h=details.get('handle')
@@ -225,8 +281,11 @@ def _with_ordinals(t,rows,observations=None):
     return out
 
 
-def normalise(paths,families=DEFAULT_FAMILIES,trigger='settled'):
-    """Returns {label: bindings document} for the snapshots at `paths`."""
+def normalise(paths,families=DEFAULT_FAMILIES,trigger='settled',expected=None,trigger_name_offset=None):
+    """Returns {label: bindings document} for the snapshots at `paths`.
+
+    `expected` is an optional {map: mag_v212_census_expected_tokens document}; its trigger tokens locate the
+    trigger name word when `trigger_name_offset` is not given."""
     groups={}
     for path in sorted(Path(p) for p in paths):
         snap,digest,fams=load_snapshot(path)
@@ -242,10 +301,21 @@ def normalise(paths,families=DEFAULT_FAMILIES,trigger='settled'):
             families={},consistent=True,excluded=[],token_semantics=TOKEN_SEMANTICS)
         try:doc.update(row=parse_row(label),row_error=None)
         except ValueError as error:doc.update(row=None,row_error=str(error))
+        bodies_by_member=[trigger_bodies(snap,fams) for _,snap,_,fams,_ in members]
+        name_offset,basis=trigger_name_offset,'given'
+        if name_offset is None:
+            tokens=set()
+            for exp in (expected or {}).values():
+                if doc['row'] and exp.get('map')!=doc['row']['map']:continue
+                for obj in exp.get('objective',{}).values():
+                    tokens.update(int(x,16) for x in (obj.get('triggers') or []))
+            name_offset,score=find_name_offset([b for bodies in bodies_by_member for b in bodies.values()],tokens)
+            basis=f'expected trigger tokens matched {score} object(s)' if name_offset is not None else 'not found'
+        doc['trigger_name']=dict(offset=name_offset,basis=basis)
         selected=sorted(set(families) if families else {t for _,_,_,f,_ in members for t in f})
         for t in selected:
             variants=[]
-            for path,_,_,fams,index in members:
+            for (path,_,_,fams,index),bodies in zip(members,bodies_by_member):
                 if t not in fams:continue
                 rows,reason,details=fams[t]
                 if reason:
@@ -256,7 +326,7 @@ def normalise(paths,families=DEFAULT_FAMILIES,trigger='settled'):
                     v=dict(rows=rows,snapshots=[path.name],observations={});variants.append(v)
                 for slot,d in details.items():
                     if d:
-                        decoded,handle=observed(t,slot,d,index)
+                        decoded,handle=observed(t,slot,d,index,bodies,name_offset)
                         v['observations'].setdefault(slot,[]).append(dict(file=path.name,decoded=decoded,handle=handle))
             if not variants:continue
             consistent=len(variants)==1
@@ -299,6 +369,9 @@ def main(argv=None):
         help="comma-separated family numbers, or 'all' (default: %(default)s)")
     parser.add_argument('--trigger',choices=('settled','timed','request','any'),default='settled')
     parser.add_argument('--summary',action='store_true',help='print one line per snapshot and stop')
+    parser.add_argument('--expected',type=Path,nargs='*',default=[],
+        help='mag_v212_census_expected_tokens files; their trigger tokens locate the trigger name word')
+    parser.add_argument('--trigger-name-offset',type=int,help='trigger object offset of its name token, if known')
     args=parser.parse_args(argv)
     paths=_snapshot_paths(args.inputs)
     if not paths:parser.error('no pool-census snapshots found')
@@ -307,7 +380,12 @@ def main(argv=None):
     if not args.out:parser.error('--out is required unless --summary is given')
     try:
         families=() if args.families=='all' else tuple(int(x) for x in args.families.split(','))
-        docs=normalise(paths,families,args.trigger)
+        expected={}
+        for path in args.expected:
+            doc=json.loads(path.read_text())
+            if doc.get('format')!='mag_v212_census_expected_tokens':raise ValueError(f'{path} is not an expected-tokens file')
+            expected[doc.get('map')]=doc
+        docs=normalise(paths,families,args.trigger,expected,args.trigger_name_offset)
     except (OSError,ValueError) as error:
         parser.exit(1,f'{error}\n')
     if args.out.exists():parser.exit(1,f'{args.out} already exists\n')
