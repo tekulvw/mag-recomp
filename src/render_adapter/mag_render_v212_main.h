@@ -62,7 +62,9 @@ using MagRenderV212SurfaceResolve = int32_t (*)(void* userdata, const MagRenderV
                                                 MagRenderV212ResolvedSurface* out);
 /* Copies bytes guest bytes at address into out and returns 0, else nonzero. */
 using MagRenderV212GuestRead = int32_t (*)(void* userdata, uint32_t address, uint32_t bytes, uint8_t* out);
-/* Receives the packet's MagRenderScenePacketV3Desc, valid only during the call. */
+/* Receives the packet's descriptor, valid only during the call: a MagRenderScenePacketV3Desc, or a
+ * MagRenderScenePacketV5Desc when the packet has depth-colour steps. Its first word, the ABI version
+ * (3 or 5), says which. */
 using MagRenderV212PacketCommit = int32_t (*)(void* userdata, const void* desc);
 
 uint32_t mag_render_adapter_v212_main_prepare(const MagRenderV212MainInput*, MagRenderV212GuestRead, void*,

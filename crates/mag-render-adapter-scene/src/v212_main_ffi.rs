@@ -228,8 +228,10 @@ const _: () = {
 /// The host's guest reader: copies `bytes` bytes at guest `address` into `out` and returns 0,
 /// or returns nonzero and leaves the copy undefined.
 pub type GuestRead = unsafe extern "C" fn(*mut c_void, u32, u32, *mut u8) -> i32;
-/// The host's commit: receives the packet's `MagRenderScenePacketV3Desc`, valid only during the
-/// call, and returns the host's status.
+/// The host's commit: receives the packet's descriptor, valid only during the call, and returns
+/// the host's status. The descriptor is a `MagRenderScenePacketV3Desc`, or a
+/// `MagRenderScenePacketV5Desc` when the packet has depth-colour steps; its first word, the ABI
+/// version (3 or 5), says which.
 pub type PacketCommit = unsafe extern "C" fn(*mut c_void, *const c_void) -> i32;
 
 /// The host's surface resolver: finds the one existing allocation for the key and borrows it,
@@ -1038,8 +1040,10 @@ pub unsafe extern "C" fn mag_render_adapter_v212_inherited_same(
 }
 
 /// Consumes the handle: calls `commit` once with the packet's descriptor and `userdata`, stores
-/// its status in `status`, and drops the packet. Returns [`code::PREPARED`] when `commit` was
-/// called, or why not (the handle is consumed unless it was unknown).
+/// its status in `status`, and drops the packet. The descriptor is ABI3, or ABI5 when the packet
+/// has depth-colour steps, which only an ABI5 descriptor carries ([`PacketCommit`]). Returns
+/// [`code::PREPARED`] when `commit` was called, or why not (the handle is consumed unless it was
+/// unknown).
 ///
 /// # Safety
 ///
@@ -1062,9 +1066,15 @@ pub unsafe extern "C" fn mag_render_adapter_v212_main_commit(
         return code::INPUT;
     };
     let view = packet.builder.view();
-    let desc: *const c_void = (view.desc() as *const mag_render_abi::packet::DescV3).cast();
-    // SAFETY: the descriptor points into `packet` and `view`, both alive and unchanged for the
-    // call; `commit` keeps nothing past it, per this function's contract.
+    // A packet with depth-colour steps commits through ABI5: its ABI3 form has no steps, so its
+    // derived images would be sampled unwritten. Every other packet stays ABI3.
+    let v5 = (!packet.builder.depth_colour.is_empty()).then(|| view.desc_v5());
+    let desc: *const c_void = match &v5 {
+        Some(v5) => (v5 as *const mag_render_abi::packet::DescV5).cast(),
+        None => (view.desc() as *const mag_render_abi::packet::DescV3).cast(),
+    };
+    // SAFETY: the descriptor points into `packet`, `view` and `v5`, all alive and unchanged for
+    // the call; `commit` keeps nothing past it, per this function's contract.
     let committed = unsafe { commit(userdata, desc) };
     if !status.is_null() {
         // SAFETY: a non-null `status` is writable.

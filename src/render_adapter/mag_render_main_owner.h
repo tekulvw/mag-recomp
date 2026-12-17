@@ -111,6 +111,10 @@ public:
      * invalid. A definite refusal declines the position. */
     MagRenderMainOutcome commit(uint64_t ticket, const MagRenderScenePacketV3Desc* packet,
                                 MagRenderClientReceipt* receipt = nullptr) noexcept;
+    /* As commit, for an ABI5 packet (one with depth-colour steps), through the
+     * worker's ABI5 entry, which runs the steps before the passes they precede. */
+    MagRenderMainOutcome commit_v5(uint64_t ticket, const MagRenderScenePacketV5Desc* packet,
+                                   MagRenderClientReceipt* receipt = nullptr) noexcept;
     /* Declines a position whose receipt the host published: its ticket
      * completes with nothing drawn. Uses the ticket. */
     MagRenderMainOutcome decline(uint64_t ticket) noexcept;
@@ -150,6 +154,8 @@ private:
     };
     MagRenderMainOutcome gate_locked(bool releasing) noexcept;
     MagRenderMainOutcome release_position(uint64_t ticket, bool declined) noexcept;
+    template <typename Submit>
+    MagRenderMainOutcome commit_with(uint64_t ticket, MagRenderClientReceipt* receipt, Submit&& submit) noexcept;
     void latch(int32_t status) noexcept;
     void record(const MagRenderClientReceipt&) noexcept;
     void receipt_loop(uint32_t period_us) noexcept;

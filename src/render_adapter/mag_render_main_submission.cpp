@@ -229,7 +229,7 @@ void print_counters_locked() noexcept {
                  "/%" PRIu64 "/%" PRIu64 "/%" PRIu64 " boundary=%" PRIu64 "/%" PRIu64 "/%d"
                  " boundary_compare=%" PRIu64 "/%" PRIu64 "/%" PRIu64 " predictions=%" PRIu64 "/%" PRIu64
                  " inherited=%" PRIu64 "/%" PRIu64 " arrival=%" PRIu64 "/%" PRIu64 "/%" PRIu64 "/%" PRIu64
-                 "/%" PRIu64 "/%" PRIu64 "/%d\n",
+                 "/%" PRIu64 "/%" PRIu64 "/%d abi5=%" PRIu64 "\n",
                  s.packets_prepared, s.packets_declined, codes, reasons, s.last_packet_code, s.last_packet_reason,
                  s.last_cohort_items, s.import_reserve_refused, s.packets_released, s.commits, s.commit_refused,
                  s.commit_indeterminate, s.commit_failed, s.commit_lost, s.last_commit_status, s.sort_confirmed,
@@ -240,7 +240,7 @@ void print_counters_locked() noexcept {
                  s.last_snapshot_status, s.boundary_same, s.boundary_changed, s.boundary_unreadable,
                  s.predictions_given, s.predictions_missing, s.inherited_mismatch, s.inherited_unreadable,
                  s.arrival_armed, s.arrival_arm_refused, s.arrival_taken, s.arrival_take_refused, s.arrival_unarmed,
-                 s.arrival_disarmed, s.last_arrival_status);
+                 s.arrival_disarmed, s.last_arrival_status, s.commits_abi5);
     // Surface declines by reason (mag_render_v212_main.h), as code:count.
     uint64_t surfaces[MAG_RENDER_V212_SURFACE_REASONS + 1] = {};
     const uint32_t known = mag_render_adapter_v212_main_surface_declines(surfaces + 1, MAG_RENDER_V212_SURFACE_REASONS);
@@ -369,23 +369,35 @@ void abandon_position(Slot& slot) noexcept {
     count(outcome.status == MagRenderMainStatus::Ok ? stats.position_abandons : stats.position_abandon_failed);
 }
 #if MAG_MAIN_PACKET
-/* One commit through the Rust packet handle: the owner's outcome for the ticket. */
+/* One commit through the Rust packet handle: the owner's outcome for the ticket, and whether
+ * the packet came as ABI5. */
 struct Commit {
     uint64_t ticket;
     MagRenderMainOutcome outcome;
-    bool called;
+    bool called, abi5;
 };
+/* The descriptor is ABI3, or ABI5 when the packet has depth-colour steps (mag_render_v212_main.h);
+ * its first word names it. Any other is invalid, and the position is declined. */
 int32_t commit_packet(void* userdata, const void* desc) {
     auto* commit = static_cast<Commit*>(userdata);
     commit->called = true;
-    commit->outcome = owner.commit(commit->ticket, static_cast<const MagRenderScenePacketV3Desc*>(desc));
+    uint32_t abi = 0;
+    if (desc) std::memcpy(&abi, desc, sizeof abi);
+    if (abi == 5) {
+        commit->abi5 = true;
+        commit->outcome = owner.commit_v5(commit->ticket, static_cast<const MagRenderScenePacketV5Desc*>(desc));
+    } else if (abi == 3) {
+        commit->outcome = owner.commit(commit->ticket, static_cast<const MagRenderScenePacketV3Desc*>(desc));
+    } else {
+        commit->outcome = {MagRenderMainStatus::Invalid, int32_t(abi)};
+    }
     return int32_t(commit->outcome.status);
 }
 /* An arrived position with a packet: commit it, once. A definite refusal is
  * declined by the owner itself; an indeterminate one latches the owner and is
  * never replayed; any other failure declines the position, as an empty Main. */
 void commit_position(Slot& slot) noexcept {
-    Commit commit{slot.ticket, {MagRenderMainStatus::Error, 0}, false};
+    Commit commit{slot.ticket, {MagRenderMainStatus::Error, 0}, false, false};
     const uint64_t packet = slot.packet.exchange(0, std::memory_order_acq_rel);
     int32_t status = 0;
     (void)mag_render_adapter_v212_main_commit(packet, commit_packet, &commit, &status);
@@ -405,6 +417,7 @@ void commit_position(Slot& slot) noexcept {
     else if (commit.outcome.status == MagRenderMainStatus::Refused) count(stats.commit_refused);
     else if (commit.outcome.status == MagRenderMainStatus::Indeterminate) count(stats.commit_indeterminate);
     else count(stats.commit_failed);
+    if (commit.abi5 && commit.outcome.status == MagRenderMainStatus::Ok) count(stats.commits_abi5);
     if (declined) count(stats.position_declines);
     if (decline_failed) count(stats.position_decline_failed);
 }

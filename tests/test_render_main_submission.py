@@ -245,6 +245,9 @@ extern "C" int32_t cellSpursReadyCountStore(CellSpurs* spurs, uint32_t workload,
 static uint32_t prepare_code = std::getenv("PREPARE_CODE") ? uint32_t(std::atoi(std::getenv("PREPARE_CODE"))) : 0;
 static uint32_t prepare_reason = 0;
 static bool commit_calls_back = true;
+/* The ABI version of the descriptor the packet handle hands over: 3, or 5 for a packet with
+ * depth-colour steps. */
+static uint32_t commit_abi = 3;
 static MagRenderMainStatus commit_status = MagRenderMainStatus::Ok;
 static MagRenderV212MainInput last_main{};
 constexpr uint64_t HANDLE = 77;
@@ -376,7 +379,8 @@ extern "C" uint32_t mag_render_adapter_v212_main_commit(uint64_t handle, MagRend
                                                         void* userdata, int32_t* status) {
     calls.push_back("commit:" + std::to_string(handle));
     if (!commit_calls_back) return MAG_RENDER_V212_MAIN_UNKNOWN_HANDLE;
-    static const uint32_t desc[2] = {3, 0};
+    static uint32_t desc[2] = {3, 0};
+    desc[0] = commit_abi;
     *status = commit(userdata, desc);
     return 0;
 }
@@ -407,6 +411,12 @@ static size_t at(const std::string& call) {
 MagRenderMainOutcome MagRenderMainOwner::commit(uint64_t ticket, const MagRenderScenePacketV3Desc* packet,
                                                 MagRenderClientReceipt*) noexcept {
     calls.push_back("owner-commit:" + std::to_string(ticket));
+    CHECK(packet != nullptr);
+    return {commit_status, commit_status == MagRenderMainStatus::Ok ? 0 : -3};
+}
+MagRenderMainOutcome MagRenderMainOwner::commit_v5(uint64_t ticket, const MagRenderScenePacketV5Desc* packet,
+                                                   MagRenderClientReceipt*) noexcept {
+    calls.push_back("owner-commit5:" + std::to_string(ticket));
     CHECK(packet != nullptr);
     return {commit_status, commit_status == MagRenderMainStatus::Ok ? 0 : -3};
 }
@@ -889,6 +899,20 @@ int main(int argc, char** argv) {
         const auto s = mag_render_main_submission_stats();
         CHECK(s.commit_refused == 1 && s.commit_indeterminate == 1 && s.commit_failed == 1 && s.commit_lost == 1);
         CHECK(s.commits == 0 && s.position_declines == 2 && s.owned == 4);
+    } else if (scenario == "packet-commit-abi5") {
+        // A packet with depth-colour steps is handed over as ABI5 and committed through it.
+        commit_abi = 5;
+        build();
+        CHECK(armed_submit());
+        CHECK(occurrences("owner-commit5:31") == 1 && !contains("owner-commit:31") && !contains("decline:31"));
+        // A descriptor of any other version is not committed; the position is declined.
+        commit_abi = 4;
+        build();
+        CHECK(armed_submit());
+        CHECK(occurrences("owner-commit5:31") == 1 && !contains("owner-commit:31"));
+        CHECK(occurrences("decline:31") == 1);
+        const auto s = mag_render_main_submission_stats();
+        CHECK(s.commits == 1 && s.commits_abi5 == 1 && s.commit_failed == 1 && s.position_declines == 1);
     } else if (scenario == "sort-complete") {
         // Completed tickets confirm without a wake; pending ones after the repeated wake.
         build(); sorts(31);
@@ -1167,6 +1191,9 @@ class MainSubmission(unittest.TestCase):
     def test_an_arrived_packet_is_committed_once(self):
         self.run_scenario('packet', 'packet-commit')
         self.run_scenario('packet', 'packet-report-later')
+
+    def test_a_packet_with_depth_colour_steps_commits_through_abi5(self):
+        self.run_scenario('packet', 'packet-commit-abi5')
 
     def test_the_window_gets_the_runtimes_rsx_address_map(self):
         self.run_scenario('packet', 'packet-commit')

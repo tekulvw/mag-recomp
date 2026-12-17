@@ -116,6 +116,17 @@ int mag_render_client_worker_submit_scene_subgraph_imported_v3_at(uint64_t worke
     if (!commit_status) publish(ticket, MAG_RENDER_CLIENT_TERMINAL, 3);
     return commit_status;
 }
+int mag_render_client_worker_submit_scene_subgraph_imported_v5_at(uint64_t worker, const MagRenderScenePacketV5Desc* p,
+                                                                  const MagRenderPacketImageRequirement*, uint32_t count,
+                                                                  const MagRenderPacketImageBinding*, uint32_t bindings,
+                                                                  uint64_t ticket, MagRenderClientReceipt* out) {
+    note("commit5:" + std::to_string(ticket) + ":" + std::to_string(count) + ":" + std::to_string(bindings) + ":" +
+         std::to_string(p->step_count));
+    if (worker != 42) return -3;
+    out->ticket = ticket;
+    if (!commit_status) publish(ticket, MAG_RENDER_CLIENT_TERMINAL, 3);
+    return commit_status;
+}
 int mag_render_client_worker_decline_position(uint64_t, uint64_t ticket) {
     note("decline:" + std::to_string(ticket));
     if (!decline_status) publish(ticket, MAG_RENDER_CLIENT_TERMINAL, 0);
@@ -384,6 +395,32 @@ static void generations() {
     CHECK(owner.host_lifetime() == 0);
 }
 
+static void abi5() {
+    MagRenderMainOwner owner;
+    created(owner);
+    MagRenderScenePacketV5Desc stepped{};
+    stepped.abi_version = 5;
+    stepped.step_count = 2;
+    uint64_t t1 = 0, t2 = 0;
+    CHECK(is(owner.commit_v5(1, nullptr), S::Invalid));
+    // An ABI5 packet commits through the worker's ABI5 entry, with the reservation's imports.
+    CHECK(is(owner.reserve(kImports, 2, &t1), S::Ok));
+    clear_log();
+    CHECK(is(owner.commit_v5(t1, &stepped), S::Ok));
+    CHECK(logged({"commit5:101:2:2:2"}));
+    CHECK(is(owner.commit_v5(t1, &stepped), S::UnknownTicket));
+    CHECK(is(owner.commit(t1, &packet), S::UnknownTicket));
+    // A definite refusal declines the position, as for ABI3.
+    CHECK(is(owner.reserve(nullptr, 0, &t2), S::Ok));
+    commit_status = -2; clear_log();
+    CHECK(is(owner.commit_v5(t2, &stepped), S::Refused, -2));
+    CHECK(logged({"commit5:102:0:0:2", "decline:102"}));
+    commit_status = 0;
+    const auto stats = owner.stats();
+    CHECK(stats.commits == 1 && stats.commit_refused == 1 && stats.commit_declines == 1);
+    CHECK(is(owner.vm_end(), S::Ok));
+}
+
 static void receipt_thread() {
     MagRenderMainOwner owner;
     created(owner);
@@ -411,6 +448,7 @@ int main(int argc, char** argv) {
     else if (scenario == "vm_end_order") vm_end_order();
     else if (scenario == "receipt_thread") receipt_thread();
     else if (scenario == "generations") generations();
+    else if (scenario == "abi5") abi5();
     else return 2;
     if (failures) return 1;
     std::printf("ok\n");
@@ -462,6 +500,9 @@ class MainOwner(unittest.TestCase):
 
     def test_a_reservation_refuses_a_surface_at_another_generation(self):
         self.run_scenario('generations')
+
+    def test_an_abi5_packet_commits_through_the_abi5_entry(self):
+        self.run_scenario('abi5')
 
 
 if __name__ == '__main__':
