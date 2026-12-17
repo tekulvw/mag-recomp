@@ -46,7 +46,10 @@ Generated generate(Rng& r) {
     const float z = r.in(-0.05f, 0.05f);
     for (int k = 0; k < kVertices; ++k) {
         Vertex& v = g.v[k];
-        v = at(corner[k][0] + r.in(-0.1f, 0.1f), corner[k][1] + r.in(-0.1f, 0.1f), z + r.in(-0.05f, 0.05f));
+        /* One draw per statement: argument evaluation order differs between compilers. */
+        const float x = corner[k][0] + r.in(-0.1f, 0.1f);
+        const float y = corner[k][1] + r.in(-0.1f, 0.1f);
+        v = at(x, y, z + r.in(-0.05f, 0.05f));
         for (float& n : v.n) n = r.in(-1.0f, 1.0f);
         for (int l = 0; l < 3; ++l) { g.weights[k][l] = r.byte(); v.w[l] = float(g.weights[k][l]) / 255.0f; }
         v.w[3] = 1.0f;
