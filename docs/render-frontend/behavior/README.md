@@ -16,7 +16,7 @@ documentation or captures.
 | [main-producer-inputs.md](main-producer-inputs.md) | Surface selection, viewports, descriptor-to-surface association, required surfaces | Complete |
 | [main-effects.md](main-effects.md) | Producer event routing, common full-screen draw contract, stencil-mask producer | Partial |
 | [main-lighting.md](main-lighting.md) | Lighting producer: camera inverse, texture transforms, depth bounds, draws | Complete |
-| [main-fog-values.md](main-fog-values.md) | Fog constants, program variant and depth bounds | Partial: prepared rows are game-supplied |
+| [main-fog-values.md](main-fog-values.md) | Fog constants, program variant and depth bounds | Partial: prepared rows are game-supplied (on 2.12, recovered from the group-13 setup bank) |
 | [main-fog.md](main-fog.md) | Fog producer draws and state | Complete |
 | [main-group-twelve.md](main-group-twelve.md) | Group-12 texture units and depth state | Complete |
 | [main-quincunx.md](main-quincunx.md) | Group-15 quincunx resolve | Partial: known filtering approximation |

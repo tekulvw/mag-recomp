@@ -301,7 +301,12 @@ The seventeen references take the slots of v1.0's record, in v1.0's order: `s = 
 ### Open on 2.12
 
 - What each bank holds. Job recordings show where the run calls a bank, not what the bank does,
-  because the RSX, not the job, reads it. The planner routes producers by slot as on v1.0.
+  because the RSX, not the job, reads it. The planner routes producers by slot as on v1.0. A
+  Training capture of the banks ([../retail-v2.12.md](../retail-v2.12.md), "Capture results")
+  fits those roles: the stencil-mask and group-15 banks are empty with bank zero disabled, the
+  lighting and group-13 banks hold one full-screen draw each, and the window reads fog's prepared
+  rows from the group-13 bank ([main-fog-values.md](main-fog-values.md), "Prepared rows on retail
+  2.12").
 - Lists disabled, a nonzero depth control and an unresolved reference: never observed for Main,
   so refused.
 - Whether the high half of the group-enable word means anything.
