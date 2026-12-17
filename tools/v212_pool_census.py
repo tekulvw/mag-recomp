@@ -53,7 +53,11 @@ Further fields:
 - `superseded`: settled snapshots that caught a pause in a map load. The next settled snapshot of the same
   process and label held a strict superset of their objective, spawn, supply and emplacement rows. They are
   left out of the tables and listed with the snapshot that replaced them.
-- `--trigger timed` selects the timed snapshots taken after each settled one (`offset_ms`).
+- Per row, `raw_fields`: decoded fields taken from the private raw element body because the observer that
+  wrote the snapshot predates them (for example spawn `active`/`team` from family 39 bodies). The observer's
+  own decoded value wins when both exist; a differing raw value is listed in `raw_mismatch`.
+- `--trigger timed` writes one document per label and timed offset (`<label>.t<offset_ms>.bindings.json`,
+  with a top-level `offset_ms`); it selects the timed snapshots taken after each settled one (`offset_ms`).
 - Per family, `kind` for known families, and `allocation`. The 2.12 entity manager gives an element
   the lowest clear slot of its pool (bitmap words 0..31, least significant bit first) unless its
   creator names an explicit slot. A pool whose slots are exactly 0..n-1 therefore has allocation
@@ -68,19 +72,27 @@ from pathlib import Path
 import re
 import struct
 import sys
+if __package__ in (None,''):
+    sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from tools.v212_pool_census_profile import ALL as _ALL_FAMILIES, FIELDS as _PROFILE_FIELDS
 
 FORMAT='mag_v212_pool_census'
 ELF_SHA256='705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3'
 OBJECT_ID_TAG=0x800000
 HEX32=re.compile(r'0x[0-9a-f]{8}\Z')
 DEFAULT_FAMILIES=(13,39,45,14,2,1,21)
-FAMILY_KINDS={1:'ground_vehicle',2:'helo_vehicle',3:'character',13:'objective',14:'defensive_emplacement',
-    21:'turret',39:'spawn_point',45:'supply_point'}
+# Family kinds, from the class names in the 2.12 type registration (0x5670c).
+FAMILY_KINDS={1:'ground_vehicle',2:'helo_vehicle',3:'character',4:'mine',5:'damage_volume',8:'game_state',
+    9:'squad',10:'game_observer',11:'platoon',12:'company',13:'objective',14:'defensive_emplacement',
+    21:'turret',37:'fixed_wing_vehicle',39:'spawn_point',44:'animated_object',45:'supply_point',
+    46:'object_container',48:'game_info',49:'motion_driver',55:'area_node'}
 FACTIONS={'Valor':0,'Raven':1,'SVER':2}
 FACTION_NAMES={v:k for k,v in FACTIONS.items()}
 MODES={'sab':0,'acq':1,'dom':2}
 MODE_ALIASES={'sabotage':'sab','acquisition':'acq','domination':'dom'}
 # Labels may name a map by its short form (`voz` for mag_voz_final).
+# The PC labels also use these shorter forms.
+MAP_ALIASES={'subpen':'alaska_subpen','panama':'panama_military_base','remotecomms':'remote_comms'}
 MAP_SHORT_NAMES=('kennicott','remote_comms','cosmodrome','alaska_subpen','panama_military_base','voz',
     'unalaska','canal','baku')
 # The defending (owning) faction of each Sabotage/Acquisition/Domination map, as the server's row ids
@@ -152,6 +164,19 @@ def load_snapshot(path):
                                                       for k,v in fields.items()):
                     raise ValueError(f'family {t} slot {slot} has malformed decoded fields')
                 details[slot]=dict(fields)
+                # Builds before the spawn-flag fix called the +125 byte `enabled`.
+                if t==39 and 'enabled' in details[slot]:
+                    details[slot].setdefault('fsp_enabled',details[slot].pop('enabled'))
+                prefix=row.get('prefix_hex')
+                if isinstance(prefix,str) and prefix:
+                    _raw_fields(t,bytes.fromhex(prefix),details[slot])
+                    if t in REF_FAMILIES and 'element_refs' not in row:details[slot]['__prefix']=bytes.fromhex(prefix)
+                refs=row.get('element_refs')
+                if refs is not None:
+                    if not isinstance(refs,list):raise ValueError(f'family {t} slot {slot} has malformed element refs')
+                    for ref in refs:
+                        for key in ('offset','family','slot'):_uint(ref.get(key),'element ref '+key)
+                    details[slot]['__refs']=refs
                 hits=row.get('triggers')
                 if hits is not None:
                     if not isinstance(hits,list):raise ValueError(f'family {t} slot {slot} has malformed trigger hits')
@@ -164,6 +189,24 @@ def load_snapshot(path):
             if set(slots)!=set_bits:raise ValueError(f'family {t} rows differ from the allocation bitmap')
             if fam.get('allocated')!=len(rows):raise ValueError(f'family {t} allocated count differs from its rows')
         families[t]=(rows,reason,details)
+    # Turret parent references from raw bodies, for observers that predate the in-game reference scan.
+    ranges=[]
+    for fam in snap.get('families',[]):
+        if fam.get('configured') and type(fam.get('stride')) is int and fam['stride'] and isinstance(fam.get('storage_ea'),str):
+            ranges.append((fam['type'],int(fam['storage_ea'],16),fam['stride'],fam.get('capacity',0)))
+    for t,(rows,reason,details) in families.items():
+        for slot,d in details.items():
+            body=d.pop('__prefix',None)
+            if body is None:continue
+            refs=[]
+            for off in range(0,min(len(body),REF_BYTES)-3,4):
+                p=int.from_bytes(body[off:off+4],'big')
+                if p<0x10000 or p&3:continue
+                for family,storage,stride,capacity in ranges:
+                    if storage<=p<storage+capacity*stride and not (p-storage)%stride and (family,(p-storage)//stride)!=(t,slot):
+                        refs.append(dict(offset=off,family=family,slot=(p-storage)//stride))
+            d['__refs']=refs
+            d.setdefault('__raw',[]).append('parent')
     for obj in snap.get('trigger_objects',[]):
         _uint(obj.get('handle'),'trigger object handle')
     return snap,hashlib.sha256(raw).hexdigest(),families
@@ -220,6 +263,23 @@ def nearest_placement(decoded,placements):
                 next_distance_m=round(ranked[1][0],4) if len(ranked)>1 else None)
 
 
+def _raw_fields(t,body,details):
+    """Decode the profile's fields for family `t` from a raw element body (private raw mode).
+
+    Builds older than a field's addition recorded only raw bytes for it. A field absent from the observer's
+    decoded set is taken from the body (listed in `__raw`); where both exist the decoded value is kept and a
+    differing raw value is listed in `__raw_mismatch`."""
+    taken,mismatch=[],[]
+    for family,name,offset,width,_ in _PROFILE_FIELDS:
+        if family not in (t,_ALL_FAMILIES) or offset+width>len(body):continue
+        value=int.from_bytes(body[offset:offset+width],'big')
+        if name not in details:
+            details[name]=value;taken.append(name)
+        elif details[name]!=value:mismatch.append(dict(field=name,decoded=details[name],raw=value))
+    if taken:details['__raw']=taken
+    if mismatch:details['__raw_mismatch']=mismatch
+
+
 def handle_index(families):
     """{own handle: (family, slot, token)} for handles held by exactly one element of a snapshot."""
     seen={}
@@ -235,7 +295,19 @@ def handle_index(families):
 NET_INDEX_IS_SLOT=(13,)
 
 
-def observed(t,slot,details,index,bodies=None,name_offset=None):
+PARENT_FAMILIES=(1,2,14,37)
+REF_FAMILIES=(21,)
+REF_BYTES=512
+
+
+def slot_index(families):
+    """{(family, slot): link target} for every element of a snapshot."""
+    return {(t,r['slot']):dict(family=t,slot=r['slot'],packed_id=r['packed_id'],token=r['token'],
+                               source=SOURCES[r['id_kind']])
+            for t,(rows,_,_) in families.items() for r in rows}
+
+
+def observed(t,slot,details,index,bodies=None,name_offset=None,slots=None):
     """`decoded` for one element: its stable fields and resolved links, and its per-process handle."""
     decoded={}
     for name,value in details.items():
@@ -249,6 +321,12 @@ def observed(t,slot,details,index,bodies=None,name_offset=None):
         names,reason=objective_triggers(details['__trigger_hits'],bodies or {},name_offset)
         decoded['triggers']=names
         if reason:decoded['triggers_error']=reason
+    if '__refs' in details:
+        # The first word pointing at a vehicle or emplacement element names the turret's parent.
+        parents=[r for r in details['__refs'] if r['family'] in PARENT_FAMILIES]
+        decoded['parent']=None if not parents else dict(offset=parents[0]['offset'],
+            **((slots or {}).get((parents[0]['family'],parents[0]['slot']))
+               or dict(family=parents[0]['family'],slot=parents[0]['slot'],allocated=False)))
     if t in NET_INDEX_IS_SLOT:decoded['net_index']=slot
     decoded['authored_id']=None  # no authored u16 is kept in the element; see token for the authored identity
     h=details.get('handle')
@@ -266,6 +344,7 @@ def parse_row(label):
     mode,map_name,profile=parts
     mode=MODE_ALIASES.get(mode,mode)
     if mode not in MODES:raise ValueError(f'unknown mode {mode!r}')
+    map_name=MAP_ALIASES.get(map_name,map_name)
     if map_name in MAP_SHORT_NAMES:map_name=f'mag_{map_name}_final'
     if not re.fullmatch(r'mag_[a-z0-9_]+_final',map_name):raise ValueError(f'unknown map name form {map_name!r}')
     owner=MAP_OWNER.get(map_name)
@@ -281,6 +360,7 @@ def parse_row(label):
     else:raise ValueError(f'unknown profile id form {profile!r}')
     if attack==defend:raise ValueError('attacker and defender are the same faction')
     return dict(mode=mode,mode_enum=MODES[mode],map=map_name,profile_id=profile,
+        canonical_label=f'{mode}/{map_name}/{profile}',
         attack_faction=attack,attack_faction_name=FACTION_NAMES[attack],
         defend_faction=defend,defend_faction_name=FACTION_NAMES[defend])
 
@@ -316,6 +396,10 @@ def _with_ordinals(t,rows,observations=None):
             row['decoded']=decoded
             if not same:row['decoded_observations']=[dict(file=o['file'],decoded=o['decoded']) for o in seen]
             row['handle_observations']=handles
+            raw=sorted({n for o in seen for n in o['raw']})
+            if raw:row['raw_fields']=[n[:-len('_handle')] if n.endswith('_handle') else n for n in raw]
+            mismatches=[dict(file=o['file'],**m) for o in seen for m in o['raw_mismatch']]
+            if mismatches:row['raw_mismatch']=mismatches
         out.append(row)
     return out
 
@@ -332,16 +416,20 @@ def find_superseded(loaded):
 
     A settled snapshot is superseded when the next settled snapshot of the same engine process (same
     directory, next by sequence, same label) holds a strict superset of its objective, spawn, supply and
-    emplacement rows. A reload of the same map gives an equal set and keeps both."""
+    emplacement rows; so are the timed snapshots taken between the two. A reload of the same map gives an
+    equal set and keeps both."""
     by_dir={}
-    for path,snap,_,fams in loaded:
-        if snap['trigger']=='settled':by_dir.setdefault(path.parent,[]).append((snap['sequence'],path,snap,fams))
+    for path,snap,_,fams in loaded:by_dir.setdefault(path.parent,[]).append((snap['sequence'],path,snap,fams))
     out={}
     for items in by_dir.values():
         items.sort(key=lambda item:item[0])
-        for (_,path,snap,fams),(_,later,later_snap,later_fams) in zip(items,items[1:]):
+        settles=[item for item in items if item[2]['trigger']=='settled']
+        for (seq,path,snap,fams),(later_seq,later,later_snap,later_fams) in zip(settles,settles[1:]):
             if snap.get('label')==later_snap.get('label') and _settle_rows(fams)<_settle_rows(later_fams):
                 out[path]=later
+                # Timed snapshots scheduled by the partial settle (before the next settle) go with it.
+                for other_seq,other,other_snap,_ in items:
+                    if seq<other_seq<later_seq and other_snap['trigger']=='timed':out[other]=later
     # A chain of partial snapshots points at the last of them.
     for path in list(out):
         while out[path] in out:out[path]=out[out[path]]
@@ -364,17 +452,21 @@ def normalise(paths,families=DEFAULT_FAMILIES,trigger='settled',expected=None,tr
         if trigger!='any' and snap['trigger']!=trigger:continue
         label=snap.get('label') or 'unlabelled'
         if path in superseded:
-            dropped.setdefault(label,[]).append(dict(file=name(path),sequence=snap['sequence'],
-                superseded_by=name(superseded[path])))
+            dropped.setdefault(label,[]).append(dict(file=name(path),sequence=snap['sequence'],trigger=snap['trigger'],
+                settle_allocated=len(_settle_rows(fams)),superseded_by=name(superseded[path])))
             continue
-        groups.setdefault(label,[]).append((path,snap,digest,fams,handle_index(fams)))
+        # Timed snapshots are compared only with the same offset: one document per offset.
+        offset=_uint(snap.get('offset_ms'),'timed offset_ms') if trigger=='timed' else None
+        groups.setdefault((label,offset),[]).append((path,snap,digest,fams,handle_index(fams)))
     out={}
-    for label,members in groups.items():
+    for (label,offset),members in groups.items():
         doc=dict(format='mag_v212_pool_census_bindings',schema_version=1,label=label,
             source_image_sha256=ELF_SHA256,trigger=trigger,
-            snapshots=[dict(file=name(p),sha256=d,sequence=s['sequence'],utc=s.get('utc'),trigger=s['trigger'])
+            snapshots=[dict(file=name(p),sha256=d,sequence=s['sequence'],utc=s.get('utc'),trigger=s['trigger'],
+                            **({'offset_ms':s['offset_ms']} if s.get('offset_ms') is not None else {}))
                        for p,s,d,_,_ in members],
             families={},consistent=True,excluded=[],superseded=dropped.get(label,[]),token_semantics=TOKEN_SEMANTICS)
+        if offset is not None:doc['offset_ms']=offset
         try:doc.update(row=parse_row(label),row_error=None)
         except ValueError as error:doc.update(row=None,row_error=str(error))
         bodies_by_member=[trigger_bodies(snap,fams) for _,snap,_,fams,_ in members]
@@ -403,8 +495,9 @@ def normalise(paths,families=DEFAULT_FAMILIES,trigger='settled',expected=None,tr
                     v=dict(rows=rows,snapshots=[name(path)],observations={});variants.append(v)
                 for slot,d in details.items():
                     if d:
-                        decoded,handle=observed(t,slot,d,index,bodies,name_offset)
-                        v['observations'].setdefault(slot,[]).append(dict(file=name(path),decoded=decoded,handle=handle))
+                        decoded,handle=observed(t,slot,d,index,bodies,name_offset,slot_index(fams))
+                        v['observations'].setdefault(slot,[]).append(dict(file=name(path),decoded=decoded,handle=handle,
+                            raw=d.get('__raw',[]),raw_mismatch=d.get('__raw_mismatch',[])))
             if not variants:continue
             consistent=len(variants)==1
             doc['families'][str(t)]=dict(family=t,kind=FAMILY_KINDS.get(t),consistent=consistent,
@@ -417,8 +510,14 @@ def normalise(paths,families=DEFAULT_FAMILIES,trigger='settled',expected=None,tr
         placements=(expected or {}).get(doc['row']['map'] if doc['row'] else None,{}).get('supply_placements') or []
         for row in (doc['families'].get('45',{}).get('rows') or []):
             row['supply_placement']=nearest_placement(row.get('decoded'),placements)
-        out[label]=doc
+        out[label if offset is None else f'{label}@{offset}ms']=doc
     return out
+
+
+def output_name(doc):
+    """`<label>.bindings.json`, or `<label>.t<offset_ms>.bindings.json` for a timed document."""
+    suffix=f".t{doc['offset_ms']}" if doc.get('offset_ms') is not None else ''
+    return f"{_label_name(doc['label'])}{suffix}.bindings.json"
 
 
 def _snapshot_paths(inputs):
@@ -476,8 +575,8 @@ def main(argv=None):
         parser.exit(1,f'{error}\n')
     if args.out.exists():parser.exit(1,f'{args.out} already exists\n')
     args.out.mkdir(parents=True)
-    for label,doc in sorted(docs.items()):
-        target=args.out/f'{_label_name(label)}.bindings.json'
+    for _,doc in sorted(docs.items()):
+        target=args.out/output_name(doc)
         if target.exists():parser.exit(1,f'two labels normalise to {target.name}\n')
         target.write_text(json.dumps(doc,indent=1,sort_keys=True)+'\n')
         bad=[t for t,f in doc['families'].items() if not f['consistent']]

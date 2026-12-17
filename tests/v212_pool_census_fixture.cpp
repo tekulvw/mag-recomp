@@ -68,6 +68,8 @@ void level(bool loaded) {
     for (uint32_t s : {0u, 1u}) allocate(45, s, 0x45000000 + s, pid(45, s));
     allocate(14, 0, 0x14000000, 14u << 24);  // a creator-named slot: untagged ObjectID
     vm_base[0x1a10000 + 2 * 192 + 125] = 1; w32(0x1a10000 + 2 * 192 + 132, 8);
+    vm_base[0x1a10000 + 2 * 192 + 124] = 1; w32(0x1a10000 + 2 * 192 + 128, 1);
+    w32(0x1a10000 + 2 * 192 + 136, 3); w32(0x1a10000 + 2 * 192 + 140, 2);
     w32(0x1a10000 + 2 * 192 + 144, handle(14, 0));
 }
 bool wait_for(const fs::path& path, int ms = 6000) {
@@ -90,6 +92,10 @@ int main(int argc, char** argv) {
     family(13, 32, 512, 0x1a00000, 13); family(39, 128, 192, 0x1a10000, 39);
     family(45, 32, 128, 0x1a20000, 45); family(14, 16, 512, 0x1a30000, 14);
     family(2, 8, 256, 0x1a40000, 2);
+    family(21, 8, 256, 0x1a60000, 21);
+    allocate(21, 0, 0x21000000, pid(21, 0));
+    w32(0x1a60000 + 200, 0x1a30000);       // turret 0 points at emplacement 0
+    w32(0x1a60000 + 204, 0x1a30004);       // not an element start: ignored
     allocate(2, 3, 0x02000003, mode == "faults" ? pid(2, 4) : pid(2, 3));
     level(true);
     triggers();

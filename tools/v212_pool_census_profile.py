@@ -36,6 +36,7 @@ SPANS=(
     ('objective_trigger_ctor',0x61a1c8,340,'887f90bd4ffb2d0bfc85f770d1fd53801727739eb9295abe4bc4c226f6ef8b96','488b85c27959b8cb'),
     ('objective_trigger_vtable_cell',0x1606798,4,'b7ac88e9c0f034ae1456c4b813a7291cbe0b4af682b29fdbf4f2f8d6f729fd25','506e4478c5f5a7fa'),
     ('handle_table_toc_cell',0x15edf04,4,'3ea612d74c9a8b6cede9be794fd35e5618ab3abe169bb16e265f38fe133196c6','7d181477bd602297'),
+    ('spawn_property_copy',0x5aa500,48,'2e64b52c84866f61bfb6162cd2dcf2068490a04c76bd0b0ef12bb6272b4fd19e','045d9ac166cf5bd5'),
     ('handle_allocate',0x190c6c,96,'2751bf08da533e418587d3082c39c43dc984dbd5b1d4cd07dfc15c016d070bfd','1fecd4d3bd1729f8'))
 ALL=0xffffffff
 # Decoded element fields, IDs and flags only: (family or ALL, name, offset, width, evidence).
@@ -45,7 +46,12 @@ FIELDS=(
     (13,'fsp_type',180,4,'forward-spawn type (objective_fsp_toggle reads +180)'),
     (13,'owner_team',184,2,'owner team (objective_map_status: lhz 64 from objective+120)'),
     (13,'forward_spawn_handle',464,4,'forward spawn point handle, u16 index and u16 salt (objective_fsp_toggle)'),
-    (39,'enabled',125,1,'spawn point enabled byte (spawn_point_active)'),
+    (39,'active',124,1,'authored Active flag (spawn_property_copy: properties +60 to +124)'),
+    (39,'team',128,4,'authored team (spawn_property_copy: properties +56 to +128)'),
+    (39,'user_class',136,4,'authored user class (spawn_property_copy: properties +72 to +136)'),
+    (39,'category',140,4,'authored category (spawn_property_copy: properties +76 to +140)'),
+    (39,'fsp_enabled',125,1,'forward-spawn enable byte: 0 until an objective toggle sets it; read only for '
+     'entity-linked types 4..9 without a linked entity (spawn_point_active)'),
     (39,'spawn_type',132,4,'spawn type; 4..9 are entity-linked (spawn_point_active)'),
     (39,'linked_handle',144,4,'gating vehicle/emplacement handle, u16 index and u16 salt (spawn_point_active)'),
     *((fam,f'position_{axis}',32+4*i,4,'GameObject position float bits (gameobject_position: vslot 19 loads the '
@@ -76,6 +82,9 @@ def expected_profile():
         guard_spans=[dict(name=n,address=a,length=l,sha256=s,fnv64=f) for n,a,l,s,f in SPANS],
         fields=[dict(family=None if fam==ALL else fam,name=n,offset=o,width=w,evidence=e) for fam,n,o,w,e in FIELDS],
         trigger_scan=dict(TRIGGER_SCAN),
+        # Turrets (21) are scanned for words pointing at the start of another pooled element (their parent
+        # vehicle or emplacement), within the first ref_bytes of the element.
+        element_refs=dict(families=[21],ref_bytes=512),
         spawn_selection=dict(message='CharacterSpawnSelection 0x022B u16',value='family 39 pool slot',
             evidence='spawn_selection: the u16 forms 0x27800000|slot and is checked against the family 39 bitmap'),
         semantics=dict(read_only=True,guest_writes=False,guest_calls=False,blocks_guest=False,
@@ -123,7 +132,10 @@ def guard_header(profile):
         'static constexpr uint32_t census_trigger_families[] = {'+', '.join(f'{v}u' for v in t['families'])+'};',
         f"static constexpr CensusTriggerScan census_trigger_scan = {{{t['max_element_bytes']}u, {t['deref_bytes']}u, "
         f"{t['max_hits']}u, {t['object_bytes']}u, 0x{t['handle_table_global']:08x}u, {t['handle_entries_offset']}u, "
-        f"{t['max_handles']}u, {t['max_objects']}u}};",'']
+        f"{t['max_handles']}u, {t['max_objects']}u}};"]
+    r=profile['element_refs']
+    lines+=['static constexpr uint32_t census_ref_families[] = {'+', '.join(f'{v}u' for v in r['families'])+'};',
+        f"static constexpr uint32_t census_ref_bytes = {r['ref_bytes']}u;",'']
     return '\n'.join(lines)
 
 
