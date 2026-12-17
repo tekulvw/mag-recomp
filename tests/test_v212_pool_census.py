@@ -46,6 +46,8 @@ class ProfileTests(unittest.TestCase):
         self.assertIn('census_guards[]',header)
         self.assertIn('0x01784290u, 0x01784280u, 2u',header)
         self.assertIn('census_settle_types[] = {13u, 39u, 45u, 14u}',header)
+        self.assertIn('{0x0000000du, 124u, 4u, "state"}',header)
+        self.assertIn('{0xffffffffu, 4u, 4u, "handle"}',header)
         self.assertEqual(header.count('ULL}'),len(profile_tool.SPANS))
 
     def test_build_is_off_by_default_and_engine_scoped(self):
@@ -116,6 +118,7 @@ class ObserverTests(unittest.TestCase):
 
     def test_explicit_bad_requests_are_refused_visibly(self):
         for mode,reason in (('bad-dir','not an existing directory'),('bad-poll','POLL_MS'),
+                ('bad-families','RAW_FAMILIES needs'),('bad-timed','TIMED_S'),
                 ('bad-raw','RAW_BYTES'),('bad-guard','does not match the 2.12 pool census profile')):
             with self.subTest(mode=mode):
                 run,result=self.run_mode(mode)
@@ -143,15 +146,31 @@ class ObserverTests(unittest.TestCase):
         self.assertEqual([(r['slot'],r['object_id'],r['token']) for r in families[13]['rows']],
             [(0,'0x0d800000','0x13000000'),(1,'0x0d800001','0x13000001'),(5,'0x0d800005','0x13000005')])
         self.assertEqual(len(families[39]['rows']),5)
-        self.assertEqual(families[2]['rows'],[dict(slot=3,object_id='0x02800003',token='0x02000003')])
+        self.assertEqual(families[2]['rows'],[dict(slot=3,object_id='0x02800003',token='0x02000003',
+            fields=dict(handle=(0x1000+2*0x40+3)<<16|0x55))])
         self.assertFalse(families[0]['configured'])
-        for row in (r for f in first['families'] for r in f['rows']):self.assertEqual(set(row),{'slot','object_id','token'})
+        for row in (r for f in first['families'] for r in f['rows']):self.assertEqual(set(row),{'slot','object_id','token','fields'})
+        objective=next(r for r in families[13]['rows'] if r['slot']==1)
+        handle=lambda t,slot:(0x1000+t*0x40+slot)<<16|0x55
+        self.assertEqual(objective['fields'],dict(handle=handle(13,1),state=3,fsp_type=1,owner_team=1,forward_spawn_handle=handle(39,2)))
+        spawn=next(r for r in families[39]['rows'] if r['slot']==2)
+        self.assertEqual(spawn['fields'],dict(handle=handle(39,2),enabled=1,spawn_type=8,linked_handle=handle(14,0)))
+        self.assertEqual(families[45]['rows'][0]['fields'],dict(handle=handle(45,0)))
         docs=census.normalise(files,trigger='any')
         doc=docs['sab/synthetic_map/row-1_join_']
         self.assertTrue(doc['consistent'])
-        self.assertEqual(doc['families']['45']['rows'],[
-            dict(family=45,slot=0,packed_id='0x2d800000',token='0x45000000',allocation_ordinal=0),
-            dict(family=45,slot=1,packed_id='0x2d800001',token='0x45000001',allocation_ordinal=1)])
+        supply=doc['families']['45']['rows'][0]
+        self.assertEqual({k:supply[k] for k in ('family','slot','packed_id','token','allocation_ordinal')},
+            dict(family=45,slot=0,packed_id='0x2d800000',token='0x45000000',allocation_ordinal=0))
+        self.assertEqual(supply['decoded'],dict(authored_id=None,handle=dict(index=0x1000+45*0x40,salt=0x55)))
+        self.assertEqual(len(supply['handle_observations']),3)
+        objective=next(r for r in doc['families']['13']['rows'] if r['slot']==1)
+        self.assertEqual(objective['decoded'],dict(state=3,fsp_type=1,owner_team=1,net_index=1,authored_id=None,
+            forward_spawn=dict(family=39,slot=2,token='0x39000002'),handle=dict(index=0x1000+13*0x40+1,salt=0x55)))
+        self.assertIsNone(next(r for r in doc['families']['13']['rows'] if r['slot']==0)['decoded']['forward_spawn'])
+        spawn=next(r for r in doc['families']['39']['rows'] if r['slot']==2)
+        self.assertEqual(spawn['decoded']['linked'],dict(family=14,slot=0,token='0x14000000'))
+        self.assertEqual((spawn['decoded']['enabled'],spawn['decoded']['spawn_type']),(1,8))
         self.assertEqual(doc['families']['45']['kind'],'supply_point')
         self.assertTrue(doc['families']['39']['allocation']['contiguous_from_zero'])
         # Objective slots 0, 1 and 5 leave a hole: the order is not derivable from one snapshot.
@@ -168,6 +187,24 @@ class ObserverTests(unittest.TestCase):
         row=next(f for f in snap['families'] if f['type']==13)['rows'][0]
         self.assertEqual(len(row['prefix_hex']),128)
         self.assertEqual(row['prefix_hex'][40:56],'130000000d800000')
+
+    def test_raw_bodies_only_for_chosen_families(self):
+        run,_=self.run_mode('raw-families')
+        snap=json.loads((run/'pool-census-001.json').read_text())
+        self.assertEqual(snap['raw_families'],[13,45])
+        families={f['type']:f for f in snap['families']}
+        self.assertEqual(len(families[13]['rows'][0]['prefix_hex']),1024)  # capped at the 512-byte stride
+        self.assertEqual(len(families[45]['rows'][0]['prefix_hex']),256)
+        self.assertNotIn('prefix_hex',families[39]['rows'][0])
+
+    def test_timed_snapshots_after_a_settled_snapshot(self):
+        run,_=self.run_mode('timed')
+        snaps=[json.loads(p.read_text()) for p in sorted(run.glob('pool-census-*.json'))]
+        self.assertEqual([(s['trigger'],s.get('offset_ms')) for s in snaps[:3]],
+            [('settled',None),('timed',1000),('timed',2000)])
+        self.assertLess(snaps[1]['uptime_ms']+500,snaps[2]['uptime_ms'])
+        docs=census.normalise(sorted(run.glob('pool-census-*.json')),trigger='timed')
+        self.assertEqual(docs['sab/synthetic_map/row-1_join_']['families']['13']['observations'],2)
 
     def test_faults_are_recorded_without_crashing(self):
         run,_=self.run_mode('faults')
