@@ -39,9 +39,23 @@ void allocate(uint32_t t, uint32_t slot, uint32_t token, uint32_t id) {
     const uint32_t e = storage + slot * stride;
     w32(e + 20, token); w32(e + 24, id);
     w32(e + 4, handle(t, slot));
-    for (uint32_t i = 28; i < 64; ++i) vm_base[e + i] = uint8_t(0xa0 + i);
+    for (uint32_t i = 48; i < 64; ++i) vm_base[e + i] = uint8_t(0xa0 + i);
 }
 uint32_t pid(uint32_t t, uint32_t slot) { return t << 24 | 0x800000 | slot; }
+void wf(uint32_t ea, float f) { uint32_t v; std::memcpy(&v, &f, 4); w32(ea, v); }
+void triggers() {
+    // Invented trigger objects (vtable word 0x01567ce8) reachable through the handle table at 0x1680370.
+    w32(0x1680370, 0x1c00000);
+    const uint32_t objects[2] = {0x1c80000, 0x1c80100}, tokens[2] = {0x7a000001, 0x7a000002};
+    for (uint32_t i = 0; i < 2; ++i) {
+        w32(objects[i], 0x01567ce8); w32(objects[i] + 4, (5 + i) << 16 | (0x11 * (i + 1)));
+        w32(objects[i] + 188, tokens[i]); w32(0x1c00000 + 40 + 4 * (5 + i), objects[i]);
+    }
+    w32(0x1a00000 + 0 * 512 + 320, objects[0]);                 // objective 0 holds trigger A directly
+    w32(0x1a00000 + 1 * 512 + 300, 0x1c90000);                  // objective 1 holds a list: B, A
+    w32(0x1c90000, objects[1]); w32(0x1c90004, objects[0]);
+    wf(0x1a20000 + 0 * 128 + 32, 1.5f); wf(0x1a20000 + 0 * 128 + 36, -2.25f); wf(0x1a20000 + 0 * 128 + 40, 100.0f);
+}
 void level(bool loaded) {
     for (uint32_t t : {13u, 39u, 45u, 14u}) { std::memset(vm_base + rec(t) + 24, 0, 128); w32(rec(t) + 152, 0); }
     if (!loaded) return;
@@ -78,6 +92,7 @@ int main(int argc, char** argv) {
     family(2, 8, 256, 0x1a40000, 2);
     allocate(2, 3, 0x02000003, mode == "faults" ? pid(2, 4) : pid(2, 3));
     level(true);
+    triggers();
     if (mode == "faults") {
         family(46, 4, 64, 0x1a50000, 47);  // record names another type
         allocate(46, 0, 0x46000000, pid(46, 0));

@@ -190,6 +190,9 @@ void run(Config config) {
         limits.raw_bytes = config.raw_bytes;
         limits.raw_families = config.raw_families;
         limits.fields.assign(std::begin(census_fields), std::end(census_fields));
+        limits.scan_families.assign(std::begin(census_trigger_families), std::end(census_trigger_families));
+        limits.scan_vtables.assign(std::begin(census_trigger_vtables), std::end(census_trigger_vtables));
+        limits.scan = census_trigger_scan;
         const std::string body = snapshot(census_layout, read, meta, limits);
         fs::path written;
         const bool ok = write_snapshot(config, next_file, body, written);
