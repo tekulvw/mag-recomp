@@ -421,7 +421,18 @@ Token aliases (a watched token that stands for a catalog action): `0x68C3570D` i
 `0x9716C7A1` is Crouch/prone, `0x71C8F2F0` (contaction, the held form) is Interact, `0xC6DCD89F`
 (commandscreen) is Select, `0xE88EB86F` (respawn) is Start, `0xF280DD78` and `0x6BF6CA31`
 (scopeup, scopedown: scope zoom) are D-pad up and down. The census shows each watched on that
-button, so these aliases change no recognition; they let prompts such as `[Respawn]` name the key. Every other token stands for itself.
+button, so these aliases change no recognition; they let prompts such as `[Respawn]` name the key.
+
+Retail 2.12 adds two gear tokens to the player's handler: `0xD5582B27` (usegear) is Fire and
+`0x07D61EBB` (altusegear) is Aim. A 2.12 census shows the player's handler watching them on R1 and
+L1, beside Fire and Aim, and the game's built-in button layouts put usegear on Fire's button and
+altusegear on Aim's in every layout. Gear such as the medkit is the likely reader (not yet confirmed
+by a trace of a medkit in use). These aliases do change recognition:
+on the player's handler a token must stand for its channel's action to be taken over (7.3 step 3),
+so without them the two controls stayed native, read the muted keyboard pad on foot and saw nothing
+from the mouse. Players reported that the medkit worked from a controller's R1 but not from the
+left mouse button, while grenades (Fire) worked. With them, Fire's and Aim's keys press the gear
+controls as a controller's R1 and L1 do. v1.0 does not watch them. Every other token stands for itself.
 
 Look tokens (the four look-axis channels): `0xC8A3E21D` (turnleft), `0x941734A2` (turnright),
 `0x661CB595` (aimup), `0xC34F3A66` (aimdown).
@@ -466,6 +477,8 @@ Differences in behaviour, all of them fail-closed toward the native path:
   is not matched, so neither has a seam (3.1): assist stays on for keyboard and mouse, and text
   prompts keep the game's button names. The picture prompts of 12.5 read no guest layout (the
   renderer recognizes the four icon textures), and a 2.12 seat HUD showed them labelled with keys.
+- **Gear tokens.** The player's handler also watches usegear and altusegear (2.3, token aliases), which
+  Fire's and Aim's keys press, as the controller's R1 and L1 do.
 - **Change seats on Crouch's keys** while seated (2.3, `SeatChangeOnStance`): the seat HUD's Change
   seats prompt is the Triangle picture, which names Crouch's key.
 - **Mouse travel in a weapon seat** (2.3, 7.5, `WeaponSeatMouseTravel`): a measured turret's press

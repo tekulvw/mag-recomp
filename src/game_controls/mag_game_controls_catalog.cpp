@@ -71,6 +71,12 @@ ActionId mag_game_controls_token_action(uint32_t token) {
     case 0xe88eb86f: return Start;      // respawn
     case 0xf280dd78: return DpadUp;     // scopeup (scope zoom)
     case 0x6bf6ca31: return DpadDown;   // scopedown
+    // Retail 2.12 adds two tokens to the player's handler for gear (the medkit, for one): usegear on
+    // Fire's button and altusegear on Aim's, in every one of the game's button layouts. On foot the
+    // keyboard pad is muted, so unless the keys of Fire and Aim press them, as a controller's R1 and
+    // L1 do, the medkit cannot be used from the mouse. v1.0 does not watch them.
+    case 0xd5582b27: return Fire;       // usegear
+    case 0x07d61ebb: return Aim;        // altusegear
     default: return token;
     }
 }

@@ -1504,6 +1504,43 @@ std::vector<std::string> census_lines;
 // open, and Kill Self did nothing until the card was closed. Confirm and Back are menu buttons: the
 // adapter never takes them over, on foot or in a menu that holds look; menus read X and C from the
 // keyboard pad. Escape still presses that element's Start.
+// Retail 2.12's player handler also watches its gear tokens (the medkit's), usegear on Fire's channel and
+// altusegear on Aim's, as the game's button layouts put them. On foot the keyboard pad is muted, so the
+// left and right mouse buttons must press them, as a controller's R1 and L1 do; otherwise the medkit
+// cannot be used from the mouse.
+void gear_tokens() {
+    Harness h;
+    constexpr uint32_t UseGear = 0xD5582B27, AltUseGear = 0x07D61EBB;
+    const uint32_t fire_channel = 8, aim_channel = 9;  // Fire's and the Aim alias's channels in OwnerControls.
+    const uint32_t use = watch(h.m, Handler, 0, UseGear, fire_channel);
+    const uint32_t alt = watch(h.m, Handler, 1, AltUseGear, aim_channel);
+    require(h.idle_tick() == Attached, "gear tokens blocked attachment");
+    mag_controls_push_event({{InputSource::Mouse, 0}, true, time_ns()});  // Left button: Fire.
+    h.begin_tick();
+    h.enter_handler();
+    require(h.recognize(Fire) && mag_guest_tuple_value(h.tuple(Fire)) == 1.0f, "the left button did not fire");
+    require(h.recognize_record(use, Handler), "usegear stayed native");
+    require(mag_guest_tuple_value(h.tuple_at(use)) == 1.0f, "the left button did not use gear");
+    const auto alt_before = h.tuple_at(alt);
+    require(!h.recognize_record(alt, Handler) && h.tuple_at(alt) == alt_before, "the left button pressed altusegear");
+    h.end_poll();
+    h.enter_actor();
+    h.end_tick();
+    mag_controls_push_event({{InputSource::Mouse, 0}, false, time_ns()});
+    h.idle_tick();
+    mag_controls_push_event({{InputSource::Mouse, 1}, true, time_ns()});  // Right button: Aim.
+    h.begin_tick();
+    h.enter_handler();
+    require(h.recognize_record(alt, Handler), "altusegear stayed native");
+    require(mag_guest_tuple_value(h.tuple_at(alt)) == 1.0f, "the right button did not press altusegear");
+    h.end_poll();
+    h.enter_actor();
+    h.end_tick();
+    mag_controls_push_event({{InputSource::Mouse, 1}, false, time_ns()});
+    require(mag_game_controls_token_action(UseGear) == Fire && mag_game_controls_token_action(AltUseGear) == Aim,
+            "gear tokens do not stand for Fire and Aim");
+}
+
 void closed_menu_never_sees_confirm() {
     Harness h;
     uint32_t record = 0;
@@ -2478,7 +2515,7 @@ int main(int argc, char** argv) {
         {"rejoin", rejoin}, {"rejoin-refresh-after-add", rejoin_refresh_after_add},
         {"threads", threads_and_errors}, {"snapshot", update_snapshot}, {"menu", menu_holds_look},
         {"withdrawn", withdrawn_frame},
-        {"menu-pad", menu_keyboard_pad}, {"menu-look-pad", menu_holding_look_gets_the_pad}, {"menu-r3", menu_r3_kill_self}, {"situational", situational_actions}, {"closed-menu-confirm", closed_menu_never_sees_confirm}, {"downed-x", downed_x_bleeds_out}, {"unread-presses", unread_presses_are_spent}, {"menu-unread-presses", menu_unread_presses_are_spent}, {"census", census},
+        {"menu-pad", menu_keyboard_pad}, {"menu-look-pad", menu_holding_look_gets_the_pad}, {"menu-r3", menu_r3_kill_self}, {"situational", situational_actions}, {"gear-tokens", gear_tokens}, {"closed-menu-confirm", closed_menu_never_sees_confirm}, {"downed-x", downed_x_bleeds_out}, {"unread-presses", unread_presses_are_spent}, {"menu-unread-presses", menu_unread_presses_are_spent}, {"census", census},
         {"prompt-queries", prompt_queries}, {"mounted", mounted_weapon},
         {"registered-on-foot", registered_handler_on_foot}, {"mounted-controller-mode", mounted_weapon_controller_mode},
         {"vehicle-driver", vehicle_driver}, {"seat-context", seat_context}, {"gunner-seat", gunner_seat},

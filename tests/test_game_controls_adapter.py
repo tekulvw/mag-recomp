@@ -111,6 +111,9 @@ class GameControlsAdapterTests(unittest.TestCase):
     def test_situational_actions_are_optional_and_recognized_by_their_own_token(self):
         self.run_scenario('situational')
 
+    def test_the_mouse_buttons_press_the_212_gear_tokens_on_fire_and_aim(self):
+        self.run_scenario('gear-tokens')
+
     def test_a_closed_menu_never_sees_confirm_or_back_from_the_keyboard_on_foot(self):
         self.run_scenario('closed-menu-confirm')
 

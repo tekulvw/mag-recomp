@@ -79,6 +79,11 @@ static void prompts() {
             "[AimHold] and [ScopeHold] are Aim");
     require(mag_game_controls_prompt_action("GoProne") == 0x541512ed && mag_game_controls_prompt_action("ChangeStance") == 0x541512ed,
             "[GoProne] and [ChangeStance] are Crouch / prone");
+    // Retail 2.12's gear tokens share Fire's and Aim's buttons in every layout of the game.
+    require(mag_game_controls_name_token("UseGear") == 0xd5582b27 && mag_game_controls_name_token("AltUseGear") == 0x07d61ebb,
+            "gear token hashes");
+    require(mag_game_controls_prompt_action("UseGear") == 0x58de09cf, "[UseGear] is Fire");
+    require(mag_game_controls_prompt_action("AltUseGear") == 0xc07aa75a, "[AltUseGear] is Aim");
     for (const char* name : {"Jump", "Sprint", "MoveForward", "Fire", "Action", "ContAction", "SwapNextPri", "SwapNextSec",
                              "OS_Enter", "OS_Cancel", "Bleedout", "VSeatNext", "VSmoke", "TCM_VoiceChat", "TCM_Frago",
                              "TCM_Abilities", "CommandScreen", "Respawn", "AimHold", "ScopeHold", "GoProne", "ChangeStance"})
