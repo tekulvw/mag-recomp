@@ -66,7 +66,7 @@ void level(bool loaded) {
     w32(0x1a00000 + 1 * 512 + 464, handle(39, 2));
     for (uint32_t s = 0; s < 5; ++s) allocate(39, s, 0x39000000 + s, pid(39, s));
     for (uint32_t s : {0u, 1u}) allocate(45, s, 0x45000000 + s, pid(45, s));
-    allocate(14, 0, 0x14000000, pid(14, 0));
+    allocate(14, 0, 0x14000000, 14u << 24);  // a creator-named slot: untagged ObjectID
     vm_base[0x1a10000 + 2 * 192 + 125] = 1; w32(0x1a10000 + 2 * 192 + 132, 8);
     w32(0x1a10000 + 2 * 192 + 144, handle(14, 0));
 }

@@ -152,7 +152,10 @@ class ObserverTests(unittest.TestCase):
         self.assertFalse(families[0]['configured'])
         for f in first['families']:
             for row in f['rows']:
-                self.assertEqual(set(row),{'slot','object_id','token','fields'} | ({'triggers'} if f['type']==13 else set()))
+                self.assertEqual(set(row),{'slot','object_id','token','fields'} | ({'triggers'} if f['type']==13 else set())
+                    | ({'explicit_id'} if f['type']==14 else set()))
+        self.assertEqual(families[14]['errors'],[])
+        self.assertEqual(families[14]['rows'][0]['object_id'],'0x0e000000')
         self.assertEqual([o['handle'] for o in first['trigger_objects']],[5<<16|0x11,6<<16|0x22])
         self.assertNotIn('object_hex',first['trigger_objects'][0])
         trig={r['slot']:r['triggers'] for r in families[13]['rows']}
@@ -182,10 +185,15 @@ class ObserverTests(unittest.TestCase):
         self.assertEqual(objective['decoded'],dict(state=3,fsp_type=1,owner_team=1,net_index=1,authored_id=None,
             position=[0.0,0.0,0.0],triggers=None,
             triggers_error='trigger name offset unknown (needs raw family 13 and --expected)',
-            forward_spawn=dict(family=39,slot=2,token='0x39000002'),handle=dict(index=0x1000+13*0x40+1,salt=0x55)))
+            forward_spawn=dict(family=39,slot=2,token='0x39000002',source='level'),
+            handle=dict(index=0x1000+13*0x40+1,salt=0x55)))
         self.assertIsNone(next(r for r in doc['families']['13']['rows'] if r['slot']==0)['decoded']['forward_spawn'])
         spawn=next(r for r in doc['families']['39']['rows'] if r['slot']==2)
-        self.assertEqual(spawn['decoded']['linked'],dict(family=14,slot=0,token='0x14000000'))
+        self.assertEqual(spawn['decoded']['linked'],dict(family=14,slot=0,token='0x14000000',source='replicated'))
+        emplacement=doc['families']['14']
+        self.assertEqual((emplacement['rows'][0]['source'],emplacement['allocation']['order']),
+            ('replicated','creator_named_slots'))
+        self.assertEqual(doc['families']['13']['rows'][0]['source'],'level')
         self.assertEqual((spawn['decoded']['enabled'],spawn['decoded']['spawn_type']),(1,8))
         self.assertEqual(doc['families']['45']['kind'],'supply_point')
         self.assertTrue(doc['families']['39']['allocation']['contiguous_from_zero'])
@@ -331,6 +339,20 @@ class NormaliserTests(unittest.TestCase):
             dict(token='0xaa',authored_order=0,distance_m=0.02,next_distance_m=4.1608))
         self.assertIsNone(census.nearest_placement(dict(position=None),placements))
         self.assertIsNone(census.nearest_placement(None,placements))
+
+    def test_untagged_ids_from_older_builds_are_replicated(self):
+        with tempfile.TemporaryDirectory() as td:
+            snap=synthetic_snapshot(1,'acq/mag_voz_final/mode1-attack0-defend2',{0:0xa0,1:0xa1},type_=1)
+            for row in snap['families'][0]['rows']:
+                row['object_id']=f"0x{1<<24|row['slot']:08x}";row['id_mismatch']=True
+            snap['families'][0]['errors']=['object ID does not encode type and slot']
+            doc=census.normalise([self.write(td,'pool-census-001.json',snap)],families=(1,))['acq/mag_voz_final/mode1-attack0-defend2']
+            self.assertEqual([(r['packed_id'],r['source']) for r in doc['families']['1']['rows']],
+                [('0x01000000','replicated'),('0x01000001','replicated')])
+            self.assertEqual(doc['excluded'],[])
+            bad=json.loads(json.dumps(snap));bad['families'][0]['rows'][0]['object_id']='0x01000007'
+            _,_,fams=census.load_snapshot(self.write(td,'bad.json',bad))
+            self.assertEqual(fams[1][1],'object ID does not encode type and slot')
 
     def test_partial_settled_snapshots_are_superseded(self):
         with tempfile.TemporaryDirectory() as td:

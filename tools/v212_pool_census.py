@@ -45,6 +45,11 @@ Further fields:
     them.
 - `decoded.position` `[x, y, z]` for families 13, 39 and 45, and `decoded.triggers` on objectives: the
   ordered trigger name tokens (see docs/v212-pool-census.md; `--expected` or `--trigger-name-offset`).
+- Per row, `source`. `level` means the element took an automatic slot: its ObjectID carries the
+  local tag, `type<<24 | 0x800000 | slot`. `replicated` means its creator named the slot, so the ObjectID
+  is untagged, `type<<24 | slot`. Vehicles (1) and emplacements (14) carry that untagged form as their network
+  handle, so their slot is the server's choice and is not 2.12 client data. Links (`linked`, `forward_spawn`)
+  give their target's `source` too. A family with named slots reports `allocation.order` `creator_named_slots`.
 - `superseded`: settled snapshots that caught a pause in a map load. The next settled snapshot of the same
   process and label held a strict superset of their objective, spawn, supply and emplacement rows. They are
   left out of the tables and listed with the snapshot that replaced them.
@@ -115,7 +120,12 @@ def load_snapshot(path):
         if t in families:raise ValueError(f'duplicate family {t}')
         if not fam.get('configured'):continue
         reason=None
-        if fam.get('errors'):reason='; '.join(fam['errors'])
+        # Snapshots from builds before the explicit-ID rule flagged untagged IDs (type<<24|slot) as mismatches;
+        # those rows are checked below instead.
+        errors=[e for e in fam.get('errors',[]) if e!='object ID does not encode type and slot'
+                or not all(r.get('object_id')==f'0x{t<<24|r.get("slot",-1):08x}' or not r.get('id_mismatch')
+                           for r in fam.get('rows',[]))]
+        if errors:reason='; '.join(errors)
         elif t in changed:reason='pool record changed while it was read'
         elif snap.get('integrity') not in ('headers_unchanged','headers_changed'):reason='integrity not observed'
         rows=[];details={}
@@ -130,8 +140,9 @@ def load_snapshot(path):
                 slot=_uint(row.get('slot'),'slot',capacity-1 if capacity else 0)
                 if 'error' in row:raise ValueError(f'family {t} row {slot} has an error but the family has none')
                 packed=_hex32(row.get('object_id'),'object_id');token=_hex32(row.get('token'),'token')
-                if packed!=(t<<24|OBJECT_ID_TAG|slot):raise ValueError(f'family {t} slot {slot} packed ID does not encode it')
-                if row.get('id_mismatch'):raise ValueError(f'family {t} slot {slot} marked id_mismatch')
+                if packed==(t<<24|OBJECT_ID_TAG|slot):id_kind='automatic'
+                elif packed==(t<<24|slot):id_kind='explicit'
+                else:raise ValueError(f'family {t} slot {slot} packed ID does not encode it')
                 fields=row.get('fields',{})
                 if not isinstance(fields,dict) or any(not isinstance(k,str) or type(v) is not int or not 0<=v<2**32
                                                       for k,v in fields.items()):
@@ -143,7 +154,8 @@ def load_snapshot(path):
                     for hit in hits:
                         for key in ('offset','depth','index'):_uint(hit.get(key),'trigger '+key)
                     details[slot]['__trigger_hits']=hits
-                slots.append(slot);rows.append(dict(slot=slot,packed_id=f'0x{packed:08x}',token=f'0x{token:08x}'))
+                slots.append(slot);rows.append(dict(slot=slot,packed_id=f'0x{packed:08x}',token=f'0x{token:08x}',
+                                                    id_kind=id_kind))
             if slots!=sorted(set(slots)):raise ValueError(f'family {t} rows are not in strictly increasing slot order')
             if set(slots)!=set_bits:raise ValueError(f'family {t} rows differ from the allocation bitmap')
             if fam.get('allocated')!=len(rows):raise ValueError(f'family {t} allocated count differs from its rows')
@@ -210,7 +222,7 @@ def handle_index(families):
     for t,(rows,reason,details) in families.items():
         for row in rows:
             h=details.get(row['slot'],{}).get('handle',0)
-            if h:seen.setdefault(h,[]).append(dict(family=t,slot=row['slot'],token=row['token']))
+            if h:seen.setdefault(h,[]).append(dict(family=t,slot=row['slot'],token=row['token'],source=SOURCES[row['id_kind']]))
     return {h:v[0] for h,v in seen.items() if len(v)==1}
 
 
@@ -267,8 +279,14 @@ def parse_row(label):
         defend_faction=defend,defend_faction_name=FACTION_NAMES[defend])
 
 
+SOURCES={'automatic':'level','explicit':'replicated'}
+
+
 def allocation(rows):
     """Allocation order evidence for one family's rows (in slot order)."""
+    if any(r.get('id_kind')=='explicit' for r in rows):
+        return dict(rule='slot named by the creator (untagged ObjectID type<<24|slot)',contiguous_from_zero=None,
+                    order='creator_named_slots')
     slots=[r['slot'] for r in rows]
     contiguous=slots==list(range(len(slots)))
     return dict(rule=ALLOCATION_RULE,contiguous_from_zero=contiguous,
@@ -280,7 +298,7 @@ def _with_ordinals(t,rows,observations=None):
     out=[]
     for i,r in enumerate(rows):
         row=dict(family=t,slot=r['slot'],packed_id=r['packed_id'],token=r['token'],
-                 allocation_ordinal=i if contiguous else None)
+                 allocation_ordinal=i if contiguous else None,source=SOURCES[r['id_kind']])
         seen=(observations or {}).get(r['slot'],[])
         if seen:
             same=all(o['decoded']==seen[0]['decoded'] for o in seen)
