@@ -311,6 +311,8 @@ class NormaliserTests(unittest.TestCase):
         self.assertEqual(census.parse_row('sab/mag_cosmodrome_final/mode0-attack1-defend2'),
             dict(mode='sab',mode_enum=0,map='mag_cosmodrome_final',profile_id='mode0-attack1-defend2',
                  attack_faction=1,attack_faction_name='Raven',defend_faction=2,defend_faction_name='SVER'))
+        self.assertEqual(census.parse_row('acquisition/voz/mode1-attack0-defend2'),
+            census.parse_row('acq/mag_voz_final/mode1-attack0-defend2'))
         row=census.parse_row('dom/mag_canal_final/mag_canal_final-Valor')
         self.assertEqual((row['mode_enum'],row['attack_faction'],row['defend_faction']),(2,0,1))
         row=census.parse_row('acq/mag_example_new_final/mode1-attack0-defend2')
@@ -363,7 +365,8 @@ class NormaliserTests(unittest.TestCase):
             warm=self.write(run,'pool-census-003.json',synthetic_snapshot(3,label,{0:0xa0,1:0xa1,2:0xa2}))
             cold=self.write(other,'pool-census-001.json',synthetic_snapshot(1,label,{0:0xa0,1:0xa1,2:0xa2}))
             doc=census.normalise([early,late,warm,cold])[label]
-            self.assertEqual(doc['superseded'],[dict(file='pool-census-001.json',sequence=1,superseded_by='pool-census-002.json')])
+            self.assertEqual(doc['superseded'],[dict(file='run/pool-census-001.json',sequence=1,superseded_by='run/pool-census-002.json')])
+            self.assertIn('other/pool-census-001.json',[s['file'] for s in doc['snapshots']])
             self.assertTrue(doc['consistent'])
             self.assertEqual(doc['families']['13']['observations'],3)
             lines=census.summary([early,late])

@@ -79,6 +79,10 @@ FAMILY_KINDS={1:'ground_vehicle',2:'helo_vehicle',3:'character',13:'objective',1
 FACTIONS={'Valor':0,'Raven':1,'SVER':2}
 FACTION_NAMES={v:k for k,v in FACTIONS.items()}
 MODES={'sab':0,'acq':1,'dom':2}
+MODE_ALIASES={'sabotage':'sab','acquisition':'acq','domination':'dom'}
+# Labels may name a map by its short form (`voz` for mag_voz_final).
+MAP_SHORT_NAMES=('kennicott','remote_comms','cosmodrome','alaska_subpen','panama_military_base','voz',
+    'unalaska','canal','baku')
 # The defending (owning) faction of each Sabotage/Acquisition/Domination map, as the server's row ids
 # name it (modeN-attackA-defendD; Domination rows name only the attacker).
 MAP_OWNER={'mag_kennicott_final':0,'mag_remote_comms_final':1,'mag_cosmodrome_final':2,
@@ -260,7 +264,9 @@ def parse_row(label):
     parts=label.split('/')
     if len(parts)!=3 or not all(parts):raise ValueError('label is not <mode>/<map>/<profile_id>')
     mode,map_name,profile=parts
+    mode=MODE_ALIASES.get(mode,mode)
     if mode not in MODES:raise ValueError(f'unknown mode {mode!r}')
+    if map_name in MAP_SHORT_NAMES:map_name=f'mag_{map_name}_final'
     if not re.fullmatch(r'mag_[a-z0-9_]+_final',map_name):raise ValueError(f'unknown map name form {map_name!r}')
     owner=MAP_OWNER.get(map_name)
     match=PROFILE.match(profile)
@@ -350,20 +356,23 @@ def normalise(paths,families=DEFAULT_FAMILIES,trigger='settled',expected=None,tr
     groups={}
     loaded=[(Path(p),)+load_snapshot(p) for p in sorted(Path(p) for p in paths)]
     superseded=find_superseded(loaded)
+    # File names are prefixed with their directory when the inputs span more than one run directory.
+    several=len({path.parent for path,*_ in loaded})>1
+    name=lambda path:f'{path.parent.name}/{path.name}' if several else path.name
     dropped={}
     for path,snap,digest,fams in loaded:
         if trigger!='any' and snap['trigger']!=trigger:continue
         label=snap.get('label') or 'unlabelled'
         if path in superseded:
-            dropped.setdefault(label,[]).append(dict(file=path.name,sequence=snap['sequence'],
-                superseded_by=superseded[path].name))
+            dropped.setdefault(label,[]).append(dict(file=name(path),sequence=snap['sequence'],
+                superseded_by=name(superseded[path])))
             continue
         groups.setdefault(label,[]).append((path,snap,digest,fams,handle_index(fams)))
     out={}
     for label,members in groups.items():
         doc=dict(format='mag_v212_pool_census_bindings',schema_version=1,label=label,
             source_image_sha256=ELF_SHA256,trigger=trigger,
-            snapshots=[dict(file=p.name,sha256=d,sequence=s['sequence'],utc=s.get('utc'),trigger=s['trigger'])
+            snapshots=[dict(file=name(p),sha256=d,sequence=s['sequence'],utc=s.get('utc'),trigger=s['trigger'])
                        for p,s,d,_,_ in members],
             families={},consistent=True,excluded=[],superseded=dropped.get(label,[]),token_semantics=TOKEN_SEMANTICS)
         try:doc.update(row=parse_row(label),row_error=None)
@@ -387,15 +396,15 @@ def normalise(paths,families=DEFAULT_FAMILIES,trigger='settled',expected=None,tr
                 if t not in fams:continue
                 rows,reason,details=fams[t]
                 if reason:
-                    doc['excluded'].append(dict(file=path.name,type=t,reason=reason));continue
+                    doc['excluded'].append(dict(file=name(path),type=t,reason=reason));continue
                 for v in variants:
-                    if v['rows']==rows:v['snapshots'].append(path.name);break
+                    if v['rows']==rows:v['snapshots'].append(name(path));break
                 else:
-                    v=dict(rows=rows,snapshots=[path.name],observations={});variants.append(v)
+                    v=dict(rows=rows,snapshots=[name(path)],observations={});variants.append(v)
                 for slot,d in details.items():
                     if d:
                         decoded,handle=observed(t,slot,d,index,bodies,name_offset)
-                        v['observations'].setdefault(slot,[]).append(dict(file=path.name,decoded=decoded,handle=handle))
+                        v['observations'].setdefault(slot,[]).append(dict(file=name(path),decoded=decoded,handle=handle))
             if not variants:continue
             consistent=len(variants)==1
             doc['families'][str(t)]=dict(family=t,kind=FAMILY_KINDS.get(t),consistent=consistent,
