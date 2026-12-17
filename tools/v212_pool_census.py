@@ -31,6 +31,19 @@ Further fields:
   token of the creating ObjectCreationInfo into the element (+0x14). No other authored name or hash
   is kept in the element identity block.
 - Per row, `family`, and `allocation_ordinal` where the order is derivable.
+- Per row, `decoded`: the IDs and flags the observer read. Each `<name>_handle` field becomes
+  `<name>`, resolved to the `{family, slot, token}` of the element owning that handle: objective
+  `forward_spawn`, spawn point `linked`. A link is null for a zero handle and `unresolved` when it
+  cannot be resolved.
+  - The other fields: objective `state`, `owner_team` and `fsp_type`; spawn point `enabled` and
+    `spawn_type`.
+  - Objectives also get `net_index`, which is the pool slot, and every row gets `authored_id`
+    (always null, as the element keeps no authored u16).
+  - `handle` is `{index, salt}`. The index is a handle-table index, not the pool slot, and it changes
+    per process; it is null when the snapshots differ. `handle_observations` lists each one.
+  - If the snapshots disagree on anything else, `decoded` is null and `decoded_observations` lists
+    them.
+- `--trigger timed` selects the timed snapshots taken after each settled one (`offset_ms`).
 - Per family, `kind` for known families, and `allocation`. The 2.12 entity manager gives an element
   the lowest clear slot of its pool (bitmap words 0..31, least significant bit first) unless its
   creator names an explicit slot. A pool whose slots are exactly 0..n-1 therefore has allocation
@@ -87,7 +100,7 @@ def load_snapshot(path):
     if not isinstance(snap,dict) or snap.get('format')!=FORMAT or snap.get('schema_version')!=1:
         raise ValueError('not a mag_v212_pool_census schema 1 snapshot')
     if snap.get('image',{}).get('elf_sha256')!=ELF_SHA256:raise ValueError('snapshot names another engine image')
-    if snap.get('trigger') not in ('settled','request'):raise ValueError('unknown snapshot trigger')
+    if snap.get('trigger') not in ('settled','request','timed'):raise ValueError('unknown snapshot trigger')
     if snap.get('label') is not None and not isinstance(snap['label'],str):raise ValueError('label must be a string or null')
     changed=set(snap.get('changed_types',[]))
     families={}
@@ -99,7 +112,7 @@ def load_snapshot(path):
         if fam.get('errors'):reason='; '.join(fam['errors'])
         elif t in changed:reason='pool record changed while it was read'
         elif snap.get('integrity') not in ('headers_unchanged','headers_changed'):reason='integrity not observed'
-        rows=[]
+        rows=[];details={}
         if reason is None:
             capacity=_uint(fam.get('capacity'),'capacity',1024)
             bitmap=bytes.fromhex(fam.get('bitmap_hex',''))
@@ -113,12 +126,46 @@ def load_snapshot(path):
                 packed=_hex32(row.get('object_id'),'object_id');token=_hex32(row.get('token'),'token')
                 if packed!=(t<<24|OBJECT_ID_TAG|slot):raise ValueError(f'family {t} slot {slot} packed ID does not encode it')
                 if row.get('id_mismatch'):raise ValueError(f'family {t} slot {slot} marked id_mismatch')
+                fields=row.get('fields',{})
+                if not isinstance(fields,dict) or any(not isinstance(k,str) or type(v) is not int or not 0<=v<2**32
+                                                      for k,v in fields.items()):
+                    raise ValueError(f'family {t} slot {slot} has malformed decoded fields')
+                details[slot]=dict(fields)
                 slots.append(slot);rows.append(dict(slot=slot,packed_id=f'0x{packed:08x}',token=f'0x{token:08x}'))
             if slots!=sorted(set(slots)):raise ValueError(f'family {t} rows are not in strictly increasing slot order')
             if set(slots)!=set_bits:raise ValueError(f'family {t} rows differ from the allocation bitmap')
             if fam.get('allocated')!=len(rows):raise ValueError(f'family {t} allocated count differs from its rows')
-        families[t]=(rows,reason)
+        families[t]=(rows,reason,details)
     return snap,hashlib.sha256(raw).hexdigest(),families
+
+
+def handle_index(families):
+    """{own handle: (family, slot, token)} for handles held by exactly one element of a snapshot."""
+    seen={}
+    for t,(rows,reason,details) in families.items():
+        for row in rows:
+            h=details.get(row['slot'],{}).get('handle',0)
+            if h:seen.setdefault(h,[]).append(dict(family=t,slot=row['slot'],token=row['token']))
+    return {h:v[0] for h,v in seen.items() if len(v)==1}
+
+
+# Families whose network object is bound by the entity's own ObjectID (vslot 53 returns +0x18), so the
+# network index is the pool slot. Objectives: the binder at 0x501a88 calls it before AllocAt.
+NET_INDEX_IS_SLOT=(13,)
+
+
+def observed(t,slot,details,index):
+    """`decoded` for one element: its stable fields and resolved links, and its per-process handle."""
+    decoded={}
+    for name,value in details.items():
+        if name=='handle':continue
+        if name.endswith('_handle'):
+            decoded[name[:-len('_handle')]]=None if not value else index.get(value,'unresolved')
+        else:decoded[name]=value
+    if t in NET_INDEX_IS_SLOT:decoded['net_index']=slot
+    decoded['authored_id']=None  # no authored u16 is kept in the element; see token for the authored identity
+    h=details.get('handle')
+    return decoded,(None if h is None else dict(index=h>>16,salt=h&0xffff))
 
 
 def _label_name(label):
@@ -157,10 +204,25 @@ def allocation(rows):
         order='ascending_slot' if contiguous else 'not_derivable_from_one_snapshot')
 
 
-def _with_ordinals(t,rows):
+def _with_ordinals(t,rows,observations=None):
     contiguous=allocation(rows)['contiguous_from_zero']
-    return [dict(family=t,slot=r['slot'],packed_id=r['packed_id'],token=r['token'],
-                 allocation_ordinal=i if contiguous else None) for i,r in enumerate(rows)]
+    out=[]
+    for i,r in enumerate(rows):
+        row=dict(family=t,slot=r['slot'],packed_id=r['packed_id'],token=r['token'],
+                 allocation_ordinal=i if contiguous else None)
+        seen=(observations or {}).get(r['slot'],[])
+        if seen:
+            same=all(o['decoded']==seen[0]['decoded'] for o in seen)
+            handles=[dict(file=o['file'],**o['handle']) for o in seen if o['handle']]
+            same_handle=len({(h['index'],h['salt']) for h in handles})==1 and len(handles)==len(seen)
+            decoded=dict(seen[0]['decoded']) if same else None
+            if decoded is not None:
+                decoded['handle']=dict(index=handles[0]['index'],salt=handles[0]['salt']) if same_handle else None
+            row['decoded']=decoded
+            if not same:row['decoded_observations']=[dict(file=o['file'],decoded=o['decoded']) for o in seen]
+            row['handle_observations']=handles
+        out.append(row)
+    return out
 
 
 def normalise(paths,families=DEFAULT_FAMILIES,trigger='settled'):
@@ -170,35 +232,40 @@ def normalise(paths,families=DEFAULT_FAMILIES,trigger='settled'):
         snap,digest,fams=load_snapshot(path)
         if trigger!='any' and snap['trigger']!=trigger:continue
         label=snap.get('label') or 'unlabelled'
-        groups.setdefault(label,[]).append((path,snap,digest,fams))
+        groups.setdefault(label,[]).append((path,snap,digest,fams,handle_index(fams)))
     out={}
     for label,members in groups.items():
         doc=dict(format='mag_v212_pool_census_bindings',schema_version=1,label=label,
             source_image_sha256=ELF_SHA256,trigger=trigger,
             snapshots=[dict(file=p.name,sha256=d,sequence=s['sequence'],utc=s.get('utc'),trigger=s['trigger'])
-                       for p,s,d,_ in members],
+                       for p,s,d,_,_ in members],
             families={},consistent=True,excluded=[],token_semantics=TOKEN_SEMANTICS)
         try:doc.update(row=parse_row(label),row_error=None)
         except ValueError as error:doc.update(row=None,row_error=str(error))
-        selected=sorted(set(families) if families else {t for *_,f in members for t in f})
+        selected=sorted(set(families) if families else {t for _,_,_,f,_ in members for t in f})
         for t in selected:
             variants=[]
-            for path,_,_,fams in members:
+            for path,_,_,fams,index in members:
                 if t not in fams:continue
-                rows,reason=fams[t]
+                rows,reason,details=fams[t]
                 if reason:
                     doc['excluded'].append(dict(file=path.name,type=t,reason=reason));continue
                 for v in variants:
                     if v['rows']==rows:v['snapshots'].append(path.name);break
-                else:variants.append(dict(rows=rows,snapshots=[path.name]))
+                else:
+                    v=dict(rows=rows,snapshots=[path.name],observations={});variants.append(v)
+                for slot,d in details.items():
+                    if d:
+                        decoded,handle=observed(t,slot,d,index)
+                        v['observations'].setdefault(slot,[]).append(dict(file=path.name,decoded=decoded,handle=handle))
             if not variants:continue
             consistent=len(variants)==1
             doc['families'][str(t)]=dict(family=t,kind=FAMILY_KINDS.get(t),consistent=consistent,
                 observations=sum(len(v['snapshots']) for v in variants),
-                rows=_with_ordinals(t,variants[0]['rows']) if consistent else None,
+                rows=_with_ordinals(t,variants[0]['rows'],variants[0]['observations']) if consistent else None,
                 allocation=allocation(variants[0]['rows']) if consistent else None,
-                variants=[] if consistent else [dict(rows=_with_ordinals(t,v['rows']),allocation=allocation(v['rows']),
-                                                     snapshots=v['snapshots']) for v in variants])
+                variants=[] if consistent else [dict(rows=_with_ordinals(t,v['rows'],v['observations']),
+                    allocation=allocation(v['rows']),snapshots=v['snapshots']) for v in variants])
             doc['consistent']=doc['consistent'] and consistent
         out[label]=doc
     return out
@@ -218,7 +285,7 @@ def summary(paths):
         try:snap,_,fams=load_snapshot(path)
         except (OSError,ValueError) as error:
             lines.append(f'{path.name}: REJECTED {error}');continue
-        counts=' '.join(f'{t}:{len(r)}' + ('!' if why else '') for t,(r,why) in sorted(fams.items()) if r or why)
+        counts=' '.join(f'{t}:{len(r)}' + ('!' if why else '') for t,(r,why,_) in sorted(fams.items()) if r or why)
         lines.append(f"{path.name}: label={snap.get('label')} trigger={snap['trigger']} "
                      f"integrity={snap.get('integrity')} errors={len(snap.get('errors',[]))} {counts}")
     return lines
@@ -230,7 +297,7 @@ def main(argv=None):
     parser.add_argument('--out',type=Path,help='new directory for <label>.bindings.json files')
     parser.add_argument('--families',default=','.join(map(str,DEFAULT_FAMILIES)),
         help="comma-separated family numbers, or 'all' (default: %(default)s)")
-    parser.add_argument('--trigger',choices=('settled','request','any'),default='settled')
+    parser.add_argument('--trigger',choices=('settled','timed','request','any'),default='settled')
     parser.add_argument('--summary',action='store_true',help='print one line per snapshot and stop')
     args=parser.parse_args(argv)
     paths=_snapshot_paths(args.inputs)

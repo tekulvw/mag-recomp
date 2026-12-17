@@ -82,8 +82,106 @@
       "length": 8,
       "sha256": "50d3f64a2f55c0a4b80c68d9a0e217429dedd7538f07556e703df8c53cdee3e5",
       "fnv64": "a00cc6afd99c3655"
+    },
+    {
+      "name": "spawn_point_active",
+      "address": 691616,
+      "length": 284,
+      "sha256": "0b826743ad91866a832df4e4a58262dd13a21a4ad46b997b963e8f4030cb51fb",
+      "fnv64": "2093b285b28fd431"
+    },
+    {
+      "name": "objective_fsp_toggle",
+      "address": 5216760,
+      "length": 184,
+      "sha256": "0c9d7fa2557a287864b35980c4f19b3c3c25be44cc33c829506b5e819e8b3c07",
+      "fnv64": "78ed528eea45a256"
+    },
+    {
+      "name": "objective_map_status",
+      "address": 783936,
+      "length": 336,
+      "sha256": "657500fe20ba55c661800b4f7644711b8cd2d06be0dc5d1fe28f51f808d89cfb",
+      "fnv64": "9efde65ec450cc08"
+    },
+    {
+      "name": "handle_lookup",
+      "address": 1641224,
+      "length": 168,
+      "sha256": "c57de0cf92c789fec9fdf5b795f700a7cfc27c267d7f040278c5bed95373ce6b",
+      "fnv64": "c0c14189f958151c"
+    },
+    {
+      "name": "spawn_selection",
+      "address": 4991344,
+      "length": 416,
+      "sha256": "a11dc9a27d618c26058cf4d639bfbc70ffdce6b804798ba5aa68ca1b1bbe1afe",
+      "fnv64": "5b706838639aac83"
     }
   ],
+  "fields": [
+    {
+      "family": null,
+      "name": "handle",
+      "offset": 4,
+      "width": 4,
+      "evidence": "own handle: u16 index at +4, u16 salt at +6 (handle_lookup reads +6, release reads +4)"
+    },
+    {
+      "family": 13,
+      "name": "state",
+      "offset": 124,
+      "width": 4,
+      "evidence": "objective state index 0..13 (objective_map_status jump on +124)"
+    },
+    {
+      "family": 13,
+      "name": "fsp_type",
+      "offset": 180,
+      "width": 4,
+      "evidence": "forward-spawn type (objective_fsp_toggle reads +180)"
+    },
+    {
+      "family": 13,
+      "name": "owner_team",
+      "offset": 184,
+      "width": 2,
+      "evidence": "owner team (objective_map_status: lhz 64 from objective+120)"
+    },
+    {
+      "family": 13,
+      "name": "forward_spawn_handle",
+      "offset": 464,
+      "width": 4,
+      "evidence": "forward spawn point handle, u16 index and u16 salt (objective_fsp_toggle)"
+    },
+    {
+      "family": 39,
+      "name": "enabled",
+      "offset": 125,
+      "width": 1,
+      "evidence": "spawn point enabled byte (spawn_point_active)"
+    },
+    {
+      "family": 39,
+      "name": "spawn_type",
+      "offset": 132,
+      "width": 4,
+      "evidence": "spawn type; 4..9 are entity-linked (spawn_point_active)"
+    },
+    {
+      "family": 39,
+      "name": "linked_handle",
+      "offset": 144,
+      "width": 4,
+      "evidence": "gating vehicle/emplacement handle, u16 index and u16 salt (spawn_point_active)"
+    }
+  ],
+  "spawn_selection": {
+    "message": "CharacterSpawnSelection 0x022B u16",
+    "value": "family 39 pool slot",
+    "evidence": "spawn_selection: the u16 forms 0x27800000|slot and is checked against the family 39 bitmap"
+  },
   "semantics": {
     "read_only": true,
     "guest_writes": false,

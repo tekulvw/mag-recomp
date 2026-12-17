@@ -9,6 +9,8 @@
 #include <vector>
 
 struct CensusGuard { uint32_t address, length; uint64_t fnv64; };
+// One decoded element field: an ID or flag at a fixed offset. family 0xffffffff applies to every family.
+struct CensusField { uint32_t family, offset, width; const char* name; };
 struct CensusLayout {
     uint32_t manager_ea, state_ea, ready_value;
     uint32_t type_count_offset, records_offset, record_size, stride_offset, capacity_offset;
@@ -146,10 +148,20 @@ private:
 struct Meta {
     std::string trigger, label, utc, elf_sha256;
     bool has_label = false;
-    uint32_t sequence = 0;
+    uint32_t sequence = 0, offset_ms = 0;
     uint64_t uptime_ms = 0;
 };
-struct Limits { uint32_t max_types = 256; uint64_t max_raw_read = UINT64_C(16) << 20; uint32_t raw_bytes = 0; };
+struct Limits {
+    uint32_t max_types = 256; uint64_t max_raw_read = UINT64_C(16) << 20; uint32_t raw_bytes = 0;
+    std::vector<uint32_t> raw_families;  // empty: raw prefixes (when raw_bytes) for every family
+    std::vector<CensusField> fields;
+    bool raw_for(uint32_t type) const {
+        if (!raw_bytes) return false;
+        if (raw_families.empty()) return true;
+        for (uint32_t t : raw_families) if (t == type) return true;
+        return false;
+    }
+};
 
 inline std::string snapshot(const CensusLayout& L, const Read& read, const Meta& meta, const Limits& limits) {
     Budget budget(read, limits.max_raw_read);
@@ -158,9 +170,13 @@ inline std::string snapshot(const CensusLayout& L, const Read& read, const Meta&
     std::string o = "{\"format\":\"mag_v212_pool_census\",\"schema_version\":1,";
     o += "\"image\":{\"target\":\"retail-v2.12\",\"image\":\"mage_g\",\"elf_sha256\":" + quote(meta.elf_sha256) + "},";
     o += "\"trigger\":" + quote(meta.trigger) + ",\"sequence\":" + std::to_string(meta.sequence) + ",";
+    if (meta.trigger == "timed") o += "\"offset_ms\":" + std::to_string(meta.offset_ms) + ",";
     o += "\"label\":" + (meta.has_label ? quote(meta.label) : std::string("null")) + ",";
     o += "\"utc\":" + quote(meta.utc) + ",\"uptime_ms\":" + std::to_string(meta.uptime_ms) + ",";
     o += "\"stability\":\"concurrent_best_effort\",\"raw_prefix_bytes\":" + std::to_string(limits.raw_bytes) + ",";
+    o += "\"raw_families\":[";
+    for (size_t i = 0; i < limits.raw_families.size(); ++i) { if (i) o += ','; o += std::to_string(limits.raw_families[i]); }
+    o += "],";
     o += "\"manager\":{\"ea\":" + quote(hex32(L.manager_ea)) + ",\"state\":" + std::to_string(m.state) +
         ",\"ready\":" + (m.ready ? "true" : "false") + ",\"type_count\":" + std::to_string(m.type_count) +
         ",\"records_ea\":" + quote(hex32(m.records)) + "},";
@@ -168,7 +184,6 @@ inline std::string snapshot(const CensusLayout& L, const Read& read, const Meta&
     else if (!m.ready) errors.push_back("manager not ready");
     o += "\"families\":[";
     const uint32_t identity_end = (L.token_offset > L.object_id_offset ? L.token_offset : L.object_id_offset) + 4;
-    const uint32_t prefix = limits.raw_bytes > identity_end ? limits.raw_bytes : identity_end;
     bool first_family = true;
     for (const auto& r : m.records_read) {
         if (!first_family) o += ',';
@@ -195,7 +210,17 @@ inline std::string snapshot(const CensusLayout& L, const Read& read, const Meta&
             ferr.push_back("storage geometry out of bounds"); rows_ok = false;
         }
         if (r.population != r.count) ferr.push_back("count differs from bitmap (concurrent allocation)");
-        bool first_row = true, unreadable = false;
+        bool first_row = true, unreadable = false, field_beyond = false;
+        const bool raw = limits.raw_for(r.type);
+        uint32_t prefix = raw && limits.raw_bytes > identity_end ? limits.raw_bytes : identity_end;
+        std::vector<const CensusField*> fields;
+        for (const auto& f : limits.fields) {
+            if (f.family != r.type && f.family != 0xffffffffu) continue;
+            if (uint64_t(f.offset) + f.width > r.stride) { field_beyond = true; continue; }
+            fields.push_back(&f);
+            if (f.offset + f.width > prefix) prefix = f.offset + f.width;
+        }
+        if (field_beyond) ferr.push_back("decoded field beyond element stride");
         for (uint32_t slot = 0; rows_ok && slot < L.bitmap_words * 32; ++slot) {
             uint32_t bits = be32(r.raw, L.bitmap_offset + 4*(slot / 32));
             if (!(bits >> (slot % 32) & 1)) continue;
@@ -212,7 +237,17 @@ inline std::string snapshot(const CensusLayout& L, const Read& read, const Meta&
             const uint32_t expect = r.type << 24 | L.object_id_tag | slot;
             o += ",\"object_id\":" + quote(hex32(id)) + ",\"token\":" + quote(hex32(token));
             if (id != expect) o += ",\"id_mismatch\":true";
-            if (limits.raw_bytes) { e.resize(limits.raw_bytes < n ? limits.raw_bytes : n); o += ",\"prefix_hex\":" + quote(hex_bytes(e)); }
+            if (!fields.empty()) {
+                o += ",\"fields\":{";
+                for (size_t i = 0; i < fields.size(); ++i) {
+                    uint32_t v = 0;
+                    for (uint32_t b = 0; b < fields[i]->width; ++b) v = v << 8 | e[fields[i]->offset + b];
+                    if (i) o += ',';
+                    o += quote(fields[i]->name) + ":" + std::to_string(v);
+                }
+                o += '}';
+            }
+            if (raw) { e.resize(limits.raw_bytes < n ? limits.raw_bytes : n); o += ",\"prefix_hex\":" + quote(hex_bytes(e)); }
             o += '}';
             if (id != expect && (ferr.empty() || ferr.back() != "object ID does not encode type and slot"))
                 ferr.push_back("object ID does not encode type and slot");
