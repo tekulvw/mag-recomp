@@ -15,6 +15,10 @@
 //!   lab-only retail 2.12 window): its producer texture bindings, an ABI5 depth-colour step for
 //!   each depth-classified texture it samples, and its one or two passes (`main-lighting.md`, "In
 //!   a packet"; `main-producer-inputs.md`, "Producer texture bindings"; `depth-as-colour.md`);
+//! - the quincunx resolve and the depth downsample at the group-15 events, when the window asks
+//!   for them ([`WindowProducers::group_fifteen`]): their passes, the resolve's partner surface as
+//!   the new current Main surface, so later Main passes attach it (`main-quincunx.md`,
+//!   `main-downsample.md`, "In a packet");
 //! - the fog producer, when the window names where its prepared rows come from
 //!   ([`WindowProducers::fog`]; the 2.12 window recovers them from the group-13 setup bank): its
 //!   one or two passes, a colour snapshot for a draw that samples the surface it writes, and the
@@ -31,8 +35,8 @@
 //!   the packet de-duplicates views and samplers.
 //!
 //! Declined:
-//! - the quincunx and downsample producers, the lighting and fog producers when the window does
-//!   not ask for them, and update-only observation. Their events are validated against the setup
+//! - the lighting, fog and group-15 producers when the window does not ask for them (with bank
+//!   zero disabled the group-15 producers do nothing either way), and update-only observation. Their events are validated against the setup
 //!   references and the generation guard first, so a disabled flag makes them no-ops
 //!   (`main-effects.md`, "Producer events");
 //! - an item that samples a texture unit when the caller supplied no texture sources for it or
@@ -83,6 +87,7 @@ use mag_render_adapter_core::material_programs::{
     FragmentSourceReference, ProgramBudget, decode_fragment_program_source,
     decode_technique_programs, decode_vertex_program_source,
 };
+use mag_render_behavior::downsample::{DepthImageInfo, downsample};
 use mag_render_behavior::effects::{
     self, LoadOp, ModuleConstants, Routed, SurfaceBinding, consistent_binding,
 };
@@ -122,11 +127,12 @@ use mag_render_behavior::producers::{
     DEFAULT_READ_BUDGET, GenerationSource, ProducerInputs, ProducerLayout, RendererObject,
     acquire_with_layout,
 };
-use mag_render_behavior::producers::{FragmentProgramFile, VertexProgramObject};
+use mag_render_behavior::producers::{FragmentProgramFile, ProgramPair, VertexProgramObject};
 use mag_render_behavior::program_compilation::{
     CompiledPair, EffectiveValues, ProgramCompiler, ProgramTranslator, ShaderControls,
     TechniqueSource, Variant,
 };
+use mag_render_behavior::quincunx::quincunx;
 use mag_render_behavior::raster::{
     BlendConstant, KNOWN_ALL, RasterDrawInputs, Topology, translate,
 };
@@ -436,6 +442,9 @@ pub struct WindowProducers {
     /// The fog producer (`main-fog.md`) at the group-13 event, with the source of its prepared
     /// rows (`main-fog-values.md`). `None`: the event declines.
     pub fog: Option<FogRowSource>,
+    /// The quincunx resolve and the depth downsample (`main-quincunx.md`, `main-downsample.md`)
+    /// at the group-15 events. Without them those events decline while bank zero is enabled.
+    pub group_fifteen: bool,
 }
 
 /// Where the fog producer's prepared rows come from (`main-fog-values.md`, "Prepared rows").
@@ -1607,6 +1616,12 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
         {
             Routed::NoOp => Ok(Vec::new()),
             Routed::Fog if self.window.producers.fog.is_some() => self.fog(builder, assembler),
+            Routed::Quincunx if self.window.producers.group_fifteen => {
+                self.quincunx(builder, assembler)
+            }
+            Routed::Downsample if self.window.producers.group_fifteen => {
+                self.downsample(builder, assembler)
+            }
             // Both group-15 producers do nothing while bank zero is disabled, their first step
             // (`main-quincunx.md`, `main-downsample.md`): no state changes.
             Routed::Quincunx | Routed::Downsample if !self.inputs.renderer.bank_zero_enabled() => {
@@ -1660,6 +1675,309 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
             .ok_or_else(|| missing(R::Producer, "current surface sample grid"))?;
         let mapped = map_viewport(viewport, binding.physical, grid).or_decline(R::Producer)?;
         self.set_current(surface, requested_role, mapped)
+    }
+
+    /// A program's usage, or no sampled units when it is absent (the producer is then a no-op
+    /// and reads no usage).
+    fn usage_of(file: &Option<FragmentProgramFile>) -> Result<ProgramUsage, MainDecline> {
+        match file {
+            Some(file) => program_usage(file.microcode()).or_decline(R::Producer),
+            None => Ok(ProgramUsage::default()),
+        }
+    }
+
+    /// One full-screen pass of the effects framework (`main-effects.md`, "Common producer draw
+    /// contract"): the vertex program's static rows into the carried bank, the programs compiled
+    /// with the units as they are during the draw (`during`), the target's sample `grid` and
+    /// `colour_format`, and the pass's own textures. Returns the pass's viewport.
+    #[allow(clippy::too_many_arguments)]
+    fn effects_pass(
+        &mut self,
+        builder: &mut SceneBuilder,
+        assembler: &mut PacketAssembler<OwnedDraw>,
+        programs: &ProgramPair,
+        usage: &ProgramUsage,
+        pass: &effects::ProducerPass,
+        during: &[TextureUnitRecord; 16],
+        grid: (u32, u32),
+        colour_format: u32,
+        bias_clamp: Option<u32>,
+    ) -> Result<Viewport, MainDecline> {
+        let (Some(vertex_file), Some(fragment_file)) = (&programs.vertex, &programs.fragment)
+        else {
+            return Err(missing(R::Producer, "producer programs"));
+        };
+        let technique = self.producer_technique(vertex_file, fragment_file)?;
+        self.values
+            .bank
+            .write_batch(&technique.1)
+            .or_decline(R::MaterialValues)?;
+        let controls = scene_plan::shader_controls(
+            &pass.state,
+            during,
+            usage.sampled_units,
+            grid,
+            colour_format,
+            self.window.alpha_window_tail,
+            0,
+            &alpha_reference,
+        )
+        .or_decline(R::Programs)?;
+        let mut shader_controls: ShaderControls = controls.controls;
+        shader_controls.enabled_arrays = effects::PRODUCER_ARRAYS;
+        let (scale, offset) = shader_viewport(&pass.viewport.native);
+        let pair = self
+            .compiler
+            .compile(
+                &technique.0,
+                Variant::Source,
+                &shader_controls,
+                &EffectiveValues {
+                    vertex_bank: (0..512).map(|r| self.values.bank.row(r)).collect(),
+                    viewport_scale: scale,
+                    viewport_offset: offset,
+                    current: [None; 16],
+                    fragment_writes: Vec::new(),
+                    alpha_window: controls.alpha_constant,
+                },
+            )
+            .or_decline(R::Programs)?;
+        let raster = effects::producer_raster(&pass.state, bias_clamp).or_decline(R::Producer)?;
+        let sampled: Vec<SampledUnit> = pass
+            .textures
+            .iter()
+            .map(|t| SampledUnit {
+                unit: t.unit,
+                format: t.format,
+                dimension: DIMENSION_2D,
+            })
+            .collect();
+        // The producer vertex layout (see `stencil_mask`).
+        let attributes = pair
+            .vertex
+            .vertex_input_locations
+            .iter()
+            .map(|&location| VertexAttribute {
+                location,
+                format: 4,
+                offset: if location == 8 { 16 } else { 0 },
+                reserved: 0,
+            })
+            .collect();
+        let pipeline = add_pipeline(
+            builder,
+            &pair,
+            &sampled,
+            32,
+            attributes,
+            (pass.colour_format, pass.depth_format),
+            raster,
+        );
+        let geometry = &pass.geometry;
+        let vb = builder.add_buffer(OwnedBuffer::Bytes(geometry.vertices.clone()));
+        let ib = builder.add_buffer(OwnedBuffer::Bytes(ne(&geometry.indices)));
+        let textures = pass
+            .textures
+            .iter()
+            .map(|t| {
+                let view = builder.add_view(t.view.to_packet(t.image), DIMENSION_2D);
+                let sampler = builder.add_sampler(t.sampler);
+                (1, t.unit, t.unit, view, sampler)
+            })
+            .collect();
+        let buffers = uniforms(builder, &pair);
+        let identity = assembler.add_producer_pass(
+            pass,
+            OwnedDraw {
+                source_item: 0,
+                source_partition: 0,
+                obligations: 0,
+                pipeline,
+                index_count: geometry.indices.len() as u32,
+                vertices: (vb, 0, geometry.vertices.len() as u64),
+                indices: (ib, 0, 4 * geometry.indices.len() as u64),
+                buffers,
+                textures,
+            },
+        );
+        if let Some(draw) = assembler
+            .passes
+            .last_mut()
+            .and_then(|p| p.draws.first_mut())
+        {
+            draw.source_item = identity;
+        }
+        Ok(packet_viewport(&pass.viewport.native))
+    }
+
+    /// The quincunx resolve (`main-quincunx.md`): its one pass from the current surface into its
+    /// partner, which becomes the current Main surface with its producer viewport.
+    fn quincunx(
+        &mut self,
+        builder: &mut SceneBuilder,
+        assembler: &mut PacketAssembler<OwnedDraw>,
+    ) -> Result<Vec<(usize, Viewport)>, MainDecline> {
+        let programs = self.inputs.programs.quincunx.clone();
+        let usage = Self::usage_of(&programs.fragment)?;
+        let out = quincunx(
+            &self.inputs.renderer,
+            programs.both_present(),
+            &usage,
+            &self.current.surface,
+            &self.bindings,
+            self.window.colour_target,
+            &ModuleConstants::of(&self.inputs),
+            &self.pipeline,
+            &self.units,
+        )
+        .map_err(|e| MainDecline::new(R::Producer, format!("quincunx: {e:?}")))?;
+        let mut viewports = Vec::new();
+        if let (Some(pass), Some(compatibility), Some((target, _))) =
+            (&out.result.pass, out.compatibility, &out.current)
+        {
+            // Translation sees unit 0 with the compatibility descriptor (step 11).
+            let mut during = self.units;
+            during[0].apply_compact(&compatibility);
+            let grid = target
+                .record
+                .sample_grid()
+                .ok_or_else(|| missing(R::Producer, "quincunx target sample grid"))?;
+            let viewport = self.effects_pass(
+                builder,
+                assembler,
+                &programs,
+                &usage,
+                pass,
+                &during,
+                grid,
+                target.record.colour_format(),
+                None,
+            )?;
+            viewports.push((assembler.passes.len() - 1, viewport));
+        }
+        self.apply_producer(&out.result);
+        if out.result.pass.is_some() {
+            for image in &mut self.unit_images[..3] {
+                *image = UnitImage::default();
+            }
+        }
+        if let Some((surface, viewport)) = out.current {
+            self.set_current(surface, 2, viewport.native)?;
+        }
+        Ok(viewports)
+    }
+
+    /// The depth downsample (`main-downsample.md`): its one pass into the downsample record's
+    /// depth, sampling the derived image bound to the depth-source descriptor; the current Main
+    /// surface becomes `select(i0, 2)`.
+    fn downsample(
+        &mut self,
+        builder: &mut SceneBuilder,
+        assembler: &mut PacketAssembler<OwnedDraw>,
+    ) -> Result<Vec<(usize, Viewport)>, MainDecline> {
+        let programs = self.inputs.programs.downsample.clone();
+        let usage = Self::usage_of(&programs.fragment)?;
+        let renderer = self.inputs.renderer.clone();
+        let draws = renderer.bank_zero_enabled() && programs.both_present();
+        let dsrc = renderer.lighting_source_bank_zero;
+        let q = renderer.downsample_record;
+
+        // The producer texture binding for `Dsrc` (step 7): its derived image, made before this
+        // pass if lighting made none.
+        let mut producer_bindings = Vec::new();
+        if draws && usage.samples(0) {
+            let plan = self.producer_bindings()?;
+            if let Some((request, BindingSource::Derived(index))) = plan
+                .requests
+                .iter()
+                .find(|(r, _)| r.source_address == dsrc.address && r.descriptor == dsrc.value)
+                .cloned()
+            {
+                let image = self.derived_image(builder, assembler.passes.len(), index, &request)?;
+                let found = &builder.images[image as usize];
+                producer_bindings.push(effects::ProducerTextureBinding {
+                    address: dsrc.address,
+                    words: dsrc.value,
+                    image,
+                    format: found.format,
+                    width: found.width,
+                    height: found.height,
+                });
+            }
+        }
+        let images: Vec<effects::PacketImageInfo> = builder
+            .images
+            .iter()
+            .map(|i| effects::PacketImageInfo {
+                format: i.format,
+                width: i.width,
+                height: i.height,
+                dimension: i.dimension,
+                samples: i.samples,
+                layers: i.layers,
+            })
+            .collect();
+        let depth_image = self
+            .bindings
+            .iter()
+            .find(|b| b.address == q.address)
+            .and_then(|b| b.depth)
+            .and_then(|depth| builder.images.get(depth.image as usize))
+            .map(|i| DepthImageInfo {
+                format: i.format,
+                width: i.width,
+                height: i.height,
+                dimension: i.dimension,
+                samples: i.samples,
+            });
+        let out = downsample(
+            &renderer,
+            programs.both_present(),
+            &usage,
+            self.current.surface.index,
+            &self.bindings,
+            depth_image,
+            &producer_bindings,
+            &images,
+            &ModuleConstants::of(&self.inputs),
+            &self.constants,
+            &self.pipeline,
+            &self.units,
+            false,
+        )
+        .map_err(|e| MainDecline::new(R::Producer, format!("downsample: {e:?}")))?;
+        let mut viewports = Vec::new();
+        if let Some(pass) = &out.result.pass {
+            // Translation sees unit 0 as `Dsrc` with nearest filtering (step 8).
+            let mut source = dsrc.value;
+            source[5] = effects::nearest(source[5]);
+            let mut during = self.units;
+            during[0].apply_compact(&source);
+            let grid = q
+                .value
+                .sample_grid()
+                .ok_or_else(|| missing(R::Producer, "downsample target sample grid"))?;
+            let viewport = self.effects_pass(
+                builder,
+                assembler,
+                &programs,
+                &usage,
+                pass,
+                &during,
+                grid,
+                q.value.colour_format(),
+                Some(0),
+            )?;
+            viewports.push((assembler.passes.len() - 1, viewport));
+        }
+        self.apply_producer(&out.result);
+        if out.result.pass.is_some() {
+            self.unit_images[0] = UnitImage::default();
+        }
+        if let Some((surface, viewport)) = out.current {
+            self.set_current_source(surface, 2, &viewport)?;
+        }
+        Ok(viewports)
     }
 
     /// The fog producer's prepared rows (`main-fog-values.md`): the caller's, or recovered from

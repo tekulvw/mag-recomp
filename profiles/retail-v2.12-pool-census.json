@@ -117,6 +117,48 @@
       "length": 416,
       "sha256": "a11dc9a27d618c26058cf4d639bfbc70ffdce6b804798ba5aa68ca1b1bbe1afe",
       "fnv64": "5b706838639aac83"
+    },
+    {
+      "name": "gameobject_position",
+      "address": 12210464,
+      "length": 8,
+      "sha256": "77723566c4d502cc291b62beba24ac50c1a5675d4847de8bff6bed3e81f2b72e",
+      "fnv64": "8307f14ec3f4998a"
+    },
+    {
+      "name": "gameobject_set_position",
+      "address": 2481044,
+      "length": 28,
+      "sha256": "82a5f1d0ec82be033c4a5ba9a3b2c704314a0c2f625f486a5134120b44ba3739",
+      "fnv64": "9aade8154c87a1a0"
+    },
+    {
+      "name": "objective_trigger_ctor",
+      "address": 6398408,
+      "length": 340,
+      "sha256": "887f90bd4ffb2d0bfc85f770d1fd53801727739eb9295abe4bc4c226f6ef8b96",
+      "fnv64": "488b85c27959b8cb"
+    },
+    {
+      "name": "objective_trigger_vtable_cell",
+      "address": 23095192,
+      "length": 4,
+      "sha256": "b7ac88e9c0f034ae1456c4b813a7291cbe0b4af682b29fdbf4f2f8d6f729fd25",
+      "fnv64": "506e4478c5f5a7fa"
+    },
+    {
+      "name": "handle_table_toc_cell",
+      "address": 22994692,
+      "length": 4,
+      "sha256": "3ea612d74c9a8b6cede9be794fd35e5618ab3abe169bb16e265f38fe133196c6",
+      "fnv64": "7d181477bd602297"
+    },
+    {
+      "name": "handle_allocate",
+      "address": 1641580,
+      "length": 96,
+      "sha256": "2751bf08da533e418587d3082c39c43dc984dbd5b1d4cd07dfc15c016d070bfd",
+      "fnv64": "1fecd4d3bd1729f8"
     }
   ],
   "fields": [
@@ -175,8 +217,87 @@
       "offset": 144,
       "width": 4,
       "evidence": "gating vehicle/emplacement handle, u16 index and u16 salt (spawn_point_active)"
+    },
+    {
+      "family": 13,
+      "name": "position_x",
+      "offset": 32,
+      "width": 4,
+      "evidence": "GameObject position float bits (gameobject_position: vslot 19 loads the vector at +32, not overridden by this family; gameobject_set_position stores it)"
+    },
+    {
+      "family": 13,
+      "name": "position_y",
+      "offset": 36,
+      "width": 4,
+      "evidence": "GameObject position float bits (gameobject_position: vslot 19 loads the vector at +32, not overridden by this family; gameobject_set_position stores it)"
+    },
+    {
+      "family": 13,
+      "name": "position_z",
+      "offset": 40,
+      "width": 4,
+      "evidence": "GameObject position float bits (gameobject_position: vslot 19 loads the vector at +32, not overridden by this family; gameobject_set_position stores it)"
+    },
+    {
+      "family": 39,
+      "name": "position_x",
+      "offset": 32,
+      "width": 4,
+      "evidence": "GameObject position float bits (gameobject_position: vslot 19 loads the vector at +32, not overridden by this family; gameobject_set_position stores it)"
+    },
+    {
+      "family": 39,
+      "name": "position_y",
+      "offset": 36,
+      "width": 4,
+      "evidence": "GameObject position float bits (gameobject_position: vslot 19 loads the vector at +32, not overridden by this family; gameobject_set_position stores it)"
+    },
+    {
+      "family": 39,
+      "name": "position_z",
+      "offset": 40,
+      "width": 4,
+      "evidence": "GameObject position float bits (gameobject_position: vslot 19 loads the vector at +32, not overridden by this family; gameobject_set_position stores it)"
+    },
+    {
+      "family": 45,
+      "name": "position_x",
+      "offset": 32,
+      "width": 4,
+      "evidence": "GameObject position float bits (gameobject_position: vslot 19 loads the vector at +32, not overridden by this family; gameobject_set_position stores it)"
+    },
+    {
+      "family": 45,
+      "name": "position_y",
+      "offset": 36,
+      "width": 4,
+      "evidence": "GameObject position float bits (gameobject_position: vslot 19 loads the vector at +32, not overridden by this family; gameobject_set_position stores it)"
+    },
+    {
+      "family": 45,
+      "name": "position_z",
+      "offset": 40,
+      "width": 4,
+      "evidence": "GameObject position float bits (gameobject_position: vslot 19 loads the vector at +32, not overridden by this family; gameobject_set_position stores it)"
     }
   ],
+  "trigger_scan": {
+    "families": [
+      13
+    ],
+    "vtables": [
+      22445288
+    ],
+    "max_element_bytes": 2048,
+    "deref_bytes": 256,
+    "max_hits": 64,
+    "object_bytes": 224,
+    "handle_table_global": 23593840,
+    "handle_entries_offset": 40,
+    "max_handles": 65535,
+    "max_objects": 512
+  },
   "spawn_selection": {
     "message": "CharacterSpawnSelection 0x022B u16",
     "value": "family 39 pool slot",

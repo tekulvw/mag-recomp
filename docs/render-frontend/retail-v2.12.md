@@ -650,7 +650,7 @@ Four runs, each a Training session of a few minutes, then the same in 256-bot Do
 | 0, control | arm A | `MAG_RENDER_ADAPTER=1 MAG_RENDER_ADAPTER_SEAM_TRACE=1` | `cutover_off` equals `calls`; the game as before |
 | A, decision only | arm A | as 0, plus `MAG_RENDER_MAIN_CUTOVER=1` | `compiled_out` about once per update, every other decline near 0; the game as before |
 | B, empty Main | arm B | as A, plus `MAG_RENDER_MAIN_CUTOVER_ARM=<file>` created in-world | `unarmed` until the file exists, then `owned` about once per update, `jobs_returned` and `local` equal to it, `reserve=0`; no Main pass on screen; no hang |
-| C, with packet | arm C | as B (prepare-only on Vulkan: `MAG_RENDER_MAIN_ARRIVAL_COMMIT` and `MAG_RENDER_VULKAN_RESERVED_COMMIT` unset) | as B, and a `[mag-render-main-packet]` line after each counter line. Expected now (with the marker total of #559): `sort=` mostly `confirmed`; in Training, where bank zero is disabled, `prepared` near the confirmed count once lighting and fog qualify, the window running lighting, its items and fog ("Fog on 2.12"); in a mode with bank zero enabled, `codes` mostly at 32 (`Packet`, packet reason 8 `UnsupportedProducerEvent` with `Group15 … in the finish routes to Quincunx`); `codes` at 30 (`InheritedStateUnavailable`) on the first owned update of a VM; reason 10 `Producer` is the stencil mask, lighting or fog declining, whose detail names the input (items 27–37 below, and the ladder in "Not established: named declines"; `fog: group-13 bank: …` is the recovery or a check against the bank), reason 27 `Programs` lighting's or fog's programs refused by the translator, reason 30 `Packet` a colour-target selector other than 1, reason 1 `ProducerInputs` a renderer or selection read that failed, reason 7 `Target` a surface finding, see `[mag-render-main-surfaces]`, and reasons 5 and 13 to 29 an item's sources, textures, geometry or programs) after it, each after a full cohort copy, and at 27 (`SortUnconfirmed`) for each update whose sort was not confirmed; another packet reason, or code 33, is a finding about the pass record ("The pass record") or a specification to re-verify; `items` the cohort size; `commits=0`. Any code from 16 to 26, or 28, is a finding about the cohort or setup inputs ("Assumptions a PC run could overturn"). `boundary` should count one read per owned update with no failures, and `boundary_compare` how often the state at Main's boundary repeats. `[mag-render-main-textures]`: `windows` near the owned count, `maps` equal to it on the local side (a smaller local count means the runtime served no local memory), and now that windows reach their items, `uploaded` rising and cache hits on the later windows, with any `declines` named. `[mag-render-main-surfaces]` now also counts the shadow map's depth key (location, offset and pitch of `PARAMS+0x1530`'s descriptor, format 2): an `Absent` count there with reason 10 `unit 1: no image for the depth plane` is item 28. `inherited=mismatch` now also counts a colour-target selector that changed between the prediction and the boundary |
+| C, with packet | arm C | as B (prepare-only on Vulkan: `MAG_RENDER_MAIN_ARRIVAL_COMMIT` and `MAG_RENDER_VULKAN_RESERVED_COMMIT` unset) | as B, and a `[mag-render-main-packet]` line after each counter line. Expected now (with the marker total of #559): `sort=` mostly `confirmed`; `prepared` near the confirmed count once lighting and fog qualify: in Training, where bank zero is disabled, the window runs lighting, its items and fog ("Fog on 2.12"); with bank zero enabled also the stencil mask and the group-15 producers ("Group 15 on 2.12"); `codes` at 30 (`InheritedStateUnavailable`) on the first owned update of a VM, and otherwise at 32 (`Packet`) with: reason 10 `Producer`, the stencil mask, lighting, fog, the quincunx resolve or the downsample declining, whose detail names the input (items 27–38 below, and the ladder in "Not established: named declines"; `fog: group-13 bank: …` is the recovery or a check against the bank), reason 27 `Programs` lighting's or fog's programs refused by the translator, reason 30 `Packet` a colour-target selector other than 1, reason 1 `ProducerInputs` a renderer or selection read that failed, reason 7 `Target` a surface finding, see `[mag-render-main-surfaces]`, and reasons 5 and 13 to 29 an item's sources, textures, geometry or programs) after it, each after a full cohort copy, and at 27 (`SortUnconfirmed`) for each update whose sort was not confirmed; another packet reason, or code 33, is a finding about the pass record ("The pass record") or a specification to re-verify; `items` the cohort size; `commits=0`. Any code from 16 to 26, or 28, is a finding about the cohort or setup inputs ("Assumptions a PC run could overturn"). `boundary` should count one read per owned update with no failures, and `boundary_compare` how often the state at Main's boundary repeats. `[mag-render-main-textures]`: `windows` near the owned count, `maps` equal to it on the local side (a smaller local count means the runtime served no local memory), and now that windows reach their items, `uploaded` rising and cache hits on the later windows, with any `declines` named. `[mag-render-main-surfaces]` now also counts the shadow map's depth key (location, offset and pitch of `PARAMS+0x1530`'s descriptor, format 2): an `Absent` count there with reason 10 `unit 1: no image for the depth plane` is item 28. `inherited=mismatch` now also counts a colour-target selector that changed between the prediction and the boundary |
 | C, omitting unsupported geometry | arm C | as C, arrival commit, plus `MAG_RENDER_MAIN_OMIT_UNSUPPORTED_GEOMETRY=1` | as C, arrival commit, with the windows that declined at an item's geometry (packet reasons 23 and 24) prepared and committed instead: `omit=1/<packets>/<items>` with `<packets>` near `prepared`, and `omitted=` by reason. The packet runs group-3 wind now ("Group-3 wind on 2.12"), so in Training `omitted=` should stay empty or hold only `DirectGeometry`; in Domination it holds `UnsupportedGeometry` for group 7 (skinned characters, about 20 per Main run in the recordings). Any other reason there is a defect. The committed Main is missing exactly those items; the next decline, if any, is the one after the items in "Not established: named declines" |
 | C, arrival commit (Vulkan) | arm C | as C, plus `MAG_RENDER_MAIN_ARRIVAL_COMMIT=1` | the native device's `arrival queue order on` line, then as C. While windows decline (`prepared=0`) nothing is reserved or armed: `arrival=0/0/0/0/0/0/0`. Once windows prepare packets (Training first): `arrival` armed and taken near `prepared`, `commits` equal to taken, no `hold expired` or `reserved batch not submitted` line, and no hang. A committed packet carries ABI5 steps (two depth-colour derivations before lighting, a colour snapshot before fog); a native refusal of one is a finding to report with its stage |
 
@@ -877,6 +877,10 @@ window:
     stencil-mask bank (slot 0) are a bare return while the fog bank draws once with the `+0x3140`
     source, the bank-zero-disabled source. Overturned: a non-empty slot 4 or 5 in a capture whose
     windows report bank zero disabled.
+38. **With bank zero enabled the group-15 producers behave as on v1.0,** and the downsample record's
+    depth plane is a host depth allocation found by its key. No capture with bank zero enabled
+    exists. Overturned: `downsample: Target("downsample depth")` or `Association` declines, or
+    the resolved or downsampled images differ in frame dumps.
 
 ## Lab capture switches
 
@@ -885,7 +889,7 @@ debugger. They answer three open questions: what the setup banks hold ("Main's s
 "Open on 2.12" in [material-setup.md](behavior/material-setup.md#open-on-212)), whether the
 producer-generation flag the bank generator receives matches the renderer's selection words at the
 flush submission ("Main's invocation values", which arrives with the window-inputs change), and
-what lighting unit 0 samples ("The producers the builder does not run"). They are in
+what lighting unit 0 samples ("The Main producers on 2.12"). They are in
 `src/render_adapter/mag_render_main_capture.cpp`, built only with the main-submission stage. They
 read registers and guest memory and write only their own output. The original submission runs as
 it would without them, whatever `MAG_RENDER_MAIN_CUTOVER` says.
@@ -1290,7 +1294,7 @@ planner plans with the flag enabled, and its walk starts with the initial produc
 | Inherited pipeline state and texture units | `InheritedStateUnavailable` | the host gives no prediction until it has read a boundary in the VM ("The inherited state"); a prediction that does not decode is none |
 | The lighting producer's inputs | `Packet` with the builder's `Producer` (reason 10), detail `producer texture bindings: …`, `unit <n>: …` or `lighting: …` | the flag is enabled and a 2.12 setup resolves all three initial references, so the walk runs the stencil mask and then the lighting producer ("Lighting on 2.12"). Its descriptors at renderer `+0x3120`/`+0x3140` and `PARAMS+0x1530`, and the records owning them, are not recorded on 2.12: lighting runs from v1.0's layouts and declines by name where a value does not qualify |
 | Fog's prepared rows and values | `Packet` with the builder's `Producer` (reason 10), detail `fog: group-13 bank: <error>` or `fog: <error>` | fog runs ("Fog on 2.12") with its prepared rows recovered from the group-13 setup bank, and its computed rows and depth bounds checked against the same bank. A bank the window cannot copy (`Source`: its I/O page is not in the host's map), one whose writes the recovery does not understand (`Program`, `ConstantWrite`, `Transfer`, `NotARow`, `Slot`, `Missing`, `VertexRow`, `Variant`) or whose values differ from the computed ones (`Row(n)`, `Bounds`, `NoBounds`) declines |
-| The group-15 producers with bank zero enabled | `Packet` with the builder's `UnsupportedProducerEvent` (`Group15 … in the finish routes to Quincunx`) | with bank zero disabled both group-15 producers do nothing (their first step), and the builder applies that. With it enabled they route to the quincunx resolve and the downsample, which the builder does not run |
+| The group-15 producers' inputs | `Packet` with the builder's `Producer` (reason 10), detail `quincunx: <error>` or `downsample: <error>` | with bank zero disabled both do nothing (their first step). With it enabled the quincunx resolve needs a consistent binding of the partner role-2 record and colour target A, and the downsample the downsample record's depth plane (`Target("downsample depth")` when the host has no initialised allocation for its key, `Association` when that record is not bound) and the derived alias of `+0x3120` |
 
 Asset textures are no longer a decline of their own: the window uploads them ("Asset textures").
 A texture whose upload declines still declines the window with the builder's
@@ -1338,18 +1342,20 @@ identities"). The ladder from there, each step reached only once the one before 
    <error>` from the producer itself (`MismatchedImage`, `MissingImage`, `MissingTarget`,
    `UninitialisedTarget`, `UnknownState`, `StencilWrites`, `Discards`, `UnsupportedOutputs`,
    `SampledUnit`, `FogValues(…)`, `Feedback`); its compilation declines with reason 27 `Programs`;
-7. with bank zero enabled, reason 8 `UnsupportedProducerEvent` (`Group15 … in the finish routes to
-   Quincunx`): the quincunx resolve and the downsample. With bank zero disabled, as in the
-   Training capture ("Setup-bank capture results"), both do nothing and the window plans its whole
-   packet. A group-13 or group-15 event that items reach during the walk runs or declines the
-   same way (without "in the finish").
+7. *passed:* reason 8 `UnsupportedProducerEvent` (`Group15 … in the finish routes to Quincunx`).
+   With bank zero disabled, as in the Training capture ("Capture results"), both group-15
+   producers do nothing. With it enabled the quincunx resolve and the downsample now run ("The
+   Main producers on 2.12"), or decline with reason 10 `Producer` and a detail `quincunx: …` or
+   `downsample: …`. A group-13 event that items reach during the walk runs or declines the same
+   way (without "in the finish"); group-14 and group-15 items are special routes the planner
+   refuses, so group 15 is only reached in the finish.
 
 **The next state of a real 2.12 window**, once the marker total (#559) lets it past code 21 and its
 lighting and fog inputs qualify, now that group 3 runs (step 5): in Training (bank zero disabled),
 a prepared ABI5 packet, unless a group-3 item's admission refuses it (reason 26); in Domination,
 reason 24 at its first group-7 (skinned character) item, and past that (or with
-`MAG_RENDER_MAIN_OMIT_UNSUPPORTED_GEOMETRY=1`), if bank zero is enabled, reason 8 at the quincunx
-event.
+`MAG_RENDER_MAIN_OMIT_UNSUPPORTED_GEOMETRY=1`) a prepared ABI5 packet if the downsample record's
+plane resolves.
 
 The synthetic tests run that ladder over one generated 2.12 image
 (`crates/mag-render-adapter-scene/tests/v212_main_packet.rs`). With role forcing off, as recorded,
@@ -1358,8 +1364,11 @@ unit 0 is a linear `0xA5` packed alias of Main's Z24S8 depth and its unit 1 a li
 map outside the surface table, imported by its depth key. The Main pass opens, the item uploads its
 asset textures, and the finish runs fog from a group-13 bank on I/O page 2 that holds the rows
 the game would have written for the image's fog block and camera. With bank zero enabled fog draws
-twice and the window declines at the quincunx event (packet reason 8); with its group-15
-references cleared it plans a packet the native validator accepts as ABI5. **The unmodified
+twice, the quincunx resolve writes the partner role-2 record from Main's colour, which becomes the
+current surface, and the downsample writes the downsample record's depth (imported depth-only by
+its key) from lighting's derived alias: the unmodified window plans eight passes the native
+validator accepts as ABI5, and a host without the downsample record's plane declines it by name.
+**The unmodified
 Training image** (bank zero disabled, lighting's source at `+0x3140` an alias of Main's own depth
 through the downsample record) plans its whole packet through `build_v212_main` and through the C
 ABI: lighting's one pass after its two depth-colour steps, Main's pass, then a colour snapshot of
@@ -1378,16 +1387,33 @@ validator accepts; the C ABI prepares it under a handle. A predicted selector ot
 declines at the Main pass's opening. The planned packet, its imports and the commit are also
 exercised by `v212_main_window.rs` and `v212_main_targets.rs`.
 
-### The producers the builder does not run
+### The Main producers on 2.12
 
-The quincunx (group 15 slot 0) and downsample (group 15 slot 1) producers are specified for v1.0
-and implemented in `mag-render-behavior` (`quincunx`, `downsample`), but with bank zero enabled the
-packet builder routes to them and declines. With bank zero disabled both do nothing, which the
-builder applies. The lighting (initial slot 1) and fog (group 13) producers run on 2.12 ("Lighting
-on 2.12", "Fog on 2.12"). The quincunx resolve samples the current colour target and writes the
-partner role-2 target, which then becomes the current surface, so later Main passes need their own
-target; the downsample samples the derived alias of the depth-source descriptor, which lighting's
-step makes when their descriptors agree.
+The 2.12 window runs every producer the setup banks route to: the stencil mask (initial slot 0),
+lighting (initial slot 1, "Lighting on 2.12"), the group-12 texture setup, fog (group 13, "Fog on
+2.12"), and the quincunx resolve and the downsample (group 15, "Group 15 on 2.12"). The retail v1.0
+window still declines at lighting, fog and the group-15 producers.
+
+#### Group 15 on 2.12
+
+With bank zero disabled, as in Training, both producers do nothing: their first step. With it
+enabled the builder runs them as specified ([behavior/main-quincunx.md](behavior/main-quincunx.md),
+[behavior/main-downsample.md](behavior/main-downsample.md), "In a packet" and "Retail 2.12"):
+
+1. **The quincunx resolve** draws the current surface's colour, through unit 0 with the
+   compatibility descriptor (the nearest-sample approximation the specification labels), into
+   the partner record `select(i0 ^ 1, 2)`, which becomes the current surface with its producer
+   viewport.
+2. **The downsample** draws into the downsample record's depth, which the targets bind
+   depth-only by its depth key ("Main's targets"), sampling the derived alias of `+0x3120`
+   (lighting's step, or one made before the downsample's pass); `select(i0, 2)` then becomes the
+   current surface with its jittered viewport.
+
+**The current surface.** Every Main pass opens on the current surface and takes its binding,
+viewport, formats and sample grid; producers that change it (fog's restore, the quincunx resolve,
+the downsample, the finish) change where the next Main pass draws. Group 15 is only reached in the
+finish, so no Main pass follows the resolve in a plan the builder accepts; the packet's carried
+state names the surface current at its end.
 
 #### Fog on 2.12
 
@@ -1566,7 +1592,10 @@ is at `renderer + 0x2C10 + 84·position`. A table anywhere else declines (`Table
 - **Binding.** Main's record must bind completely: its colour, and its depth (with stencil for
   Z24S8) when the record has one. Every other table record is bound when all its planes resolve,
   and left unbound, by name, otherwise; a producer that needs an unbound record then declines in
-  the builder. Every attachment loads (`LoadOp::Load`). A binding's depth and stencil count as
+  the builder. The downsample record at renderer `+0x2BAC`, outside the table, is bound depth-only
+  (no colour) when its depth plane resolves by its depth key; the downsample producer needs it
+  ([behavior/main-downsample.md](behavior/main-downsample.md), "Retail 2.12"). Every attachment
+  loads (`LoadOp::Load`). A binding's depth and stencil count as
   initialized when the allocation's planes were cleared. One packet image stands for one key,
   however many records share it. The colour image is the packet's output image.
 - **Imports.** Every bound image is imported. Its required planes are the planes a pass loads
@@ -1688,5 +1717,4 @@ builder's `Target`; a texture's is the builder's `TextureImageUnavailable` once 
    steps are done ([behavior/depth-as-colour.md](behavior/depth-as-colour.md),
    [behavior/colour-snapshot.md](behavior/colour-snapshot.md), packet ABI5), and the 2.12 window
    runs lighting and fog, fog with its rows from the group-13 bank ("Lighting on 2.12", "Fog on
-   2.12"). Still open: a PC run of items 27–37, and the group-15 producers with bank zero enabled
-   ("The producers the builder does not run").
+   2.12"), and the group-15 producers ("Group 15 on 2.12"). Still open: a PC run of items 27–38.

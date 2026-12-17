@@ -85,6 +85,24 @@ State after the draw:
 - the current surface becomes `D`, and the current viewport becomes the producer viewport of `D`
   (not the jittered surface viewport).
 
+### In a packet
+
+The pass of step 12 becomes one packet pass with one producer item, by the common producer draw
+contract ([main-effects.md](main-effects.md)): the vertex program's static constant rows are written
+into the carried vertex constant bank before compilation; the shader controls use the draw's state,
+the units as carried with unit 0 holding the compatibility descriptor, the units the program
+samples, and `D`'s sample grid and colour format; unit 0 samples `S`'s bound colour image with the
+compatibility descriptor's view and native sampler. Afterwards `D` is the current Main surface:
+every later Main pass attaches `D`'s binding and takes `D`'s producer viewport, formats and sample
+grid ([main-effects.md](main-effects.md), "Main draw inputs after producers").
+
+### Retail 2.12
+
+The lab-only 2.12 window runs this producer with its 2.12 programs (registry indices `(0xC,
+0x43)`, [../retail-v2.12.md](../retail-v2.12.md), "Producer inputs"); the behaviour is assumed to
+be v1.0's. A Training capture of the setup banks shows the group-15 banks empty with bank zero
+disabled, as step 1 says; no capture with bank zero enabled exists yet.
+
 ## Edge cases and errors
 
 - `S` and `D` sharing a colour image: error (a pass cannot sample its own attachment).
