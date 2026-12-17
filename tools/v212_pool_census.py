@@ -45,6 +45,14 @@ Further fields:
     them.
 - `decoded.position` `[x, y, z]` for families 13, 39 and 45, and `decoded.triggers` on objectives: the
   ordered trigger name tokens (see docs/v212-pool-census.md; `--expected` or `--trigger-name-offset`).
+- Per row, `source`. `level` means the element took an automatic slot: its ObjectID carries the
+  local tag, `type<<24 | 0x800000 | slot`. `replicated` means its creator named the slot, so the ObjectID
+  is untagged, `type<<24 | slot`. Vehicles (1) and emplacements (14) carry that untagged form as their network
+  handle, so their slot is the server's choice and is not 2.12 client data. Links (`linked`, `forward_spawn`)
+  give their target's `source` too. A family with named slots reports `allocation.order` `creator_named_slots`.
+- `superseded`: settled snapshots that caught a pause in a map load. The next settled snapshot of the same
+  process and label held a strict superset of their objective, spawn, supply and emplacement rows. They are
+  left out of the tables and listed with the snapshot that replaced them.
 - `--trigger timed` selects the timed snapshots taken after each settled one (`offset_ms`).
 - Per family, `kind` for known families, and `allocation`. The 2.12 entity manager gives an element
   the lowest clear slot of its pool (bitmap words 0..31, least significant bit first) unless its
@@ -71,6 +79,10 @@ FAMILY_KINDS={1:'ground_vehicle',2:'helo_vehicle',3:'character',13:'objective',1
 FACTIONS={'Valor':0,'Raven':1,'SVER':2}
 FACTION_NAMES={v:k for k,v in FACTIONS.items()}
 MODES={'sab':0,'acq':1,'dom':2}
+MODE_ALIASES={'sabotage':'sab','acquisition':'acq','domination':'dom'}
+# Labels may name a map by its short form (`voz` for mag_voz_final).
+MAP_SHORT_NAMES=('kennicott','remote_comms','cosmodrome','alaska_subpen','panama_military_base','voz',
+    'unalaska','canal','baku')
 # The defending (owning) faction of each Sabotage/Acquisition/Domination map, as the server's row ids
 # name it (modeN-attackA-defendD; Domination rows name only the attacker).
 MAP_OWNER={'mag_kennicott_final':0,'mag_remote_comms_final':1,'mag_cosmodrome_final':2,
@@ -112,7 +124,12 @@ def load_snapshot(path):
         if t in families:raise ValueError(f'duplicate family {t}')
         if not fam.get('configured'):continue
         reason=None
-        if fam.get('errors'):reason='; '.join(fam['errors'])
+        # Snapshots from builds before the explicit-ID rule flagged untagged IDs (type<<24|slot) as mismatches;
+        # those rows are checked below instead.
+        errors=[e for e in fam.get('errors',[]) if e!='object ID does not encode type and slot'
+                or not all(r.get('object_id')==f'0x{t<<24|r.get("slot",-1):08x}' or not r.get('id_mismatch')
+                           for r in fam.get('rows',[]))]
+        if errors:reason='; '.join(errors)
         elif t in changed:reason='pool record changed while it was read'
         elif snap.get('integrity') not in ('headers_unchanged','headers_changed'):reason='integrity not observed'
         rows=[];details={}
@@ -127,8 +144,9 @@ def load_snapshot(path):
                 slot=_uint(row.get('slot'),'slot',capacity-1 if capacity else 0)
                 if 'error' in row:raise ValueError(f'family {t} row {slot} has an error but the family has none')
                 packed=_hex32(row.get('object_id'),'object_id');token=_hex32(row.get('token'),'token')
-                if packed!=(t<<24|OBJECT_ID_TAG|slot):raise ValueError(f'family {t} slot {slot} packed ID does not encode it')
-                if row.get('id_mismatch'):raise ValueError(f'family {t} slot {slot} marked id_mismatch')
+                if packed==(t<<24|OBJECT_ID_TAG|slot):id_kind='automatic'
+                elif packed==(t<<24|slot):id_kind='explicit'
+                else:raise ValueError(f'family {t} slot {slot} packed ID does not encode it')
                 fields=row.get('fields',{})
                 if not isinstance(fields,dict) or any(not isinstance(k,str) or type(v) is not int or not 0<=v<2**32
                                                       for k,v in fields.items()):
@@ -140,7 +158,8 @@ def load_snapshot(path):
                     for hit in hits:
                         for key in ('offset','depth','index'):_uint(hit.get(key),'trigger '+key)
                     details[slot]['__trigger_hits']=hits
-                slots.append(slot);rows.append(dict(slot=slot,packed_id=f'0x{packed:08x}',token=f'0x{token:08x}'))
+                slots.append(slot);rows.append(dict(slot=slot,packed_id=f'0x{packed:08x}',token=f'0x{token:08x}',
+                                                    id_kind=id_kind))
             if slots!=sorted(set(slots)):raise ValueError(f'family {t} rows are not in strictly increasing slot order')
             if set(slots)!=set_bits:raise ValueError(f'family {t} rows differ from the allocation bitmap')
             if fam.get('allocated')!=len(rows):raise ValueError(f'family {t} allocated count differs from its rows')
@@ -207,7 +226,7 @@ def handle_index(families):
     for t,(rows,reason,details) in families.items():
         for row in rows:
             h=details.get(row['slot'],{}).get('handle',0)
-            if h:seen.setdefault(h,[]).append(dict(family=t,slot=row['slot'],token=row['token']))
+            if h:seen.setdefault(h,[]).append(dict(family=t,slot=row['slot'],token=row['token'],source=SOURCES[row['id_kind']]))
     return {h:v[0] for h,v in seen.items() if len(v)==1}
 
 
@@ -245,7 +264,9 @@ def parse_row(label):
     parts=label.split('/')
     if len(parts)!=3 or not all(parts):raise ValueError('label is not <mode>/<map>/<profile_id>')
     mode,map_name,profile=parts
+    mode=MODE_ALIASES.get(mode,mode)
     if mode not in MODES:raise ValueError(f'unknown mode {mode!r}')
+    if map_name in MAP_SHORT_NAMES:map_name=f'mag_{map_name}_final'
     if not re.fullmatch(r'mag_[a-z0-9_]+_final',map_name):raise ValueError(f'unknown map name form {map_name!r}')
     owner=MAP_OWNER.get(map_name)
     match=PROFILE.match(profile)
@@ -264,8 +285,14 @@ def parse_row(label):
         defend_faction=defend,defend_faction_name=FACTION_NAMES[defend])
 
 
+SOURCES={'automatic':'level','explicit':'replicated'}
+
+
 def allocation(rows):
     """Allocation order evidence for one family's rows (in slot order)."""
+    if any(r.get('id_kind')=='explicit' for r in rows):
+        return dict(rule='slot named by the creator (untagged ObjectID type<<24|slot)',contiguous_from_zero=None,
+                    order='creator_named_slots')
     slots=[r['slot'] for r in rows]
     contiguous=slots==list(range(len(slots)))
     return dict(rule=ALLOCATION_RULE,contiguous_from_zero=contiguous,
@@ -277,7 +304,7 @@ def _with_ordinals(t,rows,observations=None):
     out=[]
     for i,r in enumerate(rows):
         row=dict(family=t,slot=r['slot'],packed_id=r['packed_id'],token=r['token'],
-                 allocation_ordinal=i if contiguous else None)
+                 allocation_ordinal=i if contiguous else None,source=SOURCES[r['id_kind']])
         seen=(observations or {}).get(r['slot'],[])
         if seen:
             same=all(o['decoded']==seen[0]['decoded'] for o in seen)
@@ -293,24 +320,61 @@ def _with_ordinals(t,rows,observations=None):
     return out
 
 
+SETTLE_FAMILIES=(13,39,45,14)
+
+
+def _settle_rows(fams):
+    return {(t,r['slot'],r['token']) for t in SETTLE_FAMILIES if t in fams for r in fams[t][0]}
+
+
+def find_superseded(loaded):
+    """{path: later path} for settled snapshots that caught a pause in a map load.
+
+    A settled snapshot is superseded when the next settled snapshot of the same engine process (same
+    directory, next by sequence, same label) holds a strict superset of its objective, spawn, supply and
+    emplacement rows. A reload of the same map gives an equal set and keeps both."""
+    by_dir={}
+    for path,snap,_,fams in loaded:
+        if snap['trigger']=='settled':by_dir.setdefault(path.parent,[]).append((snap['sequence'],path,snap,fams))
+    out={}
+    for items in by_dir.values():
+        items.sort(key=lambda item:item[0])
+        for (_,path,snap,fams),(_,later,later_snap,later_fams) in zip(items,items[1:]):
+            if snap.get('label')==later_snap.get('label') and _settle_rows(fams)<_settle_rows(later_fams):
+                out[path]=later
+    # A chain of partial snapshots points at the last of them.
+    for path in list(out):
+        while out[path] in out:out[path]=out[out[path]]
+    return out
+
+
 def normalise(paths,families=DEFAULT_FAMILIES,trigger='settled',expected=None,trigger_name_offset=None):
     """Returns {label: bindings document} for the snapshots at `paths`.
 
     `expected` is an optional {map: mag_v212_census_expected_tokens document}; its trigger tokens locate the
     trigger name word when `trigger_name_offset` is not given."""
     groups={}
-    for path in sorted(Path(p) for p in paths):
-        snap,digest,fams=load_snapshot(path)
+    loaded=[(Path(p),)+load_snapshot(p) for p in sorted(Path(p) for p in paths)]
+    superseded=find_superseded(loaded)
+    # File names are prefixed with their directory when the inputs span more than one run directory.
+    several=len({path.parent for path,*_ in loaded})>1
+    name=lambda path:f'{path.parent.name}/{path.name}' if several else path.name
+    dropped={}
+    for path,snap,digest,fams in loaded:
         if trigger!='any' and snap['trigger']!=trigger:continue
         label=snap.get('label') or 'unlabelled'
+        if path in superseded:
+            dropped.setdefault(label,[]).append(dict(file=name(path),sequence=snap['sequence'],
+                superseded_by=name(superseded[path])))
+            continue
         groups.setdefault(label,[]).append((path,snap,digest,fams,handle_index(fams)))
     out={}
     for label,members in groups.items():
         doc=dict(format='mag_v212_pool_census_bindings',schema_version=1,label=label,
             source_image_sha256=ELF_SHA256,trigger=trigger,
-            snapshots=[dict(file=p.name,sha256=d,sequence=s['sequence'],utc=s.get('utc'),trigger=s['trigger'])
+            snapshots=[dict(file=name(p),sha256=d,sequence=s['sequence'],utc=s.get('utc'),trigger=s['trigger'])
                        for p,s,d,_,_ in members],
-            families={},consistent=True,excluded=[],token_semantics=TOKEN_SEMANTICS)
+            families={},consistent=True,excluded=[],superseded=dropped.get(label,[]),token_semantics=TOKEN_SEMANTICS)
         try:doc.update(row=parse_row(label),row_error=None)
         except ValueError as error:doc.update(row=None,row_error=str(error))
         bodies_by_member=[trigger_bodies(snap,fams) for _,snap,_,fams,_ in members]
@@ -332,15 +396,15 @@ def normalise(paths,families=DEFAULT_FAMILIES,trigger='settled',expected=None,tr
                 if t not in fams:continue
                 rows,reason,details=fams[t]
                 if reason:
-                    doc['excluded'].append(dict(file=path.name,type=t,reason=reason));continue
+                    doc['excluded'].append(dict(file=name(path),type=t,reason=reason));continue
                 for v in variants:
-                    if v['rows']==rows:v['snapshots'].append(path.name);break
+                    if v['rows']==rows:v['snapshots'].append(name(path));break
                 else:
-                    v=dict(rows=rows,snapshots=[path.name],observations={});variants.append(v)
+                    v=dict(rows=rows,snapshots=[name(path)],observations={});variants.append(v)
                 for slot,d in details.items():
                     if d:
                         decoded,handle=observed(t,slot,d,index,bodies,name_offset)
-                        v['observations'].setdefault(slot,[]).append(dict(file=path.name,decoded=decoded,handle=handle))
+                        v['observations'].setdefault(slot,[]).append(dict(file=name(path),decoded=decoded,handle=handle))
             if not variants:continue
             consistent=len(variants)==1
             doc['families'][str(t)]=dict(family=t,kind=FAMILY_KINDS.get(t),consistent=consistent,
@@ -367,13 +431,19 @@ def _snapshot_paths(inputs):
 
 def summary(paths):
     lines=[]
+    loadable=[]
+    for path in paths:
+        try:loadable.append((Path(path),)+load_snapshot(path))
+        except (OSError,ValueError):pass
+    superseded=find_superseded(loadable)
     for path in paths:
         try:snap,_,fams=load_snapshot(path)
         except (OSError,ValueError) as error:
             lines.append(f'{path.name}: REJECTED {error}');continue
         counts=' '.join(f'{t}:{len(r)}' + ('!' if why else '') for t,(r,why,_) in sorted(fams.items()) if r or why)
         lines.append(f"{path.name}: label={snap.get('label')} trigger={snap['trigger']} "
-                     f"integrity={snap.get('integrity')} errors={len(snap.get('errors',[]))} {counts}")
+                     f"integrity={snap.get('integrity')} errors={len(snap.get('errors',[]))} {counts}"
+                     + (f' SUPERSEDED by {superseded[Path(path)].name}' if Path(path) in superseded else ''))
     return lines
 
 

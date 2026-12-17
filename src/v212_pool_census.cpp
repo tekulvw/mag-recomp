@@ -160,8 +160,11 @@ void run(Config config) {
         const Manager m = read_manager(census_layout, budget, settle, 256);
         uint32_t allocated = 0;
         const uint64_t digest = settle_digest(census_layout, m, &allocated);
-        const bool loaded = m.ready && m.readable && allocated;
-        const bool settled = settler.step(m.ready && m.readable, allocated, digest);
+        // A map counts as loaded once its objectives exist (docs/v212-pool-census.md, "Polling").
+        uint32_t objectives = 0;
+        for (const auto& r : m.records_read) if (r.type == census_settle_require_type && r.readable) objectives = r.population;
+        const bool loaded = m.ready && m.readable && allocated && objectives;
+        const bool settled = settler.step(m.ready && m.readable && objectives, allocated, digest);
         if (!loaded) pending.clear();
         const fs::path request = config.dir / "census-request";
         const bool requested = fs::exists(request, ec);

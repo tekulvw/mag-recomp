@@ -70,7 +70,7 @@ def expected_profile():
         record=dict(size=160,stride_offset=12,capacity_offset=16,type_offset=20,bitmap_offset=24,
             bitmap_words=32,count_offset=152,storage_offset=156),
         element=dict(token_offset=20,object_id_offset=24,object_id_tag=0x800000),
-        settle=dict(types=list(SETTLE_TYPES),stable_polls=6),
+        settle=dict(types=list(SETTLE_TYPES),stable_polls=10,require_type=13),
         limits=dict(max_types=256,max_snapshots=256,max_raw_read_bytes=16*1024*1024,
             default_poll_ms=500,min_poll_ms=50,max_poll_ms=5000,min_raw_bytes=32,max_raw_bytes=512),
         guard_spans=[dict(name=n,address=a,length=l,sha256=s,fnv64=f) for n,a,l,s,f in SPANS],
@@ -113,6 +113,7 @@ def guard_header(profile):
         f"    {e['token_offset']}u, {e['object_id_offset']}u, 0x{e['object_id_tag']:06x}u}};",
         'static constexpr uint32_t census_settle_types[] = {'+', '.join(f'{t}u' for t in s['types'])+'};',
         f"static constexpr unsigned census_stable_polls = {s['stable_polls']}u;",
+        f"static constexpr uint32_t census_settle_require_type = {s['require_type']}u;",
         'static constexpr CensusField census_fields[] = {']
     lines+=[f"    {{0x{(0xffffffff if f['family'] is None else f['family']):08x}u, {f['offset']}u, {f['width']}u, \"{f['name']}\"}},"
             for f in profile['fields']]
