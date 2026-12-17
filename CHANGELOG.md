@@ -1,5 +1,108 @@
 # Changelog
 
+## [0.19.0](https://github.com/tekulvw/mag-recomp/compare/v0.18.1...v0.19.0) (2026-12-17)
+
+
+### Features
+
+* **installer:** a lab-only 2.12 render adapter engine option ([#509](https://github.com/tekulvw/mag-recomp/issues/509)) ([ab7fad1](https://github.com/tekulvw/mag-recomp/commit/ab7fad1025f5492e6950fa2ffaf04d7b13f80aaf))
+* **render:** a lab-only option to build the observer adapter on retail 2.12 ([#495](https://github.com/tekulvw/mag-recomp/issues/495)) ([d07fb00](https://github.com/tekulvw/mag-recomp/commit/d07fb00198b16fedb412cd4e90413d4bc1ad2550))
+* **render:** a lab-only stage-1 Main submission hook on retail 2.12 ([#512](https://github.com/tekulvw/mag-recomp/issues/512)) ([e435395](https://github.com/tekulvw/mag-recomp/commit/e43539536db1f2d6d2805e703c37dafb62fb50f4))
+* **render:** a retail 2.12 stream terminal writer for owned flush runs ([#505](https://github.com/tekulvw/mag-recomp/issues/505)) ([97548ea](https://github.com/tekulvw/mag-recomp/commit/97548ea37936b90919009307cba536df324b6fae))
+* **render:** add lab capture switches for the 2.12 Main setup banks, generation flag and lighting sources ([#541](https://github.com/tekulvw/mag-recomp/issues/541)) ([519f555](https://github.com/tekulvw/mag-recomp/commit/519f5558f7f8c38f39446c8ba61f311815dd8e33))
+* **render:** apply the generation guard to Main's group-13 and group-15 producers ([#535](https://github.com/tekulvw/mag-recomp/issues/535)) ([088f1c2](https://github.com/tekulvw/mag-recomp/commit/088f1c2bd61bb82c701017985987bbb5511cd23d))
+* **render:** bind material textures in the Main scene packet ([#500](https://github.com/tekulvw/mag-recomp/issues/500)) ([d87105f](https://github.com/tekulvw/mag-recomp/commit/d87105fe79fccdbac44c4f323190566de77c49c7))
+* **render:** bind the retail 2.12 Main window's targets by surface key ([#526](https://github.com/tekulvw/mag-recomp/issues/526)) ([222befa](https://github.com/tekulvw/mag-recomp/commit/222befafe91226770a66a2a6e88c690d592f1b47))
+* **render:** build the Main scene packet from an owned guest window ([#498](https://github.com/tekulvw/mag-recomp/issues/498)) ([4ab64ad](https://github.com/tekulvw/mag-recomp/commit/4ab64ad33eb8873c7d343e0a21b626843e8c21f9))
+* **render:** commit a 2.12 Main packet with depth-colour steps through ABI5 ([#555](https://github.com/tekulvw/mag-recomp/issues/555)) ([44c1b79](https://github.com/tekulvw/mag-recomp/commit/44c1b797876b26c49c80ae79a9dc8c4be9d562b7))
+* **render:** commit arm C on Vulkan into a hold taken at Main's arrival ([#549](https://github.com/tekulvw/mag-recomp/issues/549)) ([cb73536](https://github.com/tekulvw/mag-recomp/commit/cb7353600a5f95d10f6f1217f9a427ea46ae7ad0))
+* **render:** commit the 2.12 Main packet on the ring watch's arrival ([#517](https://github.com/tekulvw/mag-recomp/issues/517)) ([dc24562](https://github.com/tekulvw/mag-recomp/commit/dc2456210eea53c94ef64592c49bf6d648c80c72))
+* **render:** confirm Main's sort completion at the 2.12 flush submission ([#522](https://github.com/tekulvw/mag-recomp/issues/522)) ([3d974a9](https://github.com/tekulvw/mag-recomp/commit/3d974a9ed17003e3479353d7523e862c626088aa))
+* **render:** copy the retail 2.12 Main window at the flush submission ([#514](https://github.com/tekulvw/mag-recomp/issues/514)) ([3e72231](https://github.com/tekulvw/mag-recomp/commit/3e72231898ecfe281c112fca97f639d3b7a116d6))
+* **render:** derive depth planes as colour with an ABI5 packet step ([#540](https://github.com/tekulvw/mag-recomp/issues/540)) ([4e2b1e4](https://github.com/tekulvw/mag-recomp/commit/4e2b1e4c1ae0e339794506dfcf42858ef1257045))
+* **render:** game-side owner for Main's native scene worker ([#502](https://github.com/tekulvw/mag-recomp/issues/502)) ([0a8d84a](https://github.com/tekulvw/mag-recomp/commit/0a8d84ad1129b571fd59d45c8bb3bcbe399de706))
+* **render:** hand off a 2.12 stream terminal's position with the ring watch ([#510](https://github.com/tekulvw/mag-recomp/issues/510)) ([5230e58](https://github.com/tekulvw/mag-recomp/commit/5230e5844ed787bef1f2c5f6d2ea76f3c70fcde2))
+* **render:** host terminal I/O table for Main's terminal transport ([#499](https://github.com/tekulvw/mag-recomp/issues/499)) ([e5b90b1](https://github.com/tekulvw/mag-recomp/commit/e5b90b1affc33ed07bc480bf89dce0bd5b19e1d3))
+* **render:** import a 2.12 producer's depth plane by its surface key ([#556](https://github.com/tekulvw/mag-recomp/issues/556)) ([11b86c7](https://github.com/tekulvw/mag-recomp/commit/11b86c7ffed40eea050f2f2f27fd66a9d2e70957))
+* **render:** name what a declined 2.12 Main window read ([#538](https://github.com/tekulvw/mag-recomp/issues/538)) ([3567216](https://github.com/tekulvw/mag-recomp/commit/356721612eab63ce72f3e4a09a4b4e64ee6c5b3a))
+* **render:** native occlusion queries on Metal, Vulkan and D3D12 ([#519](https://github.com/tekulvw/mag-recomp/issues/519)) ([2a03912](https://github.com/tekulvw/mag-recomp/commit/2a0391275b0f191181b2a0ba5c172f5ca0c89611))
+* **render:** omit items the 2.12 Main packet cannot draw under a lab switch ([#564](https://github.com/tekulvw/mag-recomp/issues/564)) ([cc400e0](https://github.com/tekulvw/mag-recomp/commit/cc400e07d38bebba2ab1c3682fbd2a11ac3b6a7d))
+* **render:** opt-in occlusion query sets in the scene packet ABI ([#515](https://github.com/tekulvw/mag-recomp/issues/515)) ([ac69556](https://github.com/tekulvw/mag-recomp/commit/ac6955685f99e7e6c97ba753fee601e9755ad5f4))
+* **render:** per-target identities for the cohort bridge and a seam trace ([#494](https://github.com/tekulvw/mag-recomp/issues/494)) ([2983bb7](https://github.com/tekulvw/mag-recomp/commit/2983bb7f5929d9c090ea9f3fc340c8f21eb999c0))
+* **render:** per-target identities for the configuration and Shadow view bridge ([#489](https://github.com/tekulvw/mag-recomp/issues/489)) ([b2a23d5](https://github.com/tekulvw/mag-recomp/commit/b2a23d554412e2e64fd3cfce31ba16534712601d))
+* **render:** per-target producer input layouts with the retail 2.12 table ([#523](https://github.com/tekulvw/mag-recomp/issues/523)) ([64f4856](https://github.com/tekulvw/mag-recomp/commit/64f48564c0f74646f8b5800bbc73301fac02d3ef))
+* **render:** pin the render adapter's observer hook seams on retail 2.12 ([#488](https://github.com/tekulvw/mag-recomp/issues/488)) ([7308512](https://github.com/tekulvw/mag-recomp/commit/73085128f09498cb81c3dcabef198b73e613af59))
+* **render:** plan and write DepthNormal's 2.12 occlusion reports ([#528](https://github.com/tekulvw/mag-recomp/issues/528)) ([db2a400](https://github.com/tekulvw/mag-recomp/commit/db2a400143fc8f6f66f2f6cea3756d7780f14cb7))
+* **render:** plan the retail 2.12 Main window with the 2.12 producer layout ([#524](https://github.com/tekulvw/mag-recomp/issues/524)) ([31cdb8f](https://github.com/tekulvw/mag-recomp/commit/31cdb8f371711cf80374a3786ceb34cbbdc4ac19))
+* **render:** qualify the 2.12 cohort seams from the seam trace ([#508](https://github.com/tekulvw/mag-recomp/issues/508)) ([0b386f1](https://github.com/tekulvw/mag-recomp/commit/0b386f12b1b065d0f615dd5d75e5ec8dc208df78))
+* **render:** read the Main pass record through a per-target pass layout ([#530](https://github.com/tekulvw/mag-recomp/issues/530)) ([9bbe2ff](https://github.com/tekulvw/mag-recomp/commit/9bbe2ff4e5868ea94e771acea2b3b7443a28d4a5))
+* **render:** read the retail 2.12 Main setup and check the inherited state at the boundary ([#527](https://github.com/tekulvw/mag-recomp/issues/527)) ([3a98e05](https://github.com/tekulvw/mag-recomp/commit/3a98e05fac9a5e36b978383112c5057021577ea8))
+* **render:** read the retail 2.12 Main window's generation flag and colour target ([#534](https://github.com/tekulvw/mag-recomp/issues/534)) ([9cb5d0a](https://github.com/tekulvw/mag-recomp/commit/9cb5d0ada7714cd4195988b46227673025952a6f))
+* **render:** read the retail 2.12 material texture sources ([#532](https://github.com/tekulvw/mag-recomp/issues/532)) ([93f878f](https://github.com/tekulvw/mag-recomp/commit/93f878ffa8d0ba12fd18a225c6216eee5dda9e5e))
+* **render:** record each submission's root input in the seam trace ([#506](https://github.com/tekulvw/mag-recomp/issues/506)) ([0b85967](https://github.com/tekulvw/mag-recomp/commit/0b85967ffe4a95b23abc5cc3bcc90d50eb3371ea))
+* **render:** record seam returns in the adapter's seam trace ([#501](https://github.com/tekulvw/mag-recomp/issues/501)) ([b7e42cd](https://github.com/tekulvw/mag-recomp/commit/b7e42cd9d2dad1548c64257e0925ac1beff84ac8))
+* **render:** run group-3 wind with the game's values in the 2.12 Main packet ([#566](https://github.com/tekulvw/mag-recomp/issues/566)) ([3b57e3d](https://github.com/tekulvw/mag-recomp/commit/3b57e3dadef13eab960b2621f8b63df8a6fd5726))
+* **render:** run the fog producer in the 2.12 Main window ([#561](https://github.com/tekulvw/mag-recomp/issues/561)) ([29bc259](https://github.com/tekulvw/mag-recomp/commit/29bc2590934af8e39d39e3b76e37c22b408b2455))
+* **render:** run the group-15 producers in the 2.12 Main window ([#562](https://github.com/tekulvw/mag-recomp/issues/562)) ([49dc4ab](https://github.com/tekulvw/mag-recomp/commit/49dc4ab157d8ae69d1e6f24fe2e231adfee27904))
+* **render:** run the lighting producer in the 2.12 Main window ([#557](https://github.com/tekulvw/mag-recomp/issues/557)) ([665cb48](https://github.com/tekulvw/mag-recomp/commit/665cb4876b6f4092c1173c9c6d8f72e05c88db36))
+* **render:** select the native owner and reserved queue order for the 2.12 owned Main lab ([#537](https://github.com/tekulvw/mag-recomp/issues/537)) ([e3f9e2a](https://github.com/tekulvw/mag-recomp/commit/e3f9e2af8754dc2bc362900044afc2be7e8dc142))
+* **render:** snapshot a colour image with an ABI5 packet step ([#560](https://github.com/tekulvw/mag-recomp/issues/560)) ([634081c](https://github.com/tekulvw/mag-recomp/commit/634081c0f4a57d4fe62f3bb8af601898aad5594a))
+* **render:** upload guest asset textures for the Main packet (lab-only) ([#531](https://github.com/tekulvw/mag-recomp/issues/531)) ([50448ab](https://github.com/tekulvw/mag-recomp/commit/50448abc6a51d21b7b0ba2f001a2b8162e8fe2c6))
+* **render:** upload the 2.12 Main window's asset textures (lab-only) ([#533](https://github.com/tekulvw/mag-recomp/issues/533)) ([ed6fc26](https://github.com/tekulvw/mag-recomp/commit/ed6fc2697d29684928e3e6c9485ab2353a0c04e6))
+* **render:** write Main's closing state from the 2.12 stream terminal ([#529](https://github.com/tekulvw/mag-recomp/issues/529)) ([1f6b848](https://github.com/tekulvw/mag-recomp/commit/1f6b8487299974b2a1e417be08fb68b2e82fa51c))
+* **v212:** add a lab-only entity pool census for rebuilding 2.12 server data ([#551](https://github.com/tekulvw/mag-recomp/issues/551)) ([4ff7d9a](https://github.com/tekulvw/mag-recomp/commit/4ff7d9ac443aa014547078555b5d2b482b28da83))
+* **v212:** capture objective trigger order and world positions in the pool census ([159a66c](https://github.com/tekulvw/mag-recomp/commit/159a66c761d0ec2ede2fae0b500d999efa820dcc))
+* **v212:** capture objective trigger order and world positions in the pool census ([#565](https://github.com/tekulvw/mag-recomp/issues/565)) ([159a66c](https://github.com/tekulvw/mag-recomp/commit/159a66c761d0ec2ede2fae0b500d999efa820dcc))
+* **v212:** decode authored spawn flags, turret parents and per-offset timed census documents ([#569](https://github.com/tekulvw/mag-recomp/issues/569)) ([9ab32a3](https://github.com/tekulvw/mag-recomp/commit/9ab32a3aef5aa5a119135ea953249d31b5978cf1))
+* **v212:** decode census fields from raw bodies that older observers left undecoded ([9ab32a3](https://github.com/tekulvw/mag-recomp/commit/9ab32a3aef5aa5a119135ea953249d31b5978cf1))
+* **v212:** decode objective and spawn-point fields and add timed follow-ups to the pool census ([31aab76](https://github.com/tekulvw/mag-recomp/commit/31aab769e6e17b79ac2a04c8e505276ae6c3f7c8))
+* **v212:** decode objective and spawn-point fields and add timed snapshots to the pool census ([#554](https://github.com/tekulvw/mag-recomp/issues/554)) ([31aab76](https://github.com/tekulvw/mag-recomp/commit/31aab769e6e17b79ac2a04c8e505276ae6c3f7c8))
+* **v212:** derive turret parents from raw census bodies ([9ab32a3](https://github.com/tekulvw/mag-recomp/commit/9ab32a3aef5aa5a119135ea953249d31b5978cf1))
+* **v212:** give pool census bindings structured rows and allocation-order evidence ([#552](https://github.com/tekulvw/mag-recomp/issues/552)) ([6d7268f](https://github.com/tekulvw/mag-recomp/commit/6d7268febc1dba3b16a3a1141bc80fdf72fd1fed))
+* **v212:** link census turrets to their parent vehicle or emplacement ([9ab32a3](https://github.com/tekulvw/mag-recomp/commit/9ab32a3aef5aa5a119135ea953249d31b5978cf1))
+* **v212:** read the server's flat trigger list and report the nearest supply placement ([159a66c](https://github.com/tekulvw/mag-recomp/commit/159a66c761d0ec2ede2fae0b500d999efa820dcc))
+* **v212:** record material flush job I/O for lab capture and assess a native implementation ([#486](https://github.com/tekulvw/mag-recomp/issues/486)) ([17a338c](https://github.com/tekulvw/mag-recomp/commit/17a338c6a772d8c80622ba1083d8d90775baa0fd))
+* **v212:** use the server joiner's field names for decoded census rows ([31aab76](https://github.com/tekulvw/mag-recomp/commit/31aab769e6e17b79ac2a04c8e505276ae6c3f7c8))
+
+
+### Bug Fixes
+
+* **controls:** press the 2.12 gear controls from Fire's and Aim's keys ([#570](https://github.com/tekulvw/mag-recomp/issues/570)) ([ffbf3c7](https://github.com/tekulvw/mag-recomp/commit/ffbf3c7d6a3912f84b4bce077cc19330104403be))
+* **installer:** keep retail 1.0 and 2.12 apart on one computer ([#511](https://github.com/tekulvw/mag-recomp/issues/511)) ([244c205](https://github.com/tekulvw/mag-recomp/commit/244c205d9d6da2210315a126adb859ab57c555e7))
+* **player:** grant 2.12 add-on packs only when they are installed ([#542](https://github.com/tekulvw/mag-recomp/issues/542)) ([ad76cea](https://github.com/tekulvw/mag-recomp/commit/ad76cea04b7a4ed84a32161e83303d3ed3355233))
+* **render:** give the adapter's seam-table aliases inline linkage ([#544](https://github.com/tekulvw/mag-recomp/issues/544)) ([4dad859](https://github.com/tekulvw/mag-recomp/commit/4dad8593ed41a4d11e5707b4dbd0f22fc4bec8df))
+* **render:** keep the 2.12 terminal's side effects to what their readers need ([#521](https://github.com/tekulvw/mag-recomp/issues/521)) ([e1718c2](https://github.com/tekulvw/mag-recomp/commit/e1718c2e814175da11ec8c6ac932298ec881b163))
+* **render:** own an empty 2.12 Main without a native position, and only when armed ([#543](https://github.com/tekulvw/mag-recomp/issues/543)) ([a10482a](https://github.com/tekulvw/mag-recomp/commit/a10482a9e1f408138f262b86d638dc673bbaebc8))
+* **render:** read the 2.12 cohort record as the submission's transfer list ([#553](https://github.com/tekulvw/mag-recomp/issues/553)) ([bfd6bf8](https://github.com/tekulvw/mag-recomp/commit/bfd6bf870b92b4645367b37e1791ddb90fe1a685))
+* **render:** read the 2.12 item group from byte 0 bits 6-3 ([#563](https://github.com/tekulvw/mag-recomp/issues/563)) ([11df114](https://github.com/tekulvw/mag-recomp/commit/11df114ca767e4d51fdf7524afeef63e409fde7d))
+* **render:** read the 2.12 marker block's shard total at +0x44 ([#559](https://github.com/tekulvw/mag-recomp/issues/559)) ([2288ba3](https://github.com/tekulvw/mag-recomp/commit/2288ba33b2a440386cbf5d0571926c612dfac404))
+* **render:** wake an owned 2.12 Main's job queue, and print its state when armed ([#548](https://github.com/tekulvw/mag-recomp/issues/548)) ([b78e960](https://github.com/tekulvw/mag-recomp/commit/b78e9602ae3578aeb5c307b3749a59848e8025cf))
+* **sdk:** pin the 2.12 runtime with an opt-in Vulkan queue-order deadline and arrival reservations ([#546](https://github.com/tekulvw/mag-recomp/issues/546)) ([9d4479e](https://github.com/tekulvw/mag-recomp/commit/9d4479e3013116cce694572926316cc2fffc1436))
+* **sdk:** reopen the 2.12 audio output after device loss ([#539](https://github.com/tekulvw/mag-recomp/issues/539)) ([5dccd6e](https://github.com/tekulvw/mag-recomp/commit/5dccd6e8f8351cd3ad7d9c98ef1eec3252a4b7e0))
+* **v212:** accept untagged census object IDs as replicated ([1ad4fe4](https://github.com/tekulvw/mag-recomp/commit/1ad4fe4428f43a09b366ce7093f6b812096724ef))
+* **v212:** decode authored spawn flags, write one census document per timed offset ([9ab32a3](https://github.com/tekulvw/mag-recomp/commit/9ab32a3aef5aa5a119135ea953249d31b5978cf1))
+* **v212:** drop census snapshots from a load pause, and accept replicated object IDs ([#567](https://github.com/tekulvw/mag-recomp/issues/567)) ([1ad4fe4](https://github.com/tekulvw/mag-recomp/commit/1ad4fe4428f43a09b366ce7093f6b812096724ef))
+* **v212:** drop pool census snapshots taken during a pause in map loading ([1ad4fe4](https://github.com/tekulvw/mag-recomp/commit/1ad4fe4428f43a09b366ce7093f6b812096724ef))
+* **v212:** parse long-form census labels and keep file names unique across runs ([1ad4fe4](https://github.com/tekulvw/mag-recomp/commit/1ad4fe4428f43a09b366ce7093f6b812096724ef))
+* **v212:** read the subpen and panama map names in census labels ([9ab32a3](https://github.com/tekulvw/mag-recomp/commit/9ab32a3aef5aa5a119135ea953249d31b5978cf1))
+
+
+### Performance
+
+* **sdk:** pin the 2.12 runtime with a faster lwmutex, cheaper usleep clock, exact ldexp and opt-in quiet coherence lines ([#484](https://github.com/tekulvw/mag-recomp/issues/484)) ([d96c79a](https://github.com/tekulvw/mag-recomp/commit/d96c79ab7e9fa1a7892e2656c67d0d27d784b21f))
+* **sdk:** pin the 2.12 runtime with an opt-in lean-calls SPU lift ([#507](https://github.com/tekulvw/mag-recomp/issues/507)) ([3078d03](https://github.com/tekulvw/mag-recomp/commit/3078d0376387b8fd0620ba01b6a987305acfc403))
+* **sdk:** pin the 2.12 runtime with opt-in SPU byte-idiom and machine-status lifts ([#492](https://github.com/tekulvw/mag-recomp/issues/492)) ([7dcfe5a](https://github.com/tekulvw/mag-recomp/commit/7dcfe5aad0abb2fcae35de25536cba319d8ecd5c))
+* **v212:** take the uncontended lwmutex fast path and a TSC usleep clock by default for retail 2.12 on Windows ([#491](https://github.com/tekulvw/mag-recomp/issues/491)) ([92d6d20](https://github.com/tekulvw/mag-recomp/commit/92d6d20430e08920924af1d44d55e4c744d0e181))
+
+
+### Documentation
+
+* point the render frontend notes at main now that its branch is merged ([#493](https://github.com/tekulvw/mag-recomp/issues/493)) ([d2244d1](https://github.com/tekulvw/mag-recomp/commit/d2244d1b47834c9acd49719ab6023c233e1d3427))
+* **render:** bring the cutover design's obligations to the 2.12 stream contract ([#504](https://github.com/tekulvw/mag-recomp/issues/504)) ([e23a054](https://github.com/tekulvw/mag-recomp/commit/e23a0544d92447f64c6bd6172d70bcfb662c9b3d))
+* **render:** establish the 2.12 material flush job interface from recordings ([#503](https://github.com/tekulvw/mag-recomp/issues/503)) ([dd90014](https://github.com/tekulvw/mag-recomp/commit/dd90014b6c8a1420eed51b3e39f4831adef20276))
+* **render:** name the readers of the 2.12 flush runs' side effects ([#516](https://github.com/tekulvw/mag-recomp/issues/516)) ([10f9198](https://github.com/tekulvw/mag-recomp/commit/10f9198481935ccfc90e7da70a7eece0d9ab64fc))
+* **render:** own the frame at the render submission on retail 2.12 ([#497](https://github.com/tekulvw/mag-recomp/issues/497)) ([0ed83b4](https://github.com/tekulvw/mag-recomp/commit/0ed83b4ac47993b1ca7fafb151230d7543b5a5f6))
+
 ## [0.18.1](https://github.com/tekulvw/mag-recomp/compare/v0.18.0...v0.18.1) (2026-12-14)
 
 
