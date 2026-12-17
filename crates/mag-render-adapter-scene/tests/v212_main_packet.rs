@@ -164,6 +164,13 @@ const LIGHTING_FP: u32 = 0x2_8800;
 /// The fog producer's vertex program object and untinted fragment program file.
 const FOG_VP: u32 = 0x2_8a00;
 const FOG_FP: u32 = 0x2_8c00;
+/// The quincunx resolve's and the downsample's programs.
+const QUINCUNX_VP: u32 = 0x2_8e00;
+const QUINCUNX_FP: u32 = 0x2_8e80;
+const DOWNSAMPLE_VP: u32 = 0x2_8f00;
+const DOWNSAMPLE_FP: u32 = 0x2_8f80;
+/// The downsample record's depth plane: a local offset no table record names.
+const DOWNSAMPLE_DEPTH: u32 = 0x0280_0000;
 const GROUP12_DESCRIPTORS: u32 = 0x3_1000;
 const ENVIRONMENT: u32 = 0x3_1800;
 const DEFAULT_UNIT14: u32 = 0x3_1900;
@@ -706,6 +713,40 @@ fn build_guest() -> Guest {
     g.f32(FOG_CAMERA + 0xa24, 0.0);
     g.f32(at(slots.ftop), 1.0);
     g.floats(RENDERER + renderer::FOG_BLOCK, &fog_block());
+    // The group-15 producers' programs where 2.12 registers them: each samples unit 0. The
+    // downsample record outside the table: a depth-only Z24S8 plane of Main's size.
+    for (vertex, fragment, vp, fp) in [
+        (
+            registry.quincunx.0,
+            registry.quincunx.1,
+            QUINCUNX_VP,
+            QUINCUNX_FP,
+        ),
+        (
+            registry.downsample.0,
+            registry.downsample.1,
+            DOWNSAMPLE_VP,
+            DOWNSAMPLE_FP,
+        ),
+    ] {
+        g.u32(VP_TABLE + 12 * vertex + 4, vp);
+        g.bytes(vp, &vertex_object());
+        let fragment_bytes = producer_fragment();
+        g.u32(FP_TABLE + 16 * fragment + 4, fp);
+        g.u32(
+            FP_TABLE + 16 * fragment + 8,
+            24 + fragment_bytes.len() as u32,
+        );
+        g.u32(fp, fragment_bytes.len() as u32);
+        g.u32(fp + 8, 0x40);
+        g.u32(fp + 16, 24);
+        g.bytes(fp + 24, &fragment_bytes);
+    }
+    let mut q = surface_record(0);
+    q[8] = 0;
+    q[12] = 0;
+    q[16] = DOWNSAMPLE_DEPTH;
+    g.words(RENDERER + renderer::DOWNSAMPLE_RECORD, &q);
     g.reserve(IO_GUEST, 0x1000);
     g.bytes(
         IO_GUEST + (GROUP13_BANK & 0xf_ffff),
@@ -1205,45 +1246,34 @@ fn the_window_reads_its_generation_flag_and_colour_target() {
 
     // Role forcing off, as in every recorded run: the flag is enabled, so the walk starts with
     // the initial producers. The stencil mask and the lighting producer run, the Main pass
-    // opens, the item is prepared with its textures uploaded, and the finish runs the fog
-    // producer from the group-13 bank. With bank zero enabled its group-15 events then route to
-    // the quincunx resolve, which the builder does not run: the window declines there (packet
-    // reason 8).
+    // opens, the item is prepared with its textures uploaded, and the finish runs fog from the
+    // group-13 bank, then the quincunx resolve and the downsample: the whole window plans.
     let guest = build_guest();
     let (built, (declines, uploaded)) = build(&guest, &inputs(&map), &mut cache);
-    let decline = built.unwrap_err();
-    assert_eq!(
-        (decline.reason, decline.packet),
-        (D::Packet, Some(MainDeclineReason::UnsupportedProducerEvent))
-    );
-    assert_eq!(
-        packet_reason_code(MainDeclineReason::UnsupportedProducerEvent),
-        8
-    );
-    assert!(
-        decline.detail.contains("Group15")
-            && decline.detail.contains("in the finish routes to Quincunx"),
-        "{}",
-        decline.detail
-    );
+    let packet = built.unwrap();
+    assert_eq!(packet.builder.passes.len(), 8);
     assert!(declines.is_empty(), "{declines:?}");
     assert_eq!(uploaded, 3);
+    assert_eq!(validate_v5(&packet.builder), Ok(()));
 
     // Role forcing on keeps the flag enabled while `+0x317C` is set. The stencil mask then
     // samples the role-2 record of index 0, so its descriptor is the one written here. Role
-    // forcing stops the fog producer before its draws, and the finish's group-15 event declines
-    // as above.
+    // forcing stops the fog producer before its draws, and the quincunx resolve does nothing
+    // because the current surface is a role-2 record; the downsample still runs.
     let mut forced = build_guest();
     without_generation(&mut forced);
     forced.u32(RENDERER + renderer::SELECTION_CONTROLS + 8, 1);
-    let sampled = table_position(2, 0) as u32;
-    forced.words(
-        RENDERER + renderer::SURFACE_DESCRIPTORS + 32 * sampled,
-        &descriptor(colour_offset(sampled), 0x85, false, (W, H), 4 * W),
-    );
     let (built, _) = build(&forced, &inputs(&map), &mut cache);
-    let decline = built.unwrap_err();
-    assert!(decline.detail.contains("Quincunx"), "{decline:?}");
+    let packet = built.unwrap();
+    let producers = packet
+        .builder
+        .passes
+        .iter()
+        .filter(|p| p.draws[0].source_item & PRODUCER_IDENTITY != 0)
+        .count();
+    // The stencil mask, lighting's two draws and the downsample.
+    assert_eq!(producers, 4);
+    assert_eq!(validate_v5(&packet.builder), Ok(()));
 
     // With it clear the flag is disabled: the initial events do nothing, and the Main pass opens
     // with the predicted boundary's colour-target selector. Any selector but colour target A
@@ -1314,15 +1344,22 @@ fn plan_with_lighting(
     Result<mag_render_behavior_glue::main_packet::MainPacket, MainDecline>,
     Vec<PacketImport>,
 ) {
-    plan_cleared(guest, host, true)
+    plan_cleared(guest, host, Clear::FogAndGroupFifteen)
 }
 
-/// As [`plan_with_lighting`], with only the group-15 references cleared (`clear_fog` false), so
-/// the finish runs the fog producer.
+/// As [`plan_with_lighting`], with the references `clear` names cleared.
+/// Which producer references a planned window has cleared.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Clear {
+    Nothing,
+    GroupFifteen,
+    FogAndGroupFifteen,
+}
+
 fn plan_cleared(
     guest: &Guest,
     host: &mut dyn FnMut(&SurfaceKey) -> Result<ResolvedSurface, ResolveRefusal>,
-    clear_fog: bool,
+    clear: Clear,
 ) -> (
     Result<mag_render_behavior_glue::main_packet::MainPacket, MainDecline>,
     Vec<PacketImport>,
@@ -1332,10 +1369,12 @@ fn plan_cleared(
     let copy = HeldCopy::new(guest, budgets.copy_bytes);
     let cohort = copy_cohort(&copy, &SUBMISSION, &budgets).unwrap();
     let (_, mut record) = copy_setup(&copy, &SUBMISSION, &cohort).unwrap();
-    if clear_fog {
+    if clear == Clear::FogAndGroupFifteen {
         record.group_thirteen = 0;
     }
-    record.group_fifteen = [0; 2];
+    if clear != Clear::Nothing {
+        record.group_fifteen = [0; 2];
+    }
     let inputs = inputs(&map);
     let mut window = main_window(&copy, &cohort, &IDENTITY, record, &inputs).unwrap();
     window.setup = MainSetupSource::Decoded {
@@ -1603,7 +1642,7 @@ fn fog_with_bank_zero_enabled_draws_twice_and_validates() {
     // Bank zero enabled, the group-15 references cleared: fog's second draw targets the role-0
     // record of index 0, and samples Main's colour through an ordinary view.
     let guest = build_guest();
-    let (planned, _) = plan_cleared(&guest, &mut resolve, false);
+    let (planned, _) = plan_cleared(&guest, &mut resolve, Clear::GroupFifteen);
     let packet = planned.unwrap();
     let b = &packet.builder;
     let producers: Vec<usize> = (0..b.passes.len())
@@ -1633,7 +1672,7 @@ fn fog_declines_by_name() {
     let mut base = build_guest();
     training(&mut base);
     let decline = |guest: &Guest| {
-        let (planned, _) = plan_cleared(guest, &mut resolve, false);
+        let (planned, _) = plan_cleared(guest, &mut resolve, Clear::GroupFifteen);
         let decline = planned.unwrap_err();
         assert_eq!(decline.reason, MainDeclineReason::Producer, "{decline:?}");
         decline.detail
@@ -1679,6 +1718,60 @@ fn fog_declines_by_name() {
         "{}",
         decline.detail
     );
+}
+
+// --- Group 15 ----------------------------------------------------------------------------------
+
+#[test]
+fn the_group_fifteen_producers_switch_the_current_surface_and_validate() {
+    // The unmodified flag-enabled image with bank zero enabled, planned by `build_main_packet` to
+    // see the carried state. After fog's two draws, the quincunx resolve reads Main's colour
+    // (the role-1, index-0 record) and writes the role-2 record of index 1, which becomes the
+    // current surface; the downsample then writes the downsample record's depth from the
+    // derived alias lighting made, and makes `select(1, 2)` current again.
+    let guest = build_guest();
+    let (planned, imports) = plan_cleared(&guest, &mut resolve, Clear::Nothing);
+    let packet = planned.unwrap();
+    let b = &packet.builder;
+    assert_eq!(b.passes.len(), 8);
+    let (main, quincunx, downsample) = (&b.passes[3], &b.passes[6], &b.passes[7]);
+    for pass in [quincunx, downsample] {
+        assert_ne!(pass.draws[0].source_item & PRODUCER_IDENTITY, 0);
+    }
+
+    // The resolve: its own colour target, sampling Main's colour through unit 0.
+    assert_ne!(quincunx.colour.image, main.colour.image);
+    assert_eq!(sampled(b, 6), vec![(0, main.colour.image)]);
+    let partner = table_position(2, 1) as u32;
+    let current = packet.carried.current;
+    assert_eq!(
+        current.address,
+        RENDERER + renderer::SURFACE_TABLE + 84 * partner
+    );
+
+    // The downsample: no colour, the downsample record's depth, the alias derived for lighting.
+    assert_eq!(downsample.colour.image, u32::MAX);
+    let alias = b.depth_colour[0];
+    assert_eq!(sampled(b, 7), vec![(0, alias.target_image)]);
+    let q = imports
+        .iter()
+        .find(|i| i.image == downsample.depth.image)
+        .expect("the downsample record's depth is imported");
+    assert_eq!(q.surface, 1 + DOWNSAMPLE_DEPTH);
+    assert_eq!(validate_v5(b), Ok(()));
+
+    // Without the downsample record's plane the downsample declines by name.
+    let mut absent = |key: &SurfaceKey| {
+        if key.offset == DOWNSAMPLE_DEPTH {
+            Err(ResolveRefusal::Absent)
+        } else {
+            resolve(key)
+        }
+    };
+    let (planned, _) = plan_cleared(&guest, &mut absent, Clear::Nothing);
+    let decline = planned.unwrap_err();
+    assert_eq!(decline.reason, MainDeclineReason::Producer);
+    assert!(decline.detail.contains("downsample"), "{}", decline.detail);
 }
 
 // --- The C ABI ---------------------------------------------------------------------------------
@@ -1774,8 +1867,8 @@ fn the_c_abi_takes_the_address_map_and_counts_the_window() {
 
     // A version-3 input with local memory and two mapped I/O pages. The window reaches the
     // planner and its targets, reads its generation flag (enabled) and colour target, runs the
-    // stencil mask and the lighting producer, prepares the item, runs fog from the group-13 bank
-    // and, with bank zero enabled, declines at the finish's quincunx event (packet reason 8).
+    // stencil mask and the lighting producer, prepares the item, and runs fog from the group-13
+    // bank, the quincunx resolve and the downsample in the finish: the host gets a handle.
     let mut io = vec![IO_PAGE_UNMAPPED; 8];
     io[2] = 0x3020_0000;
     let mut input = host_input(&io);
@@ -1784,11 +1877,10 @@ fn the_c_abi_takes_the_address_map_and_counts_the_window() {
     let before = stats();
     let mut out = V212MainResult::default();
     let status = prepare(&input, &mut out);
-    assert_eq!((status, out.packet_reason), (D::Packet.code(), 8));
-    assert_eq!(
-        (out.abi_version, out.cohort_items, out.handle),
-        (V212_MAIN_ABI, 1, 0)
-    );
+    assert_eq!(status, code::PREPARED, "{out:?}");
+    assert_eq!((out.abi_version, out.cohort_items), (V212_MAIN_ABI, 1));
+    assert_ne!(out.handle, 0);
+    assert_eq!(mag_render_adapter_v212_main_release(out.handle), 1);
     let after = stats();
     assert_eq!(after.abi_version, 1);
     assert_eq!(after.struct_bytes as usize, size_of::<V212TextureStats>());
@@ -1796,6 +1888,7 @@ fn the_c_abi_takes_the_address_map_and_counts_the_window() {
     assert_eq!(after.local_maps - before.local_maps, 1);
     assert_eq!(after.io_maps - before.io_maps, 1);
     assert_eq!(after.declines, before.declines);
+    assert_eq!(mag_render_adapter_v212_main_reset_textures(), 3);
 
     // With the generation flag disabled in the guest, the same input prepares a packet: the host
     // gets a handle, and releasing it drops the packet.

@@ -94,6 +94,27 @@ steps 1-4:
 - the current surface is restored as above;
 - an omission counter increments. No pass, item or draw is added, and no depth is written.
 
+### In a packet
+
+The pass of step 12 becomes one packet pass with one producer item, by the common producer draw
+contract ([main-effects.md](main-effects.md)): the vertex program's static constant rows are written
+into the carried vertex constant bank before compilation; the shader controls use the draw's state,
+the units as carried with unit 0 holding `Dsrc` with nearest filtering, the units the program
+samples, and `Q`'s sample grid and colour format; the raster state has a depth-bias clamp of 0. Unit
+0 samples the derived image bound to `Dsrc` (the producer texture binding list, built for lighting;
+if lighting made no step for it, the downsample's first use makes one before its pass,
+[depth-as-colour.md](depth-as-colour.md)). Afterwards the current Main surface is `select(i0, 2)`
+with its jittered surface viewport, and later Main passes attach its binding.
+
+### Retail 2.12
+
+The lab-only 2.12 window runs this producer with its 2.12 programs (registry indices `(0xE, 0xE)`,
+[../retail-v2.12.md](../retail-v2.12.md), "Producer inputs"); the behaviour is assumed to be
+v1.0's. `Q`'s binding is depth-only: its depth plane is imported by its surface key, and its
+colour fields name no surface the pass uses ([../retail-v2.12.md](../retail-v2.12.md), "Main's
+targets"). A Training capture shows `Q`'s depth plane equal to the role-2 records' depth plane, and
+the group-15 banks empty with bank zero disabled, as step 1 says.
+
 ## Edge cases and errors
 
 - Missing `Q` record while bank zero is enabled and both programs exist: error.

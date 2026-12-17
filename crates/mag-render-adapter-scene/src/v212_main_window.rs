@@ -877,12 +877,13 @@ pub fn main_window<'a>(
         generation: None,
         alpha_window_tail: inputs.alpha_window_tail,
         budgets: inputs.budgets,
-        // The 2.12 window runs the lighting producer, and the fog producer with its prepared rows
-        // recovered from the group-13 setup bank (`retail-v2.12.md`, "The producers the builder
-        // runs").
+        // The 2.12 window runs the lighting producer, the fog producer with its prepared rows
+        // recovered from the group-13 setup bank, and the group-15 producers (`retail-v2.12.md`,
+        // "The producers the builder runs").
         producers: WindowProducers {
             lighting: true,
             fog: Some(FogRowSource::GroupThirteenBank),
+            group_fifteen: true,
         },
     })
 }
