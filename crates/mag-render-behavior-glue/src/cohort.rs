@@ -31,6 +31,7 @@ pub fn traversal_items(
             .zip(materials)
             .map(|(item, material)| TraversalItem {
                 mbi: item.mbi,
+                census: u32::from(item.group),
                 transform: item.transform,
                 material: *material,
             })
@@ -53,6 +54,7 @@ mod tests {
         let transform = [0u8; 112];
         TraversalItem {
             mbi,
+            census: group,
             transform: Some(transform),
             material: Some(Some(DrawSources {
                 group,
@@ -161,6 +163,7 @@ mod tests {
         let items = [CohortItem {
             shard: 0,
             source_index: 0,
+            group: 3,
             mbi: [0x30; 32],
             transform: None,
         }];

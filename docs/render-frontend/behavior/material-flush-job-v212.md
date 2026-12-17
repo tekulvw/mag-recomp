@@ -126,7 +126,9 @@ Items are visited in cohort order: ascending group, then sorted order within the
 
 **2.12:** 32-byte item records and 112-byte transforms are **established**. The list format is
 **changed** in form: four per-shard lists of 16-bit item indices, named by the input record
-("Cohort input record"). The visiting order and the group selection are **open**.
+("Cohort input record"). The item's group is **changed**: it is bits 6–3 of byte 0, not bits 7–4.
+Each shard's list is in group order, then v1.0's within-group order ("Item groups and order"). The
+visiting order across shards and the group selection are **open**.
 
 ### Command output
 
@@ -373,9 +375,47 @@ check entries 1 and 2 against the pass record and marker block the submission na
   1,528 item records of the 48 Main runs that no list read of the run names. An index *i* names the
   item record at the item base + 32 × *i*; the item base is word `+0xE4` of the run's pass record,
   as for Main. How a run finds the end of a list is not established.
+- **Groups.** Each list holds its items in ascending group, and the marker block's counts give how
+  many of each group it holds ("Item groups and order").
 - **One list set per run kind.** Depth, cascade 0, cascade 1 and Main each have their own four lists,
   8 KiB apart. Other's four lists are 160 bytes apart in a separate area. This is where v1.0's
   family and bucket have gone: the PPU resolves them into these addresses.
+
+### Item groups and order
+
+These rules come from rebuilding each Main run's four lists in full from the recordings. The first
+16 bytes of each list arrive with the job, and the run reads the rest. Every rule held in all 48
+recorded Main runs (24 Training, 24 Domination): 192 lists and 97,038 items, with no exception.
+Every index of every list was read, and every item record the run read belonged to one index.
+
+- **The group is bits 6–3 of byte 0** (byte 0 shifted right by three). Bit 7 was clear in every
+  item. v1.0 kept the group in bits 7–4, and that reading fails on 2.12. It puts groups 0 and 1
+  together, and likewise 2 and 3, and 12 and 13. Its per-group totals then miss the marker
+  block's counts in every run. The new reading matches the counts exactly. Bits 2–0 of byte 0
+  are other data, and only the order below uses them.
+- **The group is the mesh's group.** For every item, the group equals the material group of the
+  mesh its record names (mesh `+0xBC`, read by the same run;
+  [material-sources.md](material-sources.md)). This is the same relation v1.0 has between the
+  census group and the mesh group ([scene-plan.md](scene-plan.md)).
+- **A list is partitioned by group.** The first *count₀* indices of shard *k*'s list are group 0,
+  the next *count₁* are group 1, and so on, where *countᵍ* is group *g*'s count in shard *k*'s
+  part of the marker block. The groups appear in ascending order, and the counts sum to the
+  shard's total.
+- **Within a group, a list keeps v1.0's order.** Items compare by bytes 4–15 and then bytes 0–2,
+  ascending, and equal keys may appear in either order. Order by the record's raw bytes 0–15
+  fails in 869 of the 1,085 non-empty group runs, so the record's own byte order is not the key.
+  With the group taken first, this is one ascending key for the whole list: 192 of 192 lists. Group 15
+  appeared only in Domination, with seven items per run. Its items fit both this key and v1.0's
+  group-15 key, raw bytes 0–15, so the window keeps v1.0's group-15 rule.
+- **The run's reads do not show the visiting order.** The run reads item records eight at a time
+  from each shard in turn, in list order within a shard. That is a prefetch pattern and says
+  nothing about the visiting order. How the four shards are merged is still v1.0's rule: by group,
+  then by the key above. That merge is not checked against the stream here.
+
+**Evidence strength:** strong for the group field, the partition and the in-list key. All three
+were checked on every item of every recorded Main run, in both modes, and the mesh-group relation
+checks the group field independently. The cross-shard merge order is v1.0's and unconfirmed. Depth,
+Shadow and Other lists were not rebuilt.
 
 ### Command output on 2.12
 
