@@ -95,6 +95,9 @@ pub struct OwnedItem {
     pub pass: u32,
     pub kind: u32,
     pub source_item: u64,
+    /// Unresolved obligations: nonzero only for a draw-required item the caller left out
+    /// ([`PacketAssembler::omit_last_item`]).
+    pub obligations: u64,
 }
 
 impl OwnedItem {
@@ -103,9 +106,14 @@ impl OwnedItem {
             pass: self.pass,
             reserved: self.kind,
             source_item: self.source_item,
-            unresolved_obligations: 0,
+            unresolved_obligations: self.obligations,
         }
     }
+}
+
+/// A draw's source item, so the assembler can tell whether an item has a draw.
+pub trait DrawSource {
+    fn source_item(&self) -> u64;
 }
 
 /// Work the caller performs for a plan step.
@@ -191,6 +199,7 @@ impl<D> PacketAssembler<D> {
                     pass: self.current_pass(),
                     kind,
                     source_item: item as u64,
+                    obligations: 0,
                 });
                 Ok(None)
             }
@@ -199,6 +208,7 @@ impl<D> PacketAssembler<D> {
                     pass: self.current_pass(),
                     kind: ITEM_DRAW_REQUIRED,
                     source_item: item as u64,
+                    obligations: 0,
                 });
                 Ok(Some(CallerWork::Prepare { item, group }))
             }
@@ -222,6 +232,34 @@ impl<D> PacketAssembler<D> {
             .expect("an open pass exists")
             .draws
             .push(draw);
+        Ok(())
+    }
+
+    /// Leaves the last recorded item out of the packet: it must be a draw-required plan item with
+    /// no draw yet. It keeps its record, with `obligations` (nonzero) as its unresolved
+    /// obligations, so the packet admits it as a declared omission (`Desc.flags` bit 0, which the
+    /// builder sets) and the receipt counts it (`scene-plan.md`, "Omitted items").
+    pub fn omit_last_item(&mut self, obligations: u64) -> Result<(), EffectsError>
+    where
+        D: DrawSource,
+    {
+        let Some(item) = self.items.last_mut() else {
+            return Err(EffectsError::Association);
+        };
+        let drawn = self.passes.get(item.pass as usize).is_some_and(|pass| {
+            pass.draws
+                .iter()
+                .any(|d| d.source_item() == item.source_item)
+        });
+        if obligations == 0
+            || item.kind != ITEM_DRAW_REQUIRED
+            || item.source_item & PRODUCER_IDENTITY != 0
+            || item.obligations != 0
+            || drawn
+        {
+            return Err(EffectsError::Association);
+        }
+        item.obligations = obligations;
         Ok(())
     }
 
@@ -252,6 +290,7 @@ impl<D> PacketAssembler<D> {
             pass: self.current_pass(),
             kind: ITEM_DRAW_REQUIRED,
             source_item: identity,
+            obligations: 0,
         });
         identity
     }
@@ -414,6 +453,70 @@ mod tests {
                 abi.unresolved_obligations
             ),
             (0, ITEM_SOURCE_REPEATED, 1, 0)
+        );
+    }
+
+    /// A source-item draw, for `omit_last_item`.
+    struct ItemDraw(u64);
+
+    impl DrawSource for ItemDraw {
+        fn source_item(&self) -> u64 {
+            self.0
+        }
+    }
+
+    #[test]
+    fn only_an_undrawn_plan_item_can_be_omitted() {
+        let setup = SetupReferences {
+            lists_enabled: true,
+            initial: [0; 3],
+            group_thirteen: 0,
+            group_fifteen: [0; 2],
+        };
+        let items = [item(1, 0x3f80_0000), item(2, 0x4000_0000)];
+        let (steps, _) = traverse(&items, &setup, 3).unwrap();
+        let mut assembler = PacketAssembler::<ItemDraw>::new();
+        assert_eq!(
+            assembler.omit_last_item(1 << 32),
+            Err(EffectsError::Association)
+        );
+        for step in steps {
+            if let Some(CallerWork::Prepare { item, .. }) =
+                assembler.apply(step, &binding(), Some(1)).unwrap()
+            {
+                if item == 0 {
+                    assembler.add_draw(ItemDraw(0)).unwrap();
+                    // A drawn item cannot be omitted.
+                    assert_eq!(
+                        assembler.omit_last_item(1 << 32),
+                        Err(EffectsError::Association)
+                    );
+                } else {
+                    // Nor without an obligation; then once, and not twice.
+                    assert_eq!(assembler.omit_last_item(0), Err(EffectsError::Association));
+                    assert_eq!(assembler.omit_last_item(1 << 32), Ok(()));
+                    assert_eq!(
+                        assembler.omit_last_item(1 << 32),
+                        Err(EffectsError::Association)
+                    );
+                }
+            }
+        }
+        let records: Vec<_> = assembler
+            .items
+            .iter()
+            .map(|i| (i.source_item, i.kind, i.obligations))
+            .collect();
+        assert_eq!(
+            records,
+            vec![(0, ITEM_DRAW_REQUIRED, 0), (1, ITEM_DRAW_REQUIRED, 1 << 32)]
+        );
+        // A producer item is never omitted.
+        let mut producer = PacketAssembler::<ItemDraw>::new();
+        producer.add_producer_target_pass(0x2000, [None; 3], ItemDraw(PRODUCER_IDENTITY));
+        assert_eq!(
+            producer.omit_last_item(1 << 32),
+            Err(EffectsError::Association)
         );
     }
 

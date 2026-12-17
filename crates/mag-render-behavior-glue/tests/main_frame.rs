@@ -51,14 +51,14 @@ use mag_render_behavior::texture::TextureUnitRecord;
 use mag_render_behavior::transitions::BOUNDS_RANGE;
 use mag_render_behavior_glue::SnapshotMemory;
 use mag_render_behavior_glue::abi::{
-    DIMENSION_2D, DIMENSION_CUBE, OwnedBuffer, OwnedImage, OwnedSubresource, SceneBuilder,
-    packet_viewport,
+    DIMENSION_2D, DIMENSION_CUBE, OwnedBuffer, OwnedImage, OwnedProgram, OwnedSubresource,
+    SceneBuilder, packet_viewport,
 };
 use mag_render_behavior_glue::deformation::{DeformationKey, DeformationStore};
 use mag_render_behavior_glue::main_packet::{
     ItemTextureInputs, ItemTextureSources, MainBudgets, MainDecline, MainDeclineReason, MainPacket,
-    MainSetupSource, MainTargets, MainWindow, MaterialTextureBinding, TextureRequest,
-    build_main_packet,
+    MainSetupSource, MainTargets, MainWindow, MaterialTextureBinding, OBLIGATION_OMITTED_GEOMETRY,
+    OmittedItem, TextureRequest, build_main_packet,
 };
 use mag_render_behavior_glue::packet::PRODUCER_IDENTITY;
 use mag_render_behavior_glue::programs::RsxTranslator;
@@ -760,6 +760,7 @@ fn window_with<'a>(
         budgets: MainBudgets::default(),
         // The v1.0 window declines at the lighting producer.
         producers: Default::default(),
+        omit_unsupported_geometry: false,
     }
 }
 
@@ -1351,6 +1352,168 @@ fn group_thirteen_and_fifteen_events_follow_the_generation_guard() {
     let decline = plan(None).unwrap_err();
     assert_eq!(decline.reason, MainDeclineReason::Producer);
     assert!(decline.detail.contains("GenerationFlag"), "{decline}");
+}
+
+/// Builds the frame of `guest` over `cohort` (v1.0 layouts) with the omission diagnostic set as
+/// `omit`, with fresh caches.
+fn build_omitting(
+    guest: &Guest,
+    cohort: &OwnedVisibilityCohort,
+    omit: bool,
+) -> Result<MainPacket, MainDecline> {
+    let memory = SnapshotMemory(GuestSnapshot::new(BASE, &guest.0).unwrap());
+    let map = address_map();
+    let mut targets = targets;
+    let window = MainWindow {
+        omit_unsupported_geometry: omit,
+        ..window(&memory, cohort, &map, SOURCE)
+    };
+    build_main_packet(
+        &window,
+        &mut targets,
+        &mut ProgramCompiler::new(RsxTranslator, true),
+        &mut DeformationStore::new(),
+    )
+}
+
+/// What a draw puts on the GPU, resolved out of the packet's tables: its item and partition, its
+/// programs and vertex stride, and the bytes of its vertices, indices and uniform blocks.
+type ResolvedDraw = (
+    u64,
+    u64,
+    Vec<OwnedProgram>,
+    u32,
+    Vec<u8>,
+    Vec<u8>,
+    Vec<Vec<u8>>,
+);
+
+fn resolved_draws(builder: &SceneBuilder) -> Vec<ResolvedDraw> {
+    material_draws(builder)
+        .into_iter()
+        .map(|d| {
+            let pipeline = &builder.pipelines[d.pipeline as usize].record;
+            let programs = [pipeline.vertex, pipeline.fragment]
+                .into_iter()
+                .filter(|&p| p != u32::MAX)
+                .map(|p| builder.programs[p as usize].clone())
+                .collect();
+            (
+                d.source_item,
+                d.source_partition,
+                programs,
+                pipeline.stride,
+                bytes(builder, d.vertices.0).to_vec(),
+                bytes(builder, d.indices.0).to_vec(),
+                d.buffers
+                    .iter()
+                    .map(|b| bytes(builder, b.2).to_vec())
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn an_omitted_item_keeps_its_state_effects_and_declares_its_omission() {
+    // Item 1 (group 1, material 0) draws direct geometry: its mesh does not name the static
+    // source, and its material is not skinned (`material-sources.md`).
+    let mut guest = build_guest();
+    guest.u32(MESHES + 0x100 + 0x9c, 0);
+    let cohort = cohort(&SOURCE);
+
+    // Off (the default): the window declines at the item, as before.
+    let decline = build_omitting(&guest, &cohort, false).unwrap_err();
+    assert_eq!(
+        (decline.reason, decline.item),
+        (MainDeclineReason::DirectGeometry, Some(1))
+    );
+
+    // On: the item is left out and named; everything else plans, validates and draws exactly as
+    // in the frame where the item draws, because its state effects still apply.
+    let packet = build_omitting(&guest, &cohort, true).unwrap();
+    assert_eq!(
+        packet.omitted,
+        vec![OmittedItem {
+            item: 1,
+            reason: MainDeclineReason::DirectGeometry
+        }]
+    );
+    let reference = build_omitting(&build_guest(), &cohort, true).unwrap();
+    assert!(reference.omitted.is_empty());
+    assert_eq!(reference.builder.flags, 0);
+    let expected: Vec<ResolvedDraw> = resolved_draws(&reference.builder)
+        .into_iter()
+        .filter(|d| d.0 != 1)
+        .collect();
+    assert_eq!(resolved_draws(&packet.builder), expected);
+    assert_eq!(packet.carried.pipeline, reference.carried.pipeline);
+    assert_eq!(packet.carried.units, reference.carried.units);
+    assert_eq!(packet.last_group, reference.last_group);
+    assert_eq!(packet.stats, reference.stats);
+
+    // The item keeps its draw-required record, with the omission as its unresolved obligation,
+    // and the packet declares unresolved items; the validator admits it without a draw.
+    let records: Vec<_> = packet
+        .builder
+        .items
+        .iter()
+        .filter(|i| i.source_item & PRODUCER_IDENTITY == 0)
+        .map(|i| (i.source_item, i.reserved, i.unresolved_obligations))
+        .collect();
+    assert_eq!(
+        records,
+        vec![
+            (0, 0, 0),
+            (1, 0, OBLIGATION_OMITTED_GEOMETRY),
+            (2, 0, 0),
+            (3, 0, 0),
+            (4, 0, 0)
+        ]
+    );
+    assert_eq!(packet.builder.flags, 1);
+    validate(&packet.builder);
+}
+
+#[test]
+fn group_three_without_a_preparation_is_omitted_by_name() {
+    // Item 1 becomes a group-3 item with static geometry: its mesh group and its record's
+    // group say 3.
+    let mut guest = build_guest();
+    guest.u16(MESHES + 0x100 + 0xbc, 3);
+    let records: Vec<_> = ITEMS
+        .iter()
+        .enumerate()
+        .map(|(index, &(group, material))| {
+            let group = if index == 1 { 3 } else { group };
+            (item_mbi(index, group, material), transform(index, group))
+        })
+        .collect();
+    let cohort = cohort_of(&records).unwrap();
+
+    let decline = build_omitting(&guest, &cohort, false).unwrap_err();
+    assert_eq!(
+        (decline.reason, decline.item),
+        (MainDeclineReason::UnsupportedGeometry, Some(1))
+    );
+    assert!(decline.detail.contains("group 3 with Static"), "{decline}");
+
+    let packet = build_omitting(&guest, &cohort, true).unwrap();
+    assert_eq!(
+        packet.omitted,
+        vec![OmittedItem {
+            item: 1,
+            reason: MainDeclineReason::UnsupportedGeometry
+        }]
+    );
+    assert_eq!(
+        material_draws(&packet.builder)
+            .iter()
+            .map(|d| d.source_item)
+            .collect::<Vec<_>>(),
+        vec![0, 2, 3, 4]
+    );
+    validate(&packet.builder);
 }
 
 #[test]

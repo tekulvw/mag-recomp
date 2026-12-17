@@ -219,6 +219,11 @@ void print_counters_locked() noexcept {
     };
     list(codes, sizeof codes, s.packet_codes, MAG_RENDER_V212_MAIN_CODES);
     list(reasons, sizeof reasons, s.packet_reasons, MAG_RENDER_V212_MAIN_PACKET_REASONS);
+    // The omission diagnostic (MAG_RENDER_MAIN_OMIT_UNSUPPORTED_GEOMETRY=1): items left out of
+    // prepared packets, by the decline each would have caused.
+    MagRenderV212OmittedStats omitted{};
+    char omitted_reasons[256] = "";
+    (void)mag_render_adapter_v212_main_omitted(&omitted, omitted_reasons, sizeof omitted_reasons);
     std::fprintf(stderr,
                  "[mag-render-main-packet] prepared=%" PRIu64 " declined=%" PRIu64 " codes=%s reasons=%s"
                  " last=%u/%u items=%u import_reserve_refused=%" PRIu64 " released=%" PRIu64 " commits=%" PRIu64
@@ -229,7 +234,7 @@ void print_counters_locked() noexcept {
                  "/%" PRIu64 "/%" PRIu64 "/%" PRIu64 " boundary=%" PRIu64 "/%" PRIu64 "/%d"
                  " boundary_compare=%" PRIu64 "/%" PRIu64 "/%" PRIu64 " predictions=%" PRIu64 "/%" PRIu64
                  " inherited=%" PRIu64 "/%" PRIu64 " arrival=%" PRIu64 "/%" PRIu64 "/%" PRIu64 "/%" PRIu64
-                 "/%" PRIu64 "/%" PRIu64 "/%d abi5=%" PRIu64 "\n",
+                 "/%" PRIu64 "/%" PRIu64 "/%d abi5=%" PRIu64 " omit=%u/%" PRIu64 "/%" PRIu64 " omitted=%s\n",
                  s.packets_prepared, s.packets_declined, codes, reasons, s.last_packet_code, s.last_packet_reason,
                  s.last_cohort_items, s.import_reserve_refused, s.packets_released, s.commits, s.commit_refused,
                  s.commit_indeterminate, s.commit_failed, s.commit_lost, s.last_commit_status, s.sort_confirmed,
@@ -240,7 +245,8 @@ void print_counters_locked() noexcept {
                  s.last_snapshot_status, s.boundary_same, s.boundary_changed, s.boundary_unreadable,
                  s.predictions_given, s.predictions_missing, s.inherited_mismatch, s.inherited_unreadable,
                  s.arrival_armed, s.arrival_arm_refused, s.arrival_taken, s.arrival_take_refused, s.arrival_unarmed,
-                 s.arrival_disarmed, s.last_arrival_status, s.commits_abi5);
+                 s.arrival_disarmed, s.last_arrival_status, s.commits_abi5, omitted.enabled, omitted.packets,
+                 omitted.items, omitted_reasons);
     // Surface declines by reason (mag_render_v212_main.h), as code:count.
     uint64_t surfaces[MAG_RENDER_V212_SURFACE_REASONS + 1] = {};
     const uint32_t known = mag_render_adapter_v212_main_surface_declines(surfaces + 1, MAG_RENDER_V212_SURFACE_REASONS);

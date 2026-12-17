@@ -91,6 +91,7 @@ optional descriptor selection (resident object, fallback, producer, or producer 
 | current-attribute-6 default | on (only matters with reduced fidelity) | see "Attribute 6" |
 | relax depth-equal | off | with reduced fidelity on, a depth comparison of equal becomes less-or-equal |
 | gamma-off unit mask | 0 | diagnostic: clears the gamma mask of the named units |
+| omit unsupported geometry | off | lab diagnostic: an item whose geometry the preparer cannot produce is left out instead of failing the plan ("Omitted items" below); the packet then draws an incomplete Main |
 | vertex packing | deferred, up to 4 threads | must produce a byte-identical packet to serial packing |
 
 All non-default settings are explicit opt-in diagnostics or experiments and must be visible in
@@ -153,7 +154,8 @@ count it, and continue. Nothing is committed.
    (`Association`).
 5. Open a pass if none is open, with the current viewport.
 6. Record the item: Repeated and UpdateOnly add a no-draw record with that reason; other routes add
-   an item record with zero unresolved obligations.
+   an item record with zero unresolved obligations (an omitted item gets one later: "Omitted
+   items").
 7. By route:
    - Repeated: count; skip step 8 (nothing is committed).
    - UpdateOnly: the material value state observes the item (binding identity update only); count.
@@ -213,6 +215,38 @@ effects do not implement fails the plan with `Producer(event)`.
    obligations (`Source("effective raster state")`). With reduced fidelity and relax-depth-equal on,
    an enabled depth test with comparison *equal* becomes *less-or-equal*.
 10. For each geometry draw, in partition order: section 8.
+
+#### Omitted items
+
+With the *omit unsupported geometry* policy on (off by default), an item whose geometry the
+preparer cannot produce is left out of the packet instead of failing the plan. "Cannot produce"
+is decided from the item's group and geometry source alone, before any of its partitions is read:
+direct geometry (`DirectGeometry`), and a group and source without a preparation in the packet
+path (`UnsupportedGeometry`; for example group 3 with static geometry while the packet has no
+group-3 wind). A refusal of a preparation that exists (`DeformationRefused`), a geometry stream
+that does not decode, and every other failure still fail the plan.
+
+The rule for state: **an omitted item changes the carried state exactly as a drawn item does.**
+The guest's own stream sets the item's state whether or not this packet draws its triangles, and
+the items after it inherit that state. So steps 2 to 5 run for an omitted item unchanged: its
+material values are composed (the binding identity it leaves behind decides the next item's
+binding action), the primary material state and its ordinary texture bindings apply when the
+binding changed, its producer texture bindings apply, and a known attribute-6 value becomes the
+carried value. A failure in any of them fails the plan, as for a drawn item. The items after it
+then plan with exactly the state they would have if it were drawn; in particular a following item
+with the same binding (action unchanged) samples the units this item bound, as in the guest.
+
+Nothing that exists only for the item's own draws is made: steps 6 to 10 do not run. Its sampled
+units are not checked, no shader controls, raster state, programs or vertex inputs are built, its
+partitions are not read, it is not deformed and the shared deformation store holds nothing for
+it. No pipeline, buffer, view or sampler of the packet comes from it; the images its texture
+bindings attached stay, as a drawn item's do.
+
+The item keeps its draw-required record, with the unresolved obligation `1 << 32` (geometry not
+produced) and no draw, and the packet sets `Desc.flags` bit 0, so admission accepts it as a
+declared omission and the receipt counts it among `omitted_items`. The plan reports the omitted
+items with the decline each would have caused. The statistics are unchanged: the item still
+counts as prepared.
 
 Coverage gaps (only consulted under "try source"):
 

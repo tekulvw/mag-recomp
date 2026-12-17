@@ -45,7 +45,7 @@ use mag_render_behavior_glue::abi::SceneBuilder;
 use mag_render_behavior_glue::deformation::DeformationStore;
 use mag_render_behavior_glue::main_packet::{
     FogRowSource, MainBudgets, MainDeclineReason, MainSetupSource, MainTargets, MainWindow,
-    WindowProducers, build_main_packet,
+    OmittedItem, WindowProducers, build_main_packet,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -830,6 +830,10 @@ pub struct V212FrameInputs<'a> {
     pub target_index: u32,
     pub alpha_window_tail: [u32; 3],
     pub budgets: MainBudgets,
+    /// Lab diagnostic, off by default: leave items whose geometry the builder cannot produce out
+    /// of the packet instead of declining (`MainWindow::omit_unsupported_geometry`). The host
+    /// sets it from `MAG_RENDER_MAIN_OMIT_UNSUPPORTED_GEOMETRY=1`.
+    pub omit_unsupported_geometry: bool,
 }
 
 /// The Main window over `copy` with the decoded `setup`, or the first input that is not
@@ -885,6 +889,7 @@ pub fn main_window<'a>(
             fog: Some(FogRowSource::GroupThirteenBank),
             group_fifteen: true,
         },
+        omit_unsupported_geometry: inputs.omit_unsupported_geometry,
     })
 }
 
@@ -966,6 +971,8 @@ pub struct V212MainPacket {
     pub generations: Vec<u64>,
     pub items: usize,
     pub draws: u32,
+    /// Items left out under [`V212FrameInputs::omit_unsupported_geometry`], in plan order.
+    pub omitted: Vec<OmittedItem>,
     pub copied_bytes: u64,
     /// The setup the packet was planned with, including the end-of-Main references a 2.12
     /// terminal would have to call (`V212MainSetup::terminal_targets`).
@@ -984,6 +991,7 @@ impl fmt::Debug for V212MainPacket {
             .field("generations", &self.generations)
             .field("items", &self.items)
             .field("draws", &self.draws)
+            .field("omitted", &self.omitted.len())
             .field("copied_bytes", &self.copied_bytes)
             .field("setup", &self.setup)
             .finish_non_exhaustive()
@@ -1055,6 +1063,7 @@ pub fn build_v212_main<T: ProgramTranslator>(
         check_imports(&packet.builder, &imports)?;
         Ok(V212MainPacket {
             draws: packet.stats.draws,
+            omitted: packet.omitted,
             builder: packet.builder,
             imports,
             generations,

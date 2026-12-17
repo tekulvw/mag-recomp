@@ -175,6 +175,12 @@ pub struct OwnedDraw {
     pub textures: Vec<(u32, u32, u32, u32, u32)>,
 }
 
+impl crate::packet::DrawSource for OwnedDraw {
+    fn source_item(&self) -> u64 {
+        self.source_item
+    }
+}
+
 /// An owned pass with its per-pass viewport and stencil records (packet v2/v3).
 #[derive(Clone)]
 pub struct OwnedPassRecord {
@@ -434,13 +440,18 @@ impl SceneBuilder {
             pass,
             kind,
             source_item,
+            obligations,
         } in assembled.items
         {
+            // A declared omission needs the packet's unresolved-items flag.
+            if obligations != 0 {
+                self.flags |= 1;
+            }
             self.items.push(Item {
                 pass: base + pass,
                 reserved: kind,
                 source_item,
-                unresolved_obligations: 0,
+                unresolved_obligations: obligations,
             });
         }
         Ok(())
