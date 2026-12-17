@@ -340,6 +340,23 @@ class NormaliserTests(unittest.TestCase):
                 'dom/mag_new_final/mag_new_final-Valor','esc/mag_cosmodrome_final/x','sab/Cosmodrome/mode0-attack1-defend2'):
             with self.subTest(label=label),self.assertRaises(ValueError):census.parse_row(label)
 
+    def test_every_pc_map_alias_parses(self):
+        rows={'cosmodrome':('sabotage','mode0-attack1-defend2','mag_cosmodrome_final'),
+              'kennicott':('sabotage','mode0-attack2-defend0','mag_kennicott_final'),
+              'remote_comms':('sabotage','mode0-attack0-defend1','mag_remote_comms_final'),
+              'voz':('acquisition','mode1-attack0-defend2','mag_voz_final'),
+              'subpen':('acquisition','mode1-attack1-defend0','mag_alaska_subpen_final'),
+              'panama':('acquisition','mode1-attack0-defend1','mag_panama_military_base_final'),
+              'baku':('domination','mag_baku_final-Raven','mag_baku_final'),
+              'canal':('domination','mag_canal_final-Valor','mag_canal_final'),
+              'unalaska':('domination','mag_unalaska_final-SVER','mag_unalaska_final')}
+        short={'sabotage':'sab','acquisition':'acq','domination':'dom'}
+        for alias,(mode,profile,full) in rows.items():
+            with self.subTest(alias=alias):
+                row=census.parse_row(f'{mode}/{alias}/{profile}')
+                self.assertEqual((row['map'],row['mode']),(full,short[mode]))
+                self.assertEqual(row,census.parse_row(f'{short[mode]}/{full}/{profile}'))
+
     def test_allocation_order_needs_a_contiguous_pool(self):
         with tempfile.TemporaryDirectory() as td:
             label='sab/mag_kennicott_final/mode0-attack2-defend0'
