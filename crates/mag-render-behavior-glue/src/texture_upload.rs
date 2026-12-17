@@ -19,7 +19,9 @@
 //!   the renderer, not in guest memory. Every refusal is a named [`TextureUploadDecline`].
 
 use crate::abi::{DIMENSION_2D, DIMENSION_CUBE, OwnedImage, OwnedSubresource, SceneBuilder};
-use crate::main_packet::{ItemTextureInputs, ItemTextureSources, MainTargets, TextureRequest};
+use crate::main_packet::{
+    DepthPlaneRequest, ItemTextureInputs, ItemTextureSources, MainTargets, TextureRequest,
+};
 use mag_render_adapter_core::fast_hash::FastHasher;
 use mag_render_behavior::effects::SurfaceBinding;
 use mag_render_behavior::guest::GuestMemory;
@@ -524,6 +526,14 @@ impl<T: MainTargets + RenderTargetAliases> MainTargets for UploadedTextures<'_, 
         inputs: &ItemTextureInputs<'_>,
     ) -> Option<Result<ItemTextureSources, String>> {
         self.inner.item_textures(inputs)
+    }
+
+    fn depth_plane_image(
+        &mut self,
+        builder: &mut SceneBuilder,
+        request: &DepthPlaneRequest,
+    ) -> Option<u32> {
+        self.inner.depth_plane_image(builder, request)
     }
 
     fn texture_image(

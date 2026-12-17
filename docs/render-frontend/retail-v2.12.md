@@ -1375,6 +1375,20 @@ is at `renderer + 0x2C10 + 84·position`. A table anywhere else declines (`Table
   allocation was made, the window declines (`Imports`, surface reason `Uninitialised`) rather than
   have the reservation refuse it.
 
+### Producer depth planes
+
+A producer texture classified as depth ([behavior/main-producer-inputs.md](behavior/main-producer-inputs.md),
+"Producer texture bindings") is sampled through a colour image derived from a depth plane. When no
+bound record owns the plane (the shadow map lighting's unit 1 names, at `PARAMS+0x1530`, or the
+downsample depth record at renderer `+0x2BAC`, neither in the surface table), the targets import it
+by its own depth key (`V212Surfaces::depth_plane_key`): kind depth, the descriptor's location,
+offset and pitch, guest format 2 (Z24S8) and the descriptor's size. The host resolves it as any
+depth key, at that size and then at that size grown to the canvas. The allocation must be a depth
+image at least that large; one key gives one packet image per window. A depth-colour step that
+reads an import requires its depth plane, so the window declines `Imports` (`Uninitialised`) when
+that plane has not been cleared since its allocation. Refusals are the surface reasons below,
+counted in `[mag-render-main-surfaces]`.
+
 ### Textures
 
 - **Render-target textures** import. A descriptor that names a render target of the table, by

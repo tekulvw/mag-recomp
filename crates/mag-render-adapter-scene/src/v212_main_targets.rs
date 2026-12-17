@@ -36,7 +36,8 @@ use mag_render_behavior::producers::RendererObject;
 use mag_render_behavior::surfaces::{Location, SelectedSurface, SurfaceRecord, associate_colour};
 use mag_render_behavior_glue::abi::{OwnedImage, SceneBuilder};
 use mag_render_behavior_glue::main_packet::{
-    ItemTextureInputs, ItemTextureSources, MainTargets, MaterialTextureBinding, TextureRequest,
+    DepthPlaneRequest, ItemTextureInputs, ItemTextureSources, MainTargets, MaterialTextureBinding,
+    TextureRequest,
 };
 use mag_render_behavior_glue::packet::LOAD_LOAD;
 use std::fmt;
@@ -621,6 +622,28 @@ impl<'r> V212Surfaces<'r> {
         }
     }
 
+    /// The key of the depth plane a producer texture names (`depth_plane_image`): a Z24S8 plane
+    /// at the descriptor's location, offset and pitch, at least the descriptor's size.
+    pub fn depth_plane_key(request: &DepthPlaneRequest) -> Result<SurfaceKey, SurfaceDecline> {
+        let plane = &request.plane;
+        if !(1..=16384).contains(&plane.width) || !(1..=16384).contains(&plane.height) {
+            return Err(refuse(SurfaceDeclineReason::Size, request.address, None));
+        }
+        Ok(SurfaceKey {
+            kind: KIND_DEPTH,
+            location: match plane.location {
+                Location::Local => LOCATION_LOCAL,
+                Location::Main => LOCATION_MAIN,
+            },
+            offset: plane.offset,
+            pitch: plane.pitch,
+            format: 2,
+            width: plane.width,
+            height: plane.height,
+            aa_grid: 0,
+        })
+    }
+
     /// The planes `image` is loaded or sampled through in `builder`.
     fn used_planes(builder: &SceneBuilder, image: u32) -> u32 {
         let mut planes = 0;
@@ -635,6 +658,15 @@ impl<'r> V212Surfaces<'r> {
             if pass.stencil.image == image && pass.stencil.load == 1 {
                 planes |= PLANE_STENCIL;
             }
+        }
+        // A depth-colour step reads its source's depth plane (`depth-as-colour.md`, "The packet
+        // step"), so the host must certify it.
+        if builder
+            .depth_colour
+            .iter()
+            .any(|step| step.source_image == image)
+        {
+            planes |= PLANE_DEPTH;
         }
         if builder.views.iter().any(|(view, _)| view.image == image) {
             let depth = builder
@@ -769,6 +801,39 @@ impl MainTargets for V212Surfaces<'_> {
             }
             if (found.width, found.height) != (key.width, key.height) {
                 return Err(refuse(R::SizeMismatch, address, Some(key)));
+            }
+            Ok((key, found))
+        });
+        match resolved {
+            Ok((key, found)) => Some(self.image(builder, request.address, key, found)),
+            Err(decline) => {
+                self.note(decline);
+                None
+            }
+        }
+    }
+
+    /// Imports the depth plane by its surface key (`retail-v2.12.md`, "Surface identities"), as
+    /// any record's depth plane: the shadow map lighting's unit 1 names is not in the surface
+    /// table. The allocation must be a depth image of at least the plane's size; Z24S8 needs a
+    /// stencil-capable host format only when a pass uses the stencil, which no derivation does.
+    fn depth_plane_image(
+        &mut self,
+        builder: &mut SceneBuilder,
+        request: &DepthPlaneRequest,
+    ) -> Option<u32> {
+        use SurfaceDeclineReason as R;
+        if self.resolver.is_none() {
+            self.note(refuse(R::NoResolver, request.address, None));
+            return None;
+        }
+        let resolved = Self::depth_plane_key(request).and_then(|key| {
+            let found = self.resolve(key, request.address)?;
+            if !depth_packet_format(found.format) {
+                return Err(refuse(R::FormatMismatch, request.address, Some(key)));
+            }
+            if found.width < key.width || found.height < key.height {
+                return Err(refuse(R::SizeMismatch, request.address, Some(key)));
             }
             Ok((key, found))
         });
