@@ -50,7 +50,9 @@ These behaviours are used here but specified elsewhere or not yet specified:
 A header (`source_invocation`, `execution_update`, `pass_occurrence`) and an ordered list of
 items. Each item has:
 
-- `mbi`: a 32-byte item record. Bits 7..4 of byte 0 are the item's *census group*. Bytes 12..15
+- `mbi`: a 32-byte item record. Bits 7..4 of byte 0 are the item's *census group* (retail 2.12:
+  bits 6..3, which the cohort carries with the item;
+  [material-flush-job-v212.md](material-flush-job-v212.md#item-groups-and-order)). Bytes 12..15
   are a big-endian mesh index; the item's *mesh key* is `index * 16` modulo 2^32.
 - `transform`: an optional 112-byte transform record. Bytes 0..31 are eight big-endian `f32`
   words used for repeat detection. Byte 111 equal to 1 disables repeat detection for this item.

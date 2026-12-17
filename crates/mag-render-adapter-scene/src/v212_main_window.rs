@@ -106,6 +106,10 @@ pub mod layout {
     pub const PASS_CAMERA: u32 = PASS.camera;
     /// Bytes of an item record and of a transform.
     pub const ITEM_BYTES: u32 = 32;
+    /// The item's census group is byte 0 shifted right by this (v1.0: 4). The group's counts in
+    /// the marker block partition each shard list in order, and the shard is ordered by group,
+    /// then bytes 4–15, then bytes 0–2 (48 of 48 recorded Main runs, 97,038 items).
+    pub const ITEM_GROUP_SHIFT: u32 = 3;
     pub const TRANSFORM_BYTES: u32 = 112;
     /// Main's setup sources (`setup::v212`): the user block's first bytes, and the pass
     /// record's table of setup-bank references.
@@ -507,6 +511,14 @@ pub fn transform_slot(item: &[u8; 32], camera: u32) -> Option<u32> {
     Some(u32::from(half(item, 0x1C) & 0x7FFF) + earlier)
 }
 
+/// An item's census group on 2.12: bits 6–3 of the item record's byte 0 (v1.0: bits 7–4). Bit 7
+/// was clear in every recorded item, so a value above 15 is refused as a population error.
+/// Evidence: `docs/render-frontend/behavior/material-flush-job-v212.md`, "Item groups and
+/// order".
+pub fn item_group(item: &[u8; 32]) -> u8 {
+    item[0] >> L::ITEM_GROUP_SHIFT
+}
+
 /// Copies the cohort of one Main run, from its root input onward, into `copy`. See the module
 /// documentation and [`layout`].
 pub fn copy_cohort(
@@ -713,11 +725,31 @@ pub fn copy_cohort(
                 }
                 None => None,
             };
+            let group = item_group(&mbi);
             builder
-                .push(shard as u8, index, mbi, transform)
-                .map_err(|error| V212MainDecline {
-                    item: Some(ordinal),
-                    ..cohort_error(error)
+                .push_grouped(shard as u8, index, group, mbi, transform)
+                .map_err(|error| {
+                    let detail = match error {
+                        CohortError::GroupPopulation if group > 15 => {
+                            format!("{error:?}: byte 0 {:#04x} has bit 7 set", mbi[0])
+                        }
+                        CohortError::GroupPopulation => format!(
+                            "{error:?}: group {group} (byte 0 {:#04x}) in shard {shard} \
+                             exceeds the marker block's count {}",
+                            mbi[0],
+                            group_counts[shard][usize::from(group)]
+                        ),
+                        CohortError::UnsortedShard => format!(
+                            "{error:?}: group {group} (byte 0 {:#04x}) in shard {shard} \
+                             at list position {i}",
+                            mbi[0]
+                        ),
+                        error => format!("{error:?}"),
+                    };
+                    V212MainDecline {
+                        item: Some(ordinal),
+                        ..V212MainDecline::new(D::Cohort, detail)
+                    }
                 })?;
             ordinal += 1;
         }

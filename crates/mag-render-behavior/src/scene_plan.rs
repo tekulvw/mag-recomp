@@ -155,6 +155,9 @@ pub struct DrawSources {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TraversalItem {
     pub mbi: [u8; 32],
+    /// The item's census group, as the cohort carries it: on v1.0 bits 7–4 of `mbi` byte 0, on
+    /// retail 2.12 bits 6–3 (`material-flush-job-v212.md`, "Item groups and order").
+    pub census: u32,
     pub transform: Option<[u8; 112]>,
     /// `None` is a refused material entry; `Some(None)` has no draw sources.
     pub material: Option<Option<DrawSources>>,
@@ -162,7 +165,7 @@ pub struct TraversalItem {
 
 impl TraversalItem {
     pub fn census_group(&self) -> u32 {
-        (self.mbi[0] >> 4) as u32
+        self.census
     }
 
     pub fn mesh_key(&self) -> u32 {
@@ -1006,6 +1009,7 @@ mod tests {
         mbi[15] = 1;
         TraversalItem {
             mbi,
+            census,
             transform: Some(t),
             material: Some(Some(DrawSources {
                 group,

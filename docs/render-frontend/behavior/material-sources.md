@@ -25,7 +25,7 @@ All fields are big-endian.
 
 | Field | Meaning |
 | --- | --- |
-| byte `+0x00` bits 7–4 | census group (must match the mesh group; [scene-plan.md](scene-plan.md)) |
+| byte `+0x00` bits 7–4 | census group (must match the mesh group; [scene-plan.md](scene-plan.md)). Retail 2.12 keeps it in bits 6–3 ([material-flush-job-v212.md](material-flush-job-v212.md#item-groups-and-order)) |
 | byte `+0x04` | technique selector byte `S` |
 | bytes `+0x06..+0x08` | primary material address, bits 31–8 (bits 7–0 are zero) |
 | `u32 +0x0C` | mesh index `I` |

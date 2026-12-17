@@ -2419,6 +2419,7 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
                     item,
                     ordinal,
                     group,
+                    census: cohort_item.group,
                     source,
                     mbi: &mbi,
                     transform: &transform,
@@ -2700,7 +2701,7 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
                 let colour_frequency = be(&d.source.mesh, 0x34) & 0xffff;
                 let instance_location = be(transform, 0x60);
                 admit_group_zero(&GroupZeroAdmission {
-                    draw_batch_byte0: mbi[0],
+                    draw_batch_byte0: admission_byte0(d.census, mbi),
                     pass_control: self.pass.control(),
                     pass_mode: self.pass.mode(),
                     pass_workers: self.pass.workers(),
@@ -2770,7 +2771,7 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
                 // `noninstanced-deformation.md`.
                 admit_noninstanced(&DeformationAdmission {
                     mesh_group: d.group as u16,
-                    draw_batch_byte0: mbi[0],
+                    draw_batch_byte0: admission_byte0(d.census, mbi),
                     pass_address: self.window.pass,
                     draw_batch_byte18: mbi[0x18],
                     draw_batch_byte1b: mbi[0x1b],
@@ -2803,7 +2804,7 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
                 let configuration = streams.slot(slot::CONFIGURATION).or_decline(R::Geometry)?;
                 let location = admit_skinning(&SkinningAdmission {
                     mesh_group: d.group as u16,
-                    draw_batch_byte0: mbi[0],
+                    draw_batch_byte0: admission_byte0(d.census, mbi),
                     mesh_flags: be(&d.source.mesh, 0x9c),
                     object_byte_6f: transform[0x6f],
                     material_flags,
@@ -2857,11 +2858,21 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
     }
 }
 
+/// Byte 0 of the item record as the deformation admissions read it: the batch group in its high
+/// nibble. On v1.0 that is the record's own byte 0. Retail 2.12 keeps the group in bits 6–3
+/// (`material-flush-job-v212.md`, "Item groups and order"), so the cohort's carried group goes in
+/// the high nibble, over the record's low nibble.
+fn admission_byte0(census: u8, mbi: &[u8; 32]) -> u8 {
+    (census << 4) | (mbi[0] & 0x0f)
+}
+
 /// One partition's inputs.
 struct PartitionDraw<'a> {
     item: usize,
     ordinal: usize,
     group: u32,
+    /// The cohort item's census group, as the cohort carries it.
+    census: u8,
     source: &'a ItemSources,
     mbi: &'a [u8; 32],
     transform: &'a [u8; TRANSFORM_BYTES],

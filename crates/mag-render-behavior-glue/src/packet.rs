@@ -336,6 +336,7 @@ mod tests {
         transform[..4].copy_from_slice(&first.to_be_bytes());
         TraversalItem {
             mbi,
+            census: group,
             transform: Some(transform),
             material: Some(Some(DrawSources {
                 group,
