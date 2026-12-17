@@ -192,6 +192,11 @@ repeated joins. It then writes one `mag_v212_pool_census_bindings` file per labe
 - `supply_placement` on supply-point rows, when the row's map has `supply_placements` in `--expected`: the
   nearest authored placement's token and order, its distance from `decoded.position`, and the runner-up's
   distance.
+- `raw_fields` on a row lists decoded fields taken from its private raw body (`prefix_hex`). A snapshot from an
+  observer that predates a field still carries the field's bytes when its family was in raw mode, so the
+  normaliser decodes every profile field that the observer did not write itself. Examples are spawn `active`
+  and `team`, and positions. The observer's own value wins when both exist, and a differing raw value is
+  listed in `raw_mismatch`. The `enabled` name used by older observers is read as `fsp_enabled`.
 - `superseded`: a settled snapshot is left out when the next settled snapshot of the same process (same
   directory, next by sequence, same label) holds a strict superset of its objective, spawn, supply and
   emplacement rows. Such a snapshot caught a pause in a map load. It is listed with the snapshot that replaced

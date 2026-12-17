@@ -53,6 +53,9 @@ Further fields:
 - `superseded`: settled snapshots that caught a pause in a map load. The next settled snapshot of the same
   process and label held a strict superset of their objective, spawn, supply and emplacement rows. They are
   left out of the tables and listed with the snapshot that replaced them.
+- Per row, `raw_fields`: decoded fields taken from the private raw element body because the observer that
+  wrote the snapshot predates them (for example spawn `active`/`team` from family 39 bodies). The observer's
+  own decoded value wins when both exist; a differing raw value is listed in `raw_mismatch`.
 - `--trigger timed` writes one document per label and timed offset (`<label>.t<offset_ms>.bindings.json`,
   with a top-level `offset_ms`); it selects the timed snapshots taken after each settled one (`offset_ms`).
 - Per family, `kind` for known families, and `allocation`. The 2.12 entity manager gives an element
@@ -69,6 +72,9 @@ from pathlib import Path
 import re
 import struct
 import sys
+if __package__ in (None,''):
+    sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from tools.v212_pool_census_profile import ALL as _ALL_FAMILIES, FIELDS as _PROFILE_FIELDS
 
 FORMAT='mag_v212_pool_census'
 ELF_SHA256='705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3'
@@ -156,6 +162,12 @@ def load_snapshot(path):
                                                       for k,v in fields.items()):
                     raise ValueError(f'family {t} slot {slot} has malformed decoded fields')
                 details[slot]=dict(fields)
+                # Builds before the spawn-flag fix called the +125 byte `enabled`.
+                if t==39 and 'enabled' in details[slot]:
+                    details[slot].setdefault('fsp_enabled',details[slot].pop('enabled'))
+                prefix=row.get('prefix_hex')
+                if isinstance(prefix,str) and prefix:
+                    _raw_fields(t,bytes.fromhex(prefix),details[slot])
                 hits=row.get('triggers')
                 if hits is not None:
                     if not isinstance(hits,list):raise ValueError(f'family {t} slot {slot} has malformed trigger hits')
@@ -222,6 +234,23 @@ def nearest_placement(decoded,placements):
     distance,best=ranked[0]
     return dict(token=best.get('token'),authored_order=best.get('authored_order'),distance_m=round(distance,4),
                 next_distance_m=round(ranked[1][0],4) if len(ranked)>1 else None)
+
+
+def _raw_fields(t,body,details):
+    """Decode the profile's fields for family `t` from a raw element body (private raw mode).
+
+    Builds older than a field's addition recorded only raw bytes for it. A field absent from the observer's
+    decoded set is taken from the body (listed in `__raw`); where both exist the decoded value is kept and a
+    differing raw value is listed in `__raw_mismatch`."""
+    taken,mismatch=[],[]
+    for family,name,offset,width,_ in _PROFILE_FIELDS:
+        if family not in (t,_ALL_FAMILIES) or offset+width>len(body):continue
+        value=int.from_bytes(body[offset:offset+width],'big')
+        if name not in details:
+            details[name]=value;taken.append(name)
+        elif details[name]!=value:mismatch.append(dict(field=name,decoded=details[name],raw=value))
+    if taken:details['__raw']=taken
+    if mismatch:details['__raw_mismatch']=mismatch
 
 
 def handle_index(families):
@@ -321,6 +350,10 @@ def _with_ordinals(t,rows,observations=None):
             row['decoded']=decoded
             if not same:row['decoded_observations']=[dict(file=o['file'],decoded=o['decoded']) for o in seen]
             row['handle_observations']=handles
+            raw=sorted({n for o in seen for n in o['raw']})
+            if raw:row['raw_fields']=[n[:-len('_handle')] if n.endswith('_handle') else n for n in raw]
+            mismatches=[dict(file=o['file'],**m) for o in seen for m in o['raw_mismatch']]
+            if mismatches:row['raw_mismatch']=mismatches
         out.append(row)
     return out
 
@@ -417,7 +450,8 @@ def normalise(paths,families=DEFAULT_FAMILIES,trigger='settled',expected=None,tr
                 for slot,d in details.items():
                     if d:
                         decoded,handle=observed(t,slot,d,index,bodies,name_offset)
-                        v['observations'].setdefault(slot,[]).append(dict(file=name(path),decoded=decoded,handle=handle))
+                        v['observations'].setdefault(slot,[]).append(dict(file=name(path),decoded=decoded,handle=handle,
+                            raw=d.get('__raw',[]),raw_mismatch=d.get('__raw_mismatch',[])))
             if not variants:continue
             consistent=len(variants)==1
             doc['families'][str(t)]=dict(family=t,kind=FAMILY_KINDS.get(t),consistent=consistent,

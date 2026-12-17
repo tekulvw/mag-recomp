@@ -366,6 +366,25 @@ class NormaliserTests(unittest.TestCase):
             _,_,fams=census.load_snapshot(self.write(td,'bad.json',bad))
             self.assertEqual(fams[1][1],'object ID does not encode type and slot')
 
+    def test_raw_bodies_fill_fields_older_builds_did_not_decode(self):
+        label='sab/mag_cosmodrome_final/mode0-attack0-defend2'
+        with tempfile.TemporaryDirectory() as td:
+            snap=synthetic_snapshot(1,label,{0:0xa0,1:0xa1},type_=39)
+            body=bytearray(160);body[124]=1;body[125]=0;body[128:132]=(1).to_bytes(4,'big');body[132:136]=(5).to_bytes(4,'big')
+            for row in snap['families'][0]['rows']:
+                row['fields']=dict(enabled=0,spawn_type=5 if row['slot']==0 else 7)
+                row['prefix_hex']=body.hex()
+            doc=census.normalise([self.write(td,'pool-census-001.json',snap)],families=(39,))[label]
+            first,second=doc['families']['39']['rows']
+            self.assertEqual({k:first['decoded'][k] for k in ('active','team','spawn_type','fsp_enabled')},
+                dict(active=1,team=1,spawn_type=5,fsp_enabled=0))
+            self.assertNotIn('enabled',first['decoded'])
+            self.assertIn('active',first['raw_fields'])
+            self.assertNotIn('raw_mismatch',first)
+            # The observer's decoded value wins; the differing raw value is flagged.
+            self.assertEqual(second['decoded']['spawn_type'],7)
+            self.assertEqual(second['raw_mismatch'],[dict(file='pool-census-001.json',field='spawn_type',decoded=7,raw=5)])
+
     def test_partial_settled_snapshots_are_superseded(self):
         with tempfile.TemporaryDirectory() as td:
             run=Path(td)/'run';run.mkdir();other=Path(td)/'other';other.mkdir()
