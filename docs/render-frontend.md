@@ -324,9 +324,13 @@ source's depth aspect with a nearest, non-comparison sampler), with programs aut
 queries never see it. Metal and Vulkan run it; D3D12 refuses a packet with steps (-2) before any
 queue effect. `mag_render_native_depth_colour_probe`, called by the Metal and Vulkan compat
 fixtures (`scene_main.mm`, `vulkan_main.c` in `draw` mode), checks every derived texel of six
-cleared depths with a drawn quadrant on a real GPU; CI only compiles those fixtures. The Main
-planner does not plan steps yet ([render-frontend/retail-v2.12.md](render-frontend/retail-v2.12.md),
-"What lighting still needs").
+cleared depths with a drawn quadrant on a real GPU; CI only compiles those fixtures. Encoding 3,
+the colour snapshot ([render-frontend/behavior/colour-snapshot.md](render-frontend/behavior/colour-snapshot.md)),
+copies a colour image a shader reads as floats into a fresh image of its format, for a draw that
+samples the surface it writes; an imported source's requirement must include the colour plane,
+and the probe repeats its six cases with a snapshot of the derived image read back instead. The 2.12
+Main planner plans the depth-colour steps lighting needs
+([render-frontend/retail-v2.12.md](render-frontend/retail-v2.12.md), "Lighting on 2.12").
 
 The backends:
 - **Metal** counts each range in a per-pass visibility result buffer, in counting mode.

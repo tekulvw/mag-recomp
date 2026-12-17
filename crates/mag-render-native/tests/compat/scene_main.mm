@@ -236,14 +236,15 @@ struct DepthColourProbeReport {
 extern "C" int mag_render_native_depth_colour_probe(const MagRenderHostOwner *, DepthColourProbeReport *);
 /* The ABI5 depth-colour step on the GPU (docs/render-frontend/behavior/depth-as-colour.md):
  * six cleared D32S8 depths, each with a drawn quadrant, derived into RGBA8 and read back;
- * every texel must carry Z24 of the stored depth (the drawn quadrant within one step). */
+ * every texel must carry Z24 of the stored depth (the drawn quadrant within one step); then the
+ * same six with a colour snapshot of the derived image (colour-snapshot.md) read back instead. */
 static void check_depth_colour(const MagRenderHostOwner *owner){
     DepthColourProbeReport r{};r.abi_version=1;r.struct_size=sizeof(r);
     const int status=mag_render_native_depth_colour_probe(owner,&r);
-    if(status!=0||r.cases!=6u||r.mismatches!=0u)
+    if(status!=0||r.cases!=12u||r.mismatches!=0u)
         fprintf(stderr,"depth-colour probe: status=%d cases=%u texels=%u mismatches=%u first: case=%u texel=%u expected=%06x actual=%08x\n",
                 status,r.cases,r.texels,r.mismatches,r.first_case,r.first_texel,r.first_expected,r.first_actual);
-    assert(status==0&&r.cases==6u&&r.texels==6u*48u*24u&&r.mismatches==0u);
+    assert(status==0&&r.cases==12u&&r.texels==12u*48u*24u&&r.mismatches==0u);
 }
 struct HarnessPacket {
     MagRenderPacketImage image{};

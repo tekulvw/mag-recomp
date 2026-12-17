@@ -363,6 +363,7 @@ extern "C" int mag_native_packet_v5_layout(uint32_t *out, uint32_t words) {
                                  offsetof(MagRenderScenePacketV5Desc, reserved),
                                  MAG_RENDER_PACKET_DEPTH_COLOUR_PACKED_Z24S8,
                                  MAG_RENDER_PACKET_DEPTH_COLOUR_NORMALISED,
+                                 MAG_RENDER_PACKET_COLOUR_SNAPSHOT,
                                  MAG_RENDER_PACKET_MAX_DEPTH_COLOUR_STEPS};
     if (!out || words != sizeof(expected) / sizeof(expected[0]))
         return -1;

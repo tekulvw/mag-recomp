@@ -9,9 +9,10 @@
 
 use crate::packet::{OwnedAttachment, OwnedItem, OwnedPass, PacketAssembler};
 use mag_render_abi::packet::{
-    Binding, Buffer, BufferUse, DEPTH_COLOUR_NORMALISED, DepthColourStep, Desc, DescV2, DescV3,
-    DescV4, DescV5, Dispatch, Draw, Image, ImageView, Item, Pass, Pipeline, Program, RasterState,
-    Sampler, SamplerSlot, StencilAttachment, Subresource, TextureSlot, TextureUse, Viewport,
+    Binding, Buffer, BufferUse, COLOUR_SNAPSHOT, DEPTH_COLOUR_NORMALISED, DepthColourStep, Desc,
+    DescV2, DescV3, DescV4, DescV5, Dispatch, Draw, Image, ImageView, Item, Pass, Pipeline,
+    Program, RasterState, Sampler, SamplerSlot, StencilAttachment, Subresource, TextureSlot,
+    TextureUse, Viewport,
 };
 use mag_render_abi::{
     Attachment, BindingLayout, ShaderStage, Source, TextureLayout, VertexAttribute,
@@ -329,6 +330,25 @@ impl SceneBuilder {
             reserved: 0,
         });
         target
+    }
+
+    /// Adds a fresh copy of the colour image `source`, taken before packet pass `before_pass`
+    /// (`colour-snapshot.md`, "The packet step"), and returns it: same format and size as the
+    /// source. `None` when `source` is not an image of the builder. Steps must be added in pass
+    /// order; the native validator checks every rule.
+    pub fn add_colour_snapshot_step(&mut self, before_pass: u32, source: u32) -> Option<u32> {
+        let found = self.images.get(source as usize)?;
+        let image = OwnedImage::attachment(found.format, found.width, found.height);
+        let target = self.add_image(image);
+        self.depth_colour.push(DepthColourStep {
+            before_pass,
+            source_image: source,
+            target_image: target,
+            encoding: COLOUR_SNAPSHOT,
+            flags: 0,
+            reserved: 0,
+        });
+        Some(target)
     }
 
     pub fn add_program(&mut self, program: OwnedProgram) -> u32 {
