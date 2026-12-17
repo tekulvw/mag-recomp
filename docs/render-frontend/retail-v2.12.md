@@ -107,6 +107,7 @@ How the 2.12 seams were found:
 | Return addresses: barriers, sort and flush submissions, producer | Regular barrier `0x001B3820`, minimap barriers `0x001B0DE0`/`0x001B0D7C`, sort submissions `0x001ABD74`/`0x001ABE74`/`0x001ABF74`/`0x001AC074`, flush submission `0x001AD8BC`, producer `0x001B3998` | ordered callee alignment of the twins |
 | Registers holding camera and pass at the flush submission | not qualified | on 2.12 they are not in fixed registers there. The submission-level design ([design/main-cutover.md](design/main-cutover.md)) reads the run from its root input instead |
 | Registers holding the bucket at the flush submission and at a sort submission's entry | not qualified | on 2.12 the bucket is the marker base. Two registers hold it at each seam (`callee-saved` records: r16 and r25 at the flush submission, r19 and r24 at a sort submission), so the trace does not show which one the code reads |
+| Item record's census group | bits 6–3 of byte 0 (v1.0: bits 7–4) | **Qualified.** Over all 48 recorded Main runs (97,038 items), the groups' populations in each shard list equal the marker block's counts. Each list is in group order, then v1.0's within-group key, and each item's group equals its mesh's group (`+0xBC`) ([material-flush-job-v212.md](behavior/material-flush-job-v212.md#item-groups-and-order)). The 2.12 window carries the group with each cohort item to the planner and the deformation admissions |
 | Records from the specifications (bucket, cohort marker, pass object, job user block, item records, transforms, mesh, partition, material) | to re-verify | the 2.12 material flush job-I/O recordings ([material-flush-job-v212.md](behavior/material-flush-job-v212.md#capture)) show what the jobs read |
 
 RSX method layout and formats are hardware interface facts and do not change.
@@ -680,9 +681,15 @@ codes show which one failed:
 3. **The marker block's per-shard layout is as recorded** (sixteen group counts, a zero word, the total at `+0x44`; C7 overturned v1.0's `+64`),
    and Main's block index is 0. Overturned: `MarkerBlock` (21) or `Cohort` (25).
 4. **Item indices start at the list's first byte,** and the population is the marker block's total.
-   Overturned: `ItemRecords` (23) or `Cohort` (25: group population or order).
-5. **The transform slot rule and the in-shard key order are v1.0's.** Overturned: `Transforms`
-   (24) or `Cohort` (25).
+   The item's group is bits 6–3 of byte 0, and its count in the marker block bounds each shard's
+   items of that group. C8 overturned v1.0's bits 7–4 in all 4,823 windows: item 15 was the first
+   group-1 item, whose high nibble reads 0. Overturned: `ItemRecords` (23) or `Cohort` (25). The
+   detail names the population error with the item's group, byte 0, the shard and the count, and
+   a byte 0 with bit 7 set by that bit.
+5. **The transform slot rule is v1.0's, and each shard is in group order, then v1.0's
+   within-group key** (bytes 4–15, then bytes 0–2; group 15 by bytes 0–15). Overturned:
+   `Transforms` (24) or `Cohort` (25: `UnsortedShard`, with the group, shard and list
+   position).
 6. **The sort confirmation covers what the copy reads.** Lanes 1 to 7 reaching a sort ticket means
    that sort job has finished writing its lists and marker block. The game's own reap frees the
    job on the same rule. Overturned: codes 21 to 25 appear intermittently in updates whose
