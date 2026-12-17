@@ -81,9 +81,12 @@ pub mod layout {
     pub const LIST_CAPACITY: u32 = (LIST_BYTES - LIST_FIRST_INDEX) / 2;
     /// Main's cohort marker block, from the marker base. Its block index is 0.
     pub const MARKER_BLOCK: u32 = 0x2FB0;
-    /// Per shard in the marker block: sixteen u32 group counts, then the shard's total.
+    /// Per shard in the marker block, 80 bytes: sixteen u32 group counts, a seventeenth word that
+    /// read 0, the shard's total at `+0x44`, then two words that read 0 (all 144 recorded Main,
+    /// Depth and Shadow runs). v1.0 keeps the total at `+0x40`.
     pub const MARKER_SHARD_BYTES: u32 = 80;
-    pub const MARKER_TOTAL: u32 = 64;
+    pub const MARKER_SPARE: u32 = 0x40;
+    pub const MARKER_TOTAL: u32 = 0x44;
     /// The marker base's words holding the item-record base and the transform base.
     pub const MARKER_ITEMS: u32 = 0x4;
     pub const MARKER_TRANSFORMS: u32 = 0xC;
@@ -640,6 +643,13 @@ pub fn copy_cohort(
         for (group, count) in group_counts[shard].iter_mut().enumerate() {
             *count = word(&block, base + 4 * group as u32);
             sum += u64::from(*count);
+        }
+        let spare = word(&block, base + L::MARKER_SPARE);
+        if spare != 0 {
+            return Err(V212MainDecline::new(
+                D::MarkerBlock,
+                format!("shard {shard}: word +0x40 {spare:#x}, 0 in every recorded run"),
+            ));
         }
         let total = word(&block, base + L::MARKER_TOTAL);
         if sum != u64::from(total) || total > L::LIST_CAPACITY {
