@@ -68,11 +68,13 @@ original bytes. `tools/v212_pool_census_profile.py` checks the profile against t
 - **Settle set:** objectives (13), spawn points (39), supply points (45) and defensive
   emplacements (14).
 - **Settled snapshot:** each poll computes a digest of the settle set's pool records (count,
-  capacity, storage and bitmap). Suppose the manager is ready, the settle set has at least one
-  allocated element and the digest is unchanged for 6 consecutive polls. Then one *settled*
-  snapshot is written, provided the digest differs from the last written one or the settle set
-  emptied (a map unload) since then. Each map load therefore gives one settled snapshot, and
-  reloading the same map gives another.
+  capacity, storage and bitmap). Suppose the manager is ready, at least one objective (13) is
+  allocated and the digest is unchanged for 10 consecutive polls. Then one *settled* snapshot is
+  written, provided the digest differs from the last written one or the objectives emptied (a map
+  unload) since then. Each map load therefore gives one settled snapshot, and reloading the same map
+  gives another.
+- A pause in loading can still be longer than the window. The normaliser then marks the earlier snapshot
+  `superseded` (see "Offline normalisation").
 - **Request snapshot:** if a file named `census-request` exists in `<dir>`, the next poll writes a
   *request* snapshot and deletes the file.
 - **Timed snapshots:** when `MAG_V212_POOL_CENSUS_TIMED_S` is set, each delay after a settled
@@ -183,6 +185,11 @@ repeated joins. It then writes one `mag_v212_pool_census_bindings` file per labe
 - `supply_placement` on supply-point rows, when the row's map has `supply_placements` in `--expected`: the
   nearest authored placement's token and order, its distance from `decoded.position`, and the runner-up's
   distance.
+- `superseded`: a settled snapshot is left out when the next settled snapshot of the same process (same
+  directory, next by sequence, same label) holds a strict superset of its objective, spawn, supply and
+  emplacement rows. Such a snapshot caught a pause in a map load. It is listed with the snapshot that replaced
+  it, and `--summary` marks it. A reload of the same map yields an equal set, so both of its snapshots are
+  kept.
 - the label parsed into a structured `row`: mode, map, profile id, and attacking and defending
   faction. Factions are Valor 0, Raven 1, SVER 2. Sabotage and Acquisition ids are
   `modeN-attackA-defendD`. Domination ids are `<map>-<attacker>`; their defender is the map's owner.

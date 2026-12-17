@@ -46,6 +46,7 @@ class ProfileTests(unittest.TestCase):
         self.assertIn('census_guards[]',header)
         self.assertIn('0x01784290u, 0x01784280u, 2u',header)
         self.assertIn('census_settle_types[] = {13u, 39u, 45u, 14u}',header)
+        self.assertIn('census_settle_require_type = 13u',header)
         self.assertIn('{0x0000000du, 124u, 4u, "state"}',header)
         self.assertIn('{0xffffffffu, 4u, 4u, "handle"}',header)
         self.assertEqual(header.count('ULL}'),len(profile_tool.SPANS))
@@ -330,6 +331,22 @@ class NormaliserTests(unittest.TestCase):
             dict(token='0xaa',authored_order=0,distance_m=0.02,next_distance_m=4.1608))
         self.assertIsNone(census.nearest_placement(dict(position=None),placements))
         self.assertIsNone(census.nearest_placement(None,placements))
+
+    def test_partial_settled_snapshots_are_superseded(self):
+        with tempfile.TemporaryDirectory() as td:
+            run=Path(td)/'run';run.mkdir();other=Path(td)/'other';other.mkdir()
+            label='acq/mag_voz_final/mode1-attack0-defend2'
+            early=self.write(run,'pool-census-001.json',synthetic_snapshot(1,label,{0:0xa0}))
+            late=self.write(run,'pool-census-002.json',synthetic_snapshot(2,label,{0:0xa0,1:0xa1,2:0xa2}))
+            warm=self.write(run,'pool-census-003.json',synthetic_snapshot(3,label,{0:0xa0,1:0xa1,2:0xa2}))
+            cold=self.write(other,'pool-census-001.json',synthetic_snapshot(1,label,{0:0xa0,1:0xa1,2:0xa2}))
+            doc=census.normalise([early,late,warm,cold])[label]
+            self.assertEqual(doc['superseded'],[dict(file='pool-census-001.json',sequence=1,superseded_by='pool-census-002.json')])
+            self.assertTrue(doc['consistent'])
+            self.assertEqual(doc['families']['13']['observations'],3)
+            lines=census.summary([early,late])
+            self.assertIn('SUPERSEDED by pool-census-002.json',lines[0])
+            self.assertNotIn('SUPERSEDED',lines[1])
 
     def test_inconsistent_snapshots_are_rejected(self):
         good=synthetic_snapshot(1,'l',{1:0x11})

@@ -45,6 +45,9 @@ Further fields:
     them.
 - `decoded.position` `[x, y, z]` for families 13, 39 and 45, and `decoded.triggers` on objectives: the
   ordered trigger name tokens (see docs/v212-pool-census.md; `--expected` or `--trigger-name-offset`).
+- `superseded`: settled snapshots that caught a pause in a map load. The next settled snapshot of the same
+  process and label held a strict superset of their objective, spawn, supply and emplacement rows. They are
+  left out of the tables and listed with the snapshot that replaced them.
 - `--trigger timed` selects the timed snapshots taken after each settled one (`offset_ms`).
 - Per family, `kind` for known families, and `allocation`. The 2.12 entity manager gives an element
   the lowest clear slot of its pool (bitmap words 0..31, least significant bit first) unless its
@@ -293,16 +296,50 @@ def _with_ordinals(t,rows,observations=None):
     return out
 
 
+SETTLE_FAMILIES=(13,39,45,14)
+
+
+def _settle_rows(fams):
+    return {(t,r['slot'],r['token']) for t in SETTLE_FAMILIES if t in fams for r in fams[t][0]}
+
+
+def find_superseded(loaded):
+    """{path: later path} for settled snapshots that caught a pause in a map load.
+
+    A settled snapshot is superseded when the next settled snapshot of the same engine process (same
+    directory, next by sequence, same label) holds a strict superset of its objective, spawn, supply and
+    emplacement rows. A reload of the same map gives an equal set and keeps both."""
+    by_dir={}
+    for path,snap,_,fams in loaded:
+        if snap['trigger']=='settled':by_dir.setdefault(path.parent,[]).append((snap['sequence'],path,snap,fams))
+    out={}
+    for items in by_dir.values():
+        items.sort(key=lambda item:item[0])
+        for (_,path,snap,fams),(_,later,later_snap,later_fams) in zip(items,items[1:]):
+            if snap.get('label')==later_snap.get('label') and _settle_rows(fams)<_settle_rows(later_fams):
+                out[path]=later
+    # A chain of partial snapshots points at the last of them.
+    for path in list(out):
+        while out[path] in out:out[path]=out[out[path]]
+    return out
+
+
 def normalise(paths,families=DEFAULT_FAMILIES,trigger='settled',expected=None,trigger_name_offset=None):
     """Returns {label: bindings document} for the snapshots at `paths`.
 
     `expected` is an optional {map: mag_v212_census_expected_tokens document}; its trigger tokens locate the
     trigger name word when `trigger_name_offset` is not given."""
     groups={}
-    for path in sorted(Path(p) for p in paths):
-        snap,digest,fams=load_snapshot(path)
+    loaded=[(Path(p),)+load_snapshot(p) for p in sorted(Path(p) for p in paths)]
+    superseded=find_superseded(loaded)
+    dropped={}
+    for path,snap,digest,fams in loaded:
         if trigger!='any' and snap['trigger']!=trigger:continue
         label=snap.get('label') or 'unlabelled'
+        if path in superseded:
+            dropped.setdefault(label,[]).append(dict(file=path.name,sequence=snap['sequence'],
+                superseded_by=superseded[path].name))
+            continue
         groups.setdefault(label,[]).append((path,snap,digest,fams,handle_index(fams)))
     out={}
     for label,members in groups.items():
@@ -310,7 +347,7 @@ def normalise(paths,families=DEFAULT_FAMILIES,trigger='settled',expected=None,tr
             source_image_sha256=ELF_SHA256,trigger=trigger,
             snapshots=[dict(file=p.name,sha256=d,sequence=s['sequence'],utc=s.get('utc'),trigger=s['trigger'])
                        for p,s,d,_,_ in members],
-            families={},consistent=True,excluded=[],token_semantics=TOKEN_SEMANTICS)
+            families={},consistent=True,excluded=[],superseded=dropped.get(label,[]),token_semantics=TOKEN_SEMANTICS)
         try:doc.update(row=parse_row(label),row_error=None)
         except ValueError as error:doc.update(row=None,row_error=str(error))
         bodies_by_member=[trigger_bodies(snap,fams) for _,snap,_,fams,_ in members]
@@ -367,13 +404,19 @@ def _snapshot_paths(inputs):
 
 def summary(paths):
     lines=[]
+    loadable=[]
+    for path in paths:
+        try:loadable.append((Path(path),)+load_snapshot(path))
+        except (OSError,ValueError):pass
+    superseded=find_superseded(loadable)
     for path in paths:
         try:snap,_,fams=load_snapshot(path)
         except (OSError,ValueError) as error:
             lines.append(f'{path.name}: REJECTED {error}');continue
         counts=' '.join(f'{t}:{len(r)}' + ('!' if why else '') for t,(r,why,_) in sorted(fams.items()) if r or why)
         lines.append(f"{path.name}: label={snap.get('label')} trigger={snap['trigger']} "
-                     f"integrity={snap.get('integrity')} errors={len(snap.get('errors',[]))} {counts}")
+                     f"integrity={snap.get('integrity')} errors={len(snap.get('errors',[]))} {counts}"
+                     + (f' SUPERSEDED by {superseded[Path(path)].name}' if Path(path) in superseded else ''))
     return lines
 
 
