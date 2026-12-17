@@ -168,7 +168,8 @@ class ObserverTests(unittest.TestCase):
         self.assertEqual(objective['fields'],dict(handle=handle(13,1),state=3,fsp_type=1,owner_team=1,forward_spawn_handle=handle(39,2),
             position_x=0,position_y=0,position_z=0))
         spawn=next(r for r in families[39]['rows'] if r['slot']==2)
-        self.assertEqual(spawn['fields'],dict(handle=handle(39,2),enabled=1,spawn_type=8,linked_handle=handle(14,0),
+        self.assertEqual(spawn['fields'],dict(handle=handle(39,2),active=1,team=1,user_class=3,category=2,
+            fsp_enabled=1,spawn_type=8,linked_handle=handle(14,0),
             position_x=0,position_y=0,position_z=0))
         self.assertEqual(families[45]['rows'][0]['fields'],dict(handle=handle(45,0),position_x=0x3fc00000,
             position_y=0xc0100000,position_z=0x42c80000))
@@ -194,7 +195,8 @@ class ObserverTests(unittest.TestCase):
         self.assertEqual((emplacement['rows'][0]['source'],emplacement['allocation']['order']),
             ('replicated','creator_named_slots'))
         self.assertEqual(doc['families']['13']['rows'][0]['source'],'level')
-        self.assertEqual((spawn['decoded']['enabled'],spawn['decoded']['spawn_type']),(1,8))
+        self.assertEqual({k:spawn['decoded'][k] for k in ('active','team','user_class','category','fsp_enabled','spawn_type')},
+            dict(active=1,team=1,user_class=3,category=2,fsp_enabled=1,spawn_type=8))
         self.assertEqual(doc['families']['45']['kind'],'supply_point')
         self.assertTrue(doc['families']['39']['allocation']['contiguous_from_zero'])
         # Objective slots 0, 1 and 5 leave a hole: the order is not derivable from one snapshot.
@@ -247,7 +249,12 @@ class ObserverTests(unittest.TestCase):
             [('settled',None),('timed',1000),('timed',2000)])
         self.assertLess(snaps[1]['uptime_ms']+500,snaps[2]['uptime_ms'])
         docs=census.normalise(sorted(run.glob('pool-census-*.json')),trigger='timed')
-        self.assertEqual(docs['sab/synthetic_map/row-1_join_']['families']['13']['observations'],2)
+        # One document per timed offset, each naming its offset_ms.
+        self.assertEqual(sorted(docs),['sab/synthetic_map/row-1_join_@1000ms','sab/synthetic_map/row-1_join_@2000ms'])
+        for offset in (1000,2000):
+            doc=docs[f'sab/synthetic_map/row-1_join_@{offset}ms']
+            self.assertEqual((doc['offset_ms'],doc['families']['13']['observations']),(offset,1))
+            self.assertEqual(census.output_name(doc),f'sab_synthetic_map_row-1_join.t{offset}.bindings.json')
 
     def test_faults_are_recorded_without_crashing(self):
         run,_=self.run_mode('faults')
@@ -310,7 +317,10 @@ class NormaliserTests(unittest.TestCase):
     def test_labels_become_structured_rows(self):
         self.assertEqual(census.parse_row('sab/mag_cosmodrome_final/mode0-attack1-defend2'),
             dict(mode='sab',mode_enum=0,map='mag_cosmodrome_final',profile_id='mode0-attack1-defend2',
-                 attack_faction=1,attack_faction_name='Raven',defend_faction=2,defend_faction_name='SVER'))
+                 attack_faction=1,attack_faction_name='Raven',defend_faction=2,defend_faction_name='SVER',
+                 canonical_label='sab/mag_cosmodrome_final/mode0-attack1-defend2'))
+        self.assertEqual(census.parse_row('sabotage/cosmodrome/mode0-attack1-defend2')['canonical_label'],
+            'sab/mag_cosmodrome_final/mode0-attack1-defend2')
         self.assertEqual(census.parse_row('acquisition/voz/mode1-attack0-defend2'),
             census.parse_row('acq/mag_voz_final/mode1-attack0-defend2'))
         row=census.parse_row('dom/mag_canal_final/mag_canal_final-Valor')
@@ -365,10 +375,24 @@ class NormaliserTests(unittest.TestCase):
             warm=self.write(run,'pool-census-003.json',synthetic_snapshot(3,label,{0:0xa0,1:0xa1,2:0xa2}))
             cold=self.write(other,'pool-census-001.json',synthetic_snapshot(1,label,{0:0xa0,1:0xa1,2:0xa2}))
             doc=census.normalise([early,late,warm,cold])[label]
-            self.assertEqual(doc['superseded'],[dict(file='run/pool-census-001.json',sequence=1,superseded_by='run/pool-census-002.json')])
+            self.assertEqual(doc['superseded'],[dict(file='run/pool-census-001.json',sequence=1,trigger='settled',
+                settle_allocated=1,superseded_by='run/pool-census-002.json')])
             self.assertIn('other/pool-census-001.json',[s['file'] for s in doc['snapshots']])
             self.assertTrue(doc['consistent'])
             self.assertEqual(doc['families']['13']['observations'],3)
+            # A timed snapshot scheduled by the partial settle goes with it; the full settle's stays.
+            def timed(seq,tokens,offset):
+                snap=synthetic_snapshot(seq,label,tokens,trigger='timed');snap['offset_ms']=offset;return snap
+            run2=Path(td)/'run2';run2.mkdir()
+            paths=[self.write(run2,'pool-census-001.json',synthetic_snapshot(1,label,{0:0xa0})),
+                   self.write(run2,'pool-census-002.json',timed(2,{0:0xa0},15000)),
+                   self.write(run2,'pool-census-003.json',synthetic_snapshot(3,label,{0:0xa0,1:0xa1})),
+                   self.write(run2,'pool-census-004.json',timed(4,{0:0xa0,1:0xa1},15000))]
+            timed_docs=census.normalise(paths,trigger='timed')
+            self.assertEqual([s['file'] for s in timed_docs[f'{label}@15000ms']['snapshots']],['pool-census-004.json'])
+            self.assertEqual([(s['file'],s['trigger']) for s in timed_docs[f'{label}@15000ms']['superseded']],
+                [('pool-census-002.json','timed')])
+            self.assertEqual(census.parse_row(label)['canonical_label'],'acq/mag_voz_final/mode1-attack0-defend2')
             lines=census.summary([early,late])
             self.assertIn('SUPERSEDED by pool-census-002.json',lines[0])
             self.assertNotIn('SUPERSEDED',lines[1])

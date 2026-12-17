@@ -155,6 +155,13 @@
       "fnv64": "7d181477bd602297"
     },
     {
+      "name": "spawn_property_copy",
+      "address": 5940480,
+      "length": 48,
+      "sha256": "2e64b52c84866f61bfb6162cd2dcf2068490a04c76bd0b0ef12bb6272b4fd19e",
+      "fnv64": "045d9ac166cf5bd5"
+    },
+    {
       "name": "handle_allocate",
       "address": 1641580,
       "length": 96,
@@ -200,10 +207,38 @@
     },
     {
       "family": 39,
-      "name": "enabled",
+      "name": "active",
+      "offset": 124,
+      "width": 1,
+      "evidence": "authored Active flag (spawn_property_copy: properties +60 to +124)"
+    },
+    {
+      "family": 39,
+      "name": "team",
+      "offset": 128,
+      "width": 4,
+      "evidence": "authored team (spawn_property_copy: properties +56 to +128)"
+    },
+    {
+      "family": 39,
+      "name": "user_class",
+      "offset": 136,
+      "width": 4,
+      "evidence": "authored user class (spawn_property_copy: properties +72 to +136)"
+    },
+    {
+      "family": 39,
+      "name": "category",
+      "offset": 140,
+      "width": 4,
+      "evidence": "authored category (spawn_property_copy: properties +76 to +140)"
+    },
+    {
+      "family": 39,
+      "name": "fsp_enabled",
       "offset": 125,
       "width": 1,
-      "evidence": "spawn point enabled byte (spawn_point_active)"
+      "evidence": "forward-spawn enable byte: 0 until an objective toggle sets it; read only for entity-linked types 4..9 without a linked entity (spawn_point_active)"
     },
     {
       "family": 39,

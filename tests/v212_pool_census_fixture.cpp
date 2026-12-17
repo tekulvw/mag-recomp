@@ -68,6 +68,8 @@ void level(bool loaded) {
     for (uint32_t s : {0u, 1u}) allocate(45, s, 0x45000000 + s, pid(45, s));
     allocate(14, 0, 0x14000000, 14u << 24);  // a creator-named slot: untagged ObjectID
     vm_base[0x1a10000 + 2 * 192 + 125] = 1; w32(0x1a10000 + 2 * 192 + 132, 8);
+    vm_base[0x1a10000 + 2 * 192 + 124] = 1; w32(0x1a10000 + 2 * 192 + 128, 1);
+    w32(0x1a10000 + 2 * 192 + 136, 3); w32(0x1a10000 + 2 * 192 + 140, 2);
     w32(0x1a10000 + 2 * 192 + 144, handle(14, 0));
 }
 bool wait_for(const fs::path& path, int ms = 6000) {

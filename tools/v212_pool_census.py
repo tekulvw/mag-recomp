@@ -53,7 +53,8 @@ Further fields:
 - `superseded`: settled snapshots that caught a pause in a map load. The next settled snapshot of the same
   process and label held a strict superset of their objective, spawn, supply and emplacement rows. They are
   left out of the tables and listed with the snapshot that replaced them.
-- `--trigger timed` selects the timed snapshots taken after each settled one (`offset_ms`).
+- `--trigger timed` writes one document per label and timed offset (`<label>.t<offset_ms>.bindings.json`,
+  with a top-level `offset_ms`); it selects the timed snapshots taken after each settled one (`offset_ms`).
 - Per family, `kind` for known families, and `allocation`. The 2.12 entity manager gives an element
   the lowest clear slot of its pool (bitmap words 0..31, least significant bit first) unless its
   creator names an explicit slot. A pool whose slots are exactly 0..n-1 therefore has allocation
@@ -74,8 +75,11 @@ ELF_SHA256='705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3'
 OBJECT_ID_TAG=0x800000
 HEX32=re.compile(r'0x[0-9a-f]{8}\Z')
 DEFAULT_FAMILIES=(13,39,45,14,2,1,21)
-FAMILY_KINDS={1:'ground_vehicle',2:'helo_vehicle',3:'character',13:'objective',14:'defensive_emplacement',
-    21:'turret',39:'spawn_point',45:'supply_point'}
+# Family kinds, from the class names in the 2.12 type registration (0x5670c).
+FAMILY_KINDS={1:'ground_vehicle',2:'helo_vehicle',3:'character',4:'mine',5:'damage_volume',8:'game_state',
+    9:'squad',10:'game_observer',11:'platoon',12:'company',13:'objective',14:'defensive_emplacement',
+    21:'turret',37:'fixed_wing_vehicle',39:'spawn_point',44:'animated_object',45:'supply_point',
+    46:'object_container',48:'game_info',49:'motion_driver',55:'area_node'}
 FACTIONS={'Valor':0,'Raven':1,'SVER':2}
 FACTION_NAMES={v:k for k,v in FACTIONS.items()}
 MODES={'sab':0,'acq':1,'dom':2}
@@ -281,6 +285,7 @@ def parse_row(label):
     else:raise ValueError(f'unknown profile id form {profile!r}')
     if attack==defend:raise ValueError('attacker and defender are the same faction')
     return dict(mode=mode,mode_enum=MODES[mode],map=map_name,profile_id=profile,
+        canonical_label=f'{mode}/{map_name}/{profile}',
         attack_faction=attack,attack_faction_name=FACTION_NAMES[attack],
         defend_faction=defend,defend_faction_name=FACTION_NAMES[defend])
 
@@ -332,16 +337,20 @@ def find_superseded(loaded):
 
     A settled snapshot is superseded when the next settled snapshot of the same engine process (same
     directory, next by sequence, same label) holds a strict superset of its objective, spawn, supply and
-    emplacement rows. A reload of the same map gives an equal set and keeps both."""
+    emplacement rows; so are the timed snapshots taken between the two. A reload of the same map gives an
+    equal set and keeps both."""
     by_dir={}
-    for path,snap,_,fams in loaded:
-        if snap['trigger']=='settled':by_dir.setdefault(path.parent,[]).append((snap['sequence'],path,snap,fams))
+    for path,snap,_,fams in loaded:by_dir.setdefault(path.parent,[]).append((snap['sequence'],path,snap,fams))
     out={}
     for items in by_dir.values():
         items.sort(key=lambda item:item[0])
-        for (_,path,snap,fams),(_,later,later_snap,later_fams) in zip(items,items[1:]):
+        settles=[item for item in items if item[2]['trigger']=='settled']
+        for (seq,path,snap,fams),(later_seq,later,later_snap,later_fams) in zip(settles,settles[1:]):
             if snap.get('label')==later_snap.get('label') and _settle_rows(fams)<_settle_rows(later_fams):
                 out[path]=later
+                # Timed snapshots scheduled by the partial settle (before the next settle) go with it.
+                for other_seq,other,other_snap,_ in items:
+                    if seq<other_seq<later_seq and other_snap['trigger']=='timed':out[other]=later
     # A chain of partial snapshots points at the last of them.
     for path in list(out):
         while out[path] in out:out[path]=out[out[path]]
@@ -364,17 +373,21 @@ def normalise(paths,families=DEFAULT_FAMILIES,trigger='settled',expected=None,tr
         if trigger!='any' and snap['trigger']!=trigger:continue
         label=snap.get('label') or 'unlabelled'
         if path in superseded:
-            dropped.setdefault(label,[]).append(dict(file=name(path),sequence=snap['sequence'],
-                superseded_by=name(superseded[path])))
+            dropped.setdefault(label,[]).append(dict(file=name(path),sequence=snap['sequence'],trigger=snap['trigger'],
+                settle_allocated=len(_settle_rows(fams)),superseded_by=name(superseded[path])))
             continue
-        groups.setdefault(label,[]).append((path,snap,digest,fams,handle_index(fams)))
+        # Timed snapshots are compared only with the same offset: one document per offset.
+        offset=_uint(snap.get('offset_ms'),'timed offset_ms') if trigger=='timed' else None
+        groups.setdefault((label,offset),[]).append((path,snap,digest,fams,handle_index(fams)))
     out={}
-    for label,members in groups.items():
+    for (label,offset),members in groups.items():
         doc=dict(format='mag_v212_pool_census_bindings',schema_version=1,label=label,
             source_image_sha256=ELF_SHA256,trigger=trigger,
-            snapshots=[dict(file=name(p),sha256=d,sequence=s['sequence'],utc=s.get('utc'),trigger=s['trigger'])
+            snapshots=[dict(file=name(p),sha256=d,sequence=s['sequence'],utc=s.get('utc'),trigger=s['trigger'],
+                            **({'offset_ms':s['offset_ms']} if s.get('offset_ms') is not None else {}))
                        for p,s,d,_,_ in members],
             families={},consistent=True,excluded=[],superseded=dropped.get(label,[]),token_semantics=TOKEN_SEMANTICS)
+        if offset is not None:doc['offset_ms']=offset
         try:doc.update(row=parse_row(label),row_error=None)
         except ValueError as error:doc.update(row=None,row_error=str(error))
         bodies_by_member=[trigger_bodies(snap,fams) for _,snap,_,fams,_ in members]
@@ -417,8 +430,14 @@ def normalise(paths,families=DEFAULT_FAMILIES,trigger='settled',expected=None,tr
         placements=(expected or {}).get(doc['row']['map'] if doc['row'] else None,{}).get('supply_placements') or []
         for row in (doc['families'].get('45',{}).get('rows') or []):
             row['supply_placement']=nearest_placement(row.get('decoded'),placements)
-        out[label]=doc
+        out[label if offset is None else f'{label}@{offset}ms']=doc
     return out
+
+
+def output_name(doc):
+    """`<label>.bindings.json`, or `<label>.t<offset_ms>.bindings.json` for a timed document."""
+    suffix=f".t{doc['offset_ms']}" if doc.get('offset_ms') is not None else ''
+    return f"{_label_name(doc['label'])}{suffix}.bindings.json"
 
 
 def _snapshot_paths(inputs):
@@ -476,8 +495,8 @@ def main(argv=None):
         parser.exit(1,f'{error}\n')
     if args.out.exists():parser.exit(1,f'{args.out} already exists\n')
     args.out.mkdir(parents=True)
-    for label,doc in sorted(docs.items()):
-        target=args.out/f'{_label_name(label)}.bindings.json'
+    for _,doc in sorted(docs.items()):
+        target=args.out/output_name(doc)
         if target.exists():parser.exit(1,f'two labels normalise to {target.name}\n')
         target.write_text(json.dumps(doc,indent=1,sort_keys=True)+'\n')
         bad=[t for t,f in doc['families'].items() if not f['consistent']]

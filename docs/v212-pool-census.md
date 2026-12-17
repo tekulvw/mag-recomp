@@ -107,7 +107,11 @@ contains:
   | 13 objective | `fsp_type` | +180 | forward-spawn type (the forward-spawn toggle reads it) |
   | 13 objective | `owner_team` | +184 | owner team, u16 |
   | 13 objective | `forward_spawn_handle` | +464 | handle of the objective's forward spawn point |
-  | 39 spawn point | `enabled` | +125 | enabled byte |
+  | 39 spawn point | `active` | +124 | the authored Active flag (u8). The spawn-point initialiser (0x5aa500) copies it from the properties. |
+  | 39 spawn point | `team` | +128 | authored team |
+  | 39 spawn point | `user_class` | +136 | authored user class |
+  | 39 spawn point | `category` | +140 | authored category |
+  | 39 spawn point | `fsp_enabled` | +125 | forward-spawn enable byte. It is 0 until an objective's forward-spawn toggle sets it, and is read only for entity-linked types 4–9 that have no linked entity. It is not the authored Active flag. |
   | 39 spawn point | `spawn_type` | +132 | spawn type; types 4–9 are gated by a linked entity |
   | 39 spawn point | `linked_handle` | +144 | handle of that gating vehicle or emplacement |
   | 13, 39, 45 | `position_x/y/z` | +32/+36/+40 | GameObject world position, as float bits. GameObject vslot 19, which these families do not override, returns the vector at +32; vslot 14 stores it there. |
@@ -169,8 +173,11 @@ repeated joins. It then writes one `mag_v212_pool_census_bindings` file per labe
     per process.
 
   `handle_observations` lists every snapshot's handle. If the snapshots disagree on anything else,
-  `decoded` is null and `decoded_observations` lists them. `--trigger timed` selects the timed
-  snapshots.
+  `decoded` is null and `decoded_observations` lists them.
+- `--trigger timed` selects the timed snapshots and writes one document per label and offset
+  (`<label>.t<offset_ms>.bindings.json`, with a top-level `offset_ms`), so the 15 s and 60 s snapshots are
+  compared only with snapshots taken at the same offset. Timed snapshots taken after a superseded partial
+  settle are superseded with it.
 - `decoded.position` `[x, y, z]`: the element's world position (the GameObject origin), for families 13, 39
   and 45. Whether an authored box's centre equals this origin is not proven statically.
 - `decoded.triggers` on objectives: the trigger name tokens, in the order the objective holds its triggers:
@@ -193,7 +200,8 @@ repeated joins. It then writes one `mag_v212_pool_census_bindings` file per labe
 - the label parsed into a structured `row`: mode, map, profile id, and attacking and defending
   faction. Factions are Valor 0, Raven 1, SVER 2. Sabotage and Acquisition ids are
   `modeN-attackA-defendD`. Domination ids are `<map>-<attacker>`; their defender is the map's owner.
-  Labels may also spell the mode out in full (`acquisition/voz/...`) and give the map's short name.
+  Labels may also spell the mode out in full (`acquisition/voz/...`) and give the map's short name;
+  `row.canonical_label` holds the canonical `sab|acq|dom/mag_<map>_final/<profile>` form.
 
 Joining tokens to authored level data, and so naming roles, is left to the consumer.
 
