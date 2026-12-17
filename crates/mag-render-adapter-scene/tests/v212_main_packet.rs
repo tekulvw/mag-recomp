@@ -808,7 +808,11 @@ fn build_guest() -> Guest {
     // transform base slot 0 above the material's length (0x30 units).
     let item = ITEMS + L::ITEM_BYTES * u32::from(ITEM_INDEX);
     let mut mbi = [0u8; 32];
-    mbi[0] = 1 << 4;
+    // 2.12 keeps the group in bits 6–3 of byte 0 (the low three bits are other data). Byte 0's
+    // high nibble reads 0 here: the planner must take the cohort's group, which matches the
+    // mesh's group 1, not v1.0's nibble.
+    mbi[0] = 1 << L::ITEM_GROUP_SHIFT | 0b101;
+    assert_eq!(mbi[0] >> 4, 0);
     mbi[6..9].copy_from_slice(&MATERIAL.to_be_bytes()[0..3]);
     mbi[9..13].copy_from_slice(&OBJECT_A.to_be_bytes());
     assert_eq!((MESH / 16) >> 24, OBJECT_A & 0xff);

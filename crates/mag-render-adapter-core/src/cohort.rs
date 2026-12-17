@@ -29,6 +29,10 @@ pub struct CohortHeader {
 pub struct CohortItem {
     pub shard: u8,
     pub source_index: u16,
+    /// The item's census group (0–15). v1.0 keeps it in bits 7–4 of the item record's byte 0
+    /// ([`CohortBuilder::push`]); the caller supplies it for a build that keeps it elsewhere
+    /// ([`CohortBuilder::push_grouped`]).
+    pub group: u8,
     pub mbi: [u8; 32],
     pub transform: Option<[u8; 112]>,
 }
@@ -47,14 +51,18 @@ impl OwnedVisibilityCohort {
 }
 /// Main's authored semantic comparison key. This selects ordering only; it
 /// does not interpret material/geometry resources or remove any material group.
-fn key(item: &CohortItem) -> [u8; 16] {
-    let mut result = [0; 16];
-    if item.mbi[0] >> 4 == 15 {
-        result.copy_from_slice(&item.mbi[..16]);
+///
+/// Items compare by census group first. Within group 15 they compare by the record's first 16
+/// bytes; within any other group by bytes 4–15, then bytes 0–2. With v1.0's group (byte 0's high
+/// nibble) the leading group byte orders exactly as that nibble does.
+fn key(item: &CohortItem) -> [u8; 17] {
+    let mut result = [0; 17];
+    result[0] = item.group;
+    if item.group == 15 {
+        result[1..].copy_from_slice(&item.mbi[..16]);
     } else {
-        result[0] = item.mbi[0] & 0xf0;
         result[1..13].copy_from_slice(&item.mbi[4..16]);
-        result[13..].copy_from_slice(&item.mbi[..3]);
+        result[13..16].copy_from_slice(&item.mbi[..3]);
     }
     result
 }
@@ -105,10 +113,25 @@ impl CohortBuilder {
             total,
         })
     }
+    /// Adds the next item of `shard`, with v1.0's census group: bits 7–4 of the item record's
+    /// byte 0.
     pub fn push(
         &mut self,
         shard: u8,
         source_index: u16,
+        mbi: [u8; 32],
+        transform: Option<[u8; 112]>,
+    ) -> Result<(), CohortError> {
+        self.push_grouped(shard, source_index, mbi[0] >> 4, mbi, transform)
+    }
+
+    /// Adds the next item of `shard` with a census group the caller read from the build's own
+    /// location (retail 2.12: bits 6–3 of byte 0). A group above 15 is a population error.
+    pub fn push_grouped(
+        &mut self,
+        shard: u8,
+        source_index: u16,
+        group: u8,
         mbi: [u8; 32],
         transform: Option<[u8; 112]>,
     ) -> Result<(), CohortError> {
@@ -120,13 +143,17 @@ impl CohortBuilder {
             if index >= 4 {
                 return Err(CohortError::GroupPopulation);
             }
-            let group = usize::from(mbi[0] >> 4);
-            if self.observed[index][group] >= self.header.group_counts[index][group] {
+            if group > 15 {
+                return Err(CohortError::GroupPopulation);
+            }
+            let slot = usize::from(group);
+            if self.observed[index][slot] >= self.header.group_counts[index][slot] {
                 return Err(CohortError::GroupPopulation);
             }
             let item = CohortItem {
                 shard,
                 source_index,
+                group,
                 mbi,
                 transform,
             };
@@ -137,7 +164,7 @@ impl CohortBuilder {
                 return Err(CohortError::UnsortedShard);
             }
             self.shards[index].push(item);
-            self.observed[index][group] += 1;
+            self.observed[index][slot] += 1;
             Ok(())
         })();
         if result.is_err() {
@@ -164,7 +191,7 @@ impl CohortBuilder {
                 heads[i]
                     .as_ref()
                     .map(|x| (false, key(x)))
-                    .unwrap_or((true, [0; 16]))
+                    .unwrap_or((true, [0; 17]))
             });
         };
         reorder(&mut priority, &heads);
@@ -179,5 +206,64 @@ impl CohortBuilder {
             header: self.header,
             items,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn header(counts: &[(usize, usize, u32)]) -> CohortHeader {
+        let mut group_counts = [[0; 16]; 4];
+        for &(shard, group, n) in counts {
+            group_counts[shard][group] = n;
+        }
+        CohortHeader {
+            vm: 1,
+            source_invocation: 1,
+            ppu_owner: 1,
+            pass_occurrence: 1,
+            execution_update: 0,
+            camera: 0,
+            group_counts,
+        }
+    }
+
+    fn record(byte0: u8, order: u8) -> [u8; 32] {
+        let mut mbi = [0; 32];
+        mbi[0] = byte0;
+        mbi[4] = order;
+        mbi
+    }
+
+    #[test]
+    fn push_takes_the_high_nibble_and_push_grouped_the_callers_group() {
+        // v1.0: group from byte 0's high nibble, ordered by group before bytes 4–15.
+        let mut v1 = CohortBuilder::new(header(&[(0, 1, 1), (0, 2, 1)]), 8, 1 << 20).unwrap();
+        v1.push(0, 0, record(0x10, 9), None).unwrap();
+        v1.push(0, 1, record(0x20, 1), None).unwrap();
+        let items = v1.finish().unwrap();
+        assert_eq!(
+            items.items().iter().map(|i| i.group).collect::<Vec<_>>(),
+            [1, 2]
+        );
+        // The same two records with groups 0 and 1 kept elsewhere: the nibble is 0 for both, and
+        // only the supplied group orders them.
+        let mut v212 = CohortBuilder::new(header(&[(0, 0, 1), (0, 1, 1)]), 8, 1 << 20).unwrap();
+        v212.push_grouped(0, 0, 0, record(0x00, 9), None).unwrap();
+        v212.push_grouped(0, 1, 1, record(0x08, 1), None).unwrap();
+        assert_eq!(v212.finish().unwrap().items()[1].group, 1);
+        let mut nibble = CohortBuilder::new(header(&[(0, 0, 2)]), 8, 1 << 20).unwrap();
+        nibble.push(0, 0, record(0x00, 9), None).unwrap();
+        assert_eq!(
+            nibble.push(0, 1, record(0x08, 1), None),
+            Err(CohortError::UnsortedShard)
+        );
+        // A group past 15, or one the counts do not hold, is a population error.
+        let mut wide = CohortBuilder::new(header(&[(0, 0, 1)]), 8, 1 << 20).unwrap();
+        assert_eq!(
+            wide.push_grouped(0, 0, 16, record(0x80, 0), None),
+            Err(CohortError::GroupPopulation)
+        );
     }
 }

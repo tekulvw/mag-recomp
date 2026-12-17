@@ -5,7 +5,7 @@ use mag_render_adapter_scene::v212_main_targets::V212Surfaces;
 use mag_render_adapter_scene::v212_main_window::{
     HeldCopy, InheritedCheck, PacketImport, V212CopyBudgets, V212FrameInputs,
     V212MainDeclineReason as D, V212MainIdentity, V212MainSubmission, build_v212_main,
-    check_imports, copy_cohort, copy_setup, decode_boundary, layout as L, main_window,
+    check_imports, copy_cohort, copy_setup, decode_boundary, item_group, layout as L, main_window,
     packet_reason_code, transform_slot, verify_inherited,
 };
 use mag_render_behavior::guest::{GuestMemory, SourceError, SparseMemory};
@@ -53,7 +53,9 @@ fn list(shard: u32) -> u32 {
     LISTS + shard * 0x2000
 }
 
-/// One item: (shard, source index, group, order byte, has a transform for the camera).
+/// One item: (shard, source index, group, order byte, has a transform for the camera). Shard 1
+/// holds a group-0 item before a group-1 item with a smaller order byte: both have byte 0's high
+/// nibble 0, so only 2.12's group (bits 6–3) puts them in order.
 const COHORT: [(u32, u16, u8, u8, bool); 6] = [
     (0, 4, 1, 1, true),
     (0, 9, 1, 2, false),
@@ -121,7 +123,10 @@ impl Image {
             fill[shard as usize] += 1;
             let item = ITEMS + L::ITEM_BYTES * u32::from(index);
             image.zero(item, L::ITEM_BYTES);
-            image.memory.put(item, &[group << 4]);
+            // 2.12 keeps the group in bits 6–3 of byte 0; the low three bits are other data.
+            image
+                .memory
+                .put(item, &[group << L::ITEM_GROUP_SHIFT | (n as u8 & 7)]);
             image.memory.put(item + 4, &[order]);
             // Camera 1 is bit 2 of word +0x14; one earlier camera bit is set in word +0x10.
             image.word(item + 0x10, 0b0001);
@@ -206,7 +211,8 @@ fn the_cohort_is_copied_from_the_root_input() {
             .iter()
             .position(|c| c.1 == item.source_index)
             .unwrap();
-        assert_eq!(item.mbi[0] >> 4, COHORT[n].2);
+        assert_eq!(item.group, COHORT[n].2);
+        assert_eq!(item_group(&item.mbi), COHORT[n].2);
         assert_eq!(
             item.transform.map(|t| t[0]),
             COHORT[n].4.then_some(n as u8 + 1)
@@ -296,7 +302,13 @@ fn every_inconsistent_source_declines_by_name() {
     cases.push((D::Cohort, image, SUBMISSION));
     // An item whose group the marker block does not count.
     let mut image = base();
-    image.memory.put(ITEMS + L::ITEM_BYTES * 12, &[13 << 4]);
+    image.memory.put(ITEMS + L::ITEM_BYTES * 12, &[13 << 3]);
+    cases.push((D::Cohort, image, SUBMISSION));
+    // Byte 0's bit 7, clear in every recorded item.
+    let mut image = base();
+    image
+        .memory
+        .put(ITEMS + L::ITEM_BYTES * 12, &[0x80 | 12 << 3]);
     cases.push((D::Cohort, image, SUBMISSION));
     cases.push((
         D::Cohort,
@@ -312,6 +324,57 @@ fn every_inconsistent_source_declines_by_name() {
     for (n, (expected, image, submission)) in cases.iter().enumerate() {
         assert_eq!(reason(image, submission), *expected, "case {n}");
     }
+}
+
+#[test]
+fn the_group_is_byte_zero_bits_six_to_three() {
+    let detail = |image: &Image| {
+        let copy = HeldCopy::new(&image.memory, budgets().copy_bytes);
+        let decline = copy_cohort(&copy, &SUBMISSION, &budgets()).unwrap_err();
+        assert_eq!(decline.reason, D::Cohort);
+        (decline.item, decline.detail)
+    };
+    // Byte 0's high nibble is not the group: v1.0's reading would put shard 1's group-1 item
+    // (nibble 0, order 0) before its group-0 item (nibble 0, order 1).
+    let image = Image::new();
+    let copy = HeldCopy::new(&image.memory, budgets().copy_bytes);
+    let cohort = copy_cohort(&copy, &SUBMISSION, &budgets()).unwrap();
+    let shard1: Vec<(u8, u8)> = cohort
+        .cohort
+        .items()
+        .iter()
+        .filter(|i| i.shard == 1)
+        .map(|i| (i.group, i.mbi[0] >> 4))
+        .collect();
+    assert_eq!(shard1, [(0, 0), (1, 0)]);
+    assert_eq!(item_group(&[0x5f; 32]), 11);
+    // A group the marker block does not count names the group, the shard and the count.
+    let mut image = Image::new();
+    image.memory.put(ITEMS + L::ITEM_BYTES * 12, &[13 << 3]);
+    let (item, text) = detail(&image);
+    assert_eq!(item, Some(5));
+    assert!(
+        text.contains("group 13 (byte 0 0x68) in shard 3 exceeds the marker block's count 0"),
+        "{text}"
+    );
+    // A second group-1 item in shard 1, where the marker block counts one.
+    let mut image = Image::new();
+    image.memory.put(ITEMS + L::ITEM_BYTES * 7, &[1 << 3]);
+    let (_, text) = detail(&image);
+    assert!(
+        text.contains("group 1 (byte 0 0x0c) in shard 1 exceeds the marker block's count 1"),
+        "{text}"
+    );
+    // Within a group the shard is in key order; the decline names where.
+    let mut image = Image::new();
+    image.memory.put(ITEMS + L::ITEM_BYTES * 9 + 4, &[0]);
+    let (item, text) = detail(&image);
+    assert_eq!(item, Some(1));
+    assert!(text.contains("UnsortedShard: group 1"), "{text}");
+    assert!(text.contains("in shard 0 at list position 1"), "{text}");
+    let mut image = Image::new();
+    image.memory.put(ITEMS + L::ITEM_BYTES * 12, &[0x80]);
+    assert!(detail(&image).1.contains("byte 0 0x80 has bit 7 set"));
 }
 
 #[test]
