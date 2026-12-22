@@ -51,9 +51,16 @@ void triggers() {
         w32(objects[i], 0x01567ce8); w32(objects[i] + 4, (5 + i) << 16 | (0x11 * (i + 1)));
         w32(objects[i] + 188, tokens[i]); w32(0x1c00000 + 40 + 4 * (5 + i), objects[i]);
     }
-    w32(0x1a00000 + 0 * 512 + 320, objects[0]);                 // objective 0 holds trigger A directly
-    w32(0x1a00000 + 1 * 512 + 300, 0x1c90000);                  // objective 1 holds a list: B, A
+    auto array = [&](uint32_t slot, uint32_t begin, uint32_t count, uint32_t capacity) {
+        const uint32_t words = 0x1a00000 + slot * 512 + 404;
+        w32(words, begin); w32(words + 4, begin + 4 * count); w32(words + 8, begin + 4 * capacity);
+    };
+    array(0, 0x1c90100, 1, 1); w32(0x1c90100, objects[0]);      // objective 0 holds trigger A
+    array(1, 0x1c90000, 2, 4);                                  // objective 1 holds B, A
     w32(0x1c90000, objects[1]); w32(0x1c90004, objects[0]);
+    w32(0x1c90008, objects[1]);                                 // spare storage past the end: not an entry
+    w32(0x1a00000 + 1 * 512 + 360, 0x1c90100);                  // a pointer to objective 0's array: not its own
+    w32(0x1a00000 + 5 * 512 + 320, objects[1]);                 // objective 5 has no array, only a stray pointer
     wf(0x1a20000 + 0 * 128 + 32, 1.5f); wf(0x1a20000 + 0 * 128 + 36, -2.25f); wf(0x1a20000 + 0 * 128 + 40, 100.0f);
 }
 void level(bool loaded) {
@@ -104,6 +111,8 @@ int main(int argc, char** argv) {
         allocate(46, 0, 0x46000000, pid(46, 0));
         family(45, 32, 4096, 0x1b00000, 45);  // storage in a protected page
         assert(mprotect(vm_base + 0x1b00000, 0x10000, PROT_NONE) == 0);
+        w32(0x1a00000 + 0 * 512 + 408, 0x1c900fc);  // objective 0's trigger array ends before it begins
+        w32(0x1c90004, 0x1c90200);                  // objective 1's second entry is not a trigger
         family(39, 4, 192, 0x1a10000, 39);  // slot 4 is allocated beyond the capacity
     }
     if (mode == "bad-guard") vm_base[0x25ebb0 + 7] ^= 0x5a;

@@ -141,6 +141,34 @@
       "fnv64": "488b85c27959b8cb"
     },
     {
+      "name": "objective_trigger_array_init",
+      "address": 5234244,
+      "length": 36,
+      "sha256": "1aeeaa42f6c0cf4b8736d885ce63c6116cc4d9cdc2d9b1627eb4b40f1c181e8e",
+      "fnv64": "310c29fbf0643ee7"
+    },
+    {
+      "name": "objective_trigger_append",
+      "address": 5219928,
+      "length": 460,
+      "sha256": "de8ee56ce09eae23b75b38b8185f99c0c163edc3f342af0579517e0b6e4af450",
+      "fnv64": "8433d002a771c044"
+    },
+    {
+      "name": "objective_trigger_count",
+      "address": 5234664,
+      "length": 28,
+      "sha256": "e0ed0f5393e1a982790cfdbbaddce170e9fbf914ae3e5f625ceb260e55b39a77",
+      "fnv64": "8958e1cf64259b67"
+    },
+    {
+      "name": "objective_trigger_attach",
+      "address": 6407564,
+      "length": 40,
+      "sha256": "902a2e1a3de950fd27423d43342619caf685c9f74e47bab14f106d5ad6663d37",
+      "fnv64": "a52a5407733ebeea"
+    },
+    {
       "name": "objective_trigger_vtable_cell",
       "address": 23095192,
       "length": 4,
@@ -325,9 +353,8 @@
     "vtables": [
       22445288
     ],
-    "max_element_bytes": 2048,
-    "deref_bytes": 256,
-    "max_hits": 64,
+    "array_offset": 404,
+    "max_entries": 64,
     "object_bytes": 224,
     "handle_table_global": 23593840,
     "handle_entries_offset": 40,

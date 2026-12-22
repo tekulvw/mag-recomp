@@ -34,6 +34,11 @@ SPANS=(
     ('gameobject_position',0xba5120,8,'77723566c4d502cc291b62beba24ac50c1a5675d4847de8bff6bed3e81f2b72e','8307f14ec3f4998a'),
     ('gameobject_set_position',0x25db94,28,'82a5f1d0ec82be033c4a5ba9a3b2c704314a0c2f625f486a5134120b44ba3739','9aade8154c87a1a0'),
     ('objective_trigger_ctor',0x61a1c8,340,'887f90bd4ffb2d0bfc85f770d1fd53801727739eb9295abe4bc4c226f6ef8b96','488b85c27959b8cb'),
+    # The objective's trigger array (TRIGGER_SCAN array_offset).
+    ('objective_trigger_array_init',0x4fde44,36,'1aeeaa42f6c0cf4b8736d885ce63c6116cc4d9cdc2d9b1627eb4b40f1c181e8e','310c29fbf0643ee7'),
+    ('objective_trigger_append',0x4fa658,460,'de8ee56ce09eae23b75b38b8185f99c0c163edc3f342af0579517e0b6e4af450','8433d002a771c044'),
+    ('objective_trigger_count',0x4fdfe8,28,'e0ed0f5393e1a982790cfdbbaddce170e9fbf914ae3e5f625ceb260e55b39a77','8958e1cf64259b67'),
+    ('objective_trigger_attach',0x61c58c,40,'902a2e1a3de950fd27423d43342619caf685c9f74e47bab14f106d5ad6663d37','a52a5407733ebeea'),
     ('objective_trigger_vtable_cell',0x1606798,4,'b7ac88e9c0f034ae1456c4b813a7291cbe0b4af682b29fdbf4f2f8d6f729fd25','506e4478c5f5a7fa'),
     ('handle_table_toc_cell',0x15edf04,4,'3ea612d74c9a8b6cede9be794fd35e5618ab3abe169bb16e265f38fe133196c6','7d181477bd602297'),
     ('spawn_property_copy',0x5aa500,48,'2e64b52c84866f61bfb6162cd2dcf2068490a04c76bd0b0ef12bb6272b4fd19e','045d9ac166cf5bd5'),
@@ -58,10 +63,11 @@ FIELDS=(
        'vector at +32, not overridden by this family; gameobject_set_position stores it)')
       for fam in (13,39,45) for i,axis in enumerate('xyz')))
 # Objective trigger objects are heap objects (224 bytes, factory at 0xdb478c), not pooled entities. Each objective
-# element is scanned for pointers to objects whose vtable is the ClientObjectiveTrigger one (cell 0x1606798),
-# directly (depth 0) or through one pointed-to buffer (depth 1), in offset order.
-TRIGGER_SCAN=dict(families=[13],vtables=[0x1567ce8],max_element_bytes=2048,deref_bytes=256,max_hits=64,
-    object_bytes=224,
+# holds its own in an array of u32 pointers: begin at +404, end at +408, end of storage at +412. The constructor
+# zeroes the three words (objective_trigger_array_init), a trigger appends itself at the end when it attaches to
+# its objective (objective_trigger_attach, objective_trigger_append), and readers take (end - begin) / 4 as the
+# count (objective_trigger_count). Entries are checked against the ClientObjectiveTrigger vtable (cell 0x1606798).
+TRIGGER_SCAN=dict(families=[13],vtables=[0x1567ce8],array_offset=404,max_entries=64,object_bytes=224,
     # The global handle table (handle_lookup/handle_allocate): the word at 0x1680370 (TOC cell 0x15edf04) points to
     # it; entry i (1..65535) is the u32 at base + 40 + 4*i, an object pointer when live (else a free-list index).
     # Every live entry whose object has a scanned vtable is listed, in handle-index order.
@@ -130,8 +136,8 @@ def guard_header(profile):
     t=profile['trigger_scan']
     lines+=['static constexpr uint32_t census_trigger_vtables[] = {'+', '.join(f'0x{v:08x}u' for v in t['vtables'])+'};',
         'static constexpr uint32_t census_trigger_families[] = {'+', '.join(f'{v}u' for v in t['families'])+'};',
-        f"static constexpr CensusTriggerScan census_trigger_scan = {{{t['max_element_bytes']}u, {t['deref_bytes']}u, "
-        f"{t['max_hits']}u, {t['object_bytes']}u, 0x{t['handle_table_global']:08x}u, {t['handle_entries_offset']}u, "
+        f"static constexpr CensusTriggerScan census_trigger_scan = {{{t['array_offset']}u, "
+        f"{t['max_entries']}u, {t['object_bytes']}u, 0x{t['handle_table_global']:08x}u, {t['handle_entries_offset']}u, "
         f"{t['max_handles']}u, {t['max_objects']}u}};"]
     r=profile['element_refs']
     lines+=['static constexpr uint32_t census_ref_families[] = {'+', '.join(f'{v}u' for v in r['families'])+'};',

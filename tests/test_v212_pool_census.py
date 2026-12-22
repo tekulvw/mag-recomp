@@ -152,7 +152,7 @@ class ObserverTests(unittest.TestCase):
         self.assertFalse(families[0]['configured'])
         for f in first['families']:
             for row in f['rows']:
-                self.assertEqual(set(row),{'slot','object_id','token','fields'} | ({'triggers'} if f['type']==13 else set())
+                self.assertEqual(set(row),{'slot','object_id','token','fields'} | ({'triggers','trigger_array'} if f['type']==13 else set())
                     | ({'explicit_id'} if f['type']==14 else set()) | ({'element_refs'} if f['type']==21 else set()))
         self.assertEqual(families[21]['rows'][0]['element_refs'],[dict(offset=200,family=14,slot=0)])
         self.assertEqual(families[14]['errors'],[])
@@ -161,8 +161,10 @@ class ObserverTests(unittest.TestCase):
         self.assertNotIn('object_hex',first['trigger_objects'][0])
         trig={r['slot']:r['triggers'] for r in families[13]['rows']}
         self.assertEqual([(h['offset'],h['depth'],h['index'],h['handle']) for h in trig[1]],
-            [(300,1,0,6<<16|0x22),(300,1,1,5<<16|0x11)])
-        self.assertEqual([(h['offset'],h['depth']) for h in trig[0]],[(320,0)])
+            [(404,1,0,6<<16|0x22),(404,1,1,5<<16|0x11)])
+        self.assertEqual([(h['offset'],h['handle']) for h in trig[0]],[(404,5<<16|0x11)])
+        self.assertEqual({r['slot']:r['trigger_array'] for r in families[13]['rows']},
+            {0:dict(offset=404,count=1),1:dict(offset=404,count=2),5:dict(offset=404,count=0)})
         self.assertEqual(trig[5],[])
         objective=next(r for r in families[13]['rows'] if r['slot']==1)
         handle=lambda t,slot:(0x1000+t*0x40+slot)<<16|0x55
@@ -238,6 +240,7 @@ class ObserverTests(unittest.TestCase):
         self.assertEqual(rows[0]['triggers'],['0x7a000001'])
         self.assertEqual(rows[5]['triggers'],[])
         self.assertNotIn('triggers_error',rows[1])
+        self.assertEqual(doc['trigger_rule'],dict(array_offset=404,order='array index',bounds=['observer_count']))
         flat={'mag_synthetic_final':dict(format='mag_v212_census_expected_tokens',map='mag_synthetic_final',
             trigger=['0x7a000001','0x7a000002'],objective={})}
         doc=census.normalise([run/'pool-census-001.json'],families=(13,),expected=flat)['sab/synthetic_map/row-1_join_']
@@ -271,9 +274,15 @@ class ObserverTests(unittest.TestCase):
         self.assertEqual({r.get('error') for r in families[45]['rows']},{'unreadable'})
         self.assertEqual(families[46]['errors'],['record names type 47'])
         self.assertEqual(families[46]['rows'],[])
+        arrays={r['slot']:r['trigger_array'] for r in families[13]['rows']}
+        self.assertEqual(arrays,{0:dict(offset=404,error='array bounds invalid'),
+            1:dict(offset=404,error='array entry 1 is not a trigger'),5:dict(offset=404,count=0)})
         doc=census.normalise([run/'pool-census-001.json'])['sab/synthetic_map/row-1_join_']
         self.assertEqual(sorted(e['type'] for e in doc['excluded']),[2,39,45])
         self.assertEqual(sorted(doc['families']),['13','14','21'])
+        decoded={r['slot']:r['decoded'] for r in doc['families']['13']['rows']}
+        self.assertEqual([(decoded[s]['triggers'],decoded[s].get('triggers_error')) for s in (0,1,5)],
+            [(None,'array bounds invalid'),(None,'array entry 1 is not a trigger'),([],None)])
 
     def test_unready_manager_snapshot_only_on_request(self):
         run,_=self.run_mode('not-ready')
@@ -290,6 +299,67 @@ def synthetic_snapshot(seq,label,tokens,trigger='settled',type_=13):
     return dict(format='mag_v212_pool_census',schema_version=1,image=dict(elf_sha256=census.ELF_SHA256),
         trigger=trigger,sequence=seq,label=label,utc='2026-01-01T00:00:00Z',integrity='headers_unchanged',changed_types=[],
         families=[dict(type=type_,configured=True,capacity=128,allocated=len(rows),bitmap_hex=bitmap.hex(),rows=rows,errors=[])],errors=[])
+
+
+class TriggerArrayTests(unittest.TestCase):
+    NAME=20
+
+    def normalise(self,hits,body=None,array=None):
+        """The decoded objective and trigger rule for (offset, depth, index, trigger number) hits."""
+        snap=synthetic_snapshot(1,'dom/x/r',{0:0xaa});row=snap['families'][0]['rows'][0]
+        row['triggers']=[dict(offset=o,depth=d,index=i,handle=n<<16|1,
+            object_hex=(bytes(self.NAME)+(0x7a000000+n).to_bytes(4,'big')).hex()) for o,d,i,n in hits]
+        if body is not None:row['prefix_hex']=body.hex()
+        if array is not None:row['trigger_array']=array
+        with tempfile.TemporaryDirectory() as td:
+            path=Path(td)/'pool-census-001.json';path.write_text(json.dumps(snap))
+            doc=census.normalise([path],trigger_name_offset=self.NAME)['dom/x/r']
+        return doc['families']['13']['rows'][0]['decoded'],doc['trigger_rule']
+
+    def body(self,begin,end):
+        return bytes(404)+begin.to_bytes(4,'big')+end.to_bytes(4,'big')+end.to_bytes(4,'big')
+
+    def test_a_pointer_at_another_offset_is_not_the_objectives_trigger(self):
+        # The first stray has more hits than the real array, and one is a direct pointer.
+        decoded,rule=self.normalise([(320,0,0,9),(360,1,55,7),(360,1,56,8),(404,1,0,1),(1560,1,63,2)])
+        self.assertEqual(decoded['triggers'],['0x7a000001'])
+        self.assertEqual(rule,dict(array_offset=404,order='array index',bounds=['first_gap']))
+
+    def test_a_pointer_after_a_gap_is_past_the_end_of_the_array(self):
+        decoded,_=self.normalise([(404,1,0,1),(404,1,1,2),(404,1,3,3)])
+        self.assertEqual(decoded['triggers'],['0x7a000001','0x7a000002'])
+
+    def test_several_triggers_keep_the_array_order(self):
+        decoded,_=self.normalise([(404,1,2,1),(404,1,0,3),(404,1,1,2)])
+        self.assertEqual(decoded['triggers'],['0x7a000003','0x7a000002','0x7a000001'])
+
+    def test_an_objective_without_triggers_has_an_empty_list(self):
+        for hits in ([],[(360,1,56,8)],[(404,1,5,8)],[(404,0,0,8)]):
+            with self.subTest(hits=hits):
+                decoded,_=self.normalise(hits)
+                self.assertEqual(decoded['triggers'],[])
+                self.assertNotIn('triggers_error',decoded)
+
+    def test_a_known_count_bounds_adjacent_strays(self):
+        hits=[(404,1,0,1),(404,1,1,2)]  # entry 1 follows the array without a gap
+        for bound,args in (('raw_body_count',dict(body=self.body(0x20000,0x20004))),
+                           ('observer_count',dict(array=dict(offset=404,count=1))),
+                           ('observer_count',dict(body=self.body(0x20000,0x20008),array=dict(offset=404,count=1)))):
+            with self.subTest(bound=bound):
+                decoded,rule=self.normalise(hits,**args)
+                self.assertEqual((decoded['triggers'],rule['bounds']),(['0x7a000001'],[bound]))
+
+    def test_missing_entries_and_bad_bounds_are_reported(self):
+        for args,reason in ((dict(array=dict(offset=404,count=3)),'trigger array entry 1 of 3 not captured'),
+                            (dict(array=dict(offset=404,error='array entries unreadable')),'array entries unreadable'),
+                            (dict(body=self.body(0x20004,0x20000)),'array bounds invalid')):
+            with self.subTest(reason=reason):
+                decoded,_=self.normalise([(404,1,0,1)],**args)
+                self.assertEqual((decoded['triggers'],decoded['triggers_error']),(None,reason))
+
+    def test_malformed_arrays_are_refused(self):
+        for array in ({},dict(offset=400,count=1),dict(offset=404),dict(offset=404,count=-1),dict(offset=404,count=1,error='x')):
+            with self.subTest(array=array),self.assertRaises(ValueError):self.normalise([],array=array)
 
 
 class NormaliserTests(unittest.TestCase):
