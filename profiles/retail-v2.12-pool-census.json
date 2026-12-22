@@ -163,10 +163,10 @@
     },
     {
       "name": "objective_trigger_attach",
-      "address": 6407564,
-      "length": 40,
-      "sha256": "902a2e1a3de950fd27423d43342619caf685c9f74e47bab14f106d5ad6663d37",
-      "fnv64": "a52a5407733ebeea"
+      "address": 6407476,
+      "length": 128,
+      "sha256": "aa8da51ef95e6818b8c3964bef0d16b32d0e27a955de968d21dcc0c176cf2d38",
+      "fnv64": "7022efbe9e655acf"
     },
     {
       "name": "objective_trigger_vtable_cell",
@@ -356,6 +356,7 @@
     "array_offset": 404,
     "max_entries": 64,
     "object_bytes": 224,
+    "owner_offset": 172,
     "handle_table_global": 23593840,
     "handle_entries_offset": 40,
     "max_handles": 65535,

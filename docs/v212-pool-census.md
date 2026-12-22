@@ -123,6 +123,7 @@ contains:
     - The objective constructor zeroes these words (0x4fde44).
     - The trigger's attach method (vtable slot 4, 0x61c348) passes itself to the append routine (0x4fa658),
       which stores it at the end and returns its index. It is the append routine's only caller.
+    - The attach method also stores the objective's ObjectID in the trigger at +172 (0x61c568).
     - Two objective methods read the count as `(end - begin) / 4` (0x4fdfe8 and 0x4fe3f0).
   - The observer reads exactly those entries, at most 64. `trigger_array` gives the array's `offset` and
     `count`. Each entry of `triggers` gives `offset`, `depth` (always 1), `index` and the trigger's own
@@ -199,6 +200,11 @@ repeated joins. It then writes one `mag_v212_pool_census_bindings` file per labe
     words in the raw element body (`prefix_hex`). With neither, the list ends at the first missing index.
   - `trigger_rule` records the array offset and the bounds used: `observer_count`, `raw_body_count` or
     `first_gap`.
+  - Each entry's owner is checked: the trigger's word at +172 must be this objective's ObjectID. An entry that
+    names another objective is left out and listed in the row's `trigger_rejected` (`file`, `index`, `owner`,
+    `token`).
+  - `trigger_rule.owner_check` counts the entries that matched, were rejected, or were `unchecked`. An entry is
+    unchecked when the file holds no body for its trigger; it then rests on the array rule alone.
   - If the count includes an entry that was not captured, or the array has an error, `decoded.triggers` is null
     and `triggers_error` says why.
 

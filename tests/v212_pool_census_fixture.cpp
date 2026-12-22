@@ -46,16 +46,19 @@ void wf(uint32_t ea, float f) { uint32_t v; std::memcpy(&v, &f, 4); w32(ea, v); 
 void triggers() {
     // Invented trigger objects (vtable word 0x01567ce8) reachable through the handle table at 0x1680370.
     w32(0x1680370, 0x1c00000);
-    const uint32_t objects[2] = {0x1c80000, 0x1c80100}, tokens[2] = {0x7a000001, 0x7a000002};
-    for (uint32_t i = 0; i < 2; ++i) {
+    // Triggers A and B belong to objective 1, C to objective 0.
+    const uint32_t objects[3] = {0x1c80000, 0x1c80100, 0x1c80200}, tokens[3] = {0x7a000001, 0x7a000002, 0x7a000003};
+    const uint32_t owners[3] = {1, 1, 0};
+    for (uint32_t i = 0; i < 3; ++i) {
         w32(objects[i], 0x01567ce8); w32(objects[i] + 4, (5 + i) << 16 | (0x11 * (i + 1)));
+        w32(objects[i] + 172, pid(13, owners[i]));
         w32(objects[i] + 188, tokens[i]); w32(0x1c00000 + 40 + 4 * (5 + i), objects[i]);
     }
     auto array = [&](uint32_t slot, uint32_t begin, uint32_t count, uint32_t capacity) {
         const uint32_t words = 0x1a00000 + slot * 512 + 404;
         w32(words, begin); w32(words + 4, begin + 4 * count); w32(words + 8, begin + 4 * capacity);
     };
-    array(0, 0x1c90100, 1, 1); w32(0x1c90100, objects[0]);      // objective 0 holds trigger A
+    array(0, 0x1c90100, 1, 1); w32(0x1c90100, objects[2]);      // objective 0 holds trigger C
     array(1, 0x1c90000, 2, 4);                                  // objective 1 holds B, A
     w32(0x1c90000, objects[1]); w32(0x1c90004, objects[0]);
     w32(0x1c90008, objects[1]);                                 // spare storage past the end: not an entry

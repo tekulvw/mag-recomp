@@ -38,7 +38,7 @@ SPANS=(
     ('objective_trigger_array_init',0x4fde44,36,'1aeeaa42f6c0cf4b8736d885ce63c6116cc4d9cdc2d9b1627eb4b40f1c181e8e','310c29fbf0643ee7'),
     ('objective_trigger_append',0x4fa658,460,'de8ee56ce09eae23b75b38b8185f99c0c163edc3f342af0579517e0b6e4af450','8433d002a771c044'),
     ('objective_trigger_count',0x4fdfe8,28,'e0ed0f5393e1a982790cfdbbaddce170e9fbf914ae3e5f625ceb260e55b39a77','8958e1cf64259b67'),
-    ('objective_trigger_attach',0x61c58c,40,'902a2e1a3de950fd27423d43342619caf685c9f74e47bab14f106d5ad6663d37','a52a5407733ebeea'),
+    ('objective_trigger_attach',0x61c534,128,'aa8da51ef95e6818b8c3964bef0d16b32d0e27a955de968d21dcc0c176cf2d38','7022efbe9e655acf'),
     ('objective_trigger_vtable_cell',0x1606798,4,'b7ac88e9c0f034ae1456c4b813a7291cbe0b4af682b29fdbf4f2f8d6f729fd25','506e4478c5f5a7fa'),
     ('handle_table_toc_cell',0x15edf04,4,'3ea612d74c9a8b6cede9be794fd35e5618ab3abe169bb16e265f38fe133196c6','7d181477bd602297'),
     ('spawn_property_copy',0x5aa500,48,'2e64b52c84866f61bfb6162cd2dcf2068490a04c76bd0b0ef12bb6272b4fd19e','045d9ac166cf5bd5'),
@@ -66,8 +66,8 @@ FIELDS=(
 # holds its own in an array of u32 pointers: begin at +404, end at +408, end of storage at +412. The constructor
 # zeroes the three words (objective_trigger_array_init), a trigger appends itself at the end when it attaches to
 # its objective (objective_trigger_attach, objective_trigger_append), and readers take (end - begin) / 4 as the
-# count (objective_trigger_count). Entries are checked against the ClientObjectiveTrigger vtable (cell 0x1606798).
-TRIGGER_SCAN=dict(families=[13],vtables=[0x1567ce8],array_offset=404,max_entries=64,object_bytes=224,
+# count (objective_trigger_count). Attaching also stores the objective's ObjectID in the trigger at +172. Entries are checked against the ClientObjectiveTrigger vtable (cell 0x1606798).
+TRIGGER_SCAN=dict(families=[13],vtables=[0x1567ce8],array_offset=404,max_entries=64,object_bytes=224,owner_offset=172,
     # The global handle table (handle_lookup/handle_allocate): the word at 0x1680370 (TOC cell 0x15edf04) points to
     # it; entry i (1..65535) is the u32 at base + 40 + 4*i, an object pointer when live (else a free-list index).
     # Every live entry whose object has a scanned vtable is listed, in handle-index order.
