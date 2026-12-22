@@ -11,9 +11,10 @@
 struct CensusGuard { uint32_t address, length; uint64_t fnv64; };
 // One decoded element field: an ID or flag at a fixed offset. family 0xffffffff applies to every family.
 struct CensusField { uint32_t family, offset, width; const char* name; };
-// Pointer scan of an element for objects of given classes (identified by their vtable word at +0).
+// An element's own pointer array (words begin, end, end of storage at array_offset) of objects of given classes
+// (identified by their vtable word at +0), and the global handle table.
 struct CensusTriggerScan {
-    uint32_t max_element_bytes, deref_bytes, max_hits, object_bytes;
+    uint32_t array_offset, max_entries, object_bytes;
     uint32_t handle_table_global, handle_entries_offset, max_handles, max_objects;
 };
 struct CensusLayout {
@@ -168,7 +169,7 @@ struct Limits {
         for (uint32_t t : ref_families) if (t == type) return true;
         return false;
     }
-    CensusTriggerScan scan{0, 0, 0, 0, 0, 0, 0, 0};
+    CensusTriggerScan scan{0, 0, 0, 0, 0, 0, 0};
     bool scans(uint32_t type) const {
         for (uint32_t t : scan_families) if (t == type) return true;
         return false;
@@ -298,45 +299,37 @@ inline std::string snapshot(const CensusLayout& L, const Read& read, const Meta&
                 o += ']';
             }
             if (limits.scans(r.type) && !limits.scan_vtables.empty()) {
-                // Pointers to trigger objects held directly in the element (depth 0) or in a buffer an element
-                // word points to (depth 1), in offset then index order. Only IDs are emitted; bodies in raw mode.
-                const uint32_t body_n = (r.stride < limits.scan.max_element_bytes ? r.stride : limits.scan.max_element_bytes) & ~3u;
-                std::vector<uint8_t> body;
-                auto is_target = [&](uint32_t p) {
-                    if (p < 0x10000 || (p & 3)) return false;
-                    std::vector<uint8_t> v;
-                    if (!budget.get(p, v, 4)) return false;
-                    const uint32_t vt = be32(v, 0);
-                    for (uint32_t t : limits.scan_vtables) if (t == vt) return true;
-                    return false;
-                };
-                o += ",\"triggers\":[";
-                if (budget.get(r.storage + slot * r.stride, body, body_n)) {
-                    uint32_t hits = 0;
-                    auto emit = [&](uint32_t off, uint32_t depth, uint32_t index, uint32_t p) {
-                        std::vector<uint8_t> object;
-                        const uint32_t want = raw ? limits.scan.object_bytes : 8;
-                        const bool got = budget.get(p, object, want);
-                        if (hits++) o += ',';
-                        o += "{\"offset\":" + std::to_string(off) + ",\"depth\":" + std::to_string(depth) +
-                            ",\"index\":" + std::to_string(index);
-                        if (got) o += ",\"handle\":" + std::to_string(be32(object, 4));
-                        if (got && raw) o += ",\"object_hex\":" + quote(hex_bytes(object));
-                        o += '}';
-                    };
-                    for (uint32_t off = 0; off + 4 <= body_n && hits < limits.scan.max_hits; off += 4) {
-                        const uint32_t p = be32(body, off);
-                        if (p < 0x10000 || (p & 3)) continue;
-                        if (is_target(p)) { emit(off, 0, 0, p); continue; }
-                        std::vector<uint8_t> buffer;
-                        if (!budget.get(p, buffer, limits.scan.deref_bytes)) continue;
-                        for (uint32_t k = 0; k + 4 <= limits.scan.deref_bytes && hits < limits.scan.max_hits; k += 4) {
-                            const uint32_t q = be32(buffer, k);
-                            if (q >= 0x10000 && !(q & 3) && is_target(q)) emit(off, 1, k / 4, q);
-                        }
-                    }
-                } else ferr.push_back("element body unreadable for the trigger scan");
-                o += ']';
+                // The element's trigger array, read exactly from begin to end. Only IDs are emitted; bodies in raw mode.
+                std::vector<uint8_t> words, entries;
+                std::string why, hits;
+                uint32_t count = 0;
+                if (uint64_t(limits.scan.array_offset) + 12 > r.stride ||
+                        !budget.get(r.storage + slot * r.stride + limits.scan.array_offset, words, 12)) {
+                    why = "array words unreadable";
+                } else {
+                    const uint32_t begin = be32(words, 0), end = be32(words, 4), storage_end = be32(words, 8);
+                    if (((begin | end | storage_end) & 3) || end < begin || storage_end < end || (!begin && end)) why = "array bounds invalid";
+                    else if ((end - begin) / 4 > limits.scan.max_entries) why = "array exceeds the entry cap";
+                    else count = (end - begin) / 4;
+                    if (count && !budget.get(begin, entries, 4 * count)) why = "array entries unreadable";
+                }
+                for (uint32_t k = 0; why.empty() && k < count; ++k) {
+                    const uint32_t p = be32(entries, 4 * k);
+                    std::vector<uint8_t> object;
+                    bool match = false;
+                    if (p >= 0x10000 && !(p & 3) && budget.get(p, object, raw ? limits.scan.object_bytes : 8))
+                        for (uint32_t t : limits.scan_vtables) if (be32(object, 0) == t) match = true;
+                    if (!match) { why = "array entry " + std::to_string(k) + " is not a trigger"; break; }
+                    if (k) hits += ',';
+                    hits += "{\"offset\":" + std::to_string(limits.scan.array_offset) + ",\"depth\":1,\"index\":" +
+                        std::to_string(k) + ",\"handle\":" + std::to_string(be32(object, 4));
+                    if (raw) hits += ",\"object_hex\":" + quote(hex_bytes(object));
+                    hits += '}';
+                }
+                // A row's array fault leaves the other rows of the family usable, so it is reported on the row.
+                o += ",\"trigger_array\":{\"offset\":" + std::to_string(limits.scan.array_offset);
+                o += why.empty() ? ",\"count\":" + std::to_string(count) : ",\"error\":" + quote(why);
+                o += "},\"triggers\":[" + hits + ']';
             }
             if (raw) { e.resize(limits.raw_bytes < n ? limits.raw_bytes : n); o += ",\"prefix_hex\":" + quote(hex_bytes(e)); }
             o += '}';

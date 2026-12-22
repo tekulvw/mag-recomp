@@ -116,14 +116,24 @@ contains:
   | 39 spawn point | `linked_handle` | +144 | handle of that gating vehicle or emplacement |
   | 13, 39, 45 | `position_x/y/z` | +32/+36/+40 | GameObject world position, as float bits. GameObject vslot 19, which these families do not override, returns the vector at +32; vslot 14 stores it there. |
 
-- `triggers` on each objective row: the objective trigger objects it points to.
+- `trigger_array` and `triggers` on each objective row: the objective's own triggers.
   - Objective triggers (`ClientObjectiveTrigger`) are 224-byte heap objects made by a factory (0xdb478c), not
     pooled entities, so no family lists them.
-  - The observer scans each objective element (at most 2 KiB) for words that point to an object whose first
-    word is the ClientObjectiveTrigger vtable (0x01567ce8, stored by its constructor 0x61a1c8). A direct hit is
-    depth 0; a hit one level down, inside a 256-byte buffer an element word points to, is depth 1.
-  - Hits are listed in element-offset order, then buffer-index order. Each gives `offset`, `depth`, `index`
-    and the trigger's own `handle`, plus `object_hex` in raw mode for family 13.
+  - The objective holds them in an array of u32 pointers: begin at +404, end at +408, end of storage at +412.
+    - The objective constructor zeroes these words (0x4fde44).
+    - The trigger's attach method (vtable slot 4, 0x61c348) passes itself to the append routine (0x4fa658),
+      which stores it at the end and returns its index. It is the append routine's only caller.
+    - The attach method also stores the objective's ObjectID in the trigger at +172 (0x61c568).
+    - Two objective methods read the count as `(end - begin) / 4` (0x4fdfe8 and 0x4fe3f0).
+  - The observer reads exactly those entries, at most 64. `trigger_array` gives the array's `offset` and
+    `count`. Each entry of `triggers` gives `offset`, `depth` (always 1), `index` and the trigger's own
+    `handle`, plus `object_hex` in raw mode for family 13.
+  - Every entry must point to an object whose first word is the ClientObjectiveTrigger vtable (0x01567ce8,
+    stored by its constructor 0x61a1c8). If one does not, or the array bounds are invalid or unreadable,
+    `trigger_array` gives an `error` in place of `count` and `triggers` is empty.
+  - Older observers had no `trigger_array`. They listed every trigger pointer found in the element (depth 0) or
+    in the 256 bytes behind any element word (depth 1). That read runs past the end of the array, so their
+    hits can include another objective's triggers.
 - `element_refs` on each turret (21) row: the words within the element's first 512 bytes that point exactly at the
   start of an element slot in any pooled family's storage. Each gives `{offset, family, slot}`. The element
   itself is left out. A turret's parent vehicle or emplacement holds no list of its turrets that this scan
@@ -184,14 +194,26 @@ repeated joins. It then writes one `mag_v212_pool_census_bindings` file per labe
   settle are superseded with it.
 - `decoded.position` `[x, y, z]`: the element's world position (the GameObject origin), for families 13, 39
   and 45. Whether an authored box's centre equals this origin is not proven statically.
-- `decoded.triggers` on objectives: the trigger name tokens, in the order the objective holds its triggers:
-  - if any depth-1 hits exist, the buffer holding the most of them, in index order;
-  - otherwise the direct hits, in offset order.
+- `decoded.triggers` on objectives: the trigger name tokens, in the order of the objective's own trigger array.
+  - Only depth-1 hits at element offset 404 are used, from index 0. Hits at any other place are ignored.
+  - The list ends at the array's count. The count comes from `trigger_array`, or else from the begin and end
+    words in the raw element body (`prefix_hex`). With neither, the list ends at the first missing index.
+  - `trigger_rule` records the array offset and the bounds used: `observer_count`, `raw_body_count` or
+    `first_gap`.
+  - Each entry's owner is checked: the trigger's word at +172 must be this objective's ObjectID. An entry that
+    names another objective is left out and listed in the row's `trigger_rejected` (`file`, `index`, `owner`,
+    `token`).
+  - `trigger_rule.owner_check` counts the entries that matched, were rejected, or were `unchecked`. An entry is
+    unchecked when the file holds no body for its trigger; it then rests on the array rule alone.
+  - If the count includes an entry that was not captured, or the array has an error, `decoded.triggers` is null
+    and `triggers_error` says why.
+
+  Snapshots from older observers normalise under the same rule without a new capture.
 
   The trigger name word's offset is not pinned statically. It is taken from `--trigger-name-offset`, or found
   from the raw trigger bodies as the single offset whose word matches the most trigger tokens in
   `--expected` (the server's `mag_v212_census_expected_tokens` files). `trigger_name` records the offset and
-  how it was found. Without it, `decoded.triggers` is null and `triggers_error` says why. The search uses each
+  how it was found. Without it, a non-empty `decoded.triggers` is null and `triggers_error` says why. The search uses each
   expected file's flat `trigger` list and its objectives' `triggers`.
 - `supply_placement` on supply-point rows, when the row's map has `supply_placements` in `--expected`: the
   nearest authored placement's token and order, its distance from `decoded.position`, and the runner-up's

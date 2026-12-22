@@ -44,7 +44,14 @@ Further fields:
   - If the snapshots disagree on anything else, `decoded` is null and `decoded_observations` lists
     them.
 - `decoded.position` `[x, y, z]` for families 13, 39 and 45, and `decoded.triggers` on objectives: the
-  ordered trigger name tokens (see docs/v212-pool-census.md; `--expected` or `--trigger-name-offset`).
+  ordered trigger name tokens (see docs/v212-pool-census.md; `--expected` or `--trigger-name-offset`). They are
+  read only from the objective's own trigger array (+404), from entry 0 to the array's count, or to the first
+  gap when the snapshot has no count. `trigger_rule` records the array offset and which bound was used. Trigger
+  hits that older observers recorded at any other place are ignored.
+- Per row, `trigger_rejected`: array entries left out of `decoded.triggers` because the trigger names another
+  objective as its owner (its word at +172), each with `file`, `index`, `owner` and `token`.
+  `trigger_rule.owner_check` counts the entries that matched, were rejected, or were `unchecked` because the
+  file holds no body for the trigger; an unchecked entry rests on the array rule alone.
 - Per row, `source`. `level` means the element took an automatic slot: its ObjectID carries the
   local tag, `type<<24 | 0x800000 | slot`. `replicated` means its creator named the slot, so the ObjectID
   is untagged, `type<<24 | slot`. Vehicles (1) and emplacements (14) carry that untagged form as their network
@@ -74,7 +81,7 @@ import struct
 import sys
 if __package__ in (None,''):
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from tools.v212_pool_census_profile import ALL as _ALL_FAMILIES, FIELDS as _PROFILE_FIELDS
+from tools.v212_pool_census_profile import ALL as _ALL_FAMILIES, FIELDS as _PROFILE_FIELDS, TRIGGER_SCAN as _TRIGGER_SCAN
 
 FORMAT='mag_v212_pool_census'
 ELF_SHA256='705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3'
@@ -106,6 +113,9 @@ TOKEN_SEMANTICS=('authored instance name token (util::Token hash of the level in
 ALLOCATION_RULE=('lowest clear slot (bitmap words 0..31, least significant bit first) unless the creator names '
     'an explicit slot')
 PROFILE=re.compile(r'mode([0-9])-attack([0-2])-defend([0-2])\Z')
+TRIGGER_ARRAY_OFFSET=_TRIGGER_SCAN['array_offset']
+TRIGGER_OWNER_OFFSET=_TRIGGER_SCAN['owner_offset']
+TRIGGER_BOUNDS=('observer_count','raw_body_count','first_gap')
 MAX_SNAPSHOT_BYTES=64*1024*1024
 
 
@@ -170,6 +180,7 @@ def load_snapshot(path):
                 prefix=row.get('prefix_hex')
                 if isinstance(prefix,str) and prefix:
                     _raw_fields(t,bytes.fromhex(prefix),details[slot])
+                    _raw_trigger_count(t,bytes.fromhex(prefix),details[slot])
                     if t in REF_FAMILIES and 'element_refs' not in row:details[slot]['__prefix']=bytes.fromhex(prefix)
                 refs=row.get('element_refs')
                 if refs is not None:
@@ -183,6 +194,13 @@ def load_snapshot(path):
                     for hit in hits:
                         for key in ('offset','depth','index'):_uint(hit.get(key),'trigger '+key)
                     details[slot]['__trigger_hits']=hits
+                array=row.get('trigger_array')
+                if array is not None:
+                    if not isinstance(array,dict) or array.get('offset')!=TRIGGER_ARRAY_OFFSET or ('count' in array)==('error' in array):
+                        raise ValueError(f'family {t} slot {slot} has a malformed trigger array')
+                    details[slot].pop('__trigger_error',None)  # the observer's own bounds replace the raw body's
+                    if 'error' in array:details[slot]['__trigger_error']=str(array['error'])
+                    else:details[slot]['__trigger_count']=(_uint(array['count'],'trigger count'),'observer_count')
                 slots.append(slot);rows.append(dict(slot=slot,packed_id=f'0x{packed:08x}',token=f'0x{token:08x}',
                                                     id_kind=id_kind))
             if slots!=sorted(set(slots)):raise ValueError(f'family {t} rows are not in strictly increasing slot order')
@@ -232,23 +250,54 @@ def find_name_offset(bodies,expected_tokens):
     return (winners[0],best) if best and len(winners)==1 else (None,best)
 
 
-def objective_triggers(hits,bodies,name_offset):
-    """Ordered trigger name tokens for one objective, or (None, reason)."""
-    if not hits:return [],None
-    deep=[h for h in hits if h['depth']==1]
-    if deep:
-        containers={}
-        for h in deep:containers.setdefault(h['offset'],[]).append(h)
-        offset=max(sorted(containers),key=lambda o:len(containers[o]))
-        chosen=sorted(containers[offset],key=lambda h:h['index'])
-    else:chosen=sorted(hits,key=lambda h:h['offset'])
+def trigger_entries(hits,count=None):
+    """The hits that are entries of the objective's own trigger array, in index order, or (None, reason).
+
+    These are buffer hits (depth 1) at TRIGGER_ARRAY_OFFSET, from index 0 up to `count`, or up to the first gap
+    when the count is unknown. Older observers read 256 bytes from every pointer in the element, so their other
+    hits can be another objective's triggers in nearby heap memory."""
+    entries={h['index']:h for h in hits if h['offset']==TRIGGER_ARRAY_OFFSET and h['depth']==1}
+    if count is None:
+        count=0
+        while count in entries:count+=1
+    missing=next((i for i in range(count) if i not in entries),None)
+    if missing is not None:return None,f'trigger array entry {missing} of {count} not captured'
+    return [entries[i] for i in range(count)],None
+
+
+def _body_word(body,offset):
+    return None if body is None or offset is None or len(body)<offset+4 else f"0x{struct.unpack_from('>I',body,offset)[0]:08x}"
+
+
+def check_owners(entries,bodies,owner,name_offset):
+    """(kept entries, rejected entries, number unchecked).
+
+    A trigger names its objective's ObjectID at TRIGGER_OWNER_OFFSET. An entry naming another objective is an
+    over-read. An entry whose body was not captured cannot be checked and is kept."""
+    kept,rejected,unchecked=[],[],0
+    for h in entries:
+        body=bodies.get(h.get('handle'));named=_body_word(body,TRIGGER_OWNER_OFFSET)
+        if named is not None and named!=owner:
+            rejected.append(dict(index=h['index'],owner=named,token=_body_word(body,name_offset)));continue
+        unchecked+=named is None
+        kept.append(h)
+    return kept,rejected,unchecked
+
+
+def objective_triggers(entries,bodies,name_offset):
+    """Ordered trigger name tokens for one objective's array entries, or (None, reason)."""
+    if not entries:return [],None
     if name_offset is None:return None,'trigger name offset unknown (needs raw family 13 and --expected)'
-    names=[]
-    for h in chosen:
-        body=bodies.get(h.get('handle'))
-        if body is None or len(body)<name_offset+4:return None,'trigger object body not captured'
-        names.append(f"0x{struct.unpack_from('>I',body,name_offset)[0]:08x}")
-    return names,None
+    names=[_body_word(bodies.get(h.get('handle')),name_offset) for h in entries]
+    return (None,'trigger object body not captured') if None in names else (names,None)
+
+
+def _raw_trigger_count(t,body,details):
+    """The objective trigger array's length, (end - begin) / 4, from a raw element body that holds its bounds."""
+    if t not in _TRIGGER_SCAN['families'] or len(body)<TRIGGER_ARRAY_OFFSET+8:return
+    begin,end=struct.unpack_from('>II',body,TRIGGER_ARRAY_OFFSET)
+    if (begin|end)&3 or end<begin or (end and not begin):details['__trigger_error']='array bounds invalid'
+    else:details['__trigger_count']=((end-begin)//4,'raw_body_count')
 
 
 def nearest_placement(decoded,placements):
@@ -308,8 +357,9 @@ def slot_index(families):
 
 
 def observed(t,slot,details,index,bodies=None,name_offset=None,slots=None):
-    """`decoded` for one element: its stable fields and resolved links, and its per-process handle."""
-    decoded={}
+    """`decoded` for one element (its stable fields and resolved links), its per-process handle, and its trigger
+    owner check (None when it holds no trigger entries to check)."""
+    decoded={};owners=None
     for name,value in details.items():
         if name=='handle' or name.startswith('__') or name.startswith('position_'):continue
         if name.endswith('_handle'):
@@ -318,7 +368,14 @@ def observed(t,slot,details,index,bodies=None,name_offset=None,slots=None):
     if all(f'position_{a}' in details for a in 'xyz'):
         decoded['position']=[struct.unpack('>f',struct.pack('>I',details[f'position_{a}']))[0] for a in 'xyz']
     if '__trigger_hits' in details:
-        names,reason=objective_triggers(details['__trigger_hits'],bodies or {},name_offset)
+        count,_=details.get('__trigger_count',(None,None))
+        reason=details.get('__trigger_error')
+        entries,reason=(None,reason) if reason else trigger_entries(details['__trigger_hits'],count)
+        names=None
+        if not reason:
+            kept,rejected,unchecked=check_owners(entries,bodies or {},(slots or {}).get((t,slot),{}).get('packed_id'),name_offset)
+            owners=dict(matched=len(kept)-unchecked,rejected=rejected,unchecked=unchecked)
+            names,reason=objective_triggers(kept,bodies or {},name_offset)
         decoded['triggers']=names
         if reason:decoded['triggers_error']=reason
     if '__refs' in details:
@@ -330,7 +387,7 @@ def observed(t,slot,details,index,bodies=None,name_offset=None,slots=None):
     if t in NET_INDEX_IS_SLOT:decoded['net_index']=slot
     decoded['authored_id']=None  # no authored u16 is kept in the element; see token for the authored identity
     h=details.get('handle')
-    return decoded,(None if h is None else dict(index=h>>16,salt=h&0xffff))
+    return decoded,(None if h is None else dict(index=h>>16,salt=h&0xffff)),owners
 
 
 def _label_name(label):
@@ -400,6 +457,8 @@ def _with_ordinals(t,rows,observations=None):
             if raw:row['raw_fields']=[n[:-len('_handle')] if n.endswith('_handle') else n for n in raw]
             mismatches=[dict(file=o['file'],**m) for o in seen for m in o['raw_mismatch']]
             if mismatches:row['raw_mismatch']=mismatches
+            rejected=[dict(file=o['file'],**x) for o in seen for x in o['trigger_rejected']]
+            if rejected:row['trigger_rejected']=rejected
         out.append(row)
     return out
 
@@ -481,6 +540,13 @@ def normalise(paths,families=DEFAULT_FAMILIES,trigger='settled',expected=None,tr
             name_offset,score=find_name_offset([b for bodies in bodies_by_member for b in bodies.values()],tokens)
             basis=f'expected trigger tokens matched {score} object(s)' if name_offset is not None else 'not found'
         doc['trigger_name']=dict(offset=name_offset,basis=basis)
+        used={d['__trigger_count'][1] if '__trigger_count' in d else 'first_gap' for _,_,_,fams,_ in members
+              for _,_,details in fams.values() for d in details.values()
+              if '__trigger_hits' in d and '__trigger_error' not in d}
+        # Trigger readings by their owner check; `unchecked` ones had no captured body and rest on the array alone.
+        owner_check=dict(offset=TRIGGER_OWNER_OFFSET,matched=0,rejected=0,unchecked=0)
+        doc['trigger_rule']=dict(array_offset=TRIGGER_ARRAY_OFFSET,order='array index',
+            bounds=[b for b in TRIGGER_BOUNDS if b in used],owner_check=owner_check)
         selected=sorted(set(families) if families else {t for _,_,_,f,_ in members for t in f})
         for t in selected:
             variants=[]
@@ -495,9 +561,13 @@ def normalise(paths,families=DEFAULT_FAMILIES,trigger='settled',expected=None,tr
                     v=dict(rows=rows,snapshots=[name(path)],observations={});variants.append(v)
                 for slot,d in details.items():
                     if d:
-                        decoded,handle=observed(t,slot,d,index,bodies,name_offset,slot_index(fams))
+                        decoded,handle,owners=observed(t,slot,d,index,bodies,name_offset,slot_index(fams))
                         v['observations'].setdefault(slot,[]).append(dict(file=name(path),decoded=decoded,handle=handle,
-                            raw=d.get('__raw',[]),raw_mismatch=d.get('__raw_mismatch',[])))
+                            raw=d.get('__raw',[]),raw_mismatch=d.get('__raw_mismatch',[]),
+                            trigger_rejected=owners['rejected'] if owners else []))
+                        if owners:
+                            for key in ('matched','unchecked'):owner_check[key]+=owners[key]
+                            owner_check['rejected']+=len(owners['rejected'])
             if not variants:continue
             consistent=len(variants)==1
             doc['families'][str(t)]=dict(family=t,kind=FAMILY_KINDS.get(t),consistent=consistent,
@@ -581,7 +651,8 @@ def main(argv=None):
         target.write_text(json.dumps(doc,indent=1,sort_keys=True)+'\n')
         bad=[t for t,f in doc['families'].items() if not f['consistent']]
         print(f"{target.name}: snapshots={len(doc['snapshots'])} families={len(doc['families'])} "
-              f"consistent={doc['consistent']}{' inconsistent=' + ','.join(bad) if bad else ''} excluded={len(doc['excluded'])}")
+              f"consistent={doc['consistent']}{' inconsistent=' + ','.join(bad) if bad else ''} excluded={len(doc['excluded'])}"
+              + (f" triggers_rejected={rejected}" if (rejected:=doc['trigger_rule']['owner_check']['rejected']) else ''))
     return 0
 
 
