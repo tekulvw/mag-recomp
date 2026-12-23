@@ -240,9 +240,15 @@ repeated joins. It then writes one `mag_v212_pool_census_bindings` file per labe
   Interdiction ids are `interdiction-<map>-<attacker>`, with `raven`, `sver` or `valor` for both parts. The
   map's own faction defends, and the id's map must be the label's map. Interdiction's `mode_enum` is 5, the
   server's internal game type.
+  Escalation has three factions and no single attacker or defender. Its row has `factions`, the faction of
+  each team slot in team order, in place of the attacker and defender fields, and its `mode_enum` is 4. The
+  only id is `escalation-silverback` on `mag_3fsabotage_valor_final`, with `factions` `[1, 0, 2]`. The other
+  two Escalation maps, `mag_3fsabotage_raven_final` and `mag_3f_sabotage_sver_final`, are refused until their
+  team order is known.
   Labels may also spell the mode out in full (`acquisition/voz/...`) and give the map's short name (also
-  `subpen`, `panama`, and `raven`, `sver`, `valor` for the Interdiction maps `mag_interdiction_<name>_final`);
-  `row.canonical_label` holds the canonical `sab|acq|dom|int/mag_<map>_final/<profile>` form.
+  `subpen`, `panama`, and `raven`, `sver`, `valor` for the Interdiction maps `mag_interdiction_<name>_final`,
+  and `silverback` for the Escalation map);
+  `row.canonical_label` holds the canonical `sab|acq|dom|esc|int/mag_<map>_final/<profile>` form.
 
 Joining tokens to authored level data, and so naming roles, is left to the consumer.
 
