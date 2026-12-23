@@ -461,6 +461,42 @@ class NormaliserTests(unittest.TestCase):
                 self.assertEqual((row['map'],row['mode']),(full,short[mode]))
                 self.assertEqual(row,census.parse_row(f'{short[mode]}/{full}/{profile}'))
 
+    def test_interdiction_labels_become_structured_rows(self):
+        self.assertEqual(census.parse_row('interdiction/raven/interdiction-raven-sver'),
+            dict(mode='int',mode_enum=5,map='mag_interdiction_raven_final',profile_id='interdiction-raven-sver',
+                 attack_faction=2,attack_faction_name='SVER',defend_faction=1,defend_faction_name='Raven',
+                 canonical_label='int/mag_interdiction_raven_final/interdiction-raven-sver'))
+        factions={'valor':0,'raven':1,'sver':2}
+        for owner,defend in factions.items():
+            full=f'mag_interdiction_{owner}_final'
+            for attacker,attack in factions.items():
+                profile=f'interdiction-{owner}-{attacker}'
+                labels=[f'{mode}/{name}/{profile}' for mode in ('int','interdiction') for name in (owner,full)]
+                for label in labels:
+                    with self.subTest(label=label):
+                        if attacker==owner:
+                            with self.assertRaises(ValueError):census.parse_row(label)
+                            continue
+                        row=census.parse_row(label)
+                        self.assertEqual((row['map'],row['attack_faction'],row['defend_faction']),(full,attack,defend))
+                        self.assertEqual(row['canonical_label'],f'int/{full}/{profile}')
+        for label in ('interdiction/raven/interdiction-valor-sver','interdiction/sver/interdiction-raven-valor',
+                'interdiction/raven/mode5-attack2-defend1','interdiction/raven/mag_interdiction_raven_final-SVER',
+                'interdiction/raven/interdiction-raven-SVER','interdiction/raven/interdiction-raven-sver-2',
+                'interdiction/raven','interdiction/voz/interdiction-raven-sver',
+                'interdiction/mag_voz_final/interdiction-raven-sver','interdiction/Raven/interdiction-raven-sver',
+                'sab/raven/mode0-attack2-defend1','dom/raven/interdiction-raven-sver'):
+            with self.subTest(label=label),self.assertRaises(ValueError):census.parse_row(label)
+
+    def test_interdiction_snapshots_normalise_with_their_row(self):
+        with tempfile.TemporaryDirectory() as td:
+            label='interdiction/sver/interdiction-sver-raven'
+            path=self.write(td,'pool-census-001.json',synthetic_snapshot(1,label,{0:0xa0,1:0xa1}))
+            doc=census.normalise([path])[label]
+            self.assertIsNone(doc['row_error'])
+            self.assertEqual((doc['row']['attack_faction_name'],doc['row']['defend_faction_name']),('Raven','SVER'))
+            self.assertEqual(census.output_name(doc),'interdiction_sver_interdiction-sver-raven.bindings.json')
+
     def test_allocation_order_needs_a_contiguous_pool(self):
         with tempfile.TemporaryDirectory() as td:
             label='sab/mag_kennicott_final/mode0-attack2-defend0'
