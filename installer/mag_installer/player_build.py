@@ -222,6 +222,7 @@ def _load_kit(root, record, destination, cache, token, events):
         metadata = json.loads((destination / 'KIT.json').read_text(encoding='utf-8'))
         kit = {key: metadata[key] for key in ('schema_version', 'source_tree', 'sdks', 'jobs', 'native_graphics')}
         if 'retail_target' in metadata: kit['retail_target'] = metadata['retail_target']
+        if 'source_revision' in metadata: kit['source_revision'] = metadata['source_revision']
         if 'v212_render_adapter_lab' in metadata: kit['v212_render_adapter_lab'] = metadata['v212_render_adapter_lab']
         for item in metadata['source_inventory']:
             path = contained(contained(destination, kit['source_tree']), item['path'])
@@ -831,7 +832,7 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
             if spu_lift:
                 config['v212_spu_lift'] = spu_lift
             # The 2.12 engine names the commit it was built from in its evidence (src/v212_level_check.h).
-            revision = source_revision(source_tree) if v212 else None
+            revision = source_revision(source_tree, kit) if v212 else None
             if x86_level or voice or census_lab or revision:
                 config['cmake_args'] = [*x86_level, *(['-DMAG_VOICE=ON'] if voice else []),
                                         *(['-DMAG_V212_POOL_CENSUS=ON'] if census_lab else []),
@@ -956,12 +957,11 @@ def installer_provenance():
     return None
 
 
-def source_revision(source_tree, provenance=None):
-    """The mag-recomp commit a build comes from: this installer's own record, or the checkout an
-    installer run from source builds. None when neither says."""
+def source_revision(source_tree, kit=None):
+    """The mag-recomp commit a build comes from: its source kit's record, else this installer's own, or
+    the checkout an installer run from source builds. None when none of them says."""
     import re
-    record = installer_provenance() if provenance is None else provenance
-    revision = (record or {}).get('source_revision')
+    revision = (kit or {}).get('source_revision') or (installer_provenance() or {}).get('source_revision')
     if revision is None and (Path(source_tree) / '.git').exists() and (git := shutil.which('git')):
         try:
             revision = subprocess.run([git, '-C', str(source_tree), 'rev-parse', 'HEAD'], stdin=subprocess.DEVNULL,

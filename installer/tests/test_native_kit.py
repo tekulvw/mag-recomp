@@ -120,6 +120,7 @@ class NativeKitTests(unittest.TestCase):
                 self.assertIn('source/profiles/retail-v2.12-engine-network.json', names)
                 manifest=json.load(archive.extractfile('KIT.json'))
                 self.assertEqual(manifest['jobs'],2)
+                self.assertNotIn('source_revision',manifest)  # this source is no checkout
                 self.assertEqual(manifest['source_bytes'],sum((source/item['path']).stat().st_size for item in manifest['source_inventory']))
                 for role in sdks:
                     self.assertIn(f'sdks/{role}/.git/shallow',names)
@@ -130,6 +131,30 @@ class NativeKitTests(unittest.TestCase):
                     actual=self.git('-C',str(extracted/'sdks'/role),'rev-parse','HEAD').strip()
                     self.assertEqual(actual,record['revision'])
             self.assertEqual((root/'sdk/.git/index').read_bytes(),original_index)
+
+    def test_names_the_source_commit_only_when_the_kit_holds_its_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp).resolve();source,sdks=self.fixture(root)
+            (source/'README.md').write_text('not in a kit\n')
+            self.git('init','-q',str(source));self.git('-C',str(source),'add','CMakeLists.txt','src','profiles','README.md')
+            self.git('-C',str(source),'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','source')
+            head=self.git('-C',str(source),'rev-parse','HEAD').strip()
+            pins={r:{'commit':s['revision'],'tag':'fixture'} for r,s in sdks.items()}
+            def revision(name):
+                with patch('mag_installer.native_kit.validate_source_tree',return_value=pins):
+                    descriptor=native_kit.prepare(source,sdks,root/name)
+                self.assertNotIn('source_revision',descriptor['kit'])
+                with tarfile.open(root/name) as archive:
+                    return json.load(archive.extractfile('KIT.json')).get('source_revision')
+            self.assertEqual(revision('clean.tar.gz'),head)
+            (source/'README.md').write_text('edited, but not in a kit\n')
+            self.assertEqual(revision('elsewhere.tar.gz'),head)
+            (source/'src/main.cpp').write_text('int main() { return 1; }\n')
+            self.assertIsNone(revision('edited.tar.gz'))
+            self.git('-C',str(source),'checkout','-q','--','README.md')
+            self.assertIsNone(revision('only-source.tar.gz'))
+            self.git('-C',str(source),'add','src/main.cpp')
+            self.assertIsNone(revision('staged.tar.gz'))
 
     def test_packs_the_tagged_splice_commit_beside_the_pinned_lifter(self):
         with tempfile.TemporaryDirectory() as temp:

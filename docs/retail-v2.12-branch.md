@@ -592,8 +592,10 @@ and a session summary, both on in a packaged player.
 
 To add evidence, read it in `V212LevelReader::probe()` and name it in
 `v212_level_facts()`. It then reaches the log lines, the summary and the report.
-The source commit comes from the installer (`MAG_SOURCE_REVISION`), or from the
-checkout's own HEAD; a build that knows neither says `unknown`.
+The source commit comes from the installer (`MAG_SOURCE_REVISION`), which takes it
+from its source kit or its own release record, or from the checkout's own HEAD. A
+build that knows none of them says `unknown`, and so does one from a kit whose
+source files were edited after the commit.
 
 ## Original movie playback
 
