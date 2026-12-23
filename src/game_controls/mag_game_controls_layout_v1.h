@@ -31,6 +31,15 @@ constexpr uint32_t UiManagerPackagesBegin = 0x88, UiManagerPackagesEnd = 0x8C;
 constexpr uint32_t PauseStatePaused = 0x9C0;
 // Input processing state: the handler being processed, and whether its removal is deferred.
 constexpr uint32_t ProcessingCurrent = 0x2F0, ProcessingDeferred = 0x2F4;
+// The application state machine (5.4). Not qualified on this image, so never read: a zero address.
+// The adapter's synthetic tests build once more with MAG_GAME_CONTROLS_TEST_ROUND_RESULTS, at
+// synthetic addresses, to cover the rule (docs/native-controls.md, 11).
+#if defined(MAG_GAME_CONTROLS_TEST_ROUND_RESULTS)
+constexpr uint32_t AppStatePointer = 0x10090000, AppStateMachineVtable = 0x10091000;
+#else
+constexpr uint32_t AppStatePointer = 0, AppStateMachineVtable = 0;
+#endif
+constexpr uint32_t AppStateCurrent = 4, AppStatePostgame = 9;
 
 // ---- Vtables, descriptors and movement states (2.2) ----
 constexpr uint32_t BaseHandlerVtable = 0x01A57350;

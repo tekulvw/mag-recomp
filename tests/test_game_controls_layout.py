@@ -35,7 +35,9 @@ class GameControlsLayout(unittest.TestCase):
                                                    ('PauseState', '0x01DC8100'), ('ProcessingState', '0x01DB3B18'))),
                 ('mag_game_controls_layout_v212.h', (('ObjectManager', '0x01784290'), ('ActorPoolPointer', '0x01680370'),
                                                      ('InputManager', '0x01789360'), ('PauseState', '0x0171F110'),
-                                                     ('ProcessingState', '0x01705F20')))):
+                                                     ('ProcessingState', '0x01705F20'),
+                                                     ('AppStatePointer', '0x0171CA80'),
+                                                     ('AppStateMachineVtable', '0x01557828')))):
             text = (CONTROLS / table).read_text()
             for name, address in objects:
                 with self.subTest(table=table, name=name):

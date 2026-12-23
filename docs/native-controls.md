@@ -453,6 +453,7 @@ by the 2.12 statements that read them. Values not listed here are the v1.0 ones,
 | Actor pool pointer | `0x01680370` (actor `i` at `pool+0x28+4*i`) | `0x01D39078` |
 | Input manager | `0x01789360` (handler list `+0x2C`, channel values `+0x7F0`) | `0x01FB8E60`, `+0x7E0` |
 | Pause state | `0x0171F110`, u32 at `+0xBD0` | `0x01DC8100`, `+0x9C0` |
+| Application state machine | address at `0x0171CA80`; vtable `0x01557828`, current state id at `+4` (9 after the end of a round) | not qualified |
 | Input processing state | `0x01705F20`, `+0x368` handler, `+0x36C` deferral flag | `0x01DB3B18`, `+0x2F0`, `+0x2F4` |
 | Actor remote flag | actor `+0x6B8` | `+0x6B4` |
 | Base handler vtable | `0x0154A5B0`; update descriptor at vtable `+0xC` (`0x00325268`, TOC `0x015FC994`), control callback at `+0x10` | `0x01A57350`, `+8`, `+12` |
@@ -468,11 +469,25 @@ Differences in behaviour, all of them fail-closed toward the native path:
 - **State ids.** The 2.12 states take their ids at run time, so the table does not qualify them:
   a movement state is named by its vtable alone. The census (section 4) prints the ids.
 - **No UI routes.** The 2.12 UI keeps its packages in a list and its elements in pointer arrays;
-  that layout is not qualified. So 5.4 is only "not paused": gameplay is allowed with no routes,
-  and no HUD element takes host input. 5.5 lists the registered handlers only: the UI handler is
-  known by its vtable and update descriptor, is not listed, and may be registered once at most.
+  that layout is not qualified. So 5.4 is only "not paused, and no round results" (next item):
+  gameplay is allowed with no routes, and no HUD element takes host input. 5.5 lists the registered
+  handlers only: the UI handler is known by its vtable and update descriptor, is not listed, and may
+  be registered once at most.
   In-match menus keep the rules that need no UI reading: a disabled player handler, the spawn
   screens' states (8.2) and a menu holding look (7.2) leave the keyboard pad live.
+- **The round's results.** When the server ends a round, the game leaves its gameplay state (id 7) for
+  its post-game one (id 9), and in that state its UI loads and shows GAME RESULTS. The player's handler
+  stays registered and enabled in an on-foot movement state, nothing is paused and no menu holds
+  look, so the rules above took the screen for gameplay and muted the keyboard pad: a player with
+  only a keyboard could not continue (a controller's Start could). The adapter reads the current
+  state id and treats state 9 as a menu (5.4). The state is entered only when the server's end of
+  game arrives, never by a death, the respawn screens or the pause menu. The screen's CONTINUE is
+  Start (Return on the pad), its tabs L1 and R1, or L2 and R2 (Q and E, or R and T). Continuing
+  enters the unloading state (id 1008), which removes the player's handler; the next round is in
+  state 7 again. Evidence: the state machine's constructor stores its address and vtable; the
+  game's own `AppCurrentState` value reads the id; its constant for the post-game state is 9; the
+  UI script opens the results when that state is entered. A client run showed the handler removed
+  only after Start was pressed on the results. The state id itself has not yet been read in a live run.
 - **Aim assist and button prompts stay native.** The 2.12 assist record grew and the prompt seam
   is not matched, so neither has a seam (3.1): assist stays on for keyboard and mouse, and text
   prompts keep the game's button names. The picture prompts of 12.5 read no guest layout (the
@@ -588,7 +603,9 @@ controls preferences (the packaged players pass no `MAG_` variables to the engin
 Linux `$XDG_CONFIG_HOME/MAG/controls-trace` or `~/.config/MAG/controls-trace`; MAG Settings' Debug page, **Record controls trace**, makes and removes it), the runtime prints, once per distinct description, each
 handler the game updates: its role (the local player's handler, a gameplay route, a seat handler, a
 registered handler, another system route or other, 2.3), the attached context, whether it is enabled, the local player's movement state id
-and vtable, and every watched token with its channel (`[game-controls] census ...`). It reads guest
+and vtable, and every watched token with its channel (`[game-controls] census ...`). Where the layout
+table names the application state machine (2.4), it also prints the state id each time it changes
+(`[game-controls] census app state=9`). It reads guest
 memory only and changes nothing; it is how situational tokens, their channels and the vehicle
 states are learned from a match.
 
@@ -670,7 +687,12 @@ flag; otherwise false. Unreadable fields make it unknown (which is treated as "p
 
 ### 5.4 Gameplay routes (is gameplay allowed under the current UI?)
 
-Fails when the pause field is unreadable or nonzero. Reads the UI package vector (begin <= end,
+Fails when the pause field is unreadable or nonzero. Fails too while the round's results are up, where
+the layout table names the application state machine (retail 2.12, 2.4): the word at its address is
+pointer-like, the object there has the machine's vtable, and its current state id is the post-game
+one. Anything else, including an unreadable or unknown object or a post-game state only requested,
+is not the results screen and leaves the rules below as they are; an image whose table has no
+address reads nothing. Reads the UI package vector (begin <= end,
 size a multiple of 4, at most 256 packages; begin pointer-like when nonempty). Empty: allowed with
 no routes. For each package (pointer-like, flags readable) that is active, read its element record
 vector (well-ordered bounds, size a multiple of `0x28`, total over all packages at most 2048,
@@ -855,7 +877,8 @@ since last seen, reset system and host caches, clear receipts and cancel the mou
      eligibility outside Controller mode and while no menu holds look (the same request as step 5;
      a frame attaches at every poll, so asking for the lock here regardless would take it back at
      every poll while a menu holds look); record the attaching tick; status "on-foot Rust input
-     attached" or "native menu buttons attached".
+     attached" or "native menu buttons attached" (followed by "; the round's results are up" on that
+     screen, 5.4).
 4. Remember the system routes and the registered handlers among them (2.3). When gameplay routes
    are now unavailable (a menu opened during the poll), revoke gameplay and mouse eligibility,
    reset host caches, clear gameplay receipts and cancel the mouse latch. Once per poll, find the
@@ -1343,8 +1366,8 @@ this poll would attach on foot: the owner is enabled and not in the pre-spawn or
 movement state (2.2),
 gameplay routes are available (5.4) and the channel contract builds (7.4). Otherwise, in an
 in-match menu that has a local player (the pre-battle lobby and the first deploy screen before the
-first spawn, the respawn bar, spawn map and loadout picker after a death, the pause menu, any UI
-that blocks gameplay),
+first spawn, the respawn bar, spawn map and loadout picker after a death, the pause menu, the
+round's results on retail 2.12 (5.4), any UI that blocks gameplay),
 the adapter attaches as
 Menu and routes the system buttons alone (Escape, Tab and the arrows), so the pad stays live
 (`mag_input_capture_set_keyboard_pad_live`) and the menu's other buttons work from the keyboard as
@@ -1516,7 +1539,9 @@ table; the seat scenario also runs in a second build with `MAG_GAME_CONTROLS_TES
 turns on the 2.12 rule `SeatChangeOnStance` (2.3) in that table, so both settings of the rule are
 checked. The weapon seat scenario does the same with `MAG_GAME_CONTROLS_TEST_WEAPON_SEAT`, which
 turns on `WeaponSeatMouseTravel` (7.5); it paces its polls 0.1 s apart, the longest interval the
-conversion assumes, so each push is exact.
+conversion assumes, so each push is exact. The round results scenario runs with
+`MAG_GAME_CONTROLS_TEST_ROUND_RESULTS`, which gives the table a state machine at synthetic addresses
+(5.4), and without it, where the same words must change nothing.
 
 The desktop capture core runs against a fake window system and a fake engine
 (`tests/test_player_desktop_capture_core.py`). The SDL backend runs against a real SDL event queue

@@ -113,6 +113,8 @@ bool tracing(const std::filesystem::path& preferences) {
 }
 void capture(bool on) { mag_input_desktop_set_enabled(on); }
 void mouse_capture(bool on) { mag_input_desktop_set_mouse_enabled(on); }
+// The status of every menu, which may go on to say which one.
+constexpr char MenuStatus[] = "native menu buttons attached";
 bool waiting(const char* status) {
     return !std::strcmp(status, "waiting for input poll") || !std::strcmp(status, "waiting for normal input poll");
 }
@@ -179,7 +181,7 @@ bool hook_owned(MagControlsHook event, ppu_context* ctx) noexcept {
             // local player's handler going away is the match's teardown (the level unloads), which
             // ends the match at once rather than when the menu's buttons attach seconds later.
             if (attached) mag_session_set_phase(MAG_SESSION_PHASE_MATCH);
-            else if (!std::strcmp(status, "native menu buttons attached")) mag_session_set_phase(MAG_SESSION_PHASE_MENU);
+            else if (!std::strncmp(status, MenuStatus, sizeof MenuStatus - 1)) mag_session_set_phase(MAG_SESSION_PHASE_MENU);
             else if (!std::strcmp(status, "owned input handler removed")) mag_session_match_ended();
         }
     }

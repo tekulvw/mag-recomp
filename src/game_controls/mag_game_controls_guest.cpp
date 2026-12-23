@@ -230,6 +230,14 @@ bool gameplay_element(MagGuestReads& r, uint32_t element, std::vector<uint32_t>&
 }
 #endif  // MAG_GAME_CONTROLS_UI_ROUTES
 
+// 5.4: the application's current state id, read only from a machine of the expected class.
+std::optional<uint32_t> app_state_id(MagGuestReads& r) {
+    if constexpr (!AppStatePointer) return {};
+    const auto machine = r.u32(AppStatePointer);
+    if (!machine || !mag_guest_pointer_like(*machine) || !equals(r.u32(*machine), AppStateMachineVtable)) return {};
+    return r.u32(uint64_t(*machine) + AppStateCurrent);
+}
+
 // 5.5 base route: accepted when disabled, listed once when enabled with readable list and masks.
 bool base_route(MagGuestReads& r, uint32_t handler, std::vector<uint32_t>& listed) {
     if (!mag_guest_pointer_like(handler) || handler > 0xFFFFFFB3 || !base_update(r, handler)) return false;
@@ -363,16 +371,25 @@ std::optional<bool> MagGameControlsGuest::removal_pending(uint32_t handler) cons
     return *deferred != 0;
 }
 
+std::optional<uint32_t> MagGameControlsGuest::app_state() const {
+    auto r = reads();
+    return app_state_id(r);
+}
+bool MagGameControlsGuest::round_results() const { return equals(app_state(), AppStatePostgame); }
+
 std::optional<std::vector<uint32_t>> MagGameControlsGuest::gameplay_routes() const {
     auto r = reads();
     if (!equals(r.u32(PauseState + PauseStatePaused), 0u)) return {};
+    // The round is over and its results are up. Only that state, positively read, stops gameplay: an
+    // unknown one leaves the rules below as they are.
+    if (equals(app_state_id(r), AppStatePostgame)) return {};
     std::vector<uint32_t> routes;
 #if MAG_GAME_CONTROLS_UI_ROUTES
     if (!visit_active_elements(r, 0xFFFFFFFF, [&](uint32_t element) { return gameplay_element(r, element, routes); }))
         return {};
 #endif
-    // Without UI routes (a table whose UI layout is not qualified) gameplay needs only no pause;
-    // the owner's own checks (5.1) and a menu's hold on look (7.2) still keep menus native.
+    // Without UI routes (a table whose UI layout is not qualified) gameplay needs only no pause and no
+    // results; the owner's own checks (5.1) and a menu's hold on look (7.2) still keep menus native.
     return routes;
 }
 

@@ -105,6 +105,14 @@ class GameControlsAdapterTests(unittest.TestCase):
     def test_a_menu_holding_look_on_foot_gets_the_keyboard_pad(self):
         self.run_scenario('menu-look-pad')
 
+    def test_the_round_results_screen_is_a_menu_and_the_next_round_is_on_foot(self):
+        # The retail 2.12 rule (AppStatePointer), on the same synthetic world.
+        self.run_scenario('round-results', self.build('game_controls_adapter_round_results',
+                                                      '-DMAG_GAME_CONTROLS_TEST_ROUND_RESULTS'))
+
+    def test_v1_does_not_read_the_application_state(self):
+        self.run_scenario('round-results')
+
     def test_melee_keys_press_r3_kill_self_in_a_menu_holding_look(self):
         self.run_scenario('menu-r3')
 

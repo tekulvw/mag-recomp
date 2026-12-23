@@ -269,6 +269,7 @@ struct MagGameControlsAdapter::State {
     std::string error_status;  // status text of the last error (InvalidState and its reason)
     void (*census_sink)(const char*) = nullptr;
     std::set<std::string> census_seen;
+    std::optional<uint32_t> census_app_state;
 
     // Scopes on the owning thread.
     std::optional<uint64_t> thread;
@@ -661,6 +662,7 @@ struct MagGameControlsAdapter::State {
 
     void poll_enter() {
         if (++poll != 1) return;
+        census_app_state_change();
         update_keyboard_ownership();
         retire();
         poll_number = ++poll_counter;
@@ -767,6 +769,18 @@ struct MagGameControlsAdapter::State {
     }
 
     // ---- Handler update and attachment (7.2, 7.4) --------------------------------------------
+
+    // Diagnostics only: name each new application state (5.4), where the layout can read it.
+    void census_app_state_change() noexcept {
+        if (!census_sink) return;
+        try {
+            const auto state = guest.app_state();
+            if (!state || state == census_app_state) return;
+            census_app_state = state;
+            census_sink(("census app state=" + std::to_string(*state)).c_str());
+        } catch (...) {
+        }
+    }
 
     // Diagnostics only: describe the handler being updated, once per distinct description.
     void census(uint32_t handler) noexcept {
@@ -1058,7 +1072,9 @@ struct MagGameControlsAdapter::State {
         // handler update to release again, so the lock flapped for as long as the menu stayed.
         if (mouse_capture) mouse_capture(gameplay_eligible && !look_held_by_menu && profile.mode != InputMode::Controller);
         attached_tick = tick;
-        status = gameplay_eligible ? "on-foot Rust input attached" : "native menu buttons attached";
+        status = gameplay_eligible                    ? "on-foot Rust input attached"
+                 : !gameplay && guest.round_results() ? "native menu buttons attached; the round's results are up"
+                                                      : "native menu buttons attached";
         return true;
     }
 
