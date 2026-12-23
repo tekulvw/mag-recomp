@@ -72,12 +72,12 @@ void start_icons() {
     if (!icons) {
         MagPromptIconSources sources;
         sources.keyboard = keyboard_prompts;
-        sources.label = [](MagPadButton button) {
+        sources.label = [](const MagPromptIconIdentity& icon) {
             MagGamePromptSources keys;
             keys.keyboard_pad_live = [] { return !mag_input_capture_keyboard_pad_muted(); };
             keys.bindings = mag::mag_controls_action_bindings;
             keys.label = mag::mag_prompt_label;
-            return mag_game_prompts_button_key(button, keys);
+            return mag_game_prompts_picture_key(icon.button, icon.action, keys);
         };
         icons = new MagGamePromptIcons(std::move(sources));
     }

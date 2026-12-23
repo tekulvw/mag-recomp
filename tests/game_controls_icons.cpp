@@ -3,6 +3,7 @@
 #include "player_prompt_keycap.h"
 #include "player_sha256.h"
 #include <iostream>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -34,8 +35,23 @@ void identity() {
     require(!mag_game_prompts_icon_button(texture_of(cross, 0xA8, 24, 128), table), "other pitch");
     MagPromptTexture wrong = texture_of(cross); wrong.levels = 2;
     require(!mag_game_prompts_icon_button(wrong, table), "mipmapped textures are not icons");
-    require(mag_game_prompts_icon_identities().size() == 4, "the game's four face-button icons are listed");
-    for (const auto& id : mag_game_prompts_icon_identities()) require(id.sha256.size() == 64, "identities are SHA-256 digests");
+    // The four face buttons, which stand for whatever their button does; on retail 2.12 also the
+    // vehicle HUD's R1, which stands for Smoke screen alone.
+    const auto& game = mag_game_prompts_icon_identities();
+    std::set<MagPadButton> buttons;
+    unsigned actions = 0;
+    for (const auto& id : game) {
+        require(id.sha256.size() == 64, "identities are SHA-256 digests");
+        require(buttons.insert(id.button).second, "each button is listed once");
+        if (id.action.empty()) continue;
+        ++actions;
+        require(id.button == MagPadButton::R1 && mag_game_controls_prompt_action(id.action) == 0xe3dd5118, "R1 is Smoke screen");
+    }
+#if defined(MAG_RETAIL_V212)
+    require(game.size() == 5 && actions == 1, "retail 2.12 lists the vehicle HUD's R1");
+#else
+    require(game.size() == 4 && actions == 0, "v1.0 lists the four face-button icons only");
+#endif
 }
 
 void pictures() {
@@ -45,7 +61,10 @@ void pictures() {
     std::string label = "X";
     MagPromptIconSources sources;
     sources.keyboard = [&] { return keyboard; };
-    sources.label = [&](MagPadButton b) { require(b == MagPadButton::Cross, "labels asked for listed buttons only"); return label; };
+    sources.label = [&](const MagPromptIconIdentity& icon) {
+        require(icon.button == MagPadButton::Cross, "labels asked for listed buttons only");
+        return label;
+    };
     MagGamePromptIcons icons(sources, table);
     const uint8_t* replacement = reinterpret_cast<const uint8_t*>(1);
     require(icons.answer(texture_of(cross), &replacement) && !replacement, "before the first refresh: interested, no picture");
@@ -77,6 +96,28 @@ void pictures() {
     icons.answer(texture_of(cross), &replacement);
     require(replacement == before, "an earlier picture is reused");
 }
+
+// A picture the game draws for one action gets that action's key, beside a face button's.
+void action_picture() {
+    const auto circle = fake_icon("A"), r1 = fake_icon("B");
+    const std::vector<MagPromptIconIdentity> table = {
+        {mag::sha256_hex(circle.data(), circle.size()), MagPadButton::Circle},
+        {mag::sha256_hex(r1.data(), r1.size()), MagPadButton::R1, "VSmoke"}};
+    std::string smoke = "B";
+    MagPromptIconSources sources;
+    sources.keyboard = [] { return true; };
+    sources.label = [&](const MagPromptIconIdentity& icon) { return icon.action == "VSmoke" ? smoke : std::string("E"); };
+    MagGamePromptIcons icons(sources, table);
+    icons.refresh();
+    const auto shows = [&](const std::vector<uint8_t>& icon, const char* key) {
+        const uint8_t* replacement = nullptr;
+        require(icons.answer(texture_of(icon), &replacement) && replacement, "the icon gets a picture");
+        return std::vector<uint8_t>(replacement, replacement + 576) == flip_alpha_rows(mag_prompt_keycap(key, 24, 24));
+    };
+    require(shows(r1, "B") && shows(circle, "E"), "each picture shows its own key");
+    smoke = "N";
+    require(icons.refresh() && shows(r1, "N") && shows(circle, "E"), "rebinding the action redraws its picture");
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -84,6 +125,7 @@ int main(int argc, char** argv) {
         const std::string which = argc > 1 ? argv[1] : "";
         if (which == "identity") identity();
         else if (which == "pictures") pictures();
+        else if (which == "action") action_picture();
         else throw std::runtime_error("unknown test");
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
     return 0;

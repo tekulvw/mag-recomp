@@ -96,6 +96,10 @@ std::string mag_game_prompts_button_key(MagPadButton button, const MagGamePrompt
     return {};
 }
 
+std::string mag_game_prompts_picture_key(MagPadButton button, std::string_view action, const MagGamePromptSources& sources) {
+    return action.empty() ? mag_game_prompts_button_key(button, sources) : mag_game_prompts_label(action, sources);
+}
+
 std::optional<std::string> mag_game_prompts_rewrite(std::string_view text, const MagGamePromptSources& sources) {
     // A whole text that is a shoulder or stick button's name ("L1"): the movie draws it in a small
     // box as that button's prompt (section 12.6).

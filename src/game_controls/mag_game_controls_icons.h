@@ -19,9 +19,12 @@ struct MagPromptTexture {
     const uint8_t* bytes = nullptr;
 };
 
-// A known icon: the SHA-256 (lower-case hex) of its texture bytes and the button it depicts.
-struct MagPromptIconIdentity { std::string sha256; MagPadButton button; };
-// The game's face-button icons: 24x24, one level, linear DXT5, pitch 96 (section 12.5).
+// A known icon: the SHA-256 (lower-case hex) of its texture bytes and the button it depicts. An icon
+// the game draws for one action alone also names that action's placeholder: its key is that action's,
+// not the button's. A table lists each button once.
+struct MagPromptIconIdentity { std::string sha256; MagPadButton button; std::string action{}; };
+// The game's button icons: 24x24, one level, linear DXT5, pitch 96 (section 12.5). The four face
+// buttons; on retail 2.12 also the vehicle HUD's R1, which stands for Smoke screen.
 const std::vector<MagPromptIconIdentity>& mag_game_prompts_icon_identities();
 
 // The pad button an icon texture depicts, from its layout (24x24 linear DXT5, pitch 96) and the
@@ -31,8 +34,8 @@ std::optional<MagPadButton> mag_game_prompts_icon_button(const MagPromptTexture&
 
 struct MagPromptIconSources {
     std::function<bool()> keyboard;             // prompts are for keyboard and mouse (section 12.2)
-    // The key that presses a button now (mag_game_prompts_button_key); empty keeps the game's icon.
-    std::function<std::string(MagPadButton)> label;
+    // The key an icon stands for now (mag_game_prompts_picture_key); empty keeps the game's icon.
+    std::function<std::string(const MagPromptIconIdentity&)> label;
 };
 
 class MagGamePromptIcons {
