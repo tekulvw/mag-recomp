@@ -311,6 +311,34 @@ struct V212LevelContext {
     V212LevelCamera camera;
 };
 
+// The add-on pack a level's archive came with, and its known-good size (src/v212_addon_packs.h).
+// Only the add-on packs' maps are listed: for any other file, the disc's included, no size is known.
+struct V212LevelOrigin {
+    const V212AddonPack* pack = nullptr;
+    uint64_t bytes = 0;
+};
+inline V212LevelOrigin v212_level_origin(const std::string& archive) {
+    if (archive.rfind("/dev_hdd0/", 0) != 0) return {};
+    const std::string file = archive.substr(archive.rfind('/') + 1);
+    for (const auto& pack : v212_addon_packs)
+        for (size_t i = 0; i < pack.maps.size(); ++i)
+            if (file == pack.maps[i]) return {&pack, pack.map_bytes[i]};
+    return {};
+}
+// What to reinstall: the add-on pack the level came with, or MAG.
+inline std::string v212_level_product(const std::string& archive) {
+    const V212LevelOrigin origin = v212_level_origin(archive);
+    return origin.pack ? std::string("the ") + origin.pack->name + " add-on" : "MAG";
+}
+// Whether the file itself is wrong: the ground did not load, and the archive on disk is not the size
+// of the original. An unlisted file or an unknown size is not evidence.
+inline bool v212_level_file_damaged(V212LevelState state, const V212LevelContext& c) {
+    const V212LevelOrigin origin = v212_level_origin(c.archive);
+    const bool missing = state == V212LevelState::Missing || state == V212LevelState::Failed || state == V212LevelState::Pending ||
+                         state == V212LevelState::Refused || state == V212LevelState::Skipped;
+    return missing && origin.pack && c.archive_bytes >= 0 && uint64_t(c.archive_bytes) != origin.bytes;
+}
+
 // One piece of evidence: `value` is a JSON number or boolean as it stands, or text.
 struct V212LevelFact { std::string key, value; bool text; };
 inline std::vector<V212LevelFact> v212_level_facts(const V212LevelProbe& p, const V212LevelContext& c) {
@@ -363,6 +391,8 @@ inline std::vector<V212LevelFact> v212_level_facts(const V212LevelProbe& p, cons
     }
     text("archive", c.archive.empty() ? "unknown" : c.archive);
     if (c.archive_bytes >= 0) count("archive_bytes", uint64_t(c.archive_bytes));
+    if (const V212LevelOrigin origin = v212_level_origin(c.archive); origin.pack) count("archive_expected_bytes", origin.bytes);
+    if (v212_level_file_damaged(p.state, c)) flag("file_damaged", true);
     seconds("level_open_s", c.level_open_s);
     seconds("on_foot_s", c.on_foot_s);
     if (c.level_loads) {
@@ -381,21 +411,13 @@ inline std::filesystem::path v212_level_host_file(const std::string& archive, co
     return {};
 }
 
-// What to reinstall when it keeps happening: the add-on pack the level came with, or MAG.
-inline std::string v212_level_product(const std::string& archive) {
-    const size_t slash = archive.rfind('/');
-    const std::string file = slash == std::string::npos ? archive : archive.substr(slash + 1);
-    if (archive.rfind("/dev_hdd0/", 0) == 0)
-        for (const auto& pack : v212_addon_packs)
-            for (const char* map : pack.maps)
-                if (file == map) return std::string("the ") + pack.name + " add-on";
-    return "MAG";
-}
-// Reinstalling is named only when the file may be at fault.
-inline std::string v212_level_advice(V212LevelState state, const std::string& archive) {
+// Reinstalling comes first when the file is wrong, last when it may be, and not at all otherwise.
+inline std::string v212_level_advice(V212LevelState state, const V212LevelContext& c) {
+    if (v212_level_file_damaged(state, c))
+        return "This map's files are damaged or incomplete: reinstall " + v212_level_product(c.archive) + " from a good copy of its PKG.";
     if (v212_level_file_blameless(state)) return "Leave the match and join again, or restart MAG.";
     return "Leave the match and join again; restarting MAG may help. If it keeps happening on this map, reinstall " +
-           v212_level_product(archive) + ".";
+           v212_level_product(c.archive) + ".";
 }
 
 // The engine log's lines: the match's status, the problem, and ground that was ready after all.
@@ -423,7 +445,7 @@ inline std::string v212_level_problem_line(const V212LevelProbe& p, const V212Le
     default: break;
     }
     return "[mag-2.12] LEVEL PROBLEM in " + v212_level_name(c) + ": " + what + ". The player is on foot and has not moved for " +
-           std::to_string(v212_level_settle_seconds) + " s. " + v212_level_advice(p.state, c.archive) +
+           std::to_string(v212_level_settle_seconds) + " s. " + v212_level_advice(p.state, c) +
            " Evidence: problem=" + v212_level_state_name(p.state) + v212_level_evidence(p, c);
 }
 inline std::string v212_level_late_line(const V212LevelContext& c) {
@@ -436,7 +458,7 @@ inline std::string v212_level_late_line(const V212LevelContext& c) {
 // What the player reads when the game closes.
 inline std::string v212_level_notice(V212LevelState state, const V212LevelContext& c) {
     return "MAG couldn't load the ground for this map" + (c.map.empty() ? std::string() : " (" + c.map + ")") +
-           ", so your character couldn't move. " + v212_level_advice(state, c.archive);
+           ", so your character couldn't move. " + v212_level_advice(state, c);
 }
 }  // namespace mag
 

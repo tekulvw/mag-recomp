@@ -556,6 +556,7 @@ Both longer lines carry the evidence as `key=value` pairs:
 | `camera_nan_looks` | how many looks at this level found a NaN camera |
 | `cell`, `cell_active` | the cell under the player and the word the game tests |
 | `archive`, `archive_bytes` | the archive the game opened, and its size on disk |
+| `archive_expected_bytes`, `file_damaged` | for an add-on pack's map, the original's size; and `true` when the ground did not load and the size on disk differs |
 | `level_open_s`, `on_foot_s`, `first_level`, `level_loads` | times since the level was opened and since the player spawned, and whether this was the first level since the engine started |
 | `source_commit`, `version` | this client's build |
 
@@ -574,6 +575,13 @@ restarting MAG, and names reinstalling only for the states above that allow a
 bad file. Ground that is ready after all adds `ready_s` to the entry and drops
 the message.
 
+One case is not neutral. When the block did not load and the archive on disk is
+not the size of the original, the problem line, the report and the message say
+that the map's files are damaged or incomplete, and lead with reinstalling. The
+sizes come from `src/v212_addon_packs.h`, which lists only the six Interdiction
+and Escalation maps. For any other map, the disc's included, no size is known, so
+the wording stays neutral and only `archive_bytes` is logged.
+
 The check only reads, and checks every pointer, index and size it reads. It never
 writes guest memory, calls guest code or stops a guest thread.
 `profiles/retail-v2.12-level-check.json` binds the addresses to the exact engine
@@ -584,8 +592,10 @@ and a session summary, both on in a packaged player.
 
 To add evidence, read it in `V212LevelReader::probe()` and name it in
 `v212_level_facts()`. It then reaches the log lines, the summary and the report.
-The source commit comes from the installer (`MAG_SOURCE_REVISION`), or from the
-checkout's own HEAD; a build that knows neither says `unknown`.
+The source commit comes from the installer (`MAG_SOURCE_REVISION`), which takes it
+from its source kit or its own release record, or from the checkout's own HEAD. A
+build that knows none of them says `unknown`, and so does one from a kit whose
+source files were edited after the commit.
 
 ## Original movie playback
 

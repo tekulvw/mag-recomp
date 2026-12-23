@@ -462,6 +462,9 @@ class PlayerBuildTests(unittest.TestCase):
         with patch.object(player_build, 'installer_provenance', return_value={'source_revision': commit}):
             self.assertEqual(self.v212_route({}, 'windows-x86_64')['cmake_args'], ['-DMAG_SOURCE_REVISION=' + commit])
             self.assertNotIn('cmake_args', self.linux_route({}))  # the v1.0 build has no use for it
+            # The kit's own record comes first: an installer run from source has no other.
+            self.assertEqual(player_build.source_revision('/nowhere', {'source_revision': 'ab' * 20}), 'ab' * 20)
+            self.assertEqual(player_build.source_revision('/nowhere', {}), commit)
         for record in ({'source_revision': 'main'}, {'source_revision': 7}):
             self.assertIsNone(player_build.source_revision('/nowhere', record))
         with tempfile.TemporaryDirectory() as tmp:

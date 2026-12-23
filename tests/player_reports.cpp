@@ -337,6 +337,12 @@ static void drop_freeze_and_loading_reports(const fs::path &root) {
     CHECK(reasons[0].find("0x00000010); it was ready 65 s later: /dev_hdd0") != std::string::npos);
     CHECK(judge(with(summary("engine", 36000, 600, 3000, 2), level), reasons) == Trigger::LaunchError);
     CHECK(reasons.size() == 2 && reasons[0].find("mag_synthetic_final") != std::string::npos);
+    // Only a file the check found wrong is called damaged, with both sizes.
+    CHECK(judge(with(calm, problem + ", \"archive_bytes\": 321, \"archive_expected_bytes\": 654321, \"file_damaged\": true}]"), reasons) ==
+          Trigger::LaunchError);
+    CHECK(reasons[0].find("0x00000010); its file is damaged or incomplete (321 bytes, expected 654321): /dev_hdd0") != std::string::npos);
+    CHECK(judge(with(calm, problem + ", \"archive_bytes\": 654321, \"archive_expected_bytes\": 654321}]"), reasons) == Trigger::LaunchError);
+    CHECK(reasons[0].find("damaged") == std::string::npos);
     CHECK(judge(with(calm, "\"level_problems\": []"), reasons) == Trigger::None && reasons.empty());
     {
         Session stuck = launch(root / "level");

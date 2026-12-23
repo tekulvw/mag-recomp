@@ -117,6 +117,7 @@ def prepare(source_tree, sdks, output_archive, token=None, events=None, retail_t
              'GIT_CONFIG_KEY_2':'maintenance.auto','GIT_CONFIG_VALUE_2':'false',
              'GIT_CONFIG_KEY_3':'gc.auto','GIT_CONFIG_VALUE_3':'0'}
         (home/'empty-template').mkdir()
+        revision=None  # the source commit, when the kit holds exactly its files
         # A kit carries tracked source only: refuse untracked scratch, captures or
         # output that happen to sit inside the allowlisted directories.
         if (source/'.git').exists():
@@ -126,6 +127,10 @@ def prepare(source_tree, sdks, output_archive, token=None, events=None, retail_t
                              if path.relative_to(source).as_posix() not in tracked)
             if untracked:
                 raise InstallerError('Kit source has untracked files in its allowlisted directories; remove or commit them: '+', '.join(untracked[:10]))
+            # Edited files are allowed (a lab build), but then no commit names the source.
+            edited=_git([git,'-C',str(source),'diff','--name-only','-z','--no-renames','--no-ext-diff','HEAD'],temp,env,token)
+            if not set(edited.split('\0')).intersection(path.relative_to(source).as_posix() for path in files):
+                revision=_git([git,'-C',str(source),'rev-parse','HEAD'],temp,env,token)
         inventory=[]
         events({'event':'stage-start','stage':'copy-kit-source'})
         for path in sorted(files):
@@ -160,7 +165,7 @@ def prepare(source_tree, sdks, output_archive, token=None, events=None, retail_t
             for role in roles}, 'jobs':2, 'native_graphics':False}
         if retail_target != 'retail-v1.0': config['retail_target'] = retail_target
         if render_lab: config['v212_render_adapter_lab'] = True
-        manifest={**config,'source_bytes':sum(item['size'] for item in inventory),'source_inventory':inventory}
+        manifest={**config,**({'source_revision':revision} if revision else {}),'source_bytes':sum(item['size'] for item in inventory),'source_inventory':inventory}
         (kit/'KIT.json').write_text(json.dumps(manifest,indent=2,sort_keys=True)+'\n',encoding='utf-8')
         regular_files=list(_files(kit,token))
         # Empty .git/refs directories are required for Git repository recognition.

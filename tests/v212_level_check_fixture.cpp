@@ -151,6 +151,10 @@ int main(int argc, char** argv) {
         mark("next cell");
         place(-20, 230);
         seconds(5, view(0, disc));
+    } else if (mode == "cell-addon") {                // the ground is loaded: its file did its part
+        block(kBlock, 1);
+        cell(64, 0);
+        seconds(30, view(0, addon));
     } else if (mode == "nan-camera" || mode == "nan-recovers") {
         w32(kGridPointer, 0);
         seconds(20, view(0, disc, false));            // the level loads, without a grid yet
