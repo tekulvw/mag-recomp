@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "target": "retail-v2.12",
+  "image": "mage_g",
+  "elf_sha256": "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3",
+  "manager": {
+    "ea": 24661712,
+    "toc_cell": 23013172,
+    "block_pointer_offset": 104
+  },
+  "block": {
+    "status_offset": 92,
+    "loaded_mask": 1,
+    "pending_mask": 8
+  },
+  "guard_spans": [
+    {
+      "name": "ready_check",
+      "address": 2502100,
+      "length": 328,
+      "sha256": "725dfead3e669a2c56f88991b9ca3102aa83c5ada9de97758682f3d8c5cc00af",
+      "fnv64": "b3d8341deb9f9b4d"
+    },
+    {
+      "name": "block_test",
+      "address": 2599760,
+      "length": 68,
+      "sha256": "38d189b103cbcb8e1013a88756ab3e53cfede4c75bab1eab95392a486777c1bf",
+      "fnv64": "99e731ab5de2164e"
+    },
+    {
+      "name": "loaded_flag",
+      "address": 926632,
+      "length": 124,
+      "sha256": "496ea0be6a27d4eab9db84b27210760ffe1afd00013c956dedf79347d615e9d5",
+      "fnv64": "3992589c651b54eb"
+    },
+    {
+      "name": "pending_flag",
+      "address": 925976,
+      "length": 160,
+      "sha256": "bea444f18c568c63ad131a515ab7e1df48ba42bea428b594d9e8722afbc3fd38",
+      "fnv64": "653487c8b6b41002"
+    },
+    {
+      "name": "physics_request",
+      "address": 2717340,
+      "length": 120,
+      "sha256": "91904acd6585482d089725df122ad5b53bd78fae19779f9a6844d191e0109283",
+      "fnv64": "545c9d7e8bde9485"
+    },
+    {
+      "name": "manager_toc_cell",
+      "address": 23013172,
+      "length": 4,
+      "sha256": "3e7cd16c632543148fc44c77ddbf4337c4f3d9f6c3d4e925b7ce9106cdbac92f",
+      "fnv64": "085e36780c7537d2"
+    }
+  ],
+  "semantics": {
+    "read_only": true,
+    "guest_writes": false,
+    "guest_calls": false,
+    "blocks_guest": false,
+    "null_pointer": "the block was never found",
+    "neither_flag": "the request was refused or the read failed; the game does not retry"
+  },
+  "runtime_accepted": false
+}

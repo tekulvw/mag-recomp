@@ -231,7 +231,7 @@ The packaged supervisor decides after each session. The thresholds are named con
 | --- | --- |
 | `crash` | The launcher exited with anything but 0 or 90 (its handoff), or the engine exited non-zero. This includes a signal on macOS and Linux, and an exception status on Windows. |
 | `halt` | The runtime stopped on an unresolved import or syscall (exit 88 or 87, `UNRESOLVED` in the log). |
-| `launch_error` | The supervisor stopped the launch with an error, such as missing game files or a changed executable. A launch that only asks you for a player name is not an error. |
+| `launch_error` | The supervisor stopped the launch with an error, such as missing game files or a changed executable. A launch that only asks you for a player name is not an error. On retail 2.12, also a level that loaded without its ground and collision data (`level_problems` in the engine's summary; [Level check](retail-v2.12-branch.md#level-check)): the reason names the level and its archive. |
 | `slow_frames` | Any of: the engine recorded a [sustained frame-rate drop](#sustained-frame-rate-drops) in a match; the engine presented no frame for 10 s or more before its summary was written (a [freeze](#loading-and-freezes)); or, judged after at least 120 s and 3,600 frames, more than 5% of frames took 50 ms or more, or 30 frames outside loading took 250 ms or more. |
 | `network` | The game server went silent for 2 s or more during a match while frames kept coming: a network gap of at least 2 s, in the match phase, with the verdict `network` (not `both`, which is a client stall), on the game's data flow (not `"flow": "side"`) and not the server's silence at the match's end (`"match_end": true`). |
 | `audio` | At least 20 underruns plus one for every 30 s of audio, any audio device error, or drift of 2 s or more against the 48 kHz clock over at least 120 s. A stall puts the audio clock behind by the backlog it drops, so the periods dropped (256 frames each), up to the length of the session's stalls (frames of 1 s or more, and a freeze), are taken off a negative drift first. |
@@ -247,7 +247,7 @@ Each rolling 24 hours, MAG creates at most:
 
 Further reports are not created.
 
-When several automatic triggers apply, the report is made for the first of `slow_frames`, `network` and `audio`, and its reasons list them all.
+When several automatic triggers apply, the report is made for a level problem first, then the first of `slow_frames`, `network` and `audio`, and its reasons list them all.
 
 ### Frame-rate dips and network gaps
 
@@ -357,7 +357,7 @@ A report reads differently on a quiet map than in a full lobby. The engine there
 - **Load times.** A load that began outside a match and reached the local player on foot says how long that took (`"s"`, from the archive's first opening to on foot) and, with the runtime's build counters, what the renderer built meanwhile (`build_ms`, `shaders`, `pipelines`), so a load's first-use work is apart from the match's. A load that never reached on foot (the player left, or another load began) has no `"s"`. The build counters are read once a second, so these are accurate to the second.
 - **Match ends.** `match_ends_s` lists when the local player's matches were torn down.
 
-Only file names are observed, never their contents, and nothing here reads the game's memory or its network messages.
+Only file names are observed, never their contents, and nothing here reads the game's network messages or, with one exception, its memory: on retail 2.12 the [level check](retail-v2.12-branch.md#level-check) reads two words that say whether the level's ground loaded, and adds `"level_problems": [{"at_s", "map", "archive", "problem"}]` to the summary when it did not.
 
 **Not recorded: mode and player count.** The client has no cheap, protocol-free view of them. The lobby's world list and the match's roster arrive in the game's own network messages, which the monitor counts but does not read, and the game's memory layout is not used. The server knows both, per match and over time. A report's account, its `started_unix` and each minute's index place every minute on the server's clock (the engine's `t=` log clock is the same one). Joining a report against the server's own record of each match (world, mode, map, and players joining and leaving, by time) therefore gives the mode and the player count per minute. That join belongs on the server and the portal side. Until then, a minute's inbound game traffic (`net.in_bytes`) is a rough proxy for how much is going on around the player.
 

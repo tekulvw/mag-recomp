@@ -3,6 +3,9 @@
 #ifdef MAG_RETAIL_V212
 #include "v212_boot.h"
 #include "v212_addon_packs.h"
+#ifdef MAG_V212_LEVEL_CHECK
+#include "v212_level_check.h"
+#endif
 #ifdef MAG_V212_GCM_REF_OBSERVER
 #include "v212_gcm_ref_observer.h"
 #endif
@@ -597,6 +600,11 @@ int main(int argc, char** argv)
 #endif
 #ifdef MAG_V212_GCM_REF_OBSERVER
     if (mag_v212_gcm_ref_observer_init() < 0) return 89;
+#endif
+#ifdef MAG_V212_LEVEL_CHECK
+    /* A level that loads without its ground leaves the player stuck, and the game says nothing:
+     * this looks once per match and says so (src/v212_level_check.h). */
+    mag_v212_level_check_start();
 #endif
 #ifdef MAG_V212_POOL_CENSUS_OBSERVER
     /* Lab-only, built with -DMAG_V212_POOL_CENSUS=ON and armed by MAG_V212_POOL_CENSUS=<dir>

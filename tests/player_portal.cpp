@@ -756,6 +756,15 @@ static void sign_in_attempts(const fs::path &scratch) {
     mag::leave_sign_in_stopped_notice(owned, "", "stopped note", 0);
     CHECK(read(owned / "sign-in-notice.txt") == "stopped note\n");
     CHECK(!fs::exists(owned / "sign-in-notice.txt.new"));
+    // A problem with the game files takes the same route in its own file, and is taken once.
+    std::string told;
+    CHECK(!take_game_notice(owned / "portal-ticket.bin", told) && told.empty());
+    mag::leave_game_notice(owned, "earlier map note");
+    mag::leave_game_notice(owned, "map note");
+    CHECK(!fs::exists(owned / "game-notice.txt.new"));
+    CHECK(take_game_notice(owned / "portal-ticket.bin", told) && told == "map note");
+    CHECK(!take_game_notice(owned / "portal-ticket.bin", told) && !fs::exists(owned / "game-notice.txt"));
+    CHECK(read(owned / "sign-in-notice.txt") == "stopped note\n");
     fs::remove(owned / "sign-in-notice.txt");
     // With the refill: the refused marker goes first, and the refill's own note (it asked the
     // portal why) is kept.

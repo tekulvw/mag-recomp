@@ -127,22 +127,26 @@ static NSString *keyHash(NSString *p) {
  if(be(s,4)==1&&va<=MAG_TARGET_KEY_ADDRESS&&len>=16&&MAG_TARGET_KEY_ADDRESS-va<=len-16){uint64_t delta=MAG_TARGET_KEY_ADDRESS-va;if(file>d.length||delta>d.length-file||d.length-file-delta<16)fail(@"Invalid key segment");return hashData([d subdataWithRange:NSMakeRange(file+delta,16)]);}}
  fail(@"Launcher key segment unavailable");return nil;
 }
-// After the game exits: the note the game's ticket refill left when a sign-in was refused or
-// expired and never recovered (src/player_portal.h), shown once; automation only logs it.
-static void signInNotice(NSString *owned,NSString *logs,BOOL quiet) {
+// After the game exits: a note left in the launch's player folder, shown once; automation only logs it.
+static void showNotice(NSString *owned,NSString *logs,BOOL quiet,NSString *file,NSString *subject) {
  if(!owned)return;
- NSString *path=[owned stringByAppendingPathComponent:@"sign-in-notice.txt"];
+ NSString *path=[owned stringByAppendingPathComponent:file];
  NSString *text=[[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil]
                  stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
  [NSFileManager.defaultManager removeItemAtPath:path error:nil];
  if(!text.length)return;
- [[text stringByAppendingString:@"\n"] writeToFile:[logs stringByAppendingPathComponent:@"sign-in-notice.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
- fprintf(stderr,"MAG account: %s\n",text.UTF8String);
+ [[text stringByAppendingString:@"\n"] writeToFile:[logs stringByAppendingPathComponent:file] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+ fprintf(stderr,"%s: %s\n",subject.UTF8String,text.UTF8String);
  if(quiet)return;
  [NSApplication sharedApplication];
- NSAlert *alert=[NSAlert new];alert.messageText=@"MAG account";alert.informativeText=text;[alert addButtonWithTitle:@"OK"];
+ NSAlert *alert=[NSAlert new];alert.messageText=subject;alert.informativeText=text;[alert addButtonWithTitle:@"OK"];
  [NSApp activateIgnoringOtherApps:YES];[alert runModal];
 }
+// The note the game's ticket refill left when a sign-in was refused or expired and never recovered
+// (src/player_portal.h).
+static void signInNotice(NSString *owned,NSString *logs,BOOL quiet) { showNotice(owned,logs,quiet,@"sign-in-notice.txt",@"MAG account"); }
+// A problem the game found with its own files while it ran (src/player_sign_in_refusal.h).
+static void gameNotice(NSString *owned,NSString *logs,BOOL quiet) { showNotice(owned,logs,quiet,@"game-notice.txt",@"MAG game files"); }
 static int run(NSString *binary,NSString *elf,NSString *cwd,NSDictionary *env,NSString *log) {
  NSFileManager *fm=NSFileManager.defaultManager;[fm createFileAtPath:log contents:nil attributes:@{NSFilePosixPermissions:@0600}];
  NSFileHandle *f=[NSFileHandle fileHandleForWritingAtPath:log];NSTask *t=[NSTask new];t.executableURL=[NSURL fileURLWithPath:binary];t.arguments=@[elf];t.currentDirectoryURL=[NSURL fileURLWithPath:cwd];t.environment=env;t.standardOutput=f;t.standardError=f;
@@ -332,6 +336,7 @@ int main(int argc,char **argv) { @autoreleasepool {
  env[@"PS3_BOOT_PATH"]=@MAG_TARGET_ENGINE_GUEST;
  report.session.engine_exit=run(engine,engineElf,logs,env,[logs stringByAppendingPathComponent:@"engine.log"]);
  signInNotice(ownedOverlay,logs,skipSetup);
+ gameNotice(ownedOverlay,logs,skipSetup);
  return (int)report.session.engine_exit;
  } @catch(NSException *e) {
  if(e.reason)report.session.launch_error=e.reason.UTF8String;

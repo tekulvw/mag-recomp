@@ -643,9 +643,8 @@ std::string sign_in_notice(Status status, const std::string &reason) {
 
 fs::path sign_in_notice_path(const fs::path &ticket_file) { return ticket_file.parent_path() / "sign-in-notice.txt"; }
 
-bool take_sign_in_notice(const fs::path &ticket_file, std::string &text) {
+static bool take_note(const fs::path &path, std::string &text) {
     text.clear();
-    const fs::path path = sign_in_notice_path(ticket_file);
     std::error_code code;
     if (!fs::is_regular_file(fs::symlink_status(path, code))) { fs::remove(path, code); return false; }
     std::ifstream in(path, std::ios::binary);
@@ -656,6 +655,10 @@ bool take_sign_in_notice(const fs::path &ticket_file, std::string &text) {
     while (!bytes.empty() && (bytes.back() == '\n' || bytes.back() == '\r')) bytes.pop_back();
     text = bytes;
     return !text.empty();
+}
+bool take_sign_in_notice(const fs::path &ticket_file, std::string &text) { return take_note(sign_in_notice_path(ticket_file), text); }
+bool take_game_notice(const fs::path &ticket_file, std::string &text) {
+    return take_note(game_notice_path(ticket_file.parent_path()), text);
 }
 
 struct TicketRefill::State {

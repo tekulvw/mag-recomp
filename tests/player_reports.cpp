@@ -325,6 +325,22 @@ static void drop_freeze_and_loading_reports(const fs::path &root) {
           Trigger::SlowFrames);
     CHECK(reasons.size() == 1 && reasons[0].find("no frame for 205 s") != std::string::npos);
 
+    // A level that loaded without its ground is reported whatever the frames did, and named first.
+    const std::string level = "\"level_problems\": [{\"at_s\": 700.0, \"map\": \"mag_synthetic_final\", \"archive\": "
+                              "\"/dev_hdd0/levels/mag_synthetic_final.psarc\", \"problem\": \"not_found\"}]";
+    CHECK(judge(with(calm, level), reasons) == Trigger::LaunchError);
+    CHECK(reasons.size() == 1 && reasons[0] == "engine: the level mag_synthetic_final had no ground or collision data (not_found); its "
+                                               "file is probably damaged or a different version: /dev_hdd0/levels/mag_synthetic_final.psarc");
+    CHECK(judge(with(summary("engine", 36000, 600, 3000, 2), level), reasons) == Trigger::LaunchError);
+    CHECK(reasons.size() == 2 && reasons[0].find("mag_synthetic_final") != std::string::npos);
+    CHECK(judge(with(calm, "\"level_problems\": []"), reasons) == Trigger::None && reasons.empty());
+    {
+        Session stuck = launch(root / "level");
+        stuck.launcher_exit = 90; stuck.engine_exit = 0;
+        write(stuck.logs / "session-engine.json", with(summary("engine", 36000, 600, 3000, 2), level));
+        CHECK(decide(stuck).trigger == Trigger::LaunchError);
+    }
+
     // A drop report is queued as slow_frames, its episodes in the metrics.
     Session s = launch(root / "drops");
     s.launcher_exit = 90; s.engine_exit = 0;

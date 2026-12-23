@@ -212,10 +212,12 @@ int main(int argc,char**argv) {
  fprintf(f,"{\"settings_path\":\"%s\",\"overlay_root\":\"%s\",\"setup\":%s,\"show\":%s,\"skip\":%s,\"logs\":\"%s\",\"movie\":\"%s\",\"gamedata\":\"%s\",\"saves\":%d,\"session_dir\":\"%s\",\"report_request\":\"%s\"}",
   path,overlay,getenv("MAG_PLAYER_SETUP")?"true":"false",getenv("MAG_PLAYER_SHOW_SETTINGS")?"true":"false",getenv("MAG_SKIP_SETUP")?"true":"false",getenv("MAG_PLAYER_LOGS_ROOT")?getenv("MAG_PLAYER_LOGS_ROOT"):"",movie?movie:"",gamedata,saves,
   session?session:"",request?request:"");fclose(f);
- /* A test asks (through the saves folder) for the note a refused sign-in leaves beside the ticket. */
+ /* A test asks (through the saves folder) for the note a refused sign-in leaves beside the ticket,
+  * and gets a game-files note (src/player_sign_in_refusal.h, leave_game_notice) with it. */
  if(!launcher){char ask[4096],note[4096];snprintf(ask,sizeof ask,"%s/notice-request.txt",gamedata);
   FILE *in=fopen(ask,"r");if(in){snprintf(note,sizeof note,"%s/sign-in-notice.txt",overlay);FILE *out=fopen(note,"w");
-   for(int c;(c=fgetc(in))!=EOF;)fputc(c,out);fclose(out);fclose(in);remove(ask);}}
+   for(int c;(c=fgetc(in))!=EOF;)fputc(c,out);fclose(out);fclose(in);remove(ask);
+   snprintf(note,sizeof note,"%s/game-notice.txt",overlay);out=fopen(note,"w");fputs("synthetic map note\n",out);fclose(out);}}
  if(!launcher)return 17;
  f=fopen(getenv("MAG_HANDOFF_REQUEST"),"w");if(!f)return 63;
  fprintf(f,"{\"version\":1,\"token\":\"%s\",\"guest_path\":\"/dev_bdvd/PS3_GAME/USRDIR/bin/mage_g.self\",\"kind\":\"mage_g\"}",getenv("MAG_HANDOFF_TOKEN"));fclose(f);
@@ -290,8 +292,12 @@ int main(int argc,char**argv) {
             self.assertEqual(told.returncode,17,told.stderr);self.assertIn('MAG account: '+note,told.stderr)
             launch_dir=next(p for p in (mag/'logs').glob('launch-*') if p not in seen)
             self.assertEqual((launch_dir/'sign-in-notice.txt').read_text(),note+'\n')
+            # A problem the game found with its own files is said the same way, on its own.
+            self.assertIn('MAG game files: synthetic map note',told.stderr)
+            self.assertEqual((launch_dir/'game-notice.txt').read_text(),'synthetic map note\n')
             quiet=subprocess.run([str(app/'Contents/MacOS/MAG'),'--no-prompt'],capture_output=True,text=True,timeout=15)
             self.assertEqual(quiet.returncode,17,quiet.stderr);self.assertNotIn('MAG account:',quiet.stderr)
+            self.assertNotIn('MAG game files:',quiet.stderr)
             self.assertEqual(before['settings_path'],after['settings_path'])
             self.assertTrue(before['settings_path'].endswith('/Library/Application Support/MAG/settings.json'))
             self.assertEqual(before['overlay_root'],after['overlay_root'])
