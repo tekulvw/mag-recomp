@@ -23,10 +23,11 @@ int main(int argc, char** argv) {
 
 
 def header_packs():
-    """The (name, content ID, licence, maps) rows the header lists."""
+    """The (name, content ID, licence, {map: size}) rows the header lists."""
     text = HEADER.read_text(encoding='utf-8')
-    rows = re.findall(r'\{"(\w+)", "([\w-]+)", "([\w.]+)",\s*\{([^}]*)\}\}', text)
-    return [(name, content_id, licence, re.findall(r'"([\w.]+)"', maps)) for name, content_id, licence, maps in rows]
+    rows = re.findall(r'\{"(\w+)", "([\w-]+)", "([\w.]+)",\s*\{([^}]*)\},\s*\{([\d, ]+)\}\}', text)
+    return [(name, content_id, licence, dict(zip(re.findall(r'"([\w.]+)"', maps), map(int, sizes.split(',')))))
+            for name, content_id, licence, maps, sizes in rows]
 
 
 class V212AddonPackTableTests(unittest.TestCase):
@@ -37,10 +38,10 @@ class V212AddonPackTableTests(unittest.TestCase):
         self.assertEqual({row[1] for row in rows}, {pack['content_id'] for pack in profile['packs'].values()})
         for name, content_id, licence, maps in rows:
             pack = next(p for p in profile['packs'].values() if p['content_id'] == content_id)
-            files = {row['path'] for row in pack['files']}
+            files = {row['path']: row['size'] for row in pack['files']}
             self.assertEqual({p for p in files if p.startswith('USRDIR/edat/')}, {'USRDIR/edat/' + licence}, name)
-            self.assertEqual({p.rsplit('/', 1)[1] for p in files if p.startswith('USRDIR/run/mag/ps3/levels/')},
-                             set(maps), name)
+            self.assertEqual({p.rsplit('/', 1)[1]: size for p, size in files.items()
+                              if p.startswith('USRDIR/run/mag/ps3/levels/')}, maps, name)
 
 
 @unittest.skipUnless(shutil.which('clang++') or shutil.which('g++'), 'C++ compiler required')
@@ -71,7 +72,8 @@ class V212AddonPackReportTests(unittest.TestCase):
         if licence:
             (usrdir / 'edat' / edat).write_bytes(b'synthetic licence')
         for level in all_maps if maps is None else maps:
-            (usrdir / 'run/mag/ps3/levels' / level).write_bytes(b'synthetic map')
+            with (usrdir / 'run/mag/ps3/levels' / level).open('wb') as synthetic:
+                synthetic.truncate(all_maps[level])  # an empty file of the original's size (sparse)
 
     def test_no_packs_grant_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -113,6 +115,22 @@ class V212AddonPackReportTests(unittest.TestCase):
         self.assertIn('mag_3f_sabotage_sver_final.psarc, mag_3fsabotage_valor_final.psarc', line)
         self.assertNotIn('mag_3fsabotage_raven_final.psarc', line)
         self.assertEqual(lines[-1], 'add-on entitlements granted: Escalation')
+
+    def test_a_map_of_another_size_is_named_with_both_sizes(self):
+        """A truncated or different map loads without its ground, so the launch log says so first."""
+        with tempfile.TemporaryDirectory() as tmp:
+            self.install(Path(tmp), 'Escalation')
+            self.install(Path(tmp), 'Interdiction')
+            level = Path(tmp) / USRDIR / 'run/mag/ps3/levels/mag_3fsabotage_valor_final.psarc'
+            level.write_bytes(b'truncated')
+            lines = self.report(Path(tmp))
+        size = next(row for row in header_packs() if row[0] == 'Escalation')[3][level.name]
+        self.assertEqual(lines[1], 'add-on Escalation (UP9000-BCUS98110_00-MAGPOWERPACK0002): WRONG MAP FILES; its entitlement '
+                         f'is granted, but {level.name} is 9 bytes, expected {size}. The files are damaged, incomplete or a '
+                         'different version, and the mode may load without working ground. Add the pack again with the MAG '
+                         'installer, from a good copy of its PKG.')
+        self.assertIn('installed; entitlement granted', lines[0])
+        self.assertEqual(lines[-1], 'add-on entitlements granted: Interdiction, Escalation')
 
     def test_maps_without_licence_are_not_owned(self):
         with tempfile.TemporaryDirectory() as tmp:

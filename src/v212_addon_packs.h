@@ -12,6 +12,8 @@
 // This header only reports what the game will see, so a launch log shows which entitlements the
 // game is granted. It changes nothing. See docs/retail-v2.12-branch.md, "Entitlements".
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <system_error>
@@ -23,27 +25,32 @@ struct V212AddonPack {
     const char* content_id;  // its PSN content ID
     const char* licence;     // its licence-only EDAT under USRDIR/edat/
     std::array<const char*, 3> maps;  // its level archives under USRDIR/run/mag/ps3/levels/
+    std::array<std::uint64_t, 3> map_bytes;  // their sizes, in the same order
 };
 
 inline constexpr std::array<V212AddonPack, 2> v212_addon_packs{{
     {"Interdiction", "UP9000-BCUS98110_00-MAGPOWERPACK0001", "power_pack_1.edat",
      {"mag_interdiction_raven_final.psarc", "mag_interdiction_sver_final.psarc",
-      "mag_interdiction_valor_final.psarc"}},
+      "mag_interdiction_valor_final.psarc"},
+     {138507960, 141569014, 149335557}},
     {"Escalation", "UP9000-BCUS98110_00-MAGPOWERPACK0002", "power_pack_2.edat",
      {"mag_3f_sabotage_sver_final.psarc", "mag_3fsabotage_raven_final.psarc",
-      "mag_3fsabotage_valor_final.psarc"}},
+      "mag_3fsabotage_valor_final.psarc"},
+     {136659124, 107809699, 151473361}},
 }};
 
 enum class V212AddonState {
     Granted,       // licence and maps present: owned, and its mode plays
     NotInstalled,  // no licence: not owned; the game locks its mode
     Incomplete,    // licence present, maps missing: owned, but its maps cannot load
+    WrongMaps,     // licence and maps present, but a map is not the size of the original
 };
 
 struct V212AddonStatus {
     const V212AddonPack* pack;
     V212AddonState state;
     std::vector<std::string> missing_maps;
+    std::vector<std::string> wrong_maps;  // "<map> is <n> bytes, expected <m>"
 };
 
 inline bool v212_addon_file(const std::filesystem::path& path) {
@@ -51,16 +58,31 @@ inline bool v212_addon_file(const std::filesystem::path& path) {
     return std::filesystem::is_regular_file(path, error);
 }
 
+// A map's size costs one file query, so every launch checks it; the installer compares the contents
+// (installer/mag_installer/pkg_import.py). A map of another size is damaged, incomplete or another
+// version, and the game may load it without its ground.
 // hdd_root is the folder /dev_hdd0 maps to (PS3_HDD0_ROOT).
 inline std::vector<V212AddonStatus> v212_addon_status(const std::filesystem::path& hdd_root) {
     const auto usrdir = hdd_root / "game" / "BCUS98110" / "USRDIR";
     std::vector<V212AddonStatus> result;
     for (const auto& pack : v212_addon_packs) {
-        V212AddonStatus status{&pack, V212AddonState::NotInstalled, {}};
-        for (const char* map : pack.maps)
-            if (!v212_addon_file(usrdir / "run" / "mag" / "ps3" / "levels" / map)) status.missing_maps.push_back(map);
+        V212AddonStatus status{&pack, V212AddonState::NotInstalled, {}, {}};
+        for (std::size_t i = 0; i < pack.maps.size(); ++i) {
+            const auto path = usrdir / "run" / "mag" / "ps3" / "levels" / pack.maps[i];
+            if (!v212_addon_file(path)) {
+                status.missing_maps.push_back(pack.maps[i]);
+                continue;
+            }
+            std::error_code error;
+            const std::uint64_t bytes = std::filesystem::file_size(path, error);
+            if (!error && bytes != pack.map_bytes[i])
+                status.wrong_maps.push_back(std::string(pack.maps[i]) + " is " + std::to_string(bytes) + " bytes, expected " +
+                                            std::to_string(pack.map_bytes[i]));
+        }
         if (v212_addon_file(usrdir / "edat" / pack.licence))
-            status.state = status.missing_maps.empty() ? V212AddonState::Granted : V212AddonState::Incomplete;
+            status.state = !status.missing_maps.empty() ? V212AddonState::Incomplete
+                           : !status.wrong_maps.empty() ? V212AddonState::WrongMaps
+                                                        : V212AddonState::Granted;
         result.push_back(std::move(status));
     }
     return result;
@@ -88,6 +110,12 @@ inline std::vector<std::string> v212_addon_report(const std::vector<V212AddonSta
             line += ") and cannot load. Add the pack again with the MAG installer.";
             break;
         }
+        case V212AddonState::WrongMaps:
+            line += "WRONG MAP FILES; its entitlement is granted, but ";
+            for (size_t i = 0; i < status.wrong_maps.size(); ++i) line += (i ? ", " : "") + status.wrong_maps[i];
+            line += ". The files are damaged, incomplete or a different version, and the mode may load without working ground. "
+                    "Add the pack again with the MAG installer, from a good copy of its PKG.";
+            break;
         }
         if (status.state != V212AddonState::NotInstalled) granted += (granted.empty() ? "" : ", ") + std::string(status.pack->name);
         lines.push_back(line);

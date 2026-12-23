@@ -478,6 +478,11 @@ without input. A pack that is not installed reaches neither.
 - A licence without all of its maps is reported as `INCOMPLETE`: the game would
   offer the mode and then fail to load the map. Add the pack again with the
   installer.
+- A map that is not the size of the original is reported as `WRONG MAP FILES`,
+  with both sizes: it is damaged, incomplete or another version, and the game
+  may load it without its ground. Only the size is checked at launch. The
+  installer compares the contents when it imports the pack
+  ([Additional local PKGs](../installer/README.md#additional-local-pkgs)).
 
 ### NP queries: the runtime grant
 `PS3RECOMP_NP_ENTITLEMENTS=*` stays a compiled runtime default for 2.12 builds

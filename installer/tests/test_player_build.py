@@ -219,6 +219,8 @@ class PlayerBuildTests(unittest.TestCase):
             output = root / 'MAG'; cache = root / 'cache'
             kit = {'source_tree': 'source', 'sdks': {role: {'path': 'sdks/' + role, 'revision': 'a' * 40}
                    for role in ('analysis', 'ppu', 'runtime', 'spu')}}
+            warning = {'event': 'package-identity-mismatch', 'status': 'warning', 'name': 'a.pkg', 'pack': 'Escalation',
+                       'message': 'WARNING: synthetic'}
             seen = {}
             def tools(managed, **kwargs):
                 seen['tools'] = kwargs
@@ -227,6 +229,7 @@ class PlayerBuildTests(unittest.TestCase):
             def native(config_path, native_output, **kwargs):
                 seen['config'] = json.loads(config_path.read_text())
                 (native_output / 'workspace').mkdir(parents=True)
+                kwargs['events'](warning)  # pkg_import.py, hours before the end of a real build
             def package(config, workspace, destination, **kwargs):
                 destination.mkdir(); return destination
             with patch.object(player_build, 'readiness', return_value={'ready': True}), \
@@ -242,7 +245,11 @@ class PlayerBuildTests(unittest.TestCase):
                     player_build.install(root, source, output, cache)
                 self.assertFalse(output.with_name('MAG-build').exists())
                 os.environ['MAG_BUILD_CACHE'] = '0'
-                self.assertEqual(player_build.install(root, source, output, cache), output)
+                events = []
+                self.assertEqual(player_build.install(root, source, output, cache, events=events.append), output)
+            # A wrong add-on pack file is said again beside the result.
+            self.assertEqual(events.count(warning), 2)
+            self.assertEqual([events[-2], events[-1]['event']], [warning, 'player-build-complete'])
             self.assertNotIn('build_cache', seen['tools'])
             self.assertNotIn('build_cache', seen['config'])
             self.assertFalse((cache / 'build-cache').exists())

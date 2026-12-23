@@ -580,10 +580,13 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
     token = token or Cancellation()
     reported = events or (lambda event: None)
     stages, started = [], time.monotonic()
+    package_warnings = {}  # add-on pack files that differ from the known-good ones (pkg_import.py)
     def events(event):
         # When each stage starts, for the durations installs.json records.
         if event.get('event') == 'stage-start' and event.get('stage'):
             stages.append((event['stage'], time.monotonic()))
+        if event.get('event') == 'package-identity-mismatch':
+            package_warnings[event['name'], event['pack']] = event
         reported(event)
     root, source, output, cache = (Path(p).expanduser().absolute() for p in (root, source, output, cache))
     if retail_target not in ('retail-v1.0', 'retail-v2.12'):
@@ -886,6 +889,8 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
                 done += (f' That MAG folder is self-contained: move or copy it as a whole. '
                          f'The build files are in {build}; you may delete that folder once MAG works.')
             _remember(cache, source, output, host, inputs, binding, app, stages, started, peak, token, events)
+            for warning in package_warnings.values():
+                reported(warning)  # again beside the result: the build's start is long gone by now
             events({'event': 'player-build-complete', 'output': str(output), 'app': str(app), 'build': str(build),
                     'logs': status['logs'], 'message': done,
                     **({'updated': True, 'from_version': status['swap'].get('from_version'),

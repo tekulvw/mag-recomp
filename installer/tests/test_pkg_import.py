@@ -123,6 +123,81 @@ class PackageImportTests(unittest.TestCase):
         with self.assertRaisesRegex(InstallerError, r'odd\.pkg: LICDIR/LIC\.DAT.*USRDIR'):
             self.prepare()
 
+    def known_packs(self, **files):
+        """The kit's add-on pack profile, listing invented files as the known-good Escalation ones."""
+        (self.workspace / 'profiles/retail-v2.12-dlc.json').write_text(json.dumps({'packs': {'escalation': {'files': [
+            {'path': 'PARAM.SFO', 'size': 1, 'sha256': '0' * 64},
+            *({'path': 'USRDIR/' + name, 'size': len(body), 'sha256': hashlib.sha256(body).hexdigest()}
+              for name, body in files.items())]}}}))
+
+    def mismatches(self, events):
+        return [event for event in events if event['event'] == 'package-identity-mismatch']
+
+    def test_known_pack_files_are_checked_without_a_word(self):
+        self.known_packs(**{self.data: b'known good level'})
+        package(self.folder / 'a.pkg', [('USRDIR/' + self.data, b'known good level'), ('USRDIR/run/other.dat', b'unlisted')])
+        events = []
+        manifest = self.prepare(events.append)
+        self.assertEqual(manifest['identity'], {'checked': 1, 'mismatches': []})
+        self.assertEqual([event['event'] for event in events if 'identity' in event['event']], [])
+
+    def test_truncated_pack_level_warns_and_still_installs(self):
+        self.known_packs(**{self.data: b'known good level'})
+        package(self.folder / 'pack.pkg', [('USRDIR/' + self.data, b'known')])
+        events = []
+        self.prepare(events.append)
+        warning, = self.mismatches(events)
+        self.assertEqual((warning['status'], warning['name'], warning['pack']), ('warning', 'pack.pkg', 'Escalation'))
+        self.assertEqual(warning['files'], [HDD + self.data])
+        for part in ('WARNING: pack.pkg', f'{self.data} is 5 bytes, expected 16', 'may load without working ground',
+                     'copy the original Escalation PKG again'):
+            self.assertIn(part, warning['message'])
+        from mag_installer.ux import format_event
+        self.assertEqual(format_event(warning), warning['message'])  # the wizard's and the console's text
+        # The build goes on, says it again when the file is staged, and records it.
+        files, metadata = pkg_import.load(self.config, self.workspace, {}, self.token)
+        game = self.root / 'game'; game.mkdir(); staged = []
+        self.assertEqual(pkg_import.stage(files, metadata, game, self.token, staged.append), 1)
+        self.assertEqual(self.mismatches(staged), [warning])
+        self.assertEqual((game / HDD / self.data).read_bytes(), b'known')
+        receipt = json.loads((game / pkg_import.RECEIPT).read_text())
+        self.assertEqual(receipt['identity'], {'checked': 1, 'mismatches': [{
+            'file': HDD + self.data, 'package': 'pack.pkg', 'pack': 'Escalation', 'size': 5,
+            'sha256': hashlib.sha256(b'known').hexdigest(), 'expected_size': 16,
+            'expected_sha256': hashlib.sha256(b'known good level').hexdigest()}]})
+
+    def test_same_size_with_other_contents_is_a_mismatch(self):
+        self.known_packs(**{self.data: b'known good level'})
+        package(self.folder / 'a.pkg', [('USRDIR/' + self.data, b'other good level')])
+        events = []; self.prepare(events.append)
+        warning, = self.mismatches(events)
+        self.assertIn('has the expected size (16 bytes) but different contents (SHA-256 '
+                      + hashlib.sha256(b'other good level').hexdigest()[:12], warning['message'])
+
+    def test_the_last_package_decides_and_each_package_warns_once(self):
+        names = [f'run/audio/{i}.xvag' for i in range(5)]
+        self.known_packs(**{self.data: b'level', **{name: b'sound' for name in names}})
+        package(self.folder / '1.pkg', [('USRDIR/' + self.data, b'bad'), *(('USRDIR/' + name, b'x') for name in names)])
+        package(self.folder / '2.pkg', [('USRDIR/' + self.data, b'level')])  # replaces the bad level
+        events = []; self.prepare(events.append)
+        warning, = self.mismatches(events)
+        self.assertEqual((warning['name'], len(warning['files'])), ('1.pkg', 5))
+        self.assertIn('and 2 more, listed in additional-packages.json', warning['message'])
+        self.assertIn('Parts of Escalation may not work.', warning['message'])
+        self.assertNotIn('ground', warning['message'])
+
+    def test_unrelated_files_are_not_judged_and_a_missing_profile_is_said(self):
+        self.known_packs(**{'run/mag/ps3/levels/other.psarc': b'level'})
+        package(self.folder / 'mod.pkg', [('USRDIR/' + self.data, b'a local mod')])
+        events = []
+        self.assertEqual(self.prepare(events.append)['identity'], {'checked': 0, 'mismatches': []})
+        self.assertEqual([event['event'] for event in events if 'identity' in event['event']], [])
+        import shutil
+        shutil.rmtree(self.workspace / 'local')
+        (self.workspace / 'profiles/retail-v2.12-dlc.json').write_text('not json')
+        events = []; self.prepare(events.append)
+        self.assertIn('package-identity-unchecked', [event['event'] for event in events])
+
     def base_update(self, path, files):
         """Make path the kit profile's official 2.12 update PKG (by its size and SHA-256)."""
         package(path, files, content='UP9000-BCUS98110_00-MAGPATCH00000001')

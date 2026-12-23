@@ -18,6 +18,7 @@ TARGET = 'retail-v2.12'
 HDD = 'dev_hdd0/game/BCUS98110/USRDIR/'
 IMPORTED = 'local/additional-packages'
 RECEIPT = 'additional-packages.json'
+DLC_PROFILE = 'profiles/retail-v2.12-dlc.json'
 MAX_PACKAGES = 256
 MAX_ENTRIES = 100000
 MAX_BYTES = 16 * 1024 ** 3
@@ -150,6 +151,54 @@ def _base_update(workspace):
         return int(package['size']), str(package['sha256'])
     except (OSError, ValueError, KeyError, TypeError, InstallerError):
         return None
+
+
+def _known_files(workspace):
+    """The kit's known-good add-on pack files, {game path: (pack name, size, sha256)}, or None when
+    the kit has no readable profile (profiles/retail-v2.12-dlc.json)."""
+    try:
+        profile = json.loads(contained(Path(workspace), DLC_PROFILE).read_text(encoding='utf-8'))
+        return {HDD + row['path'][len('USRDIR/'):]: (pack.capitalize(), int(row['size']), str(row['sha256']))
+                for pack, definition in profile['packs'].items() for row in definition['files']
+                if row['path'].startswith('USRDIR/')}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, InstallerError):
+        return None
+
+
+def _identity(files, known):
+    """What comparing the imported files with the known-good add-on pack files found. A file no pack
+    lists is not judged: other packages may hold any game data."""
+    listed = {name: known[name] for name in files if name in known} if known else {}
+    return {'checked': len(listed), 'mismatches': [
+        {'file': name, 'package': files[name]['package'], 'pack': pack, 'size': files[name]['size'],
+         'sha256': files[name]['sha256'], 'expected_size': size, 'expected_sha256': digest}
+        for name, (pack, size, digest) in sorted(listed.items(), key=lambda item: ('/levels/' not in item[0], item[0]))
+        if (files[name]['size'], files[name]['sha256']) != (size, digest)]}
+
+
+def identity_warnings(identity):
+    """One warning event for each package that holds add-on pack files other than the known-good ones.
+    The import goes on: only the player can say whether a different file is meant."""
+    groups = {}
+    for row in (identity or {}).get('mismatches', ()):
+        groups.setdefault((row['package'], row['pack']), []).append(row)
+    result = []
+    for (package, pack), rows in groups.items():
+        details = [f'{row["file"][len(HDD):]} is {row["size"]:,} bytes, expected {row["expected_size"]:,}'
+                   if row['size'] != row['expected_size'] else
+                   f'{row["file"][len(HDD):]} has the expected size ({row["size"]:,} bytes) but different contents '
+                   f'(SHA-256 {row["sha256"][:12]}..., expected {row["expected_sha256"][:12]}...)' for row in rows[:3]]
+        if len(rows) > 3:
+            details.append(f'and {len(rows) - 3} more, listed in {RECEIPT}')
+        effect = (f'{pack} may load without working ground: you would spawn but not be able to move.'
+                  if any('/levels/' in row['file'] for row in rows) else f'Parts of {pack} may not work.')
+        result.append({'event': 'package-identity-mismatch', 'status': 'warning', 'name': package, 'pack': pack,
+                       'files': [row['file'] for row in rows],
+                       'message': f'WARNING: {package} does not hold the known-good {pack} files: ' + '; '.join(details) + '. '
+                                  f'The PKG is damaged, incomplete or a different version. {effect} The build continues with it. '
+                                  f'To fix it, copy the original {pack} PKG again from your PS3 or your backup into the PKG '
+                                  'folder in place of this one, then build or update MAG again.'})
+    return result
 
 
 def _applicable(rows, base):
@@ -318,7 +367,14 @@ def prepare(config, workspace, token, events, logs=None):
                     'message': f'Imported local package {row["name"]}: {title} ({count} game-data files'
                                + (f'; skipped {trophies} trophy data file{"s" if trophies != 1 else ""}, which MAG '
                                   'does not read' if trophies else '') + ')'})
-        manifest = {'schema': 1, 'target': TARGET, 'packages': packages, 'files': files,
+        # The files as they will be installed: a later package's replacement is what counts.
+        known = _known_files(workspace)
+        identity = _identity(files, known)
+        if known is None:
+            events({'event': 'package-identity-unchecked',
+                    'message': f'Could not compare the local packages with the known add-on packs: {DLC_PROFILE} is missing or unreadable.'})
+        for warning in identity_warnings(identity): events(warning)
+        manifest = {'schema': 1, 'target': TARGET, 'packages': packages, 'files': files, 'identity': identity,
                     'skipped': [{**row, 'reason': 'base-update'} for row in skipped]}
         serialized = json.dumps(manifest, indent=2) + '\n'
         if len(serialized.encode()) > 32 * 1024 * 1024:
@@ -358,7 +414,8 @@ def load(config, workspace, base_files, token):
         records[name]['action'] = 'replace' if original is not None else 'add'
         if original is not None: records[name]['previous_sha256'] = original['sha256']
         files[name] = dict(source=source, size=row['size'], sha256=row['sha256'])
-    return files, {'schema': 1, 'target': TARGET, 'packages': manifest['packages'], 'files': records}
+    return files, {'schema': 1, 'target': TARGET, 'packages': manifest['packages'], 'files': records,
+                   'identity': manifest.get('identity', {'checked': 0, 'mismatches': []})}
 
 
 def stage(files, metadata, game, token, events=None):
@@ -384,6 +441,8 @@ def stage(files, metadata, game, token, events=None):
         record = metadata['files'][name]
         events({'event': 'package-file-staged', 'name': name, 'action': record['action'],
                 'message': f'{record["action"].capitalize()} game data: {name} ({record["package"]})'})
+    # Again near the end of the build, and for a resumed one, which does not import a second time.
+    for warning in identity_warnings(metadata.get('identity')): events(warning)
     # Runtime metadata hashes these exact UTF-8/LF bytes on every platform.
     contained(game, RECEIPT).write_bytes((json.dumps(metadata, indent=2) + '\n').encode('utf-8'))
     return len(files)

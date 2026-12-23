@@ -166,8 +166,19 @@ therefore works as it is. Other invalid or incompatible PKGs stop the build rath
 being silently skipped. Each PKG's extraction log stays in the build's
 `build-work/logs` (`import-local-pkg-<n>.log`).
 
+Files of the Interdiction and Escalation packs are compared, by size and SHA-256, with
+the known originals in `profiles/retail-v2.12-dlc.json`. A file that differs does not
+stop the build, but the installer warns when it imports the PKG, when it adds the files
+and again beside the build's result. The warning names the PKG, the file and the actual
+and expected sizes. A damaged or different level archive can load without working ground:
+you spawn, but cannot move. To fix it, copy the pack's original PKG again from your PS3
+or your backup into the PKG folder, then build or update MAG again. Files that no known
+pack lists are not judged. (The older [DLC recipe](../docs/retail-v2.12-preparation.md#include-the-interdiction-and-escalation-mission-packs)
+accepts only the known originals.)
+
 The final `game/additional-packages.json` records package hashes, content IDs,
-application order, final file identities and replacement history. It contains no
+application order, final file identities, replacement history and, under `identity`,
+each pack file that differs from its known original. It contains no
 source-machine paths. The ordinary installation receipt continues to describe the
 original base subset; the additional receipt describes its game-data overrides.
 A hash records which local bytes were used; it does not establish package authorship
