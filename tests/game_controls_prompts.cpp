@@ -337,6 +337,18 @@ void buttons() {
     require(!mag_game_prompts_rewrite("L1 R1", s), "other texts are not button names");
     std::erase_if(w.profile.bindings, [](const auto& b) { return b.action == 0xdb59e9a9 && b.control.source != InputSource::Controller; });
     require(mag_game_prompts_button_key(MagPadButton::R3, s).empty() && !mag_game_prompts_rewrite("R3", s), "no key: unchanged");
+    // A picture (section 12.5) shows its button's key, or the key of the one action it stands for: the
+    // driver's R1 is Smoke screen's key, not Fire's, and a menu does not change it.
+    require(mag_game_prompts_picture_key(MagPadButton::R1, "", s) == "LMB", "a button's picture: the button's key");
+    require(mag_game_prompts_picture_key(MagPadButton::R1, "VSmoke", s) == "B", "an action's picture: the action's key");
+    w.pad_live = true;
+    require(mag_game_prompts_picture_key(MagPadButton::R1, "", s) == "E" &&
+            mag_game_prompts_picture_key(MagPadButton::R1, "VSmoke", s) == "B", "in a menu");
+    w.pad_live = false;
+    rebind(w.profile, 0xe3dd5118 /* vsmoke */, {InputSource::Keyboard, 17});
+    require(mag_game_prompts_picture_key(MagPadButton::R1, "VSmoke", s) == "N", "the action's rebinding is followed");
+    std::erase_if(w.profile.bindings, [](const auto& b) { return b.action == 0xe3dd5118; });
+    require(mag_game_prompts_picture_key(MagPadButton::R1, "VSmoke", s).empty(), "no key for the action: the game's icon");
     require(mag_game_prompts_compact("SPACE") == "SPACE" && mag_game_prompts_compact("NUMENT") == "NUME" &&
             mag_game_prompts_compact("Q") == "Q", "compact labels");
 }

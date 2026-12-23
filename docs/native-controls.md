@@ -491,7 +491,8 @@ Differences in behaviour, all of them fail-closed toward the native path:
 - **Aim assist and button prompts stay native.** The 2.12 assist record grew and the prompt seam
   is not matched, so neither has a seam (3.1): assist stays on for keyboard and mouse, and text
   prompts keep the game's button names. The picture prompts of 12.5 read no guest layout (the
-  renderer recognizes the four icon textures), and a 2.12 seat HUD showed them labelled with keys.
+  renderer recognizes the icon textures), and a 2.12 seat HUD showed them labelled with keys. The
+  driver's Smoke screen has its own picture there (12.5).
 - **Gear tokens.** The player's handler also watches usegear and altusegear (2.3, token aliases), which
   Fire's and Aim's keys press, as the controller's R1 and L1 do.
 - **Change seats on Crouch's keys** while seated (2.3, `SeatChangeOnStance`): the seat HUD's Change
@@ -1667,7 +1668,7 @@ each of those icons, labelled with the key that presses that button now (12.6):
   (`rsx_draw_engine_set_texture_override`, an SDK hook that is inert when unset). A texture is a
   game icon when its format byte is `0xA8` (linear DXT5), it is 24x24 with one level and pitch 96,
   and the SHA-256 of its 576 bytes is one of four identities in `mag_game_controls_icons.cpp` (Cross,
-  Circle, Square, Triangle). Every other texture is declined and never asked about again.
+  Circle, Square, Triangle), or on retail 2.12 a fifth, below. Every other texture is declined and never asked about again.
 - The picture: a rounded key outline with the label of 12.6 for that button (in a menu the keyboard
   pad's X, C, Z, V; on foot the keys bound to Jump, Interact, Reload, Crouch), named as in 12.3,
   drawn white on clear with the
@@ -1679,7 +1680,19 @@ each of those icons, labelled with the key that presses that button now (12.6):
   next time each is drawn. Guest memory is never written; controller players keep the game's icons,
   and a button with no key keeps its icon.
 
-Not reached: the in-match pause menu's footer (in Training and in hosted matches) keeps the game's
+**The driver's Smoke screen (retail 2.12).** The seat HUD lists its prompts with these pictures: Exit
+beside the Circle, Change seats beside the Triangle and, for a driver, Smoke screen beside an R1. That
+R1 is a fifth 24x24 texture of the same layout. In the 2.12 archives only the vehicle HUD holds it, and
+that HUD draws it for Smoke screen alone, so it stands for the action and not for the button: the
+prompts draw the key bound to Smoke screen (`VSmoke`, B by default) in its place, in a menu too
+(`mag_game_prompts_picture_key`). On foot R1 is Fire, whose key (the left mouse button) does not
+release smoke. v1.0 builds do not list this picture. It has not been checked there.
+
+The gunner's sight is not reached. The green R1 box beside the weapon's name is a filled shape with
+letter outlines inside the movie, neither a texture nor a text, so it stays "R1" while the left mouse
+button (Fire) fires the gun.
+
+Not reached either: the in-match pause menu's footer (in Training and in hosted matches) keeps the game's
 pictures. That is the R3 stick ring beside Kill Self, the Triangle beside LEADERSHIP and the Square
 beside EXIT GAME. The results screen's CONTINUE arrow (the Start button, which Return presses on the
 keyboard pad) keeps the game's picture too. These are not the four icon textures, and they reach the

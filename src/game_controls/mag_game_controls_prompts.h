@@ -40,6 +40,9 @@ std::optional<MagPadButton> mag_game_prompts_button_text(std::string_view text);
 // pad's key for it; on foot the first keyboard or mouse binding of the action the game's own
 // controller layout puts on that button. Empty when there is none.
 std::string mag_game_prompts_button_key(MagPadButton, const MagGamePromptSources&);
+// The key a button's picture stands for now (section 12.5): the key bound to `action` (a placeholder
+// name) for a picture the game draws for that action alone, otherwise the button's key.
+std::string mag_game_prompts_picture_key(MagPadButton, std::string_view action, const MagGamePromptSources&);
 // A label short enough for a button's box: at most five characters (longer names keep their first
 // four).
 std::string mag_game_prompts_compact(std::string label);

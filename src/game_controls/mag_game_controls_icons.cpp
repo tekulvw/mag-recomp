@@ -10,12 +10,16 @@ namespace {
 // linear bit 0x20. Public hardware format values.
 constexpr uint32_t LinearDxt5 = 0x88 | 0x20;
 
-// The game's face-button icons (SHA-256 of the texture bytes: identities that verify inputs).
+// The game's button icons (SHA-256 of the texture bytes: identities that verify inputs).
 const std::vector<MagPromptIconIdentity> game_identities = {
     {"8dd68f3c725f8cd29630e7986c146a36381799ac124e21b8ad49c133fde7142e", MagPadButton::Cross},
     {"19a630eb3bbbb0153175f196c6ecc1dd1cb16866f7e6008ea61b204afd780c8d", MagPadButton::Circle},
     {"3b2669e847aad580cf980fb107dc1ea1fffcbc95d4c4648ef3be361af2d89c77", MagPadButton::Square},
     {"c533b3f519f932b402a40635319f8c4844e7931ae72e822b0f2080b1fa8868ec", MagPadButton::Triangle},
+#if defined(MAG_RETAIL_V212)
+    // The driver's seat HUD, the only one with this picture, draws it for Smoke screen alone.
+    {"ada3c3d2c58f8df1a8d20c6acd570901008eda6f64044e76117f8965a12b3c3e", MagPadButton::R1, "VSmoke"},
+#endif
 };
 constexpr uint32_t IconSize = 24, IconSpan = 576, IconPitch = 96;
 
@@ -50,7 +54,7 @@ bool MagGamePromptIcons::refresh() {
     std::map<MagPadButton, std::string> labels;
     if (keys && sources_.label)
         for (const auto& identity : identities_)
-            if (auto label = sources_.label(identity.button); !label.empty()) labels[identity.button] = std::move(label);
+            if (auto label = sources_.label(identity); !label.empty()) labels[identity.button] = std::move(label);
     std::lock_guard guard(lock_);
     if (keys == keys_ && labels == labels_) return false;
     keys_ = keys;
