@@ -497,6 +497,45 @@ class NormaliserTests(unittest.TestCase):
             self.assertEqual((doc['row']['attack_faction_name'],doc['row']['defend_faction_name']),('Raven','SVER'))
             self.assertEqual(census.output_name(doc),'interdiction_sver_interdiction-sver-raven.bindings.json')
 
+    def test_escalation_labels_become_three_faction_rows(self):
+        maps={'silverback':('mag_3fsabotage_valor_final',[1,0,2]),'magma':('mag_3fsabotage_raven_final',[0,1,2]),
+              'barrens':('mag_3f_sabotage_sver_final',[0,2,1])}
+        for short,(full,factions) in maps.items():
+            for other in maps:
+                profile=f'escalation-{other}'
+                for label in [f'{mode}/{name}/{profile}' for mode in ('esc','escalation') for name in (short,full)]:
+                    with self.subTest(label=label):
+                        if other!=short:
+                            with self.assertRaises(ValueError):census.parse_row(label)
+                            continue
+                        self.assertEqual(census.parse_row(label),dict(mode='esc',mode_enum=4,map=full,
+                            profile_id=profile,canonical_label=f'esc/{full}/{profile}',factions=factions))
+        full='mag_3fsabotage_valor_final';profile='escalation-silverback'
+        for label in ('escalation/silverback','escalation/silverback/escalation-other',
+                'escalation/silverback/mode4-attack1-defend0',f'escalation/{full}/{full}-Raven',
+                f'escalation/voz/{profile}',f'escalation/Silverback/{profile}',
+                'escalation/mag_3f_sabotage_valor_final/'+profile,
+                'escalation/mag_3fsabotage_sver_final/escalation-barrens','sab/silverback/mode0-attack1-defend0',
+                f'dom/{full}/{profile}',f'interdiction/silverback/{profile}'):
+            with self.subTest(label=label),self.assertRaises(ValueError):census.parse_row(label)
+
+    def test_escalation_snapshots_normalise_without_attacker_or_defender(self):
+        with tempfile.TemporaryDirectory() as td:
+            label='escalation/silverback/escalation-silverback'
+            supply=synthetic_snapshot(1,label,{0:0xa0,1:0xa1,2:0xa2},type_=45)
+            path=self.write(td,'pool-census-001.json',supply)
+            expected={'mag_3fsabotage_valor_final':dict(map='mag_3fsabotage_valor_final',supply_placements=[])}
+            doc=census.normalise([path],expected=expected)[label]
+            self.assertIsNone(doc['row_error'])
+            self.assertEqual(doc['row']['factions'],[1,0,2])
+            self.assertFalse({k for k in doc['row'] if k.startswith(('attack','defend'))})
+            self.assertEqual(len(doc['families']['45']['rows']),3)
+            out=Path(td)/'out'
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(census.main([str(path),'--out',str(out)]),0)
+            written=json.loads((out/'escalation_silverback_escalation-silverback.bindings.json').read_text())
+            self.assertEqual(written['row'],doc['row'])
+
     def test_allocation_order_needs_a_contiguous_pool(self):
         with tempfile.TemporaryDirectory() as td:
             label='sab/mag_kennicott_final/mode0-attack2-defend0'

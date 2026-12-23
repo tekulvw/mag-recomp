@@ -25,8 +25,9 @@ snapshots that produced it. Joining tokens to authored level data is left to the
 
 Further fields:
 - `row`: the label `<mode>/<map>/<profile_id>` as structured fields (mode, map, profile_id,
-  attack_faction, defend_faction and their names; factions Valor 0, Raven 1, SVER 2). It is null,
-  with `row_error`, when the label does not parse.
+  attack_faction, defend_faction and their names; factions Valor 0, Raven 1, SVER 2). An Escalation row
+  has `factions`, each team slot's faction in team order, instead of the attacker and defender fields.
+  It is null, with `row_error`, when the label does not parse.
 - `token_semantics`: every `token` is the authored instance name token. The engine copies the name
   token of the creating ObjectCreationInfo into the element (+0x14). No other authored name or hash
   is kept in the element identity block.
@@ -95,9 +96,11 @@ FAMILY_KINDS={1:'ground_vehicle',2:'helo_vehicle',3:'character',4:'mine',5:'dama
     46:'object_container',48:'game_info',49:'motion_driver',55:'area_node'}
 FACTIONS={'Valor':0,'Raven':1,'SVER':2}
 FACTION_NAMES={v:k for k,v in FACTIONS.items()}
-# The server's internal game types (its 2.12 boundary renumbers them; Interdiction is 3 on the wire).
-MODES={'sab':0,'acq':1,'dom':2,'int':5}
-MODE_ALIASES={'sabotage':'sab','acquisition':'acq','domination':'dom','interdiction':'int'}
+# The server's internal game types (its 2.12 boundary renumbers them; on the wire Escalation is 1 and
+# Interdiction 3).
+MODES={'sab':0,'acq':1,'dom':2,'esc':4,'int':5}
+MODE_ALIASES={'sabotage':'sab','acquisition':'acq','domination':'dom','escalation':'esc',
+    'interdiction':'int'}
 # Labels may name a map by its short form (`voz` for mag_voz_final).
 # The PC labels also use these shorter forms.
 MAP_ALIASES={'subpen':'alaska_subpen','panama':'panama_military_base','remotecomms':'remote_comms'}
@@ -112,6 +115,13 @@ MAP_OWNER={'mag_kennicott_final':0,'mag_remote_comms_final':1,'mag_cosmodrome_fi
 # These short names apply to Interdiction labels only.
 INTERDICTION_MAPS={f'mag_interdiction_{name.lower()}_final':name.lower() for name in FACTIONS}
 INTERDICTION_PROFILE=re.compile(r'interdiction-(valor|raven|sver)-(valor|raven|sver)\Z')
+# Escalation maps by short name, and each map's profile id and faction per team slot. Every map puts the
+# factions in its own team order.
+ESCALATION_MAPS={'silverback':'mag_3fsabotage_valor_final','magma':'mag_3fsabotage_raven_final',
+    'barrens':'mag_3f_sabotage_sver_final'}
+ESCALATION_ROWS={'mag_3fsabotage_valor_final':('escalation-silverback',(1,0,2)),
+    'mag_3fsabotage_raven_final':('escalation-magma',(0,1,2)),
+    'mag_3f_sabotage_sver_final':('escalation-barrens',(0,2,1))}
 TOKEN_SEMANTICS=('authored instance name token (util::Token hash of the level instance name), copied by the '
     'engine from the creating ObjectCreationInfo name into element +0x14; the element identity block holds '
     'no other authored name or hash')
@@ -407,6 +417,7 @@ def parse_row(label):
     mode=MODE_ALIASES.get(mode,mode)
     if mode not in MODES:raise ValueError(f'unknown mode {mode!r}')
     if mode=='int':return _interdiction_row(map_name,profile)
+    if mode=='esc':return _escalation_row(map_name,profile)
     map_name=MAP_ALIASES.get(map_name,map_name)
     if map_name in MAP_SHORT_NAMES:map_name=f'mag_{map_name}_final'
     if not re.fullmatch(r'mag_[a-z0-9_]+_final',map_name):raise ValueError(f'unknown map name form {map_name!r}')
@@ -433,6 +444,16 @@ def _interdiction_row(map_name,profile):
     if match[1]!=INTERDICTION_MAPS[map_name]:raise ValueError('profile map differs from the label map')
     factions={name.lower():value for name,value in FACTIONS.items()}
     return _row('int',map_name,profile,factions[match[2]],factions[match[1]])
+
+
+def _escalation_row(map_name,profile):
+    """Row fields for an Escalation label: three factions by team slot, with no attacker or defender."""
+    map_name=ESCALATION_MAPS.get(map_name,map_name)
+    if map_name not in ESCALATION_ROWS:raise ValueError(f'unknown Escalation map {map_name!r}')
+    expected,factions=ESCALATION_ROWS[map_name]
+    if profile!=expected:raise ValueError(f'unknown profile id {profile!r} for Escalation map {map_name!r}')
+    return dict(mode='esc',mode_enum=MODES['esc'],map=map_name,profile_id=profile,
+        canonical_label=f'esc/{map_name}/{profile}',factions=list(factions))
 
 
 def _row(mode,map_name,profile,attack,defend):
