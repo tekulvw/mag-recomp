@@ -26,6 +26,7 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -826,9 +827,12 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
                                                       toolchain=(toolchain if windows or linux else None), host=host)}
             if spu_lift:
                 config['v212_spu_lift'] = spu_lift
-            if x86_level or voice or census_lab:
+            # The 2.12 engine names the commit it was built from in its evidence (src/v212_level_check.h).
+            revision = source_revision(source_tree) if v212 else None
+            if x86_level or voice or census_lab or revision:
                 config['cmake_args'] = [*x86_level, *(['-DMAG_VOICE=ON'] if voice else []),
-                                        *(['-DMAG_V212_POOL_CENSUS=ON'] if census_lab else [])]
+                                        *(['-DMAG_V212_POOL_CENSUS=ON'] if census_lab else []),
+                                        *([f'-DMAG_SOURCE_REVISION={revision}'] if revision else [])]
             if cache_store:
                 # Reused generation and compiled objects; they stay in the per-user cache only.
                 from .compile_cache import SUPPORTED_HOSTS, ccache_tool
@@ -945,6 +949,21 @@ def installer_provenance():
         if isinstance(data, dict):
             return data
     return None
+
+
+def source_revision(source_tree, provenance=None):
+    """The mag-recomp commit a build comes from: this installer's own record, or the checkout an
+    installer run from source builds. None when neither says."""
+    import re
+    record = installer_provenance() if provenance is None else provenance
+    revision = (record or {}).get('source_revision')
+    if revision is None and (Path(source_tree) / '.git').exists() and (git := shutil.which('git')):
+        try:
+            revision = subprocess.run([git, '-C', str(source_tree), 'rev-parse', 'HEAD'], stdin=subprocess.DEVNULL,
+                                      capture_output=True, text=True, timeout=30).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return None
+    return revision if isinstance(revision, str) and re.fullmatch('[0-9a-f]{40}', revision) else None
 
 
 UPDATE_REPOSITORY = 'tekulvw/mag-recomp'

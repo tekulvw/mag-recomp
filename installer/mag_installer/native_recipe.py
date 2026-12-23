@@ -168,10 +168,10 @@ def load_config(path):
     # provenance. Keep this optional tuning surface deliberately narrow.
     if not isinstance(arguments, list) or any(not isinstance(a, str) or re.fullmatch(
             r'-D(?:MAG_GENERATED_PPU_OPT=[012]|MAG_X86_LEVEL=(?:auto|v4|v3|baseline)|MAG_VOICE=(?:ON|OFF)'
-            r'|MAG_V212_POOL_CENSUS=(?:ON|OFF)'
+            r'|MAG_V212_POOL_CENSUS=(?:ON|OFF)|MAG_SOURCE_REVISION=[0-9a-f]{40}'
             r'|CMAKE_OSX_DEPLOYMENT_TARGET=[0-9]+(?:\.[0-9]+){0,2})', a) is None for a in arguments):
         raise InstallerError('cmake_args supports only MAG_GENERATED_PPU_OPT=0|1|2, MAG_X86_LEVEL=auto|v4|v3|baseline, '
-                             'MAG_VOICE=ON|OFF, MAG_V212_POOL_CENSUS=ON|OFF and numeric CMAKE_OSX_DEPLOYMENT_TARGET')
+                             'MAG_VOICE=ON|OFF, MAG_V212_POOL_CENSUS=ON|OFF, MAG_SOURCE_REVISION=<commit> and numeric CMAKE_OSX_DEPLOYMENT_TARGET')
     result['cmake_args'] = list(arguments)
     if 'opus' in raw:   # the Opus a voice build links (MAG_OPUS_ROOT); without it CMake searches the system
         _object(raw['opus'], {'root'}, set(), 'opus')

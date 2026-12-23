@@ -500,45 +500,87 @@ does not use those archives.
 
 ## Level check
 
-A level's ground and collision data is one resource block of its archive,
-`resource_blocks/physics.zrb`. The game moves the local character only while that
-block is loaded. When the block cannot be found or read, the game carries on
-without it, never tries again and prints nothing. The player spawns, looks
-around and fires, but cannot move, settle on the ground or land a jump. A
-damaged, incomplete or different level archive does this, on the disc or in
-`dev_hdd0`, in any mode.
+The game moves the local character only while the ground is ready: the level's
+ground and collision block (`resource_blocks/physics.zrb` in its archive) is
+loaded, and the collision grid's cell under the character is active. When either
+is missing, the game prints nothing and never tries again. The player spawns,
+looks around and fires, but cannot move, settle on the ground or land a jump.
+Any mode and level can do this, from the disc or from `dev_hdd0`.
 
-`src/v212_level_check.h` makes it visible. The engine looks once a second, from
-the session monitor's writer thread, while the local player is on foot. It reads
-the pointer to the block and the block's status word, and gives each match one
-verdict.
+A damaged or different level archive is one cause. The game's own logic can do
+it with good files too: it can refuse the request for the block, or the grid can
+stop following the camera. The grid keeps the camera position it last followed.
+Once that is NaN, no later position differs from it by the game's comparison, so
+the grid stays where it is.
 
-| State | Meaning | Verdict |
+`src/v212_level_check.h` looks once a second from the session monitor's writer
+thread and gives each match one verdict.
+
+| State | `ground` / `problem` | Reinstalling named |
 |---|---|---|
-| Loaded flag set | The ground is there | One short line, at the first look |
-| No pointer | The block was never found in the level | A problem, after 10 s on foot |
-| Neither flag set | The request was refused or the read failed | A problem, after 10 s on foot |
-| Pending flag only | The read is still in flight | A problem, after 60 s on foot |
+| Block loaded, cell under the player active (or no grid) | `ready` | |
+| No pointer to the block: never found in the level | `not_found` | yes |
+| Request accepted, neither loaded nor pending: the read failed | `load_failed` | yes |
+| Pending flag only: the read is still in flight | `still_loading` | yes |
+| Block found, accepted byte 0: refused at the start (budget, allocation, or the start of the read) | `request_refused` | no |
+| Request count above 1: a stale count, so nothing was asked for | `request_skipped` | no |
+| Block loaded, cell under the player inactive | `cell_inactive` | no |
+| The same, with a NaN camera position in the grid | `nan_camera` | no |
+| Something could not be read or was not plausible | `unreadable` | |
 
-A problem does three things:
-- **The engine log** gets one line that starts `[mag-2.12] LEVEL PROBLEM in <level>`.
-  It names the level, the archive the game opened, where that file came from
-  (the disc, the 2.12 game data or an add-on) and what to reinstall.
-- **The session summary** gets a `level_problems` entry, which makes the session
-  a report ([When a report is made](player-settings.md#when-a-report-is-made)).
-- **The player** gets a message when the game closes, by the same route as a
-  refused sign-in: the engine leaves `game-notice.txt` in the launch's player
-  folder, and the supervisor shows it once and keeps it with the launch's logs.
+**The engine log** gets:
+- **One status line per match**, `[mag-2.12] level <level>: ground=<state> ...`,
+  when the ground is ready, or after 10 s on foot without it. After 10 s of
+  unreadable values it says `ground=unreadable` and stops.
+- **A problem line**, `[mag-2.12] LEVEL PROBLEM in <level>: ...`, when the player
+  has been on foot for 10 s in one place without ready ground. A player who
+  moves never gets one.
+- **A late line**, `ground=ready LATE`, if the ground is ready after one of the
+  others said it was not. It tells a very late load from a failed one.
 
-The check only reads. It never writes guest memory, calls guest code or stops a
-guest thread. `profiles/retail-v2.12-level-check.json` binds the addresses to the
-exact engine image, checked at configure time and again in the loaded image; for
-any other image the check says it is off and installs nothing. Retail v1.0
-builds do not compile it. It needs the native controls (which say when the
-player is on foot) and a session summary, both on in a packaged player.
+Both longer lines carry the evidence as `key=value` pairs:
 
-It does not cover a level whose ground loaded but whose collision cell under the
-player is inactive.
+| Key | Meaning |
+|---|---|
+| `block_null`, `block_status` | whether there is a block, and its raw status word: 1 loaded, 4 cancelled, 8 read pending |
+| `request_accepted`, `request_count` | the request's accepted byte, and how often the block was asked for (normally 1) |
+| `budget_used`, `budget_limit` | the memory budget the request is checked against |
+| `grid` | the collision grid's address |
+| `first_look_s`, `first_camera`, `first_camera_nan`, `first_grid_started` | the grid's last camera position (x,z) and started byte at the first look that found this level's grid, and how many seconds after the level was opened that was |
+| `spawn_camera`, `spawn_camera_nan`, `spawn_grid_started` | the same at the player's first look on foot |
+| `camera_nan_looks` | how many looks at this level found a NaN camera |
+| `cell`, `cell_active` | the cell under the player and the word the game tests |
+| `archive`, `archive_bytes` | the archive the game opened, and its size on disk |
+| `level_open_s`, `on_foot_s`, `first_level`, `level_loads` | times since the level was opened and since the player spawned, and whether this was the first level since the engine started |
+| `source_commit`, `version` | this client's build |
+
+Looks run from the engine's start, also while a level loads, so the first one
+comes within about a second of the grid's creation. A state that lasts less than
+a second can be missed; a NaN camera position does not go away by itself.
+
+A problem also adds the evidence to the session summary as a `level_problems`
+entry, which makes the session a report
+([When a report is made](player-settings.md#when-a-report-is-made)). The report
+names the client's version itself, so the entry leaves that out. And the player
+gets a message when the game closes, by the same route as a refused sign-in: the
+engine leaves `game-notice.txt` in the launch's player folder, and the supervisor
+shows it once and keeps it with the launch's logs. It suggests joining again and
+restarting MAG, and names reinstalling only for the states above that allow a
+bad file. Ground that is ready after all adds `ready_s` to the entry and drops
+the message.
+
+The check only reads, and checks every pointer, index and size it reads. It never
+writes guest memory, calls guest code or stops a guest thread.
+`profiles/retail-v2.12-level-check.json` binds the addresses to the exact engine
+image, checked at configure time and again in the loaded image; for any other
+image the check says it is off and installs nothing. Retail v1.0 builds do not
+compile it. It needs the native controls (which say when the player is on foot)
+and a session summary, both on in a packaged player.
+
+To add evidence, read it in `V212LevelReader::probe()` and name it in
+`v212_level_facts()`. It then reaches the log lines, the summary and the report.
+The source commit comes from the installer (`MAG_SOURCE_REVISION`), or from the
+checkout's own HEAD; a build that knows neither says `unknown`.
 
 ## Original movie playback
 

@@ -641,9 +641,13 @@ Trigger judge_summary(const Json &summary, std::vector<std::string> &reasons) {
     if (const Json *levels = summary.get("level_problems"); levels && levels->kind == Json::Kind::Array)
         for (const Json &level : levels->items) {
             if (level.kind != Json::Kind::Object) continue;
-            const std::string archive = text_of(level, "archive");
-            reasons.insert(reasons.begin(), role + ": the level " + text_of(level, "map") + " had no ground or collision data (" +
-                                                text_of(level, "problem") + "); its file is probably damaged or a different version" +
+            // Neutral: a load can fail with good files. The entry itself, in the metrics, has the rest.
+            const std::string archive = text_of(level, "archive"), status = text_of(level, "block_status");
+            const double at = field(level, {"at_s"}), ready = field(level, {"ready_s"});
+            reasons.insert(reasons.begin(), role + ": the player could not move on " + text_of(level, "map") +
+                                                ", its ground was not ready (" + text_of(level, "problem") +
+                                                (status.empty() ? "" : ", status " + status) + ")" +
+                                                (ready > at ? "; it was ready " + std::to_string(std::lround(ready - at)) + " s later" : "") +
                                                 (archive.empty() ? "" : ": " + archive));
             result = Trigger::LaunchError;
         }

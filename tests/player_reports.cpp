@@ -325,12 +325,16 @@ static void drop_freeze_and_loading_reports(const fs::path &root) {
           Trigger::SlowFrames);
     CHECK(reasons.size() == 1 && reasons[0].find("no frame for 205 s") != std::string::npos);
 
-    // A level that loaded without its ground is reported whatever the frames did, and named first.
-    const std::string level = "\"level_problems\": [{\"at_s\": 700.0, \"map\": \"mag_synthetic_final\", \"archive\": "
-                              "\"/dev_hdd0/levels/mag_synthetic_final.psarc\", \"problem\": \"not_found\"}]";
+    // A level that loaded without its ground is reported whatever the frames did, and named first,
+    // without blaming its file: a load can fail with good files.
+    const std::string problem = "\"level_problems\": [{\"at_s\": 700.0, \"map\": \"mag_synthetic_final\", \"problem\": \"load_failed\", "
+                                "\"block_status\": \"0x00000010\", \"archive\": \"/dev_hdd0/levels/mag_synthetic_final.psarc\"";
+    const std::string level = problem + "}]";
     CHECK(judge(with(calm, level), reasons) == Trigger::LaunchError);
-    CHECK(reasons.size() == 1 && reasons[0] == "engine: the level mag_synthetic_final had no ground or collision data (not_found); its "
-                                               "file is probably damaged or a different version: /dev_hdd0/levels/mag_synthetic_final.psarc");
+    CHECK(reasons.size() == 1 && reasons[0] == "engine: the player could not move on mag_synthetic_final, its ground was not ready "
+                                               "(load_failed, status 0x00000010): /dev_hdd0/levels/mag_synthetic_final.psarc");
+    CHECK(judge(with(calm, problem + ", \"ready_s\": 765.0}]"), reasons) == Trigger::LaunchError);
+    CHECK(reasons[0].find("0x00000010); it was ready 65 s later: /dev_hdd0") != std::string::npos);
     CHECK(judge(with(summary("engine", 36000, 600, 3000, 2), level), reasons) == Trigger::LaunchError);
     CHECK(reasons.size() == 2 && reasons[0].find("mag_synthetic_final") != std::string::npos);
     CHECK(judge(with(calm, "\"level_problems\": []"), reasons) == Trigger::None && reasons.empty());

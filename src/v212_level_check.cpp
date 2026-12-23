@@ -6,6 +6,8 @@
 #include "mag_v212_level_check_profile.h"
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <system_error>
 #include <vector>
 
 namespace {
@@ -22,18 +24,67 @@ bool guards_match() {
     return true;
 }
 
+// This client's build, set by CMake (CMakeLists.txt).
+#ifndef MAG_CLIENT_VERSION
+#define MAG_CLIENT_VERSION "unknown"
+#endif
+#ifndef MAG_CLIENT_COMMIT
+#define MAG_CLIENT_COMMIT "unknown"
+#endif
+
+V212LevelContext context(const session::MatchView& now) {
+    V212LevelContext c;
+    c.map = now.map;
+    c.archive = now.archive;
+    c.level_open_s = now.level_open_s;
+    c.on_foot_s = now.on_foot_s;
+    c.level_loads = now.level_loads;
+    c.version = MAG_CLIENT_VERSION;
+    c.commit = MAG_CLIENT_COMMIT;
+    const auto file = v212_level_host_file(now.archive, std::getenv("PS3_VFS_ROOT"), std::getenv("PS3_HDD0_ROOT"));
+    std::error_code error;
+    const auto bytes = file.empty() ? 0 : std::filesystem::file_size(file, error);
+    if (!file.empty() && !error) c.archive_bytes = int64_t(bytes);
+    return c;
+}
+
 // Once a second, on the monitor's writer thread, never on a guest or render thread.
 void look(const session::MatchView& now) {
     static V212LevelWatch watch;
-    if (now.on_foot && watch.decided(now.match)) return;
-    const V212LevelState state = now.on_foot ? v212_level_state(level_layout, guest_peek) : V212LevelState::Unreadable;
-    if (!watch.look(now.on_foot, now.match, state)) return;
-    std::fprintf(stderr, "%s\n", v212_level_line(state, now.map, now.archive).c_str());
+    static V212LevelCameraWatch camera;
+    static const V212GuestRead read = guest_peek;
+    static const V212LevelReader reader(level_layout, read);
+    if (now.on_foot && watch.done(now.match)) return;
+    // Off foot, only the grid: how its camera started, as the level loaded.
+    V212LevelProbe probe;
+    if (now.on_foot) probe = reader.probe();
+    else probe.grid = reader.grid();
+    camera.look(now.on_foot, now.match, now.level_loads, now.level_open_s, probe.grid);
+    const V212LevelVerdict verdict = watch.look(now.on_foot, now.match, probe);
+    if (!verdict.status && !verdict.problem && !verdict.late) return;
+    V212LevelContext c = context(now);
+    c.camera = camera.camera();
+    const char* owned = std::getenv("MAG_PLAYER_OVERLAY_ROOT");
+    if (owned && !*owned) owned = nullptr;
+    if (verdict.status) std::fprintf(stderr, "%s\n", v212_level_status_line(probe, c).c_str());
+    if (verdict.problem) {
+        std::fprintf(stderr, "%s\n", v212_level_problem_line(probe, c).c_str());
+        session::LevelProblem problem;
+        problem.map = c.map;
+        problem.problem = v212_level_state_name(probe.state);
+        // The report names the client's version itself; the commit is only here.
+        for (const auto& fact : v212_level_facts(probe, c)) problem.facts.push_back({fact.key, fact.value, fact.text});
+        session::record_level_problem(problem);
+        if (owned) leave_game_notice(owned, v212_level_notice(probe.state, c));
+    }
+    if (verdict.late) {
+        std::fprintf(stderr, "%s\n", v212_level_late_line(c).c_str());
+        if (watch.problem()) {  // the player could move after all
+            session::record_level_ready_late();
+            if (owned) clear_game_notice(owned);
+        }
+    }
     std::fflush(stderr);
-    if (state == V212LevelState::Loaded) return;
-    session::record_level_problem(now.map, now.archive, v212_level_state_name(state));
-    if (const char* owned = std::getenv("MAG_PLAYER_OVERLAY_ROOT"); owned && *owned)
-        leave_game_notice(owned, v212_level_notice(now.map, now.archive));
 }
 }  // namespace
 

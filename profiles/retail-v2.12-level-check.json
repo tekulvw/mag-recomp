@@ -13,6 +13,40 @@
     "loaded_mask": 1,
     "pending_mask": 8
   },
+  "request": {
+    "accepted_offset": 116,
+    "count_offset": 112,
+    "budget_used_offset": 128,
+    "budget_limit_offset": 140
+  },
+  "grid": {
+    "pointer_ea": 24654236,
+    "camera_x_offset": 24,
+    "camera_z_offset": 28,
+    "started_offset": 36,
+    "origin_x_offset": 0,
+    "origin_z_offset": 4,
+    "cell_size_offset": 8,
+    "side_offset": 12,
+    "cells_offset": 40,
+    "cell_stride": 24,
+    "cell_active_offset": 20
+  },
+  "actor": {
+    "handle_ea": 24658644,
+    "table_ea": 23593840,
+    "table_entries_offset": 40,
+    "vtables": [
+      22254200,
+      22416560
+    ],
+    "body_offset": 1432,
+    "body_path": [
+      48,
+      24
+    ],
+    "position_offset": 48
+  },
   "guard_spans": [
     {
       "name": "ready_check",
@@ -55,6 +89,76 @@
       "length": 4,
       "sha256": "3e7cd16c632543148fc44c77ddbf4337c4f3d9f6c3d4e925b7ce9106cdbac92f",
       "fnv64": "085e36780c7537d2"
+    },
+    {
+      "name": "gate_call",
+      "address": 5726428,
+      "length": 84,
+      "sha256": "e96224e86f1c49a809a04e40de02e4ddf7da41566ecc7de4e419d1bacd070629",
+      "fnv64": "73bd776a672555db"
+    },
+    {
+      "name": "gate_position",
+      "address": 11781292,
+      "length": 72,
+      "sha256": "838156381946c4b5bdde758b804c7f1aac494c8b7955e4275d4db15a7b3b0409",
+      "fnv64": "5955b1946dad2218"
+    },
+    {
+      "name": "handle_lookup",
+      "address": 1641224,
+      "length": 88,
+      "sha256": "8e0aa4962972358f056eaf3ba58c0750f3637b8cb295e205499ccbfc77d001fe",
+      "fnv64": "3b0857177ff3771b"
+    },
+    {
+      "name": "request",
+      "address": 2667872,
+      "length": 696,
+      "sha256": "f1b0d3b9137c21ce4311ffafaaae103a124f4fdd913bb86b723cfcd6af0174e5",
+      "fnv64": "a77b4baa5992294a"
+    },
+    {
+      "name": "grid_create",
+      "address": 2507428,
+      "length": 60,
+      "sha256": "159a02927434b8bcd252923a9b7990591c64e235cb737eddbacfea928ebbbb69",
+      "fnv64": "77cb51f89d791aca"
+    },
+    {
+      "name": "grid_camera_compare",
+      "address": 2525432,
+      "length": 56,
+      "sha256": "5174d355c8a2d5a7f07e0aa16f2f177051674a164f907e8ad8b3fddf036c3085",
+      "fnv64": "5cb947b0e88c976e"
+    },
+    {
+      "name": "grid_camera_store",
+      "address": 2527004,
+      "length": 24,
+      "sha256": "807b7cd031d1f93af15a1b80a4877a13071515ffcc96aea60eff56708043f5c7",
+      "fnv64": "f3bc67ea51d562af"
+    },
+    {
+      "name": "world_toc_cell",
+      "address": 23080720,
+      "length": 4,
+      "sha256": "3386e8799d0ae2581c7e5459eb0699150aa6cd4880c1c8fd01e57f43fef52ec6",
+      "fnv64": "070232780b4c5f5c"
+    },
+    {
+      "name": "object_manager_toc_cell",
+      "address": 22966472,
+      "length": 4,
+      "sha256": "4a5facb99a8a2da77bf104c6842a78765f8ed943afc0aa006a5c72e359cf8a0a",
+      "fnv64": "0885be780c95bdfe"
+    },
+    {
+      "name": "handle_table_toc_cell",
+      "address": 22994692,
+      "length": 4,
+      "sha256": "3ea612d74c9a8b6cede9be794fd35e5618ab3abe169bb16e265f38fe133196c6",
+      "fnv64": "7d181477bd602297"
     }
   ],
   "semantics": {
@@ -63,7 +167,12 @@
     "guest_calls": false,
     "blocks_guest": false,
     "null_pointer": "the block was never found",
-    "neither_flag": "the request was refused or the read failed; the game does not retry"
+    "neither_flag": "the request was refused or the read failed; the game does not retry",
+    "request_count": "a request made while the count is not 0 only raises it: nothing is loaded",
+    "request_refused": "accepted byte 0: the budget, an allocation or the start of the read",
+    "camera_nan": "no later camera position differs from NaN by the game's comparison, so a started grid never follows the camera again",
+    "null_grid": "the game then asks only whether the block is loaded",
+    "inactive_cell": "a zero word at cell_active_offset of the cell under the character"
   },
   "runtime_accepted": false
 }
