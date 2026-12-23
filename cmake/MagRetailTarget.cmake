@@ -6,6 +6,41 @@ option(MAG_V212_RENDER_ADAPTER_LAB
     "Lab only: admit the render frontend and its observer adapter on retail 2.12 to qualify its seams" OFF)
 option(MAG_V212_POOL_CENSUS
     "Lab only: compile the retail 2.12 entity pool census (armed at run time by MAG_V212_POOL_CENSUS=<dir>)" OFF)
+# The mag-recomp commit this build comes from, for the 2.12 level check's evidence. The installer
+# passes it; empty means the checkout's own HEAD, when there is one.
+set(MAG_SOURCE_REVISION "" CACHE STRING "mag-recomp source commit (40 lowercase hex digits)")
+if(MAG_SOURCE_REVISION AND NOT MAG_SOURCE_REVISION MATCHES "^[0-9a-f]+$")
+    message(FATAL_ERROR "MAG_SOURCE_REVISION must be a commit's 40 lowercase hex digits")
+endif()
+# Sets <version> and <commit> to this client's build, "unknown" for what the source does not say.
+function(mag_client_identity version commit)
+    set(_version "unknown")
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.release-please-manifest.json")
+        file(READ "${CMAKE_CURRENT_SOURCE_DIR}/.release-please-manifest.json" _manifest)
+        string(JSON _read ERROR_VARIABLE _error GET "${_manifest}" ".")
+        if(NOT _error AND _read MATCHES "^[0-9A-Za-z.+-]+$")
+            set(_version "${_read}")
+        endif()
+    endif()
+    set(_commit "${MAG_SOURCE_REVISION}")
+    if(NOT _commit AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git")
+        execute_process(COMMAND git -C "${CMAKE_CURRENT_SOURCE_DIR}" rev-parse HEAD
+            OUTPUT_VARIABLE _commit OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE _failed)
+        execute_process(COMMAND git -C "${CMAKE_CURRENT_SOURCE_DIR}" rev-parse --absolute-git-dir
+            OUTPUT_VARIABLE _git_dir OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+        if(_failed)
+            set(_commit "")
+        elseif(EXISTS "${_git_dir}/logs/HEAD")
+            # HEAD's log changes with every commit and checkout: configure again then.
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_git_dir}/logs/HEAD")
+        endif()
+    endif()
+    if(NOT _commit)
+        set(_commit "unknown")
+    endif()
+    set(${version} "${_version}" PARENT_SCOPE)
+    set(${commit} "${_commit}" PARENT_SCOPE)
+endfunction()
 set(MAG_RETAIL_V212 FALSE)
 if(NOT MAG_RETAIL_TARGET STREQUAL "retail-v1.0" AND NOT MAG_RETAIL_TARGET STREQUAL "retail-v2.12")
     message(FATAL_ERROR "MAG_RETAIL_TARGET must be retail-v1.0 or retail-v2.12")

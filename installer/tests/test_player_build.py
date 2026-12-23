@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -448,6 +449,21 @@ class PlayerBuildTests(unittest.TestCase):
                 self.assertNotIn('game_controls', settings)
                 self.assertFalse(settings['build_options']['game_controls'])
                 self.rust.assert_not_called()
+
+    def test_v212_build_names_the_commit_it_comes_from(self):
+        commit = 'c0' * 20
+        with patch.object(player_build, 'installer_provenance', return_value={'source_revision': commit}):
+            self.assertEqual(self.v212_route({}, 'windows-x86_64')['cmake_args'], ['-DMAG_SOURCE_REVISION=' + commit])
+            self.assertNotIn('cmake_args', self.linux_route({}))  # the v1.0 build has no use for it
+        for record in ({'source_revision': 'main'}, {'source_revision': 7}):
+            self.assertIsNone(player_build.source_revision('/nowhere', record))
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(player_build.source_revision(tmp))  # neither a record nor a checkout
+            git = ['git', '-C', tmp, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid']
+            subprocess.run([*git, 'init', '-q'], check=True)
+            subprocess.run([*git, 'commit', '-q', '--allow-empty', '--no-gpg-sign', '-m', 'fixture'], check=True)
+            head = subprocess.run([*git, 'rev-parse', 'HEAD'], check=True, capture_output=True, text=True).stdout.strip()
+            self.assertEqual(player_build.source_revision(tmp), head)
 
     def test_v212_spu_lift_default_and_explicit_selection(self):
         settings = self.v212_route({}, 'windows-x86_64')

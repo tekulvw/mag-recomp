@@ -342,6 +342,15 @@ class NativeRecipeTests(unittest.TestCase):
                 with self.subTest(bad=bad), self.assertRaises(InstallerError):
                     self.load(root, dict(data, cmake_args=[bad]))
 
+    def test_source_revision_takes_a_full_commit_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); data = self.config(root)
+            argument = '-DMAG_SOURCE_REVISION=' + 'c0' * 20
+            self.assertEqual(self.load(root, dict(data, cmake_args=[argument]))['cmake_args'], [argument])
+            for bad in ('-DMAG_SOURCE_REVISION=main', '-DMAG_SOURCE_REVISION=', argument + ';x', argument.upper()):
+                with self.subTest(bad=bad), self.assertRaises(InstallerError):
+                    self.load(root, dict(data, cmake_args=[bad]))
+
     def test_voice_build_passes_the_switch_and_the_pinned_opus_to_both_configures(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); data = self.config(root); workspace = self.workspace(root)

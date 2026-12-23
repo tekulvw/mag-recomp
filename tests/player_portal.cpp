@@ -764,6 +764,10 @@ static void sign_in_attempts(const fs::path &scratch) {
     CHECK(!fs::exists(owned / "game-notice.txt.new"));
     CHECK(take_game_notice(owned / "portal-ticket.bin", told) && told == "map note");
     CHECK(!take_game_notice(owned / "portal-ticket.bin", told) && !fs::exists(owned / "game-notice.txt"));
+    mag::leave_game_notice(owned, "map note");
+    mag::clear_game_notice(owned);
+    mag::clear_game_notice(owned);  // nothing left: no error
+    CHECK(!fs::exists(owned / "game-notice.txt"));
     CHECK(read(owned / "sign-in-notice.txt") == "stopped note\n");
     fs::remove(owned / "sign-in-notice.txt");
     // With the refill: the refused marker goes first, and the refill's own note (it asked the

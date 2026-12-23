@@ -446,11 +446,18 @@ struct Drop {
 /* The engine log's line for an episode. */
 std::string drop_line(const Drop &);
 
-/* A level the engine found without its ground and collision data once the player was on foot
- * (src/v212_level_check.h). `archive` is the guest path the game opened; `problem` a short word. */
+/* A level the engine found without its ground once the player was on foot (src/v212_level_check.h).
+ * `problem` is a short word; `facts` are the check's evidence, each a member of the summary's entry:
+ * a JSON number or boolean as it stands, or text. */
 struct LevelProblem {
+    struct Fact {
+        std::string key, value;
+        bool text = false;
+    };
     double at_s = 0;
-    std::string map, archive, problem;
+    std::string map, problem;
+    std::vector<Fact> facts;
+    double ready_s = -1;  /* when the ground was there after all, -1 when it never was */
 };
 constexpr size_t level_problems_kept = 8, archive_path_max = 255;
 
@@ -459,6 +466,9 @@ struct MatchView {
     bool on_foot = false;  /* the local player is on foot in a match */
     uint64_t match = 0;    /* the matches torn down so far: a new number for each match */
     std::string map, archive;  /* the latest map archive opened: its name and guest path, or empty */
+    double level_open_s = -1;  /* seconds since that map's load began, -1 before any */
+    double on_foot_s = -1;     /* seconds since the player was first on foot in this match, -1 before */
+    uint64_t level_loads = 0;  /* map loads since the monitor started, this one included */
 };
 
 struct Snapshot {
@@ -537,8 +547,9 @@ public:
      * names the map, and outside a match starts a map load. Other paths cost a substring search. */
     void file_opened(const char *path, uint64_t now_ns);
     void set_files_seen();
-    MatchView match_view();
-    void level_problem(const std::string &map, const std::string &archive, const std::string &problem, uint64_t now_ns);
+    MatchView match_view(uint64_t now_ns);
+    void level_problem(LevelProblem problem, uint64_t now_ns);
+    void level_ready_late(uint64_t now_ns);  /* the latest problem's level */
     void set_phase(int phase, uint64_t now_ns);
     /* The local player's match was torn down: the phase becomes menu, the load_join_us after it
      * are loading, and network gaps shortly before it are the match's end. */
@@ -702,7 +713,7 @@ private:
     std::vector<Snapshot::MapLoad> map_loads_;
     int map_ = -1;
     std::string map_archive_;     /* its guest path, printable characters only */
-    uint64_t matches_ended_ = 0;
+    uint64_t matches_ended_ = 0, loads_total_ = 0, on_foot_ns_ = 0;
     std::vector<LevelProblem> level_problems_;
     uint64_t map_opened_ns_ = 0;  /* the latest opening of a map's archive */
     /* The RSX walker's loop: written by the walker thread only. */
@@ -747,8 +758,10 @@ private:
  * locks. None unless the engine installs one, and none without a summary (MAG_SESSION_DIR). */
 using SecondHook = void (*)(const MatchView &);
 void set_second_hook(SecondHook hook);
-/* Adds a level problem to this session's summary. */
-void record_level_problem(const std::string &map, const std::string &archive, const std::string &problem);
+/* Adds a level problem to this session's summary (at_s is set here), and notes that the latest
+ * one's level was ready after all. */
+void record_level_problem(const LevelProblem &problem);
+void record_level_ready_late();
 
 /* For the stall reporter: the network's state now (Network::status), "" without network counters. */
 std::string network_status();

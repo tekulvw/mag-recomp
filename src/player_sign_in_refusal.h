@@ -173,4 +173,9 @@ inline void leave_game_notice(const std::filesystem::path &owned, const std::str
     { std::ofstream(partial, std::ios::binary | std::ios::trunc) << text << "\n"; }
     std::filesystem::rename(partial, game_notice_path(owned), code);
 }
+// The problem went away while the game ran.
+inline void clear_game_notice(const std::filesystem::path &owned) {
+    std::error_code code;
+    std::filesystem::remove(game_notice_path(owned), code);
+}
 }

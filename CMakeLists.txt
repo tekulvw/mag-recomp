@@ -512,8 +512,10 @@ if(MAG_RETAIL_V212)
         endif()
         target_sources(${PROJECT_NAME} PRIVATE src/v212_level_check.cpp)
         set_property(SOURCE src/main.cpp APPEND PROPERTY COMPILE_DEFINITIONS MAG_V212_LEVEL_CHECK=1)
+        mag_client_identity(MAG_CLIENT_VERSION MAG_CLIENT_COMMIT)
         set_source_files_properties(src/v212_level_check.cpp PROPERTIES
-            INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}")
+            INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}"
+            COMPILE_DEFINITIONS "MAG_CLIENT_VERSION=\"${MAG_CLIENT_VERSION}\";MAG_CLIENT_COMMIT=\"${MAG_CLIENT_COMMIT}\"")
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
             "${CMAKE_CURRENT_SOURCE_DIR}/profiles/retail-v2.12-level-check.json"
             "${CMAKE_CURRENT_SOURCE_DIR}/tools/v212_level_check_profile.py")
