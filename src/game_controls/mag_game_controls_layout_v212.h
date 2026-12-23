@@ -29,6 +29,11 @@ constexpr uint32_t ActorPoolSlots = 0x28;
 constexpr uint32_t InputManagerHandlers = 0x2C, InputManagerChannels = 0x7F0;
 constexpr uint32_t PauseStatePaused = 0xBD0;
 constexpr uint32_t ProcessingCurrent = 0x368, ProcessingDeferred = 0x36C;
+// The game's application state machine (2.4): the word holding its address, its vtable, its current
+// state id, and the id of the state after the end of a round (the GAME RESULTS screen), in which the
+// player's handler is still registered and enabled.
+constexpr uint32_t AppStatePointer = 0x0171CA80, AppStateMachineVtable = 0x01557828;
+constexpr uint32_t AppStateCurrent = 4, AppStatePostgame = 9;
 
 // ---- Vtables, descriptors and movement states (2.2) ----
 constexpr uint32_t BaseHandlerVtable = 0x0154A5B0;

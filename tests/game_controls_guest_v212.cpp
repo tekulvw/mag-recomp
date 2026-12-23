@@ -160,6 +160,40 @@ void gameplay_needs_only_no_pause() {
     require(!MagGameControlsGuest(m.view()).gameplay_routes(), "paused: no gameplay");
 }
 
+void round_results_stop_gameplay() {
+    constexpr uint32_t Machine = 0x10B00000;
+    auto m = world();
+    const auto allowed = [&] { return MagGameControlsGuest(m.view()).gameplay_routes().has_value(); };
+    const auto results = [&] { return MagGameControlsGuest(m.view()).round_results(); };
+    require(allowed() && !results(), "an unreadable state machine changes nothing");
+    m.map(0x0171CA80, 4);
+    require(allowed() && !results(), "no state machine yet changes nothing");
+    m.map(Machine, 0x50);
+    m.put32(0x0171CA80, Machine);
+    m.put32(Machine, 0x01557828);
+    // Loading, in a round, on the tactical map, leaving: none of them is the results screen.
+    for (uint32_t state : {0xFFFFFFFFu, 5u, 6u, 7u, 8u, 1007u, 1008u}) {
+        m.put32(Machine + 4, state);
+        require(allowed() && !results(), "another application state stopped gameplay");
+        require(MagGameControlsGuest(m.view()).app_state() == state, "the state id is read");
+    }
+    // On the way to the results the round's state is still current: not up yet.
+    m.put32(Machine + 4, 7);
+    m.put32(Machine + 0x0C, 9);
+    m.put32(Machine + 0x10, 9);
+    require(allowed() && !results(), "a requested state counted as the current one");
+    m.put32(Machine + 4, 9);
+    require(!allowed() && results(), "the results screen allowed gameplay");
+    // The menu's own reads are unaffected: the system buttons keep their routes.
+    require(MagGameControlsGuest(m.view()).system_routes().has_value(), "the results screen lost the system routes");
+    // The same words in an object of another class are not the state machine.
+    m.put32(Machine, 0x01557880);
+    require(allowed() && !results() && !MagGameControlsGuest(m.view()).app_state(), "an unknown object was believed");
+    m.put32(Machine, 0x01557828);
+    m.put32(0x0171CA80, Machine + 2);
+    require(allowed() && !results(), "an address that is not an object's was followed");
+}
+
 void system_routes_know_the_ui_handler_by_vtable() {
     {
         auto m = world();
@@ -208,6 +242,7 @@ int main() {
         owner_resolves_by_the_2_12_layout();
         spawn_screens_are_menus_by_vtable();
         gameplay_needs_only_no_pause();
+        round_results_stop_gameplay();
         system_routes_know_the_ui_handler_by_vtable();
         removal_pending_reads_the_2_12_processing_fields();
     } catch (const std::exception& error) {

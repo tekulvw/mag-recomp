@@ -97,6 +97,11 @@ public:
     std::optional<unsigned> registration_count(uint32_t handler) const;
     // 5.3: unknown (nullopt) is to be treated as pending.
     std::optional<bool> removal_pending(uint32_t handler) const;
+    // 5.4: the application's current state id, where the layout knows its state machine; nullopt when
+    // it does not, or when the machine is absent, unreadable or not the expected class.
+    std::optional<uint32_t> app_state() const;
+    // 5.4: the screens after the end of a round are up (the player's handler may still be on foot).
+    bool round_results() const;
     // 5.4: handlers that may receive host input while gameplay is allowed; nullopt when not allowed.
     std::optional<std::vector<uint32_t>> gameplay_routes() const;
     // 5.5: handlers that may receive system buttons; nullopt when the routing contract fails. With

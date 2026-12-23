@@ -1281,6 +1281,108 @@ void menu_keyboard_pad() {
     require(!owned() && !pad_muted(), "destroying the adapter kept the keyboard");
 }
 
+// The end of a round (retail 2.12): the results screen comes up while the player's handler is still
+// registered, enabled and in an on-foot movement state, and nothing is paused. It is a menu: the pad
+// is live (Return is its Start, Q and E its L1 and R1) and the mouse is free. The world is then torn
+// down, and the next round is on foot again. Built without the rule (v1.0) the same words are not read.
+std::vector<std::string> census_lines_seen;
+void round_results_screen() {
+#if defined(MAG_GAME_CONTROLS_TEST_ROUND_RESULTS)
+    constexpr bool Rule = true;
+#else
+    constexpr bool Rule = false;
+#endif
+    constexpr uint32_t Pointer = 0x10090000, MachineVtable = 0x10091000, Machine = 0x10092000;
+    constexpr uint32_t Playing = 7, Results = 9, Unloading = 1008, Staging = 6;
+    constexpr const char* ResultsUp = "native menu buttons attached; the round's results are up";
+    Harness h;
+    h.adapter->set_census([](const char* line) { census_lines_seen.push_back(line); });
+    h.m.map(Machine, 0x50);
+    h.m.put32(Pointer, Machine);
+    h.m.put32(Machine, MachineVtable);
+    const auto app = [&](uint32_t state) { h.m.put32(Machine + 4, state); };
+    const auto muted = [] { return mag_input_capture_keyboard_pad_muted() != 0; };
+    const auto owned = [] { return mag_input_capture_keyboard_owned() != 0; };
+    const auto on_foot = [&](const char* why) {
+        require(h.idle_tick() == Attached && muted() && owned() && capture_on && mouse_on, why);
+    };
+
+    // In the round nothing changes, alive, downed or on the respawn map.
+    app(Playing);
+    on_foot("the round did not attach on foot");
+    h.m.put32(State, 0x01A6D5B8);
+    h.m.put8(State + 0x10, 7);
+    require(h.idle_tick() == Attached && muted(), "a downed player lost the on-foot controls");
+    h.m.put32(State, 0x01A6C2F8);
+    h.m.put8(State + 0x10, 20);
+    require(h.idle_tick() == "native menu buttons attached" && !muted(), "the respawn map changed");
+    h.m.put32(State, BasicStateVtable);
+    h.m.put8(State + 0x10, 1);
+    on_foot("respawning did not attach on foot");
+
+    // The results come up while Fire's button and W are held.
+    mag_controls_push_event({{InputSource::Mouse, 0}, true, time_ns()});
+    mag_controls_push_event({{InputSource::Keyboard, 26}, true, time_ns()});
+    h.begin_tick();
+    h.enter_handler();
+    require(h.recognize(Fire) && mag_guest_tuple_value(h.tuple(Fire)) == 1.0f, "Fire did not fire in the round");
+    h.end_poll();
+    h.enter_actor();
+    h.end_tick();
+    app(Results);
+    if (!Rule) {
+        on_foot("a build without the rule read the application state");
+        for (const auto& line : census_lines_seen)
+            require(line.find("app state") == std::string::npos, "a build without the rule traced the application state");
+        return;
+    }
+    h.begin_tick();
+    require(!muted() && owned(), "the results screen did not get the keyboard pad in its first poll");
+    h.enter_handler();
+    require(h.status() == ResultsUp, "the results screen attached on foot");
+    require(capture_on && !mouse_on, "the results screen kept the mouse lock");
+    require(mag_guest_tuple_value(h.tuple(Fire)) == 0.0f, "Fire stayed held under the results screen");
+    require(!h.recognize(Fire) && !h.recognize(Forward), "a gameplay key was taken over on the results screen");
+    h.end_poll();
+    h.enter_actor();
+    h.end_tick();
+    mag_controls_push_event({{InputSource::Mouse, 0}, false, time_ns()});
+    mag_controls_push_event({{InputSource::Keyboard, 26}, false, time_ns()});
+    const int locks = mouse_lock_requests;
+    for (int i = 0; i < 5; ++i) require(h.idle_tick() == ResultsUp && !muted(), "the results screen did not stay a menu");
+    require(mouse_lock_requests == locks, "the results screen asked for the mouse lock");
+
+    // Continue: the state leaves the results as the world is torn down, with no local player.
+    app(Unloading);
+    h.m.put32(ObjectManager + 0x44, 0);
+    h.idle_tick();
+    require(!owned() && !muted(), "no local player kept the keyboard");
+
+    // The next match: a new local player in the lobby, then the round.
+    app(Staging);
+    h.m.put32(ObjectManager + 0x44, Handle);
+    h.m.put32(State, 0x01A6CE38);
+    h.m.put8(State + 0x10, 0);
+    require(h.idle_tick() == "native menu buttons attached" && !muted(), "the next lobby is not a menu");
+    app(Playing);
+    h.m.put32(State, BasicStateVtable);
+    h.m.put8(State + 0x10, 1);
+    on_foot("the next round did not attach on foot");
+    mag_controls_push_event({{InputSource::Mouse, 0}, true, time_ns()});
+    h.begin_tick();
+    h.enter_handler();
+    require(h.recognize(Fire) && mag_guest_tuple_value(h.tuple(Fire)) == 1.0f, "Fire did not fire in the next round");
+    h.end_poll();
+    h.enter_actor();
+    h.end_tick();
+
+    // The trace names each application state once as it changes.
+    std::string states;
+    for (const auto& line : census_lines_seen)
+        if (line.rfind("census app state=", 0) == 0) states += line.substr(17) + " ";
+    require(states == "7 9 1008 6 7 ", "the trace did not name the application states");
+}
+
 // A watched control on `handler`'s list (appended), with its own binding to `channel`.
 uint32_t watch(Memory& m, uint32_t handler, uint32_t slot, uint32_t token, uint32_t channel) {
     const uint32_t node = 0x100C0000 + slot * 0x100, binding = node + 0x80;
@@ -2515,7 +2617,7 @@ int main(int argc, char** argv) {
         {"rejoin", rejoin}, {"rejoin-refresh-after-add", rejoin_refresh_after_add},
         {"threads", threads_and_errors}, {"snapshot", update_snapshot}, {"menu", menu_holds_look},
         {"withdrawn", withdrawn_frame},
-        {"menu-pad", menu_keyboard_pad}, {"menu-look-pad", menu_holding_look_gets_the_pad}, {"menu-r3", menu_r3_kill_self}, {"situational", situational_actions}, {"gear-tokens", gear_tokens}, {"closed-menu-confirm", closed_menu_never_sees_confirm}, {"downed-x", downed_x_bleeds_out}, {"unread-presses", unread_presses_are_spent}, {"menu-unread-presses", menu_unread_presses_are_spent}, {"census", census},
+        {"menu-pad", menu_keyboard_pad}, {"round-results", round_results_screen}, {"menu-look-pad", menu_holding_look_gets_the_pad}, {"menu-r3", menu_r3_kill_self}, {"situational", situational_actions}, {"gear-tokens", gear_tokens}, {"closed-menu-confirm", closed_menu_never_sees_confirm}, {"downed-x", downed_x_bleeds_out}, {"unread-presses", unread_presses_are_spent}, {"menu-unread-presses", menu_unread_presses_are_spent}, {"census", census},
         {"prompt-queries", prompt_queries}, {"mounted", mounted_weapon},
         {"registered-on-foot", registered_handler_on_foot}, {"mounted-controller-mode", mounted_weapon_controller_mode},
         {"vehicle-driver", vehicle_driver}, {"seat-context", seat_context}, {"gunner-seat", gunner_seat},
