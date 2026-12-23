@@ -918,6 +918,7 @@ static void match_context() {
     m.file_opened("/dev_bdvd/PS3_GAME/USRDIR/run/mag/ps3/main.psarc", t);  // not a map
     Snapshot s = m.snapshot(t);
     CHECK(!s.files_seen && s.maps.empty());
+    CHECK(!m.match_view().on_foot && m.match_view().match == 0 && m.match_view().archive.empty());
     // A map load: its archive opened many times over 40 s, with sub-second stutter, all loading.
     for (int i = 0; i < 20; ++i) {
         m.file_opened(canal, t);
@@ -927,10 +928,19 @@ static void match_context() {
     m.set_phase(MAG_SESSION_PHASE_MATCH, t);
     steady(200000);
     after(300);  // a hitch on foot, on the map
+    // The match a level check sees, and what it records (src/v212_level_check.h).
+    MatchView view = m.match_view();
+    CHECK(view.on_foot && view.match == 0 && view.map == "mag_canal_final" && view.archive == canal);
+    CHECK(summary_json(m.snapshot(t)).find("level_problems") == std::string::npos);
+    m.level_problem(view.map, view.archive, "not_found", t);
+    CHECK(summary_json(m.snapshot(t)).find("\"map\": \"mag_canal_final\", \"archive\": \"" + std::string(canal) +
+                                           "\", \"problem\": \"not_found\"}],") != std::string::npos);
     steady(260000);
     m.match_ended(t);
     steady(270000);
     m.file_opened(kennicott, t);  // the next match, on another map
+    view = m.match_view();
+    CHECK(!view.on_foot && view.match == 1 && view.map == "mag_kennicott_final");
     steady(300000);
     m.set_phase(MAG_SESSION_PHASE_MATCH, t);
     steady(450000);

@@ -146,17 +146,23 @@ static const char* relink="Link it again in MAG Settings (Account), or run ./MAG
 static std::unique_ptr<mag::portal::TicketRefill> ticket_refill;
 // After the game exits: when a sign-in during the session was refused or expired and never
 // recovered, say so (stderr and the launch log, and a desktop dialog where one can open), once.
-static void show_sign_in_notice(const fs::path& ticket,const fs::path& logs,bool interactive) {
- ticket_refill.reset();
- std::string text;if(!mag::portal::take_sign_in_notice(ticket,text))return;
- std::cerr<<"MAG account: "<<text<<"\n";
- {std::ofstream note(logs/"sign-in-notice.txt");note<<text<<"\n";}
+static void show_notice(const char* subject,const char* file,const std::string& text,const fs::path& logs,bool interactive) {
+ std::cerr<<subject<<": "<<text<<"\n";
+ {std::ofstream note(logs/file);note<<text<<"\n";}
  if(!interactive)return;
  pid_t pid=fork();if(pid<0)return;
  if(!pid){int null=open("/dev/null",O_RDWR);if(null>=0){dup2(null,0);dup2(null,1);dup2(null,2);}
   execlp("zenity","zenity","--warning","--title=MAG","--no-wrap","--text",text.c_str(),(char*)nullptr);
   execlp("kdialog","kdialog","--title","MAG","--sorry",text.c_str(),(char*)nullptr);_exit(127);}
  while(waitpid(pid,nullptr,0)<0&&errno==EINTR){}
+}
+static void show_sign_in_notice(const fs::path& ticket,const fs::path& logs,bool interactive) {
+ ticket_refill.reset();
+ std::string text;if(mag::portal::take_sign_in_notice(ticket,text))show_notice("MAG account","sign-in-notice.txt",text,logs,interactive);
+}
+// A problem the game found with its own files while it ran (src/player_sign_in_refusal.h), once.
+static void show_game_notice(const fs::path& ticket,const fs::path& logs,bool interactive) {
+ std::string text;if(mag::portal::take_game_notice(ticket,text))show_notice("MAG game files","game-notice.txt",text,logs,interactive);
 }
 // MAG --link: an account link through the portal's device-code page; the token is stored owner-only.
 static int link_account(const fs::path& link_file,const std::string& portal,const fs::path& settings) {
@@ -404,7 +410,7 @@ int main(int argc,char** argv) {
   if(chosen)std::cerr<<"The settings window could not open; starting with the saved settings.\n";
  }
  auto launch_settings=player_settings(settings,choices,settings_usable);
- {std::string earlier;mag::portal::take_sign_in_notice(ticket,earlier);}  // an earlier launch's note is done
+ {std::string earlier;mag::portal::take_sign_in_notice(ticket,earlier);mag::portal::take_game_notice(ticket,earlier);}  // an earlier launch's note is done
  portal_ticket(env,link_file,ticket,launch_settings,true);
  int result=run(launcher,le,logs,env,"launcher.log");report.launcher_exit=result;
  // A server needs a player name, and the official server an account link. When the game reports
@@ -445,6 +451,7 @@ int main(int argc,char** argv) {
  social.reset();
 #endif
  show_sign_in_notice(ticket,logs,interactive);
+ show_game_notice(ticket,logs,interactive);
  end_report();return int(report.engine_exit);
  }catch(const std::exception& e){if(reporting&&report.launch_error.empty())report.launch_error=e.what();end_report();std::string msg="MAG could not start: "+std::string(e.what())+"\n";std::cerr<<msg;if(!root.empty()&&!verifying){int fd=open((root/"launch-error.log").c_str(),O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW,0600);if(fd>=0){write(fd,msg.data(),msg.size());close(fd);}}return 1;}
 }

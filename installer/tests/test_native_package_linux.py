@@ -128,6 +128,8 @@ int main(void) {
  if(request){FILE* f=fopen(request,"wx");if(!f)return 46;
  fprintf(f,"{\"version\":1,\"token\":\"%s\",\"guest_path\":\"/dev_bdvd/PS3_GAME/USRDIR/bin/mage_g.self\",\"kind\":\"mage_g\"}\n",getenv("MAG_HANDOFF_TOKEN"));fclose(f);puts("launcher fixture");return 90;}
  if(getenv("MAG_ENGINE_ELF")||strcmp(getenv("PS3_BOOT_PATH"),"/dev_bdvd/PS3_GAME/USRDIR/bin/mage_g.self"))return 47;
+ /* A problem the game found with its own files (src/player_sign_in_refusal.h, leave_game_notice). */
+ char note[4096];snprintf(note,sizeof note,"%s/game-notice.txt",owned);FILE* n=fopen(note,"w");if(!n)return 56;fputs("synthetic map note\n",n);fclose(n);
  puts("engine fixture");return 23;
 }
 ''')
@@ -145,6 +147,10 @@ int main(void) {
             env=dict(os.environ,DISPLAY=':fixture',PS3_DIAGNOSTIC_TEST='1',MAG_DIAGNOSTIC_TEST='1',XDG_CONFIG_HOME=str(root/'config'))
             run=subprocess.run([str(moved/'MAG/MAG'),'--server','example.org'],env=env,capture_output=True,text=True,timeout=15)
             self.assertEqual(run.returncode,23,run.stderr)
+            # The note is said once, after the game exits, and kept with the launch's logs.
+            self.assertIn('MAG game files: synthetic map note',run.stderr)
+            self.assertFalse((moved/'home/player/game-notice.txt').exists())
+            self.assertEqual([p.read_text() for p in (moved/'logs').glob('launch-*/game-notice.txt')],['synthetic map note\n'])
             self.assertEqual((root/'config/MAG').stat().st_mode&0o777,0o700)
             save=moved/'home/gamedata/save.txt';self.assertEqual(save.read_text(),'x\n')  # saves stay in the installation
             self.assertFalse((moved/'home/hdd1').exists());self.assertFalse((root/'config/MAG/retail-v2.12').exists())

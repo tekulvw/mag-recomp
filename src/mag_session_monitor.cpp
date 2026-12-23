@@ -437,8 +437,27 @@ void Monitor::file_opened(const char *path, uint64_t now_ns) {
     }
     map_ = index;
     map_opened_ns_ = now_ns;
+    map_archive_.clear();
+    for (const char *c = path; *c && map_archive_.size() < archive_path_max; ++c)
+        map_archive_ += *c > ' ' && *c < 0x7f && *c != '"' && *c != '\\' ? *c : '_';
     // Outside a match, reading a map's archive is a map load: loading.
     if (phase_.load(std::memory_order_relaxed) != MAG_SESSION_PHASE_MATCH) extend_loading(now_ns, now_ns + load_join_us * 1000);
+}
+
+MatchView Monitor::match_view() {
+    std::lock_guard<std::mutex> lock(rare_);
+    MatchView v;
+    v.on_foot = phase_.load(std::memory_order_relaxed) == MAG_SESSION_PHASE_MATCH;
+    v.match = matches_ended_;
+    if (map_ >= 0) v.map = maps_[size_t(map_)];
+    v.archive = map_archive_;
+    return v;
+}
+
+void Monitor::level_problem(const std::string &map, const std::string &archive, const std::string &problem, uint64_t now_ns) {
+    std::lock_guard<std::mutex> lock(rare_);
+    level_problems_.push_back(LevelProblem{seconds(now_ns), map, archive, problem});
+    if (level_problems_.size() > level_problems_kept) level_problems_.erase(level_problems_.begin());
 }
 
 std::array<double, MAG_SESSION_PHASE_COUNT> Monitor::phase_seconds_at(uint64_t now_ns) const {
@@ -465,6 +484,7 @@ void Monitor::match_ended(uint64_t now_ns) {
     {
         std::lock_guard<std::mutex> lock(rare_);
         extend_loading(now_ns, now_ns + load_join_us * 1000);
+        ++matches_ended_;
         match_ends_.push_back(seconds(now_ns));
         if (match_ends_.size() > match_ends_kept) match_ends_.erase(match_ends_.begin());
     }
@@ -1003,6 +1023,7 @@ Snapshot Monitor::snapshot(uint64_t now_ns) {
     s.files_seen = files_seen_;
     s.maps = maps_;
     s.map_loads = map_loads_;
+    s.level_problems = level_problems_;
     s.drop_count = drops_total_;
     s.drops = drops_;
     s.threads_seen = threads_seen_;
@@ -1410,6 +1431,17 @@ std::string summary_json(const Snapshot &s) {
         j += "]";
     }
     j += "},\n";
+    // Levels that loaded without their ground (src/v212_level_check.h): only when there was one. The
+    // names and paths are printable, without quotes (map_from_path, file_opened).
+    if (!s.level_problems.empty()) {
+        j += "  \"level_problems\": [";
+        for (size_t i = 0; i < s.level_problems.size(); ++i) {
+            const LevelProblem &p = s.level_problems[i];
+            j += std::string(i ? ", " : "") + "{\"at_s\": " + number(p.at_s, 1) + ", \"map\": \"" + p.map + "\", \"archive\": \"" +
+                 p.archive + "\", \"problem\": " + word(p.problem) + "}";
+        }
+        j += "],\n";
+    }
     j += "  \"hitches\": [";
     for (size_t i = 0; i < s.hitches.size(); ++i)
         j += std::string(i ? ", " : "") + "{\"at_s\": " + number(s.hitches[i].at_s, 2) + ", \"ms\": " + number(s.hitches[i].ms, 1) +
@@ -1656,6 +1688,7 @@ void on_socket_call(const struct ps3recomp_net_event *event) {
 machine::ThreadClock g_thread_clocks[MAG_SESSION_THREAD_COUNT];
 std::atomic<bool> g_thread_registered[MAG_SESSION_THREAD_COUNT] = {};
 std::atomic<GuestProbe> g_guest_probe{nullptr};
+std::atomic<SecondHook> g_second_hook{nullptr};
 
 // The threads' CPU time, once a second, outside the monitor's lock.
 void read_threads(ThreadSample &t) {
@@ -1714,6 +1747,7 @@ void writer() {
             poll_builds();  // a few relaxed loads: map loads' first-use work, to the second
             g_monitor->tick(now);  // the frame-rate window of this second, for the drop detector
         }
+        if (SecondHook hook = g_second_hook.load(std::memory_order_acquire)) hook(g_monitor->match_view());
         if (second % write_seconds == 0) write_summary(nullptr);
     }
 }
@@ -1820,6 +1854,12 @@ extern "C" uint64_t mag_session_last_frame_ns(void) {
 extern "C" int mag_session_in_match(void) {
     const Monitor *m = g_monitor;
     return m && m->phase() == MAG_SESSION_PHASE_MATCH;
+}
+
+void mag::session::set_second_hook(SecondHook hook) { g_second_hook.store(hook, std::memory_order_release); }
+
+void mag::session::record_level_problem(const std::string &map, const std::string &archive, const std::string &problem) {
+    if (Monitor *m = g_monitor) m->level_problem(map, archive, problem, now_ns());
 }
 
 void mag::session::set_guest_probe(GuestProbe probe) { g_guest_probe.store(probe, std::memory_order_release); }

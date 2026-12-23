@@ -635,6 +635,18 @@ Trigger judge_summary(const Json &summary, std::vector<std::string> &reasons) {
         }
         if (problem && result == Trigger::None) result = Trigger::Audio;
     }
+    // A level that loaded without its ground (the engine's level_problems): the player could not
+    // play it, whatever its frames did, so it is named first and outranks the others. The portal
+    // accepts a fixed set of triggers; launch_error is its one for files that do not work.
+    if (const Json *levels = summary.get("level_problems"); levels && levels->kind == Json::Kind::Array)
+        for (const Json &level : levels->items) {
+            if (level.kind != Json::Kind::Object) continue;
+            const std::string archive = text_of(level, "archive");
+            reasons.insert(reasons.begin(), role + ": the level " + text_of(level, "map") + " had no ground or collision data (" +
+                                                text_of(level, "problem") + "); its file is probably damaged or a different version" +
+                                                (archive.empty() ? "" : ": " + archive));
+            result = Trigger::LaunchError;
+        }
     return result;
 }
 
@@ -668,8 +680,8 @@ Decision decide(const Session &s) {
             Json summary;
             if (!load_summary(s.logs / (std::string("session-") + role + ".json"), summary)) continue;
             const Trigger t = judge_summary(summary, d.reasons);
-            // Slow frames, then network gaps, then audio.
-            auto rank = [](Trigger x) { return x == Trigger::SlowFrames ? 3 : x == Trigger::Network ? 2 : x == Trigger::Audio ? 1 : 0; };
+            // A level without its ground, then slow frames, then network gaps, then audio.
+            auto rank = [](Trigger x) { return x == Trigger::LaunchError ? 4 : x == Trigger::SlowFrames ? 3 : x == Trigger::Network ? 2 : x == Trigger::Audio ? 1 : 0; };
             if (rank(t) > rank(d.trigger)) d.trigger = t;
         }
         if (d.trigger == Trigger::None && d.manual) d.trigger = Trigger::Manual;

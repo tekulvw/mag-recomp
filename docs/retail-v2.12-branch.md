@@ -498,6 +498,48 @@ still writes and requires `CheckEntitlements = false` in its prepared settings
 archives, so lab runs keep every pack owned. The player path described above
 does not use those archives.
 
+## Level check
+
+A level's ground and collision data is one resource block of its archive,
+`resource_blocks/physics.zrb`. The game moves the local character only while that
+block is loaded. When the block cannot be found or read, the game carries on
+without it, never tries again and prints nothing. The player spawns, looks
+around and fires, but cannot move, settle on the ground or land a jump. A
+damaged, incomplete or different level archive does this, on the disc or in
+`dev_hdd0`, in any mode.
+
+`src/v212_level_check.h` makes it visible. The engine looks once a second, from
+the session monitor's writer thread, while the local player is on foot. It reads
+the pointer to the block and the block's status word, and gives each match one
+verdict.
+
+| State | Meaning | Verdict |
+|---|---|---|
+| Loaded flag set | The ground is there | One short line, at the first look |
+| No pointer | The block was never found in the level | A problem, after 10 s on foot |
+| Neither flag set | The request was refused or the read failed | A problem, after 10 s on foot |
+| Pending flag only | The read is still in flight | A problem, after 60 s on foot |
+
+A problem does three things:
+- **The engine log** gets one line that starts `[mag-2.12] LEVEL PROBLEM in <level>`.
+  It names the level, the archive the game opened, where that file came from
+  (the disc, the 2.12 game data or an add-on) and what to reinstall.
+- **The session summary** gets a `level_problems` entry, which makes the session
+  a report ([When a report is made](player-settings.md#when-a-report-is-made)).
+- **The player** gets a message when the game closes, by the same route as a
+  refused sign-in: the engine leaves `game-notice.txt` in the launch's player
+  folder, and the supervisor shows it once and keeps it with the launch's logs.
+
+The check only reads. It never writes guest memory, calls guest code or stops a
+guest thread. `profiles/retail-v2.12-level-check.json` binds the addresses to the
+exact engine image, checked at configure time and again in the loaded image; for
+any other image the check says it is off and installs nothing. Retail v1.0
+builds do not compile it. It needs the native controls (which say when the
+player is on foot) and a session summary, both on in a packaged player.
+
+It does not cover a level whose ground loaded but whose collision cell under the
+player is inactive.
+
 ## Original movie playback
 
 Engine generation automatically applies its own exact-image movie-picture review.

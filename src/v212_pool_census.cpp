@@ -2,6 +2,7 @@
 // Behaviour: docs/v212-pool-census.md. The pure part is v212_pool_census_core.h.
 #include "v212_pool_census.h"
 #include "v212_pool_census_core.h"
+#include "mag_guest_peek.h"
 #include "mag_v212_pool_census_profile.h"
 #include <atomic>
 #include <chrono>
@@ -15,28 +16,6 @@
 #include <string>
 #include <system_error>
 #include <thread>
-#if defined(_WIN32)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#elif defined(__APPLE__)
-#include <mach/mach.h>
-#include <mach/mach_vm.h>
-#else
-#include <cerrno>
-#include <fcntl.h>
-#include <sys/uio.h>
-#include <unistd.h>
-#endif
-
-extern "C" {
-extern uint8_t* vm_base;
-extern uint32_t ppu_vm_size;
-}
 
 namespace {
 namespace fs = std::filesystem;
@@ -45,41 +24,7 @@ using namespace mag_v212_census;
 constexpr const char* kElfSha256 = "705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3";
 constexpr unsigned kMaxSnapshots = 256;
 
-// Copies host memory that may be unmapped or protected without faulting.
-bool safe_copy(const uint8_t* src, void* dst, size_t n) {
-#if defined(_WIN32)
-    SIZE_T got = 0;
-    return ReadProcessMemory(GetCurrentProcess(), src, dst, n, &got) && got == n;
-#elif defined(__APPLE__)
-    mach_vm_size_t got = 0;
-    return mach_vm_read_overwrite(mach_task_self(), mach_vm_address_t(reinterpret_cast<uintptr_t>(src)),
-        mach_vm_size_t(n), mach_vm_address_t(reinterpret_cast<uintptr_t>(dst)), &got) == KERN_SUCCESS && got == n;
-#else
-    iovec local{dst, n}, remote{const_cast<uint8_t*>(src), n};
-    const ssize_t got = process_vm_readv(getpid(), &local, 1, &remote, 1, 0);
-    if (got == ssize_t(n)) return true;
-    if (got >= 0 || (errno != ENOSYS && errno != EPERM)) return false;
-    // Sandboxes may refuse process_vm_readv; the kernel still reports EFAULT for a pipe write
-    // from unreadable memory instead of faulting.
-    static int pipes[2] = {-1, -1};
-    static bool opened = pipe(pipes) == 0 && fcntl(pipes[0], F_SETFL, O_NONBLOCK) == 0 &&
-        fcntl(pipes[1], F_SETFL, O_NONBLOCK) == 0;
-    if (!opened) return false;
-    for (size_t done = 0; done < n;) {
-        const size_t chunk = n - done < 4096 ? n - done : 4096;
-        if (write(pipes[1], src + done, chunk) != ssize_t(chunk)) return false;
-        if (read(pipes[0], static_cast<uint8_t*>(dst) + done, chunk) != ssize_t(chunk)) return false;
-        done += chunk;
-    }
-    return true;
-#endif
-}
-
-bool guest_read(uint32_t ea, void* dst, uint32_t n) {
-    const uint64_t end = ppu_vm_size ? ppu_vm_size : UINT64_C(0x100000000);
-    if (!vm_base || !n || ea >= end || n > end - ea) return false;
-    return safe_copy(vm_base + ea, dst, n);
-}
+constexpr auto guest_read = mag::guest_peek;
 
 bool guards_match() {
     for (const auto& g : census_guards) {

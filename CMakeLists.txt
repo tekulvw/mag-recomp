@@ -499,6 +499,31 @@ if(MAG_RETAIL_V212)
             list(APPEND MAG_RECEIPT_EXTRA
                 "v212-renderer-atomics-sdk-api=${PS3RECOMP_DIR}/runtime/spu/spu_atomic_record.h")
         endif()
+        # The level check: one line, and a report, for a level that loaded without its ground
+        # (src/v212_level_check.h). Read only, and bound to this exact engine image.
+        set(MAG_V212_LEVEL_CHECK_PROFILE_HEADER "${CMAKE_CURRENT_BINARY_DIR}/mag_v212_level_check_profile.h")
+        execute_process(
+            COMMAND "${Python3_EXECUTABLE}" -m tools.v212_level_check_profile
+                "${MAG_V212_ENGINE_ELF}" --header "${MAG_V212_LEVEL_CHECK_PROFILE_HEADER}"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+            RESULT_VARIABLE MAG_V212_LEVEL_CHECK_RESULT OUTPUT_QUIET ERROR_VARIABLE MAG_V212_LEVEL_CHECK_ERROR)
+        if(NOT MAG_V212_LEVEL_CHECK_RESULT EQUAL 0)
+            message(FATAL_ERROR "2.12 level check profile rejected: ${MAG_V212_LEVEL_CHECK_ERROR}")
+        endif()
+        target_sources(${PROJECT_NAME} PRIVATE src/v212_level_check.cpp)
+        set_property(SOURCE src/main.cpp APPEND PROPERTY COMPILE_DEFINITIONS MAG_V212_LEVEL_CHECK=1)
+        set_source_files_properties(src/v212_level_check.cpp PROPERTIES
+            INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/profiles/retail-v2.12-level-check.json"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/v212_level_check_profile.py")
+        list(APPEND MAG_RECEIPT_EXTRA
+            "v212-level-check-adapter=${CMAKE_CURRENT_SOURCE_DIR}/src/v212_level_check.cpp"
+            "v212-level-check-core=${CMAKE_CURRENT_SOURCE_DIR}/src/v212_level_check.h"
+            "v212-level-check-peek=${CMAKE_CURRENT_SOURCE_DIR}/src/mag_guest_peek.h"
+            "v212-level-check-profile=${CMAKE_CURRENT_SOURCE_DIR}/profiles/retail-v2.12-level-check.json"
+            "v212-level-check-tool=${CMAKE_CURRENT_SOURCE_DIR}/tools/v212_level_check_profile.py"
+            "v212-level-check-guard=${MAG_V212_LEVEL_CHECK_PROFILE_HEADER}")
         # Lab-only entity pool census (docs/v212-pool-census.md). Off by default: without the
         # option this target, its sources and its receipt are unchanged.
         if(MAG_V212_POOL_CENSUS)

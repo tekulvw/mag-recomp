@@ -161,4 +161,16 @@ inline void leave_sign_in_stopped_notice(const std::filesystem::path &owned, con
     { std::ofstream(partial, std::ios::binary | std::ios::trunc) << text << "\n"; }
     std::filesystem::rename(partial, notice, code);
 }
+
+// ---- A problem with the game files, found while playing ----
+// The same route as the sign-in note, in a file of its own: the ticket refill removes the sign-in
+// note whenever a ticket arrives. The supervisors show it once, when the game closes.
+inline std::filesystem::path game_notice_path(const std::filesystem::path &owned) { return owned / "game-notice.txt"; }
+inline void leave_game_notice(const std::filesystem::path &owned, const std::string &text) {
+    std::error_code code;
+    std::filesystem::path partial = game_notice_path(owned);
+    partial += ".new";
+    { std::ofstream(partial, std::ios::binary | std::ios::trunc) << text << "\n"; }
+    std::filesystem::rename(partial, game_notice_path(owned), code);
+}
 }

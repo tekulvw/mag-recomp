@@ -223,6 +223,8 @@ std::filesystem::path sign_in_notice_path(const std::filesystem::path &ticket_fi
 // The note the session left, if any; it is removed, so each is shown once. Supervisors call this
 // after the game exits, and once before a launch to drop a note from an earlier one.
 bool take_sign_in_notice(const std::filesystem::path &ticket_file, std::string &text);
+// The same for a problem the game found with its own files (leave_game_notice), beside the ticket.
+bool take_game_notice(const std::filesystem::path &ticket_file, std::string &text);
 class TicketRefill {
 public:
     using Fetch = std::function<LaunchTicket()>;              // writes a fresh ticket into the file

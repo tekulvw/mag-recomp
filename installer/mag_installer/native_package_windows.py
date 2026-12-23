@@ -229,15 +229,18 @@ static DWORD run_settings(HANDLE job, const wchar_t *engine, const wchar_t *logs
     return code;
 }
 
-/* Account messages: kept in the launch's supervisor.log, and shown unless --no-prompt. */
-static void notice(const wchar_t *logs, const wchar_t *message, int prompt, UINT icon) {
+/* Account messages, and a problem with the game files: kept in the launch's supervisor.log, and shown unless --no-prompt. */
+static void titled_notice(const wchar_t *logs, const wchar_t *title, const wchar_t *message, int prompt, UINT icon) {
     wchar_t path[MAX_PATH]; join(path, logs, L"supervisor.log");
     HANDLE file = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (file != INVALID_HANDLE_VALUE) {
         char utf8[4096]; int n = WideCharToMultiByte(CP_UTF8, 0, message, -1, utf8, sizeof utf8 - 1, NULL, NULL);
         DWORD written; if (n > 1) { utf8[n - 1] = '\n'; WriteFile(file, utf8, (DWORD)n, &written, NULL); } CloseHandle(file);
     }
-    if (prompt) MessageBoxW(NULL, message, L"MAG account", MB_OK | icon);
+    if (prompt) MessageBoxW(NULL, message, title, MB_OK | icon);
+}
+static void notice(const wchar_t *logs, const wchar_t *message, int prompt, UINT icon) {
+    titled_notice(logs, L"MAG account", message, prompt, icon);
 }
 /* Before each phase: a fresh ticket from the linked account (src/player_portal_win32.cpp), or the
  * name sign-in when there is none. The launcher phase also takes the account's player name. */
@@ -529,6 +532,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
     wchar_t ticket[MAX_PATH]; join(ticket, player_root, L"portal-ticket.bin");
     wchar_t sign_in[1024];
     mag_portal_take_notice(ticket, sign_in, 1024);  /* an earlier launch's note is done */
+    mag_portal_take_game_notice(ticket, sign_in, 1024);
     portal_phase(settings, server, ticket, 1, logs, prompt);
     join(log, logs, L"launcher.log");
     DWORD result = run(job, launcher, launcher_elf, logs, log);
@@ -598,6 +602,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
     mag_reports_engine_exit(code);
     mag_reports_end(NULL);
     if (mag_portal_take_notice(ticket, sign_in, 1024)) notice(logs, sign_in, prompt, MB_ICONWARNING);
+    /* A problem the game found with its own files while it ran (player_sign_in_refusal.h). */
+    if (mag_portal_take_game_notice(ticket, sign_in, 1024)) titled_notice(logs, L"MAG game files", sign_in, prompt, MB_ICONWARNING);
     return (int)code;
 }
 '''

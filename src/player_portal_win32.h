@@ -33,6 +33,8 @@ int mag_portal_phase(const wchar_t *settings_file, const wchar_t *server_choice,
  * take the note it left when a sign-in was refused or expired and never recovered. 1: `message`
  * holds it ("Your MAG sign-in expired ... Restart MAG to sign in again."); 0: nothing to say. */
 int mag_portal_take_notice(const wchar_t *ticket_file, wchar_t *message, int capacity);
+/* The same for a problem the game found with its own files (game-notice.txt beside the ticket). */
+int mag_portal_take_game_notice(const wchar_t *ticket_file, wchar_t *message, int capacity);
 
 /* Friends and presence while the engine runs (docs/player-social.md): when this computer is linked
  * to the portal that applies to the settings, prepare the spool folder `spool_dir`, run the portal
