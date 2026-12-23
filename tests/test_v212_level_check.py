@@ -2,6 +2,7 @@
 
 Synthetic: invented guest memory and paths, zero-filled guard spans; no game file is used.
 """
+import json
 import os
 from pathlib import Path
 import shutil
@@ -124,7 +125,8 @@ class LevelCheckTests(unittest.TestCase):
                 _, drive, rest = guest.split('/', 2)
                 file = {'dev_bdvd': disc, 'dev_hdd0': hdd}[drive] / rest
                 file.parent.mkdir(parents=True)
-                file.write_bytes(bytes(size))
+                with file.open('wb') as synthetic:
+                    synthetic.truncate(size)  # an empty file of that size (sparse)
             result = subprocess.run([str(self.binary), mode], capture_output=True, text=True, timeout=60,
                                     env={**os.environ, 'MAG_PLAYER_OVERLAY_ROOT': str(owned), 'PS3_VFS_ROOT': str(disc),
                                          'PS3_HDD0_ROOT': str(hdd)})
@@ -156,7 +158,8 @@ class LevelCheckTests(unittest.TestCase):
         self.assertEqual((problems, message), ([], None))
 
     def test_a_block_never_found_is_told_with_neutral_advice(self):
-        lines, problems, message = self.run_mode('null', {ADDON: 321})
+        good = self.known_size(ADDON)
+        lines, problems, message = self.run_mode('null', {ADDON: good})
         self.assertEqual(len(lines), 3, lines)
         self.assertEqual(lines[0], '-- ten seconds')
         self.assertTrue(lines[1].startswith('[mag-2.12] level mag_3fsabotage_valor_final: ground=not_found block_null=true '), lines[1])
@@ -166,7 +169,7 @@ class LevelCheckTests(unittest.TestCase):
             '[mag-2.12] LEVEL PROBLEM in mag_3fsabotage_valor_final: its ground and collision data (resource_blocks/physics.zrb) '
             f'was not found. The player is on foot and has not moved for 10 s. {advice} Evidence: problem=not_found block_null=true '
             'request_accepted=0 request_count=1 '), lines[2])
-        self.assertIn(f' archive={ADDON} archive_bytes=321 level_open_s=51 on_foot_s=11 ', lines[2])
+        self.assertIn(f' archive={ADDON} archive_bytes={good} archive_expected_bytes={good} level_open_s=51 on_foot_s=11 ', lines[2])
         # The report already names the client's version, so only the commit is recorded.
         self.assertEqual(len(problems), 1)
         self.assertTrue(problems[0].startswith('mag_3fsabotage_valor_final|not_found|block_null=true|request_accepted=0|'))
@@ -174,6 +177,41 @@ class LevelCheckTests(unittest.TestCase):
         self.assertIn("|first_camera='-20.0,130.5|first_camera_nan=false|", problems[0])
         self.assertEqual(message, "MAG couldn't load the ground for this map (mag_3fsabotage_valor_final), so your "
                          f"character couldn't move. {advice}\n")
+
+    @staticmethod
+    def known_size(guest):
+        """The size the installer's DLC profile gives an add-on map (src/v212_addon_packs.h has the same)."""
+        profile = json.loads((ROOT / 'profiles/retail-v2.12-dlc.json').read_text(encoding='utf-8'))
+        return next(row['size'] for pack in profile['packs'].values() for row in pack['files']
+                    if row['path'].endswith('/' + guest.rsplit('/', 1)[1]))
+
+    def test_an_add_on_map_of_the_wrong_size_is_called_damaged(self):
+        """Whatever kept the ground from loading, a file of the wrong size comes first."""
+        good = self.known_size(ADDON)
+        damaged = ("This map's files are damaged or incomplete: reinstall the Escalation add-on from a good copy of its PKG.")
+        for mode, size in (('null', 321), ('refused', good - 1), ('refused', good + 1)):
+            with self.subTest(mode=mode, size=size):
+                lines, problems, message = self.run_mode(mode, {ADDON: size})
+                self.assertIn(f'has not moved for 10 s. {damaged} Evidence: problem=', lines[2])
+                self.assertNotIn('Leave the match', lines[2] + message)
+                self.assertIn(f'archive_bytes={size} archive_expected_bytes={good} file_damaged=true ', lines[2])
+                self.assertIn(f'|archive_bytes={size}|archive_expected_bytes={good}|file_damaged=true|', problems[0])
+                self.assertEqual(message, "MAG couldn't load the ground for this map (mag_3fsabotage_valor_final), so your "
+                                 f"character couldn't move. {damaged}\n")
+
+    def test_only_a_known_wrong_size_with_missing_ground_is_called_damaged(self):
+        """The right size, an unreadable size, unlisted maps and a loaded ground all stay neutral."""
+        cases = (('refused', {ADDON: self.known_size(ADDON)}), ('null', {}), ('failed', {DISC: 1}), ('pending', {UPDATE: 1}),
+                 ('cell-addon', {ADDON: 1}))
+        for mode, sizes in cases:
+            with self.subTest(mode=mode):
+                lines, problems, message = self.run_mode(mode, sizes)
+                problem = next(line for line in lines if 'LEVEL PROBLEM' in line)
+                for text in (problem, problems[0], message):
+                    self.assertNotIn('damaged', text)
+                self.assertIn('Leave the match and join again', problem)
+                self.assertIn('Leave the match and join again', message)
+                self.assertEqual('archive_expected_bytes' in problem, mode not in ('failed', 'pending'))
 
     def test_a_refused_request_does_not_blame_the_file(self):
         lines, problems, message = self.run_mode('refused')

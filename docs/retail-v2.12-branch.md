@@ -556,6 +556,7 @@ Both longer lines carry the evidence as `key=value` pairs:
 | `camera_nan_looks` | how many looks at this level found a NaN camera |
 | `cell`, `cell_active` | the cell under the player and the word the game tests |
 | `archive`, `archive_bytes` | the archive the game opened, and its size on disk |
+| `archive_expected_bytes`, `file_damaged` | for an add-on pack's map, the original's size; and `true` when the ground did not load and the size on disk differs |
 | `level_open_s`, `on_foot_s`, `first_level`, `level_loads` | times since the level was opened and since the player spawned, and whether this was the first level since the engine started |
 | `source_commit`, `version` | this client's build |
 
@@ -573,6 +574,13 @@ shows it once and keeps it with the launch's logs. It suggests joining again and
 restarting MAG, and names reinstalling only for the states above that allow a
 bad file. Ground that is ready after all adds `ready_s` to the entry and drops
 the message.
+
+One case is not neutral. When the block did not load and the archive on disk is
+not the size of the original, the problem line, the report and the message say
+that the map's files are damaged or incomplete, and lead with reinstalling. The
+sizes come from `src/v212_addon_packs.h`, which lists only the six Interdiction
+and Escalation maps. For any other map, the disc's included, no size is known, so
+the wording stays neutral and only `archive_bytes` is logged.
 
 The check only reads, and checks every pointer, index and size it reads. It never
 writes guest memory, calls guest code or stops a guest thread.

@@ -641,12 +641,17 @@ Trigger judge_summary(const Json &summary, std::vector<std::string> &reasons) {
     if (const Json *levels = summary.get("level_problems"); levels && levels->kind == Json::Kind::Array)
         for (const Json &level : levels->items) {
             if (level.kind != Json::Kind::Object) continue;
-            // Neutral: a load can fail with good files. The entry itself, in the metrics, has the rest.
+            // Neutral, unless the check found the file itself wrong: a load can fail with good files.
+            // The entry itself, in the metrics, has the rest.
+            const Json *damaged = level.get("file_damaged");
+            const std::string file = damaged && damaged->boolean
+                ? "; its file is damaged or incomplete (" + std::to_string((long long)field(level, {"archive_bytes"})) + " bytes, expected " +
+                      std::to_string((long long)field(level, {"archive_expected_bytes"})) + ")" : std::string();
             const std::string archive = text_of(level, "archive"), status = text_of(level, "block_status");
             const double at = field(level, {"at_s"}), ready = field(level, {"ready_s"});
             reasons.insert(reasons.begin(), role + ": the player could not move on " + text_of(level, "map") +
                                                 ", its ground was not ready (" + text_of(level, "problem") +
-                                                (status.empty() ? "" : ", status " + status) + ")" +
+                                                (status.empty() ? "" : ", status " + status) + ")" + file +
                                                 (ready > at ? "; it was ready " + std::to_string(std::lround(ready - at)) + " s later" : "") +
                                                 (archive.empty() ? "" : ": " + archive));
             result = Trigger::LaunchError;
