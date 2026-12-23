@@ -115,11 +115,13 @@ MAP_OWNER={'mag_kennicott_final':0,'mag_remote_comms_final':1,'mag_cosmodrome_fi
 # These short names apply to Interdiction labels only.
 INTERDICTION_MAPS={f'mag_interdiction_{name.lower()}_final':name.lower() for name in FACTIONS}
 INTERDICTION_PROFILE=re.compile(r'interdiction-(valor|raven|sver)-(valor|raven|sver)\Z')
-# Escalation maps by short name, and each served map's profile id and faction per team slot. Every map puts
-# the factions in its own team order, so a map without a known order is refused.
-ESCALATION_MAPS={'silverback':'mag_3fsabotage_valor_final'}
-ESCALATION_ROWS={'mag_3fsabotage_valor_final':('escalation-silverback',(1,0,2))}
-ESCALATION_UNSERVED=('mag_3fsabotage_raven_final','mag_3f_sabotage_sver_final')
+# Escalation maps by short name, and each map's profile id and faction per team slot. Every map puts the
+# factions in its own team order.
+ESCALATION_MAPS={'silverback':'mag_3fsabotage_valor_final','magma':'mag_3fsabotage_raven_final',
+    'barrens':'mag_3f_sabotage_sver_final'}
+ESCALATION_ROWS={'mag_3fsabotage_valor_final':('escalation-silverback',(1,0,2)),
+    'mag_3fsabotage_raven_final':('escalation-magma',(0,1,2)),
+    'mag_3f_sabotage_sver_final':('escalation-barrens',(0,2,1))}
 TOKEN_SEMANTICS=('authored instance name token (util::Token hash of the level instance name), copied by the '
     'engine from the creating ObjectCreationInfo name into element +0x14; the element identity block holds '
     'no other authored name or hash')
@@ -447,7 +449,6 @@ def _interdiction_row(map_name,profile):
 def _escalation_row(map_name,profile):
     """Row fields for an Escalation label: three factions by team slot, with no attacker or defender."""
     map_name=ESCALATION_MAPS.get(map_name,map_name)
-    if map_name in ESCALATION_UNSERVED:raise ValueError(f'no known faction order for Escalation map {map_name!r}')
     if map_name not in ESCALATION_ROWS:raise ValueError(f'unknown Escalation map {map_name!r}')
     expected,factions=ESCALATION_ROWS[map_name]
     if profile!=expected:raise ValueError(f'unknown profile id {profile!r} for Escalation map {map_name!r}')
