@@ -95,8 +95,9 @@ FAMILY_KINDS={1:'ground_vehicle',2:'helo_vehicle',3:'character',4:'mine',5:'dama
     46:'object_container',48:'game_info',49:'motion_driver',55:'area_node'}
 FACTIONS={'Valor':0,'Raven':1,'SVER':2}
 FACTION_NAMES={v:k for k,v in FACTIONS.items()}
-MODES={'sab':0,'acq':1,'dom':2}
-MODE_ALIASES={'sabotage':'sab','acquisition':'acq','domination':'dom'}
+# The server's internal game types (its 2.12 boundary renumbers them; Interdiction is 3 on the wire).
+MODES={'sab':0,'acq':1,'dom':2,'int':5}
+MODE_ALIASES={'sabotage':'sab','acquisition':'acq','domination':'dom','interdiction':'int'}
 # Labels may name a map by its short form (`voz` for mag_voz_final).
 # The PC labels also use these shorter forms.
 MAP_ALIASES={'subpen':'alaska_subpen','panama':'panama_military_base','remotecomms':'remote_comms'}
@@ -107,6 +108,10 @@ MAP_SHORT_NAMES=('kennicott','remote_comms','cosmodrome','alaska_subpen','panama
 MAP_OWNER={'mag_kennicott_final':0,'mag_remote_comms_final':1,'mag_cosmodrome_final':2,
     'mag_alaska_subpen_final':0,'mag_panama_military_base_final':1,'mag_voz_final':2,
     'mag_unalaska_final':0,'mag_canal_final':1,'mag_baku_final':2}
+# Interdiction maps by the short name that labels and profile ids use. The map's own faction defends.
+# These short names apply to Interdiction labels only.
+INTERDICTION_MAPS={f'mag_interdiction_{name.lower()}_final':name.lower() for name in FACTIONS}
+INTERDICTION_PROFILE=re.compile(r'interdiction-(valor|raven|sver)-(valor|raven|sver)\Z')
 TOKEN_SEMANTICS=('authored instance name token (util::Token hash of the level instance name), copied by the '
     'engine from the creating ObjectCreationInfo name into element +0x14; the element identity block holds '
     'no other authored name or hash')
@@ -401,6 +406,7 @@ def parse_row(label):
     mode,map_name,profile=parts
     mode=MODE_ALIASES.get(mode,mode)
     if mode not in MODES:raise ValueError(f'unknown mode {mode!r}')
+    if mode=='int':return _interdiction_row(map_name,profile)
     map_name=MAP_ALIASES.get(map_name,map_name)
     if map_name in MAP_SHORT_NAMES:map_name=f'mag_{map_name}_final'
     if not re.fullmatch(r'mag_[a-z0-9_]+_final',map_name):raise ValueError(f'unknown map name form {map_name!r}')
@@ -415,6 +421,21 @@ def parse_row(label):
         if defend is None:raise ValueError('no known owner for this map')
         if attack==defend:raise ValueError('attacker is the map owner')
     else:raise ValueError(f'unknown profile id form {profile!r}')
+    return _row(mode,map_name,profile,attack,defend)
+
+
+def _interdiction_row(map_name,profile):
+    """Row fields for an `interdiction-<defender map>-<attacker>` profile on its own map."""
+    if map_name in INTERDICTION_MAPS.values():map_name=f'mag_interdiction_{map_name}_final'
+    if map_name not in INTERDICTION_MAPS:raise ValueError(f'unknown Interdiction map {map_name!r}')
+    match=INTERDICTION_PROFILE.match(profile)
+    if not match:raise ValueError(f'unknown profile id form {profile!r}')
+    if match[1]!=INTERDICTION_MAPS[map_name]:raise ValueError('profile map differs from the label map')
+    factions={name.lower():value for name,value in FACTIONS.items()}
+    return _row('int',map_name,profile,factions[match[2]],factions[match[1]])
+
+
+def _row(mode,map_name,profile,attack,defend):
     if attack==defend:raise ValueError('attacker and defender are the same faction')
     return dict(mode=mode,mode_enum=MODES[mode],map=map_name,profile_id=profile,
         canonical_label=f'{mode}/{map_name}/{profile}',
