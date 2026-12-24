@@ -12,6 +12,12 @@
 #include <vector>
 
 namespace mag {
+// The process's TCP traffic so far (mag_session_network_tcp in mag_session_monitor.h). Only the
+// game's own sockets count, and the launcher opens those to the game server alone.
+struct SignInTraffic {
+    bool known = false;
+    unsigned long long connects = 0, received = 0;  // connections tried, bytes received
+};
 // ---- A sign-in the game server refused ----
 // The server's refusal carries no reason, and the game falls through to its connection timeout
 // and its generic error screen (UI_Error, "(9:12)"). The engine leaves this marker beside the
@@ -53,6 +59,16 @@ inline std::string refused_sign_in_note(const std::filesystem::path &ticket_file
     std::getline(in, note);
     return note;
 }
+// The engine leaves this beside the ticket when a sign-in goes through after one it marked: the
+// refill then drops the note about the earlier one.
+inline std::filesystem::path completed_sign_in_marker(const std::filesystem::path &ticket_file) {
+    return ticket_file.parent_path() / "sign-in-completed";
+}
+// What the player is told when the game server sent nothing at all (`server`: MAG_SERVER_ADDRESS).
+inline std::string server_silent_notice(const char *server) {
+    return "MAG couldn't reach the game server" + (server && *server ? " " + std::string(server) : std::string()) +
+           ". Check your internet connection, or the server may be down. Then start MAG again.";
+}
 
 // ---- Whether the sign-in had completed ----
 // A connection lost after the sign-in (a server restart, a kick, a network failure) ends on the same
@@ -80,18 +96,25 @@ inline bool screen_after_sign_in(const std::string &screen) {
 enum class ErrorScreen {
     None,            // not the error screen, or one with no sign-in to blame
     SignInRefused,   // before the sign-in completed, within the window of a ticket sign-in: marked
+    SignInUnanswered,  // the same, but the server sent nothing since the ticket was taken: marked
     ConnectionLost,  // after the sign-in completed, with no ticket taken since
 };
 // What one game process has shown since it started (the engine's frontend observer feeds it every
 // screen it starts). Not thread-safe: the caller serialises.
 class SignInProgress {
 public:
-    explicit SignInProgress(std::filesystem::path ticket_file) : ticket_file_(std::move(ticket_file)) {}
+    explicit SignInProgress(std::filesystem::path ticket_file)
+        : ticket_file_(std::move(ticket_file)), seen_taken_(latest_sign_in_taken(ticket_file_)) {}
     // A screen the game starts. For its error screen ("UI_Error"), says what it followed, and for a
-    // refused sign-in leaves the marker for the refill.
-    ErrorScreen screen_started(const std::string &screen, long long window_seconds = 60) {
+    // refused sign-in leaves the marker for the refill. `traffic` is as of now.
+    ErrorScreen screen_started(const std::string &screen, long long window_seconds = 60, const SignInTraffic &traffic = {}) {
+        // The counters as of the last screen before the ticket of the sign-in now under way was taken.
+        const std::string taken = latest_sign_in_taken(ticket_file_);
+        const SignInTraffic before = before_;
+        if (taken == seen_taken_ || screen == "UI_Error" || screen_after_sign_in(screen)) { before_ = traffic; seen_taken_ = taken; }
         if (screen != "UI_Error") {
             if (screen_after_sign_in(screen)) {
+                if (std::exchange(failed_, false)) std::ofstream(completed_sign_in_marker(ticket_file_)) << screen << "\n";
                 completed_ = true;
                 completed_after_ = latest_sign_in_taken(ticket_file_);
             }
@@ -99,13 +122,20 @@ public:
         }
         if (completed_ && latest_sign_in_taken(ticket_file_) == completed_after_) return ErrorScreen::ConnectionLost;
         if (!error_follows_sign_in(ticket_file_, window_seconds)) return ErrorScreen::None;
-        mark_refused_sign_in(ticket_file_, screen);
-        return ErrorScreen::SignInRefused;
+        const bool unanswered = traffic.known && before.known && traffic.received == before.received;
+        std::error_code code;
+        std::filesystem::remove(completed_sign_in_marker(ticket_file_), code);
+        failed_ = true;
+        mark_refused_sign_in(ticket_file_, screen, unanswered ? server_silent_notice(std::getenv("MAG_SERVER_ADDRESS")) : "");
+        return unanswered ? ErrorScreen::SignInUnanswered : ErrorScreen::SignInRefused;
     }
 private:
     std::filesystem::path ticket_file_;
     bool completed_ = false;       // a screen after a sign-in was shown
     std::string completed_after_;  // the stamp then: the sign-in it completed
+    bool failed_ = false;          // the latest sign-in was marked
+    SignInTraffic before_;
+    std::string seen_taken_;
 };
 
 // ---- A sign-in the launcher would retry without end ----
@@ -144,12 +174,6 @@ enum class SignInFailure {
     Refused,      // the server said no, every time
     Unreachable,  // every attempt lost the network, or tried a connection and got not a byte back
     Unclear,      // anything else: mixed causes, a connection lost half-way, none tried, or no counters
-};
-// The process's TCP traffic so far (mag_session_network_tcp in mag_session_monitor.h). Only the
-// game's own sockets count, and the launcher opens those to the game server alone.
-struct SignInTraffic {
-    bool known = false;
-    unsigned long long connects = 0, received = 0;  // connections tried, bytes received
 };
 class SignInAttempts {
 public:

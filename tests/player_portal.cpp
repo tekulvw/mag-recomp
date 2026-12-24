@@ -377,6 +377,14 @@ static bool present_within(const fs::path &file, int milliseconds) {
     }
     return false;
 }
+static bool gone_within(const fs::path &file, int milliseconds) {
+    for (int waited = 0; waited <= milliseconds; waited += 5) {
+        std::error_code code;
+        if (!fs::exists(file, code)) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return false;
+}
 static void refill(const fs::path &scratch) {
     const fs::path file = scratch / "refill" / "portal-ticket.bin";
     std::string error;
@@ -540,19 +548,41 @@ static void refill(const fs::path &scratch) {
             std::string got; CHECK(take_within(file, got, kWait));
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
             CHECK(read(policy.notice_file) == expected);
+            // A later sign-in that goes through removes it; a server that then says nothing has its own text.
+            CHECK(game.screen_started("UI_MainMenu", 60, {true, 1, 500}) == mag::ErrorScreen::None);
+            CHECK(gone_within(policy.notice_file, kWait));
+            const std::string stamp = mag::latest_sign_in_taken(file);
+            CHECK(take_within(file, got, kWait));
+            for (int waited = 0; mag::latest_sign_in_taken(file) == stamp && waited < kWait; waited += 5)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            CHECK(game.screen_started("UI_Error", 60, {true, 2, 500}) == mag::ErrorScreen::SignInUnanswered);
+            CHECK(present_within(policy.notice_file, kWait) && read(policy.notice_file) == mag::server_silent_notice(nullptr) + "\n");
+            CHECK(game.screen_started("UI_MainMenu", 60, {true, 3, 900}) == mag::ErrorScreen::None);
+            CHECK(gone_within(policy.notice_file, kWait));
+            CHECK(game.screen_started("UI_Error", 60, {true, 3, 900}) == mag::ErrorScreen::ConnectionLost);
+            mag::mark_refused_sign_in(file, "UI_Error");
+            CHECK(present_within(policy.notice_file, kWait));
         }
         std::string text;
         CHECK(take_sign_in_notice(file, text) && text.find("refused by the game server") != std::string::npos);
         // When the portal no longer accepts the token, the note says to link again.
+        std::atomic<bool> forgotten{false};
         auto unlinked = [&]() {
-            LaunchTicket t; t.state = LaunchTicket::State::Failed; t.status = Status::Unlinked; t.message = "No longer linked."; return t;
+            LaunchTicket t; t.state = LaunchTicket::State::NotLinked; if (forgotten) return t;
+            t.state = LaunchTicket::State::Failed; t.status = Status::Unlinked; t.message = "No longer linked."; return t;
         };
         {
             TicketRefill refill(file, now + 3600, unlinked, {}, policy, [&] { return now.load(); });
             mag::mark_refused_sign_in(file, "UI_Error");
             for (int waited = 0; !fs::exists(policy.notice_file, ignored) && waited < kWait; waited += 5)
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            // The link is forgotten now, so the portal is not asked again: the advice stays at later failures.
+            forgotten = true;
+            mag::mark_refused_sign_in(file, "UI_Error", "another reason");
+            CHECK(gone_within(mag::refused_sign_in_marker(file), kWait));
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
+        forgotten = false;
         CHECK(take_sign_in_notice(file, text) && text.find("Link your account again in MAG Settings") != std::string::npos);
         // The launcher could not reach the game server: its own note stands, also once the ticket the
         // last attempt took is replaced, unless the portal refuses the account.

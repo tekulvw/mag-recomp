@@ -675,7 +675,7 @@ struct TicketRefill::State {
     std::atomic<unsigned> fetched{0};
     std::string last_said;
     std::string last_failure;  // the last fetch problem, for an expiry note
-    std::string server_refusal;  // the game server refused a sign-in: kept until the session ends
+    std::string server_refusal;  // a sign-in failed at the game server: kept until a later one goes through
     std::string portal_refusal;  // the portal refused the account (unlinked, banned...): kept until a ticket arrives
     bool held = false;           // a ticket was in the file, so its absence means the game took it
     unsigned long long taken = 0;
@@ -734,14 +734,20 @@ struct TicketRefill::State {
                 if (check.state == LaunchTicket::State::Ready) {
                     track(check.expires_at, now);
                     held = true;
+                    portal_refusal.clear();
                 }
-                server_refusal = check.status == Status::Unlinked || check.status == Status::Banned
-                                     ? sign_in_notice(check.status, check.message)
-                                 : !known.empty() ? known
-                                     : "Your MAG sign-in was refused by the game server. Restart MAG to sign in again.";
-                note(server_refusal);
-                say((known.empty() ? "The game server refused a sign-in: " : "A sign-in failed: ") + server_refusal);
+                if (check.status == Status::Unlinked || check.status == Status::Banned) portal_refusal = sign_in_notice(check.status, check.message);
+                server_refusal = !known.empty() ? known : "Your MAG sign-in was refused by the game server. Restart MAG to sign in again.";
+                // What the portal said about the account stays the better advice, also at later failures.
+                note("");
+                say((known.empty() ? "The game server refused a sign-in: " : "A sign-in failed: ") +
+                    (portal_refusal.empty() ? server_refusal : portal_refusal));
                 present = fs::exists(fs::symlink_status(file, code));
+            }
+            if (fs::exists(fs::symlink_status(mag::completed_sign_in_marker(file), code))) {
+                fs::remove(mag::completed_sign_in_marker(file), code);
+                server_refusal.clear();
+                note("");
             }
             if (present && expires_at > 0 && now >= expires_at) {
                 // Expired while waiting and not replaced in time: never let the game present it.
