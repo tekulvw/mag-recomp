@@ -383,8 +383,8 @@ The installer's lab-only 2.12 render adapter option (`v212_render_adapter_lab`,
 [Lab build](render-frontend/retail-v2.12.md#lab-build)) passes `-DMAG_V212_RENDER_ADAPTER_LAB=ON` and the
 frontend and adapter options to the engine, never in a release. It sets no runtime switch: on Windows
 the frontend reuses the `PS3RECOMP_VULKAN_INCLUDE_DIR` the Vulkan build already passes.
-With the v1.0 adapter, keyboard and mouse
-players see their bound keys in the game's button prompts (native-controls.md, section 12);
+With the adapter, on v1.0 and on retail
+2.12, keyboard and mouse players see their keys in the game's button prompts (native-controls.md, section 12);
 `MAG_GAME_PROMPTS=0` in the engine's environment keeps the game's PlayStation icons, as text placeholders, as the menu icon pictures the prompts replace through the runtime's texture override hook (section 12.5) and as the shapes the movies draw (section 12.7). That feature
 sets no runtime switch either.
 
