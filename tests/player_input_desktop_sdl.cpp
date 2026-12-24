@@ -29,6 +29,8 @@ void mag_controls_push_event(const PhysicalInputEvent& event) { events.push_back
 void mag_controls_push_relative_mouse(double dx, double dy) { motion_x += dx, motion_y += dy; }
 void mag_controls_set_window_capture(bool focused, bool mouse_captured) { capture = {focused, mouse_captured}; }
 void mag_controls_release_source(InputSource) {}
+int presses_seen = 0;
+void mag_controls_note_keyboard_mouse() { ++presses_seen; }
 }  // namespace mag
 extern "C" int mag_input_capture_keyboard_owned(void) { return owned; }
 extern "C" int mag_player_input_blocked(void) { return 0; }
@@ -120,6 +122,32 @@ void run() {
     key(SDL_SCANCODE_ESCAPE, true, false, SDL_GetWindowID(window) + 100);
     require(pump(), "before capture, Escape on another window is passed on");
     key(SDL_SCANCODE_ESCAPE, false);
+    pump();
+    // The engine gets no event here, but it is told that the keyboard or the mouse is in use.
+    mag::presses_seen = 0;
+    pump();
+    require(mag::presses_seen == 0, "nothing was pressed");
+    key(SDL_SCANCODE_X, true);
+    pump();
+    require(mag::presses_seen == 1 && events.empty(), "a key press is told while no capture runs");
+    key(SDL_SCANCODE_X, true, true);
+    key(SDL_SCANCODE_X, false);
+    key(SDL_SCANCODE_X, true, false, SDL_GetWindowID(window) + 100);
+    key(SDL_SCANCODE_LGUI, true);
+    key(SDL_SCANCODE_LGUI, false);
+    motion(5, 5);
+    button(SDL_BUTTON_LEFT, true, SDL_TOUCH_MOUSEID);
+    button(SDL_BUTTON_LEFT, false, SDL_TOUCH_MOUSEID);
+    pump();
+    require(mag::presses_seen == 1, "repeats, releases, other windows, GUI keys, motion and touch are not");
+    button(SDL_BUTTON_LEFT, true);
+    button(SDL_BUTTON_LEFT, false);
+    pump();
+    require(mag::presses_seen == 2 && events.empty(), "a click is told too");
+    key(SDL_SCANCODE_X, true);
+    pump(1);
+    require(mag::presses_seen == 2, "typing in a dialog is not");
+    key(SDL_SCANCODE_X, false);
     pump();
     owned = 1;
 

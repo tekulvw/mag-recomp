@@ -54,6 +54,11 @@
 static_assert(RI_KEY_BREAK == MAG_WIN32_KEY_BREAK && RI_KEY_E0 == MAG_WIN32_KEY_E0 && RI_KEY_E1 == MAG_WIN32_KEY_E1);
 static_assert(MOUSE_MOVE_ABSOLUTE == MAG_WIN32_MOUSE_MOVE_ABSOLUTE);
 static_assert(WM_SYSKEYDOWN == MAG_WIN32_WM_SYSKEYDOWN && WM_SYSKEYUP == MAG_WIN32_WM_SYSKEYUP &&
+              WM_KEYDOWN == MAG_WIN32_WM_KEYDOWN && WM_LBUTTONDOWN == MAG_WIN32_WM_LBUTTONDOWN &&
+              WM_LBUTTONDBLCLK == MAG_WIN32_WM_LBUTTONDBLCLK && WM_RBUTTONDOWN == MAG_WIN32_WM_RBUTTONDOWN &&
+              WM_RBUTTONDBLCLK == MAG_WIN32_WM_RBUTTONDBLCLK && WM_MBUTTONDOWN == MAG_WIN32_WM_MBUTTONDOWN &&
+              WM_MBUTTONDBLCLK == MAG_WIN32_WM_MBUTTONDBLCLK && WM_XBUTTONDOWN == MAG_WIN32_WM_XBUTTONDOWN &&
+              WM_XBUTTONDBLCLK == MAG_WIN32_WM_XBUTTONDBLCLK &&
               WM_SYSCHAR == MAG_WIN32_WM_SYSCHAR && VK_MENU == MAG_WIN32_VK_MENU && VK_F4 == MAG_WIN32_VK_F4 &&
               VK_F10 == MAG_WIN32_VK_F10);
 static_assert(RI_MOUSE_LEFT_BUTTON_DOWN == MAG_WIN32_MOUSE_LEFT_DOWN && RI_MOUSE_LEFT_BUTTON_UP == MAG_WIN32_MOUSE_LEFT_UP &&
@@ -385,6 +390,8 @@ void pump(Backend& b, bool dialog) {
 int message(Backend& b, const MSG* msg, bool dialog) {
     // The pump reads only its own thread's messages, so one for the attached window is on its thread.
     if (!msg || !b.platform.window || msg->hwnd != b.platform.window) return 0;
+    // These messages come with or without capture, so the prompts follow the keyboard in the front end too.
+    if (!dialog && mag_win32_message_is_press(msg->message, msg->wParam, msg->lParam)) b.core.press_seen();
     switch (msg->message) {
     case WM_INPUT:
         if (b.platform.registered && GET_RAWINPUT_CODE_WPARAM(msg->wParam) == RIM_INPUT)

@@ -112,7 +112,13 @@ def instrument_source(source, stage, pins=None, dependencies=None, others=()):
             raise HookError(f'{stage.NAME}: hooks for {name} would change original statements')
         source = source[:match.start()] + hooked + source[match.end():]
         changed = True
-    return stage.INCLUDE + source if changed else source
+    if not changed:
+        return source
+    # A line another tool requires to stay first (its own include) keeps that place.
+    leading = getattr(stage, 'LEADING', '')
+    if leading and source.startswith(leading):
+        return leading + stage.INCLUDE + source[len(leading):]
+    return stage.INCLUDE + source
 
 
 def locate(directory, stage):
