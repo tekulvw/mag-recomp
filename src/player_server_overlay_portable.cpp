@@ -3,11 +3,15 @@
 #include "player_sha256.h"
 #include "sdata_decrypt.h"
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <future>
+#include <memory>
 #include <random>
 #include <sstream>
+#include <thread>
 #include <stdexcept>
 #include <system_error>
 #include <vector>
@@ -76,6 +80,35 @@ std::vector<uint8_t> decoded_archive(std::vector<uint8_t> raw) {
 
 bool is_ipv4(const std::string &text) { in_addr address{}; return inet_pton(AF_INET, text.c_str(), &address) == 1; }
 
+// Whether a name's address can be a server: a blocking or broken DNS answers with 0.0.0.0, this
+// computer, or a multicast, reserved or broadcast address. Private network addresses are fine.
+bool can_be_server(const std::string &host, const std::string &address) {
+    in_addr parsed{};
+    if (inet_pton(AF_INET, address.c_str(), &parsed) != 1) return false;
+    const unsigned first = ntohl(parsed.s_addr) >> 24;
+    std::string name = host;
+    for (char &c : name) if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+    return first != 0 && first < 224 && (first != 127 || name == "localhost");
+}
+
+// The name's usable addresses; none when the lookup fails or, with an address to go on with, takes
+// more than five seconds. A lookup cannot be stopped, so a late one ends by itself, unheard.
+std::vector<std::string> usable_addresses(const mag::ServerLookup &lookup, const std::string &host, bool can_go_on) {
+    std::vector<std::string> found;
+    if (can_go_on) {
+        auto answer = std::make_shared<std::promise<std::vector<std::string>>>();
+        auto ready = answer->get_future();
+        std::thread([answer, lookup, host] {
+            try { answer->set_value(lookup(host)); } catch (...) { answer->set_value({}); }
+        }).detach();
+        if (ready.wait_for(std::chrono::seconds(5)) == std::future_status::ready) found = ready.get();
+    } else {
+        found = lookup(host);
+    }
+    std::erase_if(found, [&](const std::string &address) { return !can_be_server(host, address); });
+    return found;
+}
+
 std::string identity(const fs::path &source, const mag::ServerChoice &choice, const std::string &member) {
     std::string result = "layout=runtime-file-overlay-v2\nsource=" + source.generic_string() + "\nserver_address=" + choice.server_address +
            "\ntcp_port=" + std::to_string(choice.tcp_port) + "\nudp_port=" + std::to_string(choice.udp_port) +
@@ -111,7 +144,7 @@ std::string last_address(const std::string &marker, const fs::path &archive, con
         if (const auto at = text.rfind(key); at != std::string::npos)
             address = text.substr(at + key.size(), text.find('"', at + key.size()) - at - key.size());
     } catch (const std::exception &) {}
-    return is_ipv4(address) ? address : std::string();
+    return can_be_server(server, address) ? address : std::string();
 }
 
 // Why a tree from an earlier version cannot be shown to hold only links to the game files and
@@ -242,7 +275,7 @@ mag::OverlayResult mag::create_server_overlay(const fs::path &source_root, const
                                                          : last_address(text, destination / relative_archive, choice.server_address);
         std::string address = is_ipv4(choice.server_address) || choice.engine_phase ? last : std::string(), note;
         if (address.empty()) {
-            const auto found = lookup(choice.server_address);
+            const auto found = usable_addresses(lookup, choice.server_address, !last.empty());
             // An address the name still has stays, so a name with several does not rebuild each time.
             address = found.empty() || std::find(found.begin(), found.end(), last) != found.end() ? last : found.front();
             if (found.empty() && !last.empty())

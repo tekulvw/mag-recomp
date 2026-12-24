@@ -26,8 +26,9 @@ std::vector<std::string> look_up_ipv4(const std::string &host);
 // The runtime reads those private files instead of the game root
 // (PS3_VFS_OVERLAY, docs/player-settings.md), so the game files are never mirrored or changed.
 // The game gets an IPv4 address, not the name. A server's address can change, so a name is looked up
-// at every launch: an overlay with another address is rebuilt. When the lookup fails, the address of
-// the last launch on that server is used, if there was one.
+// at every launch: an overlay with another address is rebuilt. When the lookup fails, gives
+// no address a server can have, or takes over five seconds, the address of the last launch on that
+// server is used, if there was one.
 // Ready returns the overlay folder in root; NotNeeded (no server) returns an empty root.
 // ArchiveError means the game's own archive is missing, unreadable or not the retail version.
 OverlayResult create_server_overlay(const std::filesystem::path &source_root, const std::filesystem::path &owned_root,

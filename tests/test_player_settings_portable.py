@@ -12,6 +12,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import time
 import unittest
 import zlib
 from tools import psarc
@@ -612,8 +613,8 @@ class PortablePlayerSettingsTests(unittest.TestCase):
             sha = hashlib.sha256(RETAIL_LIKE).hexdigest()
             archive, marker = owned / 'overlay' / ARCHIVE, owned / 'server-overlay.txt'
 
-            def launch(answer, host='play.example.org', engine=False, code=0):
-                env = {**os.environ, 'MAG_TEST_LOOKUP': answer, **({'MAG_TEST_ENGINE': '1'} if engine else {})}
+            def launch(answer, host='play.example.org', engine=False, code=0, seconds=0):
+                env = {**os.environ, 'MAG_TEST_LOOKUP': answer, 'MAG_TEST_LOOKUP_SECONDS': str(seconds), **({'MAG_TEST_ENGINE': '1'} if engine else {})}
                 result = self.run_driver('overlay', vfs, owned, host, sha, env=env)
                 self.assertEqual(result.returncode, code, result.stdout)
                 lookups = result.stderr.decode().count('[driver] lookup')
@@ -643,6 +644,20 @@ class PortablePlayerSettingsTests(unittest.TestCase):
             # Even there, a failed lookup finds the old address: in the archive.
             marker.write_text(old.split('archive_sha256=')[0] + 'archive_sha256=' + hashlib.sha256(archive.read_bytes()).hexdigest() + '\n')
             self.assertIn('last known address 192.0.2.4', launch('')[1]); self.assertEqual(address(), '192.0.2.4')
+            # An answer no server can have is a failed lookup; a private network address is not.
+            for useless in ('0.0.0.0', '0.1.2.3', '127.0.0.1', '127.0.1.1', '224.0.0.1', '239.255.255.250', '240.0.0.1', '255.255.255.255'):
+                self.assertIn('last known address 192.0.2.4', launch(useless)[1], useless); self.assertEqual(address(), '192.0.2.4')
+            launch('0.0.0.0 192.0.2.5'); self.assertEqual(address(), '192.0.2.5')
+            self.assertIn('could not be resolved', launch('0.0.0.0', host='other.example.org', code=1)[1])
+            for lan in ('10.0.0.5', '172.16.0.5', '192.168.1.5', '169.254.1.5', '100.64.0.5'):
+                launch(lan, host='gamebox.lan'); self.assertEqual(address(), lan)
+            launch('127.0.0.1', host='LocalHost'); self.assertEqual(address(), '127.0.0.1')
+            launch('192.0.2.4')
+            # DNS that does not answer: five seconds, then the last known address. A slow answer still counts.
+            began = time.monotonic(); said = launch('192.0.2.6', seconds=25)[1]
+            self.assertLess(time.monotonic() - began, 20); self.assertGreater(time.monotonic() - began, 4)
+            self.assertIn('last known address 192.0.2.4', said); self.assertEqual(address(), '192.0.2.4')
+            launch('192.0.2.4', seconds=1); launch('192.0.2.6', seconds=1); self.assertEqual(address(), '192.0.2.6')
             # Another server never gets this one's address, and a numeric address needs no lookup.
             self.assertIn('could not be resolved', launch('', host='other.example.org', code=1)[1])
             self.assertEqual(launch('', host='192.0.2.8'), (0, '')); self.assertEqual(address(), '192.0.2.8')
