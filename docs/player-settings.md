@@ -583,6 +583,8 @@ The settings live in a small file:
 - **Linux:** `$XDG_CONFIG_HOME/MAG/settings.json`, or `~/.config/MAG/settings.json`
 - **macOS:** `~/Library/Application Support/MAG/settings.json`
 
+On Windows and Linux, a save in MAG Settings that changes the file keeps the settings it replaces beside it, in `settings.previous.json`. It is one copy, replaced at the next such save; MAG never reads it. To go back, close MAG and copy it over `settings.json`.
+
 An experimental retail 2.12 build uses a `retail-v2.12` folder inside that one, so it never shares a file with a v1.0 build:
 
 - **Windows:** `%APPDATA%\MAG\retail-v2.12\settings.json`
