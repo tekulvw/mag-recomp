@@ -1797,9 +1797,10 @@ The key for a button (`mag_game_prompts_button_key`), for the face-button pictur
    Square, Circle, L1, L2, R1, R2, Start, Select, L3, R3. In the first layout R1 is fire, L1 aim, R2
    cycle weapons, L2 cycle equipment, L3 sprint, R3 melee, Cross jump, Circle interact, Square reload
    and Triangle crouch. Situational actions (2.3) are not part of the map. Start, Select and the D-pad
-   are part of it where their keys do something: on a channel the adapter is known to answer on the UI's
-   elements on foot (item 1), otherwise on those the player's own handler watches, except Start, which only
-   respawns there while its picture stands for the pause menu. Until the adapter has read a
+   are part of it where their keys do what their pictures stand for on foot: Start opens the pause menu and
+   the D-pad works the tactical menu, both on the UI's elements, so each needs the adapter to be known to
+   answer it there on foot (item 1). That the player's own handler respawns on Start and zooms a scope on
+   the D-pad is not enough. Select, the command screen, also counts when the player's handler watches it. Until the adapter has read a
    layout there is no key, since a wrong one is worse than the game's picture.
 3. No such key: the game's text or icon stays.
 

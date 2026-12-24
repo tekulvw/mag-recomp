@@ -1076,14 +1076,15 @@ struct MagGameControlsAdapter::State {
         }
         if (layout_sink && contract) {
             std::array<ActionId, 16> layout{};
-            // A system button's key does something on foot only where the adapter presses it: on the
-            // player's own controls, and on the UI's elements when it serves those (12.6). Start is the
-            // elements' alone: the player's own only respawns, and the picture stands for the pause menu.
-            constexpr ActionId PadStart = 0x163AAB24;
+            // A system button's picture on foot stands for what the UI's elements do with it: Start opens the
+            // pause menu, the D-pad works the tactical menu. Its key is right only where the adapter presses
+            // it there (12.6); that the player's own controls respawn on Start and zoom a scope on the
+            // D-pad doesn't make it so. Select is the player's own: the command screen.
+            constexpr ActionId PadSelect = 0x0A7FD35E;
             const auto pressed = [&](uint32_t channel, ActionId action) {
                 return (mag_input_capture_system_keys(0) >> channel & 1) || mag_game_controls_action(action) == nullptr ||
                        mag_game_controls_action(action)->system_channel < 0 ||
-                       (action != PadStart && std::any_of(contract->controls.begin(), contract->controls.end(),
+                       (action == PadSelect && std::any_of(contract->controls.begin(), contract->controls.end(),
                                                           [&](const auto& c) { return c.channel == channel; }));
             };
             for (const auto& [channel, action] : channel_actions)

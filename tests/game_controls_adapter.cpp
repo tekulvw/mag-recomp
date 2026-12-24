@@ -2174,25 +2174,23 @@ void layout_report() {
     h.idle_tick();
     require(layouts.size() == 1, "the layout is reported once while it stays the same");
     require(layouts[0][8] == Fire && layouts[0][10] == Jump && layouts[0][15] == Interact, "each channel's action");
-    // The system buttons' keys count where something hears them: the UI's elements when the adapter serves
-    // those, otherwise only what the player's own handler watches.
+    // The system buttons' keys count where the adapter presses them on the UI's elements.
     const bool elements = mag_input_capture_system_keys(0) != 0;
-    const auto told = [&](uint32_t channel) {
-        for (const auto& control : OwnerControls)
-            if (control.channel == channel && channel != 12) return true;  // the player's own Start only respawns
-        return elements;
-    };
     for (const uint32_t channel : {0u, 1u, 2u, 3u, 12u, 13u})
-        require((layouts[0][channel] != 0) == told(channel), "a system button is reported as far as the adapter presses it");
+        require((layouts[0][channel] != 0) == elements, "a system button is reported as far as the adapter presses it");
     // Another of the game's layouts: Fire and Jump trade buttons.
     h.m.put32(h.m.get32(record_of(Fire) + 4) + 8, 10);
     h.m.put32(h.m.get32(record_of(Jump) + 4) + 8, 8);
     h.idle_tick();
     require(layouts.size() == 2 && layouts[1][8] == Jump && layouts[1][10] == Fire, "a changed layout is reported");
-    // The player's own handler watches the D-pad's up (scope zoom): its key works there on every image.
+    // The player's own handler zooms a scope on the D-pad's up, respawns on Start and opens the command
+    // screen on Select. Only the last is what the button's picture stands for: up belongs to the tactical menu.
     watch(h.m, Handler, 2, 0xF280DD78, 0);
+    watch(h.m, Handler, 3, 0xE88EB86F, 12);
+    watch(h.m, Handler, 4, 0xC6DCD89F, 13);
     h.idle_tick();
-    require(layouts.back()[0] == mag_game_controls_token_action(0xF280DD78) && (layouts.back()[2] != 0) == told(2), "the player's own D-pad control");
+    require((layouts.back()[0] != 0) == elements && (layouts.back()[12] != 0) == elements && layouts.back()[13] != 0,
+            "the player's own Select counts, not the scope's D-pad or the respawn's Start");
     // Each is reported once the adapter serves it on foot; what it serves in a menu says nothing.
     mag_input_capture_set_system_keys(1, ~0u);
     mag_input_capture_set_system_keys(0, 1u << 3);
