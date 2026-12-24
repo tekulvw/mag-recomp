@@ -740,6 +740,11 @@ struct MagGameControlsAdapter::State {
         mag_controls_capture_controller_axes({sample.move_x, sample.move_y, sample.look_x, sample.look_y,
                                               sample.left_trigger, sample.right_trigger});
         const auto held = controller.current(sample);
+        // The prompts' device (12.2). Without a player every poll ends in a new generation, and the tracking
+        // below then reports no press at all, so a press is told from the last sample alone.
+        mag_controls_note_controller({sample.move_x, sample.move_y, sample.look_x, sample.look_y,
+                                      sample.left_trigger, sample.right_trigger},
+                                     controller.seen && (held & ~controller.held).any());
         const uint64_t time = now_ns();
         if (!controller.seen || mag_controls_current_generation() != controller.generation) {
             // A new device lifetime: release what was tracked and require every held code to be

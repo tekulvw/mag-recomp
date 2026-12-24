@@ -85,6 +85,12 @@ class GameControlsAdapterTests(unittest.TestCase):
     def test_aim_assist_is_denied_after_kbm_until_a_clean_cleanup(self):
         self.run_scenario('assist')
 
+    def test_a_controller_used_in_a_menu_is_the_device_in_use(self):
+        for binary in (self.binary, self.v212()):
+            with self.subTest(binary=binary.name):
+                self.run_scenario('menu-device', binary)
+                self.run_scenario('assist-prompt-device', binary)
+
     def test_a_controller_only_session_keeps_native_aim_assist(self):
         self.run_scenario('assist-controller')
 
