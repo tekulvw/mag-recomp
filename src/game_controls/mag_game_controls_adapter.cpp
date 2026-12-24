@@ -743,10 +743,10 @@ struct MagGameControlsAdapter::State {
         // The prompts' device (12.2). Without a player every poll ends in a new generation, and the tracking
         // below then reports no press at all, so a press is told from the last sample alone. In a
         // controller's first sample whatever is down was held since it was connected, unless the backend had
-        // already read it at rest (it takes a port at its first press, 8.3).
+        // already read it at rest: then it took its port because it was used, by a button or a stick (8.3).
         mag_controls_note_controller({sample.move_x, sample.move_y, sample.look_x, sample.look_y,
                                       sample.left_trigger, sample.right_trigger},
-                                     controller.seen ? (held & ~controller.held).any() : sample.rested && held.any());
+                                     controller.seen ? (held & ~controller.held).any() : sample.rested != 0);
         const uint64_t time = now_ns();
         if (!controller.seen || mag_controls_current_generation() != controller.generation) {
             // A new device lifetime: release what was tracked and require every held code to be
