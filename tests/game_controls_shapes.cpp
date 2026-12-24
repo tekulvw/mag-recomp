@@ -167,7 +167,7 @@ struct Player {
         s.last_device = [this] { return keyboard ? InputDevice::KeyboardMouse : InputDevice::Controller; };
         s.policy = [] { return InputPolicy{}; };
         s.keyboard_pad_live = [this] { return menu; };
-        s.system_buttons_bound = [this] { return in_match; };
+        s.system_button_bound = [this](unsigned) { return in_match; };
         s.bindings = [this](ActionId id, InputContext context) {
             std::vector<ControlBinding> out;
             for (const auto& b : profile.bindings) if (b.action == id && (b.contexts & uint32_t(context))) out.push_back(b);
