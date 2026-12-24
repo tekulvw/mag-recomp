@@ -93,6 +93,14 @@ class PRTitleTests(unittest.TestCase):
                 result = self.run_cli(data)
                 self.assertNotEqual(result.returncode, 0)
 
+    def test_workflows_use_an_event_github_starts(self):
+        # GitHub refuses pull_request_target on public repositories: the run fails before its first job.
+        for workflow in sorted((ROOT / '.github/workflows').glob('*.yml')):
+            with self.subTest(workflow=workflow.name):
+                self.assertNotRegex(workflow.read_text(), r'(?m)^\s*pull_request_target\s*:')
+        title = (ROOT / '.github/workflows/pr-title.yml').read_text()
+        self.assertRegex(title, r'(?m)^  pull_request:\n    types: \[.*\bedited\b.*\]$')
+
 
 if __name__ == '__main__':
     unittest.main()
