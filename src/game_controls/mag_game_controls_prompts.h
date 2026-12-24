@@ -67,7 +67,7 @@ std::string mag_game_prompts_compact(std::string label);
 // with further bits included, is left alone.
 constexpr uint32_t MagGamePromptStringKind = 4;
 // The scratch ring the rewritten texts live in: slots of this size, NUL included.
-constexpr uint32_t MagGamePromptSlotSize = 256, MagGamePromptSlots = 64;
+constexpr uint32_t MagGamePromptSlotSize = 1024, MagGamePromptSlots = 16;
 
 // The seam handler. At PromptText r3 is the value record: PromptText swaps the record's string for
 // the rewritten text in the scratch ring, PromptTextDone puts the game's pointer back.

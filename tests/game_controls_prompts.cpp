@@ -261,19 +261,21 @@ void seam() {
     w.device = InputDevice::Controller;
     require(deliver("[OS_Enter] CLOSE").first == Text, "controller: untouched");
     w.device = InputDevice::KeyboardMouse;
+    // The longest texts with placeholders (the tactical menu's help) are several hundred bytes.
+    const std::string help(600, 'A');
+    require(deliver(("[Bleedout] " + help).c_str()).second == "(ENTER) " + help, "a long help text");
     // A rewrite that does not fit a slot is refused, visibly.
-    std::string longer(250, 'A');
-    longer = "[Fire] " + longer;
-    require(deliver(longer.c_str()).first == Text, "too long: untouched");
+    rebind(w.profile, mag_game_controls_prompt_action("Jump"), {InputSource::Mouse, MouseWheelUp});
+    require(deliver(("[Jump]" + std::string(1014, 'A')).c_str()).first == Text, "too long: untouched");
     require(prompts.failures() == 1, "too long counted");
     // Unreadable record or text: untouched, counted.
     gpr[3] = 0x500;
     prompts.dispatch(MagControlsHook::PromptText, cpu);
     prompts.dispatch(MagControlsHook::PromptTextDone, cpu);
     require(prompts.failures() == 2, "unreadable record counted");
-    // The ring wraps: 64 slots, then the first slot again.
+    // The ring wraps: 16 slots, then the first slot again.
     for (unsigned i = 0; i < MagGamePromptSlots; ++i) deliver("[Fire]");
-    require(prompts.rewritten() == 2 + MagGamePromptSlots, "every rewrite counted");
+    require(prompts.rewritten() == 3 + MagGamePromptSlots, "every rewrite counted");
     // Other events are ignored.
     prompts.dispatch(MagControlsHook::OuterEnter, cpu);
 }

@@ -1724,7 +1724,7 @@ movie asks again, which it does when the screen or prompt is rebuilt.
 
 `PromptText` does nothing unless the prompts are for keyboard and mouse, the record's kind is a
 string, the text reads as at most 1023 bytes and at least one placeholder resolves. It then writes
-the new text into the next slot of a ring of 64 slots of 256 bytes and points the record's `+8` at
+the new text into the next slot of a ring of 16 slots of 1024 bytes and points the record's `+8` at
 it; a text that does not fit a slot is left unchanged. `PromptTextDone` puts the game's pointer
 back when the record still holds the slot's address. The game's own text is never written. Reads
 and writes go through checked callbacks; a failure leaves the text unchanged, is counted, and the
