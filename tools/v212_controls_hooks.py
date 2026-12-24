@@ -34,6 +34,7 @@ if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.render_hooks import common
 from tools.render_hooks.common import HookError
+from tools.v212_movie_picture_hooks import INCLUDE as MOVIE_INCLUDE
 from tools.render_hooks.controls import call, label, load_single, multiply_single, store_word
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,6 +47,8 @@ SCHEMA_VERSION = 1
 
 NAME = 'controls'
 GUARD = 'defined(MAG_GAME_CONTROLS_HOOKS) && MAG_GAME_CONTROLS_HOOKS'
+# The movie picture stage of the base lift checks that its include is the file's first line.
+LEADING = MOVIE_INCLUDE
 INCLUDE = '#if ' + GUARD + '\n#include "mag_game_controls_hooks.h"\n#endif\n'
 
 # Function -> (entry event, exit event) of a whole-function scope.
