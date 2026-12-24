@@ -950,6 +950,24 @@ struct AssistPlayer {
     static void settle() { std::this_thread::sleep_for(std::chrono::nanoseconds(MagControlsKbmSettleNs) + std::chrono::milliseconds(20)); }
     static bool allowed() { return mag_controls_assist_allowed(mag_controls_current_policy()); }
 };
+// The prompts' device says nothing to aim assist: while the mouse aims, a controller at rest, drifting or
+// with a button pressed gives no assist back. Only its stick pushed anew does, as ever.
+void aim_assist_ignores_prompt_device() {
+    AssistPlayer p;
+    require(p.tick() && p.tick(), "a controller session lost native assist");
+    mag_controls_push_relative_mouse(40, 0);
+    mag_controls_push_event({{InputSource::Mouse, 0}, true, time_ns()});
+    mag_controls_push_event({{InputSource::Mouse, 0}, false, time_ns()});
+    require(!p.tick(), "mouse look kept assist");
+    AssistPlayer::settle();
+    for (int i = 0; i < 10; ++i) require(!p.tick() && !AssistPlayer::allowed(), "a controller at rest gave assist back");
+    require(mag_controls_last_device() == InputDevice::KeyboardMouse, "a controller at rest took over the prompts");
+    mag_controls_note_controller({}, true);
+    require(mag_controls_last_device() == InputDevice::Controller, "a press is the controller, for the prompts");
+    for (int i = 0; i < 10; ++i) require(!p.tick() && !AssistPlayer::allowed(), "the prompts' device gave assist back");
+    p.stick = 0.7;
+    require(p.tick() && AssistPlayer::allowed(), "a fresh stick did not restore assist");
+}
 void aim_assist_handback() {
     AssistPlayer p;
     require(p.tick() && p.tick(), "a controller session lost native assist");
@@ -2286,6 +2304,55 @@ void prompt_queries() {
     require(mag_controls_last_device() == InputDevice::Controller, "a release changed the device");
 }
 
+// 12.2: the front end has no player, so every poll ends in a cancel; a controller used there is still the
+// device in use, and a key takes over again.
+void device_in_menus() {
+    for (const bool player : {false, true}) {
+        Harness h;
+        int device = 0;
+        mag_controls_set_window_capture(true, true);
+        mag_input_capture_controller_open(&device, 0);
+        if (!player) h.m.bytes.erase(ObjectManager + 0x44);
+        const auto tick = [&](uint32_t buttons, double stick = 0, double trigger = 0) {
+            h.fire(Hook::OuterEnter);
+            h.fire(Hook::PollEnter);
+            ++h.polls;
+            mag_input_capture_backend_begin();
+            mag_input_capture_controller_attached(&device, 1);
+            for (unsigned axis = 0; axis < 6; ++axis)
+                mag_input_capture_controller_axis(&device, axis, int32_t(32767 * (axis == MAG_INPUT_MOVE_Y ? stick : axis == MAG_INPUT_LEFT_TRIGGER ? trigger : 0)));
+            for (unsigned button = 0; button < 32; ++button) mag_input_capture_controller_button(&device, button, buttons >> button & 1);
+            h.fire(Hook::SampleSeal);
+            h.enter_handler();
+            h.end_poll();
+            h.end_tick();
+            return mag_controls_last_device();
+        };
+        const auto key = [] {
+            mag_controls_push_event({{InputSource::Keyboard, 27}, true, time_ns()});
+            mag_controls_push_event({{InputSource::Keyboard, 27}, false, time_ns()});
+        };
+        key();
+        require(tick(1) == InputDevice::KeyboardMouse && tick(1) == InputDevice::KeyboardMouse, "a button held since connecting is no press");
+        for (int i = 0; i < 40; ++i)
+            require(tick(0, i % 2 ? 0.45 : -0.45, i % 3 ? 0.5 : 0) == InputDevice::KeyboardMouse, "a drifting stick or trigger is not in use");
+        require(tick(1u << 11) == InputDevice::Controller, "a button is the controller");
+        key();
+        require(tick(1u << 11) == InputDevice::KeyboardMouse && tick(0) == InputDevice::KeyboardMouse,
+                "a key takes over; a button still held or let go does not take it back");
+        require(tick(0, 0, 0.9) == InputDevice::Controller, "a trigger is the controller");
+        key();
+        require(tick(0, 0, 0.9) == InputDevice::KeyboardMouse, "a trigger still held is no press");
+        require(tick(0, 0.9) == InputDevice::Controller, "a stick is the controller");
+        mag_controls_push_event({{InputSource::Mouse, 0}, true, time_ns()});
+        require(mag_controls_last_device() == InputDevice::KeyboardMouse, "one click takes over at once");
+        mag_controls_push_event({{InputSource::Mouse, 0}, false, time_ns()});
+        require(tick(0) == InputDevice::KeyboardMouse, "and keeps it");
+        require(tick(0, 0.9) == InputDevice::Controller, "a stick is the controller");
+        mag_input_capture_controller_close(&device);
+    }
+}
+
 // 7.4: during a handler update, gameplay availability is the one read when the update began; a
 // pause that starts inside the update is seen at the next handler update, and outside handler
 // updates (the actor update) it is read anew.
@@ -3138,6 +3205,7 @@ int main(int argc, char** argv) {
 #endif
         {"lifecycle", lifecycle},
         {"rejoin", rejoin}, {"rejoin-refresh-after-add", rejoin_refresh_after_add},
+        {"assist-prompt-device", aim_assist_ignores_prompt_device}, {"menu-device", device_in_menus},
         {"threads", threads_and_errors}, {"snapshot", update_snapshot}, {"menu", menu_holds_look},
         {"withdrawn", withdrawn_frame},
         {"menu-pad", menu_keyboard_pad}, {"system-keys", system_keys_told}, {"element-buttons", element_buttons_told}, {"round-results", round_results_screen}, {"menu-look-pad", menu_holding_look_gets_the_pad}, {"menu-r3", menu_r3_kill_self}, {"situational", situational_actions}, {"gear-tokens", gear_tokens}, {"closed-menu-confirm", closed_menu_never_sees_confirm}, {"downed-x", downed_x_bleeds_out}, {"unread-presses", unread_presses_are_spent}, {"menu-unread-presses", menu_unread_presses_are_spent}, {"census", census}, {"layout-report", layout_report}, {"seat-layout-report", seat_layout_report},
