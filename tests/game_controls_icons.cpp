@@ -202,6 +202,16 @@ void keys() {
     menu = true;
     const auto pair = mag_game_prompts_icon_labels({"", MagPadButton::Left, "", Use::LeftRight}, s);
     require(pair && *pair == MagPromptIconLabels{"", "", "LEFT", "RIGHT"}, "left and right");
+#if defined(MAG_RETAIL_V212)
+    // The pictures of the supply depot's [dPad_LR] and [PadSquare], and of [SQUARE] elsewhere.
+    unsigned pairs = 0, squares = 0;
+    for (const auto& icon : mag_game_prompts_icon_identities()) {
+        const auto shown = mag_game_prompts_icon_labels(icon, s);
+        pairs += icon.use == Use::LeftRight && shown == pair;
+        squares += icon.button == MagPadButton::Square && icon.width == 24 && shown == MagPromptIconLabels{"Z", "", "", ""};
+    }
+    require(pairs == 1 && squares == 1, "their buttons' keys are drawn");
+#endif
 
     // What the adapter reports, by pad channel.
     require(!mag_game_prompts_layout(MagPadButton::R1), "not known at first");

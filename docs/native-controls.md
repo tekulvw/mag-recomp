@@ -1659,6 +1659,13 @@ and keep their icons.
   button the named action uses, under the active controller layout. A key written in its place is text:
   `(E)` in the sentence's own font, size and colour, not a drawn key. A placeholder without a key stays,
   and becomes the game's picture or, if 12.5 knows that one, a drawn key.
+- Three placeholders name buttons, not actions: `[SQUARE]` (the community screen's news),
+  `[PadSquare]` and `[dPad_LR]` (the supply depot's bar). On 2.12 the movies add them in their own scripts; no
+  localized text in any language holds one, so this seam never sees them. The movie replaces them with
+  its Square and left-right pictures, which 12.5 draws as the keys of those buttons. They are not
+  rewritten here: plain text would be worse than the drawn key.
+- The 2.12 training screen can also place pictures for `[FireMode]` and `[TCM_Request]`, but no text uses
+  either, and the player's handler was not seen to watch those actions.
 
 ### 12.2 Which device the prompts are for
 

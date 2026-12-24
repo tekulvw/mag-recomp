@@ -180,6 +180,9 @@ void rewrite() {
     require(*mag_game_prompts_rewrite("[Unknown] and [Fire]", s) == "[Unknown] and (LMB)", "unknown stays");
     require(!mag_game_prompts_rewrite("NO PROMPT HERE", s), "no placeholder: unchanged");
     require(!mag_game_prompts_rewrite("[Unknown] ONLY", s), "nothing resolvable: unchanged");
+    // These name a button: the movie draws its picture, and the texture override puts the key there.
+    require(!mag_game_prompts_rewrite("[dPad_LR] CATEGORIES  [PadSquare] FILTER", s) && !mag_game_prompts_rewrite("[SQUARE] MORE", s),
+            "button names keep their picture");
     require(!mag_game_prompts_rewrite("[Fire", s), "unterminated");
     require(!mag_game_prompts_rewrite("[] [ Fire ] [Fi-re]", s), "malformed names");
     require(!mag_game_prompts_rewrite("[ThisNameIsLongerThanThirtyTwoChars]", s), "name too long");
