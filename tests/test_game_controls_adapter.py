@@ -248,6 +248,37 @@ class GameControlsAdapterTests(unittest.TestCase):
             cls.weapon_seat_binary = cls.build('game_controls_adapter_weapon_seat', '-DMAG_GAME_CONTROLS_TEST_WEAPON_SEAT')
         self.run_scenario('weapon-seat-capture-reset', cls.weapon_seat_binary)
 
+    def on_both_images(self, scenario):
+        for binary in (self.binary, self.v212()):
+            with self.subTest(binary=binary.name):
+                self.run_scenario(scenario, binary)
+
+    def test_escape_presses_the_pause_menus_start_once_in_every_context(self):
+        self.on_both_images('pause-menu')
+
+    def test_a_ui_element_gets_the_system_buttons_its_context_allows(self):
+        self.on_both_images('pause-menu-controls')
+
+    def test_one_escape_press_never_opens_and_closes_the_pause_menu(self):
+        self.on_both_images('pause-menu-once')
+
+    def test_a_rebound_start_key_replaces_escape(self):
+        self.on_both_images('pause-menu-rebound')
+
+    def test_return_keeps_pressing_start_in_an_open_menu_after_escape(self):
+        self.on_both_images('pause-menu-return')
+        self.on_both_images('pause-menu-return-kbm')
+
+    def test_a_controllers_start_stays_the_games_beside_escape(self):
+        self.on_both_images('pause-menu-controller')
+
+    def test_an_idle_controller_never_takes_return_away(self):
+        self.on_both_images('pause-menu-idle-kbm')
+        self.on_both_images('pause-menu-idle-remap')
+
+    def test_a_held_escape_presses_start_once_when_the_mouse_lock_drops(self):
+        self.on_both_images('pause-menu-lock')
+
     def test_the_trace_says_what_a_seats_look_controls_were_given(self):
         result = subprocess.run([str(self.binary), 'gunner-seat-trace'], capture_output=True, text=True,
                                 env={**os.environ, 'MAG_GAME_CONTROLS_TRACE': '1'})
