@@ -1716,7 +1716,7 @@ HUD's own prompts are listed by id and are read while playing; any other text ma
 | Change seats | Triangle: Crouch's key, which changes seats on 2.12 alone (2.3) | Stays on 2.12, named on v1.0: `(V)` |
 | Smoke screen in the seat's HUD | On 2.12 a picture of its own (12.5) | Stays on 2.12, named on v1.0: `(B)` |
 | Fire, Aim, weapon and equipment cycling, Sprint, Select, Start | Shoulder, stick or system button: the on-foot key | Stays once the layout is read (12.6); before that, named. Select, Start or a D-pad direction whose key does nothing (12.6) keeps the game's picture |
-| The tactical menu's items | The D-pad's up, down and left. No recorded handler watched these actions by name, so the direction's key is the one known to work | Stays |
+| The tactical menu's items | The D-pad's up, down and left. No recorded handler watched these actions by name, so no key of theirs is named. The picture is the direction's key where the adapter presses it for that menu, and the game's own where it doesn't, as on 2.12 (12.6) | Stays |
 | Move forward, Jump, Reload, Crouch | None, or a face button's | Named |
 
 The buttons of Interact, Jump, Bleed out, Crouch, Change seats, Smoke screen and the tactical items are the same in all

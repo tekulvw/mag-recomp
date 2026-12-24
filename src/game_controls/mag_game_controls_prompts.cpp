@@ -158,7 +158,7 @@ bool mag_game_prompts_picture_right(std::string_view name, uint32_t text, const 
     const ActionId action = mag_game_controls_prompt_action(name);
     if (!action || !sources.bindings || !sources.label) return false;
     // The tactical menu's items are D-pad directions. The game was never seen to watch these actions by
-    // name, so the direction's key, which the picture shows, is the one known to work.
+    // name, so their own keys are not named. The picture shows the direction's key where that works (12.6).
     for (const char* item : {"TCM_VoiceChat", "TCM_Frago", "TCM_Abilities"})
         if (action == mag_game_controls_prompt_action(item)) return true;
 
