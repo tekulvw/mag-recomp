@@ -6,6 +6,7 @@
 #include "mag_game_controls_guest.h"
 #include "player_controls_rust.h"
 #include "player_input_capture.h"
+#include "player_desktop_capture_core.h"
 #include <array>
 #include <bit>
 #include <chrono>
@@ -2257,6 +2258,78 @@ void device_in_menus() {
     }
 }
 
+// The front end as it runs: no player, so the adapter cancels every poll and asks for no desktop capture.
+// Keys act through the SDK's keyboard pad, the capture core takes none of them, and only the window's own
+// hook sees them. On Windows the controller takes its port with its first press.
+struct FrontEndWindow final : DesktopCapturePlatform {
+    bool window_attached() override { return true; }
+    bool window_focused() override { return true; }
+    bool input_blocked() override { return false; }
+    bool raw_mouse_available() override { return true; }
+    bool set_relative(bool) override { return true; }
+    DesktopPressedState pressed() override { return {}; }
+    uint64_t now_ns() override { return time_ns(); }
+};
+void front_end_devices() {
+    Harness h;
+    h.m.bytes.erase(ObjectManager + 0x44);
+    FrontEndWindow window;
+    DesktopCaptureEngineSink sink;
+    DesktopCaptureCore core{window, sink};
+    int device = 0;
+    bool attached = false;
+    const auto tick = [&](uint32_t buttons = 0) {
+        h.fire(Hook::OuterEnter);
+        h.fire(Hook::PollEnter);
+        ++h.polls;
+        mag_input_capture_backend_begin();
+        if (attached) {
+            mag_input_capture_controller_attached(&device, 1);
+            for (unsigned axis = 0; axis < 6; ++axis) mag_input_capture_controller_axis(&device, axis, 0);
+            for (unsigned button = 0; button < 32; ++button) mag_input_capture_controller_button(&device, button, buttons >> button & 1);
+        }
+        h.fire(Hook::SampleSeal);
+        h.enter_handler();
+        h.end_poll();
+        h.end_tick();
+        core.request_enabled(capture_on);
+        core.refresh();
+        return mag_controls_last_device();
+    };
+    const auto key = [&](uint32_t usage) {
+        for (const bool down : {true, false}) {
+            core.key(usage, down, time_ns(), core.stamp());
+            if (down) core.press_seen();
+            tick();
+        }
+        return mag_controls_last_device();
+    };
+    require(tick() == InputDevice::None && !core.installed(), "no capture without a player");
+    // Its first press gives the controller its port, and counts.
+    attached = true;
+    mag_input_capture_controller_open(&device, 0);
+    mag_input_capture_controller_rested(&device);
+    require(tick(1) == InputDevice::Controller, "the controller's first press did not count");
+    require(tick(1) == InputDevice::Controller && tick() == InputDevice::Controller, "and stays");
+    // Keyboard and mouse only from here, beside the connected, idle controller.
+    require(key(80) == InputDevice::KeyboardMouse && !core.installed(), "one key press did not take over in the front end");
+    for (int i = 0; i < 100; ++i) require(tick() == InputDevice::KeyboardMouse, "an idle controller took over again");
+    for (const uint32_t usage : {6u, 79u, 27u}) require(key(usage) == InputDevice::KeyboardMouse, "a further key");
+    require(tick(1u << 13) == InputDevice::Controller && tick() == InputDevice::Controller, "the controller again");
+    core.press_seen();
+    require(tick() == InputDevice::KeyboardMouse, "one click did not take over");
+    // A controller plugged in with a button held.
+    mag_input_capture_controller_close(&device);
+    attached = false;
+    tick();
+    attached = true;
+    mag_input_capture_controller_open(&device, 0);
+    require(tick(1) == InputDevice::KeyboardMouse && tick(1) == InputDevice::KeyboardMouse && tick() == InputDevice::KeyboardMouse,
+            "a button held while connecting counted");
+    require(tick(1) == InputDevice::Controller, "its next press");
+    mag_input_capture_controller_close(&device);
+}
+
 // 7.4: during a handler update, gameplay availability is the one read when the update began; a
 // pause that starts inside the update is seen at the next handler update, and outside handler
 // updates (the actor update) it is read anew.
@@ -3088,7 +3161,7 @@ int main(int argc, char** argv) {
 #endif
         {"lifecycle", lifecycle},
         {"rejoin", rejoin}, {"rejoin-refresh-after-add", rejoin_refresh_after_add},
-        {"assist-prompt-device", aim_assist_ignores_prompt_device}, {"menu-device", device_in_menus},
+        {"assist-prompt-device", aim_assist_ignores_prompt_device}, {"menu-device", device_in_menus}, {"front-end-devices", front_end_devices},
         {"threads", threads_and_errors}, {"snapshot", update_snapshot}, {"menu", menu_holds_look},
         {"withdrawn", withdrawn_frame},
         {"menu-pad", menu_keyboard_pad}, {"system-keys", system_keys_told}, {"round-results", round_results_screen}, {"menu-look-pad", menu_holding_look_gets_the_pad}, {"menu-r3", menu_r3_kill_self}, {"situational", situational_actions}, {"gear-tokens", gear_tokens}, {"closed-menu-confirm", closed_menu_never_sees_confirm}, {"downed-x", downed_x_bleeds_out}, {"unread-presses", unread_presses_are_spent}, {"menu-unread-presses", menu_unread_presses_are_spent}, {"census", census},
