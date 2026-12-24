@@ -181,6 +181,8 @@ of the `MAG` folder is about the size of your game files; see
 **If something goes wrong,** each launch writes its logs in the `MAG` folder, under
 `logs/launch-*/` (`launcher.log`, then `engine.log`). On Windows and Linux, a launch that needs
 something from you, such as a player name, also leaves its message in `home/player/launch-message.txt`.
+On Linux, an error that stops the launch opens a message window where `zenity` or `kdialog` is
+installed. The message is in `launch-error.log` in the `MAG` folder too.
 
 **If MAG crashes at start on an older CPU** (Windows or Linux), rebuild with `MAG_X86_LEVEL=baseline`
 set in the installer's environment, into a new installation folder; see
