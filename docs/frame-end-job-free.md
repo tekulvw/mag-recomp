@@ -59,6 +59,7 @@ targets: one line before the call and one after it. It is pinned to the engine e
 SHA-256 of the whole generated function and the call's return address; any other build is refused.
 The lift's provenance records it as `frame_end_free_hooks`. At run time the hook also checks the
 call's two arguments and the list recorded for the job, and leaves the call alone if any differs.
+Nothing else decides whether it waits; the job's state is only read for the log.
 
 An engine needs a new lift to get it. The installer generates the sources again when its tools
 change, so players only update as usual; one generated source file differs.
@@ -88,7 +89,8 @@ for those, whether or not it waits:
 "Not taken up" is the state that froze the original. The first line appears once. The second covers
 one minute, starting at the first pending job after the line before it, and then gives the
 session's totals; the last one is written when the engine exits normally. Neither appears in a
-session without a pending job, and minutes without one have no line. The numbers in the example
+session without a pending job, and minutes without one have no line. If the job's record or its list lies
+where the engine has no memory, one line says that pending jobs are not counted; the call still waits. The numbers in the example
 are made up.
 
 ## Evidence
