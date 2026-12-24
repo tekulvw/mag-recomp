@@ -1473,10 +1473,10 @@ engine's capture generation changed, push releases for every tracked held code (
 1), then treat every currently held code as blocked until released and remember the generation.
 Otherwise push a transition for every changed code, except a press of a code that is still
 blocked; releases clear blocks. Whether or not presses are pushed, a code that went down since the last
-sample, or a stick past half way, makes the controller the device last used (12.2). In a controller's
-first sample the codes already down do not count: they were held when it was connected. The exception is
-a controller that cellPad had read at rest before it gave it a port (on Windows it takes a port at its
-first press; `rested` in the sample): what it holds was pressed since. An incomplete sample changes nothing (a reused hardware sample
+sample, or a stick newly pushed past half way, makes the controller the device last used (12.2). In a controller's
+first sample the codes already down and a stick already out do not count: they were held when it was
+connected. The exception is a controller that cellPad had read at rest before it gave it a port (on
+Windows it takes a port at its first press or stick push; `rested` in the sample): that use counts. An incomplete sample changes nothing (a reused hardware sample
 neither releases nor connects).
 
 ## 9. Settings
@@ -1677,8 +1677,9 @@ and keep their icons.
 
 Keyboard and mouse when the profile mode is KBM; the controller when it is Controller. In Auto the
 device of the last press decides (`mag_controls_last_device`: a key or mouse button, or a controller
-button, trigger or a stick pushed past half way; mouse motion alone never switches, so the prompts
-do not change while aiming). Before any press it is keyboard and mouse, even with a controller
+button, trigger or a stick newly pushed past half way; mouse motion alone never switches, so the
+prompts do not change while aiming). A stick counts once per push: again only after it has come back to
+0.4 of its travel, so one that no longer centres leaves the prompts to the keyboard (`StickPush`). Before any press it is keyboard and mouse, even with a controller
 connected: a controller counts only once it has sent a press (Windows reports an idle XInput pad on
 many PCs, and a controller player presses a button in the front end anyway). The front end has no
 player handler, so no input is attached there and neither device's presses reach the engine as events;

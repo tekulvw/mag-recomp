@@ -136,8 +136,8 @@ void mag_controls_validate_profile(const ControlsProfile& profile);
 void mag_controls_configure(const ControlsProfile& profile);
 // Read-only queries for on-screen prompts; any thread.
 enum class InputDevice { None, KeyboardMouse, Controller };
-// The device of the last press: a key, mouse button, controller button or trigger, or a stick pushed
-// past half way. Mouse motion alone does not count, so prompts do not flicker while aiming.
+// The device of the last press: a key, mouse button, controller button or trigger, or a stick newly
+// pushed past half way (player_stick_push.h). Mouse motion alone does not count, so prompts do not flicker while aiming.
 InputDevice mag_controls_last_device();
 // The controller's state as sampled, and whether a button or trigger went down since the last sample. It
 // counts as the device in use wherever it is used, also in menus that take no gameplay input; nothing else
