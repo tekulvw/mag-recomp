@@ -137,6 +137,8 @@ def _process_identity(pid):
             size = wintypes.DWORD(32768); name = ctypes.create_unicode_buffer(size.value)
             if not kernel.GetProcessTimes(handle, *map(ctypes.byref, (created, exited, system, user))) \
                     or not kernel.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(size)):
+                # It may have exited since the check above, which is what the caller waits for.
+                if kernel.GetExitCodeProcess(handle, ctypes.byref(code)) and code.value != 259: return None
                 raise InstallerError('Cannot identify the update parent process safely.')
             return (created.dwHighDateTime << 32 | created.dwLowDateTime, name.value)
         finally:
@@ -146,9 +148,11 @@ def _process_identity(pid):
             stat = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
             if stat[0] == 'Z': return None
             return stat[19], os.readlink(f'/proc/{pid}/exe')
-        except FileNotFoundError:
-            return None
         except (OSError, IndexError) as exc:
+            # A process that ends between two of these steps, which is what the caller waits for, can be
+            # reported as no such file or process, or as one that may not be read.
+            if isinstance(exc, (FileNotFoundError, ProcessLookupError)) or not os.path.exists(f'/proc/{pid}'):
+                return None
             raise InstallerError('Cannot identify the update parent process safely.') from exc
     if sys.platform == 'darwin':
         import ctypes
