@@ -15,9 +15,9 @@ using namespace mag;
 std::optional<MagPromptShapeLabels> mag_game_prompts_shape_labels(const MagPromptShapeIdentity& shape,
                                                                   const MagGamePromptSources& sources) {
     MagPromptShapeLabels labels;
-    if (shape.role == MagPromptShapeRole::Pad || shape.role == MagPromptShapeRole::PadPair) {
+    if (shape.role == MagPromptShapeRole::Pad) {
         constexpr MagPadButton directions[] = {MagPadButton::Up, MagPadButton::Down, MagPadButton::Left, MagPadButton::Right};
-        for (size_t i = shape.role == MagPromptShapeRole::Pad ? 0 : 2; i < 4; ++i)
+        for (size_t i = 0; i < 4; ++i)
             if ((labels[i] = mag_game_prompts_button_key(directions[i], sources)).empty()) return std::nullopt;
         return labels;
     }
@@ -121,7 +121,7 @@ struct MagGamePromptShapes::State {
         if (made) {
             const MagPromptArtBox box{width, height, std::exp2(float(step) / 4), shape.role == MagPromptShapeRole::Cover};
             const auto& text = *labels[index];
-            const bool pad = shape.role == MagPromptShapeRole::Pad || shape.role == MagPromptShapeRole::PadPair;
+            const bool pad = shape.role == MagPromptShapeRole::Pad;
             entry->second = encode(pad ? mag_prompt_art_pad(text, box) : mag_prompt_art_key(text[0], box), std::max(width, height));
         }
         return entry->second;
@@ -194,14 +194,21 @@ struct MagGamePromptShapes::State {
         const auto call = [&](Entry entry, std::initializer_list<uint32_t> arguments) {
             guest.call(guest.user, entry.code, entry.toc, std::span(arguments.begin(), arguments.size()));
         };
-        call(set_matrix, {renderer, scratch});
-        call(set_colour, {renderer, parameters + ShapeDrawColour});
-        call(set_vertices, {renderer, vertices, art.vertices, VertexPositionColour, 0});
-        call(set_indices, {renderer, indices, art.indices, Index16, 0});
-        call(fill, {renderer, 0, 0, 0, 0});
-        call(triangles, {renderer, 0, 0, art.vertices, 0, art.indices / 3});
-        call(set_vertices, {renderer, 0, 0, 0, 0});
-        call(set_indices, {renderer, 0, 0, 0, 0});
+        // From the first call on the shape is ours: the renderer's state has changed, and part of the key may
+        // be drawn.
+        try {
+            call(set_matrix, {renderer, scratch});
+            call(set_colour, {renderer, parameters + ShapeDrawColour});
+            call(set_vertices, {renderer, vertices, art.vertices, VertexPositionColour, 0});
+            call(set_indices, {renderer, indices, art.indices, Index16, 0});
+            call(fill, {renderer, 0, 0, 0, 0});
+            call(triangles, {renderer, 0, 0, art.vertices, 0, art.indices / 3});
+            call(set_vertices, {renderer, 0, 0, 0, 0});
+            call(set_indices, {renderer, 0, 0, 0, 0});
+        } catch (...) {
+            if (failures.fetch_add(1) == 0) std::fprintf(stderr, "[game-prompts] a button's key was cut short: the renderer failed\n");
+            return true;
+        }
         drawn.fetch_add(1, std::memory_order_relaxed);
         return true;
     }

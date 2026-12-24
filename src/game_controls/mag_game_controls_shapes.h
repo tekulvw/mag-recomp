@@ -25,7 +25,6 @@ enum class MagPromptShapeRole : uint8_t {
     Blank,   // the movie writes `letter` over the shape: an empty key, only while that is the key
     Beside,  // the lettering beside a shape that already carries the key: not drawn
     Pad,     // a D-pad: four keys
-    PadPair, // its left and right alone: two keys
 };
 // Left, top, right, bottom in twips.
 using MagPromptShapeRect = std::array<int16_t, 4>;
@@ -74,7 +73,8 @@ public:
     bool refresh();
     bool showing_keys() const noexcept { return keys_.load(std::memory_order_acquire); }
     // The seam: r3 the shape, r4 the draw parameters. True when our picture was drawn and the game must
-    // not draw the shape; false leaves the shape to the game, with nothing drawn or changed. Any thread.
+    // not draw the shape; false leaves the shape to the game, with nothing drawn or changed. An error once
+    // the renderer has been called counts as drawn: the game must not draw over it. Any thread.
     bool draw(uint32_t shape, uint32_t parameters, const MagPromptGuestCall&) noexcept;
     uint64_t drawn() const noexcept;     // key pictures drawn
     uint64_t failures() const noexcept;  // recognised shapes left to the game after an error
