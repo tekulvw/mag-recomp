@@ -24,7 +24,7 @@ enum class MagPromptShapeRole : uint8_t {
     Cover,   // the shape is the lettering over a box or stick drawn before it: the key covers both
     Blank,   // the movie writes `letter` over the shape: an empty key, only while that is the key
     Beside,  // the lettering beside a shape that already carries the key: not drawn
-    Pad,     // a D-pad: four keys
+    Pad,     // a D-pad with left and right lit: the two keys
 };
 // Left, top, right, bottom in twips.
 using MagPromptShapeRect = std::array<int16_t, 4>;
