@@ -196,6 +196,28 @@ def check_space(output, peak_bytes, app_bytes, used_bytes=0):
     return {'needed_bytes': need, 'free_bytes': free}
 
 
+def check_rename(output):
+    """Refuse, before the build, a drive that cannot do the renames an update ends with
+    (platforms.publish_directory): exFAT, for one, has no rename that never replaces a folder."""
+    output = Path(output)
+    probe = output.with_name(f'.{output.name}.rename-{secrets.token_hex(4)}')
+    moved = probe.with_name(probe.name + '-moved')
+    try:
+        probe.mkdir()
+        publish_directory(probe, moved)
+    except (OSError, InstallerError) as exc:
+        raise InstallerError(f'MAG cannot be updated on the drive that holds {output.parent}: folders cannot be renamed safely '
+                             f'there ({exc}). Drives formatted as exFAT are like that. This MAG was not changed and still works. '
+                             'To get the new version, build MAG in a new folder on another drive. Then copy '
+                             f'{output / "home" / "gamedata"} into the new MAG\'s home folder to bring your saves.') from exc
+    finally:
+        for folder in (probe, moved):
+            try:
+                folder.rmdir()
+            except OSError:
+                pass
+
+
 def same_tree(first, second, token=None):
     """Whether two folders hold the same names and file contents (hard links compare by identity)."""
     token = token or Cancellation()

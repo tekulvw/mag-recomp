@@ -494,18 +494,26 @@ zipping.
 Installers before this layout kept the build files inside the `MAG` folder, whose app read its game
 files from there (v0.5.6 and earlier). Such a `MAG` folder keeps working as it is. Selecting the
 same location and clicking **Update MAG** builds the new MAG in `MAG-build` from the installer's own
-source, with the game folder and firmware file used last time, copies the saves in `home/` into it
-and checks it. This is a full build, so the wizard says how long it can take and how much space it
-needs, and asks before it starts. Only then is the earlier `MAG` renamed to `MAG-old` and the new one put in its place.
-`MAG-old` is the earlier MAG as it was, with its own saves, and still starts; its launch logs are only
-there; delete it
-once the new MAG works. Your settings are outside both folders and stay. A failed or cancelled
-update leaves the earlier `MAG` in its place. If the computer loses power between the two renames,
-run the installer again for the same location: it finishes them first. Files the installer does not
-know in that folder, or an existing `MAG-old`, stop the update with nothing changed. An earlier
-failed build in the `MAG` folder becomes
-`MAG-build` when you click **Retry build**; its managed tools are then rebuilt, because they record
-their old location.
+source, with the game folder and firmware file used last time, and checks it. This is a full build,
+so the wizard says how long it can take and how much space it needs, and asks before it starts. It
+then copies `home/` (saves and game data) into the new MAG, compares every byte, renames the earlier
+`MAG` to `MAG-old` and puts the new one in its place.
+
+`MAG-old` is the earlier MAG as it was, with its own saves, and still starts. Its launch logs are
+only there, and so are the separate saves MAG v0.3 and earlier kept for each launch, in
+`logs/launch-*/gamedata`: which of them you would want is not known, so the installer names them
+instead of copying one. Keep `MAG-old` at least until you have started the new MAG and seen your
+saves in it. Your settings are outside both folders and stay.
+
+A failed or cancelled update leaves the earlier `MAG` in its place. If the computer loses power
+during the renames, run the installer again for the same location: it keeps the new MAG only if it
+is in place and whole, else it puts the earlier one back, with anything played in it since, and
+updates again. The update is refused before the build, with nothing changed, when the folder holds
+files the installer does not know, a save cannot be read, `home` is a link, `MAG-old` exists, or the
+drive cannot rename folders safely (exFAT).
+
+An earlier failed build in the `MAG` folder becomes `MAG-build` when you click **Retry build**; its
+managed tools are then rebuilt, because they record their old location.
 
 The installer downloads pinned Python, CMake and Ninja (plus MinGit on Windows) into `MAG-build`;
 players install neither Python nor a package manager. The operating system vendor owns the
