@@ -7,6 +7,7 @@
 #include "player_settings_text.h"
 #include "player_gzip.h"
 #include "player_report_request.h"
+#include "largest_session.h"
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
@@ -483,6 +484,58 @@ static void finishing(const fs::path &root) {
     }
 }
 
+// The largest summaries the monitor can write still give metrics the portal takes, and keep what
+// they can: the newest minutes, and the engine's summary.
+static void largest_metrics(const fs::path &root) {
+    using mag::session::recent_minutes;
+    using mag::session::Snapshot;
+    constexpr size_t portal_limit = 64u << 10;  // MAX_METRICS in the portal's reports.rs
+    CHECK(metrics_max_bytes <= portal_limit - (8u << 10));
+    Decision crash;
+    crash.trigger = Trigger::Crash;
+    auto metrics_with = [&](const char *folder, const Snapshot &engine, const Snapshot *launcher) {
+        Session s = launch(root / folder);
+        write(s.logs / "session-engine.json", summary_json(engine));
+        if (launcher) write(s.logs / "session-launcher.json", summary_json(*launcher));
+        Json report;
+        CHECK(parse_json(build_report(s, crash, new_report_id()), report, 8u << 20));
+        const Json *metrics = report.get("metrics");
+        CHECK(metrics && metrics->get("engine") && !metrics->get("omitted"));
+        const size_t size = metrics ? to_json(*metrics).size() : 0;
+        std::printf("largest metrics, %s: %zu bytes\n", folder, size);
+        CHECK(size > 0 && size <= metrics_max_bytes);
+        return metrics ? *metrics : Json();
+    };
+    auto drops = [](const Json &metrics, const char *role) {
+        const Json *summary = metrics.get(role);
+        const Json *episodes = summary && summary->get("fps_drops") ? summary->get("fps_drops")->get("episodes") : nullptr;
+        return episodes ? episodes->items.size() : 0;
+    };
+    const Snapshot engine = largest_session("engine"), launcher = largest_session("launcher");
+    CHECK(engine.minutes.size() == recent_minutes);
+    Json whole;
+    CHECK(parse_json(summary_json(engine), whole) && to_json(whole).size() > 2 * portal_limit);
+    CHECK(drops(metrics_with("engine", engine, nullptr), "engine") == engine.drops.size());
+    const Json both = metrics_with("both", engine, &launcher);
+    CHECK(drops(both, "engine") == engine.drops.size());
+    CHECK(both.get("launcher") && both.get("launcher")->get("omitted"));
+    // Every minute at its largest, the other lists as in a session without much trouble.
+    Snapshot busy = engine;
+    busy.level_problems.clear();
+    busy.timeline.resize(16);
+    busy.map_loads.resize(8);
+    busy.network.endpoints.resize(4);
+    const Json trimmed = metrics_with("minutes", busy, nullptr);
+    const Json *kept = trimmed.get("engine") ? trimmed.get("engine")->get("minutes") : nullptr;
+    const Json *gone = trimmed.get("engine") ? trimmed.get("engine")->get("minutes_trimmed") : nullptr;
+    CHECK(kept && gone && !kept->items.empty());
+    if (kept && gone && !kept->items.empty()) {
+        CHECK(double(kept->items.size()) + gone->number() == double(recent_minutes));
+        CHECK(kept->items.back().get("minute")->number() == double(engine.minutes.back().index));
+        CHECK(kept->items.back().get("guest_flips") && kept->items.back().get("presents"));
+    }
+}
+
 static void sending(const fs::path &root) {
     Session s = launch(root / "send");
     const auto id = [] { return new_report_id(); };
@@ -830,6 +883,7 @@ int main(int argc, char **argv) {
         finishing(root);
         network_reports(root);
         drop_freeze_and_loading_reports(root);
+        largest_metrics(root / "largest");
         sending(root);
         comments(root);
         update_failures(root);

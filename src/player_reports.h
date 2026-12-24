@@ -73,7 +73,9 @@ inline constexpr size_t logs_max_compressed = 2u << 20;
 inline constexpr size_t log_tail_bytes = 4u << 20;
 inline constexpr size_t logs_max_count = 8;
 // The portal's limits on the other parts of the body.
-inline constexpr size_t client_max_bytes = 16u << 10, session_max_bytes = 12u << 10, metrics_max_bytes = 64u << 10;
+inline constexpr size_t client_max_bytes = 16u << 10, session_max_bytes = 12u << 10;
+// The portal refuses a report whose metrics are over 64 KiB; this leaves some room.
+inline constexpr size_t metrics_max_bytes = 56u << 10;
 // Sending: attempts per report before it is dropped, the first retry delay (doubled each time),
 // the longest delay, and the delay after a 429 without Retry-After.
 inline constexpr int send_max_attempts = 8;

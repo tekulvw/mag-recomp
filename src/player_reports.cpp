@@ -923,6 +923,11 @@ std::string build_report(const Session &s, const Decision &d, const std::string 
     // then the bulkier series go altogether.
     while (metrics.size() > metrics_max_bytes && trim_minutes(summaries, 10)) metrics = metrics_of(false);
     if (metrics.size() > metrics_max_bytes) metrics = metrics_of(true);
+    // Two sessions with every list full: the engine's stays, since the game is what it measures.
+    if (metrics.size() > metrics_max_bytes && summaries.size() == 2) {
+        parse_json("{\"omitted\":\"too large\"}", summaries.front().second);
+        metrics = metrics_of(true);
+    }
     if (metrics.size() > metrics_max_bytes) metrics = "{\"omitted\":\"too large\"}";
     // logs: tails of each, compressed, the largest halved until all fit
     std::vector<std::string> names = {"engine.log", "launcher.log"};
