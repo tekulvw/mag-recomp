@@ -832,7 +832,7 @@ void aim_assist() {
     require(!h.fire(Hook::AssistEligibility), "another actor's query was denied");
     h.end_tick();
 
-    // Controller mode allows assist again, but the remembered denial lasts until a clean cleanup.
+    // Controller mode allows assist at once, but the remembered denial lasts until a clean cleanup.
     auto profile = mag_game_controls_default_profile();
     profile.mode = InputMode::Controller;
     h.adapter->request_profile(profile);
@@ -889,6 +889,131 @@ void aim_assist_controller() {
     }
 }
 
+// A player with a controller beside the keyboard and mouse: the physical look stick, as the host layer
+// and the game's own look channels report it, and whole ticks that ask every assist seam. The camera's
+// update answers a refused eligibility with the clean record, as the game's does.
+struct AssistPlayer {
+    Harness h;
+    Assist a{h};
+    int device = 0;
+    double stick = 0;
+    bool connected = true;
+    bool asked_late = false;  // a friction seam also runs after the camera's update
+    explicit AssistPlayer(ControlsProfile profile = mag_game_controls_default_profile()) : h(profile) {
+        h.idle_tick();
+        mag_controls_set_window_capture(true, true);
+        mag_input_capture_controller_open(&device, 0);
+    }
+    void sample() {
+        mag_input_capture_backend_begin();
+        mag_input_capture_controller_attached(&device, connected);
+        for (unsigned axis = 0; connected && axis < 6; ++axis)
+            mag_input_capture_controller_axis(&device, axis, axis == MAG_INPUT_LOOK_X ? int32_t(stick * 32767) : 0);
+        for (unsigned button = 0; connected && button < 32; ++button) mag_input_capture_controller_button(&device, button, 0);
+        h.m.putf(InputManager + ChannelValues + 4 * 21, float(std::max(0.0, connected ? stick : 0.0)));  // turnright
+    }
+    // One tick; `read` runs the handlers' recognitions. Returns whether the friction seam, asked before
+    // the camera's update as the game does, left assist on.
+    template <typename Read>
+    bool tick(Read&& read) {
+        h.fire(Hook::OuterEnter);
+        h.fire(Hook::PollEnter);
+        ++h.polls;
+        sample();
+        h.fire(Hook::SampleSeal);
+        read();
+        h.end_poll();
+        h.enter_actor();
+        const bool on = a.friction(Hook::AssistFrictionYaw) == 0.3;
+        h.cpu.gpr[3] = Camera + AssistRecord;
+        h.cpu.gpr[4] = Camera;
+        h.fire(Hook::AssistCleanupEnter);
+        const bool denied = a.eligibility();
+        require(denied == !on, "friction and eligibility disagree within a tick");
+        h.m.put32(Camera + AssistRecord, denied ? 0 : 0x00050006);  // the game's own target
+        h.m.putf(Camera + AssistRecord + 8, denied ? 1.0f : 0.25f);
+        h.cpu.gpr[3] = 0xDEAD;
+        h.fire(Hook::AssistCleanupExit);
+        if (asked_late) a.friction(Hook::AssistFrictionYaw);
+        h.end_tick();
+        return on;
+    }
+    bool tick() {
+        return tick([&] {
+            h.enter_handler();
+            h.recognize(Jump);
+            h.recognize(Fire);
+        });
+    }
+    static void settle() { std::this_thread::sleep_for(std::chrono::nanoseconds(MagControlsKbmSettleNs) + std::chrono::milliseconds(20)); }
+    static bool allowed() { return mag_controls_assist_allowed(mag_controls_current_policy()); }
+};
+void aim_assist_handback() {
+    AssistPlayer p;
+    require(p.tick() && p.tick(), "a controller session lost native assist");
+    // The mouse turns it off in the tick that carries its motion, with the game's motion in progress.
+    mag_controls_push_relative_mouse(40, 0);
+    require(!p.tick(), "mouse look kept assist");
+    require(!p.tick(), "assist came back by itself");
+    // The stick, after the settle time: back in the tick that carries it, as the last denied update
+    // left a clean record.
+    AssistPlayer::settle();
+    p.stick = 0.7;
+    require(p.tick() && AssistPlayer::allowed(), "a fresh stick did not restore assist in its own tick");
+    require(p.tick(), "assist did not stay with the stick");
+    // A seam asked again after the denied update remembers the denial for one more assist update.
+    p.stick = 0;
+    mag_controls_push_relative_mouse(1, 0);
+    require(!p.tick(), "the mouse did not revoke assist");
+    AssistPlayer::settle();
+    p.asked_late = true;
+    require(!p.tick(), "the denial ended by itself");
+    p.asked_late = false;
+    p.stick = 0.7;
+    require(!p.tick() && AssistPlayer::allowed(), "a remembered denial was dropped before a clean update");
+    require(p.tick(), "assist took more than one assist update to return");
+    // Mouse again, stick still pushed: off in the same tick, and the held stick does not win it back.
+    mag_controls_push_relative_mouse(1, 0);
+    require(!p.tick(), "the mouse did not revoke assist at once");
+    AssistPlayer::settle();
+    require(!p.tick() && !p.tick() && !AssistPlayer::allowed(), "a stick held since the mouse moved restored assist");
+    // A key held with fresh pushes stays denied; after its release the stick must be pushed again.
+    mag_controls_push_event({{InputSource::Keyboard, 44}, true, time_ns()});
+    p.stick = 0;
+    require(!p.tick(), "a key left assist on");
+    AssistPlayer::settle();
+    p.stick = 0.7;
+    require(!p.tick() && !AssistPlayer::allowed(), "a held key and a fresh stick had assist");
+    mag_controls_push_event({{InputSource::Keyboard, 44}, false, time_ns()});
+    AssistPlayer::settle();
+    require(!p.tick() && !p.tick(), "the key's release restored assist");
+    // Pushed again straight after a key: waits for the settle time, then returns without another push.
+    p.stick = 0;
+    mag_controls_push_event({{InputSource::Keyboard, 44}, true, time_ns()});
+    p.tick();
+    mag_controls_push_event({{InputSource::Keyboard, 44}, false, time_ns()});
+    p.tick();
+    p.stick = 0.7;
+    require(!p.tick() && !AssistPlayer::allowed(), "assist came back inside the settle time");
+    AssistPlayer::settle();
+    require(p.tick(), "the waiting stick did not restore assist");
+    // Focus loss and return: nothing changes by itself, and KBM stays the device in use.
+    mag_controls_push_relative_mouse(1, 0);
+    require(!p.tick(), "the mouse did not revoke assist");
+    mag_controls_set_window_capture(false, false);
+    p.tick();
+    mag_controls_set_window_capture(true, true);
+    AssistPlayer::settle();
+    require(!p.tick() && !p.tick(), "a stick held through a focus change restored assist");
+    // Unplugged: no grant while it is gone, nor from a stick that is already pushed when it returns.
+    p.connected = false;
+    require(!p.tick() && !p.tick() && !AssistPlayer::allowed(), "a disconnect granted assist");
+    p.stick = 0;
+    p.connected = true;
+    require(!p.tick(), "a reconnect granted assist");
+    p.stick = 0.7;
+    require(p.tick(), "the reconnected stick did not restore assist");
+}
 // KBM mode denies from the first query, before any key was used, on every camera class that runs the update.
 void aim_assist_kbm_mode() {
     auto profile = mag_game_controls_default_profile();
@@ -2020,7 +2145,7 @@ struct Seat {
 Seat add_seat(Memory& m) {
     const uint32_t handler = 0x100D0000, vtable = 0x01A70000;
     handler_base(m, handler, vtable, true);
-    m.put32(vtable + 8, BaseDescriptor);
+    m.put32(vtable + UpdateSlot, BaseDescriptor);
     Seat seat{handler, watch(m, handler, 1, 0x0B00F001, 8), watch(m, handler, 2, 0x0B00F002, 17),
               watch(m, handler, 3, 0x0B00F003, 20), watch(m, handler, 4, 0x0B00F004, 21),
               watch(m, handler, 5, 0x0B00F005, 22), watch(m, handler, 6, 0x0B00F006, 23)};
@@ -2702,6 +2827,45 @@ void weapon_seat_capture_reset() {
             "fresh mouse motion after recapture did not turn the turret left");
 }
 
+// In a seat the mouse pushes the stick: that push is never the controller's. The seat's own keys count.
+void aim_assist_seat() {
+    AssistPlayer p;
+    const Seat seat = add_seat(p.h.m);
+    seat_state(p.h.m);
+    bool pushed = false;
+    const auto tick = [&] {
+        p.h.m.put32(Pad + 0x80, 0);
+        return p.tick([&] {
+            p.h.enter_handler(seat.handler);
+            for (uint32_t record : {seat.fire, seat.rockets, seat.left, seat.right, seat.up, seat.down})
+                p.h.recognize_record(record, seat.handler);
+            pushed = mag_guest_tuple_value(p.h.tuple_at(seat.right)) > 0;
+            p.h.m.put32(Pad + 0x80, Look);
+            p.h.fire(Hook::HandlerExit);
+            p.h.enter_handler();
+            p.h.recognize(Fire);
+        });
+    };
+    require(tick() && tick(), "a controller player lost assist in a seat");
+    // The right mouse button is the seat's R2 alone; the player's own handler never reads it there.
+    mag_controls_push_event({{InputSource::Mouse, 1}, true, time_ns()});
+    require(!tick(), "a seat's mouse button left assist on");
+    mag_controls_push_event({{InputSource::Mouse, 1}, false, time_ns()});
+    for (int sweep = 0; sweep < 4; ++sweep) {
+        AssistPlayer::settle();
+        require(!tick() && !AssistPlayer::allowed(), "a pause between sweeps restored assist");
+        mag_controls_push_relative_mouse(1000, 0);
+        const bool on = tick();
+        require(pushed, "the mouse did not push the seat's stick");
+        require(!on && !AssistPlayer::allowed(), "a stick pushed by the mouse restored assist");
+    }
+    AssistPlayer::settle();
+    p.stick = 0.7;
+    require(tick(), "the controller's own stick did not restore assist in a seat");
+    mag_controls_push_relative_mouse(1000, 0);
+    require(!tick(), "the mouse did not revoke assist in a seat");
+}
+
 // Controller mode leaves a seat to the controller: the mouse pushes no stick.
 void mounted_weapon_controller_mode() {
     ControlsProfile profile = mag_game_controls_default_profile();
@@ -2726,7 +2890,8 @@ int main(int argc, char** argv) {
         {"owner", owner_resolution}, {"lists", malformed_lists}, {"routes", routes}, {"tick", full_tick},
         {"route", route_recognition},
         {"mouse", mouse_look},       {"mouse-bounds", mouse_look_bounds}, {"assist", aim_assist},
-        {"assist-controller", aim_assist_controller}, {"assist-kbm-mode", aim_assist_kbm_mode}, {"lifecycle", lifecycle},
+        {"assist-controller", aim_assist_controller}, {"assist-kbm-mode", aim_assist_kbm_mode},
+        {"assist-handback", aim_assist_handback}, {"assist-seat", aim_assist_seat}, {"lifecycle", lifecycle},
         {"rejoin", rejoin}, {"rejoin-refresh-after-add", rejoin_refresh_after_add},
         {"threads", threads_and_errors}, {"snapshot", update_snapshot}, {"menu", menu_holds_look},
         {"withdrawn", withdrawn_frame},

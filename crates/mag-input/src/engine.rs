@@ -83,6 +83,25 @@ impl Engine {
         self.context.is_some_and(|c| c.context == Context::Menu)
     }
 
+    /// Whether a keyboard key or mouse button bound here to an action `gameplay` names is physically
+    /// down (also one held since before a cancellation, which acts only after a new press), or the
+    /// current frame carries mouse motion.
+    pub(crate) fn kbm_held(&self, gameplay: impl Fn(u32) -> bool) -> bool {
+        let moving = |frame: &Frame| frame.mouse.dx != 0.0 || frame.mouse.dy != 0.0;
+        self.frame.as_ref().is_some_and(moving)
+            || self.context.is_some_and(|context| {
+                self.bindings.iter().any(|binding| {
+                    binding.control.source != Source::Controller
+                        && binding.contexts & context.context.bit() != 0
+                        && gameplay(binding.action)
+                        && self
+                            .physical
+                            .iter()
+                            .any(|held| held.control == binding.control)
+                })
+            })
+    }
+
     pub fn generation(&self) -> u64 {
         self.generation
     }

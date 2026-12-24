@@ -351,11 +351,12 @@ struct MagGameControlsAdapter::State {
         // and what the game's assist update left in the record: a friction or an adhesion target, and
         // the lowest friction scale (1 is none).
         struct Assist {
-            unsigned eligibility{}, eligibility_denied{}, adhesion{}, adhesion_denied{}, friction{}, friction_denied{},
+            unsigned switches{}, eligibility{}, eligibility_denied{}, adhesion{}, adhesion_denied{}, friction{}, friction_denied{},
                 updates{}, clean{}, friction_targets{}, adhesion_targets{};
             float scale_min = 1.0f;
         } assist;
     } look_trace;
+    bool assist_was_allowed = true;  // for the trace's count of policy switches
     void trace_look() {
         auto& t = look_trace;
         if (!t.on) return;
@@ -385,11 +386,12 @@ struct MagGameControlsAdapter::State {
             const auto policy = mag_controls_current_policy();
             const auto& a = t.assist;
             std::fprintf(stderr,
-                         "[game-controls] trace assist: policy=%s mode=%s kbm_used=%u eligibility denied=%u/%u adhesion denied=%u/%u "
+                         "[game-controls] trace assist: policy=%s mode=%s device=%s look=%s stick_waiting=%u kbm_used=%u switches=%u eligibility denied=%u/%u adhesion denied=%u/%u "
                          "friction neutral=%u/%u updates=%u clean=%u friction_target=%u adhesion_target=%u scale_min=%.2f\n",
                          mag_controls_assist_allowed(policy) ? "allowed" : "denied",
                          policy.mode == InputMode::Auto ? "auto" : policy.mode == InputMode::KBM ? "kbm" : "controller",
-                         unsigned(policy.kbm_used_this_process), a.eligibility_denied, a.eligibility, a.adhesion_denied, a.adhesion,
+                         policy.kbm_in_use ? "kbm" : "controller", policy.look_owner == LookOwner::Mouse ? "mouse" : "stick",
+                         unsigned(policy.stick_takeover), unsigned(policy.kbm_used_this_process), a.switches, a.eligibility_denied, a.eligibility, a.adhesion_denied, a.adhesion,
                          a.friction_denied, a.friction, a.updates, a.clean, a.friction_targets, a.adhesion_targets, a.scale_min);
         }
         const bool on = t.on;
@@ -1139,6 +1141,9 @@ struct MagGameControlsAdapter::State {
             auto& t = look_trace;
             ++t.routes; t.eligible += gameplay_eligible; t.look_held += look_held; t.held_by_menu += look_held_by_menu;
             t.mouse_eligible += mouse_eligible; t.stick += stick_look; t.seated += seated();
+            const bool allowed = mag_controls_assist_allowed(mag_controls_current_policy());
+            t.assist.switches += allowed != assist_was_allowed;
+            assist_was_allowed = allowed;
             (capture_mouse ? t.capture_on : t.capture_off)++;
             if (mouse_motion()) { ++t.motion_frames; t.dx += frame->mouse_dx; t.dy += frame->mouse_dy; }
             trace_look();
@@ -1324,7 +1329,9 @@ struct MagGameControlsAdapter::State {
 
         // Steps 11 and 12. A system button the game also reads natively is not the adapter's to give
         // back. On a gameplay route handler other than the owner's, the tuple is the only effect.
-        const bool accept = offer && gameplay && gameplay_eligible && !blocked && result.value > 0;
+        // A seat's or a driver's own handler acts on some keys alone (its R2 on the right mouse button).
+        const bool seat_key = !system && (seat_handlers.count(handler) || drive_handlers.count(handler));
+        const bool accept = offer && (gameplay || seat_key) && gameplay_eligible && !blocked && result.value > 0;
         if (system) {
             if (native_contribution) system_caches.erase(n);
             else system_caches[n] = {handler, *token, *binding, *tuning, tuple};
@@ -1562,7 +1569,8 @@ struct MagGameControlsAdapter::State {
         created = true;
         return assist[camera];
     }
-    // Whether assist stays off for this camera; remembers a denial until a clean cleanup.
+    // Whether assist stays off for this camera; remembers a denial until a clean cleanup, which the
+    // first assist update after the policy allows assist again brings (a denied update resets the record).
     bool denied(uint32_t camera, std::optional<uint32_t> record) {
         if (!associated(camera, record)) return false;
         bool created;
@@ -1570,7 +1578,7 @@ struct MagGameControlsAdapter::State {
         const uint32_t own_record = camera + CameraAssistRecord, handle = owner->handle();
         const auto policy = mag_controls_current_policy();
         if (created || entry.record != own_record || entry.actor_handle != handle)
-            entry = {own_record, handle, policy.kbm_used_this_process};
+            entry = {own_record, handle, false};
         if (!mag_controls_assist_allowed(policy)) entry.dirty = true;
         return entry.dirty;
     }

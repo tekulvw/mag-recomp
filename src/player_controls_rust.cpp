@@ -15,8 +15,8 @@ void check(int status) {if(status)throw std::runtime_error("Rust input status "+
 uint64_t now() {return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();}
 MagInputFrameKey key(InputFrameKey k) {return {1,k.sample_sequence,k.player_slot,0};}
 MagInputOffer offer(ControlOffer value){return {value.pulse_id,value.physical_duration_ns,uint32_t(value.down),value.source_mask};}
-MagInputPolicy policy_record(const InputPolicy& value){return {uint32_t(value.mode),uint32_t(value.look_owner==LookOwner::Mouse),uint32_t(value.kbm_used_this_process)|(uint32_t(value.stick_rearmed)<<1)|(uint32_t(value.controller_connected)<<2),0};}
-InputPolicy policy(MagInputPolicy value){return {InputMode(value.mode),value.mouse_owner?LookOwner::Mouse:LookOwner::Controller,bool(value.flags&1),bool(value.flags&2),bool(value.flags&4)};}
+MagInputPolicy policy_record(const InputPolicy& value){return {uint32_t(value.mode),uint32_t(value.look_owner==LookOwner::Mouse),uint32_t(value.kbm_used_this_process)|(uint32_t(value.stick_rearmed)<<1)|(uint32_t(value.controller_connected)<<2)|(uint32_t(value.kbm_in_use)<<3)|(uint32_t(value.stick_takeover)<<4),0};}
+InputPolicy policy(MagInputPolicy value){return {InputMode(value.mode),value.mouse_owner?LookOwner::Mouse:LookOwner::Controller,bool(value.flags&1),bool(value.flags&2),bool(value.flags&4),bool(value.flags&8),bool(value.flags&16)};}
 struct State {
     std::mutex mutex;
     uint64_t handle{},generation{},sample_time{};
@@ -65,9 +65,9 @@ double linear_axis(double value, double inner, double outer) {
 InputPolicy mag_controls_update_policy(const InputPolicy& previous,const PolicyEvents& event){
     MagInputPolicy result{};const bool active=event.focused&&event.gameplay;
     check(mag_input_policy_reduce(policy_record(previous),event.requested_mode?uint32_t(*event.requested_mode):UINT32_MAX,
-        uint32_t(active)|(uint32_t(event.controller_connected)<<1)|(uint32_t(event.stick_neutral)<<2)|(uint32_t(event.fresh_stick_deflection)<<3)|(uint32_t(event.gameplay_kbm)<<4)|(uint32_t(event.mouse_motion&&event.mouse_captured)<<5),&result));return policy(result);
+        uint32_t(active)|(uint32_t(event.controller_connected)<<1)|(uint32_t(event.stick_neutral)<<2)|(uint32_t(event.fresh_stick_deflection)<<3)|(uint32_t(event.gameplay_kbm)<<4)|(uint32_t(event.mouse_motion&&event.mouse_captured)<<5)|(uint32_t(event.kbm_held)<<6)|(uint32_t(!event.kbm_settled)<<7),&result));return policy(result);
 }
-bool mag_controls_assist_allowed(const InputPolicy& value){return value.mode==InputMode::Controller || (value.mode==InputMode::Auto&&!value.kbm_used_this_process);}
+bool mag_controls_assist_allowed(const InputPolicy& value){return value.mode==InputMode::Controller || (value.mode==InputMode::Auto&&!value.kbm_in_use);}
 bool mag_controls_gameplay_source_allowed(const InputPolicy& policy,InputSource source){if(uint32_t(source)>2)return false;return policy.mode==InputMode::Auto || (policy.mode==InputMode::Controller?source==InputSource::Controller:policy.mode==InputMode::KBM&&source!=InputSource::Controller);}
 MouseLookDelta mag_controls_mouse_look(double dx, double dy, const MouseLookSettings& settings, AimMode mode) {
     positive(settings.radians_per_count); positive(settings.x_gain); positive(settings.y_gain);

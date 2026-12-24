@@ -32,7 +32,9 @@ int32_t mag_input_offer(uint64_t,MagInputFrameKey,uint32_t action,MagInputOffer*
 int32_t mag_input_observe(uint64_t,MagInputFrameKey,uint32_t action,MagInputOffer);
 int32_t mag_input_retire(uint64_t,MagInputFrameKey);
 int32_t mag_input_reset(uint64_t,uint32_t source_or_all3,uint64_t* generation);
-/* policy flags: active1,connected2,neutral4,fresh8. Record flags: kbm1,rearmed2,connected4. */
+/* policy flags: active1,connected2,neutral4,fresh8. Record flags: kbm-used-before1,rearmed2,connected4,
+ * kbm-in-use8,stick-takeover16. policy_reduce also takes accepted-kbm16,accepted-mouse32,held-kbm64,
+ * settling-kbm128 (the engine finds the last two itself in mag_input_policy). */
 int32_t mag_input_policy(uint64_t,uint32_t mode,uint32_t flags,MagInputPolicy*);
 int32_t mag_input_policy_read(uint64_t,MagInputPolicy*);
 int32_t mag_input_policy_reduce(MagInputPolicy,uint32_t requested_or_unchanged,uint32_t flags,MagInputPolicy*);

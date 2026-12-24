@@ -91,6 +91,18 @@ class GameControlsAdapterTests(unittest.TestCase):
     def test_kbm_mode_denies_aim_assist_from_the_start(self):
         self.run_scenario('assist-kbm-mode')
 
+    def test_aim_assist_returns_with_the_stick_and_leaves_with_the_mouse(self):
+        self.run_scenario('assist-handback')
+
+    def test_the_mouse_in_a_seat_never_brings_aim_assist_back(self):
+        self.run_scenario('assist-seat')
+
+    def test_v212_aim_assist_returns_with_the_stick_and_leaves_with_the_mouse(self):
+        self.run_scenario('assist-handback', self.v212())
+
+    def test_v212_the_mouse_in_a_seat_never_brings_aim_assist_back(self):
+        self.run_scenario('assist-seat', self.v212())
+
     def test_v212_aim_assist_is_denied_after_kbm_until_a_clean_cleanup(self):
         self.run_scenario('assist', self.v212())
 
@@ -108,7 +120,7 @@ class GameControlsAdapterTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 lines = [line for line in result.stderr.splitlines() if 'trace assist: ' in line]
                 self.assertTrue(lines, result.stderr)
-                self.assertIn('policy=denied mode=kbm', lines[-1])
+                self.assertIn('policy=denied mode=kbm device=kbm', lines[-1])
                 self.assertRegex(lines[-1], r'eligibility denied=[1-9]\d*/[1-9]')
                 self.assertRegex(lines[-1], r'updates=1 clean=1 friction_target=0 adhesion_target=0 scale_min=1\.00')
 

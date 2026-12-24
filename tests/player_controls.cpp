@@ -1,9 +1,12 @@
+#include "assist_policy_rules.h"
 #include "player_controls.h"
+#include <chrono>
 #include <cmath>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <thread>
 using namespace mag;
 static void check(bool ok, const char* why) { if (!ok) throw std::runtime_error(why); }
 static bool close(double a, double b) { return std::abs(a-b)<1e-9; }
@@ -26,7 +29,7 @@ static void policy_tests() {
     p=mag_controls_update_policy(p,e);
     e.stick_neutral=false; e.fresh_stick_deflection=true;
     p=mag_controls_update_policy(p,e);
-    check(p.look_owner==LookOwner::Controller && !mag_controls_assist_allowed(p), "fresh stick can reclaim look without restoring assist");
+    check(p.look_owner==LookOwner::Controller && mag_controls_assist_allowed(p) && p.kbm_used_this_process, "fresh stick takes look back with assist, keeping the history");
     e.mouse_motion=true;
     p=mag_controls_update_policy(p,e);
     check(p.look_owner==LookOwner::Mouse, "same-frame mouse wins tie");
@@ -38,7 +41,7 @@ static void policy_tests() {
     check(mag_controls_gameplay_source_allowed(p,InputSource::Controller), "Controller accepts controller");
     e.gameplay_kbm=false; e.requested_mode=InputMode::Auto;
     p=mag_controls_update_policy(p,e);
-    check(!mag_controls_assist_allowed(p), "Auto remembers prior KBM");
+    check(!mag_controls_assist_allowed(p), "Auto keeps KBM as the device in use until the stick takes over");
     e.requested_mode.reset(); e.focused=false;
     p=mag_controls_update_policy(p,e);
     check(p.kbm_used_this_process, "focus lifecycle never erases provenance");
@@ -54,6 +57,7 @@ static void policy_tests() {
     check(fresh.kbm_used_this_process && !mag_controls_assist_allowed(fresh), "KBM selection disables before motion");
     check(!mag_controls_gameplay_source_allowed(fresh,InputSource::Controller), "KBM rejects gameplay controller");
 }
+static void assist_rule_tests() {AssistPolicyRules{}.run();}
 static void mouse_tests() {
     MouseLookSettings s; s.radians_per_count=.001; s.x_gain=2; s.y_gain=.5;
     s.ads_gain=.4; s.scoped_gain=.2;
@@ -385,6 +389,41 @@ static void sample_mouse_revocation_tests() {
     check(frame.mouse_dx==0 && action_value(frame,2)==0,"capture loss revokes sealed mouse contributions");
     check(!frame.policy.kbm_used_this_process && frame.policy.look_owner==LookOwner::Controller,"revoked mouse cannot latch gameplay provenance or seize look");
 }
+// The same rule through captured input: keys and mouse motion revoke it, a held button blocks it, and
+// the settle time runs from the last of them.
+static void assist_handback_tests() {
+    mag_controls_configure(bindings_profile());
+    InputCaptureState capture;capture.mouse_captured=true;capture.controller_connected=true;mag_controls_set_capture_state(capture);
+    uint64_t sequence=0;
+    const auto poll=[&](bool neutral) {
+        const InputFrameKey key{10,++sequence,0};
+        (void)mag_controls_seal_sample(key);
+        return mag_controls_assist_allowed(mag_controls_attach_sample(key,InputInterpretation{InputContext::OnFoot,neutral}).policy);
+    };
+    const auto settle=[]{std::this_thread::sleep_for(std::chrono::nanoseconds(MagControlsKbmSettleNs)+std::chrono::milliseconds(20));};
+    check(poll(true),"a controller session starts with assist");
+    mag_controls_push_event({{InputSource::Mouse,0},true,1});
+    check(!poll(true),"a mouse button left assist on");
+    settle();
+    check(!poll(false),"a held mouse button and a pushed stick had assist");
+    mag_controls_push_event({{InputSource::Mouse,0},false,2});
+    check(!poll(false),"the release alone restored assist");
+    settle();
+    check(!poll(false),"a stick held since before the release restored assist");
+    check(!poll(true) && poll(false),"a fresh stick did not restore assist");
+    mag_controls_push_mouse(1,0);
+    check(!poll(false),"mouse motion did not revoke assist at once");
+    check(!poll(true) && !poll(false),"assist came back inside the settle time");
+    settle();
+    check(poll(false),"a stick pushed through the settle time did not restore assist");
+    // Focus loss with a button down: it still counts as held until it is released.
+    mag_controls_push_event({{InputSource::Mouse,0},true,3});check(!poll(true),"a press did not revoke assist");
+    mag_controls_set_window_capture(false,false);mag_controls_set_window_capture(true,true);
+    settle();
+    check(!poll(true) && !poll(false),"a button held through a focus change let assist back");
+    mag_controls_push_event({{InputSource::Mouse,0},false,4});settle();
+    check(!poll(true) && poll(false),"assist did not return after the focus change");
+}
 static void configure_policy_tests() {
     auto profile=bindings_profile(); profile.mode=InputMode::KBM;
     mag_controls_configure(profile);
@@ -394,7 +433,7 @@ static void configure_policy_tests() {
     (void)mag_controls_acquire_frame({10,1,0},InputContext::OnFoot);
     check(mag_controls_assist_allowed(mag_controls_current_policy()),"explicit Controller permission is available at a valid boundary");
     profile.mode=InputMode::Auto; mag_controls_configure(profile);
-    check(!mag_controls_assist_allowed(mag_controls_current_policy()),"Auto immediately revokes Controller exception with retained KBM history");
+    check(!mag_controls_assist_allowed(mag_controls_current_policy()),"Auto immediately revokes Controller mode's permission while KBM is the device in use");
     (void)mag_controls_seal_sample({10,2,0});
     InputCaptureState capture; capture.focused=false; mag_controls_set_capture_state(capture);
     bool rejected=false;
@@ -420,7 +459,7 @@ static void native_neutral_tests() {
     axes.look_x=.4;mag_controls_capture_controller_axes(axes);
     (void)mag_controls_seal_sample({10,3,0});
     const auto& fresh=mag_controls_attach_sample({10,3,0},InputInterpretation{InputContext::OnFoot,false});
-    check(fresh.controller_axes && fresh.policy.look_owner==LookOwner::Controller && !mag_controls_assist_allowed(fresh.policy),"fresh native deflection reclaims look without restoring assist");
+    check(fresh.controller_axes && fresh.policy.look_owner==LookOwner::Controller && fresh.policy.stick_takeover && !mag_controls_assist_allowed(fresh.policy),"fresh native deflection takes look back at once and assist waits for the mouse to settle");
     mag_controls_clear_controller_sample();
     const auto& cached=mag_controls_acquire_frame({10,4,0},InputContext::OnFoot);
     check(!cached.controller_axes && cached.policy.controller_connected,"missing backend refresh does not reuse raw axes or invent a disconnect");
@@ -575,7 +614,7 @@ int main(int argc, char** argv) {
     try {
         if (argc!=2) return 2;
         std::string name=argv[1];
-        if(name=="policy") policy_tests(); else if(name=="mouse") mouse_tests(); else if(name=="controller") controller_tests();
+        if(name=="policy") policy_tests(); else if(name=="assist-rule") assist_rule_tests(); else if(name=="assist-handback") assist_handback_tests(); else if(name=="mouse") mouse_tests(); else if(name=="controller") controller_tests();
         else if(name=="frames") frame_tests(); else if(name=="bindings") binding_tests(); else if(name=="focus") focus_tests();
         else if(name=="validation") profile_validation_tests(); else if(name=="toggle") toggle_tests(); else if(name=="motion") motion_detection_tests(); else if(name=="axes") axes_tests();
         else if(name=="device") device_tests(); else if(name=="device-order") device_order_tests(); else if(name=="sample-phases") sample_phase_tests();

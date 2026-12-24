@@ -13,13 +13,23 @@ enum class ControllerResponse { Native, Linear };
 struct InputPolicy {
     InputMode mode=InputMode::Auto;
     LookOwner look_owner=LookOwner::Controller;
+    // kbm_used_this_process is history and is never cleared. kbm_in_use is Automatic mode's device in
+    // use, which decides aim assist: set by accepted keyboard or mouse gameplay input, cleared when the
+    // controller's look stick takes over. stick_takeover: the stick left neutral after the last such
+    // input and is waiting for the settle time.
     bool kbm_used_this_process=false, stick_rearmed=true, controller_connected=false;
+    bool kbm_in_use=false, stick_takeover=false;
 };
+// How long the keyboard and mouse must be quiet before the stick can take over (crates/mag-input
+// policy.rs, KBM_SETTLE_NS): a slowly moving mouse and strafing taps leave gaps, and are still in use.
+constexpr uint64_t MagControlsKbmSettleNs=250'000'000;
 struct PolicyEvents {
     std::optional<InputMode> requested_mode;
     bool focused=true, gameplay=true, controller_connected=false;
     bool gameplay_kbm=false, mouse_motion=false, mouse_captured=false;
     bool stick_neutral=true, fresh_stick_deflection=false;
+    bool kbm_held=false;    // a gameplay key or mouse button is down
+    bool kbm_settled=true;  // the last keyboard or mouse gameplay input is MagControlsKbmSettleNs old
 };
 struct MouseLookSettings {
     double radians_per_count=.001, x_gain=1, y_gain=1;

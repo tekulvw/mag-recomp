@@ -27,6 +27,12 @@ class PlayerControlsTests(unittest.TestCase):
     def test_device_policy_and_look_arbitration(self):
         subprocess.run([str(self.binary), 'policy'], check=True)
 
+    def test_assist_follows_the_device_in_use(self):
+        subprocess.run([str(self.binary), 'assist-rule'], check=True)
+
+    def test_the_stick_earns_assist_back_from_captured_input(self):
+        subprocess.run([str(self.binary), 'assist-handback'], check=True)
+
     def test_mouse_displacement_and_mode_gains(self):
         subprocess.run([str(self.binary), 'mouse'], check=True)
 
