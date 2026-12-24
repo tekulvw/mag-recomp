@@ -1,4 +1,4 @@
-"""Compile the pinned Linux runtime and MAG translation units using synthetic headers.
+"""Compile the pinned Linux runtime and check MAG's sources (player_sources.py), with synthetic inputs.
 
 No game inputs or generated title code are read. Full player builds are separate.
 """
@@ -7,12 +7,10 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+
+import player_sources
+
 ROOT = Path(__file__).resolve().parents[2]
-COMMON = ['src/main.cpp', 'src/mag_jobio_selector.cpp', 'src/mag_timer_gcm_pump_diagnostics.cpp', 'src/stubs.cpp']
-LAUNCHER = ['src/retail_handoff.cpp']
-ENGINE = ['src/mag_sdk_prepare_screen.c', 'src/mag_jobio_capture.c', 'src/mag_graphics_trace.cpp',
-          'src/mag_stall_reporter.cpp', 'src/mag_stall_probe.cpp']
-SDK_FIRST = {'src/mag_timer_gcm_pump_diagnostics.cpp', 'src/mag_jobio_selector.cpp'}
 SCAFFOLD = ['runtime/ppu/ppu_loader.cpp', 'runtime/ppu/ppu_hle.cpp', 'runtime/ppu/ppu_fs.cpp', 'runtime/ppu/ppu_sysprx.cpp']
 
 
@@ -24,6 +22,7 @@ def run(argv, **kwargs):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--runtime-sdk', type=Path, required=True)
+    parser.add_argument('--runtime-v212-sdk', type=Path, required=True)
     parser.add_argument('--ppu-sdk', type=Path, required=True)
     parser.add_argument('--work', type=Path, required=True)
     args = parser.parse_args()
@@ -51,15 +50,8 @@ def main():
             sdk / 'runtime/memory', sdk / 'runtime/syscalls', sdk / 'runtime/platform', sdk / 'libs/video', ROOT]
     flags = ['-c', '-w', '-fno-strict-aliasing', '-O1', '-DPS3RECOMP_CRITICAL_WRITE_AVAILABLE=1', '-DPS3RECOMP_RSX_VULKAN=1']
     jobs = []
-    for image, extra in (('EBOOT', LAUNCHER), ('mage_g', ENGINE)):
-        for name in COMMON + extra:
-            includes = list(base)
-            if name in SDK_FIRST: includes = [sdk] + includes
-            if name in ENGINE: includes = [sdk / 'runtime', sdk] + includes
-            defines = ['-DMAG_LAUNCHER_HOOKS'] if image == 'EBOOT' and name == 'src/stubs.cpp' else []
-            jobs.append((image, ROOT / name, includes, defines))
-        for name in SCAFFOLD:
-            jobs.append((image, sdk / name, list(base), []))
+    for name in SCAFFOLD:
+        jobs.append(('runtime', sdk / name, list(base), []))
     # The musttail SPU dispatch path MAG compiles itself (CMake: SPU_USE_DISPATCH_MT, -O2).
     jobs.append(('mage_g', sdk / 'runtime/spu/spu_dispatch_mt.c', [sdk / 'runtime/spu'] + base, ['-DSPU_USE_DISPATCH_MT', '-O2']))
     # CI's compiler cache, when the job set one up (the same launcher CMake takes from the environment).
@@ -75,15 +67,18 @@ def main():
             failures.append(f'{image}: {source.name}')
             print(result.stdout[-6000:], result.stderr[-6000:], sep='\n', flush=True)
 
+    # Every file under src/ that a player build compiles, with the real CMake target's own commands.
+    failures += player_sources.verify(work / 'player-sources', sdk, args.runtime_v212_sdk.resolve(), args.ppu_sdk.resolve())
+
     # Native synthetic supervisor execution is exercised by this platform-specific suite.
     supervisor = run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests',
                       '-p', 'test_native_package_linux.py'], cwd=ROOT / 'installer')
     if runtime.returncode: failures.append('runtime library')
     if supervisor.returncode: failures.append('Linux supervisor tests')
     if failures:
-        print('FAILED: ' + ', '.join(failures))
+        print('FAILED:\n  ' + '\n  '.join(failures))
         return 1
-    print(f'{len(jobs)} Linux translation units and supervisor checks passed')
+    print(f'{len(jobs)} Linux runtime translation units, the player sources and the supervisor checks passed')
     return 0
 
 if __name__ == '__main__':
