@@ -206,7 +206,7 @@ def validate_source_tree(workspace, pins, render_lab=False):
                  'tools/targets.py', 'tools/inventory.py', 'tools/lift.py', 'tools/provenance.py',
                  'tools/v212_spu_prepare.py', 'tools/v212_pace_prepare.py', 'tools/firmware_lift.py',
                  'tools/payload_override_hooks.py', 'tools/graphics_payload_hooks.py', 'cmake/MagNativeEdgeGeom.cmake',
-                 'tools/v212_nonlocal_profile.py', MOVIE_TOOL.as_posix(),
+                 'tools/v212_nonlocal_profile.py', MOVIE_TOOL.as_posix(), 'tools/frame_end_free_hooks.py',
                  'tools/v212_launcher_profile.py', 'tools/v212_engine_profile.py',
                  INSTALL_PROFILE.as_posix(), PACE_PROFILE.as_posix(), 'profiles/retail-v2.12-nonlocal.json',
                  'profiles/retail-v2.12-nonlocal-config.json', 'profiles/retail-v2.12-spu-programs.json',

@@ -140,18 +140,23 @@ def locate(directory, stage):
     return sorted({pin['file'] for table in (stage.PINS, stage.DEPENDENCIES) for pin in table.values()})
 
 
-def current_pins(directory, names):
+def current_pins(directory, names, carried=()):
     """Address -> {sha256, file} of the named functions in a lifted directory.
 
     For regenerating a stage's pin table after the lifter pin changes; the
-    caller reviews the result before committing it.
+    caller reviews the result before committing it. The lines of `carried`, hooks
+    the lift already has, are removed from the functions they share.
     """
     result = {}
     for path in sorted(Path(directory).glob('ppu_recomp_*.cpp')):
         for name, match in bodies(path.read_text(), set(names)).items():
             if name in result:
                 raise HookError(f'duplicate lifted function {name}')
-            result[name] = {'sha256': sha256_text(match[0]), 'file': path.name}
+            body = match[0]
+            for other in carried:
+                if name in other.SHARED:
+                    body = other.strip_body(body, name)
+            result[name] = {'sha256': sha256_text(body), 'file': path.name}
     missing = sorted(set(names) - set(result))
     if missing:
         raise HookError(f'missing lifted functions {", ".join(missing)}')

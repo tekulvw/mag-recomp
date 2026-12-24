@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools import frame_end_free_hooks
 from tools.movie_picture_hooks import RETAIL_ELF
 from tools.prepare_inputs import ROOT, sha256_file
 from tools.provenance import validate_lift
@@ -85,6 +86,7 @@ def prepare(base, output, names):
     stages = select(names)
     check_tables(stages)
     record = check_base(base)
+    carried = frame_end_free_hooks.carried_by(record)
     if output.exists() and (not output.is_dir() or any(output.iterdir())):
         raise HookError(f'use a fresh output directory: {output}')
     partial = output.with_name(output.name + '.partial')
@@ -97,7 +99,7 @@ def prepare(base, output, names):
             for filename in common.locate(partial, stage):
                 path = partial / filename
                 source = path.read_text()
-                others = [other for other in stages if other is not stage]
+                others = [other for other in stages if other is not stage] + carried
                 result = common.instrument_source(source, stage, others=others)
                 if common.instrument_source(result, stage, others=others) != result:
                     raise HookError(f'{stage.NAME}: hooks are not idempotent in {filename}')
@@ -130,14 +132,16 @@ def prepare(base, output, names):
 
 def print_pins(directory, names):
     directory = Path(directory)
-    if RECORD in json.loads((directory / 'provenance.json').read_text()):
+    record = json.loads((directory / 'provenance.json').read_text())
+    if RECORD in record:
         raise HookError('print pins from an unprepared lift')
+    carried = frame_end_free_hooks.carried_by(record)
     stages = [stage for name, stage in STAGES.items() if not names or name in names]
     tables = {}
     for stage in stages:
         tables[stage.NAME] = {
-            'functions': common.current_pins(directory, stage.PINS),
-            'dependencies': common.current_pins(directory, stage.DEPENDENCIES),
+            'functions': common.current_pins(directory, stage.PINS, carried),
+            'dependencies': common.current_pins(directory, stage.DEPENDENCIES, carried),
         }
     print(json.dumps(tables, indent=2))
 

@@ -465,7 +465,9 @@ struct MagRenderCohortScope::Impl {
   case MagRenderCohortRole::Root:root={};break;
   case MagRenderCohortRole::Join:{
    const uint32_t bit=caller==S.join_lr[0]&&args[3]==S.join_type[0]?1:caller==S.join_lr[1]&&args[3]==S.join_type[1]?2:0;
-   if(main_phase){if(!normal||!owner(main_phase,c)||!bit||!S.join_dependency||args[4]!=S.join_dependency||(main_phase->joins&bit))main_phase->valid=false;else main_phase->joins|=bit;}break;}
+   // The frame-end job free may have changed the second join's list to the job's own.
+   const bool list=S.join_dependency&&(args[4]==S.join_dependency||(bit==2&&args[4]==S.join_own_list));
+   if(main_phase){if(!normal||!owner(main_phase,c)||!bit||!list||(main_phase->joins&bit))main_phase->valid=false;else main_phase->joins|=bit;}break;}
   case MagRenderCohortRole::Allocate:{
    const auto job=c->gpr[3];
    if(!normal||job>UINT32_MAX||args[3]>UINT32_MAX||!range(job,0x2a8)||vm_read32(job+0x288)!=args[3]||vm_read32(job+0x290)!=job)break;

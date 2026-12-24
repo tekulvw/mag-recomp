@@ -11,6 +11,7 @@ if __package__ in (None, ''):
 from tools.prepare_inputs import (ROOT, sha256_file, verify_hash, data_path, load_framework,
                                   runtime_pin, strict_runtime_revisions)
 from tools.targets import DEFAULT_TARGET, TARGET_NAMES, get_target, validate_target_profile
+from tools import frame_end_free_hooks
 
 
 def validate_v212_lift_extensions(record: dict, elf_hash: str, *, require_nonlocal: bool = False,
@@ -21,8 +22,10 @@ def validate_v212_lift_extensions(record: dict, elf_hash: str, *, require_nonloc
     movie_key='v212_movie_picture_hooks'
     from tools.v212_controls_hooks import KEY as controls_key, validate_record as validate_controls_record
     render_key='v212_render_adapter_hooks'
-    if any(value for key,value in record.items() if 'hooks' in key and key not in (movie_key, controls_key, render_key)):
+    if any(value for key,value in record.items() if 'hooks' in key and key not in (movie_key, controls_key, render_key, frame_end_free_hooks.KEY)):
         raise ValueError('2.12 cannot use stale v1 lift hooks')
+    if frame_end_free_hooks.KEY in record:
+        frame_end_free_hooks.validate_record(record[frame_end_free_hooks.KEY], elf_hash)
     if controls_key in record:validate_controls_record(record[controls_key],elf_hash)
     if render_key in record:
         from tools.v212_render_hooks import validate_record as validate_render_record
@@ -71,6 +74,8 @@ def validate_lift(directory: Path, elf_hash: str, target: str = DEFAULT_TARGET) 
         if Path(name).name != name:
             raise ValueError('Generated output name must be a basename')
         verify_hash(directory/name, digest)
+    if frame_end_free_hooks.KEY in record:
+        frame_end_free_hooks.validate_lift(directory, record, elf_hash)
     if target != DEFAULT_TARGET and 'v212_ppu_coherent_reads' in record:
         from tools.v212_ppu_coherent_reads import validate_header
         validate_header((directory/'ppu_recomp.h').read_bytes().decode('utf-8'),record['v212_ppu_coherent_reads'])
