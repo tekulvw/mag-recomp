@@ -591,9 +591,9 @@ if(MAG_IMAGE STREQUAL "mage_g" AND NOT MAG_RETAIL_V212)
         set_property(SOURCE "${RECOMP_DIR}/ppu_recomp_${_graphics_unit}.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/src")
     endforeach()
 endif()
-# The frame-end job free (docs/frame-end-job-free.md), both retail targets: tools/lift.py adds the
+# The frame-end job free (docs/frame-end-job-free.md), retail 2.12 only: tools/lift.py adds the
 # calls to the lift. A lift made before it did still builds, with the original call and its freeze.
-if(MAG_IMAGE STREQUAL "mage_g")
+if(MAG_IMAGE STREQUAL "mage_g" AND MAG_RETAIL_V212)
     target_sources(${PROJECT_NAME} PRIVATE src/mag_frame_end_free.cpp)
     list(APPEND MAG_RECEIPT_EXTRA "frame-end-job-free=${CMAKE_CURRENT_SOURCE_DIR}/src/mag_frame_end_free.cpp")
     file(READ "${RECOMP_DIR}/provenance.json" _mag_lift_record)

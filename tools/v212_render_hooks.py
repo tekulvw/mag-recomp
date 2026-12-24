@@ -529,6 +529,16 @@ def prepare(base, output, names, candidates=False):
     return record
 
 
+def current_pins(directory, names, carried):
+    """common.current_pins, without the lines of `carried`, hooks the lift already has."""
+    result = common.current_pins(directory, names)
+    for other in carried:
+        for name in other.SHARED & set(names):
+            body = common.bodies((Path(directory) / result[name]['file']).read_text(), {name})[name][0]
+            result[name]['sha256'] = common.sha256_text(other.strip_body(body, name))
+    return result
+
+
 def print_pins(directory, names):
     directory = Path(directory)
     record = json.loads((directory / 'provenance.json').read_text())
@@ -539,8 +549,8 @@ def print_pins(directory, names):
     for name, stage in STAGE_TYPES.items():
         if names and name not in names:
             continue
-        tables[name] = {'functions': common.current_pins(directory, stage.PINS, frame_end),
-                        'dependencies': common.current_pins(directory, stage.DEPENDENCIES, frame_end)}
+        tables[name] = {'functions': current_pins(directory, stage.PINS, frame_end),
+                        'dependencies': current_pins(directory, stage.DEPENDENCIES, frame_end)}
     print(json.dumps(tables, indent=2))
 
 

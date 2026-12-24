@@ -21,13 +21,9 @@ extern "C" uint32_t vm_read32(uint64_t a) { return uint32_t(vm_read16(a)) << 16 
 static void put16(uint32_t a, uint32_t v) { memory[a] = uint8_t(v >> 8); memory[a + 1] = uint8_t(v); }
 static void put32(uint32_t a, uint32_t v) { put16(a, v >> 16); put16(a + 2, v & 0xFFFF); }
 
-#if defined(MAG_RETAIL_V212)
 constexpr uint32_t first_job = 0x0176A430, wrong_list = 0x01768CF0, list = 0x01768C00;
-#else
-constexpr uint32_t first_job = 0x01F6C560, wrong_list = 0x01E82EF0, list = 0x01E82E00;
-#endif
 constexpr uint32_t last_job = 0x02000000, records = 0x02002000, record_bytes = 688;
-static uint32_t line = 0x155EBE00;  /* the list's cache line, where a 2.12 engine really has it */
+static uint32_t line = 0x155EBE00;  /* the list's cache line, where the engine really has it */
 
 static bool used[4];
 static std::vector<uint32_t> entries;  /* the record each entry names; read when it is picked up */

@@ -1,4 +1,4 @@
-/* The frame-end job free (docs/frame-end-job-free.md).
+/* The frame-end job free of retail 2.12 (docs/frame-end-job-free.md).
  *
  * Once a frame, just before it submits the frame's last job, the engine frees the record of an
  * earlier SPU job of that frame. The free waits for the job, unless the job list the caller names
@@ -21,20 +21,16 @@ namespace {
 
 /* Guest addresses of the job's template, the list the call names and the list the job is in. */
 struct Site { uint32_t job, named_list, own_list; };
-#if defined(MAG_RETAIL_V212)
 constexpr Site site = {0x0176A430, 0x01768CF0, 0x01768C00};
-#else
-constexpr Site site = {0x01F6C560, 0x01E82EF0, 0x01E82E00};
-#endif
 
-/* The engine's structures, as far as the hook reads them (both retail versions). */
+/* The engine's structures, as far as the hook reads them. */
 constexpr uint32_t job_last_record = 0x94, job_list = 0x9C;
 constexpr uint32_t record_owner = 648, record_end = 672, record_list = 676;
 /* The job entries' counters in a list's cache line: entries taken up so far, then per SPU the
  * entry it is working on (or a value above every entry). */
 constexpr uint32_t line_taken = 0x72, line_lanes = 0x74, lanes = 6;
-/* Where the engine keeps its data: records in its image, a list's cache line in a heap (0x155EBE00 on
- * 2.12). From guest_high up the guest has no memory of its own. */
+/* Where the engine keeps its data: records in its image, a list's cache line in a heap (such as
+ * 0x155EBE00). From guest_high up the guest has no memory of its own. */
 constexpr uint32_t guest_low = 0x10000, guest_high = 0x30000000;
 
 /* One log line covers this long, from the first pending job after the line before it. */

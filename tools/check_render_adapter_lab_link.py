@@ -9,7 +9,7 @@ that two of its translation units both define, used to surface only in a full en
 configures tests/fixtures/cmake_render_adapter_lab, which reads the real MagRetailTarget.cmake,
 MagRender.cmake and MagRenderAdapter.cmake and the pinned runtime-v212 checkout, and builds one module
 from every adapter source those list, the native frontend's host bridge, the frame-end job free that
-every engine links and the hooked lifted units.
+every 2.12 engine links and the hooked lifted units.
 References to the runtime, the lifted program and the Rust archive stay unresolved; the link fails
 on a duplicate definition, which a canary target confirms under the same link options.
 

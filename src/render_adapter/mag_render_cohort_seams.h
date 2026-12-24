@@ -21,7 +21,8 @@ struct MagRenderCohortSeams {
     uint64_t join_lr[2];
     uint32_t join_type[2], join_dependency;
     // The list the second join passes instead when the frame-end job free names the job's own list
-    // (docs/frame-end-job-free.md); that hook acts before the join's scope opens.
+    // (docs/frame-end-job-free.md, retail 2.12); that hook acts before the join's scope opens. v1.0 has
+    // no such hook, so its value repeats the dependency.
     uint32_t join_own_list;
     // Barriers of the Regular phase and of the minimap phase, and the identity each passes.
     uint64_t regular_barrier_lr, minimap_barrier_lr[2];
@@ -56,7 +57,7 @@ constexpr MagRenderCohortSeams mag_render_cohort_seams_v1{
     {0xded2c, 0}, {0xd11714, 0},
     0xd11268, 0xd0d0b8, 0xd11438, 0xd0c3a8, 0xd0d1c0,
     {0xd11358, 0xd11368},
-    {0x1f6c740, 0x1f6c560}, 0x1e82ef0, 0x1e82e00,
+    {0x1f6c740, 0x1f6c560}, 0x1e82ef0, 0x1e82ef0,
     0xd0d044, {0xd09a08, 0},
     0x1e0eb14, 0x1e0eb24,
     {0xcfdbb0, 0xcfdcac, 0xcfdda8, 0xcfdea4},

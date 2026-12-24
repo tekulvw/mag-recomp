@@ -1,18 +1,18 @@
 """Exact-image hooks for the frame-end job free (docs/frame-end-job-free.md).
 
-At the end of each frame the engine frees the record of one of its SPU jobs but names a job
-list that job is not in, so the free does not wait for the job. One hook line before that call
+At the end of each frame the retail 2.12 engine frees the record of one of its SPU jobs but
+names a job list that job is not in, so the free does not wait for the job. One hook line before that call
 lets src/mag_frame_end_free.cpp name the job's own list (MAG_FRAME_END_JOB_WAIT=0 leaves the
 call as it was) and count how often the job was still pending; one line after it ends the
 measurement. Lines are only added: removing them restores the generated body.
 
-The render adapter's stages (tools/render_hooks/, tools/v212_render_hooks.py) instrument the same
-function. Either tool may run first and both orders write the same text: each checks its pin on
-the body with the other's exact lines removed, and leaves those lines alone.
+The render adapter's 2.12 stages (tools/v212_render_hooks.py) instrument the same function.
+Either tool may run first and both orders write the same text: each checks its pin on the body with
+the other's exact lines removed, and leaves those lines alone.
 
 SITES pins, per engine executable, the lifter, the SHA-256 of the whole generated function and
-the call's return address. Any other body is refused. Executables without a site (the
-launchers) are left alone.
+the call's return address. Any other body is refused. Executables without a site are left alone:
+the launchers, and the v1.0 engine, whose own code already makes that free wait.
 """
 import hashlib
 from pathlib import Path
@@ -22,11 +22,6 @@ KEY = 'frame_end_free_hooks'
 # What may follow the call inside its line: the end of a render stage's scope around it.
 SCOPE_END = re.compile(r'\n#if [^\n]*\n        }\n#endif\n')
 SITES = {
-    # Retail v1.0 mage_g
-    '0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c': dict(
-        lifter_revision='dfa7073d2e164aec6890866c4951d8dedc28619d', function='00D10EB8',
-        body_sha256='cd0d34d8c0e97c75b1a593e5de556768ecbb9c80cf251da3cdc39718c7be5d5f',
-        return_address='00D11368', callee='00DFD2DC'),
     # Retail 2.12 mage_g
     '705a6ec6a25458b2401b869e75e2904597304e2c06d9534a171a1dcd54aca2b3': dict(
         lifter_revision='e01945ed11bb63989066e0be9e711b4d33621013', function='001B7518',
@@ -51,7 +46,7 @@ def site(elf_hash):
 def review_record(elf_hash):
     pinned = site(elf_hash)
     if pinned is None:
-        raise ValueError('Frame-end job free hooks are pinned to the retail engines')
+        raise ValueError('Frame-end job free hooks are pinned to the retail 2.12 engine')
     return dict(pinned, elf_sha256=elf_hash, tool_sha256=digest(Path(__file__).read_bytes()),
                 meaning='Guarded lines only; removing them restores the original body')
 
@@ -83,9 +78,6 @@ def render_stages(record):
     if 'v212_render_adapter_hooks' in record:
         from tools import v212_render_hooks
         return v212_render_hooks.select(record['v212_render_adapter_hooks']['stages'])
-    if 'render_adapter_hooks' in record:
-        from tools.render_hooks import prepare
-        return prepare.select(record['render_adapter_hooks']['stages'])
     return []
 
 

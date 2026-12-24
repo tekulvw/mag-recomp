@@ -30,8 +30,7 @@ class FrameEndFreeRuntimeTests(unittest.TestCase):
         root = Path(cls.tmp.name)
         (root/'ppu_recomp.h').write_text(HEADER)
         cls.binaries = {}
-        for target, flags in (('v1.0', []), ('v2.12', ['-DMAG_RETAIL_V212=1']),
-                              ('log', ['-DMAG_RETAIL_V212=1', '-DMAG_FRAME_END_LOG_SECONDS=0'])):
+        for target, flags in (('v2.12', []), ('log', ['-DMAG_FRAME_END_LOG_SECONDS=0'])):
             cls.binaries[target] = root/target
             subprocess.run(['c++', '-std=c++17', '-Wall', '-Wextra', '-Werror', *flags, '-I'+str(root),
                             str(ROOT/'src/mag_frame_end_free.cpp'), str(ROOT/'tests/frame_end_free_fixture.cpp'),
@@ -81,19 +80,18 @@ class FrameEndFreeRuntimeTests(unittest.TestCase):
         # A 2.12 engine's list line is at 0x155EBE00. The first version of the hook read nothing from
         # 0x10000000 up, so it never counted; the wait itself worked.
         counted = r'pending at 5 of 5 frame ends in \d+ s \(5 not taken up'
-        for target in ('v1.0', 'v2.12'):
-            for line in ('00010000', '0FFFFF00', '10000000', '155EBE00', '2FFFFF00'):
-                with self.subTest(target=target, line=line):
-                    seen = self.run_model(target, 5, 20, 'line='+line)
-                    self.assertEqual(seen.returncode, 0, seen.stdout)
-                    self.assertRegex(seen.stderr, counted)
-            for line in ('30000000', 'FFFFFF00', '0000FF00', '155EBE02'):
-                with self.subTest(target=target, line=line):
-                    fixed = self.run_model(target, 5, 20, 'line='+line)
-                    self.assertEqual((fixed.returncode, fixed.stdout), (0, 'ran 5 frames, 0 records left\n'))
-                    self.assertEqual(fixed.stderr.count(f'or list line 0x{line}: pending jobs are not counted'), 1)
-                    self.assertNotIn('still pending', fixed.stderr)
-                    self.assertEqual(self.run_model(target, 5, 20, 'line='+line, wait='0').returncode, 1)
+        for line in ('00010000', '0FFFFF00', '10000000', '155EBE00', '2FFFFF00'):
+            with self.subTest(line=line):
+                seen = self.run_model('v2.12', 5, 20, 'line='+line)
+                self.assertEqual(seen.returncode, 0, seen.stdout)
+                self.assertRegex(seen.stderr, counted)
+        for line in ('30000000', 'FFFFFF00', '0000FF00', '155EBE02'):
+            with self.subTest(line=line):
+                fixed = self.run_model('v2.12', 5, 20, 'line='+line)
+                self.assertEqual((fixed.returncode, fixed.stdout), (0, 'ran 5 frames, 0 records left\n'))
+                self.assertEqual(fixed.stderr.count(f'or list line 0x{line}: pending jobs are not counted'), 1)
+                self.assertNotIn('still pending', fixed.stderr)
+                self.assertEqual(self.run_model('v2.12', 5, 20, 'line='+line, wait='0').returncode, 1)
 
     def test_each_log_line_has_its_own_period_and_the_session(self):
         # With a period of no length, every frame end reports the one before it.
@@ -109,16 +107,15 @@ class FrameEndFreeRuntimeTests(unittest.TestCase):
             self.assertLessEqual(float(match[6]), float(match[5]) + 0.01)
 
     def test_a_job_submitted_twice_is_waited_for_twice(self):
-        for target in ('v1.0', 'v2.12'):
-            with self.subTest(target=target):
-                # No SPU took either one up: the last job gets the first record.
-                frozen = self.run_model(target, 50, 20, 'twice', 'no-hook')
-                self.assertEqual((frozen.returncode, frozen.stdout), (1, 'frozen at frame 1\n'), frozen.stderr)
-                # Delay 1: the first is done and only the second is pending. Its record is the one counted.
-                for delay in (20, 1, 0):
-                    fixed = self.run_model(target, 50, delay, 'twice')
-                    self.assertEqual((fixed.returncode, fixed.stdout), (0, 'ran 50 frames, 0 records left\n'), fixed.stderr)
-                    self.assertRegex(fixed.stderr, r'pending at 50 of 50 frame ends in \d+ s \(50 not taken up')
+        # No SPU took either one up: the last job gets the first record.
+        frozen = self.run_model('v2.12', 50, 20, 'twice', 'no-hook')
+        self.assertEqual((frozen.returncode, frozen.stdout), (1, 'frozen at frame 1\n'), frozen.stderr)
+        # Delay 1: the first is done and only the second is pending. Its record is the one counted.
+        for delay in (20, 1, 0):
+            with self.subTest(delay=delay):
+                fixed = self.run_model('v2.12', 50, delay, 'twice')
+                self.assertEqual((fixed.returncode, fixed.stdout), (0, 'ran 50 frames, 0 records left\n'), fixed.stderr)
+                self.assertRegex(fixed.stderr, r'pending at 50 of 50 frame ends in \d+ s \(50 not taken up')
 
     def test_another_call_and_a_frame_without_the_job_are_left_alone(self):
         foreign = self.run_model('v2.12', 3, 0, 'bad-list')
@@ -175,20 +172,18 @@ class FrameEndFreeHookTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             provenance.validate_v212_lift_extensions({hooks.KEY: dict(record, function='00000101')}, self.ELF)
 
-    def test_the_sites_follow_the_pinned_lifters_and_engines(self):
+    def test_the_only_site_is_the_2_12_engine_with_its_pinned_lifter(self):
         framework = json.loads((ROOT/'profiles/framework.json').read_text())['ps3recomp']
-        elfs = {'retail-v1.0': 'lifter-ppu', 'retail-v2.12': 'lifter-ppu-v212'}
         pinned = {elf: site['lifter_revision'] for elf, site in hooks.SITES.items() if elf != self.ELF}
         from tools.targets import get_target
-        from tools.movie_picture_hooks import RETAIL_ELF
-        expected = {RETAIL_ELF: framework[elfs['retail-v1.0']]['commit']}
         engine, = [pair[1] for name, pair in get_target('retail-v2.12').executables.items() if Path(name).stem == 'mage_g']
-        expected[engine] = framework[elfs['retail-v2.12']]['commit']
-        self.assertEqual(pinned, expected)
+        self.assertEqual(pinned, {engine: framework['lifter-ppu-v212']['commit']})
 
-    def test_both_engines_link_the_hook_and_the_docs_name_the_switch(self):
+    def test_only_the_2_12_engine_links_the_hook_and_the_docs_name_the_switch(self):
         cmake = (ROOT/'CMakeLists.txt').read_text()
-        self.assertRegex(cmake, r'if\(MAG_IMAGE STREQUAL "mage_g"\)\n    target_sources\([^)]*src/mag_frame_end_free.cpp\)')
+        self.assertRegex(cmake, r'if\(MAG_IMAGE STREQUAL "mage_g" AND MAG_RETAIL_V212\)\n'
+                                r'    target_sources\([^)]*src/mag_frame_end_free.cpp\)')
+        self.assertEqual(cmake.count('src/mag_frame_end_free.cpp'), 2)  # there, and in that block's receipt line
         self.assertIn('MAG_FRAME_END_JOB_WAIT=0', (ROOT/'docs/frame-end-job-free.md').read_text())
         source = (ROOT/'src/mag_frame_end_free.cpp').read_text()
         for name in re.findall(r'void (mag_\w+)\(', hooks.DECLARATION):

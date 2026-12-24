@@ -41,7 +41,7 @@ add_library(mag_render_adapter_lab MODULE EXCLUDE_FROM_ALL ${RECOMP_SOURCES})
 mag_render_adapter_apply(mag_render_adapter_lab "${MAG_REPO}")
 # mag_enable_render_frontend adds the host bridge with the native frontend.
 target_sources(mag_render_adapter_lab PRIVATE "${MAG_REPO}/src/mag_render_host_bridge.cpp")
-# The engine always links the frame-end job free, which shares the Main phase with the stages.
+# The 2.12 engine always links the frame-end job free, which shares the Main phase with the stages.
 target_sources(mag_render_adapter_lab PRIVATE "${MAG_REPO}/src/mag_frame_end_free.cpp")
 
 # The engine target's own settings (CMakeLists.txt, "The game executable" onwards).

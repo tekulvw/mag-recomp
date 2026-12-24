@@ -28,7 +28,7 @@ COHORT_FIELDS = (
      'producer_sources', 'renderer_arena', 'marker_block', 'marker_camera_stride'))
 # The v1.0 cohort observer's identities as they were before the table existed; they must not change.
 COHORT_V1 = (0x14200, 0x1b25b30, 0xd11834, 0x1b94d70, 0xded2c, 0, 0xd11714, 0, 0xd11268, 0xd0d0b8, 0xd11438,
-             0xd0c3a8, 0xd0d1c0, 0xd11358, 0xd11368, 0x1f6c740, 0x1f6c560, 0x1e82ef0, 0x1e82e00, 0xd0d044, 0xd09a08, 0,
+             0xd0c3a8, 0xd0d1c0, 0xd11358, 0xd11368, 0x1f6c740, 0x1f6c560, 0x1e82ef0, 0x1e82ef0, 0xd0d044, 0xd09a08, 0,
              0x1e0eb14, 0x1e0eb24, 0xcfdbb0, 0xcfdcac, 0xcfdda8, 0xcfdea4, 1, -0x2ab4, 0, 0, 0, 0xcff5a4,
              0x1f6b930, 0x1f6ba00, 0, -0x2af8, 0x4d0, 14, 17, 19, 25, 24, 1, 0x31d0, 0x2bb0, 0x140)
 # Retail 2.12: unqualified identities are 0 and unqualified registers -1, so their checks decline. The
@@ -87,9 +87,10 @@ class FrontendSeams(unittest.TestCase):
         hook = (ROOT / 'src/mag_frame_end_free.cpp').read_text()
         sites = [[int(value, 16) for value in site] for site in
                  re.findall(r'constexpr Site site = \{(\w+), (\w+), (\w+)\};', hook)]
-        expected = [[types['join_type[1]'], types['join_dependency'], types['join_own_list']]
-                    for types in (dict(zip(COHORT_FIELDS, table)) for table in (COHORT_V212, COHORT_V1))]
-        self.assertEqual(sites, expected)
+        v212, v1 = (dict(zip(COHORT_FIELDS, table)) for table in (COHORT_V212, COHORT_V1))
+        self.assertEqual(sites, [[v212['join_type[1]'], v212['join_dependency'], v212['join_own_list']]])
+        # v1.0 has no such hook: its second join accepts only the one list, as its first does.
+        self.assertEqual(v1['join_own_list'], v1['join_dependency'])
 
     def test_no_build_specific_identity_is_shared_between_targets(self):
         for index in (FIELDS.index('engine_toc'), FIELDS.index('helper_return'), FIELDS.index('config_state_slot')):

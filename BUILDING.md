@@ -314,9 +314,9 @@ See [docs/native-edgegeom.md](docs/native-edgegeom.md).
 
 ### Frame-end job free
 
-`tools/lift.py` adds a hook to the engine lift that fixes a freeze in the original game code, for both
-retail targets. It is on by default; `MAG_FRAME_END_JOB_WAIT=0` restores the original call. An engine
-lift made before the hook existed still builds, with a CMake warning. See
+`tools/lift.py` adds a hook to the retail 2.12 engine lift that fixes a freeze in that version's own
+code; v1.0 does not have the fault and gets no hook. It is on by default; `MAG_FRAME_END_JOB_WAIT=0`
+restores the original call. A 2.12 engine lift made before the hook existed still builds, with a CMake warning. See
 [docs/frame-end-job-free.md](docs/frame-end-job-free.md).
 
 ## 7. Run
