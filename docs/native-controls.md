@@ -1796,7 +1796,9 @@ The key for a button (`mag_game_prompts_button_key`), for the face-button pictur
    (`set_layout_sink`). The 16 button channels are, from 0: up, down, left, right, Triangle, Cross,
    Square, Circle, L1, L2, R1, R2, Start, Select, L3, R3. In the first layout R1 is fire, L1 aim, R2
    cycle weapons, L2 cycle equipment, L3 sprint, R3 melee, Cross jump, Circle interact, Square reload
-   and Triangle crouch. Situational actions (2.3) are not part of the map. Until the adapter has read a
+   and Triangle crouch. Situational actions (2.3) are not part of the map. Start, Select and the D-pad
+   are part of it where their keys do something: on every channel once the adapter answers the UI's
+   elements (item 1), otherwise on those the player's own handler watches. Until the adapter has read a
    layout there is no key, since a wrong one is worse than the game's picture.
 3. No such key: the game's text or icon stays.
 

@@ -1076,8 +1076,15 @@ struct MagGameControlsAdapter::State {
         }
         if (layout_sink && contract) {
             std::array<ActionId, 16> layout{};
+            // A system button's key does something on foot only where the adapter presses it: on the
+            // player's own controls, and on the UI's elements when it serves those (12.6).
+            const auto pressed = [&](uint32_t channel, ActionId action) {
+                return mag_input_capture_menu_system_keys() || mag_game_controls_action(action) == nullptr ||
+                       mag_game_controls_action(action)->system_channel < 0 ||
+                       std::any_of(contract->controls.begin(), contract->controls.end(), [&](const auto& c) { return c.channel == channel; });
+            };
             for (const auto& [channel, action] : channel_actions)
-                if (channel < layout.size()) layout[channel] = action;
+                if (channel < layout.size() && pressed(channel, action)) layout[channel] = action;
             if (layout != layout_told) layout_sink(layout), layout_told = layout;
         }
         mag_controls_set_supported_context(true);

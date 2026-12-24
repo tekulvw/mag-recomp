@@ -194,7 +194,9 @@ class GameControlsAdapterTests(unittest.TestCase):
         self.run_scenario('menu-unread-presses')
 
     def test_prompts_learn_the_games_active_button_layout(self):
-        self.run_scenario('layout-report')
+        for binary in (self.binary, self.v212()):
+            with self.subTest(binary=binary.name):
+                self.run_scenario('layout-report', binary)
 
     def test_census_reports_each_handler_description_once(self):
         self.run_scenario('census')

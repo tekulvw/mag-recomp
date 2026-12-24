@@ -2158,12 +2158,29 @@ void layout_report() {
     h.idle_tick();
     require(layouts.size() == 1, "the layout is reported once while it stays the same");
     require(layouts[0][8] == Fire && layouts[0][10] == Jump && layouts[0][15] == Interact, "each channel's action");
-    require(layouts[0][12] == Start && layouts[0][13] != 0 && layouts[0][0] != 0, "system buttons keep their channels");
+    // The system buttons' keys count where something hears them: the UI's elements when the adapter serves
+    // those, otherwise only what the player's own handler watches.
+    const bool elements = mag_input_capture_menu_system_keys();
+    const auto told = [&](uint32_t channel) {
+        for (const auto& control : OwnerControls)
+            if (control.channel == channel) return true;
+        return elements;
+    };
+    for (const uint32_t channel : {0u, 1u, 2u, 3u, 12u, 13u})
+        require((layouts[0][channel] != 0) == told(channel), "a system button is reported as far as the adapter presses it");
     // Another of the game's layouts: Fire and Jump trade buttons.
     h.m.put32(h.m.get32(record_of(Fire) + 4) + 8, 10);
     h.m.put32(h.m.get32(record_of(Jump) + 4) + 8, 8);
     h.idle_tick();
     require(layouts.size() == 2 && layouts[1][8] == Jump && layouts[1][10] == Fire, "a changed layout is reported");
+    // The player's own handler watches the D-pad's up (scope zoom): its key works there on every image.
+    watch(h.m, Handler, 2, 0xF280DD78, 0);
+    h.idle_tick();
+    require(layouts.back()[0] == mag_game_controls_token_action(0xF280DD78) && (layouts.back()[2] != 0) == told(2), "the player's own D-pad control");
+    // Once the adapter serves the UI's elements, all six are reported.
+    mag_input_capture_set_menu_system_keys(1);
+    h.idle_tick();
+    require(layouts.back()[12] == Start && layouts.back()[13] && layouts.back()[2] && layouts.back()[3], "every system button");
 }
 
 // The query API for on-screen prompts: bindings by action and context, the last device used and
