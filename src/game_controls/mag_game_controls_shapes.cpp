@@ -120,7 +120,10 @@ struct MagGamePromptShapes::State {
         return true;
     }
     bool fail(const char* what) {
-        if (failures.fetch_add(1) == 0) std::fprintf(stderr, "[game-prompts] left a movie's button picture unchanged: %s\n", what);
+        // Lab branch only: every change of reason, not just the first.
+        static std::atomic<const char*> told{nullptr};
+        if (failures.fetch_add(1) == 0 || told.load() != what) std::fprintf(stderr, "[game-prompts] left a movie's button picture unchanged: %s\n", what);
+        told.store(what);
         return false;
     }
 

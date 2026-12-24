@@ -106,8 +106,22 @@ void start_icons() {
     rsx_draw_engine_set_texture_override(answer_texture, icons);
     icons_on.store(true, std::memory_order_release);
 }
+// Lab branch only, not for a pull request: what the keys take of the movie renderer's cache, at most every
+// 120 frames and only while keys are drawn or refused.
+void count_shapes(const MagGamePromptShapes& handler) {
+    static unsigned frames = 0;
+    static uint64_t drawn = 0, failed = 0;
+    if (++frames % 120 || (handler.drawn() == drawn && handler.failures() == failed)) return;
+    const auto cache = handler.cache();
+    std::fprintf(stderr, "[game-prompts] movie keys: %llu drawn (+%llu), %llu refused (+%llu), %llu copies, %u KB kept, cache free %u KB (least %u KB)\n",
+                 static_cast<unsigned long long>(handler.drawn()), static_cast<unsigned long long>(handler.drawn() - drawn),
+                 static_cast<unsigned long long>(handler.failures()), static_cast<unsigned long long>(handler.failures() - failed),
+                 static_cast<unsigned long long>(cache.uploads), cache.used >> 10, cache.room >> 10, cache.least_room >> 10);
+    drawn = handler.drawn(), failed = handler.failures();
+}
 // Once per host frame: a change of device, menu or key labels makes the renderer ask again.
 void frame_poll() {
+    if (const auto* handler = active_shapes.load(std::memory_order_acquire)) count_shapes(*handler);
     if (auto* handler = active_shapes.load(std::memory_order_acquire); handler && handler->refresh() && traced())
         std::fprintf(stderr, "[game-prompts] movie button shapes: %s\n", handler->showing_keys() ? "keys" : "the game's");
     if (!icons_on.load(std::memory_order_acquire) || !icons->refresh()) return;
