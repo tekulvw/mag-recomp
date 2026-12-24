@@ -128,12 +128,14 @@ constexpr uint32_t ShapeBounds = 4, ShapePath = 0x28;
 // pixels) and the colour transform (a multiplier and an addend for red, green, blue and alpha).
 constexpr uint32_t ShapeDrawContext = 0, ShapeDrawMatrix = 0x0C, ShapeDrawColour = 0x24;
 // The display context: the render configuration, screen pixels per movie pixel, nonzero while a mask is
-// drawn. The configuration's renderer, its vtable's address and slots, and the bytes left this frame for
-// vertices and indices that are not kept.
+// drawn. The configuration's renderer, its vtable's address and slots, the bytes left in its cache of kept
+// vertices and indices, and the list of what is kept (12.7): begin and end of pairs of the owner's handle
+// and the place in the cache.
 constexpr uint32_t DisplayConfig = 0, DisplayPixelScale = 0x24, DisplayMask = 0x44;
-constexpr uint32_t ConfigRenderer = 0x14, MovieRendererVtable = 0x01A4F718, MovieRendererRoom = 0x2D0;
+constexpr uint32_t ConfigRenderer = 0x14, MovieRendererVtable = 0x01A4F718, MovieRendererCacheRoom = 0x2E8,
+                   MovieRendererKept = 0x2EC;
 constexpr uint32_t RendererSetMatrix = 0x24, RendererSetColour = 0x2C, RendererSetVertices = 0x40,
-                   RendererSetIndices = 0x44, RendererDrawTriangles = 0x4C, RendererFillVertexColour = 0x68;
+                   RendererSetIndices = 0x44, RendererRelease = 0x48, RendererDrawTriangles = 0x4C, RendererFillVertexColour = 0x68;
 }  // namespace mag_guest
 #endif  // MAG_GAME_CONTROLS_LAYOUT_V1_SCALARS
 
