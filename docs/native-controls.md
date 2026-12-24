@@ -1841,7 +1841,18 @@ bytes at every scale and resolution, since it is stored before any triangle is m
 
 The renderer's functions are reached through its table: set the matrix, set the colour transform, set
 vertices (16-bit x and y with an RGBA colour), set 16-bit indices, choose fill by vertex colour, draw
-triangles. Vertices not marked for keeping are copied into a pool of the frame.
+triangles.
+
+**Where the renderer puts vertices.** It has two stores, sized by the game's `ScaleformConfig`. What is
+not marked for keeping goes into a store that is empty again each frame, and which on 2.12 is 1 KB: too
+little for any key. What is marked goes into a cache of 512 KB, which is how the game's own shapes are
+drawn. The caller owns a two-word handle, zero at first, and passes a pair: the handle's address and a
+flag the renderer clears. On the first use the renderer copies the data into the cache, writes itself and
+the entry's number into the handle, and lists the handle with the entry's place; a handle that names it
+is only looked up. The cache fills from its end and never gives back single entries. A release (a
+renderer function: the handle, and 1 for vertices or 2 for indices) marks it for emptying: at the start
+of the next frame the renderer zeroes every listed handle and starts again. When either store is too
+full the renderer takes nothing and the draw does nothing. It never writes past a store.
 
 **Recognition.** A shape is a button's picture when its bounds, its outline's size and the outline's
 SHA-256 are one of the identities in `mag_game_controls_shape_identities.cpp`. Each image has its own
@@ -1872,12 +1883,21 @@ full width, arrow keys a solid arrowhead, and a name too long for its key a shor
 are a mouse with the button filled, wheel steps a mouse with an arrowhead, other mouse buttons a mouse
 with their number.
 
+**Memory.** A key is 3 to 9 KB of triangles, a D-pad 23 KB, so keys use the cache, each picture copied
+once. Because the game's shapes share it, all keys together take at most 128 KB, and none is copied that
+would leave less than 64 KB. A clip that zooms reuses the nearest size already kept until a new size has
+been drawn eight times. Pictures are kept by what they show, so switching devices copies nothing. At most
+64 are kept; one idle for 512 draws is released when its place or its memory is needed. A handle counts
+only while the renderer's own list names it too, and is zeroed otherwise: a renderer made anew would
+trust the old one's handles.
+
 **Failure.** Everything is read and checked, and the triangles written to scratch, before the first call
-into the renderer. If anything is unreadable, the renderer is another class, or less than 4 KB of the
-frame's vertex pool would remain, the game draws its own shape. If the renderer itself fails after that
-first call, the key may be cut short and the game does not draw over it. The first failure is logged
-(`[game-prompts] left a movie's button picture unchanged`) and all are counted at exit. The 32 KB of
-scratch are just below the text ring of 12.4.
+into the renderer. If anything is unreadable, the renderer is another class, the cache has too little
+room, or the renderer takes no copy, the game draws its own shape. If the renderer itself fails after
+that, the key may be cut short and the game does not draw over it. The first failure is logged
+(`[game-prompts] left a movie's button picture unchanged`) and all are counted at exit, with the copies
+made and the least room the cache had. The 32 KB of scratch, the last 2 KB of it for the handles, are
+just below the text ring of 12.4.
 
 **Switching.** Once per host frame the device and the labels are read again; the next draw uses them.
 That step never waits for a picture being drawn. With the prompts off the seam costs a null check, and

@@ -56,6 +56,11 @@ struct MagPromptGuestCall {
     void* user{};
     void (*call)(void* user, uint32_t code, uint32_t toc, std::span<const uint32_t> arguments){};
 };
+// The renderer's cache as the keys drawn last saw it, in bytes.
+struct MagPromptShapeCache {
+    uint64_t uploads = 0;                                  // copies of pictures into the cache
+    uint32_t used = 0, room = 0, least_room = UINT32_MAX;  // by keys at the last copy; free now; free at the least
+};
 
 class MagGamePromptShapes {
     struct State;
@@ -77,5 +82,6 @@ public:
     // the renderer has been called counts as drawn: the game must not draw over it. Any thread.
     bool draw(uint32_t shape, uint32_t parameters, const MagPromptGuestCall&) noexcept;
     uint64_t drawn() const noexcept;     // key pictures drawn
+    MagPromptShapeCache cache() const noexcept;
     uint64_t failures() const noexcept;  // recognised shapes left to the game after an error
 };

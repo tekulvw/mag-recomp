@@ -46,14 +46,41 @@ void put32(std::vector<uint8_t>& out, uint32_t v) { put16(out, uint16_t(v >> 16)
 constexpr size_t PathLimit = 512;
 // The formats the movie renderer takes: 16-bit position with a colour, and 16-bit indices.
 constexpr uint32_t VertexPositionColour = 3, VertexBytes = 8, Index16 = 1;
-// Room the game's own drawing keeps in the frame's vertex pool.
-constexpr uint32_t RoomReserve = 0x1000;
+// What a key takes of the renderer's cache for kept vertices, which the game's own shapes share (12.7): all
+// keys together at most KeptLimit, and none that would leave less than CacheReserve.
+constexpr uint32_t KeptLimit = 0x20000, CacheReserve = 0x10000;
+// A kept picture's words in the scratch: the renderer's handles for its vertices and its indices (the renderer
+// they are kept by and their number in its list, two words each), and for each the pair that hands it to
+// the renderer (the handle's address, and a flag the renderer clears).
+constexpr uint32_t Slots = 64, SlotBytes = 32, SlotsAt = MagGamePromptShapes::ScratchSize - Slots * SlotBytes;
+constexpr uint32_t KeptVertices = 1, KeptIndices = 2;
+// A picture is redrawn for another size on screen once it was asked for this often; until then the nearest
+// one kept is drawn, so a clip that zooms does not fill the cache with every size it passes.
+constexpr unsigned Settled = 8;
+// Draws after which a kept picture may give up its place for another.
+constexpr uint64_t Idle = 512;
+constexpr uint32_t kept_size(uint32_t bytes) { return (bytes + 15) & ~15u; }
 
 // Key art in the renderer's vertex format, and the twips one of its units is.
 struct Picture {
     std::vector<uint8_t> bytes;  // vertices, then indices
     uint32_t vertices = 0, indices = 0;
     float unit = 0;
+    uint32_t vertex_bytes() const { return vertices * VertexBytes; }
+    uint32_t index_bytes() const { return indices * 2; }
+};
+// What a picture shows: its lettering, whether it is a D-pad or covers what is behind it, and its size.
+struct Subject {
+    MagPromptShapeLabels labels;
+    bool pad = false, cover = false;
+    std::array<int, 2> size{};
+    auto operator<=>(const Subject&) const = default;
+};
+struct Kept {
+    Subject subject;
+    int step = 0;  // of the edge width
+    Picture picture;
+    uint64_t used = 0;
 };
 Picture encode(const MagPromptMesh& mesh, float extent) {
     Picture picture;
@@ -79,8 +106,11 @@ struct MagGamePromptShapes::State {
     std::vector<MagPromptShapeRect> bounds;  // the distinct bounds of the identities
     std::mutex lock;                         // everything below, the scratch and the guest calls
     std::vector<std::optional<MagPromptShapeLabels>> labels;
-    std::map<std::pair<size_t, int>, Picture> pictures;  // by identity and edge width, for `labels`
-    std::atomic<uint64_t> drawn{0}, failures{0};
+    std::array<std::optional<Kept>, Slots> kept;
+    std::map<std::pair<Subject, int>, unsigned> asked;  // sizes on screen not drawn yet
+    uint64_t turn = 0;
+    std::atomic<uint64_t> drawn{0}, failures{0}, uploads{0};
+    std::atomic<uint32_t> cache_room{0}, least_cache_room{UINT32_MAX}, cache_used{0};
 
     bool read(uint32_t address, void* out, size_t size) const { return memory.read && memory.read(memory.user, address, out, size); }
     bool word(uint32_t address, uint32_t& value) const {
@@ -113,18 +143,68 @@ struct MagGamePromptShapes::State {
         return nullptr;
     }
 
-    const Picture& picture(size_t index, const MagPromptShapeIdentity& shape, float width, float height, float fringe) {
-        // Edge widths in quarter powers of two: a movie that animates a scale does not build art each frame.
-        const int step = int(std::lround(std::log2(fringe) * 4));
-        if (pictures.size() > 256) pictures.clear();
-        auto [entry, made] = pictures.try_emplace({index, step});
-        if (made) {
-            const MagPromptArtBox box{width, height, std::exp2(float(step) / 4), shape.role == MagPromptShapeRole::Cover};
-            const auto& text = *labels[index];
-            const bool pad = shape.role == MagPromptShapeRole::Pad;
-            entry->second = encode(pad ? mag_prompt_art_pad(text, box) : mag_prompt_art_key(text[0], box), std::max(width, height));
+    // ---- Pictures the renderer keeps ----
+    struct Entry { uint32_t code = 0, toc = 0; };
+    static void call(const MagPromptGuestCall& guest, Entry entry, std::initializer_list<uint32_t> arguments) {
+        guest.call(guest.user, entry.code, entry.toc, std::span(arguments.begin(), arguments.size()));
+    }
+    uint32_t handle(size_t slot, uint32_t kind) const { return scratch + SlotsAt + uint32_t(slot) * SlotBytes + (kind == KeptIndices ? 8 : 0); }
+    static uint32_t pair_of(uint32_t handle) { return handle + 16; }
+    // Whether this renderer keeps the handle's data now. The renderer's own list must say so as well: one that
+    // was made anew at the same address doesn't know the handles of the one before.
+    bool keeps(uint32_t renderer, uint32_t handle) const {
+        uint32_t owner = 0, number = 0, begin = 0, end = 0, listed = 0;
+        return word(handle, owner) && owner == renderer && word(handle + 4, number) &&
+               word(renderer + mag_guest::MovieRendererKept, begin) && word(renderer + mag_guest::MovieRendererKept + 4, end) &&
+               end >= begin && number < (end - begin) / 8 && word(begin + 8 * number, listed) && listed == handle;
+    }
+    bool clear_slot(size_t slot) const {
+        std::vector<uint8_t> words;
+        for (const uint32_t value : {0u, 0u, 0u, 0u, handle(slot, KeptVertices), 0u, handle(slot, KeptIndices), 0u}) put32(words, value);
+        return memory.write && memory.write(memory.user, handle(slot, KeptVertices), words.data(), words.size());
+    }
+    uint32_t kept_bytes(uint32_t renderer, size_t slot) const {
+        const Picture& p = kept[slot]->picture;
+        return (keeps(renderer, handle(slot, KeptVertices)) ? kept_size(p.vertex_bytes()) : 0) +
+               (keeps(renderer, handle(slot, KeptIndices)) ? kept_size(p.index_bytes()) : 0);
+    }
+    // Gives a picture's place up. The renderer empties its cache at its next frame, and what is still drawn
+    // is copied again; what was drawn already this frame stays valid.
+    bool give_up(size_t slot, uint32_t renderer, Entry release, const MagPromptGuestCall& guest) {
+        for (const uint32_t kind : {KeptVertices, KeptIndices})
+            if (keeps(renderer, handle(slot, kind))) call(guest, release, {renderer, handle(slot, kind), kind});
+        kept[slot].reset();
+        return clear_slot(slot);
+    }
+    // The place of the picture idle the longest, if any has been idle.
+    std::optional<size_t> idle() const {
+        std::optional<size_t> oldest;
+        for (size_t i = 0; i < Slots; ++i)
+            if (kept[i] && kept[i]->used + Idle < turn && (!oldest || kept[i]->used < kept[*oldest]->used)) oldest = i;
+        return oldest;
+    }
+    std::optional<size_t> picture(const Subject& subject, float width, float height, float fringe, uint32_t renderer, Entry release,
+                                  const MagPromptGuestCall& guest) {
+        // Edge widths in quarter powers of two, and none so wide that a small key is all edge.
+        const int step = int(std::lround(std::log2(std::min(fringe, std::min(width, height) / 12)) * 4));
+        std::optional<size_t> nearest;
+        for (size_t i = 0; i < Slots; ++i)
+            if (kept[i] && kept[i]->subject == subject && (!nearest || std::abs(kept[i]->step - step) < std::abs(kept[*nearest]->step - step))) nearest = i;
+        if (nearest && kept[*nearest]->step != step) {
+            if (asked.size() > 256) asked.clear();
+            if (++asked[{subject, step}] >= Settled) nearest.reset();
         }
-        return entry->second;
+        if (!nearest) {
+            const auto free = std::find(kept.begin(), kept.end(), std::nullopt);
+            nearest = free != kept.end() ? std::optional(size_t(free - kept.begin())) : idle();
+            if (!nearest || !(kept[*nearest] ? give_up(*nearest, renderer, release, guest) : clear_slot(*nearest))) return std::nullopt;
+            asked.erase({subject, step});
+            const MagPromptArtBox box{width, height, std::exp2(float(step) / 4), subject.cover};
+            kept[*nearest] = Kept{subject, step, encode(subject.pad ? mag_prompt_art_pad(subject.labels, box) : mag_prompt_art_key(subject.labels[0], box),
+                                                        std::max(width, height))};
+        }
+        kept[*nearest]->used = turn;
+        return nearest;
     }
 
     bool draw(uint32_t shape, uint32_t parameters, const MagPromptGuestCall& guest) {
@@ -155,13 +235,13 @@ struct MagGamePromptShapes::State {
             return fail("display context unreadable");
         if (mask) return false;  // the shape cuts other pictures out: that is no button
         if (identity->role == MagPromptShapeRole::Beside) return true;
-        if (!word(config + ConfigRenderer, renderer) || !word(renderer, vtable) || !word(renderer + MovieRendererRoom, room))
+        if (!word(config + ConfigRenderer, renderer) || !word(renderer, vtable) || !word(renderer + MovieRendererCacheRoom, room))
             return fail("renderer unreadable");
         if (vtable != MovieRendererVtable) return fail("another renderer");
-        struct Entry { uint32_t code = 0, toc = 0; } set_matrix, set_colour, set_vertices, set_indices, triangles, fill;
+        Entry set_matrix, set_colour, set_vertices, set_indices, triangles, fill, release;
         for (const auto& [slot, entry] : {std::pair{RendererSetMatrix, &set_matrix}, {RendererSetColour, &set_colour},
                                           {RendererSetVertices, &set_vertices}, {RendererSetIndices, &set_indices},
-                                          {RendererDrawTriangles, &triangles}, {RendererFillVertexColour, &fill}}) {
+                                          {RendererDrawTriangles, &triangles}, {RendererFillVertexColour, &fill}, {RendererRelease, &release}}) {
             uint32_t descriptor = 0;
             if (!word(vtable + slot, descriptor) || !word(descriptor, entry->code) || !word(descriptor + 4, entry->toc) || !entry->code)
                 return fail("renderer functions unreadable");
@@ -177,34 +257,64 @@ struct MagGamePromptShapes::State {
             const float more = 0.03f * std::min(width, height);
             x0 -= more, y0 -= more, width += 2 * more, height += 2 * more;
         }
-        const Picture& art = picture(index, *identity, width, height, 1 / scale);
-        if (!art.vertices || 24 + art.bytes.size() > ScratchSize) return fail("picture too large");
-        if (room < art.bytes.size() + 2 * 16 + RoomReserve) return fail("the frame's vertex pool is nearly full");
+        ++turn;
+        const bool pad = identity->role == MagPromptShapeRole::Pad;
+        MagPromptShapeLabels text = *labels[index];
+        if (!pad) std::fill(text.begin() + 1, text.end(), std::string());
+        const Subject subject{std::move(text), pad, identity->role == MagPromptShapeRole::Cover, {area[2] - area[0], area[3] - area[1]}};
+        const auto slot = picture(subject, width, height, 1 / scale, renderer, release, guest);
+        if (!slot) return fail("no place for another key");
+        const Picture& art = kept[*slot]->picture;
+        const uint32_t vertices = scratch + 24, indices = vertices + art.vertex_bytes();
+        const uint32_t vertex_handle = handle(*slot, KeptVertices), index_handle = handle(*slot, KeptIndices);
+        if (!art.vertices || 24 + art.bytes.size() > SlotsAt) return fail("picture too large");
+        // Make sure of the room before anything is copied: the cache is the game's too.
+        const uint32_t missing = (keeps(renderer, vertex_handle) ? 0 : kept_size(art.vertex_bytes())) +
+                                 (keeps(renderer, index_handle) ? 0 : kept_size(art.index_bytes()));
+        cache_room.store(room, std::memory_order_relaxed);
+        if (room < least_cache_room.load(std::memory_order_relaxed)) least_cache_room.store(room, std::memory_order_relaxed);
+        if (missing) {
+            if (room < missing + CacheReserve) return fail("the movie renderer's cache is nearly full");
+            uint32_t used = missing;
+            for (size_t i = 0; i < Slots; ++i) if (kept[i]) used += kept_bytes(renderer, i);
+            while (used > KeptLimit) {
+                const auto old = idle();
+                if (!old) return fail("too many keys at once");
+                used -= kept_bytes(renderer, *old);
+                if (!give_up(*old, renderer, release, guest)) return fail("scratch unwritable");
+            }
+            cache_used.store(used, std::memory_order_relaxed);
+            // The renderer believes a handle that names it. One it doesn't keep starts empty.
+            constexpr uint8_t none[8]{};
+            for (const uint32_t handle : {vertex_handle, index_handle})
+                if (!keeps(renderer, handle) && !(memory.write && memory.write(memory.user, handle, none, sizeof none))) return fail("scratch unwritable");
+        }
         // Lettering reads left to right and upright even where the movie mirrors the shape.
         const float ux = m[0] < 0 ? -art.unit : art.unit, uy = m[4] < 0 ? -art.unit : art.unit;
         const float ox = m[0] < 0 ? x0 + width : x0, oy = m[4] < 0 ? y0 + height : y0;
         const float place[6] = {m[0] * ux, m[1] * uy, m[0] * ox + m[1] * oy + m[2], m[3] * ux, m[4] * uy, m[3] * ox + m[4] * oy + m[5]};
         std::vector<uint8_t> bytes;
-        bytes.reserve(24 + art.bytes.size());
+        bytes.reserve(24 + (missing ? art.bytes.size() : 0));
         for (const float value : place) put32(bytes, std::bit_cast<uint32_t>(value));
-        bytes.insert(bytes.end(), art.bytes.begin(), art.bytes.end());
+        if (missing) bytes.insert(bytes.end(), art.bytes.begin(), art.bytes.end());
         if (!memory.write || !memory.write(memory.user, scratch, bytes.data(), bytes.size())) return fail("scratch unwritable");
 
-        const uint32_t vertices = scratch + 24, indices = vertices + art.vertices * VertexBytes;
-        const auto call = [&](Entry entry, std::initializer_list<uint32_t> arguments) {
-            guest.call(guest.user, entry.code, entry.toc, std::span(arguments.begin(), arguments.size()));
-        };
         // From the first call on the shape is ours: the renderer's state has changed, and part of the key may
-        // be drawn.
+        // be drawn. Only a renderer that didn't take the vertices has done nothing yet.
         try {
-            call(set_matrix, {renderer, scratch});
-            call(set_colour, {renderer, parameters + ShapeDrawColour});
-            call(set_vertices, {renderer, vertices, art.vertices, VertexPositionColour, 0});
-            call(set_indices, {renderer, indices, art.indices, Index16, 0});
-            call(fill, {renderer, 0, 0, 0, 0});
-            call(triangles, {renderer, 0, 0, art.vertices, 0, art.indices / 3});
-            call(set_vertices, {renderer, 0, 0, 0, 0});
-            call(set_indices, {renderer, 0, 0, 0, 0});
+            call(guest, set_vertices, {renderer, vertices, art.vertices, VertexPositionColour, pair_of(vertex_handle)});
+            call(guest, set_indices, {renderer, indices, art.indices, Index16, pair_of(index_handle)});
+            const bool taken = keeps(renderer, vertex_handle) && keeps(renderer, index_handle);
+            if (taken) {
+                if (missing) uploads.fetch_add(1, std::memory_order_relaxed);
+                call(guest, set_matrix, {renderer, scratch});
+                call(guest, set_colour, {renderer, parameters + ShapeDrawColour});
+                call(guest, fill, {renderer, 0, 0, 0, 0});
+                call(guest, triangles, {renderer, 0, 0, art.vertices, 0, art.indices / 3});
+            }
+            call(guest, set_vertices, {renderer, 0, 0, 0, 0});
+            call(guest, set_indices, {renderer, 0, 0, 0, 0});
+            if (!taken) return fail("the renderer kept no copy");
         } catch (...) {
             if (failures.fetch_add(1) == 0) std::fprintf(stderr, "[game-prompts] a button's key was cut short: the renderer failed\n");
             return true;
@@ -244,7 +354,6 @@ bool MagGamePromptShapes::refresh() {
     const bool any = std::any_of(labels.begin(), labels.end(), [](const auto& l) { return l.has_value(); });
     if (any == keys_.load(std::memory_order_relaxed) && labels == state_->labels) return false;
     state_->labels = std::move(labels);
-    state_->pictures.clear();
     keys_.store(any, std::memory_order_release);
     return true;
 }
@@ -259,3 +368,6 @@ bool MagGamePromptShapes::draw(uint32_t shape, uint32_t parameters, const MagPro
 }
 uint64_t MagGamePromptShapes::drawn() const noexcept { return state_->drawn.load(); }
 uint64_t MagGamePromptShapes::failures() const noexcept { return state_->failures.load(); }
+MagPromptShapeCache MagGamePromptShapes::cache() const noexcept {
+    return {state_->uploads.load(), state_->cache_used.load(), state_->cache_room.load(), state_->least_cache_room.load()};
+}

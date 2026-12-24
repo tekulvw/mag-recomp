@@ -45,6 +45,9 @@ class GameControlsShapesTests(unittest.TestCase):
     def test_any_failure_leaves_the_shape_to_the_game(self):
         self.run_case('failures')
 
+    def test_keys_are_kept_in_the_renderers_cache_within_their_share(self):
+        self.run_case('cache')
+
     def test_labels_are_the_keys_that_work_in_each_context(self):
         self.run_case('labels')
 
