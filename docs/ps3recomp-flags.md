@@ -11,7 +11,7 @@ it reads at run time and CMake options it reads at configure time. This page lis
 mag-recomp sets, with the value, the platforms, the file that sets it, the reason and how to turn
 it off for a comparison. It applies to the runtime pinned in
 [`profiles/framework.json`](../profiles/framework.json) (`mag-recomp/runtime-2026.11.27-depthsnap`, `e01945ed`);
-retail 2.12 builds use the `runtime-v212` source commit (`f4afd6b5`, [v212-reviewed-runtime.md](v212-reviewed-runtime.md)).
+retail 2.12 builds use the `runtime-v212` source commit (`ade2cfec`, [v212-reviewed-runtime.md](v212-reviewed-runtime.md)).
 
 `tools/check_ps3recomp_flags.py` extracts the switches from the sources and fails when this page
 is missing one, lists one nothing sets any more, or gives a value or file the sources no longer
@@ -199,7 +199,7 @@ and v1.0 builds are not measured and keep the runtime defaults. `LWMUTEX_FAST=0`
 
 ### Retail 2.12 A/B switches mag-recomp does not set
 
-The `runtime-v212` pin (`f4afd6b5`) adds opt-in runtime switches for pricing two retail 2.12
+The `runtime-v212` pin (`ade2cfec`) adds opt-in runtime switches for pricing two retail 2.12
 costs: the semaphore wait `GCM_SEMA_ACQUIRE=1` adds, and the SPU Edge MLAA jobs it waits for
 (fork [#213](https://github.com/tekulvw/ps3recomp/pull/213) and
 [#214](https://github.com/tekulvw/ps3recomp/pull/214)), and two audio switches for the
@@ -217,6 +217,12 @@ Fork [#233](https://github.com/tekulvw/ps3recomp/pull/233) adds `PS3RECOMP_VK_OR
 version-2 queue-order API with arrival reservations. It is a safety bound for a host that holds the
 queue, not a performance switch; mag-recomp sets neither, and with neither the holds are untimed as
 before.
+
+Fork [#236](https://github.com/tekulvw/ps3recomp/pull/236) makes small texture writes, such as a new
+letter in a glyph cache, show in the picture they are made for. It is on by default in the pin.
+`PS3RECOMP_ENG_TEXHASH_PARTIAL=0` restores the old check, which could be seven presents late, and
+`PS3RECOMP_ENG_TEXHASH_FULL=1` reads every cached texture in full every frame. `RSX_TEXCACHE_STATS=1`
+prints what is read. mag-recomp sets none of them. The v1.0 `runtime` pin does not include the fix.
 
 The same pin also takes the runtime hot-path fixes of fork
 [#215](https://github.com/tekulvw/ps3recomp/pull/215): the out-of-line PPU read of an SPU-reserved
