@@ -84,10 +84,26 @@ struct Memory {
 
 // ---- The synthetic world (section 2) ---------------------------------------------------------
 
+#if defined(MAG_RETAIL_V212)
+// The same world by the retail 2.12 table (2.4), for the scenarios that need no UI route.
+constexpr uint32_t ObjectManager = 0x01784290, PoolPointer = 0x01680370, InputManager = 0x01789360,
+                   UiManager = 0x10A00000, UiHandler = UiManager + 0x28, Pause = 0x0171F110, Processing = 0x01705F20;
+constexpr uint32_t BaseVtable = 0x0154A5B0, ActorVtable = 0x01560CB0, ControllerVtable = 0x01560948,
+                   LogicVtable = 0x01560B30, BasicStateVtable = 0x01563D68, CameraVtable = 0x01559B38;
+constexpr uint32_t UiHandlerVtable = 0x0154B758, UiUpdateDescriptor = 0x015AD828, UiUpdateEntry = 0x00CDE9F4,
+                   BaseUpdateEntry = 0x00325268, SharedToc = 0x015FC994;
+constexpr uint32_t UpdateSlot = 0x0C, ChannelValues = 0x7F0, RemoteFlag = 0x6B8, PausedField = 0xBD0,
+                   ProcessedHandler = 0x368, CameraTargetField = 0x2A0, AssistRecord = 0x200;
+#else
 constexpr uint32_t ObjectManager = 0x01FB3D90, PoolPointer = 0x01D39078, InputManager = 0x01FB8E60,
                    UiManager = 0x01FB82C0, UiHandler = UiManager + 0x28, Pause = 0x01DC8100, Processing = 0x01DB3B18;
 constexpr uint32_t BaseVtable = 0x01A57350, ActorVtable = 0x01A48888, ControllerVtable = 0x01A6AC30,
                    LogicVtable = 0x01A6AE18, BasicStateVtable = 0x01A6DD28, CameraVtable = 0x01A644E0;
+constexpr uint32_t UiHandlerVtable = 0x01A4EAB8, UiUpdateDescriptor = 0x01AE1868, UiUpdateEntry = 0x00F15B14,
+                   BaseUpdateEntry = 0x003A2C84, SharedToc = 0x01B35B20;
+constexpr uint32_t UpdateSlot = 8, ChannelValues = 0x7E0, RemoteFlag = 0x6B4, PausedField = 0x9C0,
+                   ProcessedHandler = 0x2F0, CameraTargetField = 0x22C, AssistRecord = 0x1A0;
+#endif
 constexpr uint32_t Index = 3, Generation = 7, Handle = Index << 16 | Generation;
 constexpr uint32_t Pool = 0x10000000, Actor = 0x10001000, Controller = 0x10002000, Handler = Controller + 12,
                    Logic = 0x10003000, State = 0x10004000, BaseDescriptor = 0x10005000, Registered = 0x10006000,
@@ -152,9 +168,9 @@ void build_world(Memory& m) {
     m.put32(State + 4, Actor);
     m.put8(State + 0x10, 1);
     // Base handler vtable and its update descriptor.
-    m.put32(BaseVtable + 8, BaseDescriptor);
-    m.put32(BaseDescriptor, 0x003A2C84);
-    m.put32(BaseDescriptor + 4, 0x01B35B20);
+    m.put32(BaseVtable + UpdateSlot, BaseDescriptor);
+    m.put32(BaseDescriptor, BaseUpdateEntry);
+    m.put32(BaseDescriptor + 4, SharedToc);
     // The owner's handler with its watched controls.
     handler_base(m, Handler, BaseVtable, true);
     m.putf(Tuning + 4, 0);
@@ -179,24 +195,28 @@ void build_world(Memory& m) {
     m.put32(Registered + 8, UiHandler);
     m.put32(Registered + 0x18, Handler);
     m.link(InputManager + 0x2C, {Registered, Registered + 0x10});
-    m.map(InputManager + 0x7E0, 0x80);
+    m.map(InputManager + ChannelValues, 0x80);
     // UI manager: its embedded handler and an empty package vector.
-    handler_base(m, UiHandler, 0x01A4EAB8, true);
-    m.put32(0x01A4EAB8 + 8, 0x01AE1868);
-    m.put32(0x01AE1868, 0x00F15B14);
-    m.put32(0x01AE1868 + 4, 0x01B35B20);
+    handler_base(m, UiHandler, UiHandlerVtable, true);
+    m.put32(UiHandlerVtable + UpdateSlot, UiUpdateDescriptor);
+    m.put32(UiUpdateDescriptor, UiUpdateEntry);
+    m.put32(UiUpdateDescriptor + 4, SharedToc);
     m.put32(UiManager + 0x88, 0);
     m.put32(UiManager + 0x8C, 0);
-    m.map(Pause + 0x9C0, 4);
-    m.map(Processing + 0x2F0, 8);
+    m.map(Pause + PausedField, 4);
+    m.map(Processing + ProcessedHandler, 8);
     m.map(Pad, 0x84);
     // Cameras with clean assist records: one following the player, one following another actor.
     for (uint32_t camera : {Camera, OtherCamera}) {
-        m.map(camera, 0x230);
+        m.map(camera, CameraTargetField + 4);
         m.put32(camera, CameraVtable);
-        m.put32(camera + 0x22C, camera == Camera ? Actor : OtherActor);
-        m.putf(camera + 0x1A0 + 8, 1.0f);
-        m.putf(camera + 0x1A0 + 0x3C, 1.0f);
+        m.put32(camera + CameraTargetField, camera == Camera ? Actor : OtherActor);
+        m.putf(camera + AssistRecord + 8, 1.0f);
+        m.putf(camera + AssistRecord + 0x3C, 1.0f);
+#if defined(MAG_RETAIL_V212)
+        m.putf(camera + AssistRecord + 0x0C, 1.0f);
+        m.putf(camera + AssistRecord + 0x10, 1.0f);
+#endif
     }
     m.map(Outputs, 8);
     m.putf(Outputs, 5.0f);
@@ -325,7 +345,7 @@ void owner_resolution() {
     });
     check("bad controller back pointer accepted", false, [](Memory& m) { m.put32(Controller + 4, Logic); });
     check("bad logic back pointer accepted", false, [](Memory& m) { m.put32(Logic + 4, Controller); });
-    check("remote actor accepted", false, [](Memory& m) { m.put32(Actor + 0x6B4, 1); });
+    check("remote actor accepted", false, [](Memory& m) { m.put32(Actor + RemoteFlag, 1); });
     check("stale generation accepted", false, [](Memory& m) { m.put32(Actor + 4, Handle + 1); });
     check("nonzero slot accepted", false, [](Memory& m) { m.put32(Handler + 0x3C, 1); });
     check("disabled handler accepted", false, [](Memory& m) { m.put8(Handler + 0x40, 0); });
@@ -751,8 +771,52 @@ void mouse_look_bounds() {
     h.end_tick();
 }
 
+// The aim-assist seams as the game reaches them: r3 the record or the camera, r4 the actor or the camera.
+struct Assist {
+    Harness& h;
+    bool eligibility(uint32_t camera = Camera) {
+        h.cpu.gpr[3] = camera + AssistRecord;
+        h.cpu.gpr[4] = camera == OtherCamera ? OtherActor : Actor;
+        const bool answered = h.fire(Hook::AssistEligibility);
+        require(h.cpu.gpr[3] == (answered ? 0 : camera + AssistRecord), "eligibility result register");
+        return answered;
+    }
+    bool adhesion(uint32_t camera = Camera) {
+        h.m.putf(Outputs, 5.0f);
+        h.m.putf(Outputs + 4, 5.0f);
+        h.cpu.gpr[3] = camera + AssistRecord;
+        h.cpu.gpr[4] = camera == OtherCamera ? OtherActor : Actor;
+        h.cpu.gpr[6] = Outputs;
+        h.cpu.gpr[7] = Outputs + 4;
+        const bool answered = h.fire(Hook::AssistAdhesion);
+        require(h.cpu.gpr[3] == (answered ? 0 : camera + AssistRecord), "adhesion result register");
+        const float expected = answered ? 0.0f : 5.0f;
+        require(h.m.getf(Outputs) == expected && h.m.getf(Outputs + 4) == expected, "adhesion outputs");
+        return answered;
+    }
+    double friction(Hook event, uint32_t camera = Camera) {
+        h.cpu.gpr[3] = camera;
+        h.cpu.fpr[1] = 0.3;
+        h.fire(event);
+        return h.cpu.fpr[1];
+    }
+    void cleanup(uint32_t camera = Camera) {
+        h.cpu.gpr[3] = camera + AssistRecord;
+        h.cpu.gpr[4] = camera;
+        h.fire(Hook::AssistCleanupEnter);
+        h.fire(Hook::AssistCleanupExit);
+    }
+    void all(bool denied, uint32_t camera, const char* why) {
+        const double scale = denied ? 1.0 : 0.3;
+        if (eligibility(camera) != denied || adhesion(camera) != denied ||
+            friction(Hook::AssistFrictionYaw, camera) != scale || friction(Hook::AssistFrictionPitch, camera) != scale)
+            throw std::runtime_error(why);
+    }
+};
+
 void aim_assist() {
     Harness h;
+    Assist a{h};
     h.idle_tick();
     mag_controls_push_event({{InputSource::Keyboard, 44}, true, time_ns()});
     h.begin_tick();
@@ -760,27 +824,12 @@ void aim_assist() {
     require(h.recognize(Jump), "Jump not recognized");
     h.end_poll();
     h.enter_actor();
-    const auto eligibility = [&](uint32_t camera) {
-        h.cpu.gpr[3] = camera + 0x1A0;
-        h.cpu.gpr[4] = camera == Camera ? Actor : OtherActor;
-        return h.fire(Hook::AssistEligibility);
-    };
-    require(eligibility(Camera) && h.cpu.gpr[3] == 0, "KBM use left assist eligible");
-    require(!eligibility(OtherCamera) && h.cpu.gpr[3] == OtherCamera + 0x1A0, "foreign camera denied");
-    h.cpu.gpr[3] = Camera + 0x1A0;
-    h.cpu.gpr[4] = Actor;
-    h.cpu.gpr[6] = Outputs;
-    h.cpu.gpr[7] = Outputs + 4;
-    require(h.fire(Hook::AssistAdhesion) && h.cpu.gpr[3] == 0, "adhesion not denied");
-    require(h.m.getf(Outputs) == 0.0f && h.m.getf(Outputs + 4) == 0.0f, "adhesion outputs not cleared");
-    h.cpu.gpr[3] = Camera;
-    h.cpu.fpr[1] = 0.3;
-    h.fire(Hook::AssistFrictionYaw);
-    require(h.cpu.fpr[1] == 1.0, "friction not neutralised");
-    h.cpu.gpr[3] = OtherCamera;
-    h.cpu.fpr[1] = 0.3;
-    h.fire(Hook::AssistFrictionPitch);
-    require(h.cpu.fpr[1] == 0.3, "foreign camera friction changed");
+    a.all(true, Camera, "KBM use left assist on");
+    a.all(false, OtherCamera, "a foreign camera was denied");
+    // Another actor's query against the player's own record is not the player's either.
+    h.cpu.gpr[3] = Camera + AssistRecord;
+    h.cpu.gpr[4] = OtherActor;
+    require(!h.fire(Hook::AssistEligibility), "another actor's query was denied");
     h.end_tick();
 
     // Controller mode allows assist again, but the remembered denial lasts until a clean cleanup.
@@ -793,20 +842,83 @@ void aim_assist() {
     h.end_poll();
     h.enter_actor();
     require(mag_controls_assist_allowed(mag_controls_current_policy()), "controller mode denies assist");
-    require(eligibility(Camera), "remembered denial dropped before cleanup");
-    h.m.putf(Camera + 0x1A0 + 8, 0.5f);  // Assist motion still in progress.
-    h.cpu.gpr[3] = Camera + 0x1A0;
-    h.cpu.gpr[4] = Camera;
-    h.fire(Hook::AssistCleanupEnter);
-    h.fire(Hook::AssistCleanupExit);
-    require(eligibility(Camera), "unclean cleanup cleared the denial");
-    h.m.putf(Camera + 0x1A0 + 8, 1.0f);
-    h.cpu.gpr[3] = Camera + 0x1A0;
-    h.cpu.gpr[4] = Camera;
-    h.fire(Hook::AssistCleanupEnter);
-    h.fire(Hook::AssistCleanupExit);
-    require(!eligibility(Camera), "clean cleanup kept the denial");
+    a.all(true, Camera, "remembered denial dropped before cleanup");
+    // Every field the game's own reset writes keeps the denial while it holds assist motion.
+    std::vector<std::pair<uint32_t, float>> fields = {{0, 0}, {4, 0}, {8, 1}, {0x30, 0}, {0x34, 0}, {0x38, 0}, {0x3C, 1}};
+#if defined(MAG_RETAIL_V212)
+    fields.insert(fields.end(), {{0x0C, 1}, {0x10, 1}, {0x40, 0}, {0x44, 0}});
+#endif
+    for (const auto& [offset, clean] : fields) {
+        h.m.putf(Camera + AssistRecord + offset, 0.5f);
+        a.cleanup();
+        require(a.eligibility(), "unclean cleanup cleared the denial");
+        h.m.putf(Camera + AssistRecord + offset, clean);
+    }
+    // Words the reset leaves alone do not.
+#if defined(MAG_RETAIL_V212)
+    h.m.putf(Camera + AssistRecord + 0x14, 0.5f);
+    h.m.putf(Camera + AssistRecord + 0x18, 0.5f);
+#else
+    h.m.putf(Camera + AssistRecord + 0x0C, 0.5f);
+#endif
+    a.cleanup();
+    a.all(false, Camera, "clean cleanup kept the denial");
     h.end_tick();
+}
+
+// A session that only ever used the controller keeps the game's assist, in Auto and in Controller mode.
+void aim_assist_controller() {
+    for (InputMode mode : {InputMode::Auto, InputMode::Controller}) {
+        auto profile = mag_game_controls_default_profile();
+        profile.mode = mode;
+        Harness h(profile);
+        Assist a{h};
+        h.idle_tick();
+        h.begin_tick();
+        h.enter_handler();
+        h.end_poll();
+        h.enter_actor();
+        h.m.putf(Camera + AssistRecord + 8, 0.25f);  // The game's own friction on a target.
+        h.m.put32(Camera + AssistRecord, 0x00050006);
+        const auto before = h.m.bytes;
+        a.cleanup();
+        require(h.m.bytes == before, "the assist update seam wrote guest memory");
+        a.all(false, Camera, "a controller player lost native assist");
+        a.all(false, OtherCamera, "a foreign camera lost native assist");
+        h.end_tick();
+    }
+}
+
+// KBM mode denies from the first query, before any key was used, on every camera class that runs the update.
+void aim_assist_kbm_mode() {
+    auto profile = mag_game_controls_default_profile();
+    profile.mode = InputMode::KBM;
+    Harness h(profile);
+    Assist a{h};
+    h.idle_tick();
+    h.begin_tick();
+    h.enter_handler();
+    h.end_poll();
+    h.enter_actor();
+    a.all(true, Camera, "KBM mode left assist on");
+    a.cleanup();
+    a.all(true, Camera, "a clean cleanup allowed assist in KBM mode");
+    h.m.put32(OtherCamera + CameraTargetField, Actor);  // A second camera of the player.
+    h.cpu.gpr[3] = OtherCamera;
+    h.cpu.fpr[1] = 0.3;
+    h.fire(Hook::AssistFrictionYaw);
+    require(h.cpu.fpr[1] == 1.0, "the player's second camera kept friction");
+#if defined(MAG_RETAIL_V212)
+    h.m.put32(Camera, 0x015596F0);
+    a.all(true, Camera, "the far character camera kept assist");
+#endif
+    h.m.put32(Camera, 0x01000000);
+    a.all(false, Camera, "an unknown camera class was denied");
+    h.m.put32(Camera, CameraVtable);
+    // Handler updates more than a second apart print the trace line, when the trace is on.
+    h.end_tick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+    h.idle_tick();
 }
 
 void lifecycle() {
@@ -2613,7 +2725,8 @@ int main(int argc, char** argv) {
     const std::map<std::string, void (*)()> scenarios = {
         {"owner", owner_resolution}, {"lists", malformed_lists}, {"routes", routes}, {"tick", full_tick},
         {"route", route_recognition},
-        {"mouse", mouse_look},       {"mouse-bounds", mouse_look_bounds}, {"assist", aim_assist},     {"lifecycle", lifecycle},
+        {"mouse", mouse_look},       {"mouse-bounds", mouse_look_bounds}, {"assist", aim_assist},
+        {"assist-controller", aim_assist_controller}, {"assist-kbm-mode", aim_assist_kbm_mode}, {"lifecycle", lifecycle},
         {"rejoin", rejoin}, {"rejoin-refresh-after-add", rejoin_refresh_after_add},
         {"threads", threads_and_errors}, {"snapshot", update_snapshot}, {"menu", menu_holds_look},
         {"withdrawn", withdrawn_frame},

@@ -464,7 +464,11 @@ bool MagGameControlsGuest::freshly_constructed(uint32_t handler, uint32_t priori
 bool MagGameControlsGuest::clean_assist_record(uint32_t record) const {
     auto r = reads();
     const uint64_t a = record;
-    return equals(r.u32(a), 0u) && equals(r.u32(a + AssistWordB), 0u) && equals(r.f32(a + AssistScale), 1.0f) &&
-           equals(r.f32(a + AssistVector), 0.0f) && equals(r.f32(a + (AssistVector + 4)), 0.0f) && equals(r.f32(a + (AssistVector + 8)), 0.0f) &&
-           equals(r.f32(a + AssistWeight), 1.0f);
+    for (uint32_t offset : AssistCleanWords)
+        if (!equals(r.u32(a + offset), 0u)) return false;
+    for (uint32_t offset : AssistCleanZeros)
+        if (!equals(r.f32(a + offset), 0.0f)) return false;
+    for (uint32_t offset : AssistCleanOnes)
+        if (!equals(r.f32(a + offset), 1.0f)) return false;
+    return true;
 }

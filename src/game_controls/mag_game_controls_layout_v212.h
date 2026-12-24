@@ -6,8 +6,8 @@
  * are tools/v212_controls_hooks.py.
  *
  * Not qualified, so left native on 2.12: the UI manager's packages and elements (no UI routes; the
- * 2.12 UI keeps its packages in a list and its elements in pointer arrays), aim assist (its record
- * grew) and button prompts. The adapter's assist and prompt seams are not installed there.
+ * 2.12 UI keeps its packages in a list and its elements in pointer arrays) and button prompts, whose
+ * seam is not installed there.
  *
  * Two parts, each included once, as in the v1.0 table. */
 #ifndef MAG_GAME_CONTROLS_LAYOUT_V212_SCALARS
@@ -48,9 +48,10 @@ constexpr uint32_t AwaitingSpawnStateVtable = 0x01562200;
 constexpr uint8_t DownedStateId = 7;
 constexpr uint32_t DownedStateVtable = 0x015635B0;
 constexpr uint32_t BaseUpdateEntry = 0x00325268, SharedToc = 0x015FC994;
-// Aim assist is not hooked on 2.12. The camera vtable and target are qualified; the assist record
-// offset is only estimated (its friction scale moved from camera +0x1A8 to +0x208).
-constexpr uint32_t CameraVtable = 0x01559B38;
+// Aim assist (2.4, 7.6). The far character camera derives from the character camera and runs the same
+// assist update at the same offsets. The record's offset is the one the camera update passes to the
+// assist update (from 0x004960CC) and the adhesion consumer to the adhesion query (0x0056B5C8).
+constexpr uint32_t CameraVtable = 0x01559B38, FarCameraVtable = 0x015596F0;
 constexpr uint32_t CameraTarget = 0x2A0, CameraAssistRecord = 0x200;
 constexpr uint64_t BasicYawCaller = 0x00575684, SprintYawCaller = 0x0059CD44, SprintPitchCaller = 0x0059C6CC;
 // No register holds the actor at SprintPitchDamage on 2.12: the observed scope's actor is used.
@@ -77,8 +78,13 @@ constexpr uint32_t RecordToken = 0, RecordBinding = 4, RecordTuning = 8, RecordT
 constexpr uint32_t TuningCurve = 4, TuningLow = 8, TuningHigh = 0x0C, TuningEpsilon = 0x10, TuningThreshold = 0x14,
                    TuningPress = 0x18, TuningGap = 0x1C, TuningRepeat = 0x20, TuningInterval = 0x24,
                    TuningRefocus = 0x28;
-// The v1.0 clean assist record words; unused on 2.12 (no assist seam), kept so the readers compile.
-constexpr uint32_t AssistWordB = 4, AssistScale = 8, AssistVector = 0x30, AssistWeight = 0x3C;
+// Camera assist record (2.4), from the assist update's own reset. It grew by two friction scales and two
+// drift rates of a PlayStation Move controller's pointer. The target timers (+0x14, +0x18) are not part
+// of a clean record: the reset leaves them.
+constexpr uint32_t AssistFrictionTarget = 0, AssistAdhesionTarget = 4, AssistScale = 8;
+constexpr uint32_t AssistCleanWords[] = {AssistFrictionTarget, AssistAdhesionTarget};
+constexpr uint32_t AssistCleanZeros[] = {0x30, 0x34, 0x38, 0x40, 0x44};
+constexpr uint32_t AssistCleanOnes[] = {AssistScale, 0x0C, 0x10, 0x3C};
 }  // namespace mag_guest
 #endif  // MAG_GAME_CONTROLS_LAYOUT_V212_SCALARS
 

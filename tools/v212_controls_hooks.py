@@ -10,10 +10,9 @@ every instrumented function is pinned to the SHA-256 of its complete 2.12
 lifted body. The adapter's events and their meaning are unchanged.
 
 This stage covers on-foot gameplay only: the update tick, the input poll,
-handler updates and lifecycle, the actor update and the mouse look consumers.
-It installs no aim-assist seam (assist stays native on 2.12) and no button
-prompt seam (PlayStation prompts stay), because their 2.12 records are not
-qualified.
+handler updates and lifecycle, the actor update, the mouse look consumers and
+aim assist. It installs no button prompt seam (PlayStation prompts stay),
+because its 2.12 record is not qualified.
 
 The base lift is left untouched and must be the complete, unprepared lift of
 the exact 2.12 engine by the pinned lifter. The output directory must be new.
@@ -64,8 +63,11 @@ SCOPES = {
     '00575DA4': ('ActorEnter', 'ActorExit'),
     '00575320': ('YawRateEnter', 'YawRateExit'),
     '00525474': ('SprintPitchRateEnter', 'SprintPitchRateExit'),
+    # The camera's assist update after its prologue (as on v1.0): r3 the assist record, r4 the camera.
+    '00474954': ('AssistCleanupEnter', 'AssistCleanupExit'),
 }
-EARLY = {}
+# Function -> event whose true answer returns from the function at once.
+EARLY = {'004633D8': 'AssistEligibility', '00472710': 'AssistAdhesion'}
 # Function -> [(event, placement, statement, continuation label or None)].
 POINTS = {
     # Every path out of the pad reading joins at this label before the handlers are processed.
@@ -88,6 +90,12 @@ POINTS = {
     # The damage multiplier returned in f1, just before the rate is scaled by it.
     '00575320': [('YawDamage', 'before', multiply_single(31, 31, 1), None)],
     '00525474': [('SprintPitchDamage', 'before', multiply_single(31, 31, 1), None)],
+    # The look rate of the camera in r3 is about to be scaled by the friction in f1. 2.12 has a pair for
+    # the controller's stick and one, new on 2.12, for a PlayStation Move controller.
+    '00461CC4': [('AssistFrictionYaw', 'before', multiply_single(1, 0, 1), None)],
+    '00461BFC': [('AssistFrictionPitch', 'before', multiply_single(1, 0, 1), None)],
+    '00461C64': [('AssistFrictionYaw', 'before', multiply_single(1, 0, 1), None)],
+    '0046178C': [('AssistFrictionPitch', 'before', multiply_single(1, 0, 1), None)],
 }
 PINS = {
     '000190D4': {'sha256': '2a3ad66fc0fcbc2e4ff23acf5e104e02e9504d87ce437c1c0d5bed068e675d08', 'file': 'ppu_recomp_000.cpp'},
@@ -99,6 +107,13 @@ PINS = {
     '0032B308': {'sha256': '6090138b2bdc93f0dbcce54f027e0308635203858a1a7b86f7de5a26bf7994b3', 'file': 'ppu_recomp_001.cpp'},
     '0032C670': {'sha256': 'f95f2720e44b0433e581faabfd536c167fad4076807c5de7988bec15dc177741', 'file': 'ppu_recomp_001.cpp'},
     '0032D51C': {'sha256': '5180e9a62b75b6e6dd1ddc526ae7e7219c0772041382ed84330945f3a8ad587e', 'file': 'ppu_recomp_001.cpp'},
+    '0046178C': {'sha256': 'ce9b4ddc6774c0299006b5278e5113922ea7583b2d00bd52d8f3929d3a4db523', 'file': 'ppu_recomp_001.cpp'},
+    '00461BFC': {'sha256': '70756bd5c192f6a8fa0cdc0f135eac64a2396f1606fce27ffb325a0b0b44cc47', 'file': 'ppu_recomp_001.cpp'},
+    '00461C64': {'sha256': '349f23b60ef3b4ca94cbe666ee4815e83c2116575b69b0535854ab11da2033f9', 'file': 'ppu_recomp_001.cpp'},
+    '00461CC4': {'sha256': 'a8b4c6f61bd7d7f89a562530e6014726db0e940485b2f0715081d65fda1d58a2', 'file': 'ppu_recomp_001.cpp'},
+    '004633D8': {'sha256': '045802fc7eb4690e670266414a48bd1945805ff619379efbea9bdf15c7beee3a', 'file': 'ppu_recomp_001.cpp'},
+    '00472710': {'sha256': 'c5f5ca88a877c3b9a8fbb964e77a459fd2fccc3440c9dec98f1e1ded027453e8', 'file': 'ppu_recomp_001.cpp'},
+    '00474954': {'sha256': '4c42ac945a80d47d5689062f5922834f185110f36e8fcd68807ebdcd18dc2392', 'file': 'ppu_recomp_001.cpp'},
     '00525474': {'sha256': 'd5ae5a7230d1f0147da26590d649f725d6c84f552cdeb34e5ef8a53571355183', 'file': 'ppu_recomp_002.cpp'},
     '0056BEF8': {'sha256': '924d964fc0e2362ef17565fd4d94de972699ff716e4ff340c86ef7eb994755a8', 'file': 'ppu_recomp_002.cpp'},
     '00575320': {'sha256': '5d38973e4b04b436c7380832e9c896c14d37e1f0d49f107e0eaf7bdc54ed9a2d', 'file': 'ppu_recomp_002.cpp'},
@@ -123,6 +138,8 @@ def patches(name):
         enter, leave = SCOPES[name]
         result.append((entry, entry + _guarded(
             f'        MagGameControlsHookScope mag_game_controls_scope(MagControlsHook::{enter}, MagControlsHook::{leave}, ctx);')))
+    if name in EARLY:
+        result.append((entry, entry + _guarded(f'        if ({_hook(EARLY[name])}) return;')))
     for event, placement, statement, continuation in POINTS.get(name, []):
         line = (f'        if ({_hook(event)}) goto loc_{continuation};' if continuation
                 else f'        (void){_hook(event)};')

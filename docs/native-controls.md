@@ -463,6 +463,7 @@ by the 2.12 statements that read them. Values not listed here are the v1.0 ones,
 | Basic, jump/fall, prone, sprint states | `0x01563D68`, `0x015631C0`, `0x01563B70`, `0x01561CC0` | |
 | Pre-spawn, awaiting-spawn, downed states | `0x01562DD0`, `0x01562200`, `0x015635B0` | |
 | UI handler | vtable `0x0154B758`, update descriptor `0x015AD828` = (`0x00CDE9F4`, TOC) | |
+| Camera | vtables `0x01559B38` and `0x015596F0` (far character camera); target actor `+0x2A0`; assist record `+0x200` | `0x01A644E0`, `+0x22C`, `+0x1A0` |
 
 Differences in behaviour, all of them fail-closed toward the native path:
 
@@ -488,8 +489,20 @@ Differences in behaviour, all of them fail-closed toward the native path:
   game's own `AppCurrentState` value reads the id; its constant for the post-game state is 9; the
   UI script opens the results when that state is entered. A client run showed the handler removed
   only after Start was pressed on the results. The state id itself has not yet been read in a live run.
-- **Aim assist and button prompts stay native.** The 2.12 assist record grew and the prompt seam
-  is not matched, so neither has a seam (3.1): assist stays on for keyboard and mouse, and text
+- **Aim assist** follows the same rules as on v1.0 (7.6), with 2.12's own seams (3.1). Its record grew
+  by the friction scales and pointer drift of a PlayStation Move controller, so a *clean* 2.12 record
+  has u32 zero at `+0` and `+4`, float 1.0 at `+8`, `+0xC`, `+0x10` and `+0x3C`, and floats 0.0 at
+  `+0x30`, `+0x34`, `+0x38`, `+0x40` and `+0x44`: what the game's own reset writes. The reset leaves
+  the target timers at `+0x14` and `+0x18`, so they do not count. Denying eligibility makes the game
+  take that reset, which also covers the readers of the Move fields that have no seam. The far
+  character camera derives from the character camera and runs the same assist update, so both classes
+  are associated with the owner.
+- **What assist reached before 2.12 had these seams.** Friction scales the look stick's rate, not the
+  mouse's turn, and adhesion is scaled by how far the look stick is pushed, which the adapter holds
+  at rest while the mouse has look: neither reached mouse look on foot. A controller stick used after
+  the keyboard or mouse kept full assist, and in a seat, where the mouse pushes the stick (7.5),
+  friction and adhesion could act on it. (Read in the 2.12 code; not measured in a match.)
+- **Button prompts stay native.** The prompt seam is not matched, so it is not installed (3.1): text
   prompts keep the game's button names. The picture prompts of 12.5 read no guest layout (the
   renderer recognizes the icon textures), and a 2.12 seat HUD showed them labelled with keys. The
   driver's Smoke screen has its own picture there (12.5).
@@ -577,9 +590,14 @@ events, pinned by the SHA-256 of each 2.12 lifted body. Its record `v212_control
 | `SprintPitchRateEnter` / exit, `SprintPitchDamage` | `00525474` | entry/exit; before f31 is scaled by f1. No register holds the actor |
 | `BasicYaw`, `BasicPitch` | `0056BEF8` | before the first read of the yaw request (f13 from r3 `+0x188`); before the magnitude of the pitch request f31 is taken (r31 actor, f1 damage multiplier) |
 | `SprintPitch`, `SprintYaw` | `0059C684` | before the calls returning to `0059C724` and `0059C744` |
+| `AssistEligibility` | `004633D8` | early-result. r5 is a new output address (the assist range); the callers do not use it when the result is 0 |
+| `AssistAdhesion` | `00472710` | early-result, r6 and r7 output float addresses |
+| `AssistCleanupEnter` / `AssistCleanupExit` | `00474954` | entry/exit (the assist update's body after its prologue) |
+| `AssistFrictionYaw`, `AssistFrictionPitch` | `00461CC4`, `00461BFC` | before f1 scales the camera's rate (r3 camera) |
+| `AssistFrictionYaw`, `AssistFrictionPitch` | `00461C64`, `0046178C` | the same for a PlayStation Move controller, new on 2.12 |
 
 Caller return addresses on 2.12: basic yaw `0x00575684`, sprint yaw `0x0059CD44`, sprint pitch
-`0x0059C6CC`. No assist or prompt seam is installed, and no UI function is pinned.
+`0x0059C6CC`. No prompt seam is installed, and no UI function is pinned.
 
 ## 4. Runtime lifetime
 
@@ -631,7 +649,12 @@ the records the adapter recognized (`reads`), and the recognitions with a deflec
 deflection summed over the poll intervals, so a seat turns that many seconds at its own full-stick
 rate. The line also gives the largest deflection (`peak`), how many deflected recognitions were held
 down or stayed below the control's press threshold (`down`, `below_threshold`), and the last look
-control's tuning record (curve, low, high, threshold). Every five seconds,
+control's tuning record (curve, low, high, threshold). `trace assist` tells whether aim assist (7.6) was
+off for the local player: the policy, the input mode and whether keyboard or mouse was used; how many
+eligibility and adhesion queries were denied and friction scales set to 1 (`neutral`), each out of
+those asked; the game's assist updates and how many left a clean record; and in how many the record
+held a friction or an adhesion target, with the lowest friction scale (`scale_min`, 1 is none). While
+the policy denies, every query is denied and, from the next update, no target is held. Every five seconds,
 `trace cost` gives the owner thread's update ticks, its hook calls per tick, the time spent in the
 hooks per tick, and each event above 2% of that time (by its number in `MagControlsHook`). The
 desktop backends add their own lines (section 8.1).
@@ -1142,9 +1165,12 @@ scales hip mouse look.
 Aim assist is denied while the engine's policy does not allow it (`mag_controls_assist_allowed`).
 Denial is remembered per camera so that the game finishes any assist motion it already started.
 
-- A camera is *associated* with the owner when it is pointer-like and not above `0xFFFFFDD3`, has
-  the camera vtable, the owner exists and still matches, its target actor is the owner's actor, and
-  (when an assist record is given) the record is `camera+0x1A0`.
+The offsets below are v1.0's; 2.4 gives 2.12's.
+
+- A camera is *associated* with the owner when it is pointer-like and its target field's address does
+  not wrap (v1.0: not above `0xFFFFFDD3`), has a camera vtable of the image, the owner exists and still
+  matches, its target actor is the owner's actor, and (when an assist record is given) the record is
+  `camera+0x1A0`.
 - *Owns actor* `a`: the owner's actor while it still matches; otherwise resolve the handler of
   `a`'s controller and adopt it when its actor is `a`.
 - *Denied* for a camera (and optional record): not associated is not denied. Entries are keyed by
@@ -1536,7 +1562,7 @@ Evidence for the default (the rule for in-repository code on by default, AGENTS.
 Synthetic only: tests build a fake big-endian guest memory with the records of section 2, drive the
 adapter through seam events with a fake PPU register file, and check published tuples, register
 writes and engine calls. No test uses game files or lifted code. The synthetic world uses the v1.0
-table; the seat scenario also runs in a second build with `MAG_GAME_CONTROLS_TEST_SEAT_STANCE`, which
+table; the aim-assist scenarios also run with the retail 2.12 table and world; the seat scenario also runs in a second build with `MAG_GAME_CONTROLS_TEST_SEAT_STANCE`, which
 turns on the 2.12 rule `SeatChangeOnStance` (2.3) in that table, so both settings of the rule are
 checked. The weapon seat scenario does the same with `MAG_GAME_CONTROLS_TEST_WEAPON_SEAT`, which
 turns on `WeaponSeatMouseTravel` (7.5); it paces its polls 0.1 s apart, the longest interval the

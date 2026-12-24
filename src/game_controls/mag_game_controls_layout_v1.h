@@ -60,6 +60,8 @@ constexpr uint8_t DownedStateId = 7;
 constexpr uint32_t DownedStateVtable = 0x01A6D5B8;
 constexpr uint32_t BaseUpdateEntry = 0x003A2C84, SharedToc = 0x01B35B20;
 constexpr uint32_t CameraVtable = 0x01A644E0;
+// A second camera class the assist rules accept (7.6); none on this image.
+constexpr uint32_t FarCameraVtable = 0;
 constexpr uint32_t CameraTarget = 0x22C, CameraAssistRecord = 0x1A0;
 // Caller return addresses of the two angle-rate helpers (section 3).
 constexpr uint64_t BasicYawCaller = 0x0061E7B4, SprintYawCaller = 0x00675CF0, SprintPitchCaller = 0x00676D78;
@@ -106,8 +108,12 @@ constexpr uint32_t TuningCurve = 4, TuningLow = 8, TuningHigh = 0x0C, TuningEpsi
 // pointer and the properties' active flags.
 constexpr uint32_t PackageFlags = 0x40, ElementRecordStride = 0x28, ElementRecordElement = 0x24;
 constexpr uint32_t ElementProperties = 0x50, PropertiesActive = 0x40;
-// Camera assist record: the words a clean (unused) record holds after its first word (+0, zero).
-constexpr uint32_t AssistWordB = 4, AssistScale = 8, AssistVector = 0x30, AssistWeight = 0x3C;
+// Camera assist record (2.2): the friction and adhesion target handles, the friction scale of the
+// controller's stick, and what a clean (unused) record holds: these words zero, these floats 0.0 and 1.0.
+constexpr uint32_t AssistFrictionTarget = 0, AssistAdhesionTarget = 4, AssistScale = 8;
+constexpr uint32_t AssistCleanWords[] = {AssistFrictionTarget, AssistAdhesionTarget};
+constexpr uint32_t AssistCleanZeros[] = {0x30, 0x34, 0x38};
+constexpr uint32_t AssistCleanOnes[] = {AssistScale, 0x3C};
 }  // namespace mag_guest
 #endif  // MAG_GAME_CONTROLS_LAYOUT_V1_SCALARS
 

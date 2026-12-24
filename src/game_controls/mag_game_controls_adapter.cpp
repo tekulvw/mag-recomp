@@ -347,6 +347,14 @@ struct MagGameControlsAdapter::State {
             Tuning tuning{};
         };
         std::map<uint32_t, SeatLook> seats;
+        // The local player's camera at the aim-assist seams (7.6): how often each was asked and denied,
+        // and what the game's assist update left in the record: a friction or an adhesion target, and
+        // the lowest friction scale (1 is none).
+        struct Assist {
+            unsigned eligibility{}, eligibility_denied{}, adhesion{}, adhesion_denied{}, friction{}, friction_denied{},
+                updates{}, clean{}, friction_targets{}, adhesion_targets{};
+            float scale_min = 1.0f;
+        } assist;
     } look_trace;
     void trace_look() {
         auto& t = look_trace;
@@ -372,6 +380,17 @@ struct MagGameControlsAdapter::State {
                          handler, channels, seat.native, seat.reads, seat.mouse, seat.mouse_s, seat.other, seat.other_s, seat.peak,
                          seat.down, seat.under, seat.tuning.curve, seat.tuning.low, seat.tuning.high,
                          seat.tuning.threshold);
+        }
+        if (t.routes) {
+            const auto policy = mag_controls_current_policy();
+            const auto& a = t.assist;
+            std::fprintf(stderr,
+                         "[game-controls] trace assist: policy=%s mode=%s kbm_used=%u eligibility denied=%u/%u adhesion denied=%u/%u "
+                         "friction neutral=%u/%u updates=%u clean=%u friction_target=%u adhesion_target=%u scale_min=%.2f\n",
+                         mag_controls_assist_allowed(policy) ? "allowed" : "denied",
+                         policy.mode == InputMode::Auto ? "auto" : policy.mode == InputMode::KBM ? "kbm" : "controller",
+                         unsigned(policy.kbm_used_this_process), a.eligibility_denied, a.eligibility, a.adhesion_denied, a.adhesion,
+                         a.friction_denied, a.friction, a.updates, a.clean, a.friction_targets, a.adhesion_targets, a.scale_min);
         }
         const bool on = t.on;
         t = LookTrace{};
@@ -1512,10 +1531,13 @@ struct MagGameControlsAdapter::State {
 
     // ---- Aim assist (7.6) --------------------------------------------------------------------
 
+    static constexpr uint32_t LastCamera = 0xFFFFFFFFu - CameraTarget;  // the target's address must not wrap
     bool associated(uint32_t camera, std::optional<uint32_t> record) const {
-        if (!mag_guest_pointer_like(camera) || camera > 0xFFFFFDD3) return false;
+        if (!mag_guest_pointer_like(camera) || camera > LastCamera) return false;
         auto r = guest.reads();
-        if (r.u32(camera) != std::optional<uint32_t>(CameraVtable) || !owner || !guest.owner_matches(*owner)) return false;
+        const auto vtable = r.u32(camera);
+        if (!vtable || (*vtable != CameraVtable && (!FarCameraVtable || *vtable != FarCameraVtable))) return false;
+        if (!owner || !guest.owner_matches(*owner)) return false;
         const auto target = r.u32(uint64_t(camera) + CameraTarget);
         return target && *target == owner->actor && (!record || *record == camera + CameraAssistRecord);
     }
@@ -1554,7 +1576,14 @@ struct MagGameControlsAdapter::State {
     }
     bool assist_early_result(Hook event, MagGameControlsCpu& cpu) {
         const uint32_t record = address(cpu.gpr[3]), actor = address(cpu.gpr[4]);
-        if (!owns_actor(actor) || record <= CameraAssistRecord || !denied(record - CameraAssistRecord, record)) return false;
+        if (!owns_actor(actor) || record <= CameraAssistRecord) return false;
+        const bool deny = denied(record - CameraAssistRecord, record);
+        if (look_trace.on) {
+            auto& t = look_trace.assist;
+            ++(event == Hook::AssistAdhesion ? t.adhesion : t.eligibility);
+            if (deny) ++(event == Hook::AssistAdhesion ? t.adhesion_denied : t.eligibility_denied);
+        }
+        if (!deny) return false;
         if (event == Hook::AssistAdhesion) {
             auto r = guest.reads();
             if (!r.write_f32(address(cpu.gpr[6]), 0.0f) || !r.write_f32(address(cpu.gpr[7]), 0.0f))
@@ -1567,7 +1596,7 @@ struct MagGameControlsAdapter::State {
         if (cleanup_scopes.size() >= MaxAssistScopes) throw std::runtime_error("aim assist cleanup scope too deep");
         const uint32_t record = address(cpu.gpr[3]), camera = address(cpu.gpr[4]);
         std::optional<AssistScope> scope;
-        if (mag_guest_pointer_like(camera) && camera <= 0xFFFFFDD3) {
+        if (mag_guest_pointer_like(camera) && camera <= LastCamera) {
             const auto target = guest.reads().u32(uint64_t(camera) + CameraTarget);
             if (target && owns_actor(*target) && associated(camera, record)) {
                 denied(camera, record);
@@ -1580,11 +1609,29 @@ struct MagGameControlsAdapter::State {
         if (cleanup_scopes.empty()) return;
         const auto scope = cleanup_scopes.back();
         cleanup_scopes.pop_back();
-        if (!scope || !associated(scope->camera, scope->record) || !guest.clean_assist_record(scope->record)) return;
+        if (!scope || !associated(scope->camera, scope->record)) return;
+        const bool clean = guest.clean_assist_record(scope->record);
+        if (look_trace.on) {
+            auto& t = look_trace.assist;
+            auto r = guest.reads();
+            const uint64_t record = scope->record;
+            ++t.updates;
+            t.clean += clean;
+            t.friction_targets += r.u32(record + AssistFrictionTarget).value_or(0) != 0;
+            t.adhesion_targets += r.u32(record + AssistAdhesionTarget).value_or(0) != 0;
+            t.scale_min = std::min(t.scale_min, r.f32(record + AssistScale).value_or(1.0f));
+        }
+        if (!clean) return;
         if (const auto it = assist.find(scope->camera); it != assist.end()) it->second.dirty = false;
     }
     void assist_friction(MagGameControlsCpu& cpu) {
-        if (denied(address(cpu.gpr[3]), std::nullopt)) cpu.fpr[1] = 1.0;
+        const uint32_t camera = address(cpu.gpr[3]);
+        const bool deny = denied(camera, std::nullopt);
+        if (look_trace.on && associated(camera, std::nullopt)) {
+            ++look_trace.assist.friction;
+            look_trace.assist.friction_denied += deny;
+        }
+        if (deny) cpu.fpr[1] = 1.0;
     }
 
     // ---- Dispatch ----------------------------------------------------------------------------

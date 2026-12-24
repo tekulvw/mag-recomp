@@ -32,7 +32,7 @@ class GameControlsAdapterTests(unittest.TestCase):
                         '--release', '--locked', '--offline'], cwd=ROOT, env=env, check=True)
         cls.compiler, cls.work = compiler, work
         cls.binary = cls.build('game_controls_adapter')
-        cls.seat_stance_binary = cls.weapon_seat_binary = None
+        cls.seat_stance_binary = cls.weapon_seat_binary = cls.v212_binary = None
 
     @classmethod
     def build(cls, name, *defines):
@@ -75,8 +75,42 @@ class GameControlsAdapterTests(unittest.TestCase):
     def test_mouse_look_never_writes_a_value_it_cannot_bound(self):
         self.run_scenario('mouse-bounds')
 
+    @classmethod
+    def v212(cls):
+        """The adapter and the synthetic world, both by the retail 2.12 layout table."""
+        if GameControlsAdapterTests.v212_binary is None:
+            GameControlsAdapterTests.v212_binary = cls.build('game_controls_adapter_v212', '-DMAG_RETAIL_V212=1')
+        return GameControlsAdapterTests.v212_binary
+
     def test_aim_assist_is_denied_after_kbm_until_a_clean_cleanup(self):
         self.run_scenario('assist')
+
+    def test_a_controller_only_session_keeps_native_aim_assist(self):
+        self.run_scenario('assist-controller')
+
+    def test_kbm_mode_denies_aim_assist_from_the_start(self):
+        self.run_scenario('assist-kbm-mode')
+
+    def test_v212_aim_assist_is_denied_after_kbm_until_a_clean_cleanup(self):
+        self.run_scenario('assist', self.v212())
+
+    def test_v212_a_controller_only_session_keeps_native_aim_assist(self):
+        self.run_scenario('assist-controller', self.v212())
+
+    def test_v212_kbm_mode_denies_aim_assist_from_the_start(self):
+        self.run_scenario('assist-kbm-mode', self.v212())
+
+    def test_the_trace_says_how_often_aim_assist_was_denied(self):
+        for binary in (self.binary, self.v212()):
+            with self.subTest(binary=binary.name):
+                result = subprocess.run([str(binary), 'assist-kbm-mode'], capture_output=True, text=True,
+                                        env={**os.environ, 'MAG_GAME_CONTROLS_TRACE': '1'})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                lines = [line for line in result.stderr.splitlines() if 'trace assist: ' in line]
+                self.assertTrue(lines, result.stderr)
+                self.assertIn('policy=denied mode=kbm', lines[-1])
+                self.assertRegex(lines[-1], r'eligibility denied=[1-9]\d*/[1-9]')
+                self.assertRegex(lines[-1], r'updates=1 clean=1 friction_target=0 adhesion_target=0 scale_min=1\.00')
 
     def test_handler_lifecycle_tombstones_and_proven_registration(self):
         self.run_scenario('lifecycle')
