@@ -173,12 +173,12 @@ struct Parser {
                 std::string key;
                 if (!string(key)) return false;
                 for (const auto &member : out.members)
-                    if (member.first == key) return false;
+                    if (member.name == key) return false;
                 space();
                 if (i >= s.size() || s[i++] != ':') return false;
                 Json item;
                 if (!value(item, depth + 1)) return false;
-                out.members.emplace_back(std::move(key), std::move(item));
+                out.members.push_back({std::move(key), std::move(item)});
                 space();
                 if (i < s.size() && s[i] == ',') { ++i; continue; }
                 if (i < s.size() && s[i] == '}') { ++i; return true; }
@@ -274,7 +274,7 @@ std::string to_json(const Json &v) {
     }
     case Json::Kind::Object: {
         std::string out = "{";
-        for (size_t i = 0; i < v.members.size(); ++i) out += (i ? "," : "") + quote(v.members[i].first) + ":" + to_json(v.members[i].second);
+        for (size_t i = 0; i < v.members.size(); ++i) out += (i ? "," : "") + quote(v.members[i].name) + ":" + to_json(v.members[i].value);
         return out + "}";
     }
     }
@@ -784,7 +784,7 @@ std::string receipt(const fs::path &path) {
     out.kind = Json::Kind::Object;
     // Identities only: image names, revisions and SHA-256 digests.
     for (const char *key : {"image_name", "sdk_revision", "binary_sha256", "elf_sha256", "source_receipt_sha256", "original_binary_sha256", "kind"})
-        if (const Json *v = root.get(key); v && v->kind == Json::Kind::String && v->text.size() <= 128) out.members.emplace_back(key, *v);
+        if (const Json *v = root.get(key); v && v->kind == Json::Kind::String && v->text.size() <= 128) out.members.push_back({key, *v});
     return to_json(out);
 }
 
@@ -792,21 +792,21 @@ std::string receipt(const fs::path &path) {
 // series and the histograms go; the timeline and the endpoints' totals stay.
 Json slim(Json summary) {
     summary.members.erase(std::remove_if(summary.members.begin(), summary.members.end(),
-                                         [](const auto &m) { return m.first == "minutes"; }),
+                                         [](const auto &m) { return m.name == "minutes"; }),
                           summary.members.end());
     for (auto &m : summary.members)
-        if (m.first == "network")
-            for (auto &n : m.second.members)
-                if (n.first == "endpoints")
-                    for (auto &endpoint : n.second.items)
+        if (m.name == "network")
+            for (auto &n : m.value.members)
+                if (n.name == "endpoints")
+                    for (auto &endpoint : n.value.items)
                         endpoint.members.erase(std::remove_if(endpoint.members.begin(), endpoint.members.end(),
-                                                              [](const auto &f) { return f.first == "gaps_ms"; }),
+                                                              [](const auto &f) { return f.name == "gaps_ms"; }),
                                                endpoint.members.end());
     for (auto &m : summary.members)
-        if (m.first == "frames")
-            m.second.members.erase(std::remove_if(m.second.members.begin(), m.second.members.end(),
-                                                  [](const auto &f) { return f.first == "histogram_ms"; }),
-                                   m.second.members.end());
+        if (m.name == "frames")
+            m.value.members.erase(std::remove_if(m.value.members.begin(), m.value.members.end(),
+                                                 [](const auto &f) { return f.name == "histogram_ms"; }),
+                                  m.value.members.end());
     return summary;
 }
 
@@ -825,12 +825,12 @@ bool trim_minutes(std::vector<std::pair<std::string, Json>> &summaries, size_t c
         if (key != "minutes") continue;
         const size_t n = std::min(count, value.items.size());
         value.items.erase(value.items.begin(), value.items.begin() + std::ptrdiff_t(n));
-        auto trimmed = std::find_if(longest->members.begin(), longest->members.end(), [](const auto &m) { return m.first == "minutes_trimmed"; });
+        auto trimmed = std::find_if(longest->members.begin(), longest->members.end(), [](const auto &m) { return m.name == "minutes_trimmed"; });
         Json total;
         total.kind = Json::Kind::Number;
-        total.text = std::to_string((trimmed == longest->members.end() ? 0 : (long long)trimmed->second.number()) + (long long)n);
-        if (trimmed == longest->members.end()) longest->members.emplace_back("minutes_trimmed", total);
-        else trimmed->second = total;
+        total.text = std::to_string((trimmed == longest->members.end() ? 0 : (long long)trimmed->value.number()) + (long long)n);
+        if (trimmed == longest->members.end()) longest->members.push_back({"minutes_trimmed", total});
+        else trimmed->value = total;
         return true;
     }
     return false;

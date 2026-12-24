@@ -21,6 +21,20 @@ from test_model import profile_data
 
 
 class PipelineTests(unittest.TestCase):
+    def test_failed_stage_names_its_first_error(self):
+        output = ('[1/2] cc a.c\\na.cpp:3:1: note: in instantiation\\n'
+                  'b.h:9:2: error: static assertion failed\\nc.h:1:1: error: a later one\\n')
+        for text, expected in ((output, 'First error: b.h:9:2: error: static assertion failed'), ('quiet', None)):
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as temp:
+                log = Path(temp) / 'stage.log'
+                log.write_text('old.h:1:1: error: from an earlier attempt\n')
+                with self.assertRaises(InstallerError) as failure:
+                    run_command([sys.executable, '-c', f"print('{text}'); raise SystemExit(1)"], temp, log,
+                                Cancellation(), dict(os.environ))
+                first, *rest = str(failure.exception).splitlines()
+                self.assertEqual(first, f'Local stage exited with code 1; inspect {log}')
+                self.assertEqual(rest, [expected] if expected else [])
+
     def setup_source(self, temp):
         root = Path(temp)
         source = root / 'owned input 日本語'
