@@ -1,5 +1,5 @@
 #include "player_prompt_art.h"
-#include "player_prompt_keycap.h"
+#include "player_prompt_lettering.h"
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -61,21 +61,49 @@ public:
         const float solid = std::max(width - fringe_, 0.0f) / 2, faded = solid + fringe_;
         bands<4>(p, {{{faded, 0}, {solid, 255}, {-solid, 255}, {-faded, 0}}}, White);
     }
-    // One row's run of glyph cells; `up` and `down` say whether the sides face an empty cell.
-    void cells(float x0, float x1, float y0, float y1, bool left, bool right, bool up, bool down) {
-        const float f = fringe_ / 2;
-        const float ix0 = x0 + (left ? f : 0), ix1 = x1 - (right ? f : 0), iy0 = y0 + (up ? f : 0), iy1 = y1 - (down ? f : 0);
-        const uint16_t a = add(ix0, iy0, White, 255), b = add(ix1, iy0, White, 255), c = add(ix1, iy1, White, 255), d = add(ix0, iy1, White, 255);
-        quad(a, b, c, d);
-        const float ox0 = left ? x0 - f : ix0, ox1 = right ? x1 + f : ix1, oy0 = up ? y0 - f : iy0, oy1 = down ? y1 + f : iy1;
-        const uint16_t none = 0xFFFF;
-        const uint16_t e = up ? add(ox0, oy0, White, 0) : none, g = up ? add(ox1, oy0, White, 0) : none;
-        const uint16_t h = down ? add(ox1, oy1, White, 0) : none, i = down ? add(ox0, oy1, White, 0) : none;
-        if (up) quad(e, g, b, a);
-        if (down) quad(d, c, h, i);
-        if (left) quad(up ? e : add(ox0, iy0, White, 0), a, d, down ? i : add(ox0, iy1, White, 0));
-        if (right) quad(b, up ? g : add(ox1, iy0, White, 0), down ? h : add(ox1, iy1, White, 0), c);
+    // An open line of the given width. Where an end stands on the edge of its cell (`edge`), the ink goes
+    // on to the edge of the letter: a line that climbs is cut level there, any other is cut square.
+    struct End { bool level = false, square = false; };
+    void line(const std::vector<Point>& p, float width, End first, End last) {
+        const size_t count = p.size();
+        if (count < 2) return;
+        const float half = width / 2, solid = std::max(width - fringe_, 0.0f) / 2, faded = solid + fringe_;
+        const std::array<std::pair<float, uint8_t>, 4> sides{{{faded, 0}, {solid, 255}, {-solid, 255}, {-faded, 0}}};
+        const auto direction = [](Point from, Point to) {
+            const float dx = to.x - from.x, dy = to.y - from.y, length = std::max(std::hypot(dx, dy), 1e-6f);
+            return Point{dx / length, dy / length};
+        };
+        const auto base = uint16_t(mesh_.vertices.size());
+        uint16_t rows = 0;
+        const auto cap = [&](Point at, Point out, Point normal, End end, bool rim) {
+            for (const auto& [offset, alpha] : sides) {
+                const Point side{at.x + normal.x * offset, at.y + normal.y * offset};
+                float reach = (end.square ? half : 0) + (rim ? fringe_ / 2 : -fringe_ / 2);
+                if (end.level) reach = (at.y + std::copysign(half + (rim ? fringe_ / 2 : -fringe_ / 2), out.y) - side.y) / out.y;
+                add(side.x + out.x * reach, side.y + out.y * reach, White, rim ? 0 : alpha);
+            }
+            ++rows;
+        };
+        for (size_t i = 0; i < count; ++i) {
+            const Point in = direction(p[i ? i - 1 : 0], p[i ? i : 1]), out = direction(p[i + 1 < count ? i : i - 1], p[i + 1 < count ? i + 1 : i]);
+            const Point m{in.y, -in.x}, n{out.y, -out.x};
+            if (i == 0) {
+                cap(p[i], {-out.x, -out.y}, n, first, true), cap(p[i], {-out.x, -out.y}, n, first, false);
+            } else if (i + 1 == count) {
+                cap(p[i], in, m, last, false), cap(p[i], in, m, last, true);
+            } else {
+                const float x = m.x + n.x, y = m.y + n.y, dot = std::max(x * m.x + y * m.y, 0.6f);
+                for (const auto& [offset, alpha] : sides) add(p[i].x + x / dot * offset, p[i].y + y / dot * offset, White, alpha);
+                ++rows;
+            }
+        }
+        for (uint16_t row = 0; row + 1 < rows; ++row)
+            for (uint16_t k = 0; k < 3; ++k) {
+                const auto a = uint16_t(base + row * 4 + k);
+                quad(a, uint16_t(a + 4), uint16_t(a + 5), uint16_t(a + 1));
+            }
     }
+    float fringe() const { return fringe_; }
 };
 
 std::vector<Point> rounded(float x0, float y0, float x1, float y1, float radius) {
@@ -95,37 +123,124 @@ std::vector<Point> rounded(float x0, float y0, float x1, float y1, float radius)
     return out;
 }
 
-// The text centred in a box, each glyph 5x7 cells with an empty column between glyphs.
-void write(Pen& pen, const std::string& text, float x0, float y0, float x1, float y1) {
-    if (text.empty()) return;
-    const int columns = int(text.size()) * 6 - 1;
-    const float cell = std::min((x1 - x0) / float(columns), (y1 - y0) / 7);
-    if (cell <= 0) return;
-    const float left = (x0 + x1 - float(columns) * cell) / 2, top = (y0 + y1 - 7 * cell) / 2;
-    auto on = [&](int column, int row) {
-        if (column < 0 || column >= columns || row < 0 || row > 6 || column % 6 == 5) return false;
-        return (mag_prompt_keycap_glyph(text[size_t(column / 6)])[size_t(row)] & (0x10 >> (column % 6))) != 0;
-    };
-    for (int row = 0; row < 7; ++row)
-        for (int column = 0; column < columns;) {
-            if (!on(column, row)) { ++column; continue; }
-            const bool up = !on(column, row - 1), down = !on(column, row + 1);
-            int end = column + 1;
-            while (on(end, row) && up == !on(end, row - 1) && down == !on(end, row + 1)) ++end;
-            pen.cells(left + float(column) * cell, left + float(end) * cell, top + float(row) * cell, top + float(row + 1) * cell,
-                      !on(column - 1, row), !on(end, row), up, down);
-            column = end;
+struct Box { float x0, y0, x1, y1; float width() const { return x1 - x0; } float height() const { return y1 - y0; } };
+
+// How a run of letters is set: the cap height and stroke of the ink, the space between letters, and how
+// much narrower than drawn the letters are.
+struct Setting { float height = 0, stroke = 0, gap = 0, narrow = 1; };
+constexpr float Narrowest = 0.62f;
+bool set_text(std::string_view text, const Box& box, float height, float fringe, Setting& out) {
+    out.height = std::min(height, box.height());
+    out.gap = std::max(fringe * 0.9f, out.height * 0.1f);
+    float letters = 0;
+    for (const char c : text) letters += mag_prompt_glyph(c).width;
+    const float count = float(text.size());
+    // Bold where the letters have their full width; a word that must be narrowed takes lighter strokes.
+    for (const auto& [least, weight] : {std::pair{1.5f, 0.155f}, {1.25f, 0.13f}, {1.1f, 0.105f}}) {
+        out.stroke = std::max(fringe * least, out.height * weight);
+        const float room = box.width() - count * out.stroke - (count - 1) * out.gap;
+        out.narrow = letters > 0 ? std::min(1.0f, room / (letters * (out.height - out.stroke))) : 1;
+        if (out.narrow >= 0.9f) break;
+    }
+    return out.narrow >= Narrowest || letters == 0;
+}
+
+// The text centred in a box.
+void write(Pen& pen, std::string_view text, const Box& box, float height) {
+    if (text.empty() || box.width() <= 0 || box.height() <= 0) return;
+    Setting set;
+    set_text(text, box, height, pen.fringe(), set);
+    set.narrow = std::max(set.narrow, 0.2f);
+    const float tall = set.height - set.stroke, scale = tall * set.narrow;
+    float total = float(text.size()) * set.stroke + float(text.size() - 1) * set.gap;
+    for (const char c : text) total += mag_prompt_glyph(c).width * scale;
+    float x = (box.x0 + box.x1 - total) / 2 + set.stroke / 2;
+    const float top = (box.y0 + box.y1 - tall) / 2;
+    for (const char c : text) {
+        const auto& glyph = mag_prompt_glyph(c);
+        const float wide = glyph.width * scale;
+        for (const auto& stroke : glyph.strokes) {
+            if (c == '0' && text.size() > 1 && &stroke != &glyph.strokes.front()) continue;  // the slash tells a lone 0 from O
+            std::vector<Point> points;
+            for (const auto& p : stroke.points) points.push_back({x + p.x * wide, top + p.y * tall});
+            if (stroke.closed) {
+                pen.stroke(points, set.stroke);
+                continue;
+            }
+            const auto end = [&](size_t at, size_t before) {
+                const auto &p = stroke.points[at];
+                const auto &q = points[before];
+                const bool climbs = std::fabs(points[at].y - q.y) > 0.3f * std::hypot(points[at].x - q.x, points[at].y - q.y);
+                return Pen::End{climbs && (p.y == 0 || p.y == 1), !climbs && (p.x == 0 || p.x == 1)};
+            };
+            pen.line(points, set.stroke, end(0, 1), end(points.size() - 1, points.size() - 2));
         }
+        x += wide + set.stroke + set.gap;
+    }
+}
+
+// Signs drawn whole: the arrow keys' solid arrowheads, and the Space, Return and Shift keys' own marks.
+enum class Sign { None, Up, Down, Left, Right, Space, Return, Shift };
+void arrowhead(Pen& pen, Sign way, Point centre, float size) {
+    const float half = size / 2, long_ = size * 0.42f;  // the head is a little flatter than an even triangle
+    std::vector<Point> p;
+    if (way == Sign::Up) p = {{0, -long_}, {half, long_}, {-half, long_}};
+    else if (way == Sign::Down) p = {{0, long_}, {-half, -long_}, {half, -long_}};
+    else if (way == Sign::Left) p = {{-long_, 0}, {long_, -half}, {long_, half}};
+    else p = {{long_, 0}, {-long_, half}, {-long_, -half}};
+    for (auto& point : p) point.x += centre.x, point.y += centre.y;
+    pen.fill(p, White);
+}
+void draw_sign(Pen& pen, Sign sign, const Box& box) {
+    const float side = std::min(box.width(), box.height()), stroke = std::max(pen.fringe() * 1.5f, side * 0.13f);
+    const Point centre{(box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2};
+    if (sign == Sign::Space) {  // an open bracket lying down
+        const float wide = std::min(box.width(), side * 1.12f) / 2 - stroke / 2, up = side * 0.18f;
+        pen.line({{centre.x - wide, centre.y - up}, {centre.x - wide, centre.y + up}, {centre.x + wide, centre.y + up}, {centre.x + wide, centre.y - up}}, stroke, {}, {});
+    } else if (sign == Sign::Return) {  // down, then back to the left
+        const float half = std::min(box.width(), side * 1.2f) / 2, low = centre.y + side * 0.17f, head = side * 0.56f;
+        const float tip = centre.x - half, right = centre.x + half - stroke / 2;
+        pen.line({{right, centre.y - side * 0.45f}, {right, low}, {tip + head * 0.6f, low}}, stroke, {}, {});
+        arrowhead(pen, Sign::Left, {tip + head * 0.42f, low}, head);
+    } else if (sign == Sign::Shift) {  // an open arrow upwards
+        const float half = side * 0.5f - stroke * 0.4f, top = centre.y - half, wing = centre.y + side * 0.06f, foot = centre.y + half, stem = side * 0.2f;
+        pen.stroke({{centre.x, top}, {centre.x + half, wing}, {centre.x + stem, wing}, {centre.x + stem, foot},
+                    {centre.x - stem, foot}, {centre.x - stem, wing}, {centre.x - half, wing}}, stroke * 0.85f);
+    } else {
+        arrowhead(pen, sign, centre, side);
+    }
+}
+
+// What a key says: a name in full where it fits, else a sign or a short form.
+struct Inscription { std::string text; Sign sign = Sign::None; };
+Inscription inscription(std::string_view label, const Box& box, float height, float fringe) {
+    struct Special { std::string_view label; Sign sign; };
+    for (const auto& [name, sign] : {Special{"UP", Sign::Up}, {"DOWN", Sign::Down}, {"LEFT", Sign::Left}, {"RIGHT", Sign::Right}})
+        if (label == name) return {"", sign};
+    Setting set;
+    const bool fits = label.size() <= 1 || set_text(label, box, height, fringe, set);
+    const bool roomy = label.size() <= 1 || set.narrow >= 0.9f;  // a mark is clearer than a squeezed name
+    for (const auto& [name, sign] : {Special{"SPACE", Sign::Space}, {"ENTER", Sign::Return}, {"NUMENT", Sign::Return}, {"SHIFT", Sign::Shift}})
+        if (label == name && !roomy) return {"", sign};
+    if (fits) return {std::string(label), Sign::None};
+    struct Short { std::string_view label, text; };
+    for (const auto& [name, text] : {Short{"PRTSC", "PRT"}, {"SCRLK", "SCR"}, {"PAUSE", "PSE"}, {"NUMLK", "NLK"},
+                                     {"RCTRL", "RCTL"}, {"RSHIFT", "RSFT"}})
+        if (label == name) return {std::string(text), Sign::None};
+    // Numbered names keep what tells them apart.
+    if (label.size() == 6 && label.starts_with("KEY")) return {std::string("K").append(label.substr(3)), Sign::None};
+    if (label.size() == 4 && label.starts_with("NUM")) return {std::string("N") + label[3], Sign::None};
+    return {std::string(label.substr(0, 4)), Sign::None};
 }
 
 // Mouse controls get a mouse, not a key: which part of it is picked out, and what its body says.
-struct Mouse { int button = -1; bool wheel = false; std::string text; };
+struct Mouse { int button = -1; bool wheel = false; Sign arrow = Sign::None; std::string text; };
 bool mouse_for(std::string_view label, Mouse& mouse) {
     if (label == "LMB") mouse.button = 0;
     else if (label == "RMB") mouse.button = 1;
     else if (label == "MMB") mouse.wheel = true;
-    else if (label == "WHEEL UP") mouse.wheel = true, mouse.text = "\x01";
-    else if (label == "WHEEL DN") mouse.wheel = true, mouse.text = "\x02";
+    else if (label == "WHEEL UP") mouse.wheel = true, mouse.arrow = Sign::Up;
+    else if (label == "WHEEL DN") mouse.wheel = true, mouse.arrow = Sign::Down;
     else if (label.size() == 2 && label[0] == 'M' && label[1] >= '4' && label[1] <= '9') mouse.text = std::string(1, label[1]);
     else return false;
     return true;
@@ -156,8 +271,9 @@ void draw_mouse(Pen& pen, const Mouse& mouse, float w, float h, float fringe) {
     } else {
         pen.fill({{middle - line / 2, y0}, {middle + line / 2, y0}, {middle + line / 2, split}, {middle - line / 2, split}}, White);
     }
-    if (!mouse.text.empty())
-        write(pen, mouse.text, x0 + width * 0.18f, split + height * 0.09f, x1 - width * 0.18f, y1 - height * 0.09f);
+    const Box body{x0 + stroke, split + line / 2, x1 - stroke, y1 - stroke};
+    if (mouse.arrow != Sign::None) arrowhead(pen, mouse.arrow, {middle, (body.y0 + body.y1) / 2}, width * 0.56f);
+    write(pen, mouse.text, body, body.height() * 0.78f);
 }
 
 void draw_key(MagPromptMesh& mesh, std::string_view label, float ox, float oy, const MagPromptArtBox& box) {
@@ -165,14 +281,20 @@ void draw_key(MagPromptMesh& mesh, std::string_view label, float ox, float oy, c
     if (side <= 0) return;
     const float fringe = std::clamp(box.fringe, side / 400, side / 16);
     Pen pen(mesh, ox, oy, fringe);
-    // The outline and label measures of mag_prompt_keycap.
-    const float stroke = std::max(fringe, side / 12), inset = stroke / 2 + side / 24, radius = side / 5;
     if (box.cover) pen.fill({{0, 0}, {w, 0}, {w, h}, {0, h}}, Body);
     if (Mouse mouse; mouse_for(label, mouse)) return draw_mouse(pen, mouse, w, h, fringe);
+    // A word needs the key's width: its frame is thinner and stands at the very edge.
+    const bool arrow = label == "UP" || label == "DOWN" || label == "LEFT" || label == "RIGHT", word = label.size() > 1 && !arrow;
+    const float stroke = word ? std::max(fringe, side / 18) : std::max(fringe * 1.2f, side / 13);
+    const float inset = word ? stroke / 2 : stroke / 2 + side / 40, radius = side / 5, frame = inset + stroke / 2;
     if (!box.cover) pen.fill(rounded(0, 0, w, h, radius + inset), Body);
     pen.stroke(rounded(inset, inset, w - inset, h - inset, radius), stroke);
-    const float margin = inset + stroke + side / 16;
-    write(pen, mag_prompt_keycap_text(label, (w - 2 * margin) / std::max(h - 2 * margin, 1e-6f)), margin, margin, w - margin, h - margin);
+    const float space = word ? frame + std::max(fringe * 0.9f, side * 0.045f) : frame + side * 0.1f, height = side * (word ? 0.52f : 0.6f);
+    const Box inside{space, space, w - space, h - space};
+    const auto [text, sign] = inscription(label, inside, height, fringe);
+    if (sign == Sign::None) return write(pen, text, inside, height);
+    const float reach = side * (arrow ? 0.29f : 0.3f);
+    draw_sign(pen, sign, {std::max(space, w / 2 - reach * 1.5f), h / 2 - reach, std::min(w - space, w / 2 + reach * 1.5f), h / 2 + reach});
 }
 }  // namespace
 

@@ -1844,10 +1844,12 @@ A button without a key keeps the game's picture; so does the whole D-pad when on
 takes its turn in the drawing order, so it moves, scales, fades, tints and is masked as the picture
 was. Where a clip is mirrored the key keeps its place and its label still reads normally. The art
 (`player_prompt_art.cpp`, our own) is a white outline and label on a near-black body, as triangles with
-a faded edge one screen pixel wide, so it is sharp at any size. The label is as large as fits: the
-full name where there is room, else the short name or a sign for Return and Shift. Mouse buttons are a
-mouse with the button filled, wheel steps a mouse with an arrow, other mouse buttons a mouse with
-their name.
+a faded edge one screen pixel wide, so it is sharp at any size. The letters are our own strokes
+(`player_prompt_lettering.cpp`, printable ASCII), whose width is set in screen pixels: a small or
+narrowed word keeps clear strokes. Space, Return and Shift use their marks unless their names fit at
+full width, arrow keys a solid arrowhead, and a name too long for its key a short form. Mouse buttons
+are a mouse with the button filled, wheel steps a mouse with an arrowhead, other mouse buttons a mouse
+with their number.
 
 **Failure.** Everything is read and checked, and the triangles written to scratch, before the first call
 into the renderer. If anything is unreadable, the renderer is another class, or less than 4 KB of the

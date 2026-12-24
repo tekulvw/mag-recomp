@@ -2,7 +2,7 @@
 #include "mag_game_controls_layout.h"
 #include "mag_game_controls_shapes.h"
 #include "player_prompt_art_raster.h"
-#include "player_prompt_keycap.h"
+#include "player_prompt_lettering.h"
 #include "player_prompt_labels.h"
 #include "player_sha256.h"
 #include <bit>
@@ -365,7 +365,7 @@ void art() {
     const auto q = key("Q"), empty = key("");
     float a = 0;
     require(empty.over(15, 12, 1, &a) < 0.15f && a > 0.95f, "a dark body");
-    require(empty.over(15, 2, 0) > 0.7f && empty.over(2, 12, 0) > 0.7f, "a white outline");
+    require(empty.over(15, 1, 0) > 0.8f && empty.over(1, 12, 0) > 0.8f && empty.over(15, 4, 0) < 0.15f, "a white outline");
     (void)empty.over(0, 0, 0, &a);
     require(a < 0.5f, "round corners");
     (void)key("", 30, 24, true).over(0, 0, 0, &a);
@@ -376,11 +376,37 @@ void art() {
     const auto left = key("LMB", 24, 24), right = key("RMB", 24, 24);
     for (int y = 0; y < 24; ++y) for (int x = 0; x < 24; ++x) require(near(left.over(x, y, 0.5f), right.over(23 - x, y, 0.5f), 0.2f), "the two mouse buttons mirror each other");
     require(left.over(8, 7, 0) > 0.7f && left.over(15, 8, 0) < 0.4f, "the left button is filled");
-    for (const char* label : {"MMB", "M4", "M5", "WHEEL UP", "WHEEL DN", "SPACE", "ENTER", "SHIFT", "BKSP", "NUMENT", "[", "?"}) (void)key(label);
     require(mag_prompt_art_key("WHEEL UP", {24, 24, 1}).vertices.size() > mag_prompt_art_key("MMB", {24, 24, 1}).vertices.size(), "a wheel step has an arrow");
-    require(mag_prompt_keycap_text("SPACE", 5) == "SPACE" && mag_prompt_keycap_text("SPACE", 1.2f) == "SPC", "names in full where there is room");
-    require(mag_prompt_keycap_text("ENTER", 1.2f) == "\x05" && mag_prompt_keycap_text("SHIFT", 1) == "\x06" && mag_prompt_keycap_text("e", 1) == "E", "signs");
-    require(mag_prompt_keycap_text("UP", 9) == "\x01" && mag_prompt_keycap_text("RSHIFT", 1) == "RSHI", "arrows stay arrows");
+    // Every character a label can hold has its own letter, within its cell (a comma hangs below it).
+    const auto* box = &mag_prompt_glyph('\t');
+    for (char c = '!'; c <= '~'; ++c) {
+        const auto& glyph = mag_prompt_glyph(c);
+        require(&glyph != box && !glyph.strokes.empty(), "a letter for every character");
+        for (const auto& stroke : glyph.strokes) {
+            require(stroke.points.size() > 1, "a line has two ends");
+            for (const auto& p : stroke.points) require(p.x >= 0 && p.x <= 1.05f && p.y >= -0.14f && p.y <= 1.21f, "inside its cell");
+        }
+        (void)key(std::string(1, c).c_str());
+    }
+    require(&mag_prompt_glyph('q') == &mag_prompt_glyph('Q') && &mag_prompt_glyph('\xE9') == box, "capitals; an empty box for the rest");
+    // Every key there is, in a square key and a wide one: ink stays inside the frame.
+    for (uint32_t usage = 4; usage < 232; ++usage) {
+        const std::string label = mag_prompt_fallback_label({InputSource::Keyboard, usage});
+        (void)key(label.c_str(), 24, 24), (void)key(label.c_str(), 100, 24);
+    }
+    const auto same = [](const char* x, const char* y, float w) {
+        const auto p = mag_prompt_art_key(x, {w, 24, 1}), q = mag_prompt_art_key(y, {w, 24, 1});
+        return p.indices == q.indices && std::equal(p.vertices.begin(), p.vertices.end(), q.vertices.begin(), q.vertices.end(),
+                                                     [](const auto& a, const auto& b) { return a.x == b.x && a.y == b.y && a.alpha == b.alpha; });
+    };
+    // Names are written out where there is room and stay apart where there is not.
+    require(same("ENTER", "NUMENT", 24) && !same("ENTER", "NUMENT", 100), "Return's mark in a small key, the name in a wide one");
+    std::vector<std::string> small;
+    for (const char* label : {"ENTER", "SPACE", "SHIFT", "RSHIFT", "CTRL", "RCTRL", "ALT", "RALT", "NUM0", "NUM1", "NUM/", "KEY100", "KEY101",
+                              "PGUP", "PGDN", "PRTSC", "PAUSE", "SCRLK", "NUMLK", "UP", "DOWN", "LEFT", "RIGHT", "0", "O"}) {
+        for (const auto& other : small) require(!same(label, other.c_str(), 24), "two keys never look the same");
+        small.push_back(label);
+    }
     const auto pad = mag_prompt_art_pad({"UP", "DOWN", "LEFT", "RIGHT"}, {62, 68, 1});
     check(pad, 62, 68, "pad");
     const MagPromptArtRaster cross(pad, 62, 68);

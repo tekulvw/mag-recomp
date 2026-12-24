@@ -20,7 +20,7 @@ class GameControlsShapesTests(unittest.TestCase):
         cls.binaries = {}
         sources = [ROOT / 'tests/game_controls_shapes.cpp',
                    *(CONTROLS / f'mag_game_controls_{name}.cpp' for name in ('shapes', 'shape_identities', 'prompts', 'catalog')),
-                   *(ROOT / f'src/{name}.cpp' for name in ('player_prompt_art', 'player_prompt_keycap', 'player_prompt_labels',
+                   *(ROOT / f'src/{name}.cpp' for name in ('player_prompt_art', 'player_prompt_lettering', 'player_prompt_labels',
                                                            'player_prompt_labels_none', 'player_controls', 'player_sha256'))]
         for image, defines in (('v1.0', []), ('v2.12', ['-DMAG_RETAIL_V212=1'])):
             cls.binaries[image] = Path(cls.tmp.name) / f'shapes-{image}'

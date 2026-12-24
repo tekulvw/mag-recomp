@@ -1,10 +1,10 @@
 #pragma once
 /* Key and mouse pictures as triangles, for prompts a game movie draws as filled shapes
- * (docs/native-controls.md, section 12.7). The art is our own, in the style of player_prompt_keycap.h:
- * a white rounded key outline with the key's label in the same 5x7 font, on a near-black body; a mouse
- * with the button or wheel picked out for mouse controls; four keys in a cross for the D-pad. Edges
- * fade over one `fringe`, so a picture is smooth at any size. Nothing here reads or derives from game
- * data. */
+ * (docs/native-controls.md, section 12.7). The art is our own: a white rounded key outline on a
+ * near-black body with the key's name (player_prompt_lettering.h), an arrowhead, or the mark of the
+ * Space, Return or Shift key; a mouse with the button or wheel picked out for mouse controls; four keys
+ * in a cross for the D-pad. Edges fade over one `fringe`, and no stroke is thinner than that, so a
+ * picture is smooth and clear at any size. Nothing here reads or derives from game data. */
 #include <array>
 #include <cstdint>
 #include <string>
@@ -27,7 +27,8 @@ struct MagPromptArtBox {
     bool cover = false;           // the body fills the corners too, to hide a square box behind it
 };
 
-// A key cap or mouse for a label (player_prompt_labels.h). An empty label draws the empty key.
+// A key cap or mouse for a label (player_prompt_labels.h). An empty label draws the empty key; a name
+// that does not fit is shortened.
 MagPromptMesh mag_prompt_art_key(std::string_view label, const MagPromptArtBox&);
 // Keys where a D-pad's directions are, in the order up, down, left, right. With only left and right
 // labelled, the two stand at the ends of the box.
