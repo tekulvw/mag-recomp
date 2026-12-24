@@ -588,6 +588,23 @@ class UpdateRefusalTests(UpdateFixture, unittest.TestCase):
             with self.assertRaisesRegex(InstallerError, 'There is no MAG folder'):
                 player_build.update(root, root / 'Elsewhere', cache)
 
+    def test_any_update_on_a_drive_without_safe_renames_is_refused_before_the_build(self):
+        """exFAT: the rename that never replaces a folder is not supported there."""
+        with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+            root, source, output, cache = self.installed(temp)
+            tools = self.setup_host(stack, 'macos-arm64', '0.16.0'); tools.reset_mock()
+            stack.enter_context(patch.object(updating, 'check_space'))
+            before = digest_tree(root)
+            with patch.object(updating, 'publish_directory', side_effect=InstallerError('Operation not supported')):
+                with self.assertRaises(InstallerError) as refused:
+                    player_build.update(root, output, cache)
+            for named in ('exFAT', 'Nothing was changed', 'on another drive', 'most of an hour or more', str(output / 'home/gamedata')):
+                self.assertIn(named, str(refused.exception))
+            tools.assert_not_called()
+            self.assertEqual(digest_tree(root), before)
+            player_build.update(root, output, cache)
+            self.assertEqual(updating.app_version(output / 'MAG.app', 'macos-arm64'), '0.16.0')
+
 
 def update_and_die(root, host, name, step):
     """Runs in a process of its own (EarlierLayoutTests.kill_update)."""
@@ -855,7 +872,7 @@ class EarlierLayoutTests(UpdateFixture, unittest.TestCase):
         with self.scene() as (root, output, cache):
             before, events = digest_tree(root), []
             with patch.object(updating, 'publish_directory', side_effect=InstallerError('Operation not supported')):
-                with self.assertRaisesRegex(InstallerError, 'exFAT.*still works.*new folder on another drive.*gamedata'):
+                with self.assertRaisesRegex(InstallerError, '(?s)exFAT.*new folder on another drive.*keeps working.*gamedata'):
                     player_build.update(root, output, cache, events=events.append)
             self.assertNotIn('acquire', [event.get('stage') for event in events])
             after = digest_tree(root)

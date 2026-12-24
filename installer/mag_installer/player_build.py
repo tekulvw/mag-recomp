@@ -604,17 +604,37 @@ def _flush(path):
         os.close(handle)
 
 
-def _launch_saves(folder):
-    """Saves that MAG v0.3 and earlier kept in each launch's own log folder, newest first. No later
-    launch ever read them, and which one a player would want is not known, so none is copied."""
-    found = [path for path in (Path(folder) / 'logs').glob('launch-*/gamedata')
-             if not path.is_symlink() and any(item.is_file() for item in path.rglob('*'))]
+def _early_saves(output):
+    """The saves MAG v0.1 to v0.3 kept in each launch's own log folder, newest first."""
+    found = [path for path in (output / 'logs').glob('launch-*/gamedata') if any(item.is_file() for item in path.rglob('*'))]
     return sorted(found, key=lambda path: path.stat().st_mtime, reverse=True)
+
+
+def new_build_steps(output, where):
+    """How to get the new version when the MAG in output cannot be updated, and what comes along."""
+    saves, early = output / 'home/gamedata', _early_saves(output)
+    copy = ('after the build and before you first start the new MAG, make a folder named home inside the MAG folder the build '
+            'made (beside its game folder) and copy ')
+    lines = [f'To get the new version, build a new MAG: make a new folder {where}, choose it as the installation location and '
+             'click Build MAG. This is a full build: it can take most of an hour or more, and up to about 40 GB of free space '
+             'while it runs.',
+             f'The MAG in {output} stays as it is and keeps working as it does now.']
+    if saves.is_dir() and any(path.is_file() for path in saves.rglob('*')):
+        lines.append(f'Your saves do not come along by themselves. To take them along, {copy}{saves} into it.')
+    elif not early:
+        lines.append(f'No saves were found in {output}.')
+    if early:
+        more = f' and {len(early) - 3} more in {output / "logs"}' if len(early) > 3 else ''
+        lines.append(f'MAG 0.1 to 0.3 kept separate saves for every launch. Yours, newest first: {", ".join(map(str, early[:3]))}{more}. '
+                     f'To use one of them, {copy}that gamedata folder into it.')
+    lines.append('Your settings, controls and any linked account are kept outside the MAG folder, and the new MAG picks them up by '
+                 'itself. Both share them, so the old MAG may ignore or reset options the new one saves.')
+    return '\n\n'.join(lines)
 
 
 def _launch_saves_text(folder, where):
     """Names those saves, as they are (or will be) found below the folder where; '' without any."""
-    found = [str(Path(where) / path.relative_to(folder)) for path in _launch_saves(folder)]
+    found = [str(Path(where) / path.relative_to(folder)) for path in _early_saves(Path(folder))]
     if not found:
         return ''
     more = f', and {len(found) - 3} more in {Path(where) / "logs"}' if len(found) > 3 else ''
@@ -710,7 +730,7 @@ def _legacy_done(output, swap):
              'It had no saves in its home folder to copy.')
     return (f'MAG was updated{" to " + swap["to_version"] if swap.get("to_version") else ""} in {output}. The earlier MAG is '
             f'whole in {old}. {saves}{_launch_saves_text(old, old)} Its launch logs are only there. Your settings, controls and '
-            f'any linked account were kept. Keep {old} at least until you have started the new MAG and seen your saves in it.')
+            f'any linked account were kept; the earlier MAG shares them and may ignore or reset options the new one saves. Keep {old} at least until you have started the new MAG and seen your saves in it.')
 
 
 def legacy_notice(plan):
