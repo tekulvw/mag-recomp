@@ -680,7 +680,50 @@ static void updates(const fs::path& folder) {
     std::printf("updates: skip persists, Updates action stays available, restore absent without trusted cache\n");
 }
 
+// In game: when the game's process ends, here killed, the window stays while an edit is unapplied and
+// closes once it is applied.
+static void game_ends(const fs::path& folder) {
+    fs::create_directories(folder);
+    const fs::path settings = folder / "settings.json";
+    std::ofstream(settings) << "{\"server_address\": \"example.org\", \"player_name\": \"Rook_7\"}";
+    wchar_t self[MAX_PATH];
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+    std::wstring command = L"\"" + std::wstring(self) + L"\" --game";
+    STARTUPINFOW startup{};
+    startup.cb = sizeof startup;
+    PROCESS_INFORMATION game{};
+    CHECK(CreateProcessW(self, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &game));
+    std::string error;
+    SettingsForm form;
+    CHECK(settings_form_load(settings, form, error));
+    SettingsWindowOptions options;
+    options.game_process = game.hProcess;
+    std::thread player([&] {
+        HWND window = wait_window(L"MAGSettingsWindow", L"MAG Settings");
+        CHECK(window != nullptr);
+        if (!window) { TerminateProcess(game.hProcess, 1); return; }
+        settle(window);
+        Sleep(600);  // more than two of the window's checks
+        CHECK(IsWindow(window) && !enabled(window, IdApply));  // the game runs
+        type(window, IdName, L"Rook_8");
+        TerminateProcess(game.hProcess, 1);
+        WaitForSingleObject(game.hProcess, 5000);
+        Sleep(600);
+        CHECK(IsWindow(window) && enabled(window, IdApply));  // the edit is unsaved
+        PostMessageW(window, WM_COMMAND, IdApply, 0);
+        CHECK(wait_until([&] { return !IsWindow(window); }));
+        if (IsWindow(window)) PostMessageW(window, WM_CLOSE, 0, 0);  // a failed check does not hang
+    });
+    CHECK(settings_window_run(form, settings, options) == SettingsWindowResult::Saved);
+    player.join();
+    CloseHandle(game.hThread);
+    CloseHandle(game.hProcess);
+    CHECK(read(settings).find("Rook_8") != std::string::npos);
+    std::printf("game end: checked\n");
+}
+
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--game") { Sleep(120000); return 0; }  // game_ends' stand-in
     if (argc != 2 && argc != 3) return 2;
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a hang still shows how far it got
     const fs::path folder = argv[1];
@@ -701,6 +744,7 @@ int main(int argc, char** argv) {
         std::printf("win32 settings window checks passed (updates only)\n");return 0;
     }
     in_game(folder);
+    game_ends(folder / "ends");
     updates(fs::path(argv[1]) / "updates");
     setup(folder / "setup");
     small_screens(folder / "screens");
