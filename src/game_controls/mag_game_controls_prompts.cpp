@@ -62,6 +62,10 @@ std::string bound_key(ActionId action, const MagGamePromptSources& sources) {
 }  // namespace
 
 namespace {
+constexpr MagPadButton all_buttons[] = {
+    MagPadButton::Up, MagPadButton::Down, MagPadButton::Left, MagPadButton::Right, MagPadButton::Triangle, MagPadButton::Cross,
+    MagPadButton::Square, MagPadButton::Circle, MagPadButton::L1, MagPadButton::L2, MagPadButton::R1, MagPadButton::R2,
+    MagPadButton::Start, MagPadButton::Select, MagPadButton::L3, MagPadButton::R3};
 // The game's pad channel of a button (section 7.4).
 size_t channel_of(MagPadButton button) {
     switch (button) {
@@ -126,6 +130,21 @@ std::optional<ActionId> mag_game_prompts_layout(MagPadButton button) {
     return active_layout[channel_of(button)].load(std::memory_order_relaxed);
 }
 
+MagGamePromptInputs mag_game_prompts_inputs(const MagGamePromptSources& sources) {
+    MagGamePromptInputs in;
+    in.keyboard = mag_game_prompts_keyboard(sources);
+    if (!in.keyboard) return in;
+    in.pad_live = sources.keyboard_pad_live && sources.keyboard_pad_live();
+    in.revision = sources.revision ? sources.revision() : 0;
+    for (const auto button : all_buttons) {
+        const size_t channel = channel_of(button);
+        if (sources.system_button_bound && sources.system_button_bound(unsigned(channel))) in.system_buttons |= 1u << channel;
+        if (sources.element_button && sources.element_button(unsigned(channel))) in.element_buttons |= 1u << channel;
+        if (sources.layout) in.layout[channel] = sources.layout(button);
+    }
+    return in;
+}
+
 std::string mag_game_prompts_element_key(MagPadButton button, const MagGamePromptSources& sources) {
     const auto channel = unsigned(channel_of(button));
     const bool shoulder = channel >= channel_of(MagPadButton::L1) && channel <= channel_of(MagPadButton::R2);
@@ -151,10 +170,6 @@ struct FixedButton { const char* name; MagPadButton button; };
 constexpr FixedButton fixed_buttons[] = {
     {"Action", MagPadButton::Circle}, {"ChangeStance", MagPadButton::Triangle}, {"Jump", MagPadButton::Cross},
     {"Bleedout", MagPadButton::Cross}, {"VSeatNext", MagPadButton::Triangle}, {"VSmoke", MagPadButton::R1}};
-constexpr MagPadButton all_buttons[] = {
-    MagPadButton::Up, MagPadButton::Down, MagPadButton::Left, MagPadButton::Right, MagPadButton::Triangle, MagPadButton::Cross,
-    MagPadButton::Square, MagPadButton::Circle, MagPadButton::L1, MagPadButton::L2, MagPadButton::R1, MagPadButton::R2,
-    MagPadButton::Start, MagPadButton::Select, MagPadButton::L3, MagPadButton::R3};
 }  // namespace
 
 bool mag_game_prompts_picture_right(std::string_view name, uint32_t text, const MagGamePromptSources& sources) {

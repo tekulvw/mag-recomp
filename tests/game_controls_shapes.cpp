@@ -557,12 +557,13 @@ void live() {
     require(shapes.refresh() && draw(b) && guest.vertices != mouse, "a rebinding shows at once");
     // A frame that comes while a picture is being drawn does not wait for it.
     player.keyboard = false;
-    struct Asked { Guest* guest; MagGamePromptShapes* shapes; int changed = 0; } asked{&guest, &shapes};
+    struct Asked { Guest* guest; MagGamePromptShapes* shapes; int changed = 0, waited = 0; } asked{&guest, &shapes};
     require(shapes.draw(b, Parameters, {&asked, [](void* user, uint32_t, uint32_t, std::span<const uint32_t>) {
         auto& a = *static_cast<Asked*>(user);
-        std::thread([&] { a.changed += a.shapes->refresh(); }).join();
-    }}) && asked.changed == 0, "a frame in the middle of a draw");
-    require(shapes.refresh() && !draw(b), "and the next one changes the pictures");
+        std::thread([&] { bool busy = false; a.changed += a.shapes->refresh(&busy), a.waited += !busy; }).join();
+    }}) && asked.changed == 0 && asked.waited == 0, "a frame in the middle of a draw");
+    bool busy = true;
+    require(shapes.refresh(&busy) && !busy && !draw(b), "and the next one changes the pictures");
     require(shapes.failures() == 0, "no errors");
 }
 

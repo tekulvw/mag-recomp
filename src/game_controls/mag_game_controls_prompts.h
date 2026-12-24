@@ -7,6 +7,7 @@
 #include "mag_game_controls_adapter.h"
 #include "mag_game_controls_catalog.h"
 #include "player_controls.h"
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -34,6 +35,8 @@ struct MagGamePromptSources {
     // Whether a HUD element reads this button (by pad channel) from the key of its layout action now, on foot
     // (section 12.6): the tactical menu's shoulder buttons.
     std::function<bool(unsigned channel)> element_button;
+    // Advances with every change of the profile the bindings come from.
+    std::function<uint64_t()> revision;
     // Optional diagnostics (MAG_GAME_CONTROLS_TRACE=1): one line per text that holds a placeholder.
     std::function<void(const std::string&)> trace;
 };
@@ -67,6 +70,37 @@ std::optional<mag::ActionId> mag_game_prompts_layout(MagPadButton);
 // The key a button's picture stands for now (section 12.5): the key bound to `action` (a placeholder
 // name) for a picture the game draws for that action alone, otherwise the button's key.
 std::string mag_game_prompts_picture_key(MagPadButton, std::string_view action, const MagGamePromptSources&);
+
+// Everything a picture's label is read from but the host's keyboard layout (section 12.5). Equal inputs give
+// equal labels, so the labels need not be read again.
+struct MagGamePromptInputs {
+    bool keyboard = false;  // the rest stays empty without: every picture is then the game's
+    bool pad_live = false;
+    uint32_t system_buttons = 0, element_buttons = 0;  // by pad channel
+    uint64_t revision = 0;
+    std::array<std::optional<mag::ActionId>, MagGamePromptChannels> layout{};
+    bool operator==(const MagGamePromptInputs&) const = default;
+};
+MagGamePromptInputs mag_game_prompts_inputs(const MagGamePromptSources&);
+// When to read the pictures' labels again. The renderer's thread asks every time it wakes, some fifteen times
+// a picture, and reading them all takes too long for that. One thread.
+class MagGamePromptWatch {
+public:
+    // The labels are read again this long after the last time even if nothing changed: a change of the host's
+    // keyboard layout, which not every host reports, shows after that at most.
+    static constexpr uint64_t AgainNs = 250'000'000;
+    // Whether to read them now. `inputs` were taken before, so a change during the reading is seen at the next call.
+    bool due(const MagGamePromptInputs& inputs, uint64_t now_ns) {
+        if (seen_ && *seen_ == inputs && now_ns - read_ns_ < AgainNs) return false;
+        seen_ = inputs, read_ns_ = now_ns;
+        return true;
+    }
+    // The labels read last could not be taken over: the next call is due.
+    void retry() { seen_.reset(); }
+private:
+    std::optional<MagGamePromptInputs> seen_;
+    uint64_t read_ns_ = 0;
+};
 
 // The kind of a plain UTF-8 string in the seam's value record (section 12.1). Any other kind, one
 // with further bits included, is left alone.
