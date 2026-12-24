@@ -38,12 +38,13 @@ constexpr ActionId Interact = 0x47cc8c92, Fire = 0x58de09cf, Bleedout = 0x40feec
 struct World {
     InputDevice device = InputDevice::KeyboardMouse;
     InputPolicy policy;
-    bool pad_live = false, system_bound = false;
+    bool pad_live = false;
+    uint32_t system_bound = 0;  // by pad channel
     ControlsProfile profile = mag_game_controls_default_profile();
     MagGamePromptSources sources() {
         MagGamePromptSources s;
         s.keyboard_pad_live = [this] { return pad_live; };
-        s.system_buttons_bound = [this] { return system_bound; };
+        s.system_button_bound = [this](unsigned channel) { return (system_bound >> channel & 1) != 0; };
         s.last_device = [this] { return device; };
         s.policy = [this] { return policy; };
         s.bindings = [this](ActionId action, InputContext context) {
@@ -329,7 +330,10 @@ void buttons() {
     constexpr ActionId Start = 0x163AAB24, DpadLeft = 0xEAB2ACF1;
     require(mag_game_prompts_button_key(MagPadButton::Start, s) == "ENTER" && mag_game_prompts_button_key(MagPadButton::Select, s) == "SPACE",
             "the front end: the pad's Return and Space");
-    w.system_bound = true;
+    w.system_bound = 1u << 12;  // Start alone
+    require(mag_game_prompts_button_key(MagPadButton::Start, s) == "ESC" && mag_game_prompts_button_key(MagPadButton::Select, s) == "SPACE",
+            "each button by itself: Escape is Start, Select is still the pad's Space");
+    w.system_bound = ~0u;
     require(mag_game_prompts_button_key(MagPadButton::Start, s) == "ESC" && mag_game_prompts_button_key(MagPadButton::Select, s) == "TAB" &&
             mag_game_prompts_button_key(MagPadButton::Left, s) == "LEFT", "a match's menu: Escape, Tab and the arrows");
     for (auto [button, key] : menu) require(mag_game_prompts_button_key(button, s) == key, "the pad's other keys work there");
@@ -342,7 +346,7 @@ void buttons() {
     w.profile.bindings.push_back({{InputSource::Keyboard, 14}, Start, OnFoot});
     require(mag_game_prompts_button_key(MagPadButton::Start, s).empty(), "a key for one kind of menu only is not named");
     w.profile = mag_game_controls_default_profile();
-    w.system_bound = false;
+    w.system_bound = 0;
     // On foot the binding of the action the game's controller layout puts on the button.
     w.pad_live = false;
     const std::pair<MagPadButton, const char*> foot[] = {{MagPadButton::L1, "RMB"}, {MagPadButton::R1, "LMB"},

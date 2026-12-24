@@ -1782,9 +1782,9 @@ The key for a button (`mag_game_prompts_button_key`), for the face-button pictur
    owns the keyboard they then show the player's key for the button, one bound both in menus and on
    foot, since some of these menus are read as on foot. Without such a key the game's picture stays.
    The menus' controls belong to the UI's elements. With UI routes (5.5) the adapter answers all of
-   them; without, it is known to only once it has taken a system button on a handler that is neither the
-   player's nor registered (`mag_input_capture_menu_system_keys`). Until then the elements read the
-   game's pad alone, and the pad's keys are the ones named.
+   them; without, it is known to answer a button only once it has taken that button on a handler that is
+   neither the player's nor registered, in a menu and on foot apart (`mag_input_capture_system_keys`).
+   Until then the elements read the game's pad alone, and the pad's key is the one named.
 2. Otherwise (on foot): the action the game's own controller layout puts on that button (the
    catalog's controller defaults, 2.3: L1 aim, R1 fire, L2 cycle equipment, R2 cycle weapons, L3
    sprint, R3 melee, Cross jump, Circle interact, Square reload, Triangle crouch), and its first
