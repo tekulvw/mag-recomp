@@ -2348,6 +2348,8 @@ void device_in_menus() {
         mag_controls_push_event({{InputSource::Mouse, 0}, true, time_ns()});
         require(mag_controls_last_device() == InputDevice::KeyboardMouse, "one click takes over at once");
         mag_controls_push_event({{InputSource::Mouse, 0}, false, time_ns()});
+        for (int i = 0; i < 40; ++i)
+            require(tick(0, i % 2 ? 0.9 : 0.48) == InputDevice::KeyboardMouse, "a stick stuck past half way took over again");
         require(tick(0) == InputDevice::KeyboardMouse, "and keeps it");
         require(tick(0, 0.9) == InputDevice::Controller, "a stick is the controller");
         mag_input_capture_controller_close(&device);
@@ -2374,14 +2376,15 @@ void front_end_devices() {
     DesktopCaptureCore core{window, sink};
     int device = 0;
     bool attached = false;
-    const auto tick = [&](uint32_t buttons = 0) {
+    const auto tick = [&](uint32_t buttons = 0, double stick = 0) {
         h.fire(Hook::OuterEnter);
         h.fire(Hook::PollEnter);
         ++h.polls;
         mag_input_capture_backend_begin();
         if (attached) {
             mag_input_capture_controller_attached(&device, 1);
-            for (unsigned axis = 0; axis < 6; ++axis) mag_input_capture_controller_axis(&device, axis, 0);
+            for (unsigned axis = 0; axis < 6; ++axis)
+                mag_input_capture_controller_axis(&device, axis, axis == MAG_INPUT_LOOK_X ? int32_t(32767 * stick) : 0);
             for (unsigned button = 0; button < 32; ++button) mag_input_capture_controller_button(&device, button, buttons >> button & 1);
         }
         h.fire(Hook::SampleSeal);
@@ -2423,6 +2426,21 @@ void front_end_devices() {
     require(tick(1) == InputDevice::KeyboardMouse && tick(1) == InputDevice::KeyboardMouse && tick() == InputDevice::KeyboardMouse,
             "a button held while connecting counted");
     require(tick(1) == InputDevice::Controller, "its next press");
+    // The same with a stick: out while connecting is nothing, but one that brought the port counts.
+    for (const bool rested : {false, true}) {
+        require(key(80) == InputDevice::KeyboardMouse, "a key");
+        mag_input_capture_controller_close(&device);
+        attached = false;
+        tick();
+        attached = true;
+        mag_input_capture_controller_open(&device, 0);
+        if (rested) mag_input_capture_controller_rested(&device);
+        const auto expected = rested ? InputDevice::Controller : InputDevice::KeyboardMouse;
+        require(tick(0, 0.9) == expected && tick(0, 0.9) == expected, "a stick in the controller's first sample");
+        core.press_seen();
+        for (int i = 0; i < 40; ++i) require(tick(0, 0.9) == InputDevice::KeyboardMouse, "a stuck stick took over in the front end");
+        require(tick() == InputDevice::KeyboardMouse && tick(0, 0.9) == InputDevice::Controller, "its next push");
+    }
     mag_input_capture_controller_close(&device);
 }
 
