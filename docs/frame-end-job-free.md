@@ -59,16 +59,19 @@ every update, so players only update as usual; one generated source file differs
 `MAG_FRAME_END_JOB_WAIT=0` restores the original call. Unset, or any other value, waits. One
 build therefore serves both sides of a comparison.
 
-The hook counts the frame ends at which the job was still pending, whether or not it waits:
+The hook counts the frame ends at which the job was still pending, and the time spent in the call
+for those, whether or not it waits:
 
 ```text
 [mag frame end] frame end 812 is the first whose job no SPU had taken up; waiting for it
-[mag frame end] wait on: job still pending at 3 of 5210 frame ends (1 not taken up, 2 running); 0.9 ms in the call in all, longest 0.61 ms
+[mag frame end] wait on: job still pending at 3 of 3580 frame ends in 60 s (1 not taken up, 2 running), 0.90 ms in the call, longest 0.61 ms; session: 7 of 9210, 2.10 ms, longest 0.72 ms
 ```
 
-"Not taken up" is the state that froze the original. The first line appears once; the second at the
-first pending job, then at most once a minute while there are more, and when the engine exits.
-Neither appears in a session without a pending job.
+"Not taken up" is the state that froze the original. The first line appears once. The second covers
+one minute, starting at the first pending job after the line before it, and then gives the
+session's totals; the last one is written when the engine exits normally. Neither appears in a
+session without a pending job, and minutes without one have no line. The numbers in the example
+are made up.
 
 ## Evidence
 

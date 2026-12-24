@@ -3,7 +3,8 @@
  * for the list it is told. It drives the shipped hook (src/mag_frame_end_free.cpp) and says
  * whether the frame's last job was ever run, the condition the engine's main thread waits for.
  *
- * argv: frames, SPU delay before each pickup in steps, [bad-list|no-hook|unsubmitted] */
+ * argv: frames, SPU delay before each pickup in steps, then any of bad-list, no-hook, unsubmitted and
+ * twice (the first job is submitted again just before the frame end). */
 #include "ppu_recomp.h"
 #include <cstdio>
 #include <cstdlib>
@@ -31,7 +32,8 @@ static bool used[4];
 static std::vector<uint32_t> entries;  /* the record each entry names; read when it is picked up */
 static uint32_t taken;                 /* entries picked up */
 static int delay, until_pickup;
-static bool first_ran, last_ran;
+static uint32_t first_runs, first_submitted;
+static bool last_ran;
 
 static uint32_t submit(uint32_t job) {
     uint32_t i = 0;
@@ -44,13 +46,13 @@ static uint32_t submit(uint32_t job) {
     return record;
 }
 /* One step of the SPU: it picks an entry up after the delay and finishes it at the next step. The
- * last job may only finish after the first one ran. */
+ * last job may only finish after every submission of the first one ran. */
 static bool lane_busy;
 static uint32_t lane_job;
 static void step() {
     if (lane_busy) {
-        if (lane_job == last_job && !first_ran) return;  /* waits for the first job for ever */
-        (lane_job == last_job ? last_ran : first_ran) = true;
+        if (lane_job == last_job && first_runs < first_submitted) return;  /* waits for it for ever */
+        if (lane_job == last_job) last_ran = true; else ++first_runs;
         lane_busy = false; put16(line + 0x74, 0xFFFF); until_pickup = delay;
         return;
     }
@@ -77,25 +79,29 @@ static bool wait_and_free(uint32_t job, uint32_t told) {
 int main(int argc, char **argv) {
     const int count = std::atoi(argv[1]);
     delay = std::atoi(argv[2]);
-    const char *mode = argc > 3 ? argv[3] : "";
+    const auto mode = [&](const char *name) {
+        for (int i = 3; i < argc; ++i) if (!std::strcmp(argv[i], name)) return true;
+        return false;
+    };
     put32(list, line); put32(wrong_list, 0x02001100);
     int pool_used = 0;
     for (int frame = 0; frame < count; ++frame) {
-        entries.clear(); taken = 0; lane_busy = first_ran = last_ran = false; until_pickup = delay;
+        entries.clear(); taken = 0; lane_busy = last_ran = false; until_pickup = delay;
+        first_runs = first_submitted = 0;
         put16(line + 0x72, 0);
         for (int lane = 0; lane < 6; ++lane) put16(line + 0x74 + 2 * lane, 0xFFFF);
-        const bool submitted = std::strcmp(mode, "unsubmitted") != 0;
-        if (submitted) submit(first_job); else first_ran = true;
+        if (!mode("unsubmitted")) { submit(first_job); ++first_submitted; }
         for (int i = 0; i < 3; ++i) step();  /* the rest of the frame's work */
+        if (mode("twice")) { submit(first_job); ++first_submitted; }
         ppu_context ctx{};
         ctx.gpr[3] = 0xFFFFFFFF00000000ull | first_job;  /* only the low words are addresses */
-        ctx.gpr[4] = !std::strcmp(mode, "bad-list") ? wrong_list + 0x50 : wrong_list;
+        ctx.gpr[4] = mode("bad-list") ? wrong_list + 0x50 : wrong_list;
         const uint64_t told = ctx.gpr[4];
-        if (std::strcmp(mode, "no-hook")) mag_frame_end_job_free(&ctx);
+        if (!mode("no-hook")) mag_frame_end_job_free(&ctx);
         if (ctx.gpr[3] != (0xFFFFFFFF00000000ull | first_job)) { std::puts("job changed"); return 4; }
-        if (!std::strcmp(mode, "bad-list") && ctx.gpr[4] != told) { std::puts("foreign call changed"); return 4; }
+        if (mode("bad-list") && ctx.gpr[4] != told) { std::puts("foreign call changed"); return 4; }
         if (!wait_and_free(first_job, uint32_t(ctx.gpr[4]))) { std::puts("free never ended"); return 5; }
-        if (std::strcmp(mode, "no-hook")) mag_frame_end_job_freed();
+        if (!mode("no-hook")) mag_frame_end_job_freed();
         submit(last_job);
         for (int steps = 0; !last_ran; step())
             if (++steps > 10000) { std::printf("frozen at frame %d\n", frame + 1); std::fflush(stdout); std::exit(1); }

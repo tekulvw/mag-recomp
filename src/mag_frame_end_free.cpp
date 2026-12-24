@@ -34,15 +34,23 @@ constexpr uint32_t record_owner = 648, record_end = 672, record_list = 676;
 constexpr uint32_t line_taken = 0x72, line_lanes = 0x74, lanes = 6;
 constexpr uint32_t guest_low = 0x10000, guest_high = 0x10000000;  /* the engine's own data */
 
+/* One log line covers this long, from the first pending job after the line before it. */
+#ifndef MAG_FRAME_END_LOG_SECONDS
+#define MAG_FRAME_END_LOG_SECONDS 60
+#endif
+constexpr uint64_t log_ns = MAG_FRAME_END_LOG_SECONDS * 1000000000ull;
+
 using Counter = std::atomic<uint64_t>;
-Counter frames;       /* frame ends with a job record to free */
-Counter not_taken;    /* ... whose job no SPU had taken up: the freeze, without the wait */
-Counter running;      /* ... whose job was taken up but not finished */
-Counter waited_ns;    /* time in the call for those two */
-Counter longest_ns;
-Counter reported;     /* pending jobs already in the log */
-uint64_t call_started_ns;  /* 0 when the job was not pending */
-uint64_t reported_ns;
+struct Counts {
+    Counter frames;     /* frame ends with a job record to free */
+    Counter not_taken;  /* ... whose job no SPU had taken up: the freeze, without the wait */
+    Counter running;    /* ... whose job was taken up but not finished */
+    Counter call_ns;    /* time in the call for those two */
+    Counter longest_ns;
+};
+Counts session, period;
+uint64_t call_started_ns;    /* 0 when the job was not pending */
+uint64_t period_started_ns;  /* 0 until a job is pending */
 
 uint64_t get(const Counter &c) { return c.load(std::memory_order_relaxed); }
 void add(Counter &c, uint64_t n = 1) { c.store(get(c) + n, std::memory_order_relaxed); }
@@ -66,6 +74,8 @@ bool in_guest(uint32_t address) { return address >= guest_low && address < guest
 enum class Job { none, done, running, not_taken };
 
 Job job_state() {
+    /* The job's last record. The engine can submit the job twice in a frame; both records are in this
+     * list, so when the last one is done the first one is too. */
     const uint32_t record = vm_read32(site.job + job_last_record);
     if (!in_guest(record) || vm_read32(record + record_owner) != site.job ||
         vm_read32(record + record_list) != site.own_list)
@@ -79,18 +89,26 @@ Job job_state() {
     return Job::done;
 }
 
+uint64_t pending(const Counts &c) { return get(c.not_taken) + get(c.running); }
+
+/* The period's line; the next period starts with the next pending job. */
 void report() {
-    const uint64_t waiting = get(not_taken), busy = get(running);
-    reported.store(waiting + busy, std::memory_order_relaxed);
-    std::fprintf(stderr, "[mag frame end] wait %s: job still pending at %llu of %llu frame ends "
-                         "(%llu not taken up, %llu running); %.1f ms in the call in all, longest %.2f ms\n",
-                 wait_for_job() ? "on" : "off", (unsigned long long)(waiting + busy), (unsigned long long)get(frames),
-                 (unsigned long long)waiting, (unsigned long long)busy, double(get(waited_ns)) / 1e6,
-                 double(get(longest_ns)) / 1e6);
+    std::fprintf(stderr, "[mag frame end] wait %s: job still pending at %llu of %llu frame ends in %.0f s "
+                         "(%llu not taken up, %llu running), %.2f ms in the call, longest %.2f ms; "
+                         "session: %llu of %llu, %.2f ms, longest %.2f ms\n",
+                 wait_for_job() ? "on" : "off", (unsigned long long)pending(period),
+                 (unsigned long long)get(period.frames), double(now_ns() - period_started_ns) / 1e9,
+                 (unsigned long long)get(period.not_taken), (unsigned long long)get(period.running),
+                 double(get(period.call_ns)) / 1e6, double(get(period.longest_ns)) / 1e6,
+                 (unsigned long long)pending(session), (unsigned long long)get(session.frames),
+                 double(get(session.call_ns)) / 1e6, double(get(session.longest_ns)) / 1e6);
+    for (Counter *c : {&period.frames, &period.not_taken, &period.running, &period.call_ns, &period.longest_ns})
+        c->store(0, std::memory_order_relaxed);
+    period_started_ns = 0;
 }
 
 void report_at_exit() {
-    if (get(not_taken) + get(running) != get(reported)) report();
+    if (pending(period)) report();
 }
 
 }  // namespace
@@ -110,32 +128,36 @@ extern "C" void mag_frame_end_job_free(ppu_context *ctx) {
         said = true;
         return;
     }
+    if (period_started_ns && now_ns() - period_started_ns >= log_ns) report();
     const Job state = job_state();
-    if (state != Job::none) add(frames);
-    if (state == Job::not_taken || state == Job::running) {
-        add(state == Job::not_taken ? not_taken : running);
+    const bool busy = state == Job::not_taken || state == Job::running;
+    if (busy) {
         call_started_ns = now_ns();
-        /* Said before the call: without the wait, the main thread may never log again. */
-        if (state == Job::not_taken && get(not_taken) == 1) {
-            std::fprintf(stderr, "[mag frame end] frame end %llu is the first whose job no SPU had taken up; %s\n",
-                         (unsigned long long)get(frames),
-                         wait_for_job() ? "waiting for it" : "MAG_FRAME_END_JOB_WAIT=0: freeing it without waiting");
-            std::fflush(stderr);
-        }
+        if (!period_started_ns) period_started_ns = call_started_ns;
+    }
+    for (Counts *counts : {&session, &period}) {
+        if (state == Job::none || (counts == &period && !period_started_ns)) continue;
+        add(counts->frames);
+        if (busy) add(state == Job::not_taken ? counts->not_taken : counts->running);
+    }
+    /* Said before the call: without the wait, the main thread may never log again. */
+    if (state == Job::not_taken && get(session.not_taken) == 1) {
+        std::fprintf(stderr, "[mag frame end] frame end %llu is the first whose job no SPU had taken up; %s\n",
+                     (unsigned long long)get(session.frames),
+                     wait_for_job() ? "waiting for it" : "MAG_FRAME_END_JOB_WAIT=0: freeing it without waiting");
+        std::fflush(stderr);
     }
     if (wait_for_job()) ctx->gpr[4] = site.own_list;
 }
 
 extern "C" void mag_frame_end_job_freed(void) {
     if (!call_started_ns) return;
-    const uint64_t now = now_ns(), took = now - call_started_ns;
+    const uint64_t took = now_ns() - call_started_ns;
     call_started_ns = 0;
-    add(waited_ns, took);
-    if (took > get(longest_ns)) longest_ns.store(took, std::memory_order_relaxed);
-    if (!reported_ns) std::atexit(report_at_exit);
-    /* The first pending job, then at most a line a minute while there are more. */
-    if (!reported_ns || now - reported_ns >= 60000000000ull) {
-        reported_ns = now;
-        report();
+    for (Counts *counts : {&session, &period}) {
+        add(counts->call_ns, took);
+        if (took > get(counts->longest_ns)) counts->longest_ns.store(took, std::memory_order_relaxed);
     }
+    static const bool at_exit = !std::atexit(report_at_exit);
+    (void)at_exit;
 }

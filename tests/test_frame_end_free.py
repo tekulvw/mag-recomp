@@ -30,7 +30,8 @@ class FrameEndFreeRuntimeTests(unittest.TestCase):
         root = Path(cls.tmp.name)
         (root/'ppu_recomp.h').write_text(HEADER)
         cls.binaries = {}
-        for target, flags in (('v1.0', []), ('v2.12', ['-DMAG_RETAIL_V212=1'])):
+        for target, flags in (('v1.0', []), ('v2.12', ['-DMAG_RETAIL_V212=1']),
+                              ('log', ['-DMAG_RETAIL_V212=1', '-DMAG_FRAME_END_LOG_SECONDS=0'])):
             cls.binaries[target] = root/target
             subprocess.run(['c++', '-std=c++17', '-Wall', '-Wextra', '-Werror', *flags, '-I'+str(root),
                             str(ROOT/'src/mag_frame_end_free.cpp'), str(ROOT/'tests/frame_end_free_fixture.cpp'),
@@ -66,14 +67,40 @@ class FrameEndFreeRuntimeTests(unittest.TestCase):
     def test_near_misses_are_counted_with_the_wait_on_or_off(self):
         fixed = self.run_model('v2.12', 50, 20).stderr
         self.assertIn('frame end 1 is the first whose job no SPU had taken up; waiting for it', fixed)
-        self.assertIn('wait on: job still pending at 50 of 50 frame ends (50 not taken up, 0 running)', fixed)
+        self.assertRegex(fixed, r'wait on: job still pending at 50 of 50 frame ends in \d+ s \(50 not taken up, 0 running\)')
         # Picked up at the last step before the frame end: running, which the original call survives.
         for wait, word in ((None, 'on'), ('0', 'off')):
             running = self.run_model('v2.12', 5, 2, wait=wait)
             self.assertEqual(running.returncode, 0, running.stdout)
-            self.assertIn(f'wait {word}: job still pending at 5 of 5 frame ends (0 not taken up, 5 running)', running.stderr)
+            self.assertRegex(running.stderr, f'wait {word}: job still pending at 5 of 5 frame ends '
+                                             r'in \d+ s \(0 not taken up, 5 running\)')
         original = self.run_model('v2.12', 50, 20, wait='0').stderr
         self.assertIn('MAG_FRAME_END_JOB_WAIT=0: freeing it without waiting', original)
+
+    def test_each_log_line_has_its_own_period_and_the_session(self):
+        # With a period of no length, every frame end reports the one before it.
+        lines = [line for line in self.run_model('log', 3, 20).stderr.splitlines() if 'session' in line]
+        number = r'(\d+\.\d\d) ms'
+        found = [re.search(r'at 1 of 1 frame ends in 0 s \(1 not taken up, 0 running\), ' + number + ' in the call, longest '
+                           + number + r'; session: (\d) of (\d), ' + number + ', longest ' + number + '$', line)
+                 for line in lines]
+        self.assertEqual([(match[3], match[4]) for match in found], [('1', '1'), ('2', '2'), ('3', '3')])
+        for match in found:
+            self.assertEqual(match[1], match[2])
+            self.assertLessEqual(float(match[2]), float(match[6]))
+            self.assertLessEqual(float(match[6]), float(match[5]) + 0.01)
+
+    def test_a_job_submitted_twice_is_waited_for_twice(self):
+        for target in ('v1.0', 'v2.12'):
+            with self.subTest(target=target):
+                # No SPU took either one up: the last job gets the first record.
+                frozen = self.run_model(target, 50, 20, 'twice', 'no-hook')
+                self.assertEqual((frozen.returncode, frozen.stdout), (1, 'frozen at frame 1\n'), frozen.stderr)
+                # Delay 1: the first is done and only the second is pending. Its record is the one counted.
+                for delay in (20, 1, 0):
+                    fixed = self.run_model(target, 50, delay, 'twice')
+                    self.assertEqual((fixed.returncode, fixed.stdout), (0, 'ran 50 frames, 0 records left\n'), fixed.stderr)
+                    self.assertRegex(fixed.stderr, r'pending at 50 of 50 frame ends in \d+ s \(50 not taken up')
 
     def test_another_call_and_a_frame_without_the_job_are_left_alone(self):
         foreign = self.run_model('v2.12', 3, 0, 'bad-list')
