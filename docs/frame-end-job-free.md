@@ -1,0 +1,79 @@
+# Frame-end job free
+
+Both retail engines contain a fault that can freeze them for good when the SPUs take up one
+particular job late. It was found as a start-up freeze of the 2.12 engine on Windows. This page
+says why it happens, what mag-recomp changes, and how to turn the change off.
+
+## The fault
+
+Each frame the engine submits a job (here: the first job) to its main job list, and later the
+frame's last job, which may only run after the first one. Every submitted job has a record in a
+pool; the lowest free record is always handed out next.
+
+Just before it submits the last job, the engine frees the first job's record. The routine that
+does this waits for the job first, except when the job list the caller names is completely done.
+This one call names a different list, which is normally empty, so the check passes at once and the
+record is freed without waiting. The last job is then given the same record.
+
+That is harmless once an SPU has read the first job's record. If none has, an SPU later finds the
+last job's data in the first job's place, the first job never runs, the last job waits for it,
+and the main thread waits for the last job. The engine relies on the SPUs being quick enough. On a
+computer, a busy or slowly started worker thread may not be.
+
+A second free at the start of the next frame names the right list for the same job, and every
+other call of the routine with a known job names the list that job is in.
+
+| | Retail v1.0 | Retail 2.12 |
+| --- | --- | --- |
+| Call | `0x00D11364` | `0x001B79AC` |
+| Job (template) | `0x01F6C560` | `0x0176A430` |
+| List the call names | `0x01E82EF0` | `0x01768CF0` |
+| List the job is in | `0x01E82E00` | `0x01768C00` |
+
+## The change
+
+The call names the job's own list. The game's routine then does what it does everywhere else: it
+polls every 10 µs until the job has finished, and frees the record. When the job is already done,
+which is nearly always, nothing waits.
+
+- The wait is on the engine's main thread, and lasts as long as the job still needs. The main
+  thread waits for the last job a moment later, and that one needs the first job, so the wait
+  only moves forward.
+- It adds no way to hang: everything the first job waits for has been submitted or released before
+  this call, and a first job that never finished would stop the engine at the later wait anyway.
+- Leaving the free to the next frame's correct call would also avoid the fault, but relies on
+  that call following on every path. Where it did not, a record would be lost each frame until the
+  pool of 1,024 was full. Naming the right list frees the record at the same place as before.
+
+`tools/lift.py` adds the hook (`tools/frame_end_free_hooks.py`) to the engine lift of both
+targets: one line before the call and one after it. It is pinned to the engine executable, the
+SHA-256 of the whole generated function and the call's return address; any other build is refused.
+The lift's provenance records it as `frame_end_free_hooks`. At run time the hook also checks the
+call's two arguments and the list recorded for the job, and leaves the call alone if any differs.
+
+An engine needs a new lift to get it. The installer lifts again when its tools change, as in
+every update, so players only update as usual; one generated source file differs.
+
+## Switch and log
+
+`MAG_FRAME_END_JOB_WAIT=0` restores the original call. Unset, or any other value, waits. One
+build therefore serves both sides of a comparison.
+
+The hook counts the frame ends at which the job was still pending, whether or not it waits:
+
+```text
+[mag frame end] frame end 812 is the first whose job no SPU had taken up; waiting for it
+[mag frame end] wait on: job still pending at 3 of 5210 frame ends (1 not taken up, 2 running); 0.9 ms in the call in all, longest 0.61 ms
+```
+
+"Not taken up" is the state that froze the original. The first line appears once; the second at the
+first pending job, then at most once a minute while there are more, and when the engine exits.
+Neither appears in a session without a pending job.
+
+## Evidence
+
+`tests/test_frame_end_free.py` runs the shipped hook against a manufactured job list and record
+pool in which the SPU is late: the original call freezes in the first frame, the hooked one does
+not and leaves no record behind. The cause was read from one saved freeze of the 2.12 engine on
+Windows. An A/B run in the game, with the pickup delayed on purpose, is still to be done; no
+v1.0 run has been made.

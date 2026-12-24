@@ -16,6 +16,7 @@ from tools.targets import (DEFAULT_TARGET, TARGET_NAMES, get_target,
                            validate_target_profile, validate_target_output)
 from tools.movie_picture_hooks import instrument_source, RETAIL_ELF
 from tools.graphics_trace_hooks import instrument_source as instrument_graphics
+from tools import frame_end_free_hooks
 
 
 def guard_generated_source(source: str, retail_entry: bool = True) -> str:
@@ -149,6 +150,8 @@ def generate_lift(elf_path: Path, functions_path: Path, imports_path: Path, sdk_
         result['nonlocal_control_flow']=control_profile
         result['nonlocal_profile_sha256']=sha256_file(nonlocal_profile)
     movie_census={name:0 for name in movie_review['generated_body_sha256']} if movie_review else {}
+    frame_end = frame_end_free_hooks.site(image['elf_sha256']) is not None
+    frame_end_bodies = 0
     for path in output_dir.glob('ppu_recomp_*.cpp'):
         source=guard_generated_source(path.read_text(), retail_entry=target == DEFAULT_TARGET)
         if movie_review is not None:
@@ -156,7 +159,14 @@ def generate_lift(elf_path: Path, functions_path: Path, imports_path: Path, sdk_
             for name in movie_census:
                 movie_census[name] += source.count('void func_'+name+'(ppu_context* ctx) {')
             source=instrument_v212_movie(source)
+        if frame_end:
+            frame_end_bodies += frame_end_free_hooks.holds_site(source, image['elf_sha256'])
+            source = frame_end_free_hooks.instrument_source(source, image['elf_sha256'])
         path.write_text(apply_hooks(instrument_graphics(instrument_source(source)), extension_hooks) if target == DEFAULT_TARGET and image['elf_sha256']==RETAIL_ELF else source)
+    if frame_end:
+        if frame_end_bodies != 1:
+            raise ValueError('The frame-end job free hook needs the exact original body once')
+        result[frame_end_free_hooks.KEY] = frame_end_free_hooks.review_record(image['elf_sha256'])
     if movie_review is not None:
         if any(count != 1 for count in movie_census.values()):
             raise ValueError('2.12 movie capture needs both exact original bodies once')

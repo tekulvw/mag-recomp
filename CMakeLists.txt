@@ -591,6 +591,17 @@ if(MAG_IMAGE STREQUAL "mage_g" AND NOT MAG_RETAIL_V212)
         set_property(SOURCE "${RECOMP_DIR}/ppu_recomp_${_graphics_unit}.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/src")
     endforeach()
 endif()
+# The frame-end job free (docs/frame-end-job-free.md), both retail targets: tools/lift.py adds the
+# calls to the lift. A lift made before it did still builds, with the original call and its freeze.
+if(MAG_IMAGE STREQUAL "mage_g")
+    target_sources(${PROJECT_NAME} PRIVATE src/mag_frame_end_free.cpp)
+    list(APPEND MAG_RECEIPT_EXTRA "frame-end-job-free=${CMAKE_CURRENT_SOURCE_DIR}/src/mag_frame_end_free.cpp")
+    file(READ "${RECOMP_DIR}/provenance.json" _mag_lift_record)
+    string(JSON _mag_frame_end_hooks ERROR_VARIABLE _mag_frame_end_missing GET "${_mag_lift_record}" frame_end_free_hooks)
+    if(_mag_frame_end_missing)
+        message(WARNING "This engine lift lacks the frame-end job free hook (tools/lift.py): lift again to include the start-up freeze fix")
+    endif()
+endif()
 # Retail 2.12 lab capture: job I/O recordings of selected WWS job modules under the native SPURS
 # job manager. Inert unless MAG_JOB_IO_DIR and MAG_JOB_IO_MODULES are both set
 # (docs/render-frontend/behavior/material-flush-job-v212.md, "Capture").
