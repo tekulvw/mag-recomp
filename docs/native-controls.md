@@ -1830,7 +1830,8 @@ The key for a button (`mag_game_prompts_button_key`), for the face-button pictur
    cycle weapons, L2 cycle equipment, L3 sprint, R3 melee, Cross jump, Circle interact, Square reload
    and Triangle crouch. Situational actions (2.3) are not part of the map. Start, Select and the D-pad
    are part of it where their keys do something: on every channel once the adapter answers the UI's
-   elements (item 1), otherwise on those the player's own handler watches. Until the adapter has read a
+   elements (item 1), otherwise on those the player's own handler watches, except Start, which only
+   respawns there while its picture stands for the pause menu. Until the adapter has read a
    layout there is no key, since a wrong one is worse than the game's picture.
 3. No such key: the game's text or icon stays.
 
