@@ -108,6 +108,7 @@ int      ppu_run(uint32_t entry_opd, uint32_t stack_top);
  * into guest RAM and register their exports. stubs.cpp has the empty version
  * a game with no lifted PRX wants. */
 void     ps3_load_prx_modules(void);
+void     mag_register_cache_delete(void);      /* game_cache_delete.cpp */
 void     mag_queue_snapshot(void);
 void     mag_job_marker_snapshot(void);
 
@@ -593,6 +594,7 @@ int main(int argc, char** argv)
     ps3_load_prx_modules();  /* this game's lifted system PRX, if it has any */
     ppu_hle_init();          /* firmware import NID -> HLE handlers */
     ppu_sysprx_register();   /* boot-critical CRT */
+    mag_register_cache_delete();  /* before cellFs: the first handler of a name is the one called */
     ppu_fs_register();       /* cellFs over the game directory */
     lv2_init_syscalls();     /* the lv2 syscall table */
 #ifdef MAG_V212_WWS_FENCE_OBSERVER
