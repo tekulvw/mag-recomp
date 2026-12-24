@@ -12,8 +12,8 @@ Layout, in the installation location the player chooses:
   may delete it to reclaim space.
 
 Installers before this layout kept the build files inside the MAG folder. The next Build MAG
-moves them out: a failed build's files become the build folder, ready for Retry build; a
-finished build is packaged again from its finished binaries without rebuilding (`_migrate`).
+moves a failed build's files out: they become the build folder, ready for Retry build. A finished
+MAG is too old to update: the player is told how to build a new one next to it (`too_old`).
 
 An existing MAG folder is updated in place (`update`; the swap is in update.py): the new app is
 built and packaged in the build folder as for a first build, then only the app folder is swapped,
@@ -481,14 +481,47 @@ def _adopt_failed_legacy(output, build, status, events):
             'message': f'Moved the earlier failed build out of the MAG folder, to {build}. The retry continues from there.'})
 
 
-def _migrate(root, output, build, status, token, events):
-    """Make a MAG folder that an earlier installer finished self-contained, without rebuilding.
+def _early_saves(output):
+    """The saves MAG v0.1 to v0.3 kept in each launch's own log folder, newest first."""
+    found = [path for path in (output / 'logs').glob('launch-*/gamedata') if any(item.is_file() for item in path.rglob('*'))]
+    return sorted(found, key=lambda path: path.stat().st_mtime, reverse=True)
 
-    The finished launcher and engine are packaged again, with the game files linked into the MAG
-    folder; its saves and launch logs stay in it; everything else becomes the build folder. The old
-    app, which read the game from the build files, is removed once the new one is in place.
-    Each phase is journaled, so an interrupted migration continues where it stopped.
-    """
+
+def new_build_steps(output, where):
+    """How to get the new version when the MAG in output cannot be updated, and what comes along."""
+    saves, early = output / 'home/gamedata', _early_saves(output)
+    copy = ('after the build and before you first start the new MAG, make a folder named home inside the MAG folder the build '
+            'made (beside its game folder) and copy ')
+    lines = [f'To get the new version, build a new MAG: make a new folder {where}, choose it as the installation location and '
+             'click Build MAG. This is a full build: it can take most of an hour or more, and up to about 40 GB of free space '
+             'while it runs.',
+             f'The MAG in {output} stays as it is and keeps working as it does now.']
+    if saves.is_dir() and any(path.is_file() for path in saves.rglob('*')):
+        lines.append(f'Your saves do not come along by themselves. To take them along, {copy}{saves} into it.')
+    elif not early:
+        lines.append(f'No saves were found in {output}.')
+    if early:
+        more = f' and {len(early) - 3} more in {output / "logs"}' if len(early) > 3 else ''
+        lines.append(f'MAG 0.1 to 0.3 kept separate saves for every launch. Yours, newest first: {", ".join(map(str, early[:3]))}{more}. '
+                     f'To use one of them, {copy}that gamedata folder into it.')
+    lines.append('Your settings, controls and any linked account are kept outside the MAG folder, and the new MAG picks them up by '
+                 'itself. Both share them, so the old MAG may ignore or reset options the new one saves.')
+    return '\n\n'.join(lines)
+
+
+def too_old(output):
+    """Why Update, Build and Retry refuse a finished MAG folder of the earlier layout, or None."""
+    output = Path(output).expanduser().absolute()
+    status = legacy_journal(output)
+    if status is None or status.get('state') != 'complete' or status.get('migration') == 'moving':
+        return None
+    return (f'The MAG in {output} was made by version 0.5.6 or earlier. It is too old to update in place. Nothing was changed.\n\n'
+            + new_build_steps(output, f'next to it, for example {output.with_name(output.name + "-new")}'))
+
+
+def _migrate(root, output, build, status, token, events):
+    """Finish a move to the self-contained layout that v0.6.0 to v0.20.0 began and that stopped while
+    the player's files moved. It is never begun any more (too_old)."""
     host = _manifest(root)['host']
     binding = status.get('binding') if isinstance(status.get('binding'), dict) else {}
     if status.get('state') != 'complete':
@@ -503,25 +536,6 @@ def _migrate(root, output, build, status, token, events):
     phase = status.get('migration')
     events({'event': 'stage-start', 'stage': 'migrate-layout',
             'message': f'Moving the build files out of {output} (no rebuild)'})
-    if phase in (None, 'staging'):
-        old_app, workspace = output / name, output / 'build-work/workspace'
-        for path in (old_app, workspace):
-            if path.is_symlink() or not path.is_dir():
-                raise InstallerError(f'{output} is missing {path.relative_to(output)}, so it cannot be moved to the self-contained layout. Build into a new location. Existing files are preserved.')
-        config = json.loads((output / 'build-settings.json').read_text(encoding='utf-8'))
-        if stage.exists():
-            # Our own interrupted staging, which never holds the player's files yet.
-            if phase != 'staging' or stage.is_symlink() or any((stage / n).exists() for n in ('home', 'logs', 'launch-error.log')):
-                raise InstallerError(f'{stage} is not this installer\'s staging. Existing files are preserved.')
-            shutil.rmtree(stage)
-        status['migration'] = 'staging'
-        _write_json(output / 'build.json', status)
-        from .native_package import package
-        private_directory(stage)
-        package(config, workspace, stage / name, token=token, events=events)
-        token.check()
-        phase = status['migration'] = 'moving'
-        _write_json(output / 'build.json', status)
     if phase == 'moving':
         if not (stage / name).is_dir():
             raise InstallerError(f'{stage} is incomplete. Existing files are preserved.')
@@ -591,6 +605,8 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
             package_warnings[event['name'], event['pack']] = event
         reported(event)
     root, source, output, cache = (Path(p).expanduser().absolute() for p in (root, source, output, cache))
+    if refusal := too_old(output):
+        raise InstallerError(refusal)
     if retail_target not in ('retail-v1.0', 'retail-v2.12'):
         raise InstallerError('Choose retail-v1.0 or retail-v2.12.')
     v212 = retail_target == 'retail-v2.12'
@@ -1326,6 +1342,8 @@ def _update(root, output, cache, source=None, firmware=None, token=None, events=
     token = token or Cancellation()
     events = events or (lambda event: None)
     root, output, cache = (Path(p).expanduser().absolute() for p in (root, output, cache))
+    if refusal := too_old(output):
+        raise InstallerError(refusal)
     record = _manifest(root)
     host = record['host']
     if host_key() != host:
@@ -1431,6 +1449,7 @@ def _update(root, output, cache, source=None, firmware=None, token=None, events=
             def prepare(binding):
                 # Before anything is written: a shortfall changes nothing, not even the build folder.
                 updating.check_space(output, peak, app_bytes, updating.workspace_bytes(build))
+                updating.check_rename(output)
                 status, retrying = _prepare_update_folder(build, output, binding, token, events)
                 status['update'] = {'from_version': plan['from_version'], 'to_version': plan['to_version'],
                                     'requested': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}
