@@ -1076,8 +1076,15 @@ struct MagGameControlsAdapter::State {
         }
         if (layout_sink && contract) {
             std::array<ActionId, 16> layout{};
+            // A system button's key does something on foot only where the adapter presses it: on the
+            // player's own controls, and on the UI's elements when it serves those (12.6).
+            const auto pressed = [&](uint32_t channel, ActionId action) {
+                return mag_input_capture_menu_system_keys() || mag_game_controls_action(action) == nullptr ||
+                       mag_game_controls_action(action)->system_channel < 0 ||
+                       std::any_of(contract->controls.begin(), contract->controls.end(), [&](const auto& c) { return c.channel == channel; });
+            };
             for (const auto& [channel, action] : channel_actions)
-                if (channel < layout.size()) layout[channel] = action;
+                if (channel < layout.size() && pressed(channel, action)) layout[channel] = action;
             if (layout != layout_told) layout_sink(layout), layout_told = layout;
         }
         mag_controls_set_supported_context(true);
@@ -1222,6 +1229,9 @@ struct MagGameControlsAdapter::State {
                 cancel("native system route changed");
                 return false;
             }
+            // Neither the player's handler nor one registered with the input manager: a menu's element.
+            // From here on the prompts may name the player's own keys there (12.6).
+            if (!gameplay && !registered) mag_input_capture_set_menu_system_keys(1);
         } else {
             // Confirm and Back are menu buttons (2.3). Menus read them from the keyboard pad (8.2); on
             // foot the only handlers watching them are closed menus that stay routed (the pause menu's),
@@ -1719,6 +1729,9 @@ MagGameControlsAdapter::MagGameControlsAdapter(MagGameControlsMemory memory, uin
     mag_controls_set_supported_context(false);
     state_->seen_generation = mag_controls_current_generation();
     state_->register_shared_native_actions();
+    // With UI routes every menu element is one of the adapter's (5.5); without, only a control it takes
+    // there can tell.
+    mag_input_capture_set_menu_system_keys(MAG_GAME_CONTROLS_UI_ROUTES);
 }
 
 MagGameControlsAdapter::~MagGameControlsAdapter() {
