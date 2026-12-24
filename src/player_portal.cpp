@@ -741,7 +741,7 @@ struct TicketRefill::State {
     std::atomic<unsigned> fetched{0};
     std::string last_said;
     std::string last_failure;  // the last fetch problem, for an expiry note
-    std::string server_refusal;  // the game server refused a sign-in: kept until the session ends
+    std::string server_refusal;  // a sign-in failed at the game server: kept until a later one goes through
     std::string portal_refusal;  // the portal refused the account (unlinked, banned...): kept until a ticket arrives
     bool held = false;           // a ticket was in the file, so its absence means the game took it
     unsigned long long taken = 0;
@@ -837,17 +837,24 @@ struct TicketRefill::State {
                     track(check.expires_at, now, check.lifetime);
                     held = true;
                     refused = false;
+                    portal_refusal.clear();
                 } else if (withdrawn) put_back(true, now);
+                if (check.status == Status::Unlinked || check.status == Status::Banned) portal_refusal = sign_in_notice(check.status, check.message);
+                // What the portal said about the account stays the better advice, also at later failures.
                 if (kind != mag::FailedSignIn::Retry) {
-                    if (ask || server_refusal.empty())
-                        server_refusal = check.status == Status::Unlinked || check.status == Status::Banned
-                                             ? sign_in_notice(check.status, check.message)
-                                         : !known.empty() ? known
-                                             : "Your MAG sign-in was refused by the game server. Restart MAG to sign in again.";
-                    note(server_refusal);
-                    say((known.empty() ? "The game server refused a sign-in: " : "A sign-in failed: ") + server_refusal);
-                }
+                    server_refusal = !known.empty() ? known : "Your MAG sign-in was refused by the game server. Restart MAG to sign in again.";
+                    note("");
+                    say((known.empty() ? "The game server refused a sign-in: " : "A sign-in failed: ") +
+                        (portal_refusal.empty() ? server_refusal : portal_refusal));
+                } else if (!portal_refusal.empty()) note("");
                 present = fs::exists(fs::symlink_status(file, code));
+            }
+            if (fs::exists(fs::symlink_status(mag::completed_sign_in_marker(file), code))) {
+                fs::remove(mag::completed_sign_in_marker(file), code);
+                server_refusal.clear();
+                note("");
+                refusals = 0;  // the server took a ticket: a later refusal is a first one again
+                refused = false;
             }
             if (present && expires_at > 0 && now >= expires_at) {
                 // Expired while waiting and not replaced in time: never let the game present it.
@@ -918,6 +925,7 @@ TicketRefill::~TicketRefill() {
     state_->wake.notify_all();
     if (state_->worker.joinable()) state_->worker.join();
     // A sign-in since the last look counts too: the session's ticket lives on into the next phase.
+    // Before anything removes the waiting ticket: a file removed here is not one the game took.
     std::error_code code;
     if (state_->held && state_->policy.taken && !fs::exists(fs::symlink_status(state_->file, code))) state_->policy.taken();
 }

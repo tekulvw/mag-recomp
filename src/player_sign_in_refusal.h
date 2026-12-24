@@ -89,6 +89,16 @@ inline void report_refused_try(const std::filesystem::path &ticket_file, int wai
     for (int waited = 0; waited < wait_ms && std::filesystem::exists(refused_sign_in_marker(ticket_file), code); waited += 10)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
 }
+// The engine leaves this beside the ticket when a sign-in goes through after one it marked: the
+// refill then drops the note about the earlier one.
+inline std::filesystem::path completed_sign_in_marker(const std::filesystem::path &ticket_file) {
+    return ticket_file.parent_path() / "sign-in-completed";
+}
+// What the player is told when the game server sent nothing at all (`server`: MAG_SERVER_ADDRESS).
+inline std::string server_silent_notice(const char *server) {
+    return "MAG couldn't reach the game server" + (server && *server ? " " + std::string(server) : std::string()) +
+           ". Check your internet connection, or the server may be down. Then start MAG again.";
+}
 
 // ---- Whether the sign-in had completed ----
 // A connection lost after the sign-in (a server restart, a kick, a network failure) ends on the same
@@ -128,12 +138,13 @@ public:
     // A screen the game starts. For its error screen ("UI_Error"), says what it followed, and for a
     // refused sign-in leaves the marker for the refill. `traffic` is as of now.
     ErrorScreen screen_started(const std::string &screen, long long window_seconds = 60, const SignInTraffic &traffic = {}) {
-        // The counters as of the last screen before the game took its latest ticket.
+        // The counters as of the last screen before the ticket of the sign-in now under way was taken.
         const std::string taken = latest_sign_in_taken(ticket_file_);
         const SignInTraffic before = before_;
-        if (taken == seen_taken_ || screen == "UI_Error") { before_ = traffic; seen_taken_ = taken; }
+        if (taken == seen_taken_ || screen == "UI_Error" || screen_after_sign_in(screen)) { before_ = traffic; seen_taken_ = taken; }
         if (screen != "UI_Error") {
             if (screen_after_sign_in(screen)) {
+                if (std::exchange(failed_, false)) std::ofstream(completed_sign_in_marker(ticket_file_)) << screen << "\n";
                 completed_ = true;
                 completed_after_ = latest_sign_in_taken(ticket_file_);
             }
@@ -142,13 +153,18 @@ public:
         if (completed_ && latest_sign_in_taken(ticket_file_) == completed_after_) return ErrorScreen::ConnectionLost;
         if (!error_follows_sign_in(ticket_file_, window_seconds)) return ErrorScreen::None;
         const bool unanswered = traffic.known && before.known && traffic.received == before.received;
-        mark_refused_sign_in(ticket_file_, screen, "", unanswered ? FailedSignIn::Unanswered : FailedSignIn::Refused);
+        std::error_code code;
+        std::filesystem::remove(completed_sign_in_marker(ticket_file_), code);
+        failed_ = true;
+        mark_refused_sign_in(ticket_file_, screen, unanswered ? server_silent_notice(std::getenv("MAG_SERVER_ADDRESS")) : "",
+                             unanswered ? FailedSignIn::Unanswered : FailedSignIn::Refused);
         return unanswered ? ErrorScreen::SignInUnanswered : ErrorScreen::SignInRefused;
     }
 private:
     std::filesystem::path ticket_file_;
     bool completed_ = false;       // a screen after a sign-in was shown
     std::string completed_after_;  // the stamp then: the sign-in it completed
+    bool failed_ = false;          // the latest sign-in was marked
     SignInTraffic before_;
     std::string seen_taken_;
 };

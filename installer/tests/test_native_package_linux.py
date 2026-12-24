@@ -836,14 +836,14 @@ int main(void) {
             saved=json.loads(settings.read_text())
             self.assertEqual((saved['server_address'],saved['portal_url'],saved['player_name']),('test.example.org',portal,'Svc_Bot'))
             self.assertEqual(state['requests'],[('/api/v1/ticket','Bearer '+TOKEN,{'audience':'test.example.org'})])
-            # A launch then fetches a ticket for that server before each phase.
+            # A launch then fetches one ticket for that server, for the launcher and the engine.
             del state['requests'][:]
             run=mag()
             self.assertEqual(run.returncode,23,run.stderr)
             logs=max((install/'logs').glob('launch-*'),key=lambda p:p.stat().st_mtime)
             launcher=dict(line.split('=',1) for line in (logs/'launcher.env').read_text().splitlines())
             self.assertEqual(launcher['bytes'],ticket_bytes('test.example.org','Svc_Bot').hex())
-            self.assertEqual([r[2] for r in state['requests']],[{'audience':'test.example.org'}]*2)
+            self.assertEqual([r[2] for r in state['requests']],[{'audience':'test.example.org'}])
             # A portal that does not issue tickets for the server: said so, and the token is kept for the next try.
             state['audiences']=set()
             run=mag('--link-token',stdin=TOKEN)

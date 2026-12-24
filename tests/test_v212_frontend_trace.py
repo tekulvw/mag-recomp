@@ -104,7 +104,8 @@ void ppu_register_function(uint64_t,void(*)(ppu_context*));
     def test_sign_in_watch_tells_a_silent_server_from_a_refusal(self):
         result, marker = self.watch('watch-unanswered')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(marker, 'UI_Error\n\n1')
+        self.assertEqual(marker, 'UI_Error\nMAG couldn\'t reach the game server. Check your internet connection, or the '
+                                 'server may be down. Then start MAG again.\n1')
         self.assertIn(b'the game server never answered', result.stderr)
 
     def test_sign_in_watch_tells_a_lost_connection_apart(self):
