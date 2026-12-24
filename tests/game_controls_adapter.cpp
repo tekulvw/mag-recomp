@@ -2163,7 +2163,7 @@ void layout_report() {
     const bool elements = mag_input_capture_menu_system_keys();
     const auto told = [&](uint32_t channel) {
         for (const auto& control : OwnerControls)
-            if (control.channel == channel) return true;
+            if (control.channel == channel && channel != 12) return true;  // the player's own Start only respawns
         return elements;
     };
     for (const uint32_t channel : {0u, 1u, 2u, 3u, 12u, 13u})
