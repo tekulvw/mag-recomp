@@ -63,5 +63,7 @@ separately; it does not count for or against this fix. Any freeze of this kind i
 
 ## Report
 
-Per arm: starts, freezes, time to freeze, the last `[mag frame end]` line of each start, and the mean
-frame rate. From C, also the longest time in the call: it is the most the fix cost a frame.
+Per arm: starts, freezes, time to freeze, the `[mag frame end]` lines of each start, and the mean
+frame rate. Each `wait on`/`wait off` line gives one minute's count, total time and longest time in the
+call, then the session's. Quit a start that did not freeze from the game or its window: the last
+minute is only logged at a normal exit. From C, also the longest time: it is the most the fix cost a frame.
