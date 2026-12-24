@@ -139,6 +139,10 @@ enum class InputDevice { None, KeyboardMouse, Controller };
 // The device of the last press: a key, mouse button, controller button or trigger, or a stick pushed
 // past half way. Mouse motion alone does not count, so prompts do not flicker while aiming.
 InputDevice mag_controls_last_device();
+// The controller's state as sampled, and whether a button or trigger went down since the last sample. It
+// counts as the device in use wherever it is used, also in menus that take no gameplay input; nothing else
+// is done with it.
+void mag_controls_note_controller(const ControllerAxes& axes,bool pressed);
 // The configured profile's bindings for an action that are active in a context, in profile order
 // (a source's primary before its secondary). Controller bindings are included only while the
 // profile remaps the controller; otherwise the game's own button stands.

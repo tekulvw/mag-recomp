@@ -57,6 +57,10 @@ int main() {try {
     mag_input_capture_set_system_keys(1,1u<<12);
     check(mag_input_capture_system_keys(1)==1u<<12 && !mag_input_capture_system_keys(0),"a button pressed in menus says nothing about on foot");
     mag_input_capture_set_system_keys(1,0);
+    check(!mag_input_capture_element_buttons(),"no element is served at first");
+    mag_input_capture_set_element_buttons(1u<<9);
+    check(mag_input_capture_element_buttons()==1u<<9 && !mag_input_capture_system_keys(0),"an element's other buttons are told apart");
+    mag_input_capture_set_element_buttons(0);
 
     // The gate: every input counts before the pad was ever muted; after a mute, an input counts
     // only once seen released.

@@ -82,6 +82,9 @@ MagGamePromptSources live_sources() {
         return mag_input_capture_keyboard_owned() && (mag_input_capture_system_keys(1) >> channel & 1);
     };
     sources.layout = mag_game_prompts_layout;
+    sources.element_button = [](unsigned channel) {
+        return mag_input_capture_keyboard_owned() && (mag_input_capture_element_buttons() >> channel & 1);
+    };
     return sources;
 }
 bool keyboard_prompts() {
