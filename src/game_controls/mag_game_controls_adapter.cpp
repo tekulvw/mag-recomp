@@ -1120,7 +1120,10 @@ struct MagGameControlsAdapter::State {
             // it there (12.6); that the player's own controls respawn on Start and zoom a scope on the
             // D-pad doesn't make it so. Select is the player's own: the command screen.
             constexpr ActionId PadSelect = 0x0A7FD35E;
+            // In a seat Aim's key belongs to the seat (step 4 of 7.3) and presses nothing on Aim's own button.
+            const ActionId seats_own = seated() ? mag_game_controls_seat_alias(SeatSecondary) : 0;
             const auto pressed = [&](uint32_t channel, ActionId action) {
+                if (seats_own && action == seats_own) return false;
                 return (mag_input_capture_system_keys(0) >> channel & 1) || mag_game_controls_action(action) == nullptr ||
                        mag_game_controls_action(action)->system_channel < 0 ||
                        (action == PadSelect && std::any_of(contract->controls.begin(), contract->controls.end(),
