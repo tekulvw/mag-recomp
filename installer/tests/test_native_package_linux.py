@@ -422,7 +422,7 @@ int main(void) {
     def test_native_supervisor_links_and_fetches_a_ticket_before_each_phase(self):
         import base64, http.server, threading
         TOKEN='mgd_'+'Fixture0123456789-_abcdefghijklmnopqrstuvw'
-        ticket=b'MAGT\x01\x01'+bytes(8)+(100).to_bytes(8,'big')+(42).to_bytes(4,'big')+b'n'*16+b'\x0bexample.org\x06Rook_7'+b's'*64
+        ticket=b'MAGT\x01\x01'+bytes(8)+(43200).to_bytes(8,'big')+(42).to_bytes(4,'big')+b'n'*16+b'\x0bexample.org\x06Rook_7'+b's'*64
         state={'polls':0,'revoked':False,'requests':[]}
         class Portal(http.server.BaseHTTPRequestHandler):
             def log_message(self,*args): pass
@@ -472,15 +472,15 @@ int main(void) {
             self.assertEqual(link.stat().st_mode&0o777,0o600);self.assertEqual(json.loads(link.read_text())['device_token'],TOKEN)
             self.assertEqual(state['requests'][0][3],{'client':'MAG launcher (Linux)'})
             self.assertTrue(all(r[2]=='application/json' for r in state['requests']))
-            # Each phase gets a fresh ticket; the launcher takes the account's name, which wins.
+            # Each phase gets the ticket; the launcher takes the account's name, which wins.
             del state['requests'][:]
             run=mag()
             self.assertEqual(run.returncode,23,run.stderr)
             launcher,engine=phases();ticket_file=str(install/'home/player/portal-ticket.bin')
             self.assertEqual((launcher['ticket'],launcher['name'],launcher['bytes']),(ticket_file,'Rook_7',ticket.hex()))
             self.assertEqual((engine['ticket'],engine['name'],engine['bytes']),(ticket_file,'',ticket.hex()))
-            # Each ticket is asked for the configured server's audience.
-            self.assertEqual([(r[0],r[1],r[3]) for r in state['requests']],[('/api/v1/ticket','Bearer '+TOKEN,{'audience':'example.org'})]*2)
+            # One ticket serves both phases, asked for the configured server's audience.
+            self.assertEqual([(r[0],r[1],r[3]) for r in state['requests']],[('/api/v1/ticket','Bearer '+TOKEN,{'audience':'example.org'})])
             self.assertIn('you play as Rook_7',run.stderr);self.assertIn('(MAG had Old_Name)',run.stderr)
             self.assertEqual(Path(ticket_file).stat().st_mode&0o777,0o600);self.assertNotIn(TOKEN,run.stderr)
             # Unlink here.
@@ -553,6 +553,7 @@ int main(void){
     FAKE_TIME=r"""
 #include <fcntl.h>
 #include <stdlib.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 time_t time(time_t* out){
@@ -561,11 +562,16 @@ time_t time(time_t* out){
  if(n<=0)abort();  /* never fall back to the real clock unnoticed */
  text[n]=0;time_t t=(time_t)strtoll(text,NULL,10);if(out)*out=t;return t;
 }
+/* The age of a ticket (ticket_clock) follows it too; every other clock is the real one. */
+int clock_gettime(clockid_t id,struct timespec* out){
+ if(id!=CLOCK_BOOTTIME)return (int)syscall(SYS_clock_gettime,id,out);
+ out->tv_sec=time(NULL);out->tv_nsec=0;return 0;
+}
 """
 
     @unittest.skipUnless(sys.platform=='linux','requires Linux ELF loader and OpenSSL development headers')
-    def test_native_supervisor_hands_each_sign_in_a_fresh_ticket(self):
-        """A reconnect never presents a used or expired ticket: the supervisor keeps the file filled."""
+    def test_native_supervisor_hands_each_sign_in_a_valid_ticket(self):
+        """A reconnect never presents an expired ticket: the supervisor keeps the file filled."""
         import base64, http.server, threading, time
         TOKEN='mgd_'+'Refill0123456789-_abcdefghijklmnopqrstuvwx'
         issued={}  # ticket bytes (hex) -> (issued at, expires at)
@@ -585,7 +591,7 @@ time_t time(time_t* out){
                 if state['revoke_after'] is not None and len(issued)>=state['revoke_after']:return self.reply(401,{'error':'invalid_token'})
                 with lock:
                     serial=len(issued)+1;now=clock['now']
-                    ticket=(b'MAGT\x01\x01'+bytes(8)+(100).to_bytes(8,'big')+(42).to_bytes(4,'big')+serial.to_bytes(16,'big')+
+                    ticket=(b'MAGT\x01\x01'+now.to_bytes(8,'big')+(now+3).to_bytes(8,'big')+(42).to_bytes(4,'big')+serial.to_bytes(16,'big')+
                             b'\x0bexample.org\x06Rook_7'+b's'*64)
                     issued[ticket.hex()]=(now,now+3)  # a 3 s lifetime
                 self.reply(200,dict(ticket=base64.b64encode(ticket).decode(),expires_at=now+3,account_id=42,player_name='Rook_7',audience='example.org'))
@@ -645,11 +651,13 @@ time_t time(time_t* out){
                     at,hexed=line.split();used.append((int(at),hexed))
             self.assertEqual(len(used),6)
             self.assertEqual(problems,[])
-            # Six sign-ins, six different tickets, each from the portal and inside its lifetime,
-            # including the ones after the 4 s pause that outlived every earlier ticket.
-            self.assertEqual(len({h for _,h in used}),6)
+            # Six sign-ins, each with a ticket from the portal inside its lifetime, including the ones
+            # after the 4 s pause that outlived every earlier ticket. A ticket that still has time
+            # serves more than one, also from the launcher to the engine.
+            self.assertTrue(3<=len({h for _,h in used})<6)
+            self.assertFalse(used[0][1]==used[1][1] or used[3][1]==used[4][1])
             for at,hexed in used:
-                self.assertIn(hexed,issued)
+                self.assertTrue(hexed in issued)
                 start,end=issued[hexed]
                 self.assertTrue(start<=at<end,(at,start,end))
             self.assertNotIn(TOKEN,run.stdout+run.stderr)
@@ -703,7 +711,7 @@ int main(void) {
         never sees the device token, and the player is marked offline after the game exits."""
         import base64, http.server, threading
         TOKEN='mgd_'+'Fixture0123456789-_abcdefghijklmnopqrstuvw'
-        ticket=b'MAGT\x01\x01'+bytes(8)+(100).to_bytes(8,'big')+(42).to_bytes(4,'big')+b'n'*16+b'\x0bexample.org\x06Rook_7'+b's'*64
+        ticket=b'MAGT\x01\x01'+bytes(8)+(43200).to_bytes(8,'big')+(42).to_bytes(4,'big')+b'n'*16+b'\x0bexample.org\x06Rook_7'+b's'*64
         seen=[]
         class Portal(http.server.BaseHTTPRequestHandler):
             def log_message(self,*args): pass

@@ -12,6 +12,12 @@
 #include <vector>
 
 namespace mag {
+// The process's TCP traffic so far (mag_session_network_tcp in mag_session_monitor.h). Only the
+// game's own sockets count, and the launcher opens those to the game server alone.
+struct SignInTraffic {
+    bool known = false;
+    unsigned long long connects = 0, received = 0;  // connections tried, bytes received
+};
 // ---- A sign-in the game server refused ----
 // The server's refusal carries no reason, and the game falls through to its connection timeout
 // and its generic error screen (UI_Error, "(9:12)"). The engine leaves this marker beside the
@@ -36,12 +42,20 @@ inline bool error_follows_sign_in(const std::filesystem::path &ticket_file, long
 // Leave the marker (best effort); `screen` is what the game showed, for the log.
 // `note`, when given, is what the refill tells the player if the portal has nothing against the
 // account: the sign-in failed, but the game server is not known to have refused it.
-inline void mark_refused_sign_in(const std::filesystem::path &ticket_file, const std::string &screen, const std::string &note = "") {
+// `kind` tells the refill what to do about the ticket (player_portal.h, RefillPolicy::reuse).
+enum class FailedSignIn {
+    Refused,     // the server answered and did not let the player in: a fresh ticket may help
+    Unanswered,  // the server sent nothing (down, restarting): the ticket is not to blame
+    Retry,       // refused, and the launcher tries again by itself: no note
+    Stopped,     // the launcher gave up: ask the portal why, whatever was asked before
+};
+inline void mark_refused_sign_in(const std::filesystem::path &ticket_file, const std::string &screen, const std::string &note = "",
+                                 FailedSignIn kind = FailedSignIn::Refused) {
     // Whole at once: the refill may look at any moment.
     const std::filesystem::path marker = refused_sign_in_marker(ticket_file);
     std::filesystem::path partial = marker;
     partial += ".new";
-    { std::ofstream(partial, std::ios::binary | std::ios::trunc) << screen << "\n" << note; }
+    { std::ofstream(partial, std::ios::binary | std::ios::trunc) << screen << "\n" << note << "\n" << int(kind); }
     std::error_code code;
     std::filesystem::rename(partial, marker, code);
 }
@@ -52,6 +66,28 @@ inline std::string refused_sign_in_note(const std::filesystem::path &ticket_file
     std::getline(in, screen);
     std::getline(in, note);
     return note;
+}
+inline FailedSignIn failed_sign_in_kind(const std::filesystem::path &ticket_file) {
+    std::ifstream in(refused_sign_in_marker(ticket_file), std::ios::binary);
+    std::string line;
+    for (int i = 0; i < 3; i++) if (!std::getline(in, line)) return FailedSignIn::Refused;
+    return line == "1" ? FailedSignIn::Unanswered : line == "2" ? FailedSignIn::Retry
+           : line == "3" ? FailedSignIn::Stopped : FailedSignIn::Refused;
+}
+// The ticket file a refill keeps filled for this process, or "" (any other sign-in profile).
+inline std::string refilled_ticket_file() {
+    const char *refill = std::getenv("PS3RECOMP_NP_TICKET_REFILL"), *file = std::getenv("PS3RECOMP_NP_TICKET_FILE");
+    return refill && std::string(refill) == "1" && file ? file : "";
+}
+// The launcher's sign-in was refused (error 12) and it is about to try again: have the refill take
+// back the waiting ticket and fetch a fresh one, so the next try does not present the refused one.
+// Returns once the refill has seen it, which takes a poll, or after `wait_ms`.
+inline void report_refused_try(const std::filesystem::path &ticket_file, int wait_ms = 500) {
+    if (ticket_file.empty()) return;
+    mark_refused_sign_in(ticket_file, "launcher sign-in refused", "", FailedSignIn::Retry);
+    std::error_code code;
+    for (int waited = 0; waited < wait_ms && std::filesystem::exists(refused_sign_in_marker(ticket_file), code); waited += 10)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
 }
 
 // ---- Whether the sign-in had completed ----
@@ -80,16 +116,22 @@ inline bool screen_after_sign_in(const std::string &screen) {
 enum class ErrorScreen {
     None,            // not the error screen, or one with no sign-in to blame
     SignInRefused,   // before the sign-in completed, within the window of a ticket sign-in: marked
+    SignInUnanswered,  // the same, but the server sent nothing since the ticket was taken: marked
     ConnectionLost,  // after the sign-in completed, with no ticket taken since
 };
 // What one game process has shown since it started (the engine's frontend observer feeds it every
 // screen it starts). Not thread-safe: the caller serialises.
 class SignInProgress {
 public:
-    explicit SignInProgress(std::filesystem::path ticket_file) : ticket_file_(std::move(ticket_file)) {}
+    explicit SignInProgress(std::filesystem::path ticket_file)
+        : ticket_file_(std::move(ticket_file)), seen_taken_(latest_sign_in_taken(ticket_file_)) {}
     // A screen the game starts. For its error screen ("UI_Error"), says what it followed, and for a
-    // refused sign-in leaves the marker for the refill.
-    ErrorScreen screen_started(const std::string &screen, long long window_seconds = 60) {
+    // refused sign-in leaves the marker for the refill. `traffic` is as of now.
+    ErrorScreen screen_started(const std::string &screen, long long window_seconds = 60, const SignInTraffic &traffic = {}) {
+        // The counters as of the last screen before the game took its latest ticket.
+        const std::string taken = latest_sign_in_taken(ticket_file_);
+        const SignInTraffic before = before_;
+        if (taken == seen_taken_ || screen == "UI_Error") { before_ = traffic; seen_taken_ = taken; }
         if (screen != "UI_Error") {
             if (screen_after_sign_in(screen)) {
                 completed_ = true;
@@ -99,13 +141,16 @@ public:
         }
         if (completed_ && latest_sign_in_taken(ticket_file_) == completed_after_) return ErrorScreen::ConnectionLost;
         if (!error_follows_sign_in(ticket_file_, window_seconds)) return ErrorScreen::None;
-        mark_refused_sign_in(ticket_file_, screen);
-        return ErrorScreen::SignInRefused;
+        const bool unanswered = traffic.known && before.known && traffic.received == before.received;
+        mark_refused_sign_in(ticket_file_, screen, "", unanswered ? FailedSignIn::Unanswered : FailedSignIn::Refused);
+        return unanswered ? ErrorScreen::SignInUnanswered : ErrorScreen::SignInRefused;
     }
 private:
     std::filesystem::path ticket_file_;
     bool completed_ = false;       // a screen after a sign-in was shown
     std::string completed_after_;  // the stamp then: the sign-in it completed
+    SignInTraffic before_;
+    std::string seen_taken_;
 };
 
 // ---- A sign-in the launcher would retry without end ----
@@ -144,12 +189,6 @@ enum class SignInFailure {
     Refused,      // the server said no, every time
     Unreachable,  // every attempt lost the network, or tried a connection and got not a byte back
     Unclear,      // anything else: mixed causes, a connection lost half-way, none tried, or no counters
-};
-// The process's TCP traffic so far (mag_session_network_tcp in mag_session_monitor.h). Only the
-// game's own sockets count, and the launcher opens those to the game server alone.
-struct SignInTraffic {
-    bool known = false;
-    unsigned long long connects = 0, received = 0;  // connections tried, bytes received
 };
 class SignInAttempts {
 public:
@@ -238,7 +277,8 @@ inline void leave_sign_in_stopped_notice(const std::filesystem::path &owned, con
     if (folder.empty()) return;
     const std::filesystem::path notice = folder / "sign-in-notice.txt";
     if (!refill_ticket.empty()) {
-        mark_refused_sign_in(refill_ticket, refused ? "launcher sign-in refused" : "launcher sign-in failed", refused ? "" : text);
+        mark_refused_sign_in(refill_ticket, refused ? "launcher sign-in refused" : "launcher sign-in failed", refused ? "" : text,
+                             FailedSignIn::Stopped);
         for (int waited = 0; waited < wait_ms && std::filesystem::exists(refused_sign_in_marker(refill_ticket), code); waited += 50)
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
         if (std::filesystem::exists(notice, code)) return;

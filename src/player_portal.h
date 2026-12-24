@@ -148,6 +148,12 @@ bool decode_base64(const std::string &text, std::string &out);  // standard alph
 // The version 1 layout: exact length 108 + A + N, magic, version, and the audience and name
 // fields matching the reply. The signature is the game server's to verify.
 bool check_ticket(const Ticket &ticket, std::string &error);
+// Seconds the portal gave the ticket, from its own issue and expiry times (at most 12 hours, the
+// format's limit); 0 when they make no sense. Independent of this computer's clock.
+long long ticket_lifetime(const std::string &bytes);
+// Seconds on a clock that only this computer's running time moves: setting the date does not, and
+// sleep counts. Not comparable with the time of day.
+long long ticket_clock();
 // The ticket's audience: the game server's host name (or IPv4 address), lowercased.
 std::string ticket_audience(const std::string &server);
 // POST <portal>/api/v1/ticket with {"audience": ticket_audience(server)} (an empty server sends {}
@@ -189,21 +195,51 @@ struct LaunchTicket {
     std::string player_name;     // Ready: the name the ticket signs in with
     std::string message;         // Failed (and a NotLinked link to another portal): for the player
     Status status = Status::Ok;
-    long long expires_at = 0;    // Ready: when the ticket expires (seconds since the epoch)
+    long long expires_at = 0;    // Ready: when the ticket expires (on ticket_clock)
+    long long lifetime = 0;      // Ready: the seconds it was issued for
 };
+// One MAG session's ticket, kept in memory only. The game takes the ticket file at each sign-in;
+// the same bytes go back into it for the next one, from the launcher to the engine and for every
+// reconnect. The game server accepts a ticket 32 times per service and remembers at most 128 tickets
+// per account for their lifetime, so a new ticket for each sign-in could lock a player out for hours.
+struct SessionTicket {
+    std::string portal, audience, device_token;  // whom it is for: another account or server needs its own
+    std::string bytes, player_name;              // never logged
+    long long expires_at = 0, lifetime = 0;      // on ticket_clock, and in seconds
+    unsigned taken = 0;                          // sign-ins that took it
+    std::function<long long()> clock = ticket_clock;
+    void clear() { auto keep = std::move(clock); *this = {}; clock = std::move(keep); }
+};
+// One sign-in can count twice on a service (the account service also serves the statistics login),
+// and the game can present its copy again without asking, so this is well under the server's 32.
+inline constexpr unsigned session_ticket_sign_ins = 8;
+// A ticket with less than this left is replaced (at most half its lifetime).
+inline constexpr long long session_ticket_renew_seconds = 1800;
+// Write the session's ticket back into `ticket_file`. Ready when it was: it is for this link, portal
+// and server, and has time and sign-ins left. `last_resort`, while no new one can be had: any that
+// has not expired. Otherwise NoPortal, with nothing written.
+LaunchTicket reuse_session_ticket(const SessionTicket &session, const std::filesystem::path &link_file,
+                                  const std::filesystem::path &ticket_file, const std::string &portal,
+                                  const std::string &server, bool last_resort);
 // Fetch a fresh ticket for `server` into `ticket_file` when a portal applies and this computer is
 // linked to it. An unlinked device token is forgotten; `relink` says how to link again
-// ("Run ./MAG --link.").
+// ("Run ./MAG --link."). A `session` keeps the new ticket, and forgets its own when the portal
+// refuses the account.
 LaunchTicket prepare_launch_ticket(Transport &transport, const std::filesystem::path &link_file,
                                    const std::filesystem::path &ticket_file, const std::string &portal,
-                                   const std::string &server, const std::string &relink);
+                                   const std::string &server, const std::string &relink, SessionTicket *session = nullptr);
+// The ticket for a launch phase: the session's while it can be reused, else a new one, else (the
+// portal cannot be reached) the session's as a last resort.
+LaunchTicket prepare_phase_ticket(SessionTicket &session, Transport &transport, const std::filesystem::path &link_file,
+                                  const std::filesystem::path &ticket_file, const std::string &portal,
+                                  const std::string &server, const std::string &relink);
 
 // ---- Keeping a single-use ticket file filled (the runtime's PS3RECOMP_NP_TICKET_REFILL=1) ----
 // With that switch the game's ticket request takes the ticket file (renames, reads and deletes it),
 // and the next sign-in, a reconnect or a return to the lobby, waits for another. A TicketRefill
-// keeps the file filled from its own thread: a fresh ticket as soon as the file is taken, and a
-// replacement before the waiting one expires. A waiting ticket that expires with no replacement is
-// removed, so the game never presents an expired or already used ticket. Failed fetches are
+// keeps the file filled from its own thread: a ticket as soon as the file is taken (a fresh one, or
+// the session's again, RefillPolicy::reuse), and a replacement before the waiting one expires. A
+// waiting ticket that expires with no replacement is removed, so the game never presents an expired one. Failed fetches are
 // retried; the device token stays wherever `fetch` keeps it.
 struct RefillPolicy {
     long long renew_before_seconds = 300;  // replace a waiting ticket this long before it expires
@@ -213,6 +249,19 @@ struct RefillPolicy {
     // While the account's sign-in is refused or has expired, the note for the player is kept here
     // (sign_in_notice), and removed again once a ticket arrives; empty: not kept.
     std::filesystem::path notice_file;
+    int renew_retry_seconds = 5;  // the same as retry_seconds, while a ticket is waiting that still works
+    // Reusing one ticket (SessionTicket); empty: every sign-in gets a new one. `reuse` puts the held
+    // ticket back into the file (its argument: as a last resort), and `taken` counts a sign-in.
+    // After the server refused a sign-in, a new ticket is fetched at once. When that one is refused
+    // too, the ticket is not what is wrong, and each new one waits longer: refusal_waits, the last one
+    // from then on. The game never waits for that: it keeps trying with the held ticket. A sign-in the
+    // server did not answer changes nothing. refusal_reset_seconds after a sign-in that was not
+    // refused, the next refusal is a first one again.
+    std::function<LaunchTicket(bool last_resort)> reuse;
+    std::function<void()> taken;
+    long long ticket_lifetime = 0;  // of the ticket already in the file; 0: what is left of it
+    std::vector<long long> refusal_waits = {60, 120, 300, 600};
+    long long refusal_reset_seconds = 120;
 };
 // What the player is told after the game exits when a sign-in during the session was refused or
 // expired and never recovered: "Your MAG sign-in expired (reason). Restart MAG to sign in again.",
@@ -229,7 +278,7 @@ class TicketRefill {
 public:
     using Fetch = std::function<LaunchTicket()>;              // writes a fresh ticket into the file
     using Report = std::function<void(const std::string &)>;  // a line for the log; never the token
-    using Clock = std::function<long long()>;                 // seconds since the epoch
+    using Clock = std::function<long long()>;                 // seconds; ticket_clock by default
     TicketRefill(std::filesystem::path file, long long expires_at, Fetch fetch, Report report = {},
                  RefillPolicy policy = {}, Clock clock = {});
     ~TicketRefill();  // stops the thread and waits for it
@@ -242,13 +291,14 @@ private:
 };
 // The refill for a launch phase: every ticket comes from prepare_launch_ticket (same link, portal
 // and server) over a new transport from `make_transport` (make_platform_transport in the
-// supervisors). `expires_at` is the ticket already in the file.
+// supervisors). `expires_at` is the ticket already in the file. With a `session`, which must outlive
+// the refill, its ticket is reused as RefillPolicy::reuse says.
 using TransportFactory = std::function<std::unique_ptr<Transport>()>;
 std::unique_ptr<TicketRefill> start_ticket_refill(TransportFactory make_transport,
                                                   const std::filesystem::path &link_file, const std::filesystem::path &ticket_file,
                                                   const std::string &portal, const std::string &server,
                                                   const std::string &relink, long long expires_at,
-                                                  TicketRefill::Report report = {});
+                                                  TicketRefill::Report report = {}, SessionTicket *session = nullptr);
 
 // ---- A link without the device-code page (--link-token) ----
 // A device token minted on the portal (a staff-made service account) and installed on a test
