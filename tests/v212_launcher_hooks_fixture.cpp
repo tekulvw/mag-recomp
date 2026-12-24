@@ -21,6 +21,9 @@ static unsigned event_calls=0;
 void func_00011088(ppu_context*){++event_calls;}
 // The session monitor's ending, as the launcher hook leaves it before it stops the launch.
 extern "C" void mag_session_monitor_finish(const char* ending){std::printf("finish %s after %u events\n",ending,event_calls);}
+// The socket counters: each sign-in tries one connection; `answer` is what the server sends back.
+static unsigned long long tcp_connects=0,tcp_received=0;
+extern "C" int mag_session_network_tcp(unsigned long long* connects,unsigned long long* received){*connects=tcp_connects;*received=tcp_received;return 1;}
 void func_0026FE00(ppu_context* c){c->gpr[3]=vm_read8(uint32_t(c->gpr[3])+0x2289);}
 void func_000594C8(ppu_context* c){
     ++setter_calls;
@@ -34,13 +37,15 @@ int main(int argc,char**argv){
     unsetenv("MAG_LOCAL_NO_TICKET");unsetenv("MAG_LOCAL_ACCOUNT_NAME");unsetenv("MAG_TRACE_NETWORK");unsetenv("PS3RECOMP_NP_TICKET_FILE");
     unsetenv("PS3_NET_ONLINE");unsetenv("PS3RECOMP_NP_TICKET_REFILL");
     if(!std::strcmp(mode,"disabled")){mag_v212_launcher_register();assert(callbacks.empty());return 0;}
-    if(!std::strcmp(mode,"refused")||!std::strcmp(mode,"unbounded")){
+    if(!std::strcmp(mode,"refused")||!std::strcmp(mode,"unbounded")||!std::strcmp(mode,"unreachable")||!std::strcmp(mode,"dropped")){
         // A server sign-in (here the online switch alone) installs only the sign-in result watch.
         // Refusals are event 1 with an error; event 2 is an accepted sign-in.
         setenv("PS3_NET_ONLINE","1",1);
         mag_v212_launcher_register();assert(callbacks.size()==1&&callbacks.count(0x11088));
         ppu_context c;c.gpr[3]=0x9000;
-        auto sign_in=[&](unsigned event,unsigned error){c.gpr[4]=event;c.gpr[5]=error;callbacks.at(0x11088)(&c);};
+        auto sign_in=[&](unsigned event,unsigned error,unsigned answer=300){++tcp_connects;tcp_received+=answer;c.gpr[4]=event;c.gpr[5]=error;callbacks.at(0x11088)(&c);};
+        if(!std::strcmp(mode,"unreachable"))for(int i=0;i<10;++i)sign_in(1,4,0);
+        if(!std::strcmp(mode,"dropped"))for(int i=0;i<10;++i)sign_in(1,4);
         sign_in(1,0xC);sign_in(1,0xC);sign_in(2,0);  // an accepted sign-in starts the count again
         for(int i=0;i<10;++i)sign_in(1,0xC);       // the third refusal in a row stops the launch
         std::printf("kept retrying after %u events\n",event_calls);

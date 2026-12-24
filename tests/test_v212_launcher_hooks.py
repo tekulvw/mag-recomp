@@ -40,6 +40,16 @@ void ppu_register_function(uint64_t,void(*)(ppu_context*));
             note=(owned/'sign-in-notice.txt').read_text()
             self.assertIn("refused MAG's sign-in 3 times (error 0000000C)",note)
             self.assertIn('link your magtest.online account in MAG Settings (Account)',note)
+            # A server that never answers, and one that drops the connection: the same error code, but
+            # only the second may be about the account.
+            for mode,start,account in (('unreachable',"MAG couldn't reach the game server play.example.org (3 tries, error 00000004)",False),
+                                       ('dropped',"MAG couldn't finish signing in to the game server play.example.org (3 tries, error 00000004)",True)):
+                result=subprocess.run([str(binary),mode],capture_output=True,text=True,env={**env,'MAG_SERVER_ADDRESS':'play.example.org'})
+                self.assertEqual((result.returncode,result.stdout),(0,'finish sign_in_refused after 2 events\n'),result.stderr)
+                note=(owned/'sign-in-notice.txt').read_text()
+                self.assertTrue(note.startswith(start),note)
+                self.assertEqual('link your magtest.online account' in note,account,note)
+                self.assertNotIn('refused',note)
             # MAG_SIGN_IN_ATTEMPTS=0 keeps the game's own endless retry (a lab waiting for its server).
             (owned/'sign-in-notice.txt').unlink()
             result=subprocess.run([str(binary),'unbounded'],capture_output=True,text=True,env={**env,'MAG_SIGN_IN_ATTEMPTS':'0'})

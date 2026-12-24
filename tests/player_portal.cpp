@@ -554,6 +554,24 @@ static void refill(const fs::path &scratch) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
         CHECK(take_sign_in_notice(file, text) && text.find("Link your account again in MAG Settings") != std::string::npos);
+        // The launcher could not reach the game server: its own note stands, also once the ticket the
+        // last attempt took is replaced, unless the portal refuses the account.
+        const std::string down = "MAG couldn't reach the game server.";
+        {
+            fs::remove(file, ignored);  // the last attempt took it
+            TicketRefill refill(file, now + 3600, fetch, {}, policy, [&] { return now.load(); });
+            mag::leave_sign_in_stopped_notice(file.parent_path(), file, down, false, kWait);
+            CHECK(read(policy.notice_file) == down + "\n");
+            std::string got; CHECK(take_within(file, got, kWait));
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            CHECK(read(policy.notice_file) == down + "\n");
+        }
+        CHECK(take_sign_in_notice(file, text) && text == down);
+        {
+            TicketRefill refill(file, now + 3600, unlinked, {}, policy, [&] { return now.load(); });
+            mag::leave_sign_in_stopped_notice(file.parent_path(), file, down, false, kWait);
+        }
+        CHECK(take_sign_in_notice(file, text) && text.find("Link your account again in MAG Settings") != std::string::npos);
     }
     {   // an error screen after the sign-in completed (the main menu, then a match) is a lost
         // connection, not a refusal: no marker and no note, even right after a refill
@@ -741,19 +759,67 @@ static void sign_in_attempts(const fs::path &scratch) {
         CHECK(!attempts.result(2, 0));  // accepted: the count starts again
         CHECK(!attempts.result(1, 0xC) && !attempts.result(1, 0xC));
         CHECK(!attempts.result(0, 0xC) && !attempts.result(1, 0) && !attempts.result(3, 0x5));  // not refusals
-        CHECK(attempts.result(1, 0xD) && attempts.refused() == 3 && attempts.last_error() == 0xD);
+        CHECK(attempts.result(1, 0xD) && attempts.failed() == 3 && attempts.last_error() == 0xD);
         mag::SignInAttempts endless(0);
         for (int i = 0; i < 50; ++i) CHECK(!endless.result(1, 0xC));
     }
-    const std::string name_profile = mag::sign_in_stopped_notice(false, 3, 0xC);
+    // Why it failed: each way a sign-in ends, as (error code, connections tried, bytes received).
+    using Why = mag::SignInFailure;
+    struct Attempt { unsigned error; unsigned long long connects, received; };
+    const auto why = [](std::vector<Attempt> attempts, bool known = true) {
+        mag::SignInAttempts failures(3);
+        mag::SignInTraffic traffic; traffic.known = known;
+        for (const Attempt &a : attempts) {
+            if (known) { traffic.connects += a.connects; traffic.received += a.received; }
+            failures.result(1, a.error, traffic);
+        }
+        return failures.why();
+    };
+    const auto always = [&](Attempt a, bool known = true) { return why({a, a, a}, known); };
+    CHECK(always({1, 0, 0}) == Why::Unreachable);     // the server's name was not found
+    CHECK(always({4, 1, 0}) == Why::Unreachable);     // connection refused: nothing listens there
+    CHECK(always({1, 1, 0}) == Why::Unreachable);     // the attempt failed (no route, network off)
+    CHECK(always({8, 0, 0}) == Why::Unreachable);     // no network at all
+    CHECK(always({2, 1, 0}) == Why::Unreachable);     // no answer in time
+    CHECK(always({4, 1, 300}) == Why::Unclear);       // the server closed the connection half-way
+    CHECK(always({2, 1, 300}) == Why::Unclear);       // it answered the greeting, then nothing
+    CHECK(always({12, 1, 300}) == Why::Refused);      // it said no: no ticket, expired, another server's
+    CHECK(always({2, 0, 0}) == Why::Unclear);         // no ticket in time: no connection was tried
+    CHECK(always({10, 0, 0}) == Why::Unclear);        // the ticket request failed
+    CHECK(always({14, 1, 300}) == Why::Unclear);      // an answer the launcher did not understand
+    for (unsigned error : {1u, 2u, 4u, 8u, 10u}) CHECK(always({error, 1, 300}, false) == Why::Unclear);  // no socket counters
+    CHECK(always({12, 0, 0}, false) == Why::Refused);
+    CHECK(why({{12, 1, 300}, {4, 1, 0}, {4, 1, 0}}) == Why::Refused);  // refused, then the server went down
+    CHECK(why({{4, 1, 300}, {4, 1, 0}, {4, 1, 0}}) == Why::Unclear);   // the server went down while signing in
+    {
+        mag::SignInAttempts attempts(3);  // an accepted sign-in clears the cause as well as the count
+        attempts.result(1, 12, {true, 1, 300});
+        attempts.result(2, 0, {true, 2, 900});
+        CHECK(!attempts.result(1, 4, {true, 3, 900}) && !attempts.result(1, 4, {true, 4, 900}));
+        CHECK(attempts.result(1, 4, {true, 5, 900}) && attempts.why() == Why::Unreachable && attempts.failed() == 3);
+    }
+    // Only a refusal says the server refused, and only an unreachable server says nothing of accounts.
+    for (bool ticket : {false, true}) {
+        const std::string down = mag::sign_in_stopped_notice(Why::Unreachable, "play.example.org", ticket, 3, 4);
+        CHECK(down.rfind("MAG couldn't reach the game server play.example.org (3 tries, error 00000004)", 0) == 0);
+        CHECK(down.find("Check your internet connection, or the server may be down.") != std::string::npos);
+        CHECK(down.find("account") == std::string::npos && down.find("refused") == std::string::npos);
+        const std::string either = mag::sign_in_stopped_notice(Why::Unclear, "play.example.org", ticket, 3, 4);
+        CHECK(either.rfind("MAG couldn't finish signing in to the game server play.example.org (3 tries, error 00000004)", 0) == 0);
+        CHECK(either.find("Check your internet connection") != std::string::npos && either.find("refused") == std::string::npos);
+        CHECK(either.find(ticket ? "check your account on the account portal" : "link your magtest.online account") != std::string::npos);
+    }
+    CHECK(mag::sign_in_stopped_notice(Why::Unreachable, "", false, 1, 2).rfind(
+              "MAG couldn't reach the game server (1 try, error 00000002)", 0) == 0);
+    const std::string name_profile = mag::sign_in_stopped_notice(Why::Refused, "play.example.org", false, 3, 0xC);
     CHECK(name_profile.find("refused MAG's sign-in 3 times (error 0000000C)") != std::string::npos);
     CHECK(name_profile.find("link your magtest.online account in MAG Settings (Account)") != std::string::npos);
-    CHECK(mag::sign_in_stopped_notice(true, 1, 0xC).find("1 time (error") != std::string::npos);
-    CHECK(mag::sign_in_stopped_notice(true, 3, 0xC).find("Restart MAG") != std::string::npos);
+    CHECK(mag::sign_in_stopped_notice(Why::Refused, "", true, 1, 0xC).find("1 time (error") != std::string::npos);
+    CHECK(mag::sign_in_stopped_notice(Why::Refused, "", true, 3, 0xC).find("Restart MAG") != std::string::npos);
     // No ticket refill: the note goes straight to the player folder, where the supervisors look.
     const fs::path owned = scratch / "stopped";
     fs::create_directories(owned);
-    mag::leave_sign_in_stopped_notice(owned, "", "stopped note", 0);
+    mag::leave_sign_in_stopped_notice(owned, "", "stopped note", true, 0);
     CHECK(read(owned / "sign-in-notice.txt") == "stopped note\n");
     CHECK(!fs::exists(owned / "sign-in-notice.txt.new"));
     // A problem with the game files takes the same route in its own file, and is taken once.
@@ -779,13 +845,13 @@ static void sign_in_attempts(const fs::path &scratch) {
         std::ofstream(owned / "sign-in-notice.txt") << "relink note\n";
         fs::remove(mag::refused_sign_in_marker(ticket));
     });
-    mag::leave_sign_in_stopped_notice(owned, ticket, "stopped note", 5000);
+    mag::leave_sign_in_stopped_notice(owned, ticket, "stopped note", true, 5000);
     refill.join();
     CHECK(read(owned / "sign-in-notice.txt") == "relink note\n");
     // A refill that never answers: the marker stays for it, and this note is written after the wait.
     fs::remove(owned / "sign-in-notice.txt");
-    mag::leave_sign_in_stopped_notice(owned, ticket, "stopped note", 100);
-    CHECK(fs::exists(mag::refused_sign_in_marker(ticket)));
+    mag::leave_sign_in_stopped_notice(owned, ticket, "stopped note", true, 100);
+    CHECK(fs::exists(mag::refused_sign_in_marker(ticket)) && mag::refused_sign_in_note(ticket).empty());
     CHECK(read(owned / "sign-in-notice.txt") == "stopped note\n");
 }
 

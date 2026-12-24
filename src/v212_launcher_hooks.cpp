@@ -12,6 +12,7 @@ extern uint8_t* vm_base;
 extern uint32_t ppu_vm_size;
 void ppu_register_function(uint64_t, void (*)(ppu_context*));
 void mag_session_monitor_finish(const char*);
+int mag_session_network_tcp(unsigned long long*, unsigned long long*);
 }
 void func_000153D0(ppu_context*);
 void func_00011088(ppu_context*);
@@ -90,16 +91,18 @@ void settings(ppu_context* ctx) {
     const unsigned cfg=config();
     std::fprintf(stderr,"[mag-v212-net] settings ticket=%u handled=%u\n",vm_read8(cfg+0xd5),static_cast<unsigned>(ctx->gpr[3]));
 }
-// A sign-in the game server keeps refusing: stop the launch with a note for the player instead of
+// A sign-in that keeps failing: stop the launch with a note for the player instead of
 // the launcher's endless retry (player_sign_in_refusal.h). The session summary records the ending.
-[[noreturn]] void stop_refused_sign_in(const mag::SignInAttempts& attempts) {
+[[noreturn]] void stop_failed_sign_in(const mag::SignInAttempts& attempts) {
     const char* ticket=std::getenv("PS3RECOMP_NP_TICKET_FILE");
     const char* refill=std::getenv("PS3RECOMP_NP_TICKET_REFILL");
     const char* owned=std::getenv("MAG_PLAYER_OVERLAY_ROOT");
-    const std::string text=mag::sign_in_stopped_notice(ticket&&*ticket,attempts.refused(),attempts.last_error());
+    const char* server=std::getenv("MAG_SERVER_ADDRESS");
+    const std::string text=mag::sign_in_stopped_notice(attempts.why(),server?server:"",ticket&&*ticket,attempts.failed(),attempts.last_error());
     std::fprintf(stderr,"[mag-v212-net] %s\n",text.c_str());
     if (owned && *owned)
-        mag::leave_sign_in_stopped_notice(owned,refill&&!std::strcmp(refill,"1")&&ticket&&*ticket?ticket:"",text);
+        mag::leave_sign_in_stopped_notice(owned,refill&&!std::strcmp(refill,"1")&&ticket&&*ticket?ticket:"",text,
+                                          attempts.why()==mag::SignInFailure::Refused);
     mag_session_monitor_finish("sign_in_refused");
     std::fflush(nullptr);
     std::_Exit(0);
@@ -113,7 +116,9 @@ void event(ppu_context* ctx) {
         static std::mutex lock;
         static mag::SignInAttempts attempts{mag::sign_in_attempt_limit(std::getenv("MAG_SIGN_IN_ATTEMPTS"))};
         std::lock_guard<std::mutex> hold(lock);
-        if (attempts.result(static_cast<unsigned>(ctx->gpr[4]),static_cast<unsigned>(ctx->gpr[5]))) stop_refused_sign_in(attempts);
+        mag::SignInTraffic traffic;
+        traffic.known=mag_session_network_tcp(&traffic.connects,&traffic.received)!=0;
+        if (attempts.result(static_cast<unsigned>(ctx->gpr[4]),static_cast<unsigned>(ctx->gpr[5]),traffic)) stop_failed_sign_in(attempts);
     }
     func_00011088(ctx);
     std::fprintf(stderr,"[mag-v212-net] launcher after event state=%u\n",vm_read32(object+0x218));

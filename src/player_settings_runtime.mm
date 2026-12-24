@@ -175,6 +175,8 @@ int mag_player_settings_prepare(void) { @autoreleasepool {
                 setenv("PS3_VFS_ROOT",overlay.fileSystemRepresentation,1);
 #endif
                 setenv("PS3_NET_ONLINE","1",1);
+                // For the note when the sign-in keeps failing (player_sign_in_refusal.h).
+                setenv("MAG_SERVER_ADDRESS",[settings[@"server_address"] UTF8String],1);
                 if(ticket.length){
                     // Opt-in portal ticket profile (player_sign_in.h): the game keeps the NP
                     // ticket setting its init turns on, and the runtime returns this file's bytes.

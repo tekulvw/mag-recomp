@@ -43,6 +43,7 @@ int main(int argc,char**argv){@autoreleasepool{
     assert(same("PS3_HDD0_OVERLAY",overlay));
     assert(same("PS3_HDD0_ROOT",hdd)&&same("PS3_VFS_ROOT",disc));  // the game roots never move
     assert(!strcmp(getenv("PS3_NET_ONLINE"),"1")&&!strcmp(getenv("MAG_LOCAL_NO_TICKET"),"1"));
+    assert(!strcmp(getenv("MAG_SERVER_ADDRESS"),"127.0.0.1"));
     assert(!strcmp(getenv("MAG_LOCAL_ACCOUNT_NAME"),"Rook_212")&&!strcmp(getenv("PS3_NP_ONLINE_ID"),"Rook_212"));
     // No rendering-resolution adapter in a 2.12 build: nothing for it in the environment.
     assert(!getenv("MAG_PLAYER_RENDER_SCALE"));
