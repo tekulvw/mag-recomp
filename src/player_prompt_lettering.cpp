@@ -1,7 +1,6 @@
 #include "player_prompt_lettering.h"
 #include <array>
 #include <cmath>
-#include <cstdlib>
 #include <numbers>
 
 namespace {
@@ -81,16 +80,30 @@ constexpr Drawn alphabet[] = {
 };
 constexpr Drawn unknown{'\0', .50f, "M0 .1 L1 .1 L1 .9 L0 .9 Z"};
 
+// A decimal such as "1", ".67" or "-.13", leaving `at` behind it. Not strtof: that reads the number as the
+// host's language writes it, and a decimal comma would tear the letters apart.
+float decimal(const char*& at) {
+    while (*at == ' ') ++at;
+    const bool negative = *at == '-';
+    if (negative) ++at;
+    float digits = 0, divisor = 1;
+    for (bool fraction = false; *at == '.' || (*at >= '0' && *at <= '9'); ++at) {
+        if (*at == '.') { fraction = true; continue; }
+        digits = digits * 10 + float(*at - '0');
+        if (fraction) divisor *= 10;
+    }
+    return (negative ? -digits : digits) / divisor;
+}
+
 MagPromptGlyph read(const Drawn& drawn) {
     MagPromptGlyph glyph;
     glyph.width = drawn.width;
     const char* at = drawn.path;
-    const auto number = [&] { char* end = nullptr; const float value = std::strtof(at, &end); at = end; return value; };
     while (*at) {
         const char step = *at++;
         if (step == ' ') continue;
         if (step == 'Z') { glyph.strokes.back().closed = true; continue; }
-        const float x = number(), y = number();
+        const float x = decimal(at), y = decimal(at);
         if (step == 'M') glyph.strokes.emplace_back();
         auto& points = glyph.strokes.back().points;
         if (step == 'h' || step == 'v') {

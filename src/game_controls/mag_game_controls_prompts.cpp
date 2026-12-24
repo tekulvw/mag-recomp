@@ -1,6 +1,7 @@
 #include "mag_game_controls_prompts.h"
 #include "mag_game_controls_catalog.h"
 #include "mag_game_controls_layout.h"
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdio>
@@ -72,21 +73,7 @@ std::string mag_game_prompts_compact(std::string label) {
     return label;
 }
 
-std::string mag_game_prompts_button_key(MagPadButton button, const MagGamePromptSources& sources) {
-    if (!sources.label) return {};
-    if (sources.keyboard_pad_live && sources.keyboard_pad_live())
-        return sources.label({InputSource::Keyboard, mag_game_controls_pad_layout_key(button)});
-    return mag_game_prompts_gameplay_key(button, sources);
-}
-
-std::string mag_game_prompts_gameplay_key(MagPadButton button, const MagGamePromptSources& sources) {
-    const auto action = sources.layout ? sources.layout(button) : std::nullopt;
-    return action ? bound_key(*action, sources) : std::string{};
-}
-
 namespace {
-std::array<std::atomic<ActionId>, MagGamePromptChannels> active_layout{};
-std::atomic<bool> layout_known{false};
 // The game's pad channel of a button (section 7.4).
 size_t channel_of(MagPadButton button) {
     switch (button) {
@@ -101,6 +88,44 @@ size_t channel_of(MagPadButton button) {
     }
     return 0;
 }
+// The catalog's action for a system button: Start, Select or a D-pad direction; 0 for any other button.
+ActionId system_action(MagPadButton button) {
+    for (const auto& action : mag_game_controls_actions())
+        if (action.system_channel == int(channel_of(button))) return action.id;
+    return 0;
+}
+// The first key or mouse button that presses a system button in every in-match menu. A menu that leaves
+// the match running is read with the on-foot bindings, any other with the menu's (section 8.2).
+std::string system_key(ActionId action, const MagGamePromptSources& sources) {
+    if (!sources.bindings) return {};
+    const auto on_foot = sources.bindings(action, InputContext::OnFoot);
+    for (const auto& bound : sources.bindings(action, InputContext::Menu)) {
+        if (bound.control.source == InputSource::Controller) continue;
+        if (std::none_of(on_foot.begin(), on_foot.end(), [&](const auto& b) { return b.control == bound.control; })) continue;
+        if (auto label = sources.label(bound.control); !label.empty()) return label;
+    }
+    return {};
+}
+}  // namespace
+
+std::string mag_game_prompts_button_key(MagPadButton button, const MagGamePromptSources& sources) {
+    if (!sources.label) return {};
+    if (sources.keyboard_pad_live && sources.keyboard_pad_live()) {
+        const ActionId system = system_action(button);
+        if (system && sources.system_buttons_bound && sources.system_buttons_bound()) return system_key(system, sources);
+        return sources.label({InputSource::Keyboard, mag_game_controls_pad_layout_key(button)});
+    }
+    return mag_game_prompts_gameplay_key(button, sources);
+}
+
+std::string mag_game_prompts_gameplay_key(MagPadButton button, const MagGamePromptSources& sources) {
+    const auto action = sources.layout ? sources.layout(button) : std::nullopt;
+    return action ? bound_key(*action, sources) : std::string{};
+}
+
+namespace {
+std::array<std::atomic<ActionId>, MagGamePromptChannels> active_layout{};
+std::atomic<bool> layout_known{false};
 }  // namespace
 
 void mag_game_prompts_set_layout(std::span<const ActionId, MagGamePromptChannels> actions) {

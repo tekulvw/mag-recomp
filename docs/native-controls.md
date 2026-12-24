@@ -1791,7 +1791,12 @@ are shapes (12.7).
 The key for a button (`mag_game_prompts_button_key`), for the face-button pictures of 12.5 as well:
 
 1. While the SDK keyboard pad serves menu buttons (not muted, 8.2): the pad's key for the button
-   (`mag_game_controls_pad_layout_key`: Q, E, R, T, F, G for L1, R1, L2, R2, L3, R3).
+   (`mag_game_controls_pad_layout_key`: Q, E, R, T, F, G for L1, R1, L2, R2, L3, R3). Start, Select and
+   the D-pad are different once a match has a local player: the adapter answers those itself (8.2), and
+   the pad's Return, Space and arrows can do nothing there (always in KBM mode; in Auto without a
+   controller after the player's own key has pressed the button once). While the adapter owns the
+   keyboard they show the player's key for the button, one bound both in menus and on foot, since some
+   of these menus are read as on foot. Without such a key the game's picture stays.
 2. Otherwise (on foot): the first keyboard or mouse binding, in the live profile, of the action the
    game's active controller layout puts on that button, named as in 12.3. The game has several layouts;
    the active one is read, not assumed: each control the player's handler watches carries its pad
@@ -1851,9 +1856,9 @@ refused on its bounds alone. A shape drawn as a mask is left alone.
 
 | Shapes | Shown |
 | --- | --- |
-| L1, R1, L2, R2, R3, L3, Start, Square and Triangle in menus | The keyboard pad's key (12.6), only while that pad is live. On foot the movie's own meaning for the button is not known, so the game's picture stays |
+| L1, R1, L2, R2, R3, L3, Start, Square and Triangle in menus | The key for the button in a menu (12.6), only while the keyboard pad is live. On foot the movie's own meaning for the button is not known, so the game's picture stays |
 | The gunner's R1 and R2 | The keys of Fire and Aim, in every context |
-| The spawn bar's D-pad, and left and right alone | The four, or two, keys bound to the D-pad's directions, each in its place |
+| The spawn bar's D-pad | The four keys for its directions, each in its place |
 | Letters over an empty box, and "R3" over its stick | One key that covers the box or the stick, drawn when the letters are. The part underneath is drawn as always and never suppressed |
 | v1.0's "R3" beside its stick | The stick becomes the key; the letters are not drawn |
 | The empty button under a separate "X" (nobody can revive you) | An empty key, if a key that bleeds out is labelled X. The X is the movie's own text and stays. Otherwise the game's picture |
@@ -1873,7 +1878,8 @@ with their number.
 
 **Failure.** Everything is read and checked, and the triangles written to scratch, before the first call
 into the renderer. If anything is unreadable, the renderer is another class, or less than 4 KB of the
-frame's vertex pool would remain, the game draws its own shape. The first failure is logged
+frame's vertex pool would remain, the game draws its own shape. If the renderer itself fails after that
+first call, the key may be cut short and the game does not draw over it. The first failure is logged
 (`[game-prompts] left a movie's button picture unchanged`) and all are counted at exit. The 32 KB of
 scratch are just below the text ring of 12.4.
 
@@ -1886,6 +1892,7 @@ host work only, without the renderer's own copying): a menu frame of 418 shapes 
 HUD frame of 812 shapes with 2 buttons 16 us, 800 shapes with none 8 us, and reading the labels 2 us.
 
 **Not reached.** The "R2" and "L2" of the leadership slide are the movie's own static text over a box
-other pictures share, so nothing names them. Arrows that are not button pictures stay. This was read
+other pictures share, so nothing names them. The spawn bar's left and right alone stay: the movie prints its own "L" and "R" over
+them as text, which would print over keys. Arrows that are not button pictures stay. This was read
 from the 2.12 and v1.0 movies and code and tested on synthetic data; it has not yet been seen in a
 running game.

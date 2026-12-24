@@ -78,6 +78,7 @@ MagGamePromptSources live_sources() {
     sources.bindings = mag::mag_controls_action_bindings;
     sources.label = mag::mag_prompt_label;
     sources.keyboard_pad_live = [] { return !mag_input_capture_keyboard_pad_muted(); };
+    sources.system_buttons_bound = [] { return mag_input_capture_keyboard_owned() != 0; };
     sources.layout = mag_game_prompts_layout;
     return sources;
 }
@@ -112,20 +113,28 @@ void frame_poll() {
     if (traced()) std::fprintf(stderr, "[game-prompts] menu icons: %s\n", icons->showing_keys() ? "key caps" : "the game's");
 }
 // A guest function called from inside a seam, on a frame below the seam's caller; the registers the
-// interrupted function was entered with are put back.
+// interrupted function was entered with are put back, also when the call ends in an exception.
 void guest_call(void* user, uint32_t code, uint32_t toc, std::span<const uint32_t> arguments) {
     auto* ctx = static_cast<ppu_context*>(user);
-    uint64_t gpr[32];
-    std::copy(std::begin(ctx->gpr), std::end(ctx->gpr), gpr);
-    const auto lr = ctx->lr, ctr = ctx->ctr;
-    const auto cr = ctx->cr;
-    ctx->gpr[1] = (gpr[1] - 0x200) & ~uint64_t{15};
+    struct Registers {
+        ppu_context* ctx;
+        uint64_t gpr[32];
+        decltype(ppu_context::lr) lr;
+        decltype(ppu_context::ctr) ctr;
+        decltype(ppu_context::cr) cr;
+        explicit Registers(ppu_context* c) : ctx(c), lr(c->lr), ctr(c->ctr), cr(c->cr) {
+            std::copy(std::begin(c->gpr), std::end(c->gpr), gpr);
+        }
+        ~Registers() {
+            std::copy(std::begin(gpr), std::end(gpr), ctx->gpr);
+            ctx->lr = lr, ctx->ctr = ctr, ctx->cr = cr;
+        }
+    } const entry(ctx);
+    ctx->gpr[1] = (entry.gpr[1] - 0x200) & ~uint64_t{15};
     ctx->gpr[2] = toc;
     for (size_t i = 0; i < arguments.size() && i < 8; ++i) ctx->gpr[3 + i] = arguments[i];
     ctx->ctr = code;
     ps3_indirect_call(ctx);
-    std::copy(std::begin(gpr), std::end(gpr), ctx->gpr);
-    ctx->lr = lr, ctx->ctr = ctr, ctx->cr = cr;
 }
 
 void start(const char*) {
