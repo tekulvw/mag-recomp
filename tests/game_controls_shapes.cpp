@@ -12,9 +12,11 @@
 #include <cstring>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 using namespace mag;
 static void require(bool ok, const char* why) { if (!ok) throw std::runtime_error(why); }
 static bool near(float a, float b, float e) { return std::fabs(a - b) <= e; }
@@ -22,7 +24,9 @@ static bool near(float a, float b, float e) { return std::fabs(a - b) <= e; }
 namespace {
 // ---- A synthetic guest: shapes, one draw call's parameters, a renderer that records what it is told ----
 constexpr uint32_t Base = 0x10000000, Parameters = Base + 0x1000, Context = Base + 0x2000, Config = Base + 0x3000,
-                   Renderer = Base + 0x4000, Descriptors = Base + 0x5000, Scratch = Base + 0x10000, Shapes = Base + 0x20000;
+                   Renderer = Base + 0x4000, Descriptors = Base + 0x5000, List = Base + 0x8000, Scratch = Base + 0x10000, Shapes = Base + 0x20000;
+// The renderer's two stores, as 2.12 sizes them: 1 KB a frame for what is not kept, 512 KB for what is.
+constexpr uint32_t FrameRoom = mag_guest::MovieRendererCacheRoom - 0x18, FrameStore = 1 << 10, CacheStore = 512 << 10;
 struct Call { uint32_t slot; std::vector<uint32_t> arguments; };
 struct Guest {
     std::vector<uint8_t> bytes = std::vector<uint8_t>(0x80000);
@@ -31,8 +35,12 @@ struct Guest {
     std::vector<float> matrix, vertices;  // vertices: x, y each, in movie pixels
     std::vector<uint32_t> colours;
     std::vector<uint16_t> indices;
+    std::optional<std::vector<uint8_t>> set_vertices, set_indices;
+    int pictures = 0;  // draws that had something to draw
     uint32_t next = Shapes;
-    bool writable = true;
+    bool writable = true, purge = false;
+    std::map<uint32_t, std::vector<uint8_t>> store;  // the cache: the bytes at each place
+    int copies = 0;
 
     uint8_t* at(uint32_t a, size_t n) {
         const uint32_t vtable = mag_guest::MovieRendererVtable;
@@ -68,8 +76,48 @@ struct Guest {
         put(Context + DisplayPixelScale, 4.0f / 3);
         put(Config + ConfigRenderer, Renderer);
         put(Renderer, MovieRendererVtable);
-        put(Renderer + MovieRendererRoom, 0x40000u);
+        put(Renderer + FrameRoom, FrameStore);
+        put(Renderer + MovieRendererCacheRoom, CacheStore);
+        for (const uint32_t word : {0u, 4u}) put(Renderer + MovieRendererKept + word, List);
     }
+    // The renderer's side of keeping vertices and indices. Returns their bytes, or nothing when it has no
+    // room: then it draws nothing.
+    std::optional<std::vector<uint8_t>> take(uint32_t data, uint32_t size, uint32_t pair) {
+        using namespace mag_guest;
+        const uint32_t space = (size + 15) & ~15u;
+        if (!pair) {
+            const uint32_t room = get(Renderer + FrameRoom);
+            if (room < space) return std::nullopt;
+            put(Renderer + FrameRoom, room - space);
+            return std::vector<uint8_t>(at(data, size), at(data, size) + size);
+        }
+        const uint32_t handle = get(pair), begin = get(Renderer + MovieRendererKept);
+        if (get(handle) == Renderer) return store.at(get(begin + 8 * get(handle + 4) + 4));
+        const uint32_t room = get(Renderer + MovieRendererCacheRoom), end = get(Renderer + MovieRendererKept + 4);
+        if (room < space) return std::nullopt;
+        put(Renderer + MovieRendererCacheRoom, room - space);
+        put(handle, Renderer), put(handle + 4, (end - begin) / 8);
+        at(pair + 4, 1)[0] = 0;
+        put(end, handle), put(end + 4, room - space);
+        put(Renderer + MovieRendererKept + 4, end + 8);
+        ++copies;
+        return store[room - space] = std::vector<uint8_t>(at(data, size), at(data, size) + size);
+    }
+    // A new frame: the frame's store is empty again, and after a release the whole cache is.
+    void frame() {
+        using namespace mag_guest;
+        put(Renderer + FrameRoom, FrameStore);
+        if (!std::exchange(purge, false)) return;
+        const uint32_t begin = get(Renderer + MovieRendererKept), end = get(Renderer + MovieRendererKept + 4);
+        for (uint32_t entry = begin; entry != end; entry += 8)
+            if (const uint32_t handle = get(entry)) put(handle, 0u), put(handle + 4, 0u);
+        put(Renderer + MovieRendererKept + 4, begin), put(Renderer + MovieRendererCacheRoom, CacheStore), store.clear();
+    }
+    // The renderer is made anew at the same address; nobody tells the owners of what it kept.
+    void renew() {
+        put(Renderer + mag_guest::MovieRendererKept + 4, List), put(Renderer + mag_guest::MovieRendererCacheRoom, CacheStore), store.clear();
+    }
+    uint32_t cache_room() { return get(Renderer + mag_guest::MovieRendererCacheRoom); }
     void place(std::array<float, 6> m) { for (uint32_t i = 0; i < 6; ++i) put(Parameters + mag_guest::ShapeDrawMatrix + 4 * i, m[i]); }
     // A shape whose outline is `outline`, kept as the movie system keeps one.
     uint32_t shape(MagPromptShapeRect bounds, const std::vector<uint8_t>& outline, unsigned header = 0x03) {
@@ -97,19 +145,26 @@ struct Guest {
             g.matrix.clear();
             for (uint32_t i = 0; i < 6; ++i) g.matrix.push_back(std::bit_cast<float>(g.get(a[1] + 4 * i)));
         } else if (slot == RendererSetVertices && a[1]) {
-            require(a[3] == 3 && a[4] == 0, "coloured 16-bit positions, not kept");
-            g.vertices.clear(), g.colours.clear();
-            for (uint32_t i = 0; i < a[2]; ++i) {
-                const uint32_t xy = g.get(a[1] + 8 * i);
-                const float x = int16_t(xy >> 16), y = int16_t(xy & 0xFFFF);
+            require(a[3] == 3, "coloured 16-bit positions");
+            g.set_vertices = g.take(a[1], 8 * a[2], a[4]);
+        } else if (slot == RendererSetIndices && a[1]) {
+            require(a[3] == 1, "16-bit indices");
+            g.set_indices = g.take(a[1], 2 * a[2], a[4]);
+        } else if (slot == RendererRelease) {
+            g.put(g.get(Renderer + MovieRendererKept) + 8 * g.get(a[1] + 4), 0u);
+            g.purge = true;
+        } else if (slot == RendererDrawTriangles && g.set_vertices && g.set_indices) {
+            g.vertices.clear(), g.colours.clear(), g.indices.clear();
+            const auto half = [](const uint8_t* p) { return uint16_t(p[0] << 8 | p[1]); };
+            const auto &v = *g.set_vertices, &i = *g.set_indices;
+            for (size_t n = 0; n < v.size(); n += 8) {
+                const float x = int16_t(half(&v[n])), y = int16_t(half(&v[n + 2]));
                 g.vertices.push_back(g.matrix[0] * x + g.matrix[1] * y + g.matrix[2]);
                 g.vertices.push_back(g.matrix[3] * x + g.matrix[4] * y + g.matrix[5]);
-                g.colours.push_back(g.get(a[1] + 8 * i + 4));
+                g.colours.push_back(uint32_t(half(&v[n + 4])) << 16 | half(&v[n + 6]));
             }
-        } else if (slot == RendererSetIndices && a[1]) {
-            require(a[3] == 1 && a[4] == 0, "16-bit indices, not kept");
-            g.indices.clear();
-            for (uint32_t i = 0; i < a[2]; ++i) { const uint8_t* p = g.at(a[1] + 2 * i, 2); g.indices.push_back(uint16_t(p[0] << 8 | p[1])); }
+            for (size_t n = 0; n < i.size(); n += 2) g.indices.push_back(half(&i[n]));
+            ++g.pictures;
         }
     }
     MagPromptGuestCall caller() { return {this, call}; }
@@ -222,11 +277,11 @@ void drawing() {
     shapes.refresh();
     const uint32_t tab = guest.shape(Tab, whole), lettering = guest.shape(Letters, letters);
     require(shapes.draw(tab, Parameters, guest.caller()), "draws");
-    const std::vector<uint32_t> order = {RendererSetMatrix, RendererSetColour, RendererSetVertices, RendererSetIndices,
+    const std::vector<uint32_t> order = {RendererSetVertices, RendererSetIndices, RendererSetMatrix, RendererSetColour,
                                          RendererFillVertexColour, RendererDrawTriangles, RendererSetVertices, RendererSetIndices};
     require(guest.calls.size() == order.size(), "one draw, then the buffers are let go");
     for (size_t i = 0; i < order.size(); ++i) require(guest.calls[i].slot == order[i], "call order");
-    require(guest.calls[1].arguments[1] == Parameters + ShapeDrawColour, "the movie's own colour transform: tint and fade are kept");
+    require(guest.calls[3].arguments[1] == Parameters + ShapeDrawColour, "the movie's own colour transform: tint and fade are kept");
     require(guest.calls[5].arguments == std::vector<uint32_t>({Renderer, 0, 0, uint32_t(guest.colours.size()), 0, uint32_t(guest.indices.size() / 3)}), "all triangles");
     for (const uint16_t i : guest.indices) require(i < guest.colours.size(), "indices in range");
     require(guest.calls[6].arguments[1] == 0 && guest.calls[7].arguments[1] == 0, "buffers released");
@@ -240,6 +295,7 @@ void drawing() {
     require(clear && solid, "edges fade out");
     // A turned and stretched clip turns and stretches the key with it.
     guest.place({0, -0.1f, 640, 0.05f, 0, 360});
+    for (int i = 0; i < 8; ++i) shapes.draw(tab, Parameters, guest.caller());  // drawn for its new size once it stays
     require(shapes.draw(tab, Parameters, guest.caller()) && extends(guest, {640 - 33.1f, 359.5f, 641, 380.65f}, 0.7f), "follows the matrix");
     // A mirrored clip keeps its place, and the key still reads left to right.
     guest.place({-0.05f, 0, 100, 0, 0.05f, 200});
@@ -278,7 +334,7 @@ void failures() {
     refused("renderer", [](Guest& g, uint32_t&) { g.put(Config + ConfigRenderer, 0u); });
     refused("another renderer", [](Guest& g, uint32_t&) { g.put(Renderer, Descriptors); });
     refused("a function", [](Guest& g, uint32_t&) { g.put(MovieRendererVtable + RendererDrawTriangles, 0u); });
-    refused("a nearly full vertex pool", [](Guest& g, uint32_t&) { g.put(Renderer + MovieRendererRoom, 0x1200u); });
+    refused("a nearly full cache", [](Guest& g, uint32_t&) { g.put(Renderer + MovieRendererCacheRoom, 0x10800u); });
     refused("scratch", [](Guest& g, uint32_t&) { g.writable = false; });
     // Once the renderer has been called the game must not draw too, whichever call fails.
     for (int bad = 0; bad < 8; ++bad) {
@@ -286,12 +342,106 @@ void failures() {
         Player player;
         MagGamePromptShapes shapes(guest.memory(), Scratch, player.shapes(), {identity(Tab, data, MagPadButton::L1)});
         shapes.refresh();
-        int left = bad;
-        require(shapes.draw(guest.shape(Tab, data), Parameters, {&left, [](void* user, uint32_t, uint32_t, std::span<const uint32_t>) {
-            if ((*static_cast<int*>(user))-- == 0) throw std::runtime_error("the renderer failed");
+        std::pair<Guest*, int> left{&guest, bad};
+        require(shapes.draw(guest.shape(Tab, data), Parameters, {&left, [](void* user, uint32_t code, uint32_t toc, std::span<const uint32_t> a) {
+            auto& [g, calls] = *static_cast<std::pair<Guest*, int>*>(user);
+            if (calls-- == 0) throw std::runtime_error("the renderer failed");
+            Guest::call(g, code, toc, a);
         }}), "a key cut short is still ours");
         require(shapes.failures() == 1 && shapes.drawn() == 0, "and counted as a failure");
     }
+}
+
+// The renderer's cache (12.7), with the sizes and rules of the game's.
+void cache() {
+    using namespace mag_guest;
+    Player player;
+    const auto l1 = outline(1, 61), r1 = outline(2, 62), pad = outline(3, 63);
+    constexpr MagPromptShapeRect Bar{0, 0, 1000, 1000};
+    const std::vector identities = {identity(Tab, l1, MagPadButton::L1), identity(Tab, r1, MagPadButton::R1), identity(Bar, pad, MagPadButton::Up, Role::Pad)};
+    {
+        Guest guest;
+        MagGamePromptShapes shapes(guest.memory(), Scratch, player.shapes(), identities);
+        shapes.refresh();
+        const std::array drawn = {guest.shape(Tab, l1), guest.shape(Tab, r1), guest.shape(Bar, pad)};
+        const auto menu = [&] { for (const auto s : drawn) require(shapes.draw(s, Parameters, guest.caller()), "a menu's keys"); };
+        for (int i = 0; i < 100; ++i) guest.frame(), menu();
+        require(guest.pictures == 300 && shapes.failures() == 0, "every key is drawn, in every frame");
+        require(guest.get(Renderer + FrameRoom) == FrameStore, "nothing in the frame's 1 KB");
+        require(guest.copies == 6 && shapes.cache().uploads == 3, "each picture is copied once");
+        require(shapes.cache().used == CacheStore - guest.cache_room() && shapes.cache().used < 0x10000, "and takes little of the cache");
+        // The game releases something: the cache starts again, and so do the keys.
+        const auto before = guest.vertices;
+        guest.purge = true, guest.frame(), menu();
+        require(guest.copies == 12 && guest.vertices == before, "copied again after the cache was emptied");
+        // Another renderer at the same address knows none of the handles, though each names it.
+        guest.renew();
+        menu();
+        require(guest.copies == 18 && guest.vertices == before, "a new renderer gets its own copies");
+        // A controller and back: the same pictures.
+        player.keyboard = false, shapes.refresh(), player.keyboard = true, shapes.refresh(), menu();
+        require(guest.copies == 18, "and switching devices copies nothing");
+        // A clip that zooms in from nothing.
+        for (int i = 1; i <= 240; ++i) {
+            guest.place({0.0005f * i, 0, 100, 0, 0.0005f * i, 200}), guest.frame();
+            require(shapes.draw(drawn[0], Parameters, guest.caller()), "a zooming clip");
+        }
+        require(shapes.failures() == 0 && shapes.cache().used < 0x20000 && guest.copies < 60, "does not fill the cache");
+    }
+    {
+        // Never at the cost of the game's own shapes: with too little room nothing is asked of the renderer.
+        Guest guest;
+        MagGamePromptShapes shapes(guest.memory(), Scratch, player.shapes(), identities);
+        shapes.refresh();
+        const uint32_t tab = guest.shape(Tab, l1);
+        for (uint32_t room : {0u, 0x400u, 0x4000u, 0x10000u, 0x10FFFu}) {
+            guest.put(Renderer + MovieRendererCacheRoom, room);
+            require(!shapes.draw(tab, Parameters, guest.caller()) && guest.calls.empty(), "the game's picture when the cache is nearly full");
+        }
+        guest.put(Renderer + MovieRendererCacheRoom, CacheStore);
+        require(shapes.draw(tab, Parameters, guest.caller()) && guest.pictures == 1, "the key once there is room");
+        guest.put(Renderer + MovieRendererCacheRoom, 0u);
+        require(shapes.draw(tab, Parameters, guest.caller()) && guest.pictures == 2, "what is kept already needs none");
+    }
+    {
+        // More keys than the keys' share: those drawn stay, the rest keep the game's; idle ones make way.
+        Guest guest;
+        std::vector<MagPromptShapeIdentity> many;
+        std::vector<uint32_t> drawn;
+        for (unsigned i = 0; i < 80; ++i) {
+            const MagPromptShapeRect bounds{0, 0, int16_t(400 + i), 400};
+            const auto data = outline(5 + i, 70);
+            many.push_back(identity(bounds, data, MagPadButton::L1)), drawn.push_back(guest.shape(bounds, data));
+        }
+        MagGamePromptShapes shapes(guest.memory(), Scratch, player.shapes(), many);
+        shapes.refresh();
+        size_t keys = 0;
+        for (const auto s : drawn) keys += shapes.draw(s, Parameters, guest.caller());
+        require(keys > 20 && keys < 64 && CacheStore - guest.cache_room() <= 0x20000, "at most the keys' share");
+        require(!guest.purge && shapes.failures() == 80 - keys, "nothing in use is given up");
+        for (int i = 0; i < 1000; ++i) if (i % 100 == 0) guest.frame(); else require(shapes.draw(drawn[0], Parameters, guest.caller()), "goes on");
+        require(shapes.draw(drawn[79], Parameters, guest.caller()) && guest.purge, "an idle key makes way");
+        guest.frame();
+        require(shapes.draw(drawn[79], Parameters, guest.caller()) && shapes.draw(drawn[0], Parameters, guest.caller()) &&
+                CacheStore - guest.cache_room() < 0x4000, "and the cache holds only what is drawn");
+    }
+}
+
+void refused_copy() {
+    // The renderer takes no copy although it had the room: nothing is drawn yet, so the game's picture is.
+    const auto data = outline(1, 61);
+    Guest guest;
+    Player player;
+    MagGamePromptShapes shapes(guest.memory(), Scratch, player.shapes(), {identity(Tab, data, MagPadButton::L1)});
+    shapes.refresh();
+    require(!shapes.draw(guest.shape(Tab, data), Parameters, {&guest, [](void* user, uint32_t code, uint32_t toc, std::span<const uint32_t> a) {
+        auto& g = *static_cast<Guest*>(user);
+        if (code == 0x400000u + mag_guest::RendererSetIndices && a[1]) g.put(Renderer + mag_guest::MovieRendererCacheRoom, 0u);
+        Guest::call(user, code, toc, a);
+    }}), "no copy, no key");
+    const auto& calls = guest.calls;
+    require(guest.pictures == 0 && shapes.failures() == 1 && calls.size() == 4 && calls[2].arguments[1] == 0 && calls[3].arguments[1] == 0,
+            "the renderer's state is as before");
 }
 
 void labels() {
@@ -471,6 +621,7 @@ void cost() {
     std::vector<uint32_t> foreign, twins, known;
     for (unsigned i = 0; i < 64; ++i) foreign.push_back(guest.shape({0, 0, int16_t(500 + i), 700}, outline(i, 90)));
     for (unsigned i = 0; i < 6; ++i) twins.push_back(guest.shape(Tab, outline(80 + i, 113))), known.push_back(guest.shape(Tab, outline(40 + i, 113)));
+    for (const auto s : known) (void)shapes.draw(s, Parameters, guest.caller());  // kept from here on
     const MagPromptGuestCall silent{&guest, [](void*, uint32_t, uint32_t, std::span<const uint32_t>) {}};
     const auto frame = [&](const char* name, int others, int same, int buttons) {
         constexpr int frames = 400;
@@ -500,7 +651,8 @@ int main(int argc, char** argv) {
         if (which == "table") table();
         else if (which == "recognise") recognise();
         else if (which == "drawing") drawing();
-        else if (which == "failures") failures();
+        else if (which == "failures") failures(), refused_copy();
+        else if (which == "cache") cache();
         else if (which == "labels") labels();
         else if (which == "live") live();
         else if (which == "art") art();

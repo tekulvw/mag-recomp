@@ -169,9 +169,12 @@ void stop() {
     if (icons_on.exchange(false)) rsx_draw_engine_set_texture_override(nullptr, nullptr);
     active.store(nullptr, std::memory_order_release);
     active_shapes.store(nullptr, std::memory_order_release);
-    if (shapes && (shapes->drawn() || shapes->failures()))
-        std::fprintf(stderr, "[game-prompts] %llu movie button shapes drawn as keys, %llu left unchanged after errors\n",
-                     static_cast<unsigned long long>(shapes->drawn()), static_cast<unsigned long long>(shapes->failures()));
+    if (shapes && (shapes->drawn() || shapes->failures())) {
+        const auto cache = shapes->cache();
+        std::fprintf(stderr, "[game-prompts] %llu movie button shapes drawn as keys, %llu left unchanged after errors; %llu copies, %u KB kept, at least %u KB of the movie cache free\n",
+                     static_cast<unsigned long long>(shapes->drawn()), static_cast<unsigned long long>(shapes->failures()),
+                     static_cast<unsigned long long>(cache.uploads), cache.used >> 10, cache.least_room >> 10);
+    }
     if (prompts && (prompts->rewritten() || prompts->failures()))
         std::fprintf(stderr, "[game-prompts] %llu texts rewritten, %llu left unchanged after errors\n",
                      static_cast<unsigned long long>(prompts->rewritten()),
