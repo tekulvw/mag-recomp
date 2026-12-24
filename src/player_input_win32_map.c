@@ -201,3 +201,25 @@ int mag_win32_withholds_menu_message(unsigned message, uintptr_t wparam)
     if (message == MAG_WIN32_WM_SYSKEYUP) return wparam == MAG_WIN32_VK_MENU || wparam == MAG_WIN32_VK_F10;
     return message == MAG_WIN32_WM_SYSCHAR;
 }
+
+int mag_win32_message_is_press(unsigned message, uintptr_t wparam, intptr_t lparam)
+{
+    switch (message) {
+    case MAG_WIN32_WM_LBUTTONDOWN: case MAG_WIN32_WM_LBUTTONDBLCLK:
+    case MAG_WIN32_WM_RBUTTONDOWN: case MAG_WIN32_WM_RBUTTONDBLCLK:
+    case MAG_WIN32_WM_MBUTTONDOWN: case MAG_WIN32_WM_MBUTTONDBLCLK:
+    case MAG_WIN32_WM_XBUTTONDOWN: case MAG_WIN32_WM_XBUTTONDBLCLK:
+        return 1;
+    case MAG_WIN32_WM_KEYDOWN: case MAG_WIN32_WM_SYSKEYDOWN: {
+        const uint32_t bits = (uint32_t)lparam;
+        if (bits & (1u << 30)) return 0; /* already down: auto-repeat */
+        const uint16_t code = (uint16_t)((bits >> 16) & 0xFFu);
+        if (code) return mag_win32_raw_key_usage(code, (bits & (1u << 24)) ? MAG_WIN32_KEY_E0 : 0, 0) != 0;
+        /* Backspace to Z, the keypad and function keys, the left and right modifiers, punctuation. */
+        return (wparam >= 0x08 && wparam <= 0x5A) || (wparam >= 0x60 && wparam <= 0x87) ||
+               (wparam >= 0xA0 && wparam <= 0xA5) || (wparam >= 0xBA && wparam <= 0xDF);
+    }
+    default:
+        return 0;
+    }
+}

@@ -143,6 +143,9 @@ InputDevice mag_controls_last_device();
 // counts as the device in use wherever it is used, also in menus that take no gameplay input; nothing else
 // is done with it.
 void mag_controls_note_controller(const ControllerAxes& axes,bool pressed);
+// A new key press or mouse click in the game window, seen by the window's own hook: the same for keyboard
+// and mouse, while no desktop capture runs (the front end) and no event is pushed.
+void mag_controls_note_keyboard_mouse();
 // The configured profile's bindings for an action that are active in a context, in profile order
 // (a source's primary before its secondary). Controller bindings are included only while the
 // profile remaps the controller; otherwise the game's own button stands.
