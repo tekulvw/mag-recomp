@@ -167,6 +167,7 @@ class GameControlsAdapterTests(unittest.TestCase):
         for binary in (self.binary, self.v212()):
             with self.subTest(binary=binary.name):
                 self.run_scenario('system-keys', binary)
+                self.run_scenario('element-buttons', binary)
 
     def test_a_menu_holding_look_on_foot_gets_the_keyboard_pad(self):
         self.run_scenario('menu-look-pad')
@@ -199,6 +200,12 @@ class GameControlsAdapterTests(unittest.TestCase):
 
     def test_an_arrow_nothing_on_a_menu_read_never_acts_later(self):
         self.run_scenario('menu-unread-presses')
+
+    def test_prompts_learn_the_games_active_button_layout(self):
+        for binary in (self.binary, self.v212()):
+            with self.subTest(binary=binary.name):
+                self.run_scenario('layout-report', binary)
+                self.run_scenario('seat-layout-report', binary)
 
     def test_census_reports_each_handler_description_once(self):
         self.run_scenario('census')

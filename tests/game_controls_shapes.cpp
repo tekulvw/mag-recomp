@@ -197,9 +197,26 @@ MagPromptShapeIdentity identity(MagPromptShapeRect bounds, const std::vector<uin
 constexpr MagPromptShapeRect Tab{-10, -10, 413, 331};
 
 ActionId action(const char* name) { return mag_game_controls_prompt_action(name); }
+// The game's first controller layout.
+inline std::optional<mag::ActionId> first_layout(MagPadButton button) {
+    const auto act = [](const char* name) { return mag_game_controls_prompt_action(name); };
+    switch (button) {
+    case MagPadButton::R1: return act("Fire"); case MagPadButton::L1: return act("AimHold");
+    case MagPadButton::R2: return act("SwapNextPri"); case MagPadButton::L2: return act("SwapNextSec");
+    case MagPadButton::L3: return act("Sprint"); case MagPadButton::R3: return 0xDB59E9A9u;  // melee
+    case MagPadButton::Cross: return act("Jump"); case MagPadButton::Circle: return act("Action");
+    case MagPadButton::Square: return act("Reload"); case MagPadButton::Triangle: return act("ChangeStance");
+    case MagPadButton::Start: return 0x163AAB24u; case MagPadButton::Select: return act("CommandScreen");
+    case MagPadButton::Up: return 0xA5BC1361u; case MagPadButton::Down: return 0x8C2ADBA2u;
+    case MagPadButton::Left: return 0xEAB2ACF1u; case MagPadButton::Right: return 0x3D898BBFu;
+    }
+    return std::nullopt;
+}
+
 // ---- A player whose device, context and bindings a test changes ----
 struct Player {
     bool keyboard = true, menu = true, in_match = false;  // in a match the adapter answers the system buttons
+    uint32_t element = 0;  // the buttons a HUD element reads from the player's keys, by pad channel
     ControlsProfile profile = mag_game_controls_default_profile();
     MagGamePromptSources sources() {
         MagGamePromptSources s;
@@ -213,6 +230,8 @@ struct Player {
             return out;
         };
         s.label = [](PhysicalControl c) { return mag_prompt_fallback_label(c); };
+        s.layout = first_layout;
+        s.element_button = [this](unsigned channel) { return (element >> channel & 1) != 0; };
         return s;
     }
     MagPromptShapeSources shapes() {
@@ -461,6 +480,23 @@ void labels() {
     require(label(gun) == "LMB" && label(second) == "RMB", "a gunner's weapons are Fire's and Aim's keys");
     player.menu = false;
     require(button(MagPadButton::L1) == "-" && button(MagPadButton::R3) == "-", "no key presses a menu's button while the keyboard pad is muted");
+    // The tactical menu, on foot: its buttons read the keys of the layout's actions while the adapter serves it.
+    player.element = 0xF00;
+    require(button(MagPadButton::L2) == "G" && button(MagPadButton::R2) == "Q" && button(MagPadButton::R1) == "LMB" &&
+            button(MagPadButton::L1) == "RMB", "the tactical menu's shoulder buttons");
+    require(button(MagPadButton::R3) == "-" && button(MagPadButton::Square) == "-", "no other button");
+    player.element = 0xD00;
+    require(button(MagPadButton::L2) == "-" && button(MagPadButton::R2) == "Q", "each button by itself");
+    player.element = 0xF00;
+    player.rebind("SwapNextSec", {InputSource::Keyboard, 11});
+    require(button(MagPadButton::L2) == "H", "a rebound Cycle equipment");
+    player.unbind("SwapNextSec");
+    require(button(MagPadButton::L2) == "-", "no key: the game's picture");
+    player.menu = true;
+    require(button(MagPadButton::L2) == "R", "in a menu the keyboard pad's key");
+    player.profile = mag_game_controls_default_profile();
+    player.menu = false;
+    player.element = 0;
     require(label(gun) == "LMB" && label(second) == "RMB", "in the seat too");
     player.rebind("Fire", {InputSource::Mouse, 3});
     require(label(gun) == "M4", "a rebound Fire");

@@ -35,6 +35,22 @@ extern "C" size_t mag_prompt_host_key_name(uint32_t usage, char* out, size_t cap
 namespace {
 constexpr ActionId Interact = 0x47cc8c92, Fire = 0x58de09cf, Bleedout = 0x40feec35, CycleEquipment = 0xcb535315;
 
+// The game's first controller layout.
+inline std::optional<mag::ActionId> first_layout(MagPadButton button) {
+    const auto act = [](const char* name) { return mag_game_controls_prompt_action(name); };
+    switch (button) {
+    case MagPadButton::R1: return act("Fire"); case MagPadButton::L1: return act("AimHold");
+    case MagPadButton::R2: return act("SwapNextPri"); case MagPadButton::L2: return act("SwapNextSec");
+    case MagPadButton::L3: return act("Sprint"); case MagPadButton::R3: return 0xDB59E9A9u;  // melee
+    case MagPadButton::Cross: return act("Jump"); case MagPadButton::Circle: return act("Action");
+    case MagPadButton::Square: return act("Reload"); case MagPadButton::Triangle: return act("ChangeStance");
+    case MagPadButton::Start: return 0x163AAB24u; case MagPadButton::Select: return act("CommandScreen");
+    case MagPadButton::Up: return 0xA5BC1361u; case MagPadButton::Down: return 0x8C2ADBA2u;
+    case MagPadButton::Left: return 0xEAB2ACF1u; case MagPadButton::Right: return 0x3D898BBFu;
+    }
+    return std::nullopt;
+}
+
 struct World {
     InputDevice device = InputDevice::KeyboardMouse;
     InputPolicy policy;
@@ -56,6 +72,7 @@ struct World {
             return out;
         };
         s.label = mag_prompt_label;
+        s.layout = first_layout;
         return s;
     }
 };

@@ -197,7 +197,7 @@ function(mag_enable_game_controls target)
     # the host's keyboard layout: AppKit's text input sources on macOS, Win32 on Windows, SDL on Linux.
     list(APPEND _sources "${_controls}/mag_game_controls_prompts.cpp" "${_controls}/mag_game_controls_icons.cpp"
         "${_controls}/mag_game_controls_prompts_runtime.cpp" "${_src}/player_prompt_labels.cpp"
-        "${_src}/player_prompt_keycap.cpp" "${_controls}/mag_game_controls_shapes.cpp"
+        "${_src}/player_prompt_image.cpp" "${_controls}/mag_game_controls_shapes.cpp"
         "${_controls}/mag_game_controls_shape_identities.cpp" "${_src}/player_prompt_art.cpp"
         "${_src}/player_prompt_lettering.cpp")
     if(NOT MAG_PLAYER_PORTABLE_SETTINGS_ENABLED AND (APPLE OR MAG_RETAIL_V212))

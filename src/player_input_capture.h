@@ -35,6 +35,11 @@ int mag_input_capture_keyboard_pad_muted(void);
 // pressed there, only the keyboard pad's key can reach it, and on foot none does.
 void mag_input_capture_set_system_keys(int in_menu,uint32_t channels);
 uint32_t mag_input_capture_system_keys(int in_menu);
+// The other buttons (one bit per pad channel) that a HUD element reads from the player's own keys now, on
+// foot: the tactical menu's shoulder buttons while it is up. Unlike the system buttons above, a bit is
+// cleared again once the adapter stops serving the button.
+void mag_input_capture_set_element_buttons(uint32_t channels);
+uint32_t mag_input_capture_element_buttons(void);
 void mag_input_capture_controller_open(void* controller,unsigned native_port);
 void mag_input_capture_controller_close(void* controller);
 // After controller_open: the backend had read this controller at rest while it had no port yet.

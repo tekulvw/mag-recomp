@@ -40,4 +40,7 @@ public:
     // updates (its role, the input context, the local player's movement state and every watched
     // token with its channel) is passed to `sink` once. Null turns it off. Never changes behaviour.
     void set_census(void (*sink)(const char* line));
+    // Prompts (section 12.6): each time the adapter maps the player's controls, `sink` gets the on-foot
+    // action on each of the 16 button channels (0 where none), if they differ from the last ones.
+    void set_layout_sink(void (*sink)(std::span<const mag::ActionId, 16> actions));
 };

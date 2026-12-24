@@ -8,6 +8,7 @@ namespace {
 std::atomic<bool> keyboard_owned{false};
 std::atomic<bool> keyboard_pad_live{false};
 std::atomic<uint32_t> system_keys[2]{};  // on foot, in a menu
+std::atomic<uint32_t> element_buttons{0};
 struct Capture {
     std::mutex mutex;
     std::atomic<bool> collecting{false};
@@ -44,6 +45,12 @@ void mag_input_capture_set_system_keys(int in_menu,uint32_t channels) {
 }
 uint32_t mag_input_capture_system_keys(int in_menu) {
     return system_keys[in_menu!=0].load(std::memory_order_acquire);
+}
+void mag_input_capture_set_element_buttons(uint32_t channels) {
+    element_buttons.store(channels,std::memory_order_release);
+}
+uint32_t mag_input_capture_element_buttons(void) {
+    return element_buttons.load(std::memory_order_acquire);
 }
 int mag_input_capture_poll_begin(uint64_t sequence) {
     auto& c=capture();std::lock_guard lock(c.mutex);

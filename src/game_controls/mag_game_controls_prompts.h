@@ -11,6 +11,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -27,6 +28,12 @@ struct MagGamePromptSources {
     // from the profile's keys (section 12.6). Its keyboard pad key may then do nothing; otherwise only
     // that one works.
     std::function<bool(unsigned channel)> system_button_bound;
+    // The action the game's active controller layout puts on a button on foot (section 12.6); nothing
+    // before the game's own controls have been read.
+    std::function<std::optional<mag::ActionId>(MagPadButton)> layout;
+    // Whether a HUD element reads this button (by pad channel) from the key of its layout action now, on foot
+    // (section 12.6): the tactical menu's shoulder buttons.
+    std::function<bool(unsigned channel)> element_button;
     // Optional diagnostics (MAG_GAME_CONTROLS_TRACE=1): one line per text that holds a placeholder.
     std::function<void(const std::string&)> trace;
 };
@@ -41,9 +48,20 @@ std::optional<std::string> mag_game_prompts_rewrite(std::string_view text, const
 // The button a whole text names when it is a shoulder or stick button's name ("L1" ... "R3").
 std::optional<MagPadButton> mag_game_prompts_button_text(std::string_view text);
 // The key that presses a pad button now (section 12.6): in a menu (keyboard pad live) the keyboard
-// pad's key for it; on foot the first keyboard or mouse binding of the action the game's own
-// controller layout puts on that button. Empty when there is none.
+// pad's key for it; on foot the first keyboard or mouse binding of the action the game's active
+// controller layout puts on that button. Empty when there is none, or the layout is not known yet: a
+// wrong key is worse than the game's own prompt.
 std::string mag_game_prompts_button_key(MagPadButton, const MagGamePromptSources&);
+// The on-foot key of a button whatever the context, for a picture that only explains on-foot controls.
+// Empty until the active layout is known.
+std::string mag_game_prompts_gameplay_key(MagPadButton, const MagGamePromptSources&);
+// The on-foot key of a shoulder button drawn by a movie: only while a HUD element reads the button from it.
+std::string mag_game_prompts_element_key(MagPadButton, const MagGamePromptSources&);
+// The active layout, as the adapter reads it from the player's handler: the on-foot action on each pad
+// channel (0 where none, section 7.4). Any thread.
+constexpr size_t MagGamePromptChannels = 16;
+void mag_game_prompts_set_layout(std::span<const mag::ActionId, MagGamePromptChannels>);
+std::optional<mag::ActionId> mag_game_prompts_layout(MagPadButton);
 // The key a button's picture stands for now (section 12.5): the key bound to `action` (a placeholder
 // name) for a picture the game draws for that action alone, otherwise the button's key.
 std::string mag_game_prompts_picture_key(MagPadButton, std::string_view action, const MagGamePromptSources&);
