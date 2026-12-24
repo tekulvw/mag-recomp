@@ -234,7 +234,13 @@ struct HostCache {
 struct SystemCache {
     uint32_t handler{}, token{}, binding{}, tuning{};
     MagGuestTuple tuple{};
+    bool arrow = false;  // A D-pad direction that holds the HUD's tactical menu open (2.3).
 };
+// Whether the game considers the control pressed: only then does letting go of it release it.
+bool held_tuple(const MagGuestTuple& tuple) {
+    const uint32_t phase = mag_guest_tuple_phase(tuple);
+    return phase >= 2 && phase <= 5 && mag_guest_tuple_value(tuple) > 0.0f;
+}
 struct RecognitionEntry {
     uint32_t handler{}, token{}, binding{}, tuning{};
     MagGuestTuple tuple{};
@@ -479,8 +485,13 @@ struct MagGameControlsAdapter::State {
                 continue;
             }
             const uint32_t phase = mag_guest_tuple_phase(cache.tuple);
-            if (!discard && system_control_unchanged(record, cache) && write_neutral(record) && phase != 6 && phase != 7)
-                given_back[record] = cache;  // One still waiting for a release goes on waiting.
+            if (!discard && system_control_unchanged(record, cache)) {
+                // Only a release closes the tactical menu, and a neutral control has none to give. A held arrow
+                // stays as it is: whoever reads it next, the adapter (7.3 step 8) or the game, releases it.
+                if (cache.arrow && held_tuple(cache.tuple)) given_back[record] = cache;
+                // One still waiting for a release goes on waiting.
+                else if (write_neutral(record) && phase != 6 && phase != 7) given_back[record] = cache;
+            }
             it = system_caches.erase(it);
         }
     }
@@ -1362,6 +1373,13 @@ struct MagGameControlsAdapter::State {
         // Step 8.
         MagGuestTuple current;
         if (!r.bytes(uint64_t(n) + RecordTuple, current.data(), current.size())) return false;
+        // An arrow the adapter let go of while it held the tactical menu open (6.5): this read releases it, once,
+        // also when the key is still down, which then counts for nothing until it is pressed again.
+        const bool let_go = ours && ours->arrow && held_tuple(current) && current == ours->tuple && !native_contribution;
+        if (let_go) {
+            value = 0.0;
+            entries.erase(n);  // The engine may have forgotten the hold: adopt it again from the control.
+        }
         RecognitionEntry& entry = renew_entry(n, handler, *token, *binding, *tuning, current, system || element, preserve, action, tune, value, offer, ours);
 
         // Step 9.
@@ -1408,7 +1426,8 @@ struct MagGameControlsAdapter::State {
             read_presses[action] = {offer->pulse_id, poll_number};
         if (system) {
             if (native_contribution) system_caches.erase(n);
-            else system_caches[n] = {handler, *token, *binding, *tuning, tuple};
+            else system_caches[n] = {handler, *token, *binding, *tuning, tuple,
+                                     element && !keyboard_pad_live && catalog->system_channel <= 3};
             if (offer) system_receipts[action] = *offer;
         } else if (gameplay) {
             host_caches[n] = {*owner, handler, *token, *binding, *tuning, tuple};
@@ -1421,6 +1440,7 @@ struct MagGameControlsAdapter::State {
             if ((registered || element) && offer) gameplay_receipts[action] = *offer;
         }
         if (accept) mag_controls_accept_action(*sample_key, action, *offer);
+        if (let_go) entries.erase(n);
 
         // Registers last, so an error above leaves the game's own recognition untouched.
         cpu.gpr[3] = bits;
@@ -1469,7 +1489,11 @@ struct MagGameControlsAdapter::State {
     void control_callback(MagGameControlsCpu& cpu) {
         const uint32_t n = address(cpu.gpr[29]);
         if (!current_control || n != current_control || frame_valid()) return;
-        if (!write_neutral(n)) throw std::runtime_error("cannot release the control tuple");
+        // An arrow's release goes through, and one still held is left for the next read to release (6.5).
+        if (const auto given = given_back.find(n); given != given_back.end() && given->second.arrow) {
+            const auto now = guest.reads().u32(uint64_t(n) + RecordTuple);
+            if (now == std::optional<uint32_t>(0)) return;
+        } else if (!write_neutral(n)) throw std::runtime_error("cannot release the control tuple");
         host_caches.erase(n);
         cpu.gpr[0] = 0;
         current_control = 0;

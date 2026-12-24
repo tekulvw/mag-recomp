@@ -284,7 +284,8 @@ keyboard and mouse, Kill Self is Escape, then F (Melee) or G. Lab runs (macOS, h
 state, then the respawn screens) and the server handling the request; before this rule F did nothing.
 
 **The tactical menu.** On foot and in a seat, holding a D-pad direction opens the HUD's tactical menu and
-letting go closes it about half a second later; a tap only flashes it. Both images' HUD movies bind the same
+letting go closes it about half a second later; a tap only flashes it. Only a release closes it, so losing
+the mouse lock or the window's focus with the key held gives the element one (6.5). Both images' HUD movies bind the same
 directions and buttons (2.12's script read in full; a 2.12 lab trace shows D-pad right adding L1, R1, L2 and
 R2 to the HUD element's controls at once):
 
@@ -846,6 +847,11 @@ one the game has just mapped, so it is remembered as the adapter's own until rec
 at the latest to the end of the next poll whose frame is still valid, unless its published phase was 6 or
 7 (it was waiting for a release, and goes on waiting).
 
+One control is not neutralised: a D-pad direction the HUD's element read with the keyboard pad muted and still
+considers held (phase 2 to 5, value above 0). Only a release closes the tactical menu (2.3), and a neutral
+control has none to give. It is left as published and remembered; whichever reads it next releases it, the
+game from the muted pad or the adapter by 7.3 step 8.
+
 ### 6.6 Handler lifecycle
 
 The adapter keeps: a set of *tombstoned* handlers (removed or reconstructed and not yet proven
@@ -1061,6 +1067,9 @@ Returns false (the game recognizes the control itself) unless every step below a
      it. The mouse lock can drop in the middle of a poll, before the control is read: the game
      then reads the pad alone, finds nothing held and leaves phase 7, and the Escape still held would
      press again. A press no control has read yet still acts;
+   - a direction left held by 6.5 is always renewed, and this read takes the value 0 (unless the pad's own
+     button is held): the element gets one release, so the tactical menu closes. The entry is then
+     forgotten, and a key still down starts blocked by the rule above until it is pressed again;
    - with preserve and a current phase of 2 to 5, the hold already recognised by the game is
      adopted: the current value (finite, above 0, at most 1), hold time and phase seed the engine
      (`mag_controls_seed_recognizer`), without events, and is not blocked.
@@ -1116,7 +1125,9 @@ the awaiting-spawn state began as a press, yet the bar, still sliding in, did no
 is the game's own timing, not a spent press.
 
 `ControlCallback`: when the current control is r29 and the frame is no longer valid, write the
-neutral tuple to it, forget its host cache, set r0 to zero and clear the current control.
+neutral tuple to it, forget its host cache, set r0 to zero and clear the current control. A direction
+of the tactical menu (6.5) is not written: its release goes through as it is, and one still held only
+has r0 set to zero, for the next read to release.
 
 ### 7.4 Channel contract
 
