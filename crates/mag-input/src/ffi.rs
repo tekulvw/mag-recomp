@@ -3,7 +3,7 @@ use crate::delivery::Offer;
 use crate::engine::{
     Behavior, Binding, Capture, Context, ContextKey, Control, Engine, Event, FrameKey, Source,
 };
-use crate::policy::{Mode, Policy};
+use crate::policy::{KBM_SETTLE_NS, Mode, Policy, Poll};
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Mutex, OnceLock};
@@ -64,6 +64,11 @@ struct Runtime {
     faulted: bool,
     policy: Policy,
     now_ns: u64,
+    /// The last poll in which keyboard or mouse gameplay input was accepted or held.
+    kbm_ns: Option<u64>,
+    /// Actions gameplay accepted from the keyboard or mouse, with the last accepted pulse. Host
+    /// actions (push to talk) are never accepted, so they are not here.
+    kbm_actions: BTreeMap<u32, u64>,
     capture_flags: u32,
     recognition_generation: u64,
     shared_native_actions: BTreeSet<u32>,
@@ -208,6 +213,8 @@ pub unsafe extern "C" fn mag_input_create(
             faulted: false,
             policy: Policy::default(),
             now_ns: 0,
+            kbm_ns: None,
+            kbm_actions: BTreeMap::new(),
             capture_flags: 0,
             recognition_generation: 1,
             shared_native_actions: BTreeSet::new(),
@@ -483,7 +490,9 @@ fn policy_record(policy: Policy) -> PolicyRecord {
         mouse_owner: u32::from(policy.mouse_owner),
         flags: u32::from(policy.kbm_used)
             | (u32::from(policy.stick_rearmed) << 1)
-            | (u32::from(policy.controller_connected) << 2),
+            | (u32::from(policy.controller_connected) << 2)
+            | (u32::from(policy.kbm_in_use) << 3)
+            | (u32::from(policy.stick_takeover) << 4),
         reserved: 0,
     }
 }
@@ -501,12 +510,22 @@ pub unsafe extern "C" fn mag_input_policy(
     }
     operate(handle, |runtime| {
         runtime.policy.set_mode(mode(tag)?);
-        runtime.policy.update_capture(
-            flags & 1 != 0,
-            flags & 2 != 0,
-            flags & 4 != 0,
-            flags & 8 != 0,
-        );
+        let kbm_held = runtime
+            .engine
+            .kbm_held(|action| runtime.kbm_actions.contains_key(&action));
+        if kbm_held {
+            runtime.kbm_ns = Some(runtime.now_ns)
+        }
+        runtime.policy.update_capture(Poll {
+            active: flags & 1 != 0,
+            connected: flags & 2 != 0,
+            neutral: flags & 4 != 0,
+            fresh: flags & 8 != 0,
+            kbm_held,
+            kbm_settled: runtime
+                .kbm_ns
+                .is_none_or(|last| runtime.now_ns.saturating_sub(last) >= KBM_SETTLE_NS),
+        });
         unsafe { output.write(policy_record(runtime.policy)) };
         Ok(())
     })
@@ -540,7 +559,18 @@ pub extern "C" fn mag_input_accept_action(
         if current != offer(value)? {
             return Err(STALE);
         }
-        runtime.policy.accept_sources(current.source_mask);
+        if current.source_mask & 3 == 0 {
+            return Ok(());
+        }
+        // A toggled action stays on after its key is released: only the press that switched it, or a
+        // key still down, is input.
+        let new_pulse =
+            runtime.kbm_actions.insert(action, current.pulse_id) != Some(current.pulse_id);
+        if (new_pulse || runtime.engine.kbm_held(|held| held == action))
+            && runtime.policy.accept_sources(current.source_mask)
+        {
+            runtime.kbm_ns = Some(runtime.now_ns)
+        }
         Ok(())
     })
 }
@@ -561,7 +591,9 @@ pub extern "C" fn mag_input_accept_mouse(handle: u64, record: FrameKeyRecord, ne
         {
             return Err(INVALID);
         }
-        runtime.policy.accept_mouse(neutral != 0);
+        if runtime.policy.accept_mouse(neutral != 0) {
+            runtime.kbm_ns = Some(runtime.now_ns)
+        }
         Ok(())
     })
 }
@@ -725,7 +757,7 @@ pub extern "C" fn mag_input_forget_consumer(handle: u64, consumer: u64) -> i32 {
 }
 
 /// # Safety
-/// Output must point to writable aligned PolicyRecord storage. Event flags are active1,connected2,neutral4,fresh8,acceptedKBM16,acceptedMouse32.
+/// Output must point to writable aligned PolicyRecord storage. Event flags are active1,connected2,neutral4,fresh8,acceptedKBM16,acceptedMouse32,heldKBM64,settlingKBM128.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mag_input_policy_reduce(
     previous: PolicyRecord,
@@ -734,9 +766,9 @@ pub unsafe extern "C" fn mag_input_policy_reduce(
     output: *mut PolicyRecord,
 ) -> i32 {
     if output.is_null()
-        || flags & !63 != 0
+        || flags & !255 != 0
         || previous.reserved != 0
-        || previous.flags & !7 != 0
+        || previous.flags & !31 != 0
         || previous.mouse_owner > 1
     {
         return INVALID;
@@ -750,6 +782,8 @@ pub unsafe extern "C" fn mag_input_policy_reduce(
         kbm_used: previous.flags & 1 != 0,
         stick_rearmed: previous.flags & 2 != 0,
         controller_connected: previous.flags & 4 != 0,
+        kbm_in_use: previous.flags & 8 != 0,
+        stick_takeover: previous.flags & 16 != 0,
     };
     if requested != u32::MAX {
         match mode(requested) {
@@ -757,18 +791,20 @@ pub unsafe extern "C" fn mag_input_policy_reduce(
             Err(status) => return status,
         }
     }
-    policy.update_capture(
-        flags & 1 != 0,
-        flags & 2 != 0,
-        flags & 4 != 0,
-        flags & 8 != 0,
-    );
+    policy.update_capture(Poll {
+        active: flags & 1 != 0,
+        connected: flags & 2 != 0,
+        neutral: flags & 4 != 0,
+        fresh: flags & 8 != 0,
+        kbm_held: flags & (16 | 32 | 64) != 0,
+        kbm_settled: flags & 128 == 0,
+    });
     if flags & 1 != 0 {
         if flags & 16 != 0 {
-            policy.accept_sources(3)
+            policy.accept_sources(3);
         }
         if flags & 32 != 0 {
-            policy.accept_mouse(flags & 4 != 0)
+            policy.accept_mouse(flags & 4 != 0);
         }
     }
     unsafe { output.write(policy_record(policy)) };

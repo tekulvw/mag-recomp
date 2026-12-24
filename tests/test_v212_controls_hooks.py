@@ -27,16 +27,16 @@ class V212ControlsStage(unittest.TestCase):
         self.assertEqual(set(stage.SCOPES) | set(stage.EARLY) | set(stage.POINTS), set(stage.PINS))
         self.assertEqual(stage.DEPENDENCIES, {})
 
-    def test_every_event_is_an_adapter_event_and_on_foot_only(self):
+    def test_every_event_is_an_adapter_event_and_only_prompts_stay_native(self):
         enum = re.search(r'enum class MagControlsHook : uint8_t \{(.*?)\};', HEADER.read_text(), re.S)[1]
         used = {event for pair in stage.SCOPES.values() for event in pair} | set(stage.EARLY.values())
         used |= {event for points in stage.POINTS.values() for event, *_ in points}
         self.assertLessEqual(used, set(re.findall(r'[A-Za-z]+', enum)))
-        # Assist and prompts stay native on 2.12: none of their events has a seam.
-        self.assertFalse({event for event in used if event.startswith(('Assist', 'Prompt'))})
-        v1 = {event for pair in controls.SCOPES.values() for event in pair}
+        # Prompts stay native on 2.12: none of their events has a seam. Everything else v1.0 hooks is hooked.
+        self.assertFalse({event for event in used if event.startswith('Prompt')})
+        v1 = {event for pair in controls.SCOPES.values() for event in pair} | set(controls.EARLY.values())
         v1 |= {event for points in controls.POINTS.values() for event, *_ in points}
-        self.assertEqual(used, {event for event in v1 if not event.startswith(('Assist', 'Prompt'))})
+        self.assertEqual(used, {event for event in v1 if not event.startswith('Prompt')})
 
     def test_no_v1_address_is_reused(self):
         self.assertFalse(set(stage.PINS) & (set(controls.PINS) | set(controls.DEPENDENCIES)))
@@ -54,6 +54,12 @@ class V212ControlsStage(unittest.TestCase):
         body = hooked('00325268')
         hook = body.index('if (mag_game_controls_hook(MagControlsHook::ControlRecognize, ctx)) goto loc_0032543C;')
         self.assertLess(hook, body.index(controls.call('00325384', '00321560')))
+
+    def test_the_assist_queries_can_return_at_their_entry(self):
+        for name, event in stage.EARLY.items():
+            body = hooked(name)
+            entry = body.index(f'if (mag_game_controls_hook(MagControlsHook::{event}, ctx)) return;')
+            self.assertEqual(entry, body.index('if (mag_game_controls_hook('))
 
     def test_points_sit_on_the_named_side_of_their_statement(self):
         for name, points in stage.POINTS.items():

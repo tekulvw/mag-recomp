@@ -262,7 +262,7 @@ static const char *const mag_controls_mode_labels[MAG_CONTROLS_MODES] = {"Automa
 static const char *const mag_controls_scope_labels[MAG_CONTROLS_SCOPES] = {"On foot", "Menus"};
 #define MAG_CONTROLS_AIM_ASSIST_KBM "Aim assist: Disabled for keyboard/mouse"
 #define MAG_CONTROLS_AIM_ASSIST_CONTROLLER \
-    "Aim assist follows input mode. Automatic keeps it disabled once KBM gameplay is detected."
+    "In Automatic, aim assist is off with keyboard/mouse and returns when you use the look stick."
 #define MAG_CONTROLS_SENSITIVITY "Mouse sensitivity"
 #define MAG_CONTROLS_SENSITIVITY_FORMAT "%.2f×"
 #define MAG_CONTROLS_INVERT_Y "Invert Y"

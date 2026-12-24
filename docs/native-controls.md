@@ -11,8 +11,8 @@ the game's code is organised.
 The adapter connects the portable input engine (`crates/mag-input`, reached through
 `player_controls.h` and `player_controls_rust.h`) to the retail v1.0 engine image. It takes over
 recognition of on-foot gameplay actions, system buttons and supported HUD bindings, adds relative
-mouse look at the game's own angle consumers, and turns aim assist off once the player has used
-keyboard and mouse. Everything else stays with the game.
+mouse look at the game's own angle consumers, and turns aim assist off while the player uses
+keyboard and mouse (7.6). Everything else stays with the game.
 
 With `MAG_GAME_CONTROLS` off nothing here is compiled, no hook is prepared and receipts are
 unchanged. With it on, the environment variable `MAG_GAME_CONTROLS=0` turns the adapter off at run
@@ -463,6 +463,7 @@ by the 2.12 statements that read them. Values not listed here are the v1.0 ones,
 | Basic, jump/fall, prone, sprint states | `0x01563D68`, `0x015631C0`, `0x01563B70`, `0x01561CC0` | |
 | Pre-spawn, awaiting-spawn, downed states | `0x01562DD0`, `0x01562200`, `0x015635B0` | |
 | UI handler | vtable `0x0154B758`, update descriptor `0x015AD828` = (`0x00CDE9F4`, TOC) | |
+| Camera | vtables `0x01559B38` (character), `0x015596F0` (far), `0x01559448` (sprint), `0x01559530` (rope), `0x01559610` (ladder); target actor `+0x2A0`; assist record `+0x200` | `0x01A644E0`, `+0x22C`, `+0x1A0` |
 
 Differences in behaviour, all of them fail-closed toward the native path:
 
@@ -488,8 +489,27 @@ Differences in behaviour, all of them fail-closed toward the native path:
   game's own `AppCurrentState` value reads the id; its constant for the post-game state is 9; the
   UI script opens the results when that state is entered. A client run showed the handler removed
   only after Start was pressed on the results. The state id itself has not yet been read in a live run.
-- **Aim assist and button prompts stay native.** The 2.12 assist record grew and the prompt seam
-  is not matched, so neither has a seam (3.1): assist stays on for keyboard and mouse, and text
+- **Aim assist** follows the same rules as on v1.0 (7.6), with 2.12's own seams (3.1). Its record grew
+  by the friction scales and pointer drift of a PlayStation Move controller, so a *clean* 2.12 record
+  has u32 zero at `+0` and `+4`, float 1.0 at `+8`, `+0xC`, `+0x10` and `+0x3C`, and floats 0.0 at
+  `+0x30`, `+0x34`, `+0x38`, `+0x40` and `+0x44`: what the game's own reset writes. The reset leaves
+  the target timers at `+0x14` and `+0x18`, so they do not count. Denying eligibility makes the game
+  take that reset, which also covers the readers of the Move fields that have no seam. The far,
+  sprint, rope and ladder cameras derive from the character camera at offset 0 and run its update, and
+  so the same assist update, on the same target and record: all five classes can be associated with the
+  owner. v1.0's table lists its character camera only. Its other character cameras are not qualified,
+  so assist stays native there.
+- **What assist reached before 2.12 had these seams.** Friction scales the look stick's rate, not the
+  mouse's turn, and adhesion is scaled by how far the look stick is pushed, which the adapter holds
+  at rest while the mouse has look: neither reached mouse look on foot. A controller stick pushed
+  while the keyboard or mouse was in use kept full assist. (Read in the 2.12 code; not measured in a
+  match.)
+- **Seats.** The turret and vehicle cameras have updates of their own without the assist update, and
+  eligibility, adhesion and friction all need the active camera to be a character camera (read in the
+  2.12 code). In an APC's gun seat, with an enemy in view, the game asked for no assist and ran no
+  assist update, for the mouse or the controller's stick (`trace assist`). Other seats were not checked
+  in the game.
+- **Button prompts stay native.** The prompt seam is not matched, so it is not installed (3.1): text
   prompts keep the game's button names. The picture prompts of 12.5 read no guest layout (the
   renderer recognizes the icon textures), and a 2.12 seat HUD showed them labelled with keys. The
   driver's Smoke screen has its own picture there (12.5).
@@ -577,9 +597,14 @@ events, pinned by the SHA-256 of each 2.12 lifted body. Its record `v212_control
 | `SprintPitchRateEnter` / exit, `SprintPitchDamage` | `00525474` | entry/exit; before f31 is scaled by f1. No register holds the actor |
 | `BasicYaw`, `BasicPitch` | `0056BEF8` | before the first read of the yaw request (f13 from r3 `+0x188`); before the magnitude of the pitch request f31 is taken (r31 actor, f1 damage multiplier) |
 | `SprintPitch`, `SprintYaw` | `0059C684` | before the calls returning to `0059C724` and `0059C744` |
+| `AssistEligibility` | `004633D8` | early-result. r5 is a new output address (the assist range); the callers do not use it when the result is 0 |
+| `AssistAdhesion` | `00472710` | early-result, r6 and r7 output float addresses |
+| `AssistCleanupEnter` / `AssistCleanupExit` | `00474954` | entry/exit (the assist update's body after its prologue) |
+| `AssistFrictionYaw`, `AssistFrictionPitch` | `00461CC4`, `00461BFC` | before f1 scales the camera's rate (r3 camera) |
+| `AssistFrictionYaw`, `AssistFrictionPitch` | `00461C64`, `0046178C` | the same for a PlayStation Move controller, new on 2.12 |
 
 Caller return addresses on 2.12: basic yaw `0x00575684`, sprint yaw `0x0059CD44`, sprint pitch
-`0x0059C6CC`. No assist or prompt seam is installed, and no UI function is pinned.
+`0x0059C6CC`. No prompt seam is installed, and no UI function is pinned.
 
 ## 4. Runtime lifetime
 
@@ -631,7 +656,14 @@ the records the adapter recognized (`reads`), and the recognitions with a deflec
 deflection summed over the poll intervals, so a seat turns that many seconds at its own full-stick
 rate. The line also gives the largest deflection (`peak`), how many deflected recognitions were held
 down or stayed below the control's press threshold (`down`, `below_threshold`), and the last look
-control's tuning record (curve, low, high, threshold). Every five seconds,
+control's tuning record (curve, low, high, threshold). `trace assist` tells whether aim assist (7.6) was
+off for the local player: the policy's answer and what decides it (the input mode; `device`, the one
+in use in Automatic; who has look; `stick_waiting`, a push inside the settle time), `kbm_used`, whether
+keyboard or mouse was ever used, and `switches`, how often the answer changed since the last line; how many
+eligibility and adhesion queries were denied and friction scales set to 1 (`neutral`), each out of
+those asked; the game's assist updates and how many left a clean record; and in how many the record
+held a friction or an adhesion target, with the lowest friction scale (`scale_min`, 1 is none). While
+the policy denies, every query is denied and, from the next update, no target is held. Every five seconds,
 `trace cost` gives the owner thread's update ticks, its hook calls per tick, the time spent in the
 hooks per tick, and each event above 2% of that time (by its number in `MagControlsHook`). The
 desktop backends add their own lines (section 8.1).
@@ -987,7 +1019,9 @@ Returns false (the game recognizes the control itself) unless every step below a
 12. Non-system action on the owner's handler: record a host cache. With an offer, keep it as a
     gameplay receipt and, when not blocked and the value is above zero, accept the action. On a
     gameplay route handler (not the owner's) nothing is recorded: no host cache, no receipt, no
-    acceptance; the published tuple is the only effect. A situational action on another handler,
+    acceptance; the published tuple is the only effect. A seat's or driver's own handler (2.3) accepts
+    as the owner's does: some keys, such as its R2 on the right mouse button, reach no other. A
+    situational action on another handler,
     and any action on a registered handler, is recorded as a system cache (6.5), so it is given
     back when the adapter lets go. A registered handler's offer is also kept as a gameplay receipt,
     so the press is completed at the end of the actor update and never acts later (the right mouse
@@ -1140,17 +1174,47 @@ scales hip mouse look.
 ### 7.6 Aim assist (KBM)
 
 Aim assist is denied while the engine's policy does not allow it (`mag_controls_assist_allowed`).
-Denial is remembered per camera so that the game finishes any assist motion it already started.
 
-- A camera is *associated* with the owner when it is pointer-like and not above `0xFFFFFDD3`, has
-  the camera vtable, the owner exists and still matches, its target actor is the owner's actor, and
-  (when an assist record is given) the record is `camera+0x1A0`.
+**Policy.** Assist follows the device in use, on v1.0 and 2.12 alike. Keyboard & Mouse mode never
+allows it; Controller mode always does. Automatic keeps one state, *keyboard and mouse in use*
+(`InputPolicy::kbm_in_use`), and allows assist while it is off, as it is when the game starts:
+
+- It turns on, and assist goes off in the same tick, when gameplay accepts a key, a mouse button or
+  mouse motion (on foot, or in a seat, where the mouse pushes the stick). UI and provisional routing
+  accept nothing. Push to talk is never accepted, and a toggled action that stays on is not input.
+- It turns off when the look stick *takes over*: the game's own look channels leave neutral (5.6, so
+  noise the game reads as zero does not count) in a gameplay poll with a controller connected, while no
+  gameplay key or mouse button is held and the mouse is still. The channels are the controller's:
+  a push the adapter makes for the mouse in a seat is written to the control records alone.
+- The keyboard and mouse must also have been quiet for 250 ms (`MagControlsKbmSettleNs`). A slow
+  mouse reports nothing in some polls and strafing keys are released between taps; without the wait
+  a stick moved in such a gap would switch assist on for a moment, again and again. The wait
+  is meant to end before a hand has moved from the mouse to a controller. A push made inside it waits and counts when it
+  ends, unless the stick has centred again.
+- After a key, a button or motion the stick must be centred and pushed again. So keys with the look
+  stick is denied while a key is down and for at least 250 ms after it, and holding the stick never
+  wins assist back. Menus, lost focus and a disconnect neither grant it nor keep a waiting push.
+- The move stick and buttons do not count. The adapter sees them, but assist acts on the look stick
+  only, so the first look brings it back in time.
+
+Old keyboard and mouse use (`kbm_used_this_process`) is kept as history and decides nothing here.
+
+**Denial.** Denial is remembered per camera so that the game finishes any assist motion it already
+started. A refused eligibility makes the next assist update reset the record on both images, so this
+adds at most one assist update after the policy allows assist again.
+
+The offsets below are v1.0's; 2.4 gives 2.12's.
+
+- A camera is *associated* with the owner when it is pointer-like and its target field's address does
+  not wrap (v1.0: not above `0xFFFFFDD3`), has a camera vtable of the image, the owner exists and still
+  matches, its target actor is the owner's actor, and (when an assist record is given) the record is
+  `camera+0x1A0`.
 - *Owns actor* `a`: the owner's actor while it still matches; otherwise resolve the handler of
   `a`'s controller and adopt it when its actor is `a`.
 - *Denied* for a camera (and optional record): not associated is not denied. Entries are keyed by
   camera (at most 32; when full, drop one that is not in an open cleanup scope, else it is an
-  error). An entry is reset when its record or actor handle changed, starting dirty when the
-  player has used KBM this process. Denial marks it dirty. The answer is dirty.
+  error). An entry is reset, not dirty, when its record or actor handle changed. Denial marks it
+  dirty. The answer is dirty.
 - `AssistEligibility`: when the actor in r4 is owned and the record in r3 (above `0x1A0`) is denied
   for its camera (`r3-0x1A0`), set r3 to 0 and return true.
 - `AssistAdhesion`: same test; also write 0.0 to the floats at r6 and r7 (failure is an error).
@@ -1499,7 +1563,7 @@ Evidence for the default (the rule for in-repository code on by default, AGENTS.
 - *Controller play stays native by default:* with `controller_remap` false (the default profile)
   digital controller input stays on the native path and the sticks keep the native response
   ([player-controls-settings.md](player-controls-settings.md)); aim assist is denied only under the
-  engine's KBM policy (section 7.6). Any adapter error cancels and the game proceeds natively
+  engine's policy for keyboard and mouse (section 7.6). Any adapter error cancels and the game proceeds natively
   (section 4, "Failures").
 - *In game on Windows (2026-11-23, RTX 5090 / Ryzen 9 9950X3D, one client, local Training).* The build
   came from main `bbc054f` through the installer's local recipe route, with the controls built and
@@ -1536,7 +1600,8 @@ Evidence for the default (the rule for in-repository code on by default, AGENTS.
 Synthetic only: tests build a fake big-endian guest memory with the records of section 2, drive the
 adapter through seam events with a fake PPU register file, and check published tuples, register
 writes and engine calls. No test uses game files or lifted code. The synthetic world uses the v1.0
-table; the seat scenario also runs in a second build with `MAG_GAME_CONTROLS_TEST_SEAT_STANCE`, which
+table; the aim-assist scenarios also run with the retail 2.12 table and world, and one script of the
+Automatic rule (7.6, `tests/assist_policy_rules.h`) runs against both policy implementations; the seat scenario also runs in a second build with `MAG_GAME_CONTROLS_TEST_SEAT_STANCE`, which
 turns on the 2.12 rule `SeatChangeOnStance` (2.3) in that table, so both settings of the rule are
 checked. The weapon seat scenario does the same with `MAG_GAME_CONTROLS_TEST_WEAPON_SEAT`, which
 turns on `WeaponSeatMouseTravel` (7.5); it paces its polls 0.1 s apart, the longest interval the

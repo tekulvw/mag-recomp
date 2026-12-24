@@ -1,6 +1,7 @@
 #include "player_controls.h"
 #include "player_host_actions.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -34,6 +35,7 @@ struct ControlsState {
     uint64_t profile_revision=0;
     std::map<std::pair<uint64_t,uint32_t>,uint64_t> retired;
     HostActionTracker host;
+    std::optional<std::chrono::steady_clock::time_point> kbm_time; // last accepted or held gameplay KBM input
 };
 ControlsState& controls() { static ControlsState state; return state; }
 bool gameplay_context(InputContext context) {
@@ -153,9 +155,11 @@ InputPolicy mag_controls_update_policy(const InputPolicy& previous, const Policy
     next.controller_connected=events.controller_connected;
     const bool active=events.focused && events.gameplay;
     const bool mouse=active && events.mouse_captured && events.mouse_motion;
+    const bool kbm=active && (events.gameplay_kbm || mouse);
+    const auto use_kbm=[&] { next.kbm_used_this_process=next.kbm_in_use=true; next.stick_takeover=false; };
     switch(next.mode) {
     case InputMode::KBM:
-        next.kbm_used_this_process=true;
+        use_kbm();
         next.look_owner=LookOwner::Mouse;
         next.stick_rearmed=events.stick_neutral;
         break;
@@ -164,7 +168,6 @@ InputPolicy mag_controls_update_policy(const InputPolicy& previous, const Policy
         next.stick_rearmed=events.stick_neutral;
         break;
     case InputMode::Auto:
-        if (active && (events.gameplay_kbm || mouse)) next.kbm_used_this_process=true;
         if (events.stick_neutral) next.stick_rearmed=true;
         if (mouse) {
             next.look_owner=LookOwner::Mouse;
@@ -172,17 +175,23 @@ InputPolicy mag_controls_update_policy(const InputPolicy& previous, const Policy
         } else if (active && events.controller_connected && events.fresh_stick_deflection && next.stick_rearmed) {
             next.look_owner=LookOwner::Controller;
             next.stick_rearmed=false;
+            next.stick_takeover=true;
         } else if (!events.controller_connected) {
             next.look_owner=LookOwner::Mouse;
         }
+        // The stick takes over once the keyboard and mouse are released and have settled.
+        if (!active || !events.controller_connected || events.stick_neutral || events.kbm_held) next.stick_takeover=false;
+        if (kbm) use_kbm();
+        if (next.stick_takeover && events.kbm_settled) next.kbm_in_use=next.stick_takeover=false;
         break;
     default: throw std::invalid_argument("unknown input mode");
     }
+    if (next.mode!=InputMode::Auto) next.stick_takeover=false;
     return next;
 }
 bool mag_controls_assist_allowed(const InputPolicy& policy) {
     return policy.mode==InputMode::Controller ||
-        (policy.mode==InputMode::Auto && !policy.kbm_used_this_process);
+        (policy.mode==InputMode::Auto && !policy.kbm_in_use);
 }
 bool mag_controls_gameplay_source_allowed(const InputPolicy& policy, InputSource source) {
     if (source!=InputSource::Keyboard && source!=InputSource::Mouse && source!=InputSource::Controller) return false;
@@ -415,6 +424,12 @@ const HostInputFrame& attach_locked(ControlsState& state,InputFrameKey key,Input
     }
     events.stick_neutral=controller_revoked || neutral;
     events.fresh_stick_deflection=!controller_revoked && fresh;
+    events.kbm_held=gameplay && std::any_of(state.profile.bindings.begin(),state.profile.bindings.end(),[&](const auto& b) {
+        return b.control.source!=InputSource::Controller && (b.contexts & uint32_t(context)) && state.physical_down.contains(b.control);
+    });
+    const auto now=std::chrono::steady_clock::now();
+    if(kbm || events.kbm_held || (events.mouse_motion && events.mouse_captured)) state.kbm_time=now;
+    events.kbm_settled=!state.kbm_time || now-*state.kbm_time>=std::chrono::nanoseconds(MagControlsKbmSettleNs);
     state.policy=mag_controls_update_policy(state.policy,events); frame.policy=state.policy;
     if(accepting && gameplay && !context_changed && !controller_revoked && state.controller_axes_rearmed && mag_controls_gameplay_source_allowed(frame.policy,InputSource::Controller)) frame.controller_axes=sample.controller_axes;
     for(const auto& [id,action]:state.actions) frame.values.push_back({id,action.down ? 1.0 : 0.0});
