@@ -346,5 +346,67 @@ class HandoffTests(UpdateFixture, unittest.TestCase):
         with patch.object(handoff, '_process_identity', side_effect=[('start1', '/supervisor'), ('start2', '/supervisor')]):
             handoff.wait_for_parent(1234, Path('/supervisor'), timeout=0.1)
 
+    def ends_during(self, step):
+        """A real child that ends, and is reaped, right before one step of reading its identity."""
+        handoff = self.handoff()
+        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+        self.addCleanup(child.wait); self.addCleanup(child.kill)
+        self.assertIsNotNone(handoff._process_identity(child.pid))
+        def end():
+            child.kill(); child.wait()
+        with step(end):
+            handoff.wait_for_parent(child.pid, Path(sys.executable), timeout=1)
+        self.assertIsNotNone(child.poll())
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'reads /proc')
+    def test_parent_that_ends_while_linux_reads_it_has_exited(self):
+        real_link = os.readlink
+        def read(end):
+            def opened_then_ended(path, *args, **kwargs):
+                with open(path) as stream:
+                    end()
+                    return stream.read()  # the kernel says ESRCH here
+            return patch.object(Path, 'read_text', opened_then_ended)
+        def link(end):
+            def ended(path, *args, **kwargs):
+                if str(path).startswith('/proc/'): end()
+                return real_link(path, *args, **kwargs)
+            return patch.object(os, 'readlink', side_effect=ended)
+        for step in (read, link):
+            with self.subTest(step=step.__name__):
+                self.ends_during(step)
+
+    def test_linux_only_ignores_errors_of_a_process_that_is_gone(self):
+        handoff = self.handoff()
+        for error, exists, gone in ((ProcessLookupError(3, 'synthetic'), True, True), (PermissionError(13, 'synthetic'), False, True),
+                                    (PermissionError(13, 'synthetic'), True, False)):
+            with self.subTest(error=error, exists=exists), patch.object(sys, 'platform', 'linux'), patch.object(os, 'name', 'posix'), \
+                    patch.object(handoff, 'Path') as path, patch.object(os.path, 'exists', return_value=exists):
+                path.return_value.read_text.side_effect = error
+                if gone:
+                    self.assertIsNone(handoff._process_identity(1234))
+                else:
+                    with self.assertRaisesRegex(InstallerError, 'Cannot identify'):
+                        handoff._process_identity(1234)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows process handles')
+    def test_parent_that_ends_while_windows_reads_it_has_exited(self):
+        import ctypes
+        real = ctypes.WinDLL
+        def query(end):
+            class Kernel:
+                def __init__(self, *args, **kwargs): self.real = real(*args, **kwargs)
+                def __getattr__(self, name):
+                    function = getattr(self.real, name)
+                    if name != 'QueryFullProcessImageNameW': return function
+                    class Ended:
+                        def __setattr__(self, key, value): setattr(function, key, value)
+                        def __call__(self, *args):
+                            end()
+                            return function(*args)
+                    return Ended()
+            return patch.object(ctypes, 'WinDLL', Kernel)
+        self.ends_during(query)
+
 
 if __name__ == '__main__': unittest.main()
