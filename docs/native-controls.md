@@ -1852,12 +1852,12 @@ refused on its bounds alone. A shape drawn as a mask is left alone.
 | --- | --- |
 | L1, R1, L2, R2, R3, L3, Start, Square and Triangle in menus | The key for the button in a menu (12.6), only while the keyboard pad is live. On foot the movie's own meaning for the button is not known, so the game's picture stays |
 | The gunner's R1 and R2 | The keys of Fire and Aim, in every context |
-| The spawn bar's D-pad | The four keys for its directions, each in its place |
+| The spawn bar's D-pad | The keys for left and right. The bar has this one picture in every state, with up and down unlit, and its script reads only left and right, so up and down show nothing |
 | Letters over an empty box, and "R3" over its stick | One key that covers the box or the stick, drawn when the letters are. The part underneath is drawn as always and never suppressed |
 | v1.0's "R3" beside its stick | The stick becomes the key; the letters are not drawn |
 | The empty button under a separate "X" (nobody can revive you) | An empty key, if a key that bleeds out is labelled X. The X is the movie's own text and stays. Otherwise the game's picture |
 
-A button without a key keeps the game's picture; so does the whole D-pad when one direction has none.
+A button without a key keeps the game's picture; so does the whole D-pad when left or right has none.
 
 **Drawing.** The key fills the shape's bounds under the shape's own matrix and colour transform and
 takes its turn in the drawing order, so it moves, scales, fades, tints and is masked as the picture

@@ -468,11 +468,14 @@ void labels() {
     require(label(gun) == "-", "no key for Fire: the game's picture");
     for (const bool menu : {true, false}) {
         player.menu = menu;
-        const auto four = mag_game_prompts_shape_labels(pad, player.sources());
-        require(four && *four == MagPromptShapeLabels{"UP", "DOWN", "LEFT", "RIGHT"}, "the D-pad's arrows");
+        const auto two = mag_game_prompts_shape_labels(pad, player.sources());
+        require(two && *two == MagPromptShapeLabels{"", "", "LEFT", "RIGHT"}, "the two directions the bar reads, not up and down");
     }
     std::erase_if(player.profile.bindings, [](const auto& b) { return b.control == PhysicalControl{InputSource::Keyboard, 80}; });
     require(!mag_game_prompts_shape_labels(pad, player.sources()), "a direction without a key keeps the whole D-pad");
+    player.profile = mag_game_controls_default_profile();
+    std::erase_if(player.profile.bindings, [](const auto& b) { return b.control == PhysicalControl{InputSource::Keyboard, 82}; });
+    require(mag_game_prompts_shape_labels(pad, player.sources()).has_value(), "a key for up is not needed");
     // In a match's menus the adapter answers Start and the D-pad from the profile, and the keyboard pad's
     // keys for them (Return, the arrows) do nothing.
     player.profile = mag_game_controls_default_profile();
@@ -482,7 +485,7 @@ void labels() {
     require(!mag_game_prompts_shape_labels(pad, player.sources()), "a direction no key presses: the game's D-pad");
     player.profile.bindings.push_back({{InputSource::Keyboard, 13}, mag_game_controls_token_action(0xEAB2ACF1), uint32_t(InputContext::OnFoot) | uint32_t(InputContext::Menu)});
     const auto moved = mag_game_prompts_shape_labels(pad, player.sources());
-    require(moved && *moved == MagPromptShapeLabels{"UP", "DOWN", "J", "RIGHT"}, "a rebound direction");
+    require(moved && *moved == MagPromptShapeLabels{"", "", "J", "RIGHT"}, "a rebound direction");
     player.in_match = false;
     // The movie's own X stands over the empty button: right while X bleeds out, by either action's keys.
     require(mag_game_prompts_shape_labels(bleed, player.sources()).has_value(), "X confirms, so it bleeds out while downed");
@@ -603,6 +606,11 @@ void art() {
     (void)cross.over(31, 34, 0, &a);
     require(a == 0, "an open middle");
     for (const auto& [x, y] : {std::pair{31, 11}, {31, 56}, {11, 34}, {50, 34}}) { (void)cross.over(x, y, 0, &a); require(a > 0.9f, "a key each way"); }
+    // The spawn bar's: nothing where the game's own picture is unlit.
+    const auto bar = mag_prompt_art_pad({"", "", "LEFT", "RIGHT"}, {62, 68, 1});
+    const MagPromptArtRaster lit(bar, 62, 68);
+    for (const auto& [x, y] : {std::pair{31, 11}, {31, 56}, {31, 34}}) { (void)lit.over(x, y, 0, &a); require(a == 0, "no key up or down"); }
+    for (const auto& [x, y] : {std::pair{14, 34}, {48, 34}}) { (void)lit.over(x, y, 0, &a); require(a > 0.9f, "a key left and right"); }
     const auto pair = mag_prompt_art_pad({"", "", "LEFT", "RIGHT"}, {60, 20, 1});
     check(pair, 60, 20, "pair");
     (void)MagPromptArtRaster(pair, 60, 20).over(30, 10, 0, &a);
