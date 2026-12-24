@@ -160,6 +160,7 @@ class GameControlsAdapterTests(unittest.TestCase):
         for binary in (self.binary, self.v212()):
             with self.subTest(binary=binary.name):
                 self.run_scenario('system-keys', binary)
+                self.run_scenario('element-buttons', binary)
 
     def test_a_menu_holding_look_on_foot_gets_the_keyboard_pad(self):
         self.run_scenario('menu-look-pad')

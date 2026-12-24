@@ -137,6 +137,13 @@ std::optional<ActionId> mag_game_prompts_layout(MagPadButton button) {
     return active_layout[channel_of(button)].load(std::memory_order_relaxed);
 }
 
+std::string mag_game_prompts_element_key(MagPadButton button, const MagGamePromptSources& sources) {
+    const auto channel = unsigned(channel_of(button));
+    const bool shoulder = channel >= channel_of(MagPadButton::L1) && channel <= channel_of(MagPadButton::R2);
+    return shoulder && sources.element_button && sources.element_button(channel) ? mag_game_prompts_gameplay_key(button, sources)
+                                                                                 : std::string{};
+}
+
 std::string mag_game_prompts_picture_key(MagPadButton button, std::string_view action, const MagGamePromptSources& sources) {
     return action.empty() ? mag_game_prompts_button_key(button, sources) : mag_game_prompts_label(action, sources);
 }

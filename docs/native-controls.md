@@ -1802,8 +1802,12 @@ The key for a button (`mag_game_prompts_button_key`), for the face-button pictur
    answer it there on foot (item 1). That the player's own handler respawns on Start and zooms a scope on
    the D-pad is not enough. Select, the command screen, also counts when the player's handler watches it.
    In a seat the button of Aim (L1 by default) is not part of the map: the right mouse button is the seat's
-   there and presses nothing on Aim's own button (7.3 step 3). Until the adapter has read a layout there is
-   no key, since a wrong one is worse than the game's picture.
+   there and presses nothing on Aim's own button (7.3 step 3). A picture that a movie draws itself (12.7)
+   doesn't say what its button does on foot, so it needs more: L1, R1, L2 and R2 are named there only while
+   the adapter presses that button on a UI element from the player's keys. The adapter tells this for each
+   button as it happens and withdraws it eight polls after the last time
+   (`mag_input_capture_element_buttons`). The tactical menu's lists are drawn this way. Until the adapter
+   has read a layout there is no key, since a wrong one is worse than the game's picture.
 3. No such key: the game's text or icon stays.
 
 A box holds about five characters: a longer name keeps its first four (`RSHIFT` becomes `RSHI`).
@@ -1865,7 +1869,7 @@ refused on its bounds alone. A shape drawn as a mask is left alone.
 
 | Shapes | Shown |
 | --- | --- |
-| L1, R1, L2, R2, R3, L3, Start, Square and Triangle in menus | The key for the button in a menu (12.6), only while the keyboard pad is live. On foot the movie's own meaning for the button is not known, so the game's picture stays |
+| L1, R1, L2, R2, R3, L3, Start, Square and Triangle in menus | The key for the button in a menu (12.6), while the keyboard pad is live. On foot L1, R1, L2 and R2 show the layout action's key while a HUD element reads it (12.6), as the tactical menu does. Any other meaning of the button there is not known, so the game's picture stays |
 | The gunner's R1 and R2 | The keys of Fire and Aim, in every context |
 | The spawn bar's D-pad | The keys for left and right. The bar has this one picture in every state, with up and down unlit, and its script reads only left and right, so up and down show nothing |
 | Letters over an empty box, and "R3" over its stick | One key that covers the box or the stick, drawn when the letters are. The part underneath is drawn as always and never suppressed |

@@ -2163,6 +2163,64 @@ void census() {
     require(census_lines.size() == 2, "a removed sink still reported");
 }
 
+// A movie's shoulder button is named on foot only while a HUD element reads it from the player's keys: what
+// the adapter tells is what the element sees, and it stops soon after the element does.
+void element_buttons_told() {
+    for (const uint32_t channel : {8u, 9u, 10u, 11u}) {
+        Harness h;
+#if MAG_GAME_CONTROLS_UI_ROUTES
+        uint32_t unused = 0;
+        const uint32_t element = route_handler(h.m, unused);
+        h.m.link(element + 4, {});
+#else
+        // The HUD's tactical menu while it is up, as the game updates it.
+        const uint32_t element = 0x100E0000, vtable = 0x100E1000;
+        handler_base(h.m, element, vtable, true);
+        h.m.put32(vtable + UpdateSlot, BaseDescriptor);
+#endif
+        std::map<uint32_t, uint32_t> records;
+        for (const uint32_t c : {12u, 0u, 1u, 3u, 8u, 9u, 10u, 11u}) records[c] = watch(h.m, element, 30 + c, 0x2E8DE676 + c, c);
+        // The harness's layout, and the default key of each action.
+        const auto [action, key] = channel == 8    ? std::pair{Fire, PhysicalControl{InputSource::Mouse, 0}}
+                                   : channel == 9  ? std::pair{Aim, PhysicalControl{InputSource::Mouse, 1}}
+                                   : channel == 10 ? std::pair{Jump, PhysicalControl{InputSource::Keyboard, 44}}
+                                                   : std::pair{Sprint, PhysicalControl{InputSource::Keyboard, 225}};
+        h.idle_tick();
+        require(!mag_input_capture_element_buttons(), "nothing before an element is updated");
+        // The player's own button says nothing of an element's.
+        h.begin_tick();
+        h.enter_handler();
+        h.recognize(action == Aim ? AimAlias : action);
+        h.fire(Hook::HandlerExit);
+        h.end_poll();
+        h.end_tick();
+        require(!mag_input_capture_element_buttons(), "the player's own control");
+        const auto element_tick = [&] {
+            h.begin_tick();
+            h.enter_handler(element);
+            const bool taken = h.recognize_record(records[channel], element) && mag_guest_tuple_value(h.tuple_at(records[channel])) == 1.0f;
+            h.fire(Hook::HandlerExit);
+            h.end_poll();
+            h.end_tick();
+            return taken;
+        };
+        element_tick();
+        const uint32_t told = mag_input_capture_element_buttons();
+        mag_controls_push_event({key, true, time_ns()});
+        const bool pressed = element_tick();
+        mag_controls_push_event({key, false, time_ns()});
+        require(pressed == (told != 0), "the button is told to work exactly where its key does");
+        require(!(told & ~(1u << channel)), "one button tells nothing of another");
+        require(!MAG_GAME_CONTROLS_UI_ROUTES || told, "a listed HUD element is served");
+        if (told) {
+            h.idle_tick();
+            require(mag_input_capture_element_buttons() == told, "one missed update changes nothing");
+            for (int i = 0; i < 10; ++i) h.idle_tick();
+            require(!mag_input_capture_element_buttons(), "the element is no longer updated");
+        }
+    }
+}
+
 // The picture prompts learn which action the game's active controller layout puts on each button.
 std::vector<std::array<ActionId, 16>> layouts;
 void layout_report() {
@@ -3082,7 +3140,7 @@ int main(int argc, char** argv) {
         {"rejoin", rejoin}, {"rejoin-refresh-after-add", rejoin_refresh_after_add},
         {"threads", threads_and_errors}, {"snapshot", update_snapshot}, {"menu", menu_holds_look},
         {"withdrawn", withdrawn_frame},
-        {"menu-pad", menu_keyboard_pad}, {"system-keys", system_keys_told}, {"round-results", round_results_screen}, {"menu-look-pad", menu_holding_look_gets_the_pad}, {"menu-r3", menu_r3_kill_self}, {"situational", situational_actions}, {"gear-tokens", gear_tokens}, {"closed-menu-confirm", closed_menu_never_sees_confirm}, {"downed-x", downed_x_bleeds_out}, {"unread-presses", unread_presses_are_spent}, {"menu-unread-presses", menu_unread_presses_are_spent}, {"census", census}, {"layout-report", layout_report}, {"seat-layout-report", seat_layout_report},
+        {"menu-pad", menu_keyboard_pad}, {"system-keys", system_keys_told}, {"element-buttons", element_buttons_told}, {"round-results", round_results_screen}, {"menu-look-pad", menu_holding_look_gets_the_pad}, {"menu-r3", menu_r3_kill_self}, {"situational", situational_actions}, {"gear-tokens", gear_tokens}, {"closed-menu-confirm", closed_menu_never_sees_confirm}, {"downed-x", downed_x_bleeds_out}, {"unread-presses", unread_presses_are_spent}, {"menu-unread-presses", menu_unread_presses_are_spent}, {"census", census}, {"layout-report", layout_report}, {"seat-layout-report", seat_layout_report},
         {"prompt-queries", prompt_queries}, {"mounted", mounted_weapon},
         {"registered-on-foot", registered_handler_on_foot}, {"mounted-controller-mode", mounted_weapon_controller_mode},
         {"vehicle-driver", vehicle_driver}, {"seat-context", seat_context}, {"gunner-seat", gunner_seat},

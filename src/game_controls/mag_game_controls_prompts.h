@@ -31,6 +31,9 @@ struct MagGamePromptSources {
     // The action the game's active controller layout puts on a button on foot (section 12.6); nothing
     // before the game's own controls have been read.
     std::function<std::optional<mag::ActionId>(MagPadButton)> layout;
+    // Whether a HUD element reads this button (by pad channel) from the key of its layout action now, on foot
+    // (section 12.6): the tactical menu's shoulder buttons.
+    std::function<bool(unsigned channel)> element_button;
     // Optional diagnostics (MAG_GAME_CONTROLS_TRACE=1): one line per text that holds a placeholder.
     std::function<void(const std::string&)> trace;
 };
@@ -52,6 +55,8 @@ std::string mag_game_prompts_button_key(MagPadButton, const MagGamePromptSources
 // The on-foot key of a button whatever the context, for a picture that only explains on-foot controls.
 // Empty until the active layout is known.
 std::string mag_game_prompts_gameplay_key(MagPadButton, const MagGamePromptSources&);
+// The on-foot key of a shoulder button drawn by a movie: only while a HUD element reads the button from it.
+std::string mag_game_prompts_element_key(MagPadButton, const MagGamePromptSources&);
 // The active layout, as the adapter reads it from the player's handler: the on-foot action on each pad
 // channel (0 where none, section 7.4). Any thread.
 constexpr size_t MagGamePromptChannels = 16;

@@ -271,6 +271,8 @@ struct MagGameControlsAdapter::State {
     std::set<std::string> census_seen;
     void (*layout_sink)(std::span<const ActionId, 16>) = nullptr;
     std::optional<std::array<ActionId, 16>> layout_told;
+    // The poll in which a UI element last read each button from the player's keys on foot (12.6).
+    std::array<uint64_t, 16> element_polls{};
     std::optional<uint32_t> census_app_state;
 
     // Scopes on the owning thread.
@@ -693,6 +695,15 @@ struct MagGameControlsAdapter::State {
         seat_consumed = 0;
         if (!mag_input_capture_poll_begin(poll_number)) throw std::runtime_error("capture layer refused the input poll");
         capture_poll_open = true;
+        tell_element_buttons();
+    }
+    // A button counts for a few polls after its last read, so one missed update doesn't change the picture.
+    void tell_element_buttons() {
+        constexpr uint64_t ElementPolls = 8;
+        uint32_t channels = 0;
+        for (size_t channel = 0; channel < element_polls.size(); ++channel)
+            if (element_polls[channel] && poll_number - element_polls[channel] <= ElementPolls) channels |= 1u << channel;
+        mag_input_capture_set_element_buttons(channels);
     }
     // 8.2: the replacement owns the keyboard only while the local handler is validly registered,
     // and mutes the legacy keyboard pad only while this poll would attach on foot: in an in-match
@@ -1271,6 +1282,12 @@ struct MagGameControlsAdapter::State {
             const int in_menu = !mag_input_capture_keyboard_pad_muted();
             mag_input_capture_set_system_keys(in_menu, mag_input_capture_system_keys(in_menu) | 1u << catalog->system_channel);
         }
+        // Any other button there is read from the keys of the action that the layout puts on it. That holds
+        // only while the element is served, so it is told as it happens.
+        if (!system && !game_action(named) && !gameplay && !registered && *channel < element_polls.size()) {
+            element_polls[*channel] = poll_number;
+            tell_element_buttons();
+        }
 
         // Step 4. While the player is downed, the player's own Bleed out also reads Confirm's keys
         // (2.3). One action per press: its own keys first, then the alias's, otherwise the action the
@@ -1744,6 +1761,7 @@ MagGameControlsAdapter::MagGameControlsAdapter(MagGameControlsMemory memory, uin
     // With UI routes every menu element is one of the adapter's (5.5); without, only a control it takes
     // there can tell.
     for (const int in_menu : {0, 1}) mag_input_capture_set_system_keys(in_menu, MAG_GAME_CONTROLS_UI_ROUTES ? ~0u : 0);
+    mag_input_capture_set_element_buttons(0);
 }
 
 MagGameControlsAdapter::~MagGameControlsAdapter() {

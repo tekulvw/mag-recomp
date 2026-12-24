@@ -33,6 +33,7 @@ std::optional<MagPromptShapeLabels> mag_game_prompts_shape_labels(const MagPromp
     }
     if (!shape.action.empty()) labels[0] = mag_game_prompts_label(shape.action, sources);
     else if (sources.keyboard_pad_live && sources.keyboard_pad_live()) labels[0] = mag_game_prompts_button_key(shape.button, sources);
+    else labels[0] = mag_game_prompts_element_key(shape.button, sources);
     if (labels[0].empty()) return std::nullopt;
     return labels;
 }

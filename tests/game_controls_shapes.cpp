@@ -216,6 +216,7 @@ inline std::optional<mag::ActionId> first_layout(MagPadButton button) {
 // ---- A player whose device, context and bindings a test changes ----
 struct Player {
     bool keyboard = true, menu = true, in_match = false;  // in a match the adapter answers the system buttons
+    uint32_t element = 0;  // the buttons a HUD element reads from the player's keys, by pad channel
     ControlsProfile profile = mag_game_controls_default_profile();
     MagGamePromptSources sources() {
         MagGamePromptSources s;
@@ -230,6 +231,7 @@ struct Player {
         };
         s.label = [](PhysicalControl c) { return mag_prompt_fallback_label(c); };
         s.layout = first_layout;
+        s.element_button = [this](unsigned channel) { return (element >> channel & 1) != 0; };
         return s;
     }
     MagPromptShapeSources shapes() {
@@ -478,6 +480,23 @@ void labels() {
     require(label(gun) == "LMB" && label(second) == "RMB", "a gunner's weapons are Fire's and Aim's keys");
     player.menu = false;
     require(button(MagPadButton::L1) == "-" && button(MagPadButton::R3) == "-", "no key presses a menu's button while the keyboard pad is muted");
+    // The tactical menu, on foot: its buttons read the keys of the layout's actions while the adapter serves it.
+    player.element = 0xF00;
+    require(button(MagPadButton::L2) == "G" && button(MagPadButton::R2) == "Q" && button(MagPadButton::R1) == "LMB" &&
+            button(MagPadButton::L1) == "RMB", "the tactical menu's shoulder buttons");
+    require(button(MagPadButton::R3) == "-" && button(MagPadButton::Square) == "-", "no other button");
+    player.element = 0xD00;
+    require(button(MagPadButton::L2) == "-" && button(MagPadButton::R2) == "Q", "each button by itself");
+    player.element = 0xF00;
+    player.rebind("SwapNextSec", {InputSource::Keyboard, 11});
+    require(button(MagPadButton::L2) == "H", "a rebound Cycle equipment");
+    player.unbind("SwapNextSec");
+    require(button(MagPadButton::L2) == "-", "no key: the game's picture");
+    player.menu = true;
+    require(button(MagPadButton::L2) == "R", "in a menu the keyboard pad's key");
+    player.profile = mag_game_controls_default_profile();
+    player.menu = false;
+    player.element = 0;
     require(label(gun) == "LMB" && label(second) == "RMB", "in the seat too");
     player.rebind("Fire", {InputSource::Mouse, 3});
     require(label(gun) == "M4", "a rebound Fire");
