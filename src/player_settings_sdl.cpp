@@ -17,6 +17,7 @@
 #include <utility>
 #ifndef _WIN32
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -694,6 +695,10 @@ void SettingsPanel::play(uint64_t now_ms) {
         if (pending_ || settings_form_general_dirty(form_)) return;  // confirm the display first, then Play again
     }
     state_ = State::Saved;
+}
+
+bool SettingsPanel::unsaved() const {
+    return pending_ || capture_.on || asking() || account_->linking() || form_.controls_dirty || settings_form_general_dirty(form_);
 }
 
 void SettingsPanel::cancel() {
@@ -1469,9 +1474,19 @@ public:
     void kept() override { send("display keep\n"); }
     void send(const std::string& line) {
 #ifndef _WIN32
-        if (fd_ >= 0 && write(fd_, line.data(), line.size()) < 0) {}
+        // Not to a game that has ended: SIGPIPE would end this process, losing the change being applied.
+        if (fd_ >= 0 && !ended() && write(fd_, line.data(), line.size()) < 0) {}
 #else
         (void)line;
+#endif
+    }
+    // Whether the game has ended, however it did: only its process has the pipe's other end.
+    bool ended() const {
+#ifndef _WIN32
+        pollfd pipe{fd_, POLLOUT, 0};  // some hosts report no error unless asked for something
+        return fd_ >= 0 && poll(&pipe, 1, 0) > 0 && (pipe.revents & (POLLERR | POLLHUP));
+#else
+        return false;
 #endif
     }
 
@@ -1596,7 +1611,10 @@ SettingsWindowResult settings_window_run(SettingsForm& form, const std::filesyst
         SDL_RenderPresent(renderer);
         preview.paint();
         SDL_Event event;
-        if (SDL_WaitEventTimeout(&event, 100)) {
+        if (game.ended() && !panel.unsaved()) {  // the game's settings window goes too
+            event.type = SDL_QUIT;
+            state = panel.handle(event, SDL_GetTicks64());
+        } else if (SDL_WaitEventTimeout(&event, 100)) {
             if (event.type == SDL_CONTROLLERDEVICEADDED)
                 if (auto* c = SDL_GameControllerOpen(event.cdevice.which)) controllers.push_back(c);
             // The preview window's own events (its close button) are not the panel's.
