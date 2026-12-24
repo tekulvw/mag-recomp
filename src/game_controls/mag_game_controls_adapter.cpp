@@ -1081,7 +1081,7 @@ struct MagGameControlsAdapter::State {
             // elements' alone: the player's own only respawns, and the picture stands for the pause menu.
             constexpr ActionId PadStart = 0x163AAB24;
             const auto pressed = [&](uint32_t channel, ActionId action) {
-                return mag_input_capture_menu_system_keys() || mag_game_controls_action(action) == nullptr ||
+                return (mag_input_capture_system_keys(0) >> channel & 1) || mag_game_controls_action(action) == nullptr ||
                        mag_game_controls_action(action)->system_channel < 0 ||
                        (action != PadStart && std::any_of(contract->controls.begin(), contract->controls.end(),
                                                           [&](const auto& c) { return c.channel == channel; }));
@@ -1233,8 +1233,11 @@ struct MagGameControlsAdapter::State {
                 return false;
             }
             // Neither the player's handler nor one registered with the input manager: a menu's element.
-            // From here on the prompts may name the player's own keys there (12.6).
-            if (!gameplay && !registered) mag_input_capture_set_menu_system_keys(1);
+            // From here on the prompts may name the player's own keys for this button there (12.6).
+            if (!gameplay && !registered) {
+                const int in_menu = !mag_input_capture_keyboard_pad_muted();
+                mag_input_capture_set_system_keys(in_menu, mag_input_capture_system_keys(in_menu) | 1u << catalog->system_channel);
+            }
         } else {
             // Confirm and Back are menu buttons (2.3). Menus read them from the keyboard pad (8.2); on
             // foot the only handlers watching them are closed menus that stay routed (the pause menu's),
@@ -1734,7 +1737,7 @@ MagGameControlsAdapter::MagGameControlsAdapter(MagGameControlsMemory memory, uin
     state_->register_shared_native_actions();
     // With UI routes every menu element is one of the adapter's (5.5); without, only a control it takes
     // there can tell.
-    mag_input_capture_set_menu_system_keys(MAG_GAME_CONTROLS_UI_ROUTES);
+    for (const int in_menu : {0, 1}) mag_input_capture_set_system_keys(in_menu, MAG_GAME_CONTROLS_UI_ROUTES ? ~0u : 0);
 }
 
 MagGameControlsAdapter::~MagGameControlsAdapter() {

@@ -1427,38 +1427,54 @@ void menu_holding_look_gets_the_pad() {
 
 uint32_t watch(Memory& m, uint32_t handler, uint32_t slot, uint32_t token, uint32_t channel);
 
-// Prompts name the player's own Start key in a menu only where that key works: what the adapter tells them
-// (12.6) is what a menu element sees. An image without UI routes may or may not serve its elements.
-void menu_system_keys_told() {
-    Harness h;
+// Prompts name the player's own key for a system button only where that key works: what the adapter tells
+// them (12.6), for each button on foot and in a menu, is what a menu element sees. An image without UI
+// routes may or may not serve its elements.
+void system_keys_told() {
+    constexpr struct { uint32_t channel, key; } buttons[] = {{12, 41}, {13, 43}, {0, 82}, {1, 81}, {2, 80}, {3, 79}};
+    for (const auto& button : buttons) {
+        Harness h;
 #if MAG_GAME_CONTROLS_UI_ROUTES
-    uint32_t unused = 0;
-    const uint32_t element = route_handler(h.m, unused);
-    require(mag_input_capture_menu_system_keys(), "elements in the routes are the adapter's from the start");
+        uint32_t unused = 0;
+        const uint32_t element = route_handler(h.m, unused);
+        require(mag_input_capture_system_keys(0) == ~0u && mag_input_capture_system_keys(1) == ~0u, "listed elements are the adapter's");
 #else
-    // An element as the game updates it: the base update, registered with neither manager.
-    const uint32_t element = 0x100E0000, vtable = 0x100E1000;
-    handler_base(h.m, element, vtable, true);
-    h.m.put32(vtable + UpdateSlot, BaseDescriptor);
-    require(!mag_input_capture_menu_system_keys(), "nothing is known of the elements yet");
+        // An element as the game updates it: the base update, registered with neither manager.
+        const uint32_t element = 0x100E0000, vtable = 0x100E1000;
+        handler_base(h.m, element, vtable, true);
+        h.m.put32(vtable + UpdateSlot, BaseDescriptor);
+        require(!mag_input_capture_system_keys(0) && !mag_input_capture_system_keys(1), "nothing is known of the elements yet");
 #endif
-    const uint32_t start = watch(h.m, element, 1, 0x2E8DE676, 12);
-    // The player's own Start control says nothing about a menu's.
-    const uint32_t respawn = watch(h.m, Handler, 2, 0xE88EB86F, 12);
-    h.idle_tick();
-    mag_controls_push_event({{InputSource::Keyboard, 41}, true, time_ns()});
-    h.begin_tick();
-    h.enter_handler();
-    const bool before = mag_input_capture_menu_system_keys();
-    h.recognize_record(respawn, Handler);
-    require(mag_input_capture_menu_system_keys() == before, "the player's own control changed what is told");
-    h.fire(Hook::HandlerExit);
-    h.enter_handler(element);
-    const bool pressed = h.recognize_record(start, element) && mag_guest_tuple_value(h.tuple_at(start)) == 1.0f;
-    require(pressed == (mag_input_capture_menu_system_keys() != 0), "Escape is told to work exactly where it does");
-    if (MAG_GAME_CONTROLS_UI_ROUTES) require(pressed, "Escape did not press a listed element's Start");
-    h.end_poll();
-    h.end_tick();
+        const uint32_t record = watch(h.m, element, 1, 0x2E8DE676, button.channel);
+        // The player's own control says nothing about a menu's.
+        const uint32_t own = watch(h.m, Handler, 2, 0xE88EB86F, 12);
+        for (const int in_menu : {0, 1}) {
+            if (in_menu) {
+                h.m.put32(State, mag_guest::AwaitingSpawnStateVtable);
+                h.m.put8(State + 0x10, mag_guest::AwaitingSpawnStateId);
+            }
+            h.idle_tick();
+            require(mag_input_capture_keyboard_pad_muted() == !in_menu, "the pad serves the menu alone");
+            const uint32_t before = mag_input_capture_system_keys(in_menu), other = mag_input_capture_system_keys(!in_menu);
+            mag_controls_push_event({{InputSource::Keyboard, button.key}, true, time_ns()});
+            h.begin_tick();
+            h.enter_handler();
+            h.recognize_record(own, Handler);
+            require(mag_input_capture_system_keys(in_menu) == before, "the player's own control changed what is told");
+            h.fire(Hook::HandlerExit);
+            h.enter_handler(element);
+            const bool pressed = h.recognize_record(record, element) && mag_guest_tuple_value(h.tuple_at(record)) == 1.0f;
+            const uint32_t told = mag_input_capture_system_keys(in_menu);
+            require(pressed == ((told >> button.channel & 1) != 0), "the key is told to work exactly where it does");
+            require((told & ~(1u << button.channel)) == (before & ~(1u << button.channel)) && mag_input_capture_system_keys(!in_menu) == other,
+                    "one button in one place tells nothing of another");
+            if (MAG_GAME_CONTROLS_UI_ROUTES) require(pressed, "a listed element's button was not pressed");
+            h.end_poll();
+            h.end_tick();
+            mag_controls_push_event({{InputSource::Keyboard, button.key}, false, time_ns()});
+            h.idle_tick();
+        }
+    }
 }
 
 // The in-match pause menu holds look on foot and binds R3 to Kill Self on its own handler. Melee's keys (F,
@@ -2160,7 +2176,7 @@ void layout_report() {
     require(layouts[0][8] == Fire && layouts[0][10] == Jump && layouts[0][15] == Interact, "each channel's action");
     // The system buttons' keys count where something hears them: the UI's elements when the adapter serves
     // those, otherwise only what the player's own handler watches.
-    const bool elements = mag_input_capture_menu_system_keys();
+    const bool elements = mag_input_capture_system_keys(0) != 0;
     const auto told = [&](uint32_t channel) {
         for (const auto& control : OwnerControls)
             if (control.channel == channel && channel != 12) return true;  // the player's own Start only respawns
@@ -2177,8 +2193,12 @@ void layout_report() {
     watch(h.m, Handler, 2, 0xF280DD78, 0);
     h.idle_tick();
     require(layouts.back()[0] == mag_game_controls_token_action(0xF280DD78) && (layouts.back()[2] != 0) == told(2), "the player's own D-pad control");
-    // Once the adapter serves the UI's elements, all six are reported.
-    mag_input_capture_set_menu_system_keys(1);
+    // Each is reported once the adapter serves it on foot; what it serves in a menu says nothing.
+    mag_input_capture_set_system_keys(1, ~0u);
+    mag_input_capture_set_system_keys(0, 1u << 3);
+    h.idle_tick();
+    require(layouts.back()[3] && !layouts.back()[2] && !layouts.back()[12], "one system button by itself");
+    mag_input_capture_set_system_keys(0, ~0u);
     h.idle_tick();
     require(layouts.back()[12] == Start && layouts.back()[13] && layouts.back()[2] && layouts.back()[3], "every system button");
 }
@@ -3043,7 +3063,7 @@ int main(int argc, char** argv) {
         {"rejoin", rejoin}, {"rejoin-refresh-after-add", rejoin_refresh_after_add},
         {"threads", threads_and_errors}, {"snapshot", update_snapshot}, {"menu", menu_holds_look},
         {"withdrawn", withdrawn_frame},
-        {"menu-pad", menu_keyboard_pad}, {"menu-system-keys", menu_system_keys_told}, {"round-results", round_results_screen}, {"menu-look-pad", menu_holding_look_gets_the_pad}, {"menu-r3", menu_r3_kill_self}, {"situational", situational_actions}, {"gear-tokens", gear_tokens}, {"closed-menu-confirm", closed_menu_never_sees_confirm}, {"downed-x", downed_x_bleeds_out}, {"unread-presses", unread_presses_are_spent}, {"menu-unread-presses", menu_unread_presses_are_spent}, {"census", census}, {"layout-report", layout_report},
+        {"menu-pad", menu_keyboard_pad}, {"system-keys", system_keys_told}, {"round-results", round_results_screen}, {"menu-look-pad", menu_holding_look_gets_the_pad}, {"menu-r3", menu_r3_kill_self}, {"situational", situational_actions}, {"gear-tokens", gear_tokens}, {"closed-menu-confirm", closed_menu_never_sees_confirm}, {"downed-x", downed_x_bleeds_out}, {"unread-presses", unread_presses_are_spent}, {"menu-unread-presses", menu_unread_presses_are_spent}, {"census", census}, {"layout-report", layout_report},
         {"prompt-queries", prompt_queries}, {"mounted", mounted_weapon},
         {"registered-on-foot", registered_handler_on_foot}, {"mounted-controller-mode", mounted_weapon_controller_mode},
         {"vehicle-driver", vehicle_driver}, {"seat-context", seat_context}, {"gunner-seat", gunner_seat},

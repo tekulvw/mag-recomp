@@ -53,10 +53,10 @@ int main() {try {
     mag_input_capture_set_keyboard_owner(0);
     check(!mag_input_capture_keyboard_pad_muted(),"releasing ownership unmutes the pad");
 
-    check(!mag_input_capture_menu_system_keys(),"menus read the keyboard pad until the adapter says otherwise");
-    mag_input_capture_set_menu_system_keys(1);
-    check(mag_input_capture_menu_system_keys(),"the adapter presses the menus' system buttons");
-    mag_input_capture_set_menu_system_keys(0);
+    check(!mag_input_capture_system_keys(0) && !mag_input_capture_system_keys(1),"menu elements read the keyboard pad until the adapter says otherwise");
+    mag_input_capture_set_system_keys(1,1u<<12);
+    check(mag_input_capture_system_keys(1)==1u<<12 && !mag_input_capture_system_keys(0),"a button pressed in menus says nothing about on foot");
+    mag_input_capture_set_system_keys(1,0);
 
     // The gate: every input counts before the pad was ever muted; after a mute, an input counts
     // only once seen released.

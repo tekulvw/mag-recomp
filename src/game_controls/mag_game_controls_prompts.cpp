@@ -100,7 +100,8 @@ std::string mag_game_prompts_button_key(MagPadButton button, const MagGamePrompt
     if (!sources.label) return {};
     if (sources.keyboard_pad_live && sources.keyboard_pad_live()) {
         const ActionId system = system_action(button);
-        if (system && sources.system_buttons_bound && sources.system_buttons_bound()) return system_key(system, sources);
+        if (system && sources.system_button_bound && sources.system_button_bound(unsigned(mag_game_controls_action(system)->system_channel)))
+            return system_key(system, sources);
         return sources.label({InputSource::Keyboard, mag_game_controls_pad_layout_key(button)});
     }
     return mag_game_prompts_gameplay_key(button, sources);
