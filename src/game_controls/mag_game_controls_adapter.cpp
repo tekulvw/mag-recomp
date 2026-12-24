@@ -921,17 +921,20 @@ struct MagGameControlsAdapter::State {
         }
     }
     bool seated() const { return !seat_handlers.empty(); }
-    // The HUD's own element on 2.12 (2.4): it watches Start and the D-pad's up, down and right, without Cross.
-    // An element that also watches Cross is a menu's, which may stay routed once closed. While the tactical
-    // menu is up it also takes L1, R1, L2 and R2, as the only buttons that act in it.
+    // The HUD's own element on 2.12 (2.4): it watches Start and the D-pad's up, down and right (left for leaders).
+    // While the tactical menu is up it also takes L1, R1, L2 and R2, the only buttons that act in it, and once an
+    // action prompt was up also Cross and Circle, to swallow them. With anything more (another face button, the
+    // sticks), or Cross without those four, it is a menu's, which may stay routed once closed.
     Tactical tactical_menu(uint32_t handler) {
         if (tactical) return *tactical;
         uint32_t channels = 0;
         if (const auto controls = guest.watched_controls(handler))
             for (const auto& control : *controls) channels |= 1u << control.channel;
         constexpr uint32_t Hud = 1u << 0 | 1u << 1 | 1u << 3 | 1u << 12, Cross = 1u << 5;
-        tactical = (channels & (Hud | Cross)) != Hud ? Tactical::None
-                   : (channels & ShoulderChannels) == ShoulderChannels ? Tactical::Open : Tactical::Closed;
+        constexpr uint32_t Known = Hud | 1u << 2 | Cross | 1u << 7 | ShoulderChannels;
+        const bool open = (channels & ShoulderChannels) == ShoulderChannels;
+        tactical = (channels & Hud) != Hud || (channels & ~Known) || (!open && (channels & Cross)) ? Tactical::None
+                   : open ? Tactical::Open : Tactical::Closed;
         return *tactical;
     }
     // Whether only the mouse wheel can have pressed a D-pad direction: the mouse did, and the wheel is bound to

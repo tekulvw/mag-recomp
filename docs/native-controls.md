@@ -990,8 +990,10 @@ Returns false (the game recognizes the control itself) unless every step below a
      ("native system route changed") and return false. On an element of an image without UI routes
      (neither the owner's handler nor registered, 2.4) with the keyboard pad muted, Select returns false
      (`mag_game_controls_element_button`), and so does the D-pad unless the element is the HUD's: it
-     watches Start and the D-pad's up, down and right (channels 12, 0, 1 and 3) and not Cross (5), which
-     every menu's element watches, also one that stays routed once closed. There a press only the mouse
+     watches Start and the D-pad's up, down and right (channels 12, 0, 1 and 3) and nothing beyond those,
+     left (2), L1 to R2 (8 to 11), Cross (5) and Circle (7), with Cross only beside all four of L1 to R2.
+     Every menu's element watches Cross, also one that stays routed once closed; the open tactical menu
+     does too, to swallow it, once an action prompt was on screen. There a press only the mouse
      made returns false when the wheel is bound to that direction on foot, so another mouse button bound
      beside the wheel does not work the tactical menu either. All of this is decided before the control is
      read or written.

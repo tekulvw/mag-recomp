@@ -18,6 +18,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 using namespace mag;
 using Hook = MagControlsHook;
@@ -3576,14 +3577,38 @@ void tactical_menu_keys() {
     tick({{right, 1.0}, {fire_button, 1.0}});
     require(read[fire_button].value == 1.0f, "a controller's button was taken away from the tactical menu");
     tick();
-    // An element that watches Cross is a menu's, which may be closed: neither the arrows nor Fire reach it.
-    watch(m, hud, 10, 0x33E32A99, 5);
+    // Once an action prompt was up, the open menu also watches Cross and Circle, to swallow them. It is
+    // the tactical menu all the same: the arrow stays held and the buttons still choose.
+    mouse(0, false);
+    tick();
+    tick();
+    const uint32_t enter = watch(m, hud, 10, 0x33E32A99, 5), cancel_button = watch(m, hud, 11, 0x75453127, 7);
+    for (int i = 0; i < 3; ++i) {
+        tick();
+        require(read[right].value == 1.0f && !read[right].pressed, "the tactical menu let go of a held arrow when it took Cross");
+    }
+    press(mouse, 0, fire_button);
+    press(key, 44, jump_button);
+    hud_records.insert(hud_records.end(), {enter, cancel_button});
+    tick();
+    require(!read[enter].taken && !read[cancel_button].taken, "the tactical menu's idle buttons were taken from the game");
+    hud_records.resize(hud_records.size() - 2);
+    // An element that also watches a stick is a menu's, which may be closed: neither the arrows nor Fire reach it.
+    watch(m, hud, 12, 0x10BAEE17, 4);
     key(23, false);
     tick();
     key(23, true);
     mouse(0, true);
     tick();
     require(!read[right].taken && !read[fire_button].taken, "a key pressed a menu's element on foot");
+    // Nor does an arrow reach one that watches Cross without the tactical menu's four buttons.
+    const uint32_t closed = pause_menu(m);
+    const uint32_t closed_right = watch(m, closed, 4, 0x053EC6ED, 3);
+    for (const auto& [index, token, channel] : {std::tuple{1u, 0x2E8DE676u, 12u}, {2u, 0xE3A54D00u, 1u}, {3u, 0xF1F918C7u, 0u}, {5u, 0x33E32A99u, 5u}})
+        watch(m, closed, index, token, channel);
+    h.begin_tick();
+    h.enter_handler(closed);
+    require(!h.recognize_record(closed_right, closed), "an arrow pressed a closed menu's element on foot");
 #endif
 }
 
