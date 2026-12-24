@@ -492,11 +492,16 @@ files of its own; if the launch log says it was left in place, delete that folde
 zipping.
 
 Installers before this layout kept the build files inside the `MAG` folder, whose app read its game
-files from there. Such a `MAG` folder keeps working as it is. Selecting the same location and
-clicking **Build MAG** moves it to the layout above without rebuilding: its finished launcher and
-engine are packaged again with `MAG/game`, its saves and launch logs stay in `MAG`, and everything
-else becomes `MAG-build`. Files the installer does not know in that folder, or an existing
-`MAG-build`, stop the move with nothing changed. An earlier failed build in the `MAG` folder becomes
+files from there (v0.5.6 and earlier). Such a `MAG` folder keeps working as it is. Selecting the
+same location and clicking **Update MAG** builds the new MAG in `MAG-build` from the installer's own
+source, with the game folder and firmware file used last time, copies the saves in `home/` into it
+and checks it. Only then is the earlier `MAG` renamed to `MAG-old` and the new one put in its place.
+`MAG-old` is the earlier MAG as it was, with its own saves and logs, and still starts; delete it
+once the new MAG works. Your settings are outside both folders and stay. A failed or cancelled
+update leaves the earlier `MAG` in its place. If the computer loses power between the two renames,
+run the installer again for the same location: it finishes them first. Files the installer does not
+know in that folder, or an existing `MAG-old`, stop the update with nothing changed. An earlier
+failed build in the `MAG` folder becomes
 `MAG-build` when you click **Retry build**; its managed tools are then rebuilt, because they record
 their old location.
 
@@ -592,11 +597,9 @@ The build log then says `Building with voice chat (...)`, and `MAG-build/build.j
 Opus project's GitHub release) and builds it once into `MAG-build/managed-tools/prefix-opus`; it
 is linked into the game engine, so nothing more is packaged beside MAG, and the
 [build cache](#build-cache) reuses it in later builds. The game's other generated sources and
-compiled objects are reused as usual; the parts voice chat changes are compiled again. A `MAG`
-folder an earlier installer built with its build files inside it cannot gain voice chat by being
-moved to the new layout: move it aside (keep `home/gamedata`) and build again. Without voice chat
-the Voice rows in MAG Settings say "Not in this build yet". With `MAG_GAME_CONTROLS=0` there is no
-push to talk, so voice chat only plays other players.
+compiled objects are reused as usual; the parts voice chat changes are compiled again. Without
+voice chat the Voice rows in MAG Settings say "Not in this build yet". With `MAG_GAME_CONTROLS=0`
+there is no push to talk, so voice chat only plays other players.
 
 On macOS the first time MAG opens the microphone (when you join a match with voice chat on), macOS
 asks whether MAG may use it. Every MAG.app declares why it would ask, whether or not it was built

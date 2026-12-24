@@ -586,19 +586,191 @@ class UpdateRefusalTests(UpdateFixture, unittest.TestCase):
             with self.assertRaisesRegex(InstallerError, 'There is no MAG folder'):
                 player_build.update(root, root / 'Elsewhere', cache)
 
-    def test_the_earlier_layout_is_moved_first_then_updated(self):
+
+class EarlierLayoutTests(UpdateFixture, unittest.TestCase):
+    """Updating a MAG folder built by v0.5.6 or earlier, with its build files inside it."""
+    def earlier(self, root, host, name):
+        """What v0.5.6 left: a source tree without today's supervisor files, an app that records no
+        version and reads the game from the build's workspace, and the player's files."""
+        output = root / 'MAG'
+        workspace = output / 'build-work/workspace'
+        self.inputs(root / 'chosen')
+        shutil.copytree(root / 'chosen/PS3_GAME', workspace / 'local/retail-v1.0/PS3_GAME')
+        (workspace / 'src').mkdir(); (workspace / 'src/player_settings_file.cpp').write_text('synthetic 0.5.6 source')
+        (workspace / '.release-please-manifest.json').write_text('{".": "0.5.6"}')
+        make_app(output / name, host, None)
+        runtime = updating.runtime_path(output / name, host)
+        runtime.write_text(json.dumps({'schema_version': 1, 'workspace': '../build-work/workspace',
+                                       'launcher': 'bin/MagRecomp', 'engine': 'bin/MagEngine'}))
+        for path, text in (('home/gamedata/save.dat', 'synthetic save'), ('home/player/choice.txt', 'synthetic choice'),
+                           ('logs/launch-1a2b/engine.log', 'synthetic launch log'), ('logs/attempts/1/build.json', '{}'),
+                           ('launch-error.log', 'synthetic launch error'), ('build-kit/source/a.txt', 'synthetic kit'),
+                           ('managed-tools/prefix/tool', 'synthetic tool')):
+            (output / path).parent.mkdir(parents=True, exist_ok=True)
+            (output / path).write_text(text)
+        # The second view of the game that v0.5.6 linked for a chosen server (README, "MAG 0.9.0 and earlier").
+        view = output / 'home/player/server/vfs/PS3_GAME'; view.mkdir(parents=True)
+        os.link(workspace / 'local/retail-v1.0/PS3_GAME/PARAM.SFO', view / 'PARAM.SFO')
+        (output / 'build-settings.json').write_text(json.dumps({
+            'source_tree': str(output / 'build-kit/source'), 'disc_root': str(root / 'chosen/PS3_GAME'),
+            'firmware': str(root / 'chosen/firmware/libsre.prx')}))
+        (output / 'build.json').write_text(json.dumps({
+            'schema_version': 2, 'state': 'complete', 'output': str(output), 'attempt': 1, 'managed_complete': True,
+            'tools_started': True, 'app': str(output / name), 'binding': {'host': host}}))
+        return output
+
+    @contextlib.contextmanager
+    def scene(self, host='macos-arm64', name='MAG.app'):
+        """An earlier install and a current installer, whose packager needs today's supervisor sources."""
+        from mag_installer import native_package, native_package_linux, native_package_windows
+        needed = {'macos-arm64': native_package, 'windows-x86_64': native_package_windows,
+                  'linux-x86_64': native_package_linux}[host].SUPERVISOR_SOURCES
+        self.assertIn('player_portal.h', needed)
+        def native(config, work, **kwargs):
+            (work / 'workspace/src').mkdir(parents=True)
+            for source in needed:
+                (work / 'workspace/src' / source).write_text('synthetic current source')
+        fake = self.packager('0.21.0')
+        def package(config, workspace, destination, **kwargs):
+            for source in needed:
+                native_package._ordinary(Path(workspace) / 'src' / source)
+            return fake(config, workspace, destination, **kwargs)
         with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
-            root = Path(temp).resolve(); source = root / 'inputs'; self.inputs(source)
-            output = self.legacy(root); cache = root / 'cache'
-            self.setup_host(stack, 'macos-arm64', '0.16.0')
-            # This fixture builds only tiny synthetic files. Capacity refusal has
-            # its own tests; a developer's free disk must not decide migration.
-            usage = shutil.disk_usage(root)
-            stack.enter_context(patch.object(updating.shutil, 'disk_usage', return_value=usage._replace(free=100 * updating.GIB)))
-            player_build.update(root, output, cache, source=source)
-            self.assertEqual(updating.app_version(output / 'MAG.app', 'macos-arm64'), '0.16.0')
+            root = Path(temp).resolve()
+            output = self.earlier(root, host, name)
+            self.setup_host(stack, host, '0.21.0', native=native)
+            stack.enter_context(patch('mag_installer.native_package.package', side_effect=package))
+            # Capacity refusal has its own tests; a developer's free disk must not decide this one.
+            stack.enter_context(patch.object(updating, 'check_space'))
+            yield root, output, root / 'cache'
+
+    def assert_updated(self, output, name, host, before):
+        root = output.parent
+        self.assertEqual(updating.app_version(output / name, host), '0.21.0')
+        self.assertEqual({p.name for p in output.iterdir()}, {name, 'game', 'home'})
+        self.assertEqual(digest_tree(output / 'home'), {
+            k[5:]: v for k, v in before.items() if k.startswith('home/') and not k.startswith('home/player/server')})
+        self.assertTrue((output / 'game/PS3_GAME/USRDIR/EBOOT.elf').is_file())
+        # The earlier MAG, its saves, logs and game data included, is whole under its new name.
+        self.assertEqual(digest_tree(root / 'MAG-old'), before)
+        self.assertEqual({p.name for p in (root / 'MAG-build').iterdir()}, {'build.json', 'logs'})
+
+    def test_an_earlier_install_updates_to_the_current_version(self):
+        for host, name in HOSTS:
+            for start in ('update', 'build'):
+                with self.subTest(host=host, start=start), self.scene(host, name) as (root, output, cache):
+                    before, events = digest_tree(output), []
+                    if start == 'update':  # every input remembered in the old folder
+                        player_build.update(root, output, cache, events=events.append)
+                    else:
+                        player_build.install(root, root / 'chosen', output, cache, events=events.append)
+                    self.assert_updated(output, name, host, before)
+                    self.assertIn(str(root / 'MAG-old'), events[-1]['message'])
+                    # An ordinary MAG folder from here on.
+                    shutil.rmtree(root / 'MAG-old')
+                    player_build.update(root, output, cache)
+                    self.assertTrue((root / 'MAG-build/previous').is_dir())
+                    self.assertEqual((output / 'home/gamedata/save.dat').read_text(), 'synthetic save')
+
+    def test_the_wizard_and_build_offer_the_update(self):
+        with self.scene() as (root, output, cache):
+            plan = PlayerBuildController(root, readiness=lambda r: {'ready': True}).update_plan(root, cache)
+            self.assertEqual((plan['from_version'], plan['legacy']), ('0.5.6', str(root / 'MAG-old')))
+            self.assertIn('0.5.6', PlayerBuildController.update_label(plan))
+
+    def test_a_212_kit_moves_an_earlier_install_to_212(self):
+        """The Windows release: an earlier retail 1.0 install needs the prepared 2.12 files first."""
+        from test_v212_migration import make_pair
+        with self.scene('windows-x86_64', 'MAG') as (root, output, cache), \
+                patch.object(player_build, 'bundled_retail_target', return_value='retail-v2.12'):
+            before = digest_tree(output)
+            with self.assertRaisesRegex(InstallerError, 'Prepare 2.12'):
+                player_build.update(root, output, cache)
+            self.assertEqual(digest_tree(output), before); self.assertFalse((root / 'MAG-build').exists())
+            def build(kit, source, destination, cache, *, _update, **options):
+                self.assertEqual(options['retail_target'], 'retail-v2.12')
+                status, _ = _update['prepare']({'host': 'windows-x86_64'})
+                (root / 'MAG-build/package').mkdir()
+                make_pair(root / 'MAG-build/package', 'windows-x86_64', '0.21.0', 'retail-v2.12')
+                return _update['swap'](status)
+            with patch.object(player_build, 'install', side_effect=build), patch.object(player_build, 'locate_v212_inputs'):
+                player_build.update(root, output, cache, source=root / 'prepared', firmware=root / 'chosen/firmware/libsre.prx')
+            self.assertEqual(updating.app_version(output / 'MAG', 'windows-x86_64'), '0.21.0')
             self.assertEqual((output / 'home/gamedata/save.dat').read_text(), 'synthetic save')
-            self.assertEqual((output / 'logs/launch-1a2b/engine.log').read_text(), 'synthetic launch log')
+            self.assertEqual(digest_tree(root / 'MAG-old'), before)
+
+    def test_the_old_folders_own_game_files_serve_when_the_chosen_ones_are_gone(self):
+        with self.scene() as (root, output, cache):
+            before = digest_tree(output)
+            shutil.rmtree(root / 'chosen/PS3_GAME')
+            player_build.update(root, output, cache)
+            self.assert_updated(output, 'MAG.app', 'macos-arm64', before)
+            shutil.rmtree(root / 'MAG-old')
+            player_build.update(root, output, cache)  # from MAG/game: the folder used last time is gone
+
+    def test_a_failure_at_any_step_leaves_the_earlier_install_as_it_was(self):
+        def failing(target, name, **kwargs):
+            return patch.object(target, name, side_effect=InstallerError('synthetic failure'), **kwargs)
+        real_rename = updating._rename
+        def second_rename(source, destination):
+            if Path(source).name == 'package':
+                raise InstallerError('synthetic failure')
+            real_rename(source, destination)
+        steps = {'tools': lambda: patch('mag_installer.managed_tools.bootstrap', side_effect=InstallerError('synthetic failure')),
+                 'build': lambda: patch('mag_installer.native_build.install', side_effect=InstallerError('synthetic failure')),
+                 'package': lambda: patch('mag_installer.native_package.package', side_effect=InstallerError('synthetic failure')),
+                 'copy saves': lambda: patch.object(player_build.shutil, 'copytree', side_effect=OSError('synthetic failure')),
+                 'check': lambda: failing(updating, 'verify_app'), 'own check': lambda: failing(updating, 'supervisor_check'),
+                 'first rename': lambda: failing(updating, '_rename'),
+                 'second rename': lambda: patch.object(updating, '_rename', side_effect=second_rename)}
+        for host, name in HOSTS:
+            for step, fail in steps.items():
+                with self.subTest(host=host, step=step), self.scene(host, name) as (root, output, cache):
+                    before = digest_tree(output)
+                    with fail(), self.assertRaisesRegex((InstallerError, OSError), 'synthetic failure'):
+                        player_build.update(root, output, cache)
+                    self.assertEqual(digest_tree(output), before)
+                    self.assertFalse((root / 'MAG-old').exists())
+                    player_build.update(root, output, cache)
+                    self.assert_updated(output, name, host, before)
+
+    def test_power_loss_around_the_renames_is_finished_by_the_next_run(self):
+        for host, name in HOSTS:
+            for step in ('before', 'legacy-between', 'legacy-cleaning'):
+                for finish in ('update', 'build'):
+                    with self.subTest(host=host, step=step, finish=finish), self.scene(host, name) as (root, output, cache):
+                        before = digest_tree(output)
+                        def die(reached):
+                            if reached == step:
+                                raise Killed()
+                        with patch.object(updating, '_step', side_effect=die), \
+                                (patch.object(updating, '_rename', side_effect=Killed()) if step == 'before'
+                                 else contextlib.nullcontext()):
+                            with self.assertRaises(Killed):
+                                player_build.update(root, output, cache)
+                        self.assertEqual(digest_tree(output if step == 'before' else root / 'MAG-old'), before)
+                        if finish == 'update':
+                            player_build.update(root, output, cache)
+                        else:
+                            player_build.install(root, root / 'chosen', output, cache)
+                        self.assert_updated(output, name, host, before)
+
+    def test_what_the_update_cannot_replace_is_refused_unchanged(self):
+        with self.scene() as (root, output, cache):
+            (output / 'notes.txt').write_text('the player\'s own file')
+            before = digest_tree(output)
+            with self.assertRaisesRegex(InstallerError, 'notes.txt'):
+                player_build.update(root, output, cache)
+            self.assertEqual(digest_tree(output), before)
+            (output / 'notes.txt').unlink()
+            (root / 'MAG-old').mkdir()
+            with self.assertRaisesRegex(InstallerError, 'MAG-old, which already exists'):
+                player_build.update(root, output, cache)
+            (root / 'MAG-old').rmdir()
+            with patch('mag_installer.platforms.running_executables', return_value=[str(output / 'MAG.app/Contents/MacOS/MAG')]):
+                with self.assertRaisesRegex(InstallerError, 'MAG is running'):
+                    player_build.update(root, output, cache)
+            self.assertFalse((root / 'MAG-build').exists())
 
 
 @unittest.skipIf(os.name == 'nt', 'POSIX modes')

@@ -11,9 +11,11 @@ Layout, in the installation location the player chooses:
   source kit, managed tools, workspace and build logs. A retry reuses it; once MAG works the player
   may delete it to reclaim space.
 
-Installers before this layout kept the build files inside the MAG folder. The next Build MAG
-moves them out: a failed build's files become the build folder, ready for Retry build; a
-finished build is packaged again from its finished binaries without rebuilding (`_migrate`).
+Installers before this layout (v0.5.6 and earlier) kept the build files inside the MAG folder. A
+failed build's files become the build folder, ready for Retry build. A finished MAG is updated
+from this installer's own source: the new MAG folder is built beside it as for a first build, gets
+a copy of the saves, and takes its place; the old folder stays whole in ``MAG-old``
+(`_replace_legacy`).
 
 An existing MAG folder is updated in place (`update`; the swap is in update.py): the new app is
 built and packaged in the build folder as for a first build, then only the app folder is swapped,
@@ -481,47 +483,146 @@ def _adopt_failed_legacy(output, build, status, events):
             'message': f'Moved the earlier failed build out of the MAG folder, to {build}. The retry continues from there.'})
 
 
-def _migrate(root, output, build, status, token, events):
-    """Make a MAG folder that an earlier installer finished self-contained, without rebuilding.
+OLD_SUFFIX = '-old'
+# The verified copy of the game a finished build of the earlier layout kept in its workspace.
+LEGACY_GAME = 'build-work/workspace/local/retail-v1.0'
 
-    The finished launcher and engine are packaged again, with the game files linked into the MAG
-    folder; its saves and launch logs stay in it; everything else becomes the build folder. The old
-    app, which read the game from the build files, is removed once the new one is in place.
-    Each phase is journaled, so an interrupted migration continues where it stopped.
-    """
-    host = _manifest(root)['host']
-    binding = status.get('binding') if isinstance(status.get('binding'), dict) else {}
-    if status.get('state') != 'complete':
-        raise InstallerError(f'{output} holds an unfinished build. Use Retry build or build --retry. Existing files are preserved.')
-    if binding.get('host') != host:
-        raise InstallerError(f'{output} was built for {PLAYER_HOSTS.get(binding.get("host"), "another kind of computer")}. Existing files are preserved.')
-    name = app_name(host)
-    unknown = sorted(p.name for p in output.iterdir() if p.name not in LEGACY_ENTRIES or p.is_symlink())
+
+def old_folder(output):
+    """Where an update puts a MAG folder of the earlier layout, whole."""
+    output = Path(output)
+    return output.with_name(output.name + OLD_SUFFIX)
+
+
+def _check_legacy(output, legacy, host):
+    """Refuse, changing nothing, a MAG folder of the earlier layout that an update cannot replace."""
+    from .update import DESKTOP_ENTRIES
+    built = (legacy.get('binding') or {}).get('host')
+    if built != host:
+        raise InstallerError(f'{output} was built for {PLAYER_HOSTS.get(built, "another kind of computer")}. Nothing was changed.')
+    unknown = sorted(p.name for p in output.iterdir()
+                     if p.name not in LEGACY_ENTRIES | DESKTOP_ENTRIES or p.is_symlink())
     if unknown:
-        raise InstallerError(f'{output} holds files this installer does not know ({", ".join(unknown)}). Move them aside, then Build MAG again. Existing files are preserved.')
-    stage = output / 'package'
-    phase = status.get('migration')
-    events({'event': 'stage-start', 'stage': 'migrate-layout',
-            'message': f'Moving the build files out of {output} (no rebuild)'})
-    if phase in (None, 'staging'):
-        old_app, workspace = output / name, output / 'build-work/workspace'
-        for path in (old_app, workspace):
-            if path.is_symlink() or not path.is_dir():
-                raise InstallerError(f'{output} is missing {path.relative_to(output)}, so it cannot be moved to the self-contained layout. Build into a new location. Existing files are preserved.')
-        config = json.loads((output / 'build-settings.json').read_text(encoding='utf-8'))
-        if stage.exists():
-            # Our own interrupted staging, which never holds the player's files yet.
-            if phase != 'staging' or stage.is_symlink() or any((stage / n).exists() for n in ('home', 'logs', 'launch-error.log')):
-                raise InstallerError(f'{stage} is not this installer\'s staging. Existing files are preserved.')
-            shutil.rmtree(stage)
-        status['migration'] = 'staging'
-        _write_json(output / 'build.json', status)
-        from .native_package import package
-        private_directory(stage)
-        package(config, workspace, stage / name, token=token, events=events)
-        token.check()
-        phase = status['migration'] = 'moving'
-        _write_json(output / 'build.json', status)
+        raise InstallerError(f'{output} holds files this installer does not know ({", ".join(unknown)}). Move them aside, '
+                             'then update again. Nothing was changed.')
+    old = old_folder(output)
+    if old.exists() or old.is_symlink():
+        raise InstallerError(f'The update moves {output} to {old}, which already exists. Move that folder aside, then update '
+                             'again. Nothing was changed.')
+
+
+def _copy_saves(home, destination, token):
+    """Copy home/ and compare every byte; home itself is only read. Left out is player/server, a
+    second view of all the game's files that MAG 0.9.0 and earlier linked there: it is no player
+    data, MAG makes its own again, and a copy could take the game's full size."""
+    server = home / 'player' / 'server'
+    shutil.copytree(home, destination, symlinks=True,
+                    ignore=lambda folder, names: ['server'] if Path(folder) == server.parent and 'server' in names else [])
+    for folder, folders, files in os.walk(home):
+        if Path(folder) == server.parent and 'server' in folders:
+            folders.remove('server')
+        for name in folders + files:
+            token.check()
+            path = Path(folder) / name
+            copy = destination / path.relative_to(home)
+            if path.is_symlink():
+                same = copy.is_symlink() and os.readlink(copy) == os.readlink(path)
+            elif path.is_dir():
+                same = copy.is_dir()
+            else:
+                same = copy.is_file() and file_digest(copy, token) == file_digest(path, token)
+            if not same:
+                raise InstallerError(f'Your saves could not be copied completely ({path}). Nothing was changed.')
+
+
+def _replace_legacy(output, build, status, host, write, token, events):
+    """Put the new MAG folder in the place of one of the earlier layout.
+
+    The old folder is only read and then renamed: it stays whole, saves and logs included, in
+    MAG-old, and starts from there. The new one is complete and checked, with a copy of the saves,
+    before the two renames; a failure between them puts the old folder back.
+    """
+    from . import update as updating
+    stage, old = build / 'package', old_folder(output)
+    app = stage / app_name(host)
+    events({'event': 'stage-start', 'stage': 'update-swap'})
+    swap = status['swap'] = {'kind': 'legacy', 'phase': 'copying', 'old': str(old),
+                             'from_version': status['update']['from_version'],
+                             'to_version': updating.app_version(app, host)}
+    write(status)
+    if (output / 'home').is_dir():
+        _copy_saves(output / 'home', stage / 'home', token)
+    updating.verify_app(app, host, stage, token)
+    updating.supervisor_check(app, host)
+    updating.validate_mag_folder(stage, host)
+    token.check()
+    swap['phase'] = 'renaming'
+    write(status)
+    updating._rename(output, old)
+    try:
+        updating._step('legacy-between')
+        updating._rename(stage, output)
+    except Exception:
+        updating._rename(old, output)
+        swap['phase'] = 'rolled-back'
+        raise
+    return _legacy_replaced(output, build, status, host, write)
+
+
+def _legacy_replaced(output, build, status, host, write):
+    """Record that the new MAG folder is in place, and remove the build's work."""
+    from . import update as updating
+    status['swap']['phase'] = 'cleaning'
+    status.update(state='complete', app=str(output / app_name(host)))
+    write(status)
+    updating._step('legacy-cleaning')
+    updating.clean_workspace(build, status)
+    status['swap']['phase'] = 'done'
+    write(status)
+    return output / app_name(host)
+
+
+def _legacy_done(output, swap):
+    return (f'MAG was updated{" to " + swap["to_version"] if swap.get("to_version") else ""} in {output}, with a copy of your '
+            f'saves; your settings were kept. The earlier MAG is whole in {swap["old"]}, with its own copy of the saves and '
+            'its logs: delete that folder once the new MAG works.')
+
+
+def _finish_legacy_swap(root, output, build, events):
+    """Finish a replacement that stopped between or after its two renames (power loss, a kill).
+    Returns whether the new MAG folder is in place."""
+    def interrupted():
+        status = _read_journal(build / 'build.json') if build.is_dir() and not build.is_symlink() else None
+        swap = (status or {}).get('swap')
+        return (status if isinstance(swap, dict) and swap.get('kind') == 'legacy' and swap.get('phase') in ('renaming', 'cleaning')
+                and status.get('output') == str(output) else None)
+    if interrupted() is None:
+        return False
+    host = _manifest(root)['host']
+    with _exclusive_lock(output.with_name('.' + output.name + '.player-lock'), True, events, reclaim=True):
+        status = interrupted()
+        if status is None:
+            return False
+        from .update import _rename, is_mag_folder
+        def write(value):
+            _write_json(build / 'build.json', value)
+        if not output.exists() and not output.is_symlink():
+            staged = build / 'package'
+            _rename(staged if (staged / app_name(host)).is_dir() else old_folder(output), output)
+        if not is_mag_folder(output, host):
+            status['swap']['phase'] = 'rolled-back'  # the earlier MAG is in its place, whole
+            write(status)
+            return False
+        _legacy_replaced(output, build, status, host, write)
+        events({'event': 'player-build-complete', 'output': str(output), 'app': status['app'], 'build': str(build),
+                'logs': status['logs'], 'updated': True, 'message': _legacy_done(output, status['swap'])})
+        return True
+
+
+def _resume_migration(output, build, status, name, events):
+    """Finish a move to the self-contained layout that an earlier installer began and that stopped
+    while the player's files moved. (Updates now build a new MAG folder instead.)"""
+    stage, phase = output / 'package', status['migration']
     if phase == 'moving':
         if not (stage / name).is_dir():
             raise InstallerError(f'{stage} is incomplete. Existing files are preserved.')
@@ -594,6 +695,16 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
     if retail_target not in ('retail-v1.0', 'retail-v2.12'):
         raise InstallerError('Choose retail-v1.0 or retail-v2.12.')
     v212 = retail_target == 'retail-v2.12'
+    build = build_folder(output)
+    legacy = None
+    if _update is None:
+        if _finish_legacy_swap(root, output, build, events):
+            return output
+        legacy = legacy_journal(output)
+        if legacy is not None and legacy.get('state') == 'complete' and legacy.get('migration') != 'moving':
+            # A finished MAG folder of the earlier layout: build the new MAG and put it in its place.
+            return update(root, output, cache, source=source, firmware=firmware, token=token, events=reported, jobs=jobs,
+                          voice=voice, retail_target=retail_target, decrypted_dir=decrypted_dir, package_folder=package_folder)
     from . import build_jobs, voice_option
     jobs, jobs_source = build_jobs.resolve(cache, jobs)
     environ = _update['environ'] if _update else os.environ
@@ -612,7 +723,6 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
         voice, voice_source = _update['voice'], 'kept'  # the option the app being updated was built with
     else:
         voice, voice_source = voice_option.resolve(cache, environ, voice)
-    build = build_folder(output)
     state = readiness(root)
     if not state['ready']:
         raise InstallerError(state['reason'])
@@ -621,22 +731,12 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
     if not output.parent.is_dir() or output.parent.is_symlink():
         raise InstallerError('Choose an installation location inside an existing ordinary folder')
     lock = output.with_name('.' + output.name + '.player-lock')
-    # An update (update()) has already finished any earlier move and checked the MAG folder.
-    legacy = legacy_journal(output) if _update is None else None
-    if legacy is not None and legacy.get('state') == 'complete' and (build.exists() or build.is_symlink()):
-        raise InstallerError(f'{output} was built by an earlier installer, and {build} already exists, so its build files '
-                             'cannot move there. Move that folder aside, then Build MAG again. Existing files are preserved.')
-    if v212 and legacy is not None and legacy.get('state') == 'complete':
-        raise InstallerError('This older MAG layout must first be migrated with the v1.0 installer. Then prepare and select the separate 2.12 installation; no files were changed.')
     if legacy is not None and legacy.get('state') == 'complete':
-        if voice:
-            # Moving it packages its finished binaries again, so it could not gain voice chat.
-            raise InstallerError(f'{output} was built by an earlier installer without voice chat, and moving it to the new layout '
-                                 'does not rebuild it. Move that MAG folder aside (keep its home/gamedata), then Build MAG again '
-                                 'to build with voice chat. Existing files are preserved.')
-        # A finished MAG folder of the earlier layout: no inputs, tools or compile needed.
+        if build.exists() or build.is_symlink():
+            raise InstallerError(f'{output} was built by an earlier installer, and {build} already exists, so its build files '
+                                 'cannot move there. Move that folder aside, then Build MAG again. Existing files are preserved.')
         with _exclusive_lock(lock, True, events, reclaim=True):
-            return _migrate(root, output, build, legacy_journal(output) or legacy, token, events)
+            return _resume_migration(output, build, legacy_journal(output) or legacy, app_name(_manifest(root)['host']), events)
     journal_now = (_read_journal(build / 'build.json') if _update is None and build.is_dir() and not build.is_symlink()
                    else None)
     if journal_now is not None and journal_now.get('migration') == 'swapping' and not output.exists() and (build / 'package').is_dir():
@@ -662,7 +762,8 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
     source_real, cache_real = source.resolve(), cache.resolve()
     for writable in (output.resolve(), build.resolve(), cache_real):
         if writable.is_relative_to(source_real) or source_real.is_relative_to(writable):
-            if _update is not None and writable == output.resolve() and source_real == (output / 'game').resolve():
+            if _update is not None and writable == output.resolve() and source_real in (
+                    (output / 'game').resolve(), (output / LEGACY_GAME).resolve()):
                 continue  # an update may read the MAG folder's own game files, which it never changes
             raise InstallerError('Output and cache must be separate from the owned input tree')
     for folder in (output.resolve(), build.resolve()):
@@ -887,6 +988,8 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
                 done = (f'MAG was updated{" to " + swap["to_version"] if swap.get("to_version") else ""} in place, in {output}. '
                         f'Start it as before ({start}). Your saves, settings and logs were kept. The previous version is kept in '
                         f'{build / "previous"}; the rest of the build files were removed.')
+                if swap['kind'] == 'legacy':
+                    done = _legacy_done(output, swap)
             else:
                 _publish(output, build, status, name)
                 done = (f'MAG was built. Start {app / "MAG.exe"}.' if windows
@@ -1110,6 +1213,8 @@ def update_plan(root, output, cache=None):
     except InstallerError:
         return None
     output = Path(output).expanduser().absolute()
+    if (legacy_journal(output) or {}).get('state') == 'complete':
+        return _legacy_plan(root, output, host, cache)
     if not updating.is_mag_folder(output, host):
         return None
     app = output / app_name(host)
@@ -1123,6 +1228,21 @@ def update_plan(root, output, cache=None):
             'from_version': updating.app_version(app, host) or (remembered or {}).get('version'),
             'to_version': installer_version(root), 'remembered': remembered or {},
             'options': updating.app_options(app, host)}
+
+
+def _legacy_plan(root, output, host, cache):
+    """update_plan for a finished MAG folder of the earlier layout: its app records no version."""
+    from . import installs
+    from .native_package import product_version
+    try:
+        settings = json.loads((output / 'build-settings.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        settings = None
+    version = product_version(output / 'build-work/workspace')
+    return {'output': output, 'app': output / app_name(host), 'host': host, 'retail_target': DEFAULT_RETAIL_TARGET,
+            'from_version': None if version == 'unknown' else version, 'to_version': installer_version(root),
+            'remembered': (installs.entry(cache, output) if cache is not None else None) or {}, 'options': None,
+            'legacy': str(old_folder(output)), 'settings': settings if isinstance(settings, dict) else {}}
 
 
 @contextmanager
@@ -1157,10 +1277,11 @@ def _session_guard(output, host, events):
         os.close(handle)  # closing releases the lock
 
 
-def _resolve_update_inputs(root, output, cache, source, firmware, host, token, events):
+def _resolve_update_inputs(root, output, cache, source, firmware, host, token, events, earlier=None):
     """The game folder and firmware file for an update: the player's choice, else what was
     remembered, else the MAG folder's own game files and the private firmware copy, else RPCS3's.
-    Each candidate must pass the reviewed-identity checks; nothing is guessed."""
+    Each candidate must pass the reviewed-identity checks; nothing is guessed.
+    earlier: the build-settings.json of a MAG folder of the earlier layout."""
     from . import input_guide, installs
     reviewed = input_guide.load_reviewed(root)
     remembered = installs.entry(cache, output) or {}
@@ -1190,6 +1311,7 @@ def _resolve_update_inputs(root, output, cache, source, firmware, host, token, e
     if source is None:
         candidates = [(remembered.get('game_folder'), 'the game folder used last time'),
                       (output / 'game', 'the game files in the MAG folder'),
+                      *([(output / LEGACY_GAME, 'the game files in the MAG folder')] if earlier is not None else []),
                       (lambda: detected()[0], 'RPCS3')]
         for candidate, where in candidates:
             path = candidate() if callable(candidate) else candidate
@@ -1205,6 +1327,7 @@ def _resolve_update_inputs(root, output, cache, source, firmware, host, token, e
         copy = installs.firmware_copy(cache, reviewed, token)
         default = input_guide.default_firmware(source)
         candidates = [(copy, 'the copy the installer keeps'), (remembered.get('firmware'), 'the file used last time'),
+                      ((earlier or {}).get('firmware'), 'the file used last time'),
                       (default if default and default.is_file() else None, 'beside the game folder'),
                       (lambda: detected()[1], 'RPCS3')]
         for candidate, where in candidates:
@@ -1336,6 +1459,8 @@ def _update(root, output, cache, source=None, firmware=None, token=None, events=
             raise InstallerError(state['reason'])
     if not output.parent.is_dir() or output.parent.is_symlink():
         raise InstallerError('Choose an installation location inside an existing ordinary folder')
+    if _finish_legacy_swap(root, output, build_folder(output), events):
+        return output
     if output.is_symlink() or not output.is_dir():
         raise InstallerError(f'There is no MAG folder to update at {output}. Choose the folder that holds MAG, or build a new one.')
     build = build_folder(output)
@@ -1360,17 +1485,23 @@ def _update(root, output, cache, source=None, firmware=None, token=None, events=
                     'build': str(build), 'logs': str(build / 'logs'), 'updated': True, 'message': message})
             return output
         legacy = legacy_journal(output)
-        if legacy is not None and legacy.get('state') == 'complete' and not restore_previous:
+        if legacy is None or legacy.get('state') != 'complete' or restore_previous:
+            legacy = None
+        elif legacy.get('migration') == 'moving':
             if build.exists() or build.is_symlink():
                 raise InstallerError(f'{output} was built by an earlier installer, and {build} already exists, so its build '
                                      'files cannot move there. Move that folder aside, then update again. Nothing was changed.')
-            _migrate(root, output, build, legacy, token, events)  # the earlier layout first, then the update
-        updating.validate_mag_folder(output, host)
+            _resume_migration(output, build, legacy, app_name(host), events)
+            legacy = None
+        if legacy is None:
+            updating.validate_mag_folder(output, host)
+        else:
+            _check_legacy(output, legacy, host)
         if restore_previous:
             return _restore_previous(output, build, host, cache, write, token, events,
                                      expected_previous_version, expected_previous_receipt_sha256)
         from .update_handoff import target_update_options
-        installed_options = target_update_options(updating.read_runtime(output / app_name(host), host))
+        installed_options = {} if legacy else target_update_options(updating.read_runtime(output / app_name(host), host))
         installed_target = installed_options.get('retail_target', DEFAULT_RETAIL_TARGET)
         kit_target = bundled_retail_target(root)
         # A retail 1.0 MAG meeting a 2.12 kit (the Windows release) moves to 2.12: the guided
@@ -1395,7 +1526,7 @@ def _update(root, output, cache, source=None, firmware=None, token=None, events=
         if retail_target == V212_TARGET and not environ.get('MAG_V212_SPU_LIFT') and options.get('v212_spu_lift'):
             environ['MAG_V212_SPU_LIFT'] = options['v212_spu_lift']
         kept_voice = options.get('voice') if isinstance(options.get('voice'), bool) else None
-        if kept_voice is None and status is not None and isinstance(status.get('binding'), dict):
+        if kept_voice is None and not legacy and status is not None and isinstance(status.get('binding'), dict):
             kept_voice = status.get('voice') is True  # an app made before build_options: its build's journal
         with _session_guard(output, host, events):
             if retail_target == 'retail-v2.12':
@@ -1423,9 +1554,13 @@ def _update(root, output, cache, source=None, firmware=None, token=None, events=
                 locate_v212_inputs(source, firmware, decrypted_dir)
             else:
                 source, firmware = _resolve_update_inputs(root, output, cache, None if source is None else Path(source),
-                                                          None if firmware is None else Path(firmware), host, token, events)
+                                                          None if firmware is None else Path(firmware), host, token, events,
+                                                          plan.get('settings'))
             app = output / app_name(host)
             app_bytes = updating.tree_bytes(app)
+            if legacy:  # and the copy of the saves (_copy_saves)
+                app_bytes += (updating.tree_bytes(output / 'home', {'player'})
+                              + updating.tree_bytes(output / 'home/player', {'server'}))
             peak = (plan['remembered'] or {}).get('peak_build_bytes')
             peak = peak if type(peak) is int and peak > 0 else None
             def prepare(binding):
@@ -1440,6 +1575,8 @@ def _update(root, output, cache, source=None, firmware=None, token=None, events=
                 reason = updating.running_reason(output, host, events, check_lock=False)
                 if reason:
                     raise InstallerError(reason)
+                if legacy:
+                    return _replace_legacy(output, build, status, host, write, token, events)
                 events({'event': 'stage-start', 'stage': 'update-swap'})
                 updating.start_swap(output, build, status, host, 'update')
                 return updating.run_swap(output, build, status, host, write, token, events)
