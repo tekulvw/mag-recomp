@@ -1217,6 +1217,10 @@ LINUX_PACKAGES = ('clang', 'lld', 'build-essential', 'git', 'pkg-config', 'ca-ce
                   'libvulkan1', 'mesa-vulkan-drivers')
 
 
+# The compilers of a player's Linux build: the game (CMake) and the packaged MAG supervisor.
+LINUX_COMPILERS = {'cc': '/usr/bin/clang', 'cxx': '/usr/bin/clang++'}
+
+
 def linux_install_command():
     """The one command that installs every required Ubuntu package."""
     return 'sudo apt-get update && sudo apt-get install --yes --no-install-recommends ' + ' '.join(LINUX_PACKAGES)
@@ -1248,7 +1252,7 @@ def linux_toolchain_probe():
     except (OSError, subprocess.SubprocessError):
         installed = set()
     missing = sorted(set(LINUX_PACKAGES) - installed)
-    paths = {'cc': '/usr/bin/clang', 'cxx': '/usr/bin/clang++', 'git': '/usr/bin/git'}
+    paths = {**LINUX_COMPILERS, 'git': '/usr/bin/git'}
     if missing or any(not Path(p).is_file() for p in paths.values()):
         return None, 'Required Ubuntu development packages: ' + ', '.join(missing or LINUX_PACKAGES)
     return {**paths, 'packages': list(LINUX_PACKAGES)}, ''
