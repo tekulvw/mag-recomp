@@ -197,6 +197,7 @@ class GameControlsAdapterTests(unittest.TestCase):
         for binary in (self.binary, self.v212()):
             with self.subTest(binary=binary.name):
                 self.run_scenario('layout-report', binary)
+                self.run_scenario('seat-layout-report', binary)
 
     def test_census_reports_each_handler_description_once(self):
         self.run_scenario('census')

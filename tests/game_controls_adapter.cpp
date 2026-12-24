@@ -2319,6 +2319,27 @@ void seat_state(Memory& m) {
     m.put32(State, SeatState);
     m.put8(State + 0x10, 14);
 }
+
+// In a seat Aim's key is the seat's (its R2), and Aim's own button has none: a picture of it, as in the HUD's
+// tactical menu, keeps the game's. Every other button's key is as on foot.
+void seat_layout_report() {
+    Harness h;
+    h.adapter->set_layout_sink([](std::span<const ActionId, 16> actions) {
+        std::copy(actions.begin(), actions.end(), layouts.emplace_back().begin());
+    });
+    h.idle_tick();
+    h.idle_tick();
+    auto on_foot = layouts.back();
+    const auto aim = std::find(on_foot.begin(), on_foot.end(), Aim);
+    require(aim != on_foot.end(), "Aim's button on foot");
+    const Seat seat = add_seat(h.m);
+    seat_state(h.m);
+    h.idle_tick();
+    h.begin_tick(), h.enter_handler(seat.handler), h.fire(Hook::HandlerExit), h.enter_handler(), h.end_poll(), h.enter_actor(), h.end_tick();
+    h.idle_tick();
+    *aim = 0;
+    require(layouts.back() == on_foot, "in a seat Aim's button has no key, and only Aim's");
+}
 constexpr uint32_t Look = 0xFu << 20;  // the look channels, 20..23, as the pad record's consumed mask
 
 void mounted_weapon() {
@@ -3061,7 +3082,7 @@ int main(int argc, char** argv) {
         {"rejoin", rejoin}, {"rejoin-refresh-after-add", rejoin_refresh_after_add},
         {"threads", threads_and_errors}, {"snapshot", update_snapshot}, {"menu", menu_holds_look},
         {"withdrawn", withdrawn_frame},
-        {"menu-pad", menu_keyboard_pad}, {"system-keys", system_keys_told}, {"round-results", round_results_screen}, {"menu-look-pad", menu_holding_look_gets_the_pad}, {"menu-r3", menu_r3_kill_self}, {"situational", situational_actions}, {"gear-tokens", gear_tokens}, {"closed-menu-confirm", closed_menu_never_sees_confirm}, {"downed-x", downed_x_bleeds_out}, {"unread-presses", unread_presses_are_spent}, {"menu-unread-presses", menu_unread_presses_are_spent}, {"census", census}, {"layout-report", layout_report},
+        {"menu-pad", menu_keyboard_pad}, {"system-keys", system_keys_told}, {"round-results", round_results_screen}, {"menu-look-pad", menu_holding_look_gets_the_pad}, {"menu-r3", menu_r3_kill_self}, {"situational", situational_actions}, {"gear-tokens", gear_tokens}, {"closed-menu-confirm", closed_menu_never_sees_confirm}, {"downed-x", downed_x_bleeds_out}, {"unread-presses", unread_presses_are_spent}, {"menu-unread-presses", menu_unread_presses_are_spent}, {"census", census}, {"layout-report", layout_report}, {"seat-layout-report", seat_layout_report},
         {"prompt-queries", prompt_queries}, {"mounted", mounted_weapon},
         {"registered-on-foot", registered_handler_on_foot}, {"mounted-controller-mode", mounted_weapon_controller_mode},
         {"vehicle-driver", vehicle_driver}, {"seat-context", seat_context}, {"gunner-seat", gunner_seat},

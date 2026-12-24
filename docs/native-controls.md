@@ -1800,8 +1800,10 @@ The key for a button (`mag_game_prompts_button_key`), for the face-button pictur
    are part of it where their keys do what their pictures stand for on foot: Start opens the pause menu and
    the D-pad works the tactical menu, both on the UI's elements, so each needs the adapter to be known to
    answer it there on foot (item 1). That the player's own handler respawns on Start and zooms a scope on
-   the D-pad is not enough. Select, the command screen, also counts when the player's handler watches it. Until the adapter has read a
-   layout there is no key, since a wrong one is worse than the game's picture.
+   the D-pad is not enough. Select, the command screen, also counts when the player's handler watches it.
+   In a seat the button of Aim (L1 by default) is not part of the map: the right mouse button is the seat's
+   there and presses nothing on Aim's own button (7.3 step 3). Until the adapter has read a layout there is
+   no key, since a wrong one is worse than the game's picture.
 3. No such key: the game's text or icon stays.
 
 A box holds about five characters: a longer name keeps its first four (`RSHIFT` becomes `RSHI`).
