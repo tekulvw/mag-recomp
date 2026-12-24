@@ -1076,14 +1076,15 @@ struct MagGameControlsAdapter::State {
         }
         if (layout_sink && contract) {
             std::array<ActionId, 16> layout{};
-            // A system button's key does something on foot only where the adapter presses it: on the
-            // player's own controls, and on the UI's elements when it serves those (12.6). Start is the
-            // elements' alone: the player's own only respawns, and the picture stands for the pause menu.
-            constexpr ActionId PadStart = 0x163AAB24;
+            // A system button's picture on foot stands for what the UI's elements do with it: Start opens the
+            // pause menu, the D-pad works the tactical menu. Its key is right only where the adapter presses
+            // it there (12.6); that the player's own controls respawn on Start and zoom a scope on the
+            // D-pad doesn't make it so. Select is the player's own: the command screen.
+            constexpr ActionId PadSelect = 0x0A7FD35E;
             const auto pressed = [&](uint32_t channel, ActionId action) {
                 return (mag_input_capture_system_keys(0) >> channel & 1) || mag_game_controls_action(action) == nullptr ||
                        mag_game_controls_action(action)->system_channel < 0 ||
-                       (action != PadStart && std::any_of(contract->controls.begin(), contract->controls.end(),
+                       (action == PadSelect && std::any_of(contract->controls.begin(), contract->controls.end(),
                                                           [&](const auto& c) { return c.channel == channel; }));
             };
             for (const auto& [channel, action] : channel_actions)
@@ -1232,12 +1233,6 @@ struct MagGameControlsAdapter::State {
                 cancel("native system route changed");
                 return false;
             }
-            // Neither the player's handler nor one registered with the input manager: a menu's element.
-            // From here on the prompts may name the player's own keys for this button there (12.6).
-            if (!gameplay && !registered) {
-                const int in_menu = !mag_input_capture_keyboard_pad_muted();
-                mag_input_capture_set_system_keys(in_menu, mag_input_capture_system_keys(in_menu) | 1u << catalog->system_channel);
-            }
         } else {
             // Confirm and Back are menu buttons (2.3). Menus read them from the keyboard pad (8.2); on
             // foot the only handlers watching them are closed menus that stay routed (the pause menu's),
@@ -1264,6 +1259,14 @@ struct MagGameControlsAdapter::State {
             // In a seat the right mouse button belongs to the seat (its R2, step 4): Aim's own
             // controls, the player's and any other handler's, are left to the game.
             if (seated() && action == mag_game_controls_seat_alias(SeatSecondary)) return false;
+        }
+
+        // A system button that reaches this point on a handler neither the player's nor registered with the
+        // input manager is one the adapter presses on a menu's element: from here on the prompts may name the
+        // player's own key for it, in a menu or on foot as now (12.6).
+        if (system && !gameplay && !registered) {
+            const int in_menu = !mag_input_capture_keyboard_pad_muted();
+            mag_input_capture_set_system_keys(in_menu, mag_input_capture_system_keys(in_menu) | 1u << catalog->system_channel);
         }
 
         // Step 4. While the player is downed, the player's own Bleed out also reads Confirm's keys
