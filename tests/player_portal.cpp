@@ -759,37 +759,44 @@ static void sign_in_attempts(const fs::path &scratch) {
         CHECK(!attempts.result(2, 0));  // accepted: the count starts again
         CHECK(!attempts.result(1, 0xC) && !attempts.result(1, 0xC));
         CHECK(!attempts.result(0, 0xC) && !attempts.result(1, 0) && !attempts.result(3, 0x5));  // not refusals
-        CHECK(attempts.result(1, 0xD) && attempts.failed() == 3 && attempts.last_error() == 0xD);
+        CHECK(attempts.result(1, 0xD) && attempts.failed() == 3);
+        CHECK((attempts.errors() == std::vector<std::pair<unsigned, unsigned>>{{0xC, 2}, {0xD, 1}}));
         mag::SignInAttempts endless(0);
         for (int i = 0; i < 50; ++i) CHECK(!endless.result(1, 0xC));
     }
     // Why it failed: each way a sign-in ends, as (error code, connections tried, bytes received).
     using Why = mag::SignInFailure;
     struct Attempt { unsigned error; unsigned long long connects, received; };
-    const auto why = [](std::vector<Attempt> attempts, bool known = true) {
+    const auto run = [](const std::vector<Attempt> &attempts, bool known = true) {
         mag::SignInAttempts failures(3);
         mag::SignInTraffic traffic; traffic.known = known;
         for (const Attempt &a : attempts) {
             if (known) { traffic.connects += a.connects; traffic.received += a.received; }
             failures.result(1, a.error, traffic);
         }
-        return failures.why();
+        return failures;
     };
+    const auto why = [&](std::vector<Attempt> attempts, bool known = true) { return run(attempts, known).why(); };
     const auto always = [&](Attempt a, bool known = true) { return why({a, a, a}, known); };
-    CHECK(always({1, 0, 0}) == Why::Unreachable);     // the server's name was not found
     CHECK(always({4, 1, 0}) == Why::Unreachable);     // connection refused: nothing listens there
     CHECK(always({1, 1, 0}) == Why::Unreachable);     // the attempt failed (no route, network off)
-    CHECK(always({8, 0, 0}) == Why::Unreachable);     // no network at all
+    CHECK(always({8, 1, 0}) == Why::Unreachable);     // the network went away while connecting
     CHECK(always({2, 1, 0}) == Why::Unreachable);     // no answer in time
     CHECK(always({4, 1, 300}) == Why::Unclear);       // the server closed the connection half-way
     CHECK(always({2, 1, 300}) == Why::Unclear);       // it answered the greeting, then nothing
     CHECK(always({12, 1, 300}) == Why::Refused);      // it said no: no ticket, expired, another server's
-    CHECK(always({2, 0, 0}) == Why::Unclear);         // no ticket in time: no connection was tried
+    // No connection was tried: nothing is known about the game server.
+    CHECK(always({1, 0, 0}) == Why::Unclear);         // its name was not found, or a ticket request still waited
+    CHECK(always({2, 0, 0}) == Why::Unclear);         // no ticket in time
+    CHECK(always({4, 0, 0}) == Why::Unclear);
+    CHECK(always({8, 0, 0}) == Why::Unclear);         // no network at all
     CHECK(always({10, 0, 0}) == Why::Unclear);        // the ticket request failed
     CHECK(always({14, 1, 300}) == Why::Unclear);      // an answer the launcher did not understand
     for (unsigned error : {1u, 2u, 4u, 8u, 10u}) CHECK(always({error, 1, 300}, false) == Why::Unclear);  // no socket counters
     CHECK(always({12, 0, 0}, false) == Why::Refused);
-    CHECK(why({{12, 1, 300}, {4, 1, 0}, {4, 1, 0}}) == Why::Refused);  // refused, then the server went down
+    CHECK(why({{12, 1, 300}, {4, 1, 0}, {4, 1, 0}}) == Why::Unclear);  // refused, then the server went down
+    CHECK(why({{4, 1, 0}, {4, 1, 0}, {12, 1, 300}}) == Why::Unclear);  // the server came back, and refused
+    CHECK(why({{2, 0, 0}, {1, 0, 0}, {4, 1, 0}}) == Why::Unclear);     // the ticket never came, then no server
     CHECK(why({{4, 1, 300}, {4, 1, 0}, {4, 1, 0}}) == Why::Unclear);   // the server went down while signing in
     {
         mag::SignInAttempts attempts(3);  // an accepted sign-in clears the cause as well as the count
@@ -799,23 +806,40 @@ static void sign_in_attempts(const fs::path &scratch) {
         CHECK(attempts.result(1, 4, {true, 5, 900}) && attempts.why() == Why::Unreachable && attempts.failed() == 3);
     }
     // Only a refusal says the server refused, and only an unreachable server says nothing of accounts.
+    const auto notice = [&](std::vector<Attempt> attempts, const std::string &server, bool ticket) {
+        return mag::sign_in_stopped_notice(run(attempts), server, ticket);
+    };
     for (bool ticket : {false, true}) {
-        const std::string down = mag::sign_in_stopped_notice(Why::Unreachable, "play.example.org", ticket, 3, 4);
+        const std::string server = "play.example.org", account = ticket ? "check your account on the account portal" : "link your magtest.online account";
+        const std::string down = notice({{4, 1, 0}, {4, 1, 0}, {4, 1, 0}}, server, ticket);
         CHECK(down.rfind("MAG couldn't reach the game server play.example.org (3 tries, error 00000004)", 0) == 0);
         CHECK(down.find("Check your internet connection, or the server may be down.") != std::string::npos);
         CHECK(down.find("account") == std::string::npos && down.find("refused") == std::string::npos);
-        const std::string either = mag::sign_in_stopped_notice(Why::Unclear, "play.example.org", ticket, 3, 4);
-        CHECK(either.rfind("MAG couldn't finish signing in to the game server play.example.org (3 tries, error 00000004)", 0) == 0);
-        CHECK(either.find("Check your internet connection") != std::string::npos && either.find("refused") == std::string::npos);
-        CHECK(either.find(ticket ? "check your account on the account portal" : "link your magtest.online account") != std::string::npos);
+        // Mixed causes and lost connections: both advices, and every code with its own count.
+        const struct { std::vector<Attempt> attempts; const char *what; } both[] = {
+            {{{4, 1, 300}, {4, 1, 300}, {4, 1, 300}}, "(3 tries, error 00000004)"},
+            {{{12, 1, 300}, {4, 1, 0}, {4, 1, 0}}, "(3 tries, error 0000000C once, 00000004 twice)"},
+            {{{4, 1, 0}, {4, 1, 0}, {12, 1, 300}}, "(3 tries, error 00000004 twice, 0000000C once)"},
+            {{{4, 1, 0}, {12, 1, 300}, {4, 1, 0}}, "(3 tries, error 00000004 twice, 0000000C once)"},
+            {{{1, 0, 0}, {1, 0, 0}, {1, 0, 0}}, "(3 tries, error 00000001)"},
+        };
+        for (const auto &c : both) {
+            const std::string text = notice(c.attempts, server, ticket);
+            CHECK(text.rfind("MAG couldn't finish signing in to the game server play.example.org " + std::string(c.what), 0) == 0);
+            CHECK(text.find("Check your internet connection") != std::string::npos && text.find("refused") == std::string::npos);
+            CHECK(text.find(account) != std::string::npos);
+        }
+        // One cause under two codes keeps its text.
+        CHECK(notice({{2, 1, 0}, {4, 1, 0}, {4, 1, 0}}, server, ticket).rfind(
+                  "MAG couldn't reach the game server play.example.org (3 tries, error 00000002 once, 00000004 twice)", 0) == 0);
     }
-    CHECK(mag::sign_in_stopped_notice(Why::Unreachable, "", false, 1, 2).rfind(
-              "MAG couldn't reach the game server (1 try, error 00000002)", 0) == 0);
-    const std::string name_profile = mag::sign_in_stopped_notice(Why::Refused, "play.example.org", false, 3, 0xC);
+    CHECK(notice({{2, 1, 0}}, "", false).rfind("MAG couldn't reach the game server (1 try, error 00000002)", 0) == 0);
+    CHECK(notice({{4, 1, 0}, {4, 1, 0}, {4, 1, 0}, {2, 1, 0}}, "", false).find("(4 tries, error 00000004 3 times, 00000002 once)") != std::string::npos);
+    const std::string name_profile = notice({{12, 1, 300}, {12, 1, 300}, {12, 1, 300}}, "play.example.org", false);
     CHECK(name_profile.find("refused MAG's sign-in 3 times (error 0000000C)") != std::string::npos);
     CHECK(name_profile.find("link your magtest.online account in MAG Settings (Account)") != std::string::npos);
-    CHECK(mag::sign_in_stopped_notice(Why::Refused, "", true, 1, 0xC).find("1 time (error") != std::string::npos);
-    CHECK(mag::sign_in_stopped_notice(Why::Refused, "", true, 3, 0xC).find("Restart MAG") != std::string::npos);
+    CHECK(notice({{12, 1, 300}}, "", true).find("1 time (error 0000000C)") != std::string::npos);
+    CHECK(notice({{12, 1, 300}, {12, 1, 300}, {12, 1, 300}}, "", true).find("Restart MAG") != std::string::npos);
     // No ticket refill: the note goes straight to the player folder, where the supervisors look.
     const fs::path owned = scratch / "stopped";
     fs::create_directories(owned);

@@ -37,7 +37,7 @@ int main(int argc,char**argv){
     unsetenv("MAG_LOCAL_NO_TICKET");unsetenv("MAG_LOCAL_ACCOUNT_NAME");unsetenv("MAG_TRACE_NETWORK");unsetenv("PS3RECOMP_NP_TICKET_FILE");
     unsetenv("PS3_NET_ONLINE");unsetenv("PS3RECOMP_NP_TICKET_REFILL");
     if(!std::strcmp(mode,"disabled")){mag_v212_launcher_register();assert(callbacks.empty());return 0;}
-    if(!std::strcmp(mode,"refused")||!std::strcmp(mode,"unbounded")||!std::strcmp(mode,"unreachable")||!std::strcmp(mode,"dropped")){
+    if(!std::strcmp(mode,"refused")||!std::strcmp(mode,"unbounded")||!std::strcmp(mode,"unreachable")||!std::strcmp(mode,"dropped")||!std::strcmp(mode,"mixed")||!std::strcmp(mode,"no-connection")){
         // A server sign-in (here the online switch alone) installs only the sign-in result watch.
         // Refusals are event 1 with an error; event 2 is an accepted sign-in.
         setenv("PS3_NET_ONLINE","1",1);
@@ -46,6 +46,9 @@ int main(int argc,char**argv){
         auto sign_in=[&](unsigned event,unsigned error,unsigned answer=300){++tcp_connects;tcp_received+=answer;c.gpr[4]=event;c.gpr[5]=error;callbacks.at(0x11088)(&c);};
         if(!std::strcmp(mode,"unreachable"))for(int i=0;i<10;++i)sign_in(1,4,0);
         if(!std::strcmp(mode,"dropped"))for(int i=0;i<10;++i)sign_in(1,4);
+        if(!std::strcmp(mode,"mixed")){sign_in(1,0xC);for(int i=0;i<10;++i)sign_in(1,4,0);}  // refused, then down
+        // No connection tried at all, as when a ticket request is still waiting for its answer.
+        if(!std::strcmp(mode,"no-connection"))for(int i=0;i<10;++i){c.gpr[4]=1;c.gpr[5]=1;callbacks.at(0x11088)(&c);}
         sign_in(1,0xC);sign_in(1,0xC);sign_in(2,0);  // an accepted sign-in starts the count again
         for(int i=0;i<10;++i)sign_in(1,0xC);       // the third refusal in a row stops the launch
         std::printf("kept retrying after %u events\n",event_calls);

@@ -9,6 +9,7 @@
 #include <system_error>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace mag {
 // ---- A sign-in the game server refused ----
@@ -126,20 +127,24 @@ inline unsigned sign_in_attempt_limit(const char *value) {
     return limit > 1000 ? default_sign_in_attempts : unsigned(limit);
 }
 // The launcher's error codes (the same in v1.0 and 2.12) that say something about the cause:
-//   1  no connection could be started (the server's name was not found) or the attempt failed;
+//   1  no connection could be started (the server's name was not found), the attempt failed, or a
+//      ticket request was still waiting for its answer when the next sign-in asked for another;
 //   2  a step took too long: the ticket, the connection or the server's answer;
 //   4  the connection is gone: refused, or closed by the server at any point;
 //   8  the network cable (the host's network) is disconnected;
+//   10 the ticket request failed;
 //   12 the server answered the sign-in with "no".
 // Only 12 is a refusal. A server that is down and one that drops the connection share 1, 2 and 4,
-// so what tells them apart is whether the server sent anything at all: every server that is up
-// answers the greeting before it looks at the account.
+// and a ticket that never came shares 1 and 2 with both, so two things tell them apart: whether a
+// connection was tried in that attempt at all, and whether the server sent anything (every server
+// that is up answers the greeting before it looks at the account).
 enum class SignInFailure {
-    Refused,      // the server said no
-    Unreachable,  // no attempt got a single byte back from a server
-    Unclear,      // anything else: a connection lost half-way, no ticket, or no socket counters
+    Refused,      // the server said no, every time
+    Unreachable,  // every attempt tried a connection and got not a single byte back
+    Unclear,      // anything else: mixed causes, a connection lost half-way, none tried, or no counters
 };
-// The process's TCP traffic so far (mag_session_network_tcp in mag_session_monitor.h).
+// The process's TCP traffic so far (mag_session_network_tcp in mag_session_monitor.h). Only the
+// game's own sockets count, and the launcher opens those to the game server alone.
 struct SignInTraffic {
     bool known = false;
     unsigned long long connects = 0, received = 0;  // connections tried, bytes received
@@ -153,49 +158,64 @@ public:
     bool result(unsigned event, unsigned error, const SignInTraffic &traffic = {}) {
         if (event != 2 && (event != 1 || !error)) return false;
         const SignInTraffic before = std::exchange(traffic_, traffic);
-        if (event == 2) { failed_ = 0; refused_ = unclear_ = false; return false; }
-        const bool tried = traffic.connects != before.connects;
-        const bool unanswered = traffic.known && traffic.received == before.received &&
-                                (error == 1 || error == 4 || error == 8 || (error == 2 && tried));
-        if (error == 12) refused_ = true;
-        else if (!unanswered) unclear_ = true;
-        last_error_ = error;
+        if (event == 2) {
+            failed_ = refused_ = unreachable_ = 0;
+            errors_.clear();
+            return false;
+        }
+        const bool unanswered = traffic.known && traffic.connects != before.connects && traffic.received == before.received;
+        if (error == 12) ++refused_;
+        else if (unanswered && (error == 1 || error == 2 || error == 4 || error == 8)) ++unreachable_;
         ++failed_;
+        for (auto &[code, times] : errors_)
+            if (code == error) { ++times; return limit_ && failed_ >= limit_; }
+        errors_.emplace_back(error, 1u);
         return limit_ && failed_ >= limit_;
     }
     unsigned failed() const { return failed_; }
-    unsigned last_error() const { return last_error_; }
-    // Over every failure since the last accepted sign-in: one refusal decides it, and one unclear
-    // failure is enough not to blame the connection.
+    // Each error code since the last accepted sign-in, in the order they first came, and how often.
+    const std::vector<std::pair<unsigned, unsigned>> &errors() const { return errors_; }
+    // A cause is only named when every failure since the last accepted sign-in had it.
     SignInFailure why() const {
-        return refused_ ? SignInFailure::Refused : unclear_ ? SignInFailure::Unclear : SignInFailure::Unreachable;
+        return failed_ && refused_ == failed_       ? SignInFailure::Refused
+               : failed_ && unreachable_ == failed_ ? SignInFailure::Unreachable
+                                                    : SignInFailure::Unclear;
     }
 private:
-    unsigned limit_, failed_ = 0, last_error_ = 0;
-    bool refused_ = false, unclear_ = false;
+    unsigned limit_, failed_ = 0, refused_ = 0, unreachable_ = 0;
+    std::vector<std::pair<unsigned, unsigned>> errors_;
     SignInTraffic traffic_;
 };
 // What the player is told. `ticket_profile`: the sign-in presented a portal ticket. `server`: the
 // address the player set (MAG_SERVER_ADDRESS), or "" when it is not known.
-inline std::string sign_in_stopped_notice(SignInFailure why, const std::string &server, bool ticket_profile, unsigned failed,
-                                          unsigned error) {
-    char code[16];
-    std::snprintf(code, sizeof code, "%08X", error);
-    const std::string times = std::to_string(failed) + (failed == 1 ? " time" : " times");
+inline std::string sign_in_stopped_notice(const SignInAttempts &attempts, const std::string &server, bool ticket_profile) {
+    const unsigned failed = attempts.failed();
+    const SignInFailure why = attempts.why();
+    // "error 00000004", or with several codes "error 0000000C once, 00000004 twice": no attempt is
+    // counted under a code it did not have.
+    std::string errors = "error ";
+    for (const auto &[error, times] : attempts.errors()) {
+        char code[16];
+        std::snprintf(code, sizeof code, "%08X", error);
+        if (error != attempts.errors().front().first) errors += ", ";
+        errors += code;
+        if (attempts.errors().size() > 1)
+            errors += times == 1 ? " once" : times == 2 ? " twice" : " " + std::to_string(times) + " times";
+    }
     const std::string tries = std::to_string(failed) + (failed == 1 ? " try" : " tries");
     const std::string name = server.empty() ? "the game server" : "the game server " + server;
     if (why == SignInFailure::Unreachable)
-        return "MAG couldn't reach " + name + " (" + tries + ", error " + code + "), so MAG stopped instead of trying again. "
+        return "MAG couldn't reach " + name + " (" + tries + ", " + errors + "), so MAG stopped instead of trying again. "
                "Check your internet connection, or the server may be down. Then start MAG again.";
     if (why == SignInFailure::Unclear)
-        return "MAG couldn't finish signing in to " + name + " (" + tries + ", error " + code + "), so MAG stopped instead of trying "
+        return "MAG couldn't finish signing in to " + name + " (" + tries + ", " + errors + "), so MAG stopped instead of trying "
                "again. Check your internet connection, or the server may be having problems: start MAG again in a few minutes. "
                "If it keeps happening, " +
                (ticket_profile ? "check your account on the account portal, or link it again in MAG Settings (Account)."
                                : "the server may accept only players signed in with an account: link your magtest.online account in "
                                  "MAG Settings (Account).");
-    const std::string head = "The game server refused MAG's sign-in " + times + " (error " + code +
-                             "), so MAG stopped instead of trying again. ";
+    const std::string head = "The game server refused MAG's sign-in " + std::to_string(failed) + (failed == 1 ? " time (" : " times (") +
+                             errors + "), so MAG stopped instead of trying again. ";
     if (ticket_profile)
         return head + "Restart MAG to sign in again. If it keeps happening, check your account on the account portal, or link it "
                       "again in MAG Settings (Account).";

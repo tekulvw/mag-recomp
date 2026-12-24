@@ -98,7 +98,7 @@ void settings(ppu_context* ctx) {
     const char* refill=std::getenv("PS3RECOMP_NP_TICKET_REFILL");
     const char* owned=std::getenv("MAG_PLAYER_OVERLAY_ROOT");
     const char* server=std::getenv("MAG_SERVER_ADDRESS");
-    const std::string text=mag::sign_in_stopped_notice(attempts.why(),server?server:"",ticket&&*ticket,attempts.failed(),attempts.last_error());
+    const std::string text=mag::sign_in_stopped_notice(attempts,server?server:"",ticket&&*ticket);
     std::fprintf(stderr,"[mag-v212-net] %s\n",text.c_str());
     if (owned && *owned)
         mag::leave_sign_in_stopped_notice(owned,refill&&!std::strcmp(refill,"1")&&ticket&&*ticket?ticket:"",text,

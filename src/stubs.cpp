@@ -443,7 +443,7 @@ extern "C" int mag_session_network_tcp(unsigned long long*,unsigned long long*);
     const char* refill=getenv("PS3RECOMP_NP_TICKET_REFILL");
     const char* owned=getenv("MAG_PLAYER_OVERLAY_ROOT");
     const char* server=getenv("MAG_SERVER_ADDRESS");
-    const std::string text=mag::sign_in_stopped_notice(attempts.why(),server?server:"",ticket&&*ticket,attempts.failed(),attempts.last_error());
+    const std::string text=mag::sign_in_stopped_notice(attempts,server?server:"",ticket&&*ticket);
     fprintf(stderr,"[mag-net] %s\n",text.c_str());
     if(owned&&*owned)
         mag::leave_sign_in_stopped_notice(owned,refill&&!strcmp(refill,"1")&&ticket&&*ticket?ticket:"",text,
