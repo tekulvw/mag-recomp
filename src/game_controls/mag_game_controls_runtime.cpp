@@ -151,8 +151,8 @@ void trace_cost(MagControlsHook event, std::chrono::steady_clock::time_point sta
 }
 bool hook_owned(MagControlsHook event, ppu_context* ctx) noexcept;
 bool hook(MagControlsHook event, ppu_context* ctx) noexcept {
-    // Button prompts (section 12) run on whichever thread asks for UI text.
-    if (event == MagControlsHook::PromptText || event == MagControlsHook::PromptTextDone)
+    // Button prompts (section 12) run on whichever thread asks for UI text or draws a movie.
+    if (event >= MagControlsHook::PromptText)
         return mag_game_prompts_hook(event, ctx);
     if (!trace_hooks) return hook_owned(event, ctx);
     const auto start = std::chrono::steady_clock::now();
@@ -226,7 +226,7 @@ void start(const char*) {
     std::fprintf(stderr, "[game-controls] registered; controller sticks keep the native response; awaiting the local player\n");
 #if defined(MAG_RETAIL_V212)
     // docs/native-controls.md, 2.4: what the 2.12 table leaves native.
-    std::fprintf(stderr, "[game-controls] retail 2.12: on-foot only; HUD routes and button prompts stay native\n");
+    std::fprintf(stderr, "[game-controls] retail 2.12: on-foot only; HUD routes and prompt texts stay native\n");
 #endif
 }
 void stop() {

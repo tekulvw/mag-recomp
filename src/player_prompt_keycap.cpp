@@ -36,6 +36,8 @@ constexpr Glyph font[] = {
     // Arrow keys (selected by the labels UP, DOWN, LEFT, RIGHT).
     {'\x01', {0x04, 0x0E, 0x15, 0x04, 0x04, 0x04, 0x04}}, {'\x02', {0x04, 0x04, 0x04, 0x04, 0x15, 0x0E, 0x04}},
     {'\x03', {0x00, 0x04, 0x08, 0x1F, 0x08, 0x04, 0x00}}, {'\x04', {0x00, 0x04, 0x02, 0x1F, 0x02, 0x04, 0x00}},
+    // The signs of the Return and Shift keys, for boxes too small for their names.
+    {'\x05', {0x01, 0x01, 0x05, 0x09, 0x1F, 0x08, 0x04}}, {'\x06', {0x04, 0x0A, 0x11, 0x1B, 0x0A, 0x0A, 0x0E}},
 };
 constexpr std::array<uint8_t, 7> unknown{0x00, 0x1F, 0x11, 0x11, 0x11, 0x1F, 0x00};
 
@@ -70,6 +72,23 @@ double rounded_box(double x, double y, double x0, double y0, double x1, double y
     return outside;
 }
 }  // namespace
+
+const std::array<uint8_t, 7>& mag_prompt_keycap_glyph(char c) { return glyph(c); }
+
+std::string mag_prompt_keycap_text(std::string_view label, float aspect) {
+    // A name is written in full where its letters stay at least 0.6 of the height they could have.
+    const auto fits = [aspect](size_t letters) { return aspect * 7 >= 0.6f * (6.0f * float(letters) - 1); };
+    std::string text = drawn(label);
+    if (label.size() > 1 && text.size() > 1 && fits(label.size())) {
+        text.assign(label);
+        for (char& c : text) if (c >= 'a' && c <= 'z') c = char(c - 'a' + 'A');
+        return text;
+    }
+    if (label == "ENTER") return "\x05";
+    if (label == "SHIFT") return "\x06";
+    if (text.size() > 4) text.resize(4);
+    return text;
+}
 
 MagKeycapImage mag_prompt_keycap(std::string_view label, uint32_t width, uint32_t height) {
     MagKeycapImage image;

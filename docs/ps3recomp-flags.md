@@ -385,7 +385,7 @@ frontend and adapter options to the engine, never in a release. It sets no runti
 the frontend reuses the `PS3RECOMP_VULKAN_INCLUDE_DIR` the Vulkan build already passes.
 With the v1.0 adapter, keyboard and mouse
 players see their bound keys in the game's button prompts (native-controls.md, section 12);
-`MAG_GAME_PROMPTS=0` in the engine's environment keeps the game's PlayStation icons, as text placeholders and as the menu icon pictures the prompts replace through the runtime's texture override hook (section 12.5). That feature
+`MAG_GAME_PROMPTS=0` in the engine's environment keeps the game's PlayStation icons, as text placeholders, as the menu icon pictures the prompts replace through the runtime's texture override hook (section 12.5) and as the shapes the movies draw (section 12.7). That feature
 sets no runtime switch either.
 
 ## Packaged players and launchers
