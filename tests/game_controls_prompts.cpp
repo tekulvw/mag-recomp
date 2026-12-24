@@ -212,6 +212,12 @@ struct Guest {
     std::string string(uint32_t address) const { return reinterpret_cast<const char*>(bytes.data() + address); }
 };
 
+// Where the value record keeps its kind (section 12.1), and the word that is not the kind.
+#if defined(MAG_RETAIL_V212)
+constexpr uint32_t KindWord = 4, OtherWord = 0;
+#else
+constexpr uint32_t KindWord = 0, OtherWord = 4;
+#endif
 constexpr uint32_t Record = 0x2000, Text = 0x3000, Scratch = 0x10000;
 
 void seam() {
@@ -223,7 +229,8 @@ void seam() {
     std::array<double, 32> fpr{};
     const MagGameControlsCpu cpu{gpr, fpr, 0x0053BF44, 1};
     auto deliver = [&](const char* text, uint32_t kind = MagGamePromptStringKind) {
-        guest.put32(Record, kind);
+        guest.put32(Record + OtherWord, 0);
+        guest.put32(Record + KindWord, kind);
         guest.put32(Record + 8, Text);
         guest.put_string(Text, text);
         gpr[3] = Record;
@@ -245,6 +252,7 @@ void seam() {
     // Nothing to change: the record is left alone.
     require(deliver("SORT STATS").first == Text, "no placeholder: untouched");
     require(deliver("[Fire]", 3).first == Text, "not a string result: untouched");
+    require(deliver("[Fire]", MagGamePromptStringKind | 0x40).first == Text, "a string the movie system owns: untouched");
     // A controller player keeps the game's text.
     w.device = InputDevice::Controller;
     require(deliver("[OS_Enter] CLOSE").first == Text, "controller: untouched");

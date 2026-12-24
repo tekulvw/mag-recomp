@@ -60,8 +60,8 @@ std::string mag_game_prompts_picture_key(MagPadButton, std::string_view action, 
 // four).
 std::string mag_game_prompts_compact(std::string label);
 
-// The guest value record at the seam (section 12.1): u32 kind at +0, u32 string address at +8; the
-// kind of a UTF-8 string result.
+// The kind of a plain UTF-8 string in the seam's value record (section 12.1). Any other kind, one
+// with further bits included, is left alone.
 constexpr uint32_t MagGamePromptStringKind = 4;
 // The scratch ring the rewritten texts live in: slots of this size, NUL included.
 constexpr uint32_t MagGamePromptSlotSize = 256, MagGamePromptSlots = 64;

@@ -1,5 +1,6 @@
 #include "mag_game_controls_prompts.h"
 #include "mag_game_controls_catalog.h"
+#include "mag_game_controls_layout.h"
 #include <array>
 #include <atomic>
 #include <cstdio>
@@ -190,8 +191,8 @@ struct MagGamePrompts::State {
         const uint32_t value = uint32_t(cpu.gpr[3]);
         std::array<uint8_t, 12> head{};
         if (!read(value, head.data(), head.size())) return fail("value record unreadable");
-        if (be32(head.data()) != MagGamePromptStringKind) return;  // not a string result
-        const uint32_t pointer = be32(head.data() + 8);
+        if (be32(head.data() + mag_guest::PromptValueKind) != MagGamePromptStringKind) return;  // not a string result
+        const uint32_t pointer = be32(head.data() + mag_guest::PromptValueText);
         const auto original_text = read_string(pointer);
         if (!original_text) return fail("text unreadable");
         if (original_text->find('[') == std::string::npos && !mag_game_prompts_button_text(*original_text)) return;
@@ -207,7 +208,7 @@ struct MagGamePrompts::State {
         if (!write(slot, next->c_str(), next->size() + 1)) return fail("scratch unwritable");
         std::array<uint8_t, 4> swapped{};
         put_be32(swapped.data(), slot);
-        if (!write(value + 8, swapped.data(), swapped.size())) return fail("value record unwritable");
+        if (!write(value + mag_guest::PromptValueText, swapped.data(), swapped.size())) return fail("value record unwritable");
         record = value, original = pointer, written = slot;
         rewritten.fetch_add(1);
     }
@@ -215,9 +216,9 @@ struct MagGamePrompts::State {
         std::lock_guard guard(lock);
         if (!record) return;
         std::array<uint8_t, 4> current{};
-        if (read(record + 8, current.data(), current.size()) && be32(current.data()) == written) {
+        if (read(record + mag_guest::PromptValueText, current.data(), current.size()) && be32(current.data()) == written) {
             put_be32(current.data(), original);
-            if (!write(record + 8, current.data(), current.size())) fail("value record not restored");
+            if (!write(record + mag_guest::PromptValueText, current.data(), current.size())) fail("value record not restored");
         }
         record = 0;
     }

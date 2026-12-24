@@ -60,7 +60,7 @@ constexpr int SprintPitchDamageActor = -1;
 // The UI handler may be registered at most once.
 constexpr bool UiHandlerRegistered = false;
 // Change seats also reads Crouch/prone's keys while seated (2.3, 7.3 step 4): the seat HUD's Change
-// seats prompt is the Triangle picture, which names Crouch's key (12.5), and no prompt text names V here.
+// seats prompt is the Triangle picture, which names Crouch's key (12.5).
 constexpr bool SeatChangeOnStance = true;
 // The mouse drives a weapon seat's stick by its travel, lifted above the press threshold (7.5): a
 // field hospital turret's press threshold dropped every push of a slow mouse sweep, and a fast sweep
@@ -86,6 +86,9 @@ constexpr uint32_t AssistFrictionTarget = 0, AssistAdhesionTarget = 4, AssistSca
 constexpr uint32_t AssistCleanWords[] = {AssistFrictionTarget, AssistAdhesionTarget};
 constexpr uint32_t AssistCleanZeros[] = {0x30, 0x34, 0x38, 0x40, 0x44};
 constexpr uint32_t AssistCleanOnes[] = {AssistScale, 0x0C, 0x10, 0x3C};
+
+// ---- A movie's localized text (3, 12.1): the kind and the text's address in its value record ----
+constexpr uint32_t PromptValueKind = 4, PromptValueText = 8;
 
 // ---- The movie system's shape drawing (3, 12.7) ----
 // A shape: its bounds (left, top, right, bottom in twips, floats) and the address of its path data.

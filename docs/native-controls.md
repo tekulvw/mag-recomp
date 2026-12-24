@@ -509,11 +509,9 @@ Differences in behaviour, all of them fail-closed toward the native path:
   2.12 code). In an APC's gun seat, with an enemy in view, the game asked for no assist and ran no
   assist update, for the mouse or the controller's stick (`trace assist`). Other seats were not checked
   in the game.
-- **Prompt texts stay native.** The prompt text seam is not matched, so it is not installed (3.1): text
-  prompts keep the game's button names. The picture prompts of 12.5 read no guest layout (the
-  renderer recognizes the icon textures), and a 2.12 seat HUD showed them labelled with keys. The
-  driver's Smoke screen has its own picture there (12.5). The pictures the movies draw as shapes have
-  their seam on 2.12 (12.7).
+- **Button prompts.** All three kinds are replaced as on v1.0: localized text (12.1, a value record with
+  its kind in another place), textures (12.5; the driver's Smoke screen has its own there) and the
+  shapes the movies draw (12.7).
 - **Gear tokens.** The player's handler also watches usegear and altusegear (2.3, token aliases), which
   Fire's and Aim's keys press, as the controller's R1 and L1 do.
 - **Change seats on Crouch's keys** while seated (2.3, `SeatChangeOnStance`): the seat HUD's Change
@@ -604,10 +602,11 @@ events, pinned by the SHA-256 of each 2.12 lifted body. Its record `v212_control
 | `AssistCleanupEnter` / `AssistCleanupExit` | `00474954` | entry/exit (the assist update's body after its prologue) |
 | `AssistFrictionYaw`, `AssistFrictionPitch` | `00461CC4`, `00461BFC` | before f1 scales the camera's rate (r3 camera) |
 | `AssistFrictionYaw`, `AssistFrictionPitch` | `00461C64`, `0046178C` | the same for a PlayStation Move controller, new on 2.12 |
+| `PromptText` / `PromptTextDone` | `004D3C78` | before and after the call returning to `004D3CC4`, r3 the value record |
 | `MovieShape` | `008EF09C` | early-result |
 
 Caller return addresses on 2.12: basic yaw `0x00575684`, sprint yaw `0x0059CD44`, sprint pitch
-`0x0059C6CC`. No prompt text seam is installed, and no UI function is pinned.
+`0x0059C6CC`. No UI function is pinned.
 
 ## 4. Runtime lifetime
 
@@ -1646,15 +1645,20 @@ and keep their icons.
 
 ### 12.1 Interface facts
 
-- A movie asks the game for localized text; the game's handler (`0053BEA8`) hands the result to the
-  movie in one call, the one returning to `0053BF44`. Just before that call r3 is the address of a
-  value record in the handler's frame: u32 kind at `+0` (4: a UTF-8 string), u32 address of the
-  NUL-terminated text at `+8`. The movie copies the text during the call.
+- A movie asks the game for localized text (`Cmd_GetLocalizedString`). The game's handler (`0053BEA8`;
+  on 2.12 `004D3C78`) hands the result to the movie in one call, the one returning to `0053BF44` (2.12
+  `004D3CC4`), whichever way the text was found. Just before that call r3 is the address of a value
+  record in the handler's frame: a u32 kind (at `+0`; on 2.12 at `+4`, after a word that is zero) and at
+  `+8` the u32 address of the NUL-terminated text. Kind 4 is a plain UTF-8 string; with a further bit
+  set the movie system owns the string, and the record is left alone. The movie copies the text during
+  the call.
 - A placeholder is `[`, 1 to 32 characters from `A-Z`, `a-z`, `0-9` and `_`, then `]`. Its name's
   token is the CRC-32 of the lower-cased name: the action tokens of section 2.3
   (`mag_game_controls_prompt_action`).
 - The movie turns every placeholder left in the text into an icon by asking the game which pad
-  button the named action uses.
+  button the named action uses, under the active controller layout. A key written in its place is text:
+  `(E)` in the sentence's own font, size and colour, not a drawn key. A placeholder without a key stays,
+  and becomes the game's picture or, if 12.5 knows that one, a drawn key.
 
 ### 12.2 Which device the prompts are for
 
