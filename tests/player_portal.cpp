@@ -780,22 +780,27 @@ static void sign_in_attempts(const fs::path &scratch) {
     const auto always = [&](Attempt a, bool known = true) { return why({a, a, a}, known); };
     CHECK(always({4, 1, 0}) == Why::Unreachable);     // connection refused: nothing listens there
     CHECK(always({1, 1, 0}) == Why::Unreachable);     // the attempt failed (no route, network off)
-    CHECK(always({8, 1, 0}) == Why::Unreachable);     // the network went away while connecting
+    CHECK(always({8, 0, 0}) == Why::Unreachable);     // no network: only a lost link gives this code
+    CHECK(always({8, 1, 300}) == Why::Unreachable && always({8, 0, 0}, false) == Why::Unreachable);
+    CHECK(why({{8, 0, 0}, {4, 1, 0}, {1, 1, 0}}) == Why::Unreachable);  // offline, however it shows
     CHECK(always({2, 1, 0}) == Why::Unreachable);     // no answer in time
     CHECK(always({4, 1, 300}) == Why::Unclear);       // the server closed the connection half-way
     CHECK(always({2, 1, 300}) == Why::Unclear);       // it answered the greeting, then nothing
     CHECK(always({12, 1, 300}) == Why::Refused);      // it said no: no ticket, expired, another server's
     // No connection was tried: nothing is known about the game server.
-    CHECK(always({1, 0, 0}) == Why::Unclear);         // its name was not found, or a ticket request still waited
+    // Code 1 with neither a lookup nor a connection is a ticket request that still waited. A failed
+    // name lookup would look the same; the launch does that lookup before the game starts.
+    CHECK(always({1, 0, 0}) == Why::Unclear);
     CHECK(always({2, 0, 0}) == Why::Unclear);         // no ticket in time
     CHECK(always({4, 0, 0}) == Why::Unclear);
-    CHECK(always({8, 0, 0}) == Why::Unclear);         // no network at all
     CHECK(always({10, 0, 0}) == Why::Unclear);        // the ticket request failed
     CHECK(always({14, 1, 300}) == Why::Unclear);      // an answer the launcher did not understand
-    for (unsigned error : {1u, 2u, 4u, 8u, 10u}) CHECK(always({error, 1, 300}, false) == Why::Unclear);  // no socket counters
+    for (unsigned error : {1u, 2u, 4u, 10u}) CHECK(always({error, 1, 300}, false) == Why::Unclear);  // no socket counters
     CHECK(always({12, 0, 0}, false) == Why::Refused);
     CHECK(why({{12, 1, 300}, {4, 1, 0}, {4, 1, 0}}) == Why::Unclear);  // refused, then the server went down
     CHECK(why({{4, 1, 0}, {4, 1, 0}, {12, 1, 300}}) == Why::Unclear);  // the server came back, and refused
+    CHECK(why({{12, 1, 300}, {8, 0, 0}, {8, 0, 0}}) == Why::Unclear);  // refused, then offline
+    CHECK(why({{8, 0, 0}, {8, 0, 0}, {12, 1, 300}}) == Why::Unclear);  // offline, then refused
     CHECK(why({{2, 0, 0}, {1, 0, 0}, {4, 1, 0}}) == Why::Unclear);     // the ticket never came, then no server
     CHECK(why({{4, 1, 300}, {4, 1, 0}, {4, 1, 0}}) == Why::Unclear);   // the server went down while signing in
     {
@@ -815,12 +820,16 @@ static void sign_in_attempts(const fs::path &scratch) {
         CHECK(down.rfind("MAG couldn't reach the game server play.example.org (3 tries, error 00000004)", 0) == 0);
         CHECK(down.find("Check your internet connection, or the server may be down.") != std::string::npos);
         CHECK(down.find("account") == std::string::npos && down.find("refused") == std::string::npos);
+        const std::string offline = notice({{8, 0, 0}, {8, 0, 0}, {8, 0, 0}}, server, ticket);
+        CHECK(offline.rfind("MAG couldn't reach the game server play.example.org (3 tries, error 00000008)", 0) == 0);
+        CHECK(offline.find("account") == std::string::npos);
         // Mixed causes and lost connections: both advices, and every code with its own count.
         const struct { std::vector<Attempt> attempts; const char *what; } both[] = {
             {{{4, 1, 300}, {4, 1, 300}, {4, 1, 300}}, "(3 tries, error 00000004)"},
             {{{12, 1, 300}, {4, 1, 0}, {4, 1, 0}}, "(3 tries, error 0000000C once, 00000004 twice)"},
             {{{4, 1, 0}, {4, 1, 0}, {12, 1, 300}}, "(3 tries, error 00000004 twice, 0000000C once)"},
             {{{4, 1, 0}, {12, 1, 300}, {4, 1, 0}}, "(3 tries, error 00000004 twice, 0000000C once)"},
+            {{{12, 1, 300}, {8, 0, 0}, {8, 0, 0}}, "(3 tries, error 0000000C once, 00000008 twice)"},
             {{{1, 0, 0}, {1, 0, 0}, {1, 0, 0}}, "(3 tries, error 00000001)"},
         };
         for (const auto &c : both) {

@@ -127,20 +127,22 @@ inline unsigned sign_in_attempt_limit(const char *value) {
     return limit > 1000 ? default_sign_in_attempts : unsigned(limit);
 }
 // The launcher's error codes (the same in v1.0 and 2.12) that say something about the cause:
-//   1  no connection could be started (the server's name was not found), the attempt failed, or a
-//      ticket request was still waiting for its answer when the next sign-in asked for another;
+//   1  no connection could be started, the attempt failed, or a ticket request was still waiting
+//      for its answer when the next sign-in asked for another;
 //   2  a step took too long: the ticket, the connection or the server's answer;
 //   4  the connection is gone: refused, or closed by the server at any point;
-//   8  the network cable (the host's network) is disconnected;
+//   8  the network went away; only the system's report of a lost link gives it;
 //   10 the ticket request failed;
 //   12 the server answered the sign-in with "no".
 // Only 12 is a refusal. A server that is down and one that drops the connection share 1, 2 and 4,
 // and a ticket that never came shares 1 and 2 with both, so two things tell them apart: whether a
 // connection was tried in that attempt at all, and whether the server sent anything (every server
-// that is up answers the greeting before it looks at the account).
+// that is up answers the greeting before it looks at the account). Code 8 needs neither. A server
+// name that is not found is no case here: the launch looks it up before the game starts and gives
+// the game the address, so a computer that is offline fails in a connection it did try.
 enum class SignInFailure {
     Refused,      // the server said no, every time
-    Unreachable,  // every attempt tried a connection and got not a single byte back
+    Unreachable,  // every attempt lost the network, or tried a connection and got not a byte back
     Unclear,      // anything else: mixed causes, a connection lost half-way, none tried, or no counters
 };
 // The process's TCP traffic so far (mag_session_network_tcp in mag_session_monitor.h). Only the
@@ -165,7 +167,7 @@ public:
         }
         const bool unanswered = traffic.known && traffic.connects != before.connects && traffic.received == before.received;
         if (error == 12) ++refused_;
-        else if (unanswered && (error == 1 || error == 2 || error == 4 || error == 8)) ++unreachable_;
+        else if (error == 8 || (unanswered && (error == 1 || error == 2 || error == 4))) ++unreachable_;
         ++failed_;
         for (auto &[code, times] : errors_)
             if (code == error) { ++times; return limit_ && failed_ >= limit_; }

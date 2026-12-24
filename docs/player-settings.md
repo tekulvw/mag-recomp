@@ -54,12 +54,14 @@ The note says what is known (`src/player_sign_in_refusal.h`). The launcher's err
 | What happened | Error code | Note |
 | --- | --- | --- |
 | The server answered the sign-in with "no": no ticket where one is needed, a ticket that has expired or is for another server, an account already signed in | `0000000C` | "The game server refused MAG's sign-in …": link an account; with a ticket, the portal's reason (unlinked, banned) or "refused by the game server" |
-| A connection was tried and could not be made | `00000001` | "MAG couldn't reach the game server *address* …": check the internet connection, or the server may be down |
+| A connection was tried and could not be made, as when the computer is offline | `00000001` | "MAG couldn't reach the game server *address* …": check the internet connection, or the server may be down |
 | Nothing listens there (connection refused), or the connection closed before the server sent anything | `00000004` | the same |
 | No answer in time | `00000002` | the same |
-| The network went away while connecting | `00000008` | the same |
-| No connection was tried: the server's name was not found, no network, or no ticket (a failed request is `0000000A`; one still waiting for its answer ends in `00000001` or `00000002`) | any other than `0000000C` | "MAG couldn't finish signing in to the game server *address* …": both the connection and the account advice |
+| The system reported a lost network link (nothing else gives this code) | `00000008` | the same, whatever the counters say |
+| No connection was tried: no ticket (a failed request is `0000000A`; one still waiting for its answer ends in `00000001` or `00000002`) | any other than `0000000C` | "MAG couldn't finish signing in to the game server *address* …": both the connection and the account advice |
 | The server sent something, then closed the connection or went quiet; or the socket counters are off (`MAG_SESSION_NETWORK=0`) | any other than `0000000C` | the same |
+
+A server name that is not found is not in the table: the launch looks the name up before the game starts, says "The server hostname could not be resolved" if that fails, and gives the game the address.
 
 The note names a refusal, or an unreachable server, only when every failure counted was one. Mixed causes, such as one refusal and then a server that is down, get the note with both advices. When the failures ended in different codes, the note counts each on its own: "3 tries, error 0000000C once, 00000004 twice". With a linked account the ticket refill asks the portal first in every case, so an unlinked or banned account still gets the portal's reason. The address is the game server setting (`MAG_SERVER_ADDRESS`, which the launch sets for the game).
 
