@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.20.0](https://github.com/tekulvw/mag-recomp/compare/v0.19.0...v0.20.0) (2026-12-24)
+
+
+### Features
+
+* **installer:** warn when an add-on pack PKG holds damaged files ([#576](https://github.com/tekulvw/mag-recomp/issues/576)) ([9efaf20](https://github.com/tekulvw/mag-recomp/commit/9efaf20fa2c3a5d3c21d6c22a41664c0d805c62e))
+* **v212:** parse Escalation rows in the pool census ([#574](https://github.com/tekulvw/mag-recomp/issues/574)) ([a6fa3a2](https://github.com/tekulvw/mag-recomp/commit/a6fa3a2deeac32498a675b3fc3a4211c5004124c))
+* **v212:** parse Interdiction rows in the pool census ([#573](https://github.com/tekulvw/mag-recomp/issues/573)) ([2037129](https://github.com/tekulvw/mag-recomp/commit/20371294d471764ba2f92028ca912a8b020954c5))
+* **v212:** report a level that loads without its ground ([#575](https://github.com/tekulvw/mag-recomp/issues/575)) ([e606770](https://github.com/tekulvw/mag-recomp/commit/e6067708a6c09ef58ebe920563b01093e81586f2))
+
+
+### Bug Fixes
+
+* **controls:** let the keyboard continue from the 2.12 round results ([#579](https://github.com/tekulvw/mag-recomp/issues/579)) ([446c69b](https://github.com/tekulvw/mag-recomp/commit/446c69b8b601d467199b38f38870c9ca5fd51bbc))
+* **controls:** make aim assist follow the device in use, also on 2.12 ([#581](https://github.com/tekulvw/mag-recomp/issues/581)) ([5b88b9b](https://github.com/tekulvw/mag-recomp/commit/5b88b9b69bd91291cb1758eb5998e201f277c5ef))
+* **controls:** show the bound smoke key in the 2.12 driver's seat ([#580](https://github.com/tekulvw/mag-recomp/issues/580)) ([3ae86a8](https://github.com/tekulvw/mag-recomp/commit/3ae86a8ca2e3e50e16ff76697b91d5c646655e79))
+* **v212:** call a map's files damaged when their size is wrong ([#578](https://github.com/tekulvw/mag-recomp/issues/578)) ([1e3e8bf](https://github.com/tekulvw/mag-recomp/commit/1e3e8bfe2c10189d1100447a0ff02ac56c89fa03))
+* **v212:** read objective triggers only from the objective's own array ([#571](https://github.com/tekulvw/mag-recomp/issues/571)) ([bf09d3b](https://github.com/tekulvw/mag-recomp/commit/bf09d3b14e2ab9504f7c235d2762dedbb5653bd0))
+* **v212:** say why a level's ground is missing instead of blaming its files ([#577](https://github.com/tekulvw/mag-recomp/issues/577)) ([071d052](https://github.com/tekulvw/mag-recomp/commit/071d052a894c7c6a53b410496b1b82e313585492))
+
 ## [0.19.0](https://github.com/tekulvw/mag-recomp/compare/v0.18.1...v0.19.0) (2026-12-17)
 
 
