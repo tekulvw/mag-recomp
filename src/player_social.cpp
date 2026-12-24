@@ -113,7 +113,7 @@ struct Reader {
                     if (at >= s.size() || s[at++] != ':') return false;
                     Json member;
                     if (!value(member)) return false;
-                    out.members.emplace_back(std::move(key), std::move(member));
+                    out.members.push_back({std::move(key), std::move(member)});
                 } else {
                     Json item;
                     if (!value(item)) return false;

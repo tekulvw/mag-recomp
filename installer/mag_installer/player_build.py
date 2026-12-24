@@ -707,7 +707,7 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
     # The OS vendor owns the compiler/SDK installation; settle it before downloads.
     from .managed_tools import bootstrap, ensure_apple_sdk, ensure_windows_build_tools
     from .native_build import install as build_native, _verify_identities, check_windows_location
-    from .native_package import package
+    from .native_package import PackagingToolError, package
     if windows:
         check_windows_location(output, WINDOWS_BUILD_RESERVE)
     reused = {'tools': 0.0, 'lift': 0.0, 'compile': 0.0}
@@ -861,7 +861,10 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
             # The MAG folder is assembled in the build folder and moved into place when complete.
             stage = build / 'package'
             private_directory(stage)
-            package(config, native_output / 'workspace', stage / name, token=token, events=progress)
+            try:
+                package(config, native_output / 'workspace', stage / name, token=token, events=progress)
+            except PackagingToolError as exc:
+                raise InstallerError(_packaging_failure(exc, native_output / 'logs')) from exc
             token.check()
             if cache_store:
                 saved = sum(reused.values())
@@ -917,6 +920,19 @@ def install(root, source, output, cache, token=None, events=None, retry=False, j
             except OSError:
                 pass  # Preserve the original build/cancellation error.
             raise
+
+
+def _packaging_failure(error, logs):
+    """The player's message for a failed packaging tool, whose whole output goes to package.log."""
+    log = logs / 'package.log'
+    try:
+        logs.mkdir(parents=True, exist_ok=True)
+        log.write_text(error.output, encoding='utf-8')
+        where = f' The full output is in {log}.'
+    except OSError:
+        where = ''
+    return ('MAG was compiled, but putting the app together failed. This is a problem in MAG or its '
+            f'build tools, not in your game files.{where}\n{error}')
 
 
 def _remember(cache, source, output, host, inputs, binding, app, stages, started, peak, token, events):

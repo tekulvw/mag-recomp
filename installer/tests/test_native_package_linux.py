@@ -10,7 +10,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from mag_installer.native_package import package
+from mag_installer.native_package import copy_update_sources, package
 from mag_installer.model import InstallerError
 import test_native_package as fixtures
 
@@ -19,6 +19,8 @@ REPOSITORY = Path(__file__).resolve().parents[2]
 
 
 class LinuxPackageTests(unittest.TestCase):
+    UPDATES = {'repository': 'tekulvw/mag-recomp', 'api': 'https://api.github.com', 'keys': ['RWQ' + 'A' * 53]}
+
     def test_logs_folder_for_the_debug_page(self):
         # MAG Settings' Debug page opens this MAG folder's logs, which the supervisor names.
         from mag_installer.native_package_linux import _SUPERVISOR
@@ -57,6 +59,41 @@ class LinuxPackageTests(unittest.TestCase):
             self.assertFalse((app/'.supervisor-build').exists())
             with self.assertRaises(InstallerError):
                 package({'host':'linux-x86_64'},workspace,app)
+
+    def test_supervisor_command_is_the_players(self):
+        # The compiler Build MAG gives a player's configuration, also when a config names none.
+        from mag_installer.managed_tools import LINUX_COMPILERS
+        for config in ({}, {'linux_toolchain': LINUX_COMPILERS}):
+            with self.subTest(config=config), tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp).resolve(); workspace=self.fixture(root/'build'); folder=root/'MAG'; folder.mkdir()
+                commands=[]
+                def tool(argv, token):
+                    if '-o' in argv:
+                        commands.append(argv); Path(argv[argv.index('-o')+1]).write_bytes(b'built')
+                    return ''
+                with patch('mag_installer.native_package._run_tool',side_effect=tool):
+                    package({'host':'linux-x86_64','updates':self.UPDATES,**config},workspace,folder/'MAG')
+                self.assertEqual({argv[0] for argv in commands[:-1]},{'/usr/bin/clang'})
+                self.assertEqual(commands[-1][:3],['/usr/bin/clang++','-std=c++20','-O2'])
+
+    @unittest.skipUnless(sys.platform=='linux','requires Linux and OpenSSL development headers')
+    def test_supervisor_compiles_with_the_players_compiler(self):
+        # clang with libstdc++ is stricter than g++ and than C++17 (2026-12: a std::pair of an incomplete
+        # type), so this compiles for real what a player's Build MAG does. Without clang it fails, not skips.
+        from mag_installer import native_package_linux
+        import test_native_package_v212 as v212
+        for target in ('retail-v1.0', v212.TARGET):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp).resolve(); folder=root/'MAG'; folder.mkdir()
+                config={'host':'linux-x86_64','updates':self.UPDATES}
+                if target==v212.TARGET:
+                    workspace=v212.fixture(root)[0]; config['retail_target']=target
+                    copy_update_sources(REPOSITORY,workspace/'src')
+                else:
+                    workspace=self.fixture(root/'build')
+                with patch.object(native_package_linux,'_copy_dependencies',return_value=[]):
+                    app=package(config,workspace,folder/'MAG')
+                self.assertEqual((app/'MAG').read_bytes()[:4],b'\x7fELF')
 
     def test_dynamic_ffmpeg_roots_use_sonames_and_copy_transitive_dependencies(self):
         from mag_installer.native_package_linux import _copy_dependencies
