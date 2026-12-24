@@ -225,6 +225,11 @@ std::filesystem::path sign_in_notice_path(const std::filesystem::path &ticket_fi
 bool take_sign_in_notice(const std::filesystem::path &ticket_file, std::string &text);
 // The same for a problem the game found with its own files (leave_game_notice), beside the ticket.
 bool take_game_notice(const std::filesystem::path &ticket_file, std::string &text);
+// Remove a ticket MAG fetched into `ticket_file` and left waiting (it can stay valid for hours), with
+// what a crash can leave beside it: the copy the game had claimed and a half-written replacement.
+// A file the player's own ticket_file setting names is never touched. Supervisors call this at each
+// start, for a session that ended without its cleanup; a TicketRefill removes its own at its end.
+void remove_waiting_ticket(const std::filesystem::path &ticket_file, const std::filesystem::path &own_ticket_file = {});
 class TicketRefill {
 public:
     using Fetch = std::function<LaunchTicket()>;              // writes a fresh ticket into the file
@@ -232,7 +237,7 @@ public:
     using Clock = std::function<long long()>;                 // seconds since the epoch
     TicketRefill(std::filesystem::path file, long long expires_at, Fetch fetch, Report report = {},
                  RefillPolicy policy = {}, Clock clock = {});
-    ~TicketRefill();  // stops the thread and waits for it
+    ~TicketRefill();  // stops the thread, waits for it and removes the waiting ticket
     TicketRefill(const TicketRefill &) = delete;
     TicketRefill &operator=(const TicketRefill &) = delete;
     unsigned fetches() const;  // tickets fetched since it started

@@ -77,6 +77,7 @@ static void fail(const wchar_t *message, const wchar_t *detail) {
     wchar_t text[4096];
     swprintf(text, 4096, L"MAG could not start: %ls%ls%ls\n", message, detail ? L": " : L"", detail ? detail : L"");
     if (g_verify) { write_standard(STD_ERROR_HANDLE, text); ExitProcess(1); }
+    mag_portal_stop();  /* ExitProcess runs no destructors: remove the waiting ticket here */
     /* The session's report (player_reports_win32.h) is decided before the message waits for the player. */
     mag_reports_end(text);
     wchar_t path[MAX_PATH + 32];
@@ -452,6 +453,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
       join(stale, player_root, L"needs-player-name"); DeleteFileW(stale);
       join(stale, player_root, L"needs-account-link"); DeleteFileW(stale); }
     if (!settings_file(settings, 1)) fail(L"Cannot find your application data folder (APPDATA)", NULL);
+    wchar_t ticket[MAX_PATH]; join(ticket, player_root, L"portal-ticket.bin");
+    mag_portal_clean_start(settings, ticket);  /* a ticket that a crash left waiting */
 
 #ifdef MAG_UPDATE_CONFIG
     wchar_t update_cache[MAX_PATH], update_request[MAX_PATH], localdata[MAX_PATH];
@@ -529,7 +532,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
         if (chosen == 3) { mag_reports_end(NULL); return 0; }  /* Cancel: the player chose not to play */
         if (chosen) notice(logs, L"The settings window could not open; starting with the saved settings.", 0, MB_ICONWARNING);
     }
-    wchar_t ticket[MAX_PATH]; join(ticket, player_root, L"portal-ticket.bin");
     wchar_t sign_in[1024];
     mag_portal_take_notice(ticket, sign_in, 1024);  /* an earlier launch's note is done */
     mag_portal_take_game_notice(ticket, sign_in, 1024);

@@ -280,6 +280,14 @@ extern "C" int mag_portal_unlink(const wchar_t *settings_file, wchar_t *message,
 // The phase's single-use ticket file, kept filled while the game runs (player_portal.h).
 static std::unique_ptr<TicketRefill> ticket_refill;
 
+extern "C" void mag_portal_clean_start(const wchar_t *settings_file, const wchar_t *ticket_file) {
+    mag::PortableSettings settings;
+    if (!launch_settings(settings_file, nullptr, settings)) return;  // it may name the file as the player's own
+    remove_waiting_ticket(fs::path(ticket_file), fs::path(std::u8string(settings.ticket_file.begin(), settings.ticket_file.end())));
+}
+
+extern "C" void mag_portal_stop(void) { ticket_refill.reset(); }
+
 extern "C" int mag_portal_take_notice(const wchar_t *ticket_file, wchar_t *message, int capacity) {
     ticket_refill.reset();
     copy_out("", message, capacity);

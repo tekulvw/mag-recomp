@@ -661,6 +661,29 @@ bool take_game_notice(const fs::path &ticket_file, std::string &text) {
     return take_note(game_notice_path(ticket_file.parent_path()), text);
 }
 
+void remove_waiting_ticket(const fs::path &ticket_file, const fs::path &own_ticket_file) try {
+    std::error_code code;
+    std::vector<fs::path> found;
+    const auto name = ticket_file.filename().native();  // native: a stranger's file name need not convert
+    for (auto it = fs::directory_iterator(ticket_file.parent_path(), code); !code && it != fs::directory_iterator(); it.increment(code)) {
+        const auto other = it->path().filename().native();
+        if (other.rfind(name, 0) != 0) continue;
+        // The runtime's claimed copy, and write_private_file's temporary names.
+        const auto rest = other.substr(name.size());
+        const bool temporary = rest.size() == 7 && rest[0] == '.' && std::all_of(rest.begin() + 1, rest.end(), [](auto c) {
+            return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+        });
+        if (rest.empty() || temporary || rest == fs::path(".claimed").native() || rest == fs::path(".new").native())
+            found.push_back(it->path());
+    }
+    for (const fs::path &path : found) {
+        std::error_code ignored;
+        if (!own_ticket_file.empty() && (path.lexically_normal() == own_ticket_file.lexically_normal() ||
+                                         fs::equivalent(path, own_ticket_file, ignored))) continue;
+        if (!fs::is_directory(fs::symlink_status(path, ignored))) fs::remove(path, ignored);
+    }
+} catch (const std::exception &) {}  // best effort: the next start tries again
+
 struct TicketRefill::State {
     fs::path file;
     long long expires_at;
@@ -801,6 +824,7 @@ TicketRefill::~TicketRefill() {
     }
     state_->wake.notify_all();
     if (state_->worker.joinable()) state_->worker.join();
+    remove_waiting_ticket(state_->file);
 }
 
 unsigned TicketRefill::fetches() const { return state_->fetched; }
