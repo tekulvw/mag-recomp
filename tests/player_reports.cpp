@@ -42,12 +42,13 @@ struct FakeTransport : mag::portal::Transport {
     void add(int status, int retry_after = -1) { Response r{status, "{}", ""}; r.retry_after = retry_after; replies.push_back(r); }
 };
 
+// `over_50` frames took 60 ms, the rest 16.5 ms.
 static std::string summary(const char *role, long long frames, double seconds, long long over_50, long long over_250,
                            const std::string &audio = "{\"available\": false}") {
-    return std::string("{\"schema_version\": 1, \"role\": \"") + role + "\", \"state\": \"ended\", \"frames\": {\"count\": " +
+    return std::string("{\"schema_version\": 2, \"role\": \"") + role + "\", \"state\": \"ended\", \"frames\": {\"count\": " +
            std::to_string(frames) + ", \"seconds\": " + std::to_string(seconds) + ", \"slow\": {\"over_33ms\": " + std::to_string(over_50) +
            ", \"over_50ms\": " + std::to_string(over_50) + ", \"over_100ms\": 0, \"over_250ms\": " + std::to_string(over_250) +
-           "}, \"histogram_ms\": [[16.5, " + std::to_string(frames) + "]]}, \"minutes\": [], \"hitches\": [], \"audio\": " + audio + "}\n";
+           "}, \"histogram_ms\": [[16.5, " + std::to_string(frames - over_50) + "], [60.0, " + std::to_string(over_50) + "]]}, \"minutes\": [], \"hitches\": [], \"audio\": " + audio + "}\n";
 }
 
 // A launch folder like the supervisors make, with logs that mention secrets and home folders.
@@ -74,7 +75,7 @@ static Session launch(const fs::path &root, const std::string &settings_text = "
                                      "escaped C:\\\\Users\\\\Synthetic.Player\\\\MAG and c:/users/synthetic.player/MAG\n" +
                                      "other " + homes + "/someone/x and C:\\Users\\Public\\ok\n" + token + "\n");
     write(s.logs / "supervisor.log", "2026-11-23T00:00:00Z started\n");
-    write(s.logs / "session-engine.json", summary("engine", 36000, 600, 3000, 2));
+    write(s.logs / "session-engine.json", summary("engine", 36000, 600, 3600, 2));
     return s;
 }
 
@@ -111,13 +112,26 @@ static void redaction() {
 static void decisions(const fs::path &root) {
     std::vector<std::string> reasons;
     Json j;
-    CHECK(parse_json(summary("engine", 36000, 600, 3000, 2), j));
-    CHECK(judge_summary(j, reasons) == Trigger::SlowFrames);  // 8.3% over 50 ms
+    CHECK(parse_json(summary("engine", 36000, 600, 3600, 2), j));
+    CHECK(judge_summary(j, reasons) == Trigger::SlowFrames);  // 10% of 60 ms
     reasons.clear();
     CHECK(parse_json(summary("engine", 36000, 600, 100, 2), j));
     CHECK(judge_summary(j, reasons) == Trigger::None);
     CHECK(parse_json(summary("engine", 36000, 600, 100, long_frame_count), j));
     CHECK(judge_summary(j, reasons) == Trigger::SlowFrames);
+    reasons.clear();
+    // The share is over 9%, of frames of 60 ms or more: 10% of 50 to 58 ms was under 5% when a
+    // repeat split them, and makes no report now either.
+    CHECK(parse_json(summary("engine", 36000, 600, 3240, 2), j));
+    CHECK(judge_summary(j, reasons) == Trigger::None);
+    std::string shorter = summary("engine", 36000, 600, 3600, 2);
+    shorter.replace(shorter.find("[60.0,"), 6, "[58.0,");
+    CHECK(parse_json(shorter, j));
+    CHECK(judge_summary(j, reasons) == Trigger::None);
+    // 120 s at 16 new frames a second (30 presents, when repeats counted) is enough to judge.
+    CHECK(parse_json(summary("engine", 1920, 120, 192, 2), j));
+    CHECK(judge_summary(j, reasons) == Trigger::SlowFrames);
+    CHECK(reasons.back() == "engine: 10.0% of frames took 60 ms or more");
     reasons.clear();
     CHECK(parse_json(summary("engine", 1000, 30, 900, 100), j));  // too short to judge
     CHECK(judge_summary(j, reasons) == Trigger::None);
@@ -213,7 +227,7 @@ static void network_reports(const fs::path &root) {
     // Slow frames come before network gaps, which come before audio; the reasons name them all.
     Session s = launch(root / "network");
     s.launcher_exit = 90; s.engine_exit = 0;
-    write(s.logs / "session-engine.json", with_timeline(summary("engine", 36000, 600, 3000, 2), "menu", gap(3000, "network")));
+    write(s.logs / "session-engine.json", with_timeline(summary("engine", 36000, 600, 3600, 2), "menu", gap(3000, "network")));
     Decision d = decide(s);
     CHECK(d.trigger == Trigger::SlowFrames && d.reasons.size() == 2);
     const std::string bad_audio = "{\"available\": true, \"underruns\": 41, \"device_errors\": 0, \"clock_seconds\": 600, \"drift_ms\": 1.0}";
@@ -236,7 +250,7 @@ static void network_reports(const fs::path &root) {
     }
     Finished f = finish_session(s);
     CHECK(f.trigger == Trigger::None && f.line.find("daily limit for network") != std::string::npos);
-    write(s.logs / "session-engine.json", summary("engine", 36000, 600, 3000, 2));
+    write(s.logs / "session-engine.json", summary("engine", 36000, 600, 3600, 2));
     CHECK(finish_session(s).trigger == Trigger::SlowFrames);  // the performance limit is separate
 }
 
@@ -276,7 +290,7 @@ static void drop_freeze_and_loading_reports(const fs::path &root) {
     CHECK(judge(with(calm, drops(drop("menu", 400, 60, 120, 20))), reasons) == Trigger::None);
     CHECK(judge(with(calm, drops("")), reasons) == Trigger::None);
     // The existing triggers stay: frames over 50 ms and the drop are both named.
-    CHECK(judge(with(summary("engine", 36000, 600, 3000, 0), drops(drop("match", 512, 41, 98, 34))), reasons) == Trigger::SlowFrames);
+    CHECK(judge(with(summary("engine", 36000, 600, 3600, 0), drops(drop("match", 512, 41, 98, 34))), reasons) == Trigger::SlowFrames);
     CHECK(reasons.size() == 2);
 
     // Frames of 250 ms or more count outside loading only (the summary's frames.loading).
@@ -335,7 +349,7 @@ static void drop_freeze_and_loading_reports(const fs::path &root) {
                                                "(load_failed, status 0x00000010): /dev_hdd0/levels/mag_synthetic_final.psarc");
     CHECK(judge(with(calm, problem + ", \"ready_s\": 765.0}]"), reasons) == Trigger::LaunchError);
     CHECK(reasons[0].find("0x00000010); it was ready 65 s later: /dev_hdd0") != std::string::npos);
-    CHECK(judge(with(summary("engine", 36000, 600, 3000, 2), level), reasons) == Trigger::LaunchError);
+    CHECK(judge(with(summary("engine", 36000, 600, 3600, 2), level), reasons) == Trigger::LaunchError);
     CHECK(reasons.size() == 2 && reasons[0].find("mag_synthetic_final") != std::string::npos);
     // Only a file the check found wrong is called damaged, with both sizes.
     CHECK(judge(with(calm, problem + ", \"archive_bytes\": 321, \"archive_expected_bytes\": 654321, \"file_damaged\": true}]"), reasons) ==
@@ -347,7 +361,7 @@ static void drop_freeze_and_loading_reports(const fs::path &root) {
     {
         Session stuck = launch(root / "level");
         stuck.launcher_exit = 90; stuck.engine_exit = 0;
-        write(stuck.logs / "session-engine.json", with(summary("engine", 36000, 600, 3000, 2), level));
+        write(stuck.logs / "session-engine.json", with(summary("engine", 36000, 600, 3600, 2), level));
         CHECK(decide(stuck).trigger == Trigger::LaunchError);
     }
 
@@ -768,7 +782,7 @@ static void samples(const fs::path &root) {
     Decision d = decide(s);
     CHECK(d.trigger == Trigger::Sample && d.reasons.size() == 1 && d.reasons[0].find("sample") != std::string::npos);
     // A real trigger wins, and so does the player's own request.
-    write(s.logs / "session-engine.json", summary("engine", 36000, 600, 3000, 2));
+    write(s.logs / "session-engine.json", summary("engine", 36000, 600, 3600, 2));
     CHECK(decide(s).trigger == Trigger::SlowFrames);
     write(s.logs / "session-engine.json", summary("engine", 36000, 600, 10, 0));
     write(s.logs / "report-requested", "{\"requested_at\":1}\n");

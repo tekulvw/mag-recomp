@@ -26,9 +26,14 @@ namespace fs = std::filesystem;
 // ---- Thresholds (named here, documented in docs/player-settings.md) ----
 // A session must have run this long, with this many frames, before its frame pacing is judged.
 inline constexpr double judge_min_seconds = 120;
-inline constexpr uint64_t judge_min_frames = 3600;
-// Slow frames: more than this share of frames took 50 ms or more...
-inline constexpr double slow_frame_share = 0.05;
+// The frame thresholds here are for summaries that count each guest frame once (the session
+// summary's schema_version 2). They were set on schema 1, which counted repeated presents too, and
+// were converted so that the same play makes a report (docs/player-settings.md, "Counting frames").
+inline constexpr uint64_t judge_min_frames = 1900;  // 3,600 presents
+// Slow frames: more than this share of frames took this long or more (a whole bucket edge of the
+// summary's histogram). It was 5% of presents at 50 ms: a repeat doubled the count and took up to
+// 16 ms off the slow frame before it...
+inline constexpr double slow_frame_share = 0.09, slow_frame_ms = 60;
 // ...or at least this many frames took 250 ms or more outside loading: the summary's
 // frames.loading counts the boot (the first minute) and loading screens, which are left out.
 inline constexpr uint64_t long_frame_count = 30;

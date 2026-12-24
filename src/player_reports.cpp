@@ -534,9 +534,13 @@ Trigger judge_summary(const Json &summary, std::vector<std::string> &reasons) {
     Trigger result = Trigger::None;
     const double frames = field(summary, {"frames", "count"}), seconds = field(summary, {"frames", "seconds"});
     if (frames >= double(judge_min_frames) && seconds >= judge_min_seconds) {
-        const double over_50 = field(summary, {"frames", "slow", "over_50ms"}), over_250 = field(summary, {"frames", "slow", "over_250ms"});
-        if (over_50 / frames > slow_frame_share) {
-            reasons.push_back(role + ": " + percent(over_50 / frames) + " of frames took 50 ms or more");
+        const double over_250 = field(summary, {"frames", "slow", "over_250ms"});
+        double slow = 0;  // from the histogram: [bucket low edge in ms, count]
+        if (const Json *histogram = summary.get("frames")->get("histogram_ms"); histogram && histogram->kind == Json::Kind::Array)
+            for (const Json &bucket : histogram->items)
+                if (bucket.items.size() == 2 && bucket.items[0].number() >= slow_frame_ms) slow += bucket.items[1].number();
+        if (slow / frames > slow_frame_share) {
+            reasons.push_back(role + ": " + percent(slow / frames) + " of frames took " + std::to_string((int)slow_frame_ms) + " ms or more");
             result = Trigger::SlowFrames;
         }
         // Loading (the boot and loading screens) is left out; older summaries have no count of it.

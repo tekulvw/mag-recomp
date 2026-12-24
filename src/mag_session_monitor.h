@@ -1,17 +1,17 @@
 #pragma once
 /* The session performance monitor.
  *
- * Always on and cheap: the frame clock calls mag_session_frame_presented() once per presented guest
- * frame, which reads the clock and bumps a few relaxed atomics (a bucket of a fixed frame-time
- * histogram, the slow-frame counters, and, for a frame of 50 ms or more, a short locked record of
- * the hitch). Nothing is logged per frame. A background thread turns the counters into a compact
+ * Always on and cheap: the frame clock calls mag_session_frame_presented() once per present of a
+ * guest frame, which for a new one reads the clock and bumps a few relaxed atomics (a bucket of a
+ * fixed frame-time histogram, the slow-frame counters, and, for a frame of 50 ms or more, a short
+ * locked record of the hitch). Nothing is logged per frame. A background thread turns the counters into a compact
  * JSON summary, session-<role>.json, in the directory MAG_SESSION_DIR names (the packaged
  * supervisors set it to the launch's log folder): every MAG_SESSION_WRITE_SECONDS while the game
  * runs, and once more when it ends. Without MAG_SESSION_DIR it counts but writes nothing.
  *
  * The packaged supervisor reads the summary after the session (for a performance and error
- * report). The schema is versioned by "schema_version". A crash leaves the latest periodic
- * summary, with "state": "running".
+ * report). The schema is versioned by "schema_version" (summary_schema below). A crash leaves
+ * the latest periodic summary, with "state": "running".
  *
  * Network health (src/mag_session_network.h): while it writes a summary, the monitor also listens
  * to the runtime's socket observer (ps3emu/net_host_observer.h, when the pinned runtime has it;
@@ -74,8 +74,10 @@ enum MagSessionAudioCounter {
 /* Starts the monitor for this process. `role` is "launcher" or "engine" (any short name). Starts
  * the summary writer when MAG_SESSION_DIR is set. Safe to call once; later calls do nothing. */
 void mag_session_monitor_start(const char *role);
-/* The hot path: one presented guest frame. */
-void mag_session_frame_presented(void);
+/* The hot path: one present of a guest frame. `guest_flips` is the runtime's count of the guest's
+ * executed flips, this frame's included (the flip receipt's flip_count). A present of a flip that
+ * was already presented (MAG_REPEAT_PRESENTS=1) counts as a present, not as a frame. */
+void mag_session_frame_presented(uint64_t guest_flips);
 void mag_session_set_phase(enum MagSessionPhase phase);
 /* The local player's match was torn down (its input handler is gone, game controls say so): the
  * phase becomes MAG_SESSION_PHASE_MENU at once, without waiting for the menu's buttons, and the
@@ -135,6 +137,13 @@ void mag_session_guest_probe_start(void);
 
 namespace mag::session {
 
+/* The summary's schema_version. 1: a frame was any present of a guest frame, and most guest frames
+ * were presented twice, so fps read up to double and a slow frame's time was split in two. 2: a
+ * frame is a new guest frame, and frames and minutes carry guest_flips and presents. */
+constexpr int summary_schema = 2;
+/* Presents per guest frame while repeats were counted, at the low rates where thresholds matter
+ * (docs/player-settings.md, "Counting frames"). Thresholds set on schema 1 are converted with it. */
+constexpr double schema1_presents_per_frame = 1.87;
 /* Thresholds, in microseconds. A frame "over 33 ms" missed 30 fps. */
 constexpr uint64_t slow_thresholds_us[4] = {33334, 50000, 100000, 250000};
 constexpr const char *slow_names[4] = {"over_33ms", "over_50ms", "over_100ms", "over_250ms"};
@@ -154,7 +163,7 @@ constexpr double both_cover_share = 0.5;
  * frames took frame_dip_us or more; its network had a gap when its longest streaming silence took
  * minute_gap_ms. */
 constexpr double minute_slow_frame_ms = 250;
-constexpr double minute_slow_share = 0.05;
+constexpr double minute_slow_share = 0.10;  /* 5% of presents in schema 1 */
 constexpr double minute_gap_ms = 1000;
 /* A frame-rate dip in a match whose worst frame reached this long is a stall: the stall reporter
  * (src/mag_stall_reporter.h, first threshold by default) wrote [mag-stall] lines for it. */
@@ -332,6 +341,7 @@ const char *walker_state_name(int state);
 struct Minute {
     uint64_t index = 0;  /* minutes since the monitor started */
     uint64_t frames = 0;
+    uint64_t guest_flips = 0, presents = 0;  /* the guest's executed flips, and presents of them */
     double seconds = 0;  /* presented time covered: the sum of the minute's frame times */
     double p50_ms = 0, p95_ms = 0, p99_ms = 0, max_ms = 0;
     uint64_t over_50ms = 0, over_100ms = 0;
@@ -390,16 +400,17 @@ std::vector<TimelineEvent> build_timeline(const std::vector<FrameDip> &, const n
  * the frame cap) and matches never mix; the span is long (ten minutes) so that a match's quiet
  * opening cannot set it. Windows holding a frame of stall_ms or more (loading, a stall), windows
  * in which the phase changed, the first settle_seconds after a change and windows during loading
- * are skipped, and an episode outside a match that loading overlaps is discarded. A drop begins when windows stay below min(ratio x baseline, floor_fps) for min_seconds,
- * and ends when they stay at or above that threshold x recover_ratio / ratio for recover_seconds;
- * another drop within cooldown_seconds of its end in the same phase continues it. Each episode
+ * are skipped, and an episode outside a match that loading overlaps is discarded. A drop begins
+ * when windows stay below min(ratio x baseline, floor_fps) for min_seconds (a display that presents
+ * wait for lowers the limit further; Monitor::tick), and ends when they stay at or above that
+ * threshold x recover_ratio / ratio for recover_seconds; another drop within cooldown_seconds of its end in the same phase continues it. Each episode
  * records its pre_roll_seconds before and post_roll_seconds after, and the worst `keep` (by frames
  * lost against the baseline) go into the summary. The MAG_FPS_DROP_* environment variables tune
  * it; MAG_FPS_DROPS=0 turns it off. */
 struct DropConfig {
     bool enabled = true;
     double ratio = 0.6;             /* MAG_FPS_DROP_RATIO: below this share of the baseline... */
-    double floor_fps = 60;          /* MAG_FPS_DROP_FLOOR: ...and below this frame rate */
+    double floor_fps = 32;          /* MAG_FPS_DROP_FLOOR: ...and below this frame rate (60 presents in schema 1) */
     double min_seconds = 3;         /* MAG_FPS_DROP_SECONDS: for this long */
     double recover_ratio = 0.8;     /* MAG_FPS_DROP_RECOVER: back above this share of the baseline... */
     double recover_seconds = 3;     /* MAG_FPS_DROP_RECOVER_SECONDS: ...for this long */
@@ -475,6 +486,7 @@ struct Snapshot {
     std::string role, ending;  /* ending: empty while running */
     int64_t started_unix = 0, updated_unix = 0;
     double uptime_s = 0;
+    uint64_t guest_flips = 0, presents = 0;
     uint64_t frames = 0;
     double frame_seconds = 0;
     double max_ms = 0;
@@ -539,6 +551,9 @@ public:
      * `builds`, when the runtime has build counters, is their cumulative reading at this present;
      * a hitch gets the difference from the previous frame's. */
     void frame(uint64_t now_ns, const Builds *builds = nullptr);
+    /* Counts a present of the guest's flip number `guest_flips`. True when that flip is new, so
+     * frame() is due; false for a repeat. Same thread as frame(). */
+    bool presented(uint64_t guest_flips);
     /* The runtime's build facts and totals, polled with the audio counters. */
     void build_info(const BuildInfo &info);
     /* The host's cumulative CPU readings at `now_ns`, once a second (the summary writer). */
@@ -663,6 +678,7 @@ private:
 
     uint64_t start_ns_;
     std::atomic<uint64_t> last_ns_{0};
+    std::atomic<uint64_t> guest_flips_{0}, presents_{0};
     std::atomic<uint64_t> frames_{0}, frame_us_{0}, max_us_{0}, minute_max_us_{0};
     std::array<std::atomic<uint64_t>, bucket_count> buckets_{};
     std::atomic<uint64_t> slow_[4]{};
@@ -682,6 +698,7 @@ private:
     std::vector<Minute> minutes_;
     uint64_t minute_index_ = 0;  /* the minute the counters below started */
     Histogram minute_base_{};
+    uint64_t minute_flips_base_ = 0, minute_presents_base_ = 0;
     uint64_t minute_frames_base_ = 0, minute_us_base_ = 0, minute_slow_base_ = 0, minute_slow100_base_ = 0;
     std::vector<FrameDip> dips_;
     uint64_t loading_from_ns_ = 0, loading_until_ns_ = 0;  /* the latest loading span */

@@ -192,10 +192,10 @@ MAG can send a performance and error report after a session. A report covers fra
 ### What a report contains
 
 - **Session summary:** the engine's own measurements for the launcher and the engine (`session-launcher.json`, `session-engine.json`, below). These are:
-  - frame times as a histogram, with p50, p95 and p99, the longest frame and mean fps;
+  - frame times as a histogram, with p50, p95 and p99, the longest frame and mean fps, and the counts `guest_flips` and `presents` ([below](#counting-frames));
   - counts of frames over 33, 50, 100 and 250 ms, and how many of those over 50 ms were loading (`frames.loading`: the boot and loading screens, [below](#loading-and-freezes));
   - how long the next frame had been due when the summary was written (`frames.pending_ms`), and a `frozen` entry when that reached 10 s;
-  - fps and percentiles for each minute of the last two hours, with the minute's phase and map ([below](#match-context));
+  - fps, `guest_flips`, `presents` and percentiles for each minute of the last two hours, with the minute's phase and map ([below](#match-context));
   - the 16 worst hitches, each with its time, map and phase (front end, menu or match: on foot in a match, from the local player's controls attaching to the match's teardown or the next menu);
   - time spent in each phase, and when the local player's matches were torn down (`match_ends_s`);
   - the audio path's counters, when the runtime provides them: mix periods, underruns, starved frames, late and dropped periods, device errors, and drift against the 48 kHz clock;
@@ -232,11 +232,11 @@ The packaged supervisor decides after each session. The thresholds are named con
 | `crash` | The launcher exited with anything but 0 or 90 (its handoff), or the engine exited non-zero. This includes a signal on macOS and Linux, and an exception status on Windows. |
 | `halt` | The runtime stopped on an unresolved import or syscall (exit 88 or 87, `UNRESOLVED` in the log). |
 | `launch_error` | The supervisor stopped the launch with an error, such as missing game files or a changed executable. A launch that only asks you for a player name is not an error. On retail 2.12, also a level whose ground was not ready, so the player could not move (`level_problems` in the engine's summary; [Level check](retail-v2.12-branch.md#level-check)): the reason names the level, how its load failed and its archive. |
-| `slow_frames` | Any of: the engine recorded a [sustained frame-rate drop](#sustained-frame-rate-drops) in a match; the engine presented no frame for 10 s or more before its summary was written (a [freeze](#loading-and-freezes)); or, judged after at least 120 s and 3,600 frames, more than 5% of frames took 50 ms or more, or 30 frames outside loading took 250 ms or more. |
+| `slow_frames` | Any of: the engine recorded a [sustained frame-rate drop](#sustained-frame-rate-drops) in a match; the engine presented no frame for 10 s or more before its summary was written (a [freeze](#loading-and-freezes)); or, judged after at least 120 s and 1,900 frames, more than 9% of frames took 60 ms or more, or 30 frames outside loading took 250 ms or more. |
 | `network` | The game server went silent for 2 s or more during a match while frames kept coming: a network gap of at least 2 s, in the match phase, with the verdict `network` (not `both`, which is a client stall), on the game's data flow (not `"flow": "side"`) and not the server's silence at the match's end (`"match_end": true`). |
 | `audio` | At least 20 underruns plus one for every 30 s of audio, any audio device error, or drift of 2 s or more against the 48 kHz clock over at least 120 s. A stall puts the audio clock behind by the backlog it drops, so the periods dropped (256 frames each), up to the length of the session's stalls (frames of 1 s or more, and a freeze), are taken off a negative drift first. |
 | `manual` | You pressed **Send report**. |
-| `sample` | None of the above, in a session the engine ran long enough to judge (at least 120 s and 3,600 frames), one time in 20 at random. Reports are made when something goes wrong, so without samples they never show an ordinary session; samples give the measurements a baseline. It is an automatic report: the setting and the link apply, as for the others. |
+| `sample` | None of the above, in a session the engine ran long enough to judge (at least 120 s and 1,900 frames), one time in 20 at random. Reports are made when something goes wrong, so without samples they never show an ordinary session; samples give the measurements a baseline. It is an automatic report: the setting and the link apply, as for the others. |
 
 Each rolling 24 hours, MAG creates at most:
 - 6 crash, halt and launch-error reports;
@@ -276,7 +276,7 @@ The timeline keeps the latest 64 events, oldest first.
 - a frame-rate dip is `both` when gaps of the game's data flow cover at least half of it, and `frames` otherwise (rendering or CPU; the network was fine).
 
 Each minute of the per-minute series adds the network's packets in and out, the longest silence of the game's data flow, streaming, that ended in that minute (or was still open at its end), a side flow's longest such silence when it reached 1 s (`side_gap_ms`), the highest TCP round-trip time sampled in it, and a verdict:
-- frames are slow in a minute whose longest frame took 250 ms or more, or in which 5% or more of the frames took 100 ms or more;
+- frames are slow in a minute whose longest frame took 250 ms or more, or in which 10% or more of the frames took 100 ms or more;
 - the network had a gap in a minute whose longest silence reached 1 s;
 - the verdict is `ok`, `frames` (frame time high, network fine), `network` (frames fine, network gap) or `both` (for example a client hang, which stops both).
 
@@ -290,17 +290,19 @@ A long stretch at a low frame rate can pass the slow-frame counts: 40 s at 35 fp
 - **Baseline.** Each phase (front end, menu, match) has its own baseline: the median of its latest 600 one-second windows (ten minutes of that phase), so a menu at the frame cap and a match never mix. A phase needs 60 windows before its baseline is used. Every judged window feeds the baseline, so a drop that lasts longer than about half the span (5 minutes) becomes the new normal and ends.
 - **Not judged:** the first minute (the boot), a window holding a frame of 1 s or more or with no frame (loading, a stall: the [frame-rate dips](#frame-rate-dips-and-network-gaps), the [freeze](#loading-and-freezes) and the [stall reporter](stall-reporter.md) cover those), a window during [loading](#loading-and-freezes), the window in which the phase changed and the 5 s after.
 - **Loading is not a drop.** A map load stutters before its loading screen: frames of 0.3 to 0.9 s for a few seconds, then frames of 1 s or more. By the loading screen the stutter has often begun a drop. An episode outside a match that a loading span overlaps, including its lead (below), is discarded, as it goes or after it ended, and `engine.log` says `[mag session] fps drop in menu at 1524.8 s was loading; discarded` for one already logged. The drop detector and the slow-frame trigger use the same loading spans.
-- **A drop** begins when windows stay below the drop threshold for 3 s. The threshold is 60% of the baseline, and never above 60 fps, so a machine at 240 fps that falls to 140 has not dropped. At a 98 fps baseline the threshold is 59 fps.
-- **Debounce.** A drop ends when windows stay at or above the threshold × 0.8 / 0.6 (80% of the baseline, or 80 fps when the 60 fps limit set the threshold) for 3 s; it ends at the first of those windows. Rates between the two thresholds keep it going. A new drop in the same phase within 10 s of the end continues the same episode. A phase change ends it.
+- **A drop** begins when windows stay below the drop threshold for 3 s. The threshold is 60% of the baseline, and never above 32 fps, so a machine at 80 fps that falls to 45 has not dropped. At a 50 fps baseline the threshold is 30 fps. When presents wait for the display and its refresh rate is known, the threshold is also never above 32% of that rate: 19 fps at 60 Hz ([why](#counting-frames)).
+- **Debounce.** A drop ends when windows stay at or above the threshold × 0.8 / 0.6 (80% of the baseline, or 43 fps when the 32 fps limit set the threshold) for 3 s; it ends at the first of those windows. Rates between the two thresholds keep it going. A new drop in the same phase within 10 s of the end continues the same episode. A phase change ends it.
 - **Capture.** Each episode records its start (`at_s`) and length (`s`), phase, the baseline when it began, its mean and lowest one-second frame rate, its frames, the frames it lost against the baseline (`lost_frames`), and a capture from 5 s before to 5 s after it: the frames, p50, p95, p99 and the longest frame (to the top of its histogram bucket). It adds the seconds of stalls skipped inside it, `stall` (a match drop whose longest frame reached 10 s), the network gaps covering it with a verdict (`both` when they cover half of it, else `frames`) when the runtime reports sockets, and the change in the audio counters over the capture when it reports audio. A drop still going when the summary is written is reported so far, with `"open": true`.
 - **Size.** The summary keeps the 8 episodes that lost the most frames, oldest first, and counts them all (`fps_drops.count`).
 - **The log.** Each finished episode writes one line to `engine.log`, such as `[mag session] fps drop in match at 512.3 s: 34 fps for 41.0 s (35% of a 98 fps baseline, lowest 22); capture 507.3-558.3 s p99 45 ms, longest 120 ms`, followed by the network gaps and audio changes when known.
 
 A drop in a match makes a `slow_frames` report, with a reason such as `engine: FPS fell to 34 (35% of 98) for 41 s in a match (2 drops)`, naming the episode that lost the most frames. Drops in menus are recorded but do not make a report, because spawn screens, vehicles, death and loading all count as menu.
 
-**Why these defaults.** In the reports so far, sessions average 90 to 120 fps, menus run at the 120 or 144 fps cap, and matches run at about 70 to 110 fps in a minute; p99 is 27 to 47 ms. A drop to 60% of a match's baseline (45 to 65 fps) is well below an ordinary busy minute and well above a loading screen. Three seconds is past the hitch clusters the slow-frame counts already catch, and the 60 fps limit keeps fast machines from reporting a fall that still plays smoothly.
+**Why these defaults.** They were chosen on reports from before `schema_version` 2, which counted presents: sessions averaged 90 to 120 a second, menus ran at the display's 120 or 144, and matches ran at about 70 to 110 in a minute. A drop to 60% of a match's baseline is well below an ordinary busy minute and well above a loading screen. Three seconds is past the hitch clusters the slow-frame counts already catch, and the upper limit keeps fast machines from reporting a fall that still plays smoothly. That limit was 60 presents a second, about 32 frames ([Counting frames](#counting-frames)).
 
-**Why ten minutes.** A match opens quietly: in one report the second match ran at 110 to 120 fps for its first two minutes on foot, then at 45 to 60 fps once the fighting started, after a first match that ran at 45 to 66 fps for 20 minutes. A 180 s baseline was then mostly those two quiet minutes, 120 fps, and the first busy minute read as "53 fps, 44% of 120", against about 56 fps for the session's other busy-match minutes. Over 600 windows a two-minute opening is at most a fifth of the span and cannot move the median. Ignoring each match's first minutes instead would also hide the first match's real drops, which come in those minutes, when shaders and pipelines are first built. A session's first match still sets its baseline from its first 60 s on foot.
+**Typical fps now.** Those match rates are about 37 to 60 frames a second. This is an estimate: nothing in the older reports says how many presents were repeats. The first `schema_version` 2 reports will replace it.
+
+**Why ten minutes.** (Its figures count presents too.) A match opens quietly: in one report the second match ran at 110 to 120 fps for its first two minutes on foot, then at 45 to 60 fps once the fighting started, after a first match that ran at 45 to 66 fps for 20 minutes. A 180 s baseline was then mostly those two quiet minutes, 120 fps, and the first busy minute read as "53 fps, 44% of 120", against about 56 fps for the session's other busy-match minutes. Over 600 windows a two-minute opening is at most a fifth of the span and cannot move the median. Ignoring each match's first minutes instead would also hide the first match's real drops, which come in those minutes, when shaders and pipelines are first built. A session's first match still sets its baseline from its first 60 s on foot.
 
 The switches, set in the game's environment (for testing; the defaults need none):
 
@@ -308,7 +310,7 @@ The switches, set in the game's environment (for testing; the defaults need none
 | --- | --- | --- |
 | `MAG_FPS_DROPS` | on | `0` or `off` turns the detector off; the summary then says `"fps_drops": {"enabled": false}`. |
 | `MAG_FPS_DROP_RATIO` | `0.6` | The drop threshold's share of the baseline (0.1 to 0.95). |
-| `MAG_FPS_DROP_FLOOR` | `60` | The highest the drop threshold goes, in fps (1 to 1000). |
+| `MAG_FPS_DROP_FLOOR` | `32` | The highest the drop threshold goes, in fps (1 to 1000). |
 | `MAG_FPS_DROP_SECONDS` | `3` | How long windows stay below the threshold before a drop begins (1 to 600). |
 | `MAG_FPS_DROP_RECOVER` | `0.8` | The recovery threshold's share of the baseline; it must be above the ratio, or ratio + 0.2 is used. |
 | `MAG_FPS_DROP_RECOVER_SECONDS` | `3` | How long windows stay above the recovery threshold before a drop ends (1 to 600). |
@@ -318,6 +320,28 @@ The switches, set in the game's environment (for testing; the defaults need none
 | `MAG_FPS_DROP_KEEP` | `8` | Episodes kept in the summary (1 to 32). |
 
 A value that does not parse or is out of range keeps the default. These are MAG's own variables, not runtime switches.
+
+### Counting frames
+
+A **frame** is a new guest frame: a flip the guest made and the engine presented for the first time. Each summary and each minute has three counts:
+- `count` (`frames` in a minute): the frame times measured. Fps, the histogram, the percentiles, the slow-frame counts and the drops use these;
+- `guest_flips`: the flips the guest made. More flips than presents means some frames were never shown;
+- `presents`: how often the engine presented one of them. More presents than flips means repeats, as with `MAG_REPEAT_PRESENTS=1` ([ps3recomp-flags.md](ps3recomp-flags.md#the-frame-clocks-own-switch)).
+
+**Older summaries counted something else.** Up to `schema_version` 1 every present was a frame, and most guest frames were presented twice. Their fps reads up to twice the real rate, and a slow frame's time was split: 64 ms counted as 16 and 48. Do not compare fps, percentiles or slow-frame counts across the two versions. The version is the summary's own (`metrics.engine.schema_version` in a report); the report's `schema_version` is still 1.
+
+**The thresholds were converted, not changed**, so that the same play makes a report:
+
+| Threshold | Counting presents | Counting frames |
+| --- | --- | --- |
+| Slow frames | over 5% of 50 ms or more | over 9% of 60 ms or more |
+| Frames needed to judge a session | 3,600 | 1,900 |
+| A minute's slow share | 5% of 100 ms or more | 10% of 100 ms or more |
+| Upper limit of a drop's threshold | 60 fps | 32 fps, and 32% of the display's refresh rate when it is known |
+| Frames of 250 ms or more outside loading | 30 | 30: a repeat takes at most a tick or a refresh off one |
+
+- **How.** The frame clock's own loop, with repeats, ran against a synthetic display and game that mixed steady and slow frames, and each candidate was compared with the old rule on the same run. In that range there were 1.87 presents per frame. The slow-frame rule agrees with the old one in 91% of 5,249 sessions. Where it differs it mostly makes no report where the old rule just did; it did not make one where the old share was under 4.5%.
+- **The refresh rate** is in the drop rule because the display capped what was counted: at 60 Hz the baseline was at most 60 presents, so a drop began below 36, or 19 frames. Where the rate is unknown (Linux), only the 32 fps limit applies, and a 60 Hz display can report drops it did not before.
 
 ### Loading and freezes
 
@@ -435,7 +459,7 @@ A report still queued 7 days after it was made is dropped unsent. The next launc
 
 ### Where the measurements come from
 
-The engine's frame clock calls the session monitor (`src/mag_session_monitor.h`) once per presented guest frame. Until the frame clock presented each flip once (`MAG_REPEAT_PRESENTS` in [ps3recomp-flags.md](ps3recomp-flags.md#the-frame-clocks-own-switch)), most frames were presented twice, so older summaries' fps and frame counts read up to double and cannot be compared with newer ones. That call reads the clock and updates a few relaxed counters, about 20 ns. Nothing is logged per frame. The frame clock's marker every 120 frames, `[mag] guest frame presented N t=<s>`, carries the monitor's clock (seconds since the engine started), the one the summary's times use, so `engine.log` lines up with a report.
+The engine's frame clock calls the session monitor (`src/mag_session_monitor.h`) once per presented guest frame. That call reads the clock and updates a few relaxed counters, about 20 ns. Nothing is logged per frame. The frame clock's marker every 120 frames, `[mag] guest frame presented N t=<s>`, carries the monitor's clock (seconds since the engine started), the one the summary's times use, so `engine.log` lines up with a report.
 
 A background thread writes `session-<role>.json` in the folder named by `MAG_SESSION_DIR`. The supervisors set that variable to the launch's log folder. The thread writes the file every 10 s and again at exit, including when the window is closed. A crash leaves the latest periodic summary, with `"state": "running"`. A finished summary's `"ending"` says how the session ended: `"exit"`, `"window_closed"`, or `"sign_in_refused"` when the launcher stopped after the game server refused its sign-in ([Connection](#connection)). The audio counters come from the runtime's `ps3emu/audio_host_stats.h` when the pinned runtime has it; until then the summary says `"audio": {"available": false}`.
 

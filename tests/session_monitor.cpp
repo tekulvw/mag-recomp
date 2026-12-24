@@ -414,7 +414,9 @@ static void network(const char *scratch) {
     quiet.frames = 3600;
     quiet.max_ms = 90;
     CHECK(std::string(minute_verdict(quiet)) == "ok");
-    quiet.over_100ms = 180;  // 5%
+    quiet.over_100ms = 359;  // under 10% of its 3,600 frames
+    CHECK(std::string(minute_verdict(quiet)) == "ok");
+    quiet.over_100ms = 360;
     CHECK(std::string(minute_verdict(quiet)) == "frames");
     quiet.over_100ms = 0;
     quiet.net.longest_gap_ms = 5000;  // not streaming: not judged
@@ -476,7 +478,9 @@ struct Run {
     bool host = false;
     double busy_share = 0.5, mag_share = 0.25;
     machine::Sample cpu{};
-    explicit Run(int phase = MAG_SESSION_PHASE_MATCH, DropConfig c = DropConfig{}) {
+    // The detector's own cases use a 60 fps floor; default_thresholds() has the shipped one.
+    static DropConfig floor_60() { DropConfig c; c.floor_fps = 60; return c; }
+    explicit Run(int phase = MAG_SESSION_PHASE_MATCH, DropConfig c = floor_60()) {
         m.set_drop_config(c);
         m.set_default_phase(phase);
         m.frame(1);
@@ -670,7 +674,7 @@ static void network_flows() {
 static void drops(const char *scratch) {
     // The environment's switches; bad values keep the defaults, recovery stays above the drop.
     const DropConfig defaults = drop_config(nullptr), tuned = drop_config(env_table);
-    CHECK(defaults.enabled && defaults.ratio == 0.6 && defaults.floor_fps == 60 && defaults.min_seconds == 3 && defaults.keep == 8);
+    CHECK(defaults.enabled && defaults.ratio == 0.6 && defaults.floor_fps == 32 && defaults.min_seconds == 3 && defaults.keep == 8);
     CHECK(defaults.baseline_seconds == 600 && defaults.warmup_seconds == 60);
     CHECK(tuned.ratio == 0.5 && tuned.floor_fps == 45 && tuned.min_seconds == 5 && tuned.baseline_seconds == 120);
     NEAR(tuned.recover_ratio, 0.7, 1e-9);  // 0.4 is below the drop ratio: ratio + 0.2
@@ -821,7 +825,7 @@ static void drops(const char *scratch) {
         Run steady;
         const Snapshot s = session(steady);
         CHECK(s.drop_count == 0);
-        DropConfig short_span;
+        DropConfig short_span = Run::floor_60();
         short_span.baseline_seconds = 180;
         short_span.warmup_seconds = 30;
         Run quick(MAG_SESSION_PHASE_MATCH, short_span);
@@ -838,7 +842,7 @@ static void drops(const char *scratch) {
     }
     // The cap: six drops, the worst three kept, oldest first.
     {
-        DropConfig c;
+        DropConfig c = Run::floor_60();
         c.keep = 3;
         Run r(MAG_SESSION_PHASE_MATCH, c);
         r.at(100, 120);
@@ -890,6 +894,60 @@ static void drops(const char *scratch) {
     s.role = "engine";
     s.ending = "exit";
     std::ofstream(std::string(scratch) + "/drops.json") << summary_json(s);
+}
+
+// The shipped drop thresholds, converted from presents to frames (docs/player-settings.md,
+// "Counting frames"): what was a drop from 144 or 93 presents a second to 56 or less still is one.
+static void default_thresholds() {
+    auto drops = [](double baseline, double low, double refresh_hz) {
+        Run r(MAG_SESSION_PHASE_MATCH, DropConfig{});
+        if (refresh_hz > 0) r.m.set_display(refresh_hz, 1, 0);
+        r.at(baseline, 120).at(low, 10).at(baseline, 30);
+        return r.snap().drop_count;
+    };
+    for (double hz : {0.0, 144.0}) {
+        CHECK(drops(80, 34, hz) == 0 && drops(80, 30, hz) == 1);  // 60 presents were the limit
+        CHECK(drops(50, 34, hz) == 0 && drops(50, 28, hz) == 1);
+        CHECK(drops(30, 20, hz) == 0 && drops(30, 16, hz) == 1);  // 60% of the baseline
+    }
+    // At 60 Hz the display held the baseline to 60 presents, and the limit to 36: 19 frames.
+    CHECK(drops(50, 21, 60) == 0 && drops(50, 18, 60) == 1);
+}
+
+// A present of a flip already shown is a present, not a frame: the frame's time is not split, and
+// the summary has both counts, for the session and for each minute.
+static void repeated_presents() {
+    Monitor m(0);
+    uint64_t t = 1, flips = 0;
+    auto present = [&](uint64_t flip) { if (m.presented(flip)) m.frame(t); };
+    present(++flips);
+    while (t < 60000 * ms) {  // 64 ms frames, each presented again 16 ms later
+        t += 16 * ms;
+        present(flips);
+        t += 48 * ms;
+        present(++flips);
+    }
+    Snapshot s = m.snapshot(t);
+    CHECK(s.guest_flips == flips && s.presents == 2 * flips - 1 && s.frames == flips - 1);
+    CHECK(s.slow[1] == s.frames);  // every one over 50 ms, none hidden
+    CHECK(s.minutes.size() == 1);
+    // A minute without repeats, in which the FIFO passed two flips that were never presented.
+    const uint64_t before = flips;
+    flips += 2;
+    while (t < 120000 * ms) { t += 20 * ms; present(++flips); }
+    s = m.snapshot(t);
+    CHECK(s.minutes.size() == 2);
+    if (s.minutes.size() == 2) {
+        CHECK(s.minutes[0].guest_flips == before && s.minutes[0].presents == 2 * before - 1 && s.minutes[0].frames == before - 1);
+        CHECK(s.minutes[1].guest_flips == flips - before && s.minutes[1].presents == flips - before - 2);
+        CHECK(s.minutes[1].frames == s.minutes[1].presents);
+        CHECK(minute_verdict(s.minutes[1]) == std::string("ok"));
+    }
+    const std::string json = summary_json(s);
+    CHECK(json.find("\"schema_version\": 2,") != std::string::npos);
+    CHECK(json.find("\"guest_flips\": " + std::to_string(flips) + ",\n    \"presents\": " + std::to_string(s.presents)) != std::string::npos);
+    CHECK(json.find("\"frames\": " + std::to_string(before - 1) + ", \"guest_flips\": " + std::to_string(before) + ", \"presents\": ") !=
+          std::string::npos);
 }
 
 // Match context: the map from the archives the game opens, map loads as loading, and each
@@ -1359,9 +1417,10 @@ static void process_monitor(const char *scratch) {
     mag_session_register_thread(MAG_SESSION_THREAD_WALKER);
     mag_session_register_thread(MAG_SESSION_THREAD_PPU_MAIN);
     mag_session_set_display(60, 1, 1);
+    uint64_t flips = 0;
     for (int i = 0; i < 5; ++i) {
         mag_session_walker(MAG_WALKER_PRESENT);
-        mag_session_frame_presented();
+        mag_session_frame_presented(++flips);
         mag_session_walker(MAG_WALKER_IDLE);
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
@@ -1375,7 +1434,7 @@ static void process_monitor(const char *scratch) {
         return std::vector<GuestThread>{g};
     });
     std::this_thread::sleep_for(std::chrono::milliseconds(450));
-    mag_session_frame_presented();
+    mag_session_frame_presented(++flips);
     mag_session_set_phase(MAG_SESSION_PHASE_MATCH);
     mag_session_monitor_finish("window_closed");
     mag_session_monitor_finish("exit");  // ignored: the first ending stays
@@ -1402,7 +1461,7 @@ static void benchmark() {
     const double frame_ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - begin).count() / n;
     constexpr int calls = 5000000;
     begin = std::chrono::steady_clock::now();
-    for (int i = 0; i < calls; ++i) mag_session_frame_presented();
+    for (int i = 0; i < calls; ++i) mag_session_frame_presented(uint64_t(i) + 1000);
     const double presented_ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - begin).count() / calls;
     // One socket call into the network counters (a packet received on a streaming endpoint).
     Monitor sockets(0);
@@ -1451,6 +1510,8 @@ int main(int argc, char **argv) {
     loading_lead_and_teardown();
     network_flows();
     drops(argv[1]);
+    default_thresholds();
+    repeated_presents();
     host_cpu();
     threads_and_walker(argv[1]);
     slow_frame_states(argv[1]);
