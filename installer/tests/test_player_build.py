@@ -10,6 +10,7 @@ from contextlib import redirect_stdout
 
 from mag_installer import build_jobs, player_build
 from mag_installer.model import InstallerError
+from mag_installer.native_package import PackagingToolError
 
 
 RUST = {'cargo': '/managed/cargo', 'rustc': '/managed/rustc'}
@@ -182,7 +183,7 @@ class PlayerBuildTests(unittest.TestCase):
                     self.assertEqual(workspace, build / 'build-work/workspace')
                     self.assertEqual(destination, build / 'package/MAG.app')
                     if fail_package:
-                        raise InstallerError('synthetic package failure')
+                        raise PackagingToolError('/usr/bin/clang++', 'first error\n' + 'note\n' * 1000 + 'synthetic package failure')
                     destination.mkdir(); (destination.parent / 'game').mkdir()
                     return destination
                 with patch.object(player_build, 'readiness', return_value={'ready': True}), \
@@ -194,8 +195,13 @@ class PlayerBuildTests(unittest.TestCase):
                      patch('mag_installer.native_build.install', side_effect=native), \
                      patch('mag_installer.native_package.package', side_effect=package):
                     if fail_package:
-                        with self.assertRaisesRegex(InstallerError, 'package failure'):
+                        # The player reads what failed and where its whole output is.
+                        with self.assertRaisesRegex(InstallerError, '(?s)not in your game files.*package failure') as failure:
                             player_build.install(root, source, output, cache)
+                        log = build / 'build-work/logs/package.log'
+                        self.assertIn(str(log), str(failure.exception))
+                        self.assertNotIn('first error', str(failure.exception))
+                        self.assertTrue(log.read_text().startswith('first error'))
                     else:
                         self.assertEqual(player_build.install(root, source, output, cache), output)
                     self.assertEqual(steps, ['tools', 'native', 'package'])
