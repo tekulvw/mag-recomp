@@ -283,6 +283,8 @@ extern "C" int mag_player_settings_prepare(void) {
 #else
             export_utf8_variable("PS3_VFS_OVERLAY", std::string(encoded.begin(), encoded.end()));
 #endif
+            // For the note when the sign-in keeps failing (player_sign_in_refusal.h).
+            export_variable("MAG_SERVER_ADDRESS", settings.server_address);
             // No ticket file: the no-ticket profile signs in with the player's name. A ticket file
             // selects the portal ticket profile instead (player_sign_in.h).
             for (const auto &[name, value] : mag::server_sign_in_environment(settings.player_name, settings.ticket_file))

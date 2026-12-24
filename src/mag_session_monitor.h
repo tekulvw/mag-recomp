@@ -89,6 +89,9 @@ void mag_session_monitor_finish(const char *ending);
 uint64_t mag_session_now_ns(void);
 uint64_t mag_session_last_frame_ns(void);
 int mag_session_in_match(void);
+/* For the launcher's sign-in note (src/player_sign_in_refusal.h): the TCP connections the game tried
+ * and the TCP bytes it received so far. 0 (and zeros) while the monitor listens to no sockets. */
+int mag_session_network_tcp(unsigned long long *connects, unsigned long long *received);
 /* Seconds since the monitor started (0 before), for the engine log's frame markers. */
 double mag_session_seconds(void);
 

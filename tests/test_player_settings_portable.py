@@ -467,6 +467,7 @@ class PortablePlayerSettingsTests(unittest.TestCase):
             overlay = owned / 'server/overlay'
             self.assertEqual((values['PS3_VFS_ROOT'], values['PS3_VFS_OVERLAY'], values['PS3_NET_ONLINE']),
                              (str(vfs), str(overlay), '1'))
+            self.assertEqual(values['MAG_SERVER_ADDRESS'], '127.0.0.1')  # named in a failed sign-in's note
             self.assertEqual(files_under(overlay), [str(ARCHIVE)])
             self.assertIn(b'"127.0.0.1"', psarc.parse((overlay / ARCHIVE).read_bytes())[2](1))
             # The upgrade removed the old whole-folder view, and only it.
@@ -663,7 +664,8 @@ class PortablePlayerSettingsTests(unittest.TestCase):
             self.assertFalse((owned / 'needs-player-name').exists())  # cleared once a name is set
             # A non-retail archive never hangs or fails the launch: it is reported, and play is offline.
             self.assertIn('Playing offline', err)
-            self.assertEqual((values['PS3_VFS_ROOT'], values['PS3_NET_ONLINE'], values['MAG_LOCAL_ACCOUNT_NAME']), (str(vfs), '', ''))
+            self.assertEqual((values['PS3_VFS_ROOT'], values['PS3_NET_ONLINE'], values['MAG_LOCAL_ACCOUNT_NAME'], values['MAG_SERVER_ADDRESS']),
+                             (str(vfs), '', '', ''))
             self.assertEqual((values['PS3RECOMP_NP_LOCAL_TICKET'], values['PS3RECOMP_NP_TICKET_FILE']), ('', ''))
             # A ticket file is kept in the file and the engine's snapshot; with no server it does nothing.
             ticketed = json.loads(saved); ticketed.update(server_address='', ticket_file=str(root / 'ticket.bin'))

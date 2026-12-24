@@ -75,6 +75,7 @@ void mag_sre_func_210174F8(ppu_context*) {}
 void mag_sre_func_210178D8(ppu_context*) {}
 extern "C" void mag_register_handoff() {}
 extern "C" void mag_session_monitor_finish(const char*) {}
+extern "C" int mag_session_network_tcp(unsigned long long*,unsigned long long*) { return 0; }
 extern "C" void ps3_load_prx_modules();
 int main(int argc, char** argv) {
     // "online": a server sign-in in the ticket profile, which installs only the sign-in result watch.

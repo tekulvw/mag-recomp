@@ -726,7 +726,9 @@ struct TicketRefill::State {
             held = present;
             if (fs::exists(fs::symlink_status(mag::refused_sign_in_marker(file), code))) {
                 // The game's error screen followed a ticket sign-in: ask the portal why. A token
-                // it no longer accepts means link again; otherwise the server refused this sign-in.
+                // it no longer accepts means link again; otherwise the server refused this sign-in,
+                // or the marker says what else is known (the server could not be reached).
+                const std::string known = mag::refused_sign_in_note(file);
                 fs::remove(mag::refused_sign_in_marker(file), code);
                 LaunchTicket check = fetch();
                 if (check.state == LaunchTicket::State::Ready) {
@@ -735,9 +737,10 @@ struct TicketRefill::State {
                 }
                 server_refusal = check.status == Status::Unlinked || check.status == Status::Banned
                                      ? sign_in_notice(check.status, check.message)
+                                 : !known.empty() ? known
                                      : "Your MAG sign-in was refused by the game server. Restart MAG to sign in again.";
                 note(server_refusal);
-                say("The game server refused a sign-in: " + server_refusal);
+                say((known.empty() ? "The game server refused a sign-in: " : "A sign-in failed: ") + server_refusal);
                 present = fs::exists(fs::symlink_status(file, code));
             }
             if (present && expires_at > 0 && now >= expires_at) {
