@@ -1214,12 +1214,6 @@ struct MagGameControlsAdapter::State {
                 cancel("native system route changed");
                 return false;
             }
-            // Neither the player's handler nor one registered with the input manager: a menu's element.
-            // From here on the prompts may name the player's own keys for this button there (12.6).
-            if (!gameplay && !registered) {
-                const int in_menu = !mag_input_capture_keyboard_pad_muted();
-                mag_input_capture_set_system_keys(in_menu, mag_input_capture_system_keys(in_menu) | 1u << catalog->system_channel);
-            }
         } else {
             // Confirm and Back are menu buttons (2.3). Menus read them from the keyboard pad (8.2); on
             // foot the only handlers watching them are closed menus that stay routed (the pause menu's),
@@ -1246,6 +1240,14 @@ struct MagGameControlsAdapter::State {
             // In a seat the right mouse button belongs to the seat (its R2, step 4): Aim's own
             // controls, the player's and any other handler's, are left to the game.
             if (seated() && action == mag_game_controls_seat_alias(SeatSecondary)) return false;
+        }
+
+        // A system button that reaches this point on a handler neither the player's nor registered with the
+        // input manager is one the adapter presses on a menu's element: from here on the prompts may name the
+        // player's own key for it, in a menu or on foot as now (12.6).
+        if (system && !gameplay && !registered) {
+            const int in_menu = !mag_input_capture_keyboard_pad_muted();
+            mag_input_capture_set_system_keys(in_menu, mag_input_capture_system_keys(in_menu) | 1u << catalog->system_channel);
         }
 
         // Step 4. While the player is downed, the player's own Bleed out also reads Confirm's keys
