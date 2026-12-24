@@ -16,9 +16,10 @@ std::optional<MagPromptShapeLabels> mag_game_prompts_shape_labels(const MagPromp
                                                                   const MagGamePromptSources& sources) {
     MagPromptShapeLabels labels;
     if (shape.role == MagPromptShapeRole::Pad) {
-        constexpr MagPadButton directions[] = {MagPadButton::Up, MagPadButton::Down, MagPadButton::Left, MagPadButton::Right};
-        for (size_t i = 0; i < 4; ++i)
-            if ((labels[i] = mag_game_prompts_button_key(directions[i], sources)).empty()) return std::nullopt;
+        // Up and down stay empty: the game's picture shows them unlit, and nothing there reads them.
+        labels[2] = mag_game_prompts_button_key(MagPadButton::Left, sources);
+        labels[3] = mag_game_prompts_button_key(MagPadButton::Right, sources);
+        if (labels[2].empty() || labels[3].empty()) return std::nullopt;
         return labels;
     }
     if (shape.role == MagPromptShapeRole::Blank) {
