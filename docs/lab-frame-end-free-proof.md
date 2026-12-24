@@ -31,9 +31,21 @@ A freezing 5 of 5 times and B 0 of 10 cannot reasonably be chance (Fisher's exac
 C and D only check for side effects: the natural freeze is too rare for ten starts to say
 anything about it.
 
+### Short delays
+
+For a delay below 1 ms, set `MAG_LAB_JOB_PICKUP_DELAY_US` (whole microseconds, 1 to 200000) in place of
+`MAG_LAB_JOB_PICKUP_DELAY_MS` (whole milliseconds, 1 to 200): `100` is 0.1 ms, `500` is 0.5 ms. Delays below
+5 ms are spun, longer ones sleep and can overshoot. Setting both, or a value that is not a whole number in
+range, ends the engine at once with exit code 2 and a `refused` line; such a start does not count.
+
+The log gives the holds, how many lasted the full delay, and the longest one measured. That line can be up to 5
+seconds behind, except that a clearly longer hold is logged at once. Judge a short arm by the longest hold too:
+one far above the setting means Windows interrupted the spin. If no hold lasted the full delay, the
+job was always taken up earlier and the arm did not test the race.
+
 ## Is the run valid?
 
-- A and B must log `[mag lab] MAG_LAB_JOB_PICKUP_DELAY_MS=20: installed` and
+- A and B must log `[mag lab] MAG_LAB_JOB_PICKUP_DELAY_MS=20: installed, delay in effect 20000 us` and
   `[mag lab] SPU held out of the main job list`. C and D must log neither.
 - A must log `[mag frame end] frame end N is the first whose job no SPU had taken up;
   MAG_FRAME_END_JOB_WAIT=0: freeing it without waiting`. B logs the same with `waiting for it`.

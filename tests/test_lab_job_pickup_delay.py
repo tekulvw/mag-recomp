@@ -1,6 +1,7 @@
 """LAB ONLY: src/lab_job_pickup_delay.cpp against a manufactured job manager interface."""
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -51,8 +52,14 @@ static double enter(uint32_t line) {
     if (registered->run(nullptr, &a) != 7) return -1;
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 }
-int main() {
+int main(int argc, char**) {
     if (!registered) { std::puts("not registered"); return 0; }
+    if (argc > 1) {                                /* short delays: never early, and each run passed on */
+        double shortest = 1e9;
+        for (int i = 0; i < 50; ++i) { const double t = enter(0x02001000); if (t < shortest) shortest = t; }
+        std::printf("%.3f runs %d\n", shortest, runs);
+        return 0;
+    }
     const double held = enter(0x02001000), other = enter(0x02003000);
     std::thread release([] { std::this_thread::sleep_for(std::chrono::milliseconds(20)); owner = 0; });
     const double freed = enter(0x02001000);
@@ -64,20 +71,56 @@ int main() {
 '''
 
 
+MS, US = 'MAG_LAB_JOB_PICKUP_DELAY_MS', 'MAG_LAB_JOB_PICKUP_DELAY_US'
+
+
 class LabPickupDelayTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        tmp = Path(cls.tmp.name)
+        (tmp/'ppu_recomp.h').write_text(RECOMP)
+        (tmp/'spurs_native_pm.h').write_text(MANAGER)
+        (tmp/'fixture.cpp').write_text(FIXTURE)
+        cls.fixture = tmp/'fixture'
+        subprocess.run(['c++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-pthread', '-I'+str(tmp),
+                        str(ROOT/'src/lab_job_pickup_delay.cpp'), str(tmp/'fixture.cpp'), '-o', str(cls.fixture)], check=True)
+
+    def start(self, *args, **delay):
+        env = {k: v for k, v in os.environ.items() if k not in (MS, US)}
+        return subprocess.run([str(self.fixture), *args], capture_output=True, text=True, env=dict(env, **delay))
+
     def test_holds_only_the_waiting_job_and_is_absent_by_default(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp = Path(tmp)
-            (tmp/'ppu_recomp.h').write_text(RECOMP)
-            (tmp/'spurs_native_pm.h').write_text(MANAGER)
-            (tmp/'fixture.cpp').write_text(FIXTURE)
-            subprocess.run(['c++', '-std=c++17', '-pthread', '-I'+str(tmp), str(ROOT/'src/lab_job_pickup_delay.cpp'),
-                            str(tmp/'fixture.cpp'), '-o', str(tmp/'fixture')], check=True)
-            env = {k: v for k, v in os.environ.items() if k != 'MAG_LAB_JOB_PICKUP_DELAY_MS'}
-            for value, expected in ((None, 'not registered\n'), ('0', 'not registered\n'), ('100', '1 1 1 1 runs 4 hash 6a\n')):
-                result = subprocess.run([str(tmp/'fixture')], capture_output=True, text=True,
-                                        env=env if value is None else dict(env, MAG_LAB_JOB_PICKUP_DELAY_MS=value))
-                self.assertEqual(result.stdout, expected, result.stderr)
+        result = self.start()
+        self.assertEqual((result.stdout, result.stderr), ('not registered\n', ''))
+        for name in (MS, US):
+            result = self.start(**{name: '0'})
+            self.assertEqual(result.stdout, 'not registered\n')
+            self.assertIn(f'{name}=0: off, no delay in effect', result.stderr)
+        for delay in ({MS: '100'}, {US: '100000'}):
+            result = self.start(**delay)
+            self.assertEqual(result.stdout, '1 1 1 1 runs 4 hash 6a\n', result.stderr)
+            self.assertIn('installed, delay in effect 100000 us (sleeping)', result.stderr)
+
+    def test_short_delays_are_spun_and_the_measured_hold_is_logged(self):
+        for us in (100, 500):
+            result = self.start('short', **{US: str(us)})
+            shortest, runs = result.stdout.split(' runs ')
+            self.assertEqual(int(runs), 50)
+            self.assertGreaterEqual(float(shortest), us / 1000)
+            self.assertLess(float(shortest), us / 1000 + 1)    # the shortest of 50, so a busy host is fine
+            self.assertIn(f'{US}={us}: installed, delay in effect {us} us (timed spin)', result.stderr)
+            first = re.search(r'held out of the main job list: 1 times, 1 for the full (\d+) us, longest (\d+) us', result.stderr)
+            self.assertEqual(int(first[1]), us)
+            self.assertGreaterEqual(int(first[2]), us)
+
+    def test_a_value_it_cannot_use_stops_the_start(self):
+        for delay in ({MS: '0.1'}, {MS: '201'}, {MS: ''}, {MS: '-1'}, {MS: '5ms'}, {US: '0.5'}, {US: '200001'},
+                      {US: ' 5'}, {US: '9'*30}, {MS: '1', US: '100'}):
+            result = self.start(**delay)
+            self.assertEqual((result.returncode, result.stdout), (2, ''), delay)
+            self.assertIn('refused', result.stderr)
 
 
 if __name__ == '__main__':
