@@ -272,6 +272,9 @@ class GameControlsAdapterTests(unittest.TestCase):
     def test_the_arrows_work_the_tactical_menu_on_2_12_and_the_wheel_does_not(self):
         self.run_scenario('tactical-menu', self.v212())
 
+    def test_a_new_escape_is_not_lost_when_the_mouse_lock_changes(self):
+        self.on_both_images('pause-menu-lock-first')
+
     def test_the_trace_says_what_a_seats_look_controls_were_given(self):
         result = subprocess.run([str(self.binary), 'gunner-seat-trace'], capture_output=True, text=True,
                                 env={**os.environ, 'MAG_GAME_CONTROLS_TRACE': '1'})
