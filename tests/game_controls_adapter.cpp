@@ -3312,6 +3312,98 @@ void pause_menu_idle_controller(bool remap) {
         start_of_the_controller("on a spawn screen");
     }
 }
+// The mouse lock may also change just before Start is first read. The adapter gives its controls back then,
+// neutral as the game maps new ones, but this one is not new: the press acts, once, whichever way it was made.
+void pause_menu_lock_changes_first() {
+    PauseMenu p;
+    mag_controls_set_window_capture(true, true);
+    p.tick();
+    p.press("before the mouse lock changed");
+    for (int i = 0; i < 4; ++i) {
+        mag_controls_set_window_capture(true, i % 2);
+        p.press("just after the mouse lock changed");
+        // The same while the key goes down first and the lock changes before the poll.
+        p.downs = 0;
+        p.key(p.Escape, true);
+        mag_controls_set_window_capture(true, !(i % 2));
+        p.tick();
+        require(p.taken && p.value == 1.0f && p.downs == 1, "Escape was lost as the mouse lock changed");
+        // Held through more changes it stays one press, and let go and pressed again it is another.
+        for (int j = 0; j < 4; ++j) {
+            mag_controls_set_window_capture(true, j % 2);
+            p.tick();
+        }
+        require(p.downs == 1, "one held Escape pressed Start again as the mouse lock changed");
+        p.key(p.Escape, false);
+        mag_controls_set_window_capture(true, true);
+        p.key(p.Escape, true);
+        for (int j = 0; j < 3; ++j) p.tick();
+        p.key(p.Escape, false);
+        p.tick();
+        require(p.downs == 2, "a second Escape was lost as the mouse lock changed");
+        p.tick();
+    }
+    // A control the game did map afresh gives a held Escape nothing, also when the lock changes meanwhile.
+    p.key(p.Escape, true);
+    p.tick();
+    p.downs = 0;
+    const auto fresh = mag_guest_neutral_tuple();
+    require(Memory::write(&p.h.m, p.start + 0x0C, fresh.data(), fresh.size()), "fresh control");
+    for (int i = 0; i < 6; ++i) {
+        p.tick();
+        mag_controls_set_window_capture(true, i % 2);
+    }
+    require(p.downs == 0, "the Escape that opened a menu closed it as the mouse lock changed");
+    p.key(p.Escape, false);
+    p.tick();
+    p.tick();
+    p.press("after the menu opened");
+    // Nor does one that was already held when the control was mapped, which nothing has read.
+    require(Memory::write(&p.h.m, p.start + 0x0C, fresh.data(), fresh.size()), "fresh control");
+    p.downs = 0;
+    p.key(p.Escape, true);
+    for (int i = 0; i < 6; ++i) {
+        p.tick();
+        mag_controls_set_window_capture(true, i % 2);
+    }
+    require(p.downs == 0, "an Escape a new control was waiting on acted as the mouse lock changed");
+    p.key(p.Escape, false);
+    p.tick();
+    p.tick();
+    // Return and a controller's Start, new in the poll after the change.
+    p.consumed = 0xFu << 20;
+    for (int i = 0; i < 4; ++i) p.tick();
+    p.press("in the open menu");
+    p.tick(1.0);
+    p.downs = 0;
+    require(Memory::write(&p.h.m, p.start + 0x0C, fresh.data(), fresh.size()), "fresh control");
+    for (int i = 0; i < 6; ++i) {
+        p.tick(1.0);
+        mag_controls_set_window_capture(true, i % 2);
+    }
+    require(p.downs == 0, "the Return that opened a menu closed it as the mouse lock changed");
+    for (int i = 0; i < 3; ++i) p.tick();
+    for (const bool pad : {false, true}) {
+        if (pad) {
+            p.connect();
+            for (int i = 0; i < 2; ++i) p.tick();
+            p.press("with a controller");
+        }
+        mag_controls_set_window_capture(true, true);
+        p.tick();
+        p.downs = 0;
+        mag_controls_set_window_capture(true, false);
+        p.pad_start = pad;
+        for (int i = 0; i < 3; ++i) {
+            p.tick(1.0);
+            require(p.value == 1.0f, "the pad's Start was lost as the mouse lock changed");
+        }
+        require(p.downs == 1, "the pad's Start was not one press as the mouse lock changed");
+        p.pad_start = false;
+        p.tick();
+        p.tick();
+    }
+}
 // The window may let go of the mouse lock in the middle of a poll, before the menu's Start is read (a menu
 // opening does that). The game reads the control itself in that poll and finds nothing pressed, so it is no
 // longer new; the Escape still held from before must not press it a second time.
@@ -3384,7 +3476,8 @@ int main(int argc, char** argv) {
         {"pause-menu-return", [] { pause_menu_keeps_return(InputMode::Auto); }},
         {"pause-menu-return-kbm", [] { pause_menu_keeps_return(InputMode::KBM); }}, {"pause-menu-controller", pause_menu_controller},
         {"pause-menu-idle-kbm", [] { pause_menu_idle_controller(false); }},
-        {"pause-menu-idle-remap", [] { pause_menu_idle_controller(true); }}, {"pause-menu-lock", pause_menu_lock_drops}};
+        {"pause-menu-idle-remap", [] { pause_menu_idle_controller(true); }}, {"pause-menu-lock", pause_menu_lock_drops},
+        {"pause-menu-lock-first", pause_menu_lock_changes_first}};
     try {
         if (argc != 2 || !scenarios.count(argv[1])) throw std::runtime_error("usage: game_controls_adapter <scenario>");
         scenarios.at(argv[1])();

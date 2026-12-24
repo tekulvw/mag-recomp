@@ -821,7 +821,10 @@ The same for system-button controls, keyed by control record with the handler th
 reset may be limited to one handler, and may be told the storage is being discarded (then nothing
 is written). Otherwise a tuple is neutralised only when the handler still has the base update
 descriptor, its watched list still contains that control record with the same token and binding,
-the tuning is unchanged and the tuple is still the one published.
+the tuning is unchanged and the tuple is still the one published. A control neutralised here looks like
+one the game has just mapped, so it is remembered as the adapter's own until recognition next meets it,
+at the latest to the end of the next poll whose frame is still valid, unless its published phase was 6 or
+7 (it was waiting for a release, and goes on waiting).
 
 ### 6.6 Handler lifecycle
 
@@ -1021,7 +1024,9 @@ Returns false (the game recognizes the control itself) unless every step below a
    - a system action whose current phase is 6 or 7 starts blocked (it must be released first) when its
      current value or the value of step 6 is above zero. The game starts every newly mapped control in
      phase 7 and gives it nothing while its button is held, so the Escape that opened a menu does not
-     also press the Start control the menu then maps, which would close it again;
+     also press the Start control the menu then maps, which would close it again. A control the adapter
+     itself neutralised (6.5), as when the mouse lock changes just before a new Escape is read, is not new:
+     it does not start blocked for a press that is offered, nor for the pad's own when it was at rest;
    - a system action also starts blocked while the press offered is one that some control read in an
      earlier poll. The mouse lock can drop in the middle of a poll, before the control is read: the game
      then reads the pad alone, finds nothing held and leaves phase 7, and the Escape still held would

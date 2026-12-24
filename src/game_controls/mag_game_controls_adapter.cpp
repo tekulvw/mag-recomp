@@ -329,6 +329,9 @@ struct MagGameControlsAdapter::State {
     std::map<uint32_t, RecognitionEntry> entries;
     std::map<uint32_t, HostCache> host_caches;
     std::map<uint32_t, SystemCache> system_caches;
+    // System controls the adapter itself set to neutral, which looks like a new control, until they are next
+    // read (at the latest in the next whole poll).
+    std::map<uint32_t, SystemCache> given_back;
     std::map<ActionId, ControlOffer> gameplay_receipts, system_receipts;
     // The last press of each system button a control has read, and the poll that first read it.
     std::map<ActionId, std::pair<uint64_t, uint64_t>> system_presses;
@@ -469,7 +472,9 @@ struct MagGameControlsAdapter::State {
                 ++it;
                 continue;
             }
-            if (!discard && system_control_unchanged(record, cache)) write_neutral(record);
+            const uint32_t phase = mag_guest_tuple_phase(cache.tuple);
+            if (!discard && system_control_unchanged(record, cache) && write_neutral(record) && phase != 6 && phase != 7)
+                given_back[record] = cache;  // One still waiting for a release goes on waiting.
             it = system_caches.erase(it);
         }
     }
@@ -773,6 +778,7 @@ struct MagGameControlsAdapter::State {
     void poll_exit() {
         if (!poll) return;
         if (poll == 1) {
+            if (frame_valid()) given_back.clear();
             observe(system_receipts);
             spend_unread_presses();
         }
@@ -1287,6 +1293,10 @@ struct MagGameControlsAdapter::State {
         const bool stick = stick_look && !system && mag_game_controls_look_token(action) &&
                            frame->policy.look_owner == LookOwner::Mouse;
         const auto offer = mag_controls_offer(*sample_key, action);
+        std::optional<SystemCache> ours;
+        if (auto given = given_back.extract(n); given && given.mapped().handler == handler && given.mapped().token == *token &&
+                                                given.mapped().binding == *binding && given.mapped().tuning == *tuning)
+            ours = given.mapped();
         const bool kbm = profile.mode == InputMode::KBM;
         const bool remapped = profile.controller_remap && catalog && catalog->digital_controller;
         const bool deny_native = (((gameplay || system) && kbm) || remapped) && !element;
@@ -1314,7 +1324,7 @@ struct MagGameControlsAdapter::State {
         // Step 8.
         MagGuestTuple current;
         if (!r.bytes(uint64_t(n) + RecordTuple, current.data(), current.size())) return false;
-        RecognitionEntry& entry = renew_entry(n, handler, *token, *binding, *tuning, current, system, preserve, action, tune, value, offer);
+        RecognitionEntry& entry = renew_entry(n, handler, *token, *binding, *tuning, current, system, preserve, action, tune, value, offer, ours);
 
         // Step 9.
         const bool blocked = cpu.gpr[5] != 0 || entry.start_blocked;
@@ -1383,7 +1393,8 @@ struct MagGameControlsAdapter::State {
     // 7.3 step 8: a fresh engine control for a record the adapter has not seen in this exact form.
     RecognitionEntry& renew_entry(uint32_t n, uint32_t handler, uint32_t token, uint32_t binding, uint32_t tuning,
                                   const MagGuestTuple& current, bool system, bool preserve, ActionId action,
-                                  const Tuning& tune, double value, const std::optional<ControlOffer>& offer) {
+                                  const Tuning& tune, double value, const std::optional<ControlOffer>& offer,
+                                  const std::optional<SystemCache>& ours) {
         auto it = entries.find(n);
         if (it != entries.end() && it->second.handler == handler && it->second.token == token &&
             it->second.binding == binding && it->second.tuning == tuning && it->second.tuple == current &&
@@ -1397,7 +1408,11 @@ struct MagGameControlsAdapter::State {
         // A system button the game still considers held must be released before it acts, and so must one
         // held while its control is new (the game starts those in phase 7): the press that opened a menu
         // never acts on the controls the menu then maps.
-        entry.start_blocked = system && (phase == 6 || phase == 7) && (held > 0.0f || value > 0.0);
+        // A control the adapter itself set to neutral (`ours`: the mouse lock changed, say) is not new. A key
+        // counts there, unless an earlier poll read it (below), and so does the pad's own button when the
+        // control was at rest.
+        const bool renewed = ours && ((offer && offer->down) || mag_guest_tuple_value(ours->tuple) == 0.0f);
+        entry.start_blocked = system && !renewed && (phase == 6 || phase == 7) && (held > 0.0f || value > 0.0);
         // Nor does a press some control read in an earlier poll act again on one that starts afresh, whatever
         // the game made of the control in between (it reads the pad alone when a frame is withdrawn).
         if (const auto read = system_presses.find(action); system && offer && offer->down && read != system_presses.end() &&
