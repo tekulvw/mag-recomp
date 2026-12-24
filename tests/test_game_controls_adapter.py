@@ -156,6 +156,11 @@ class GameControlsAdapterTests(unittest.TestCase):
     def test_in_match_menus_keep_the_legacy_keyboard_pad_live(self):
         self.run_scenario('menu-pad')
 
+    def test_prompts_are_told_whether_the_players_keys_reach_the_menus(self):
+        for binary in (self.binary, self.v212()):
+            with self.subTest(binary=binary.name):
+                self.run_scenario('menu-system-keys', binary)
+
     def test_a_menu_holding_look_on_foot_gets_the_keyboard_pad(self):
         self.run_scenario('menu-look-pad')
 

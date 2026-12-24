@@ -78,7 +78,7 @@ MagGamePromptSources live_sources() {
     sources.bindings = mag::mag_controls_action_bindings;
     sources.label = mag::mag_prompt_label;
     sources.keyboard_pad_live = [] { return !mag_input_capture_keyboard_pad_muted(); };
-    sources.system_buttons_bound = [] { return mag_input_capture_keyboard_owned() != 0; };
+    sources.system_buttons_bound = [] { return mag_input_capture_keyboard_owned() && mag_input_capture_menu_system_keys(); };
     return sources;
 }
 bool keyboard_prompts() {

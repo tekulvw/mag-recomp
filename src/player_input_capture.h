@@ -27,6 +27,10 @@ int mag_input_capture_keyboard_owned(void);
 void mag_input_capture_set_keyboard_pad_live(int live);
 // What the legacy keyboard pad's readers obey: owned and not live.
 int mag_input_capture_keyboard_pad_muted(void);
+// Whether the adapter presses Start, Select and the D-pad for the game's menus with the player's own
+// keys. Until it is seen to, only the keyboard pad's keys reach them.
+void mag_input_capture_set_menu_system_keys(int pressed);
+int mag_input_capture_menu_system_keys(void);
 void mag_input_capture_controller_open(void* controller,unsigned native_port);
 void mag_input_capture_controller_close(void* controller);
 void mag_input_capture_backend_begin(void);
