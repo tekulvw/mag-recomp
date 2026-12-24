@@ -29,7 +29,8 @@ and adds a `v212_render_adapter_hooks` record. Hooks only add guarded lines:
 removing them restores every original body, and a prepared lift compiled without
 the stage guards is the original program. The base may already carry the 2.12
 controls stage (tools/v212_controls_hooks.py): both instrument the update function,
-whose pin is then checked with the controls hooks removed.
+whose pin is then checked with the controls hooks removed. The same goes for the Main
+phase and the frame-end job free hook (tools/frame_end_free_hooks.py).
 """
 import argparse
 import hashlib
@@ -41,6 +42,7 @@ from pathlib import Path
 
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools import frame_end_free_hooks
 from tools.render_hooks import cohort as v1_cohort
 from tools.render_hooks import common
 from tools.render_hooks import configuration as v1_configuration
@@ -262,7 +264,7 @@ class Cohort(Stage):
         '00B39E98': _pin('166ad2b41a8c420cde6fa1b0480c0f1888956b831f824fa3ecc1a068e4c90ae1', 4),
         '00B3A0E0': _pin('3e89ff7e97b8120a24b686a840e296930707a57ce2779d0eec4ea5cbde901fb2', 4),
     }
-    # The Main phase is shared with the main-submission stage's arm scope.
+    # The Main phase is shared with the main-submission stage's arm scope and the frame-end job free.
     SHARED = {UPDATE, '001B7518'}
     # Callees the scoped calls reach; verified, never changed.
     DEPENDENCIES = {
@@ -490,6 +492,8 @@ def prepare(base, output, names, candidates=False):
     check_tables(stages)
     record = check_base(base)
     carried = base_stages(record)
+    # Recorded under its own key, which the prepared lift keeps; not one of the base's prepared stages.
+    frame_end = frame_end_free_hooks.carried_by(record)
     if output.exists() and (not output.is_dir() or any(output.iterdir())):
         raise HookError(f'use a fresh output directory: {output}')
     partial = output.with_name(output.name + '.partial')
@@ -499,7 +503,7 @@ def prepare(base, output, names, candidates=False):
     try:
         changed = set()
         for stage in stages:
-            others = [other for other in stages if other is not stage] + carried
+            others = [other for other in stages if other is not stage] + carried + frame_end
             for filename in common.locate(partial, stage):
                 path = partial / filename
                 source = path.read_text()
@@ -527,14 +531,16 @@ def prepare(base, output, names, candidates=False):
 
 def print_pins(directory, names):
     directory = Path(directory)
-    if KEY in json.loads((directory / 'provenance.json').read_text()):
+    record = json.loads((directory / 'provenance.json').read_text())
+    if KEY in record:
         raise HookError('print pins from an unprepared lift')
+    frame_end = frame_end_free_hooks.carried_by(record)
     tables = {}
     for name, stage in STAGE_TYPES.items():
         if names and name not in names:
             continue
-        tables[name] = {'functions': common.current_pins(directory, stage.PINS),
-                        'dependencies': common.current_pins(directory, stage.DEPENDENCIES)}
+        tables[name] = {'functions': common.current_pins(directory, stage.PINS, frame_end),
+                        'dependencies': common.current_pins(directory, stage.DEPENDENCIES, frame_end)}
     print(json.dumps(tables, indent=2))
 
 

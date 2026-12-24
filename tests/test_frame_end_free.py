@@ -146,13 +146,13 @@ class FrameEndFreeHookTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             unit = Path(tmp)/'ppu_recomp_000.cpp'
             unit.write_text(hooks.instrument_source(self.source, self.ELF))
-            hooks.validate_lift(tmp, record, self.ELF)
+            hooks.validate_lift(tmp, {hooks.KEY: record}, self.ELF)
             for key, value in (('tool_sha256', '0'*64), ('return_address', '00000128'), ('extra', True)):
                 with self.assertRaises(ValueError):
-                    hooks.validate_lift(tmp, dict(copy.deepcopy(record), **{key: value}), self.ELF)
+                    hooks.validate_lift(tmp, {hooks.KEY: dict(copy.deepcopy(record), **{key: value})}, self.ELF)
             unit.write_text(self.source)
             with self.assertRaises(ValueError):
-                hooks.validate_lift(tmp, record, self.ELF)
+                hooks.validate_lift(tmp, {hooks.KEY: record}, self.ELF)
         provenance.validate_v212_lift_extensions({hooks.KEY: record}, self.ELF)
         with self.assertRaises(ValueError):
             provenance.validate_v212_lift_extensions({hooks.KEY: dict(record, function='00000101')}, self.ELF)

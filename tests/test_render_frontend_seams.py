@@ -1,5 +1,6 @@
 """Per-target guest identities of the render adapter observers (synthetic, no game files)."""
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -19,7 +20,7 @@ V212 = (-0x2324, -0x2320, 0x15eca10, 0x1bbd30, -0x2320, -0x2324, 0x2140, 0x1504,
 COHORT_FIELDS = (
     ('regular[0].lr', 'regular[0].toc', 'regular[1].lr', 'regular[1].toc', 'minimap_lr[0]', 'minimap_lr[1]',
      'main_lr[0]', 'main_lr[1]', 'sort_lr', 'depth_sort_lr', 'root_lr', 'depth_root_lr', 'producer_lr',
-     'join_lr[0]', 'join_lr[1]', 'join_type[0]', 'join_type[1]', 'join_dependency', 'regular_barrier_lr',
+     'join_lr[0]', 'join_lr[1]', 'join_type[0]', 'join_type[1]', 'join_dependency', 'join_own_list', 'regular_barrier_lr',
      'minimap_barrier_lr[0]', 'minimap_barrier_lr[1]', 'regular_barrier_identity', 'minimap_barrier_identity',
      'sort_submit_lr[0]', 'sort_submit_lr[1]', 'sort_submit_lr[2]', 'sort_submit_lr[3]', 'sort_selected_seam',
      'sort_type_slot', 'sort_types[0]', 'sort_types[1]', 'sort_types[2]', 'flush_submit_lr', 'flush_main_type',
@@ -27,14 +28,14 @@ COHORT_FIELDS = (
      'producer_sources', 'renderer_arena', 'marker_block', 'marker_camera_stride'))
 # The v1.0 cohort observer's identities as they were before the table existed; they must not change.
 COHORT_V1 = (0x14200, 0x1b25b30, 0xd11834, 0x1b94d70, 0xded2c, 0, 0xd11714, 0, 0xd11268, 0xd0d0b8, 0xd11438,
-             0xd0c3a8, 0xd0d1c0, 0xd11358, 0xd11368, 0x1f6c740, 0x1f6c560, 0x1e82ef0, 0xd0d044, 0xd09a08, 0,
+             0xd0c3a8, 0xd0d1c0, 0xd11358, 0xd11368, 0x1f6c740, 0x1f6c560, 0x1e82ef0, 0x1e82e00, 0xd0d044, 0xd09a08, 0,
              0x1e0eb14, 0x1e0eb24, 0xcfdbb0, 0xcfdcac, 0xcfdda8, 0xcfdea4, 1, -0x2ab4, 0, 0, 0, 0xcff5a4,
              0x1f6b930, 0x1f6ba00, 0, -0x2af8, 0x4d0, 14, 17, 19, 25, 24, 1, 0x31d0, 0x2bb0, 0x140)
 # Retail 2.12: unqualified identities are 0 and unqualified registers -1, so their checks decline. The
 # seam trace qualified the join dependency, the Regular barrier's identity and the sort and flush job
 # types; the minimap barrier's identity and the camera, bucket and pass registers stay unqualified.
 COHORT_V212 = (0x1956c, 0x15eca10, 0x1b7e04, 0x15eca10, 0xc2344, 0xc236c, 0x1b7e68, 0x1b7d74, 0x1b78a8, 0x1b3894,
-               0x1b7a88, 0x1b2ddc, 0x1b3998, 0x1b79a0, 0x1b79b0, 0x176a610, 0x176a430, 0x1768cf0, 0x1b3820,
+               0x1b7a88, 0x1b2ddc, 0x1b3998, 0x1b79a0, 0x1b79b0, 0x176a610, 0x176a430, 0x1768cf0, 0x1768c00, 0x1b3820,
                0x1b0de0, 0x1b0d7c, 0x1768914, 0, 0x1abd74, 0x1abe74, 0x1abf74, 0x1ac074, 0, 0, 0x1769c10,
                0x1769ce0, 0x1769db0, 0x1ad8bc, 0x1769730, 0x1769800, 0x17698d0, 0x1b98, 0x7d0, -1, -1, -1, 25, -1,
                0, 0x31d0, 0x2bb0, 0x140)
@@ -80,6 +81,15 @@ class FrontendSeams(unittest.TestCase):
         joins = [types['join_type[0]'], types['join_type[1]']]
         self.assertEqual(len(set(sort + flush + joins)), len(sort + flush + joins))
         self.assertNotIn(0, sort + flush)
+
+    def test_the_second_join_may_name_the_list_the_frame_end_hook_gives_it(self):
+        # src/mag_frame_end_free.cpp changes that call's list before the join's scope reads it.
+        hook = (ROOT / 'src/mag_frame_end_free.cpp').read_text()
+        sites = [[int(value, 16) for value in site] for site in
+                 re.findall(r'constexpr Site site = \{(\w+), (\w+), (\w+)\};', hook)]
+        expected = [[types['join_type[1]'], types['join_dependency'], types['join_own_list']]
+                    for types in (dict(zip(COHORT_FIELDS, table)) for table in (COHORT_V212, COHORT_V1))]
+        self.assertEqual(sites, expected)
 
     def test_no_build_specific_identity_is_shared_between_targets(self):
         for index in (FIELDS.index('engine_toc'), FIELDS.index('helper_return'), FIELDS.index('config_state_slot')):

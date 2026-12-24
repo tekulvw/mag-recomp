@@ -75,7 +75,7 @@ def validate_lift(directory: Path, elf_hash: str, target: str = DEFAULT_TARGET) 
             raise ValueError('Generated output name must be a basename')
         verify_hash(directory/name, digest)
     if frame_end_free_hooks.KEY in record:
-        frame_end_free_hooks.validate_lift(directory, record[frame_end_free_hooks.KEY], elf_hash)
+        frame_end_free_hooks.validate_lift(directory, record, elf_hash)
     if target != DEFAULT_TARGET and 'v212_ppu_coherent_reads' in record:
         from tools.v212_ppu_coherent_reads import validate_header
         validate_header((directory/'ppu_recomp.h').read_bytes().decode('utf-8'),record['v212_ppu_coherent_reads'])

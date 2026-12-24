@@ -3,8 +3,8 @@
 # Configures the real cmake/MagRetailTarget.cmake, cmake/MagRender.cmake and cmake/MagRenderAdapter.cmake
 # against a synthetic prepared lift, with the engine's own runtime configuration (the runtime is added
 # as a subdirectory, as CMakeLists.txt does, but never built). The target compiles every adapter source
-# MagRenderAdapter.cmake lists, the native frontend's host bridge and the synthetic hooked lifted
-# sources with the engine target's include directories, flags and the runtime's consumer definitions,
+# MagRenderAdapter.cmake lists, the native frontend's host bridge, the frame-end job free and the synthetic
+# hooked lifted sources with the engine target's include directories, flags and the runtime's consumer definitions,
 # and links them into one module. References to the runtime, the lifted program and the Rust archive
 # stay unresolved (allowed at link), so a duplicate definition between these units is the failure it
 # finds. Inputs: MAG_REPO, PS3RECOMP_DIR (the runtime-v212 checkout) and RECOMP_DIR (the synthetic lift).
@@ -41,6 +41,8 @@ add_library(mag_render_adapter_lab MODULE EXCLUDE_FROM_ALL ${RECOMP_SOURCES})
 mag_render_adapter_apply(mag_render_adapter_lab "${MAG_REPO}")
 # mag_enable_render_frontend adds the host bridge with the native frontend.
 target_sources(mag_render_adapter_lab PRIVATE "${MAG_REPO}/src/mag_render_host_bridge.cpp")
+# The engine always links the frame-end job free, which shares the Main phase with the stages.
+target_sources(mag_render_adapter_lab PRIVATE "${MAG_REPO}/src/mag_frame_end_free.cpp")
 
 # The engine target's own settings (CMakeLists.txt, "The game executable" onwards).
 target_compile_definitions(mag_render_adapter_lab PRIVATE MAG_RETAIL_V212=1)

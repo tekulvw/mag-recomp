@@ -23,6 +23,12 @@ computer, a busy or slowly started worker thread may not be.
 A second free at the start of the next frame names the right list for the same job, and every
 other call of the routine with a known job names the list that job is in.
 
+The first job can be submitted twice in one frame. The engine's update runs the phase that submits
+it (2.12: the call returning to `0x0001956C`), and a second path, 2.12's `0x001B7DDC`, runs that phase
+again and then goes straight to the one with this call. Only that path submits the job shortly before
+the free. v1.0 has the same path, at `0x00D11810`. This is read from the code: nothing calls the path
+directly, and the render lab's two traced 2.12 runs never took it. Both submissions go to the same list.
+
 | | Retail v1.0 | Retail 2.12 |
 | --- | --- | --- |
 | Call | `0x00D11364` | `0x001B79AC` |
@@ -34,7 +40,10 @@ other call of the routine with a known job names the list that job is in.
 
 The call names the job's own list. The game's routine then does what it does everywhere else: it
 polls every 10 µs until the job has finished, and frees the record. When the job is already done,
-which is nearly always, nothing waits.
+nothing waits. How often it is not done yet, and what the wait then costs a frame, has not been
+measured.
+
+- When the job was submitted twice, the routine waits for both and frees both records.
 
 - The wait is on the engine's main thread, and lasts as long as the job still needs. The main
   thread waits for the last job a moment later, and that one needs the first job, so the wait
@@ -51,15 +60,24 @@ SHA-256 of the whole generated function and the call's return address; any other
 The lift's provenance records it as `frame_end_free_hooks`. At run time the hook also checks the
 call's two arguments and the list recorded for the job, and leaves the call alone if any differs.
 
-An engine needs a new lift to get it. The installer lifts again when its tools change, as in
-every update, so players only update as usual; one generated source file differs.
+An engine needs a new lift to get it. The installer generates the sources again when its tools
+change, so players only update as usual; one generated source file differs.
+
+The hook itself adds no lift stage, but an update that could have reused the sources of an earlier build
+now generates them once. Installer logs of earlier builds give the time for all generated
+sources: for v1.0 10 min 52 s on a Windows PC and 7 min 57 s on a Mac; for 2.12 about 2 min 30 s on a
+Mac. For 2.12 on Windows, and for this update itself, it is not measured.
+
+The render adapter's lab hooks instrument the same function, and wrap this call. Either tool may run
+first: each checks its pin with the other's exact lines removed, and both orders give the same text. The
+adapter's join observer accepts the job's own list at this call as well as the one the original names.
 
 ## Switch and log
 
 `MAG_FRAME_END_JOB_WAIT=0` restores the original call. Unset, or any other value, waits. One
 build therefore serves both sides of a comparison.
 
-The hook counts the frame ends at which the job was still pending, and the time spent in the call
+The hook counts the frame ends at which the job, by its last submission, was still pending, and the time spent in the call
 for those, whether or not it waits:
 
 ```text
@@ -77,6 +95,6 @@ are made up.
 
 `tests/test_frame_end_free.py` runs the shipped hook against a manufactured job list and record
 pool in which the SPU is late: the original call freezes in the first frame, the hooked one does
-not and leaves no record behind. The cause was read from one saved freeze of the 2.12 engine on
+not and leaves no record behind. It does the same with the job submitted twice. The cause was read from one saved freeze of the 2.12 engine on
 Windows. An A/B run in the game, with the pickup delayed on purpose, is still to be done; no
 v1.0 run has been made.

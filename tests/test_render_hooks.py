@@ -8,7 +8,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tools import frame_end_free_hooks
 from tools.movie_picture_hooks import RETAIL_ELF
+from tools.provenance import validate_lift
 from tools.render_hooks import common, configuration, cohort, prepare, shadow_view, ui_handoff, update_loop
 from tools.render_hooks.common import HookError
 
@@ -249,6 +251,37 @@ class Prepare(unittest.TestCase):
         self.assertIn('MagRenderCohortScope mag_render_cohort_00014200', hooked)
         self.assertEqual(cohort.strip_body(update_loop.strip_body(hooked, name), name), original)
         self.assertEqual(update_loop.strip_body(cohort.strip_body(hooked, name), name), original)
+
+    def test_the_frame_end_job_free_and_the_stages_work_in_either_order(self):
+        frame_end, name, chosen = frame_end_free_hooks, '00D10EB8', ['configuration', 'update-loop', 'cohort']
+        path = self.base / cohort.PINS[name]['file']
+        source = path.read_text()
+        prepare.prepare(self.base, self.tmp / 'without', chosen)
+        site = dict(frame_end.SITES[RETAIL_ELF], body_sha256=cohort.PINS[name]['sha256'])
+        with mock.patch.dict(frame_end.SITES, {RETAIL_ELF: site}):
+            path.write_text(frame_end.instrument_source(source, RETAIL_ELF))
+            self.write_provenance(self.base, frame_end_free_hooks=frame_end.review_record(RETAIL_ELF))
+            record = prepare.prepare(self.base, self.tmp / 'out', chosen)
+            both = (self.tmp / 'out' / path.name).read_text()
+            rendered = (self.tmp / 'without' / path.name).read_text()
+            self.assertEqual(frame_end.instrument_source(rendered, RETAIL_ELF, prepare.select(chosen)), both)
+            self.assertEqual(frame_end.strip_instrumentation(both), rendered)
+            self.assertIn(frame_end.BEFORE + '        ctx->lr = 0x00D11368; \n#if', both)
+            self.assertIn('\n#endif\n\n' + frame_end.AFTER, both)
+            self.assertEqual(validate_lift(self.tmp / 'out', RETAIL_ELF), record)
+            with mock.patch('builtins.print') as printed:
+                prepare.print_pins(self.base, ['cohort'])
+            self.assertEqual(json.loads(printed.call_args.args[0])['cohort']['functions'], dict(sorted(cohort.PINS.items())))
+            # Undeclared, the hook lines are still foreign to the stage; and the stage's to the hook.
+            with self.assertRaisesRegex(HookError, f'{name} does not match its pin'):
+                common.instrument_source(path.read_text(), cohort)
+            with self.assertRaisesRegex(ValueError, 'identity mismatch'):
+                frame_end.instrument_source(rendered, RETAIL_ELF)
+            # A changed statement is refused with the hook lines present.
+            path.write_text(path.read_text().replace(f'synthetic_prologue(ctx, 0x{name});', 'changed(ctx);'))
+            self.write_provenance(self.base, frame_end_free_hooks=frame_end.review_record(RETAIL_ELF))
+            with self.assertRaisesRegex(ValueError, 'identity mismatch'):
+                prepare.prepare(self.base, self.tmp / 'changed', chosen)
 
     def test_shared_function_needs_identical_pins_and_both_declarations(self):
         name = update_loop.UPDATE

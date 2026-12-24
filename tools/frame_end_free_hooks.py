@@ -6,6 +6,10 @@ lets src/mag_frame_end_free.cpp name the job's own list (MAG_FRAME_END_JOB_WAIT=
 call as it was) and count how often the job was still pending; one line after it ends the
 measurement. Lines are only added: removing them restores the generated body.
 
+The render adapter's stages (tools/render_hooks/, tools/v212_render_hooks.py) instrument the same
+function. Either tool may run first and both orders write the same text: each checks its pin on
+the body with the other's exact lines removed, and leaves those lines alone.
+
 SITES pins, per engine executable, the lifter, the SHA-256 of the whole generated function and
 the call's return address. Any other body is refused. Executables without a site (the
 launchers) are left alone.
@@ -15,6 +19,8 @@ from pathlib import Path
 import re
 
 KEY = 'frame_end_free_hooks'
+# What may follow the call inside its line: the end of a render stage's scope around it.
+SCOPE_END = re.compile(r'\n#if [^\n]*\n        }\n#endif\n')
 SITES = {
     # Retail v1.0 mage_g
     '0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c': dict(
@@ -54,27 +60,71 @@ def strip_instrumentation(source):
     return source.replace(DECLARATION, '').replace(BEFORE, '').replace(AFTER, '')
 
 
-def instrument_source(source, elf_hash):
-    """One generated unit with the hook lines, or unchanged when it does not hold the function."""
+class SharedHooks:
+    """These hooks as the render hook tools see another stage that shares the function."""
+
+    NAME = 'frame-end-free'
+
+    def __init__(self, elf_hash):
+        self.SHARED = {site(elf_hash)['function']}
+
+    @staticmethod
+    def strip_body(body, name):
+        return body.replace(BEFORE, '').replace(AFTER, '')
+
+
+def carried_by(record):
+    """The hooks a lift's provenance says it already has, for the render hook tools."""
+    return [SharedHooks(record['elf_sha256'])] if KEY in record else []
+
+
+def render_stages(record):
+    """The render stages a lift's provenance says it has, whose lines the function may carry."""
+    if 'v212_render_adapter_hooks' in record:
+        from tools import v212_render_hooks
+        return v212_render_hooks.select(record['v212_render_adapter_hooks']['stages'])
+    if 'render_adapter_hooks' in record:
+        from tools.render_hooks import prepare
+        return prepare.select(record['render_adapter_hooks']['stages'])
+    return []
+
+
+def instrument_source(source, elf_hash, others=()):
+    """One generated unit with the hook lines, or unchanged when it does not hold the function.
+
+    `others` are the render stages whose lines the function may already carry."""
     pinned = site(elf_hash)
     original = strip_instrumentation(source)
     if 'mag_frame_end_job_free' in original:
         raise ValueError('Frame-end job free instrumentation shape mismatch')
-    start = 'void func_' + pinned['function'] + '(ppu_context* ctx) {\n'
+    name = pinned['function']
+    start = 'void func_' + name + '(ppu_context* ctx) {\n'
     if start not in original:
         if source != original:
             raise ValueError('Frame-end job free instrumentation in a foreign unit')
         return source
     found = list(re.finditer('^' + re.escape(start) + r'.*?^}', original, re.M | re.S))
-    if len(found) != 1 or digest(found[0].group().encode()) != pinned['body_sha256']:
-        raise ValueError('Frame-end job free function identity mismatch: ' + pinned['function'])
-    body = found[0].group()
-    call = ('        ctx->lr = 0x' + pinned['return_address'] + '; func_' + pinned['callee'] +
-            '(ctx); DRAIN_TRAMPOLINE(ctx);\n')
-    if body.count(call) != 1:
+    if len(found) != 1:
+        raise ValueError('Frame-end job free function identity mismatch: ' + name)
+    body = bare = found[0].group()
+    for other in others:
+        if name in getattr(other, 'SHARED', ()):
+            bare = other.strip_body(bare, name)
+    if digest(bare.encode()) != pinned['body_sha256']:
+        raise ValueError('Frame-end job free function identity mismatch: ' + name)
+    link = '        ctx->lr = 0x' + pinned['return_address'] + '; '
+    call = 'func_' + pinned['callee'] + '(ctx); DRAIN_TRAMPOLINE(ctx);'
+    if bare.count(link + call + '\n') != 1 or body.count(link) != 1:
         raise ValueError('Frame-end job free call shape mismatch')
-    result = (original[:found[0].start()] + DECLARATION + body.replace(call, BEFORE + call + AFTER, 1) +
-              original[found[0].end():])
+    # The verified body has the call right after the link; only a stage's scope can be between them.
+    at = body.index(link)
+    end = body.index(call, at) + len(call)
+    scope = SCOPE_END.match(body, end)
+    end = scope.end() if scope else end
+    if body[end] != '\n':
+        raise ValueError('Frame-end job free call shape mismatch')
+    hooked = body[:at] + BEFORE + body[at:end + 1] + AFTER + body[end + 1:]
+    result = original[:found[0].start()] + DECLARATION + hooked + original[found[0].end():]
     if strip_instrumentation(result) != original or source not in (original, result):
         raise ValueError('Frame-end job free instrumentation shape mismatch')
     return result
@@ -90,13 +140,14 @@ def validate_record(record, elf_hash):
 
 
 def validate_lift(directory, record, elf_hash):
-    """The lift carries the recorded review and exactly the reviewed lines."""
-    validate_record(record, elf_hash)
+    """The lift, with this provenance record, has the review and exactly the reviewed lines."""
+    validate_record(record[KEY], elf_hash)
+    others = render_stages(record)
     count = 0
     for path in sorted(Path(directory).glob('ppu_recomp_*.cpp')):
         source = path.read_text()
         count += holds_site(source, elf_hash)
-        if instrument_source(source, elf_hash) != source:
+        if instrument_source(source, elf_hash, others) != source:
             raise ValueError('Frame-end job free metadata without its source instrumentation')
     if count != 1:
         raise ValueError('Frame-end job free needs the exact original body once')

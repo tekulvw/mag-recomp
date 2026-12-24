@@ -20,6 +20,9 @@ struct MagRenderCohortSeams {
     // The two joins Main waits on: return addresses, job types and their shared dependency.
     uint64_t join_lr[2];
     uint32_t join_type[2], join_dependency;
+    // The list the second join passes instead when the frame-end job free names the job's own list
+    // (docs/frame-end-job-free.md); that hook acts before the join's scope opens.
+    uint32_t join_own_list;
     // Barriers of the Regular phase and of the minimap phase, and the identity each passes.
     uint64_t regular_barrier_lr, minimap_barrier_lr[2];
     uint32_t regular_barrier_identity, minimap_barrier_identity;
@@ -53,7 +56,7 @@ constexpr MagRenderCohortSeams mag_render_cohort_seams_v1{
     {0xded2c, 0}, {0xd11714, 0},
     0xd11268, 0xd0d0b8, 0xd11438, 0xd0c3a8, 0xd0d1c0,
     {0xd11358, 0xd11368},
-    {0x1f6c740, 0x1f6c560}, 0x1e82ef0,
+    {0x1f6c740, 0x1f6c560}, 0x1e82ef0, 0x1e82e00,
     0xd0d044, {0xd09a08, 0},
     0x1e0eb14, 0x1e0eb24,
     {0xcfdbb0, 0xcfdcac, 0xcfdda8, 0xcfdea4},
@@ -77,8 +80,8 @@ constexpr MagRenderCohortSeams mag_render_cohort_seams_v212{
     {0xc2344, 0xc236c}, {0x1b7e68, 0x1b7d74},
     0x1b78a8, 0x1b3894, 0x1b7a88, 0x1b2ddc, 0x1b3998,
     {0x1b79a0, 0x1b79b0},
-    // Join types; the dependency both joins pass in r4.
-    {0x176a610, 0x176a430}, 0x1768cf0,
+    // Join types; the dependency both joins pass in r4; the second job's own list.
+    {0x176a610, 0x176a430}, 0x1768cf0, 0x1768c00,
     0x1b3820, {0x1b0de0, 0x1b0d7c},
     // The Regular barrier's r5; the minimap barrier's is unqualified.
     0x1768914, 0,
