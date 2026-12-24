@@ -74,8 +74,9 @@ public:
     ~MagGamePromptShapes();
     MagGamePromptShapes(const MagGamePromptShapes&) = delete;
     MagGamePromptShapes& operator=(const MagGamePromptShapes&) = delete;
-    // Re-reads the sources (once per frame); true when the pictures to show changed.
-    bool refresh();
+    // Re-reads the sources (MagGamePromptWatch says when); true when the pictures to show changed. Never waits:
+    // sets `busy` and changes nothing while a picture is being drawn, and has to be called again.
+    bool refresh(bool* busy = nullptr);
     bool showing_keys() const noexcept { return keys_.load(std::memory_order_acquire); }
     // The seam: r3 the shape, r4 the draw parameters. True when our picture was drawn and the game must
     // not draw the shape; false leaves the shape to the game, with nothing drawn or changed. An error once
