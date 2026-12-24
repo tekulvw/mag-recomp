@@ -491,16 +491,16 @@ static void refill(const fs::path &scratch) {
             for (auto &entry : fs::directory_iterator(folder)) all.push_back(entry.path().filename().string());
             std::sort(all.begin(), all.end()); return all;
         };
-        const auto fill = [&] { for (const char *name : {"portal-ticket.bin", "portal-ticket.bin.claimed", "portal-ticket.bin.aB3xYz",
-                                                         "portal-ticket.bin.new", "portal-ticket.bin.old-copy", "my-ticket.bin", "save.dat"}) put(name); };
+        const auto fill = [&] { for (const char *name : {"portal-ticket.bin", "portal-ticket.bin.claimed", "portal-ticket.bin.new-aB3xYz",
+                                                         "portal-ticket.bin.new", "portal-ticket.bin.backup", "my-ticket.bin", "save.dat"}) put(name); };
         using Names = std::vector<std::string>;
-        const Names others{"my-ticket.bin", "portal-ticket.bin.old-copy", "save.dat"};
+        const Names others{"my-ticket.bin", "portal-ticket.bin.backup", "save.dat"};
         fill(); remove_waiting_ticket(waiting);
         CHECK(names() == others);
         fill(); remove_waiting_ticket(waiting, folder / "my-ticket.bin");  // the player's own file, elsewhere
         CHECK(names() == others);
         fill(); remove_waiting_ticket(waiting, folder / "." / "portal-ticket.bin");  // or at MAG's own place
-        CHECK(names() == (Names{"my-ticket.bin", "portal-ticket.bin", "portal-ticket.bin.old-copy", "save.dat"}));
+        CHECK(names() == (Names{"my-ticket.bin", "portal-ticket.bin", "portal-ticket.bin.backup", "save.dat"}));
         fs::remove(waiting, code); fs::create_hard_link(folder / "my-ticket.bin", waiting, code); CHECK(!code);
         remove_waiting_ticket(waiting, folder / "my-ticket.bin");  // or reached by another name
         CHECK(fs::exists(waiting));

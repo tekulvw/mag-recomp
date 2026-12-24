@@ -454,7 +454,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
       join(stale, player_root, L"needs-account-link"); DeleteFileW(stale); }
     if (!settings_file(settings, 1)) fail(L"Cannot find your application data folder (APPDATA)", NULL);
     wchar_t ticket[MAX_PATH]; join(ticket, player_root, L"portal-ticket.bin");
-    mag_portal_clean_start(settings, ticket);  /* a ticket that a crash left waiting */
+    { wchar_t players[MAX_PATH]; join(players, home, L".players-lock");
+      mag_portal_clean_start(settings, ticket, players); }  /* a ticket that a crash left waiting */
 
 #ifdef MAG_UPDATE_CONFIG
     wchar_t update_cache[MAX_PATH], update_request[MAX_PATH], localdata[MAX_PATH];

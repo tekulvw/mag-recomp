@@ -280,7 +280,19 @@ extern "C" int mag_portal_unlink(const wchar_t *settings_file, wchar_t *message,
 // The phase's single-use ticket file, kept filled while the game runs (player_portal.h).
 static std::unique_ptr<TicketRefill> ticket_refill;
 
-extern "C" void mag_portal_clean_start(const wchar_t *settings_file, const wchar_t *ticket_file) {
+extern "C" void mag_portal_clean_start(const wchar_t *settings_file, const wchar_t *ticket_file, const wchar_t *players_lock) {
+    HANDLE players = CreateFileW(players_lock, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                 nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (players == INVALID_HANDLE_VALUE) return;
+    // Alone: nobody else holds it. Then shared, until the process ends; that waits at most for
+    // another MAG's cleanup.
+    OVERLAPPED first{};
+    const bool alone = LockFileEx(players, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &first);
+    struct Share {
+        HANDLE file; bool locked;
+        ~Share() { OVERLAPPED at{}; if (locked) UnlockFileEx(file, 0, 1, 0, &at); at = {}; LockFileEx(file, 0, 0, 1, 0, &at); }
+    } share{players, alone};
+    if (!alone) return;
     mag::PortableSettings settings;
     if (!launch_settings(settings_file, nullptr, settings)) return;  // it may name the file as the player's own
     remove_waiting_ticket(fs::path(ticket_file), fs::path(std::u8string(settings.ticket_file.begin(), settings.ticket_file.end())));

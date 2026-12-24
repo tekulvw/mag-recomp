@@ -198,7 +198,15 @@ int main(void) {
                 saved.write_text(text);left.write_bytes(b'MAGT-left')
                 subprocess.run([supervisor,'--no-prompt'],env=env,capture_output=True,timeout=15)
                 self.assertEqual(left.exists(),kept,text)
-            saved.unlink();left.unlink()
+            # Another MAG from the same folder: the ticket may be waiting for that one, so it stays.
+            saved.unlink();left.write_bytes(b'MAGT-left');other=os.open(install/'home/.players-lock',os.O_RDWR)
+            try:
+                fcntl.flock(other,fcntl.LOCK_SH)
+                second=subprocess.run([supervisor,'--no-prompt'],env=env,capture_output=True,text=True,timeout=15)
+                self.assertNotIn('being updated',second.stderr);self.assertTrue(left.exists())
+            finally:
+                os.close(other)
+            subprocess.run([supervisor,'--no-prompt'],env=env,capture_output=True,timeout=15);self.assertFalse(left.exists())
             (install/'launch-error.log').unlink(missing_ok=True)
             (install/'MAG/bin/MagEngine').write_bytes(b'changed')
             check=subprocess.run([supervisor,'--mag-verify-install'],env=env,capture_output=True,text=True,timeout=15)

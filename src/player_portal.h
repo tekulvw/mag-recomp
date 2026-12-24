@@ -228,7 +228,8 @@ bool take_game_notice(const std::filesystem::path &ticket_file, std::string &tex
 // Remove a ticket MAG fetched into `ticket_file` and left waiting (it can stay valid for hours), with
 // what a crash can leave beside it: the copy the game had claimed and a half-written replacement.
 // A file the player's own ticket_file setting names is never touched. Supervisors call this at each
-// start, for a session that ended without its cleanup; a TicketRefill removes its own at its end.
+// start, for a session that ended without its cleanup, unless another MAG is running from the same
+// folder (the waiting ticket is then its own); a TicketRefill removes its own at its end.
 void remove_waiting_ticket(const std::filesystem::path &ticket_file, const std::filesystem::path &own_ticket_file = {});
 class TicketRefill {
 public:

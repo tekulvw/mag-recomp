@@ -525,7 +525,7 @@ bool write_private_file(const fs::path &path, const std::string &bytes, std::str
     }
     return true;
 #else
-    std::string name = (path.parent_path() / (path.filename().string() + ".XXXXXX")).string();
+    std::string name = (path.parent_path() / (path.filename().string() + ".new-XXXXXX")).string();
     int fd = mkstemp(name.data());  // created 0600
     if (fd < 0) { error = "Cannot write " + path.filename().string() + ": " + std::strerror(errno) + "."; return false; }
     bool ok = fchmod(fd, 0600) == 0;
@@ -670,7 +670,9 @@ void remove_waiting_ticket(const fs::path &ticket_file, const fs::path &own_tick
         if (other.rfind(name, 0) != 0) continue;
         // The runtime's claimed copy, and write_private_file's temporary names.
         const auto rest = other.substr(name.size());
-        const bool temporary = rest.size() == 7 && rest[0] == '.' && std::all_of(rest.begin() + 1, rest.end(), [](auto c) {
+        const auto prefix = fs::path(".new-").native();
+        const bool temporary = rest.size() == prefix.size() + 6 && rest.rfind(prefix, 0) == 0 &&
+                               std::all_of(rest.begin() + ptrdiff_t(prefix.size()), rest.end(), [](auto c) {
             return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
         });
         if (rest.empty() || temporary || rest == fs::path(".claimed").native() || rest == fs::path(".new").native())

@@ -349,10 +349,15 @@ int main(int argc,char** argv) {
  private_directory(root/"home");
  {int session=open((root/"home/.session-lock").c_str(),O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC,0600);
   if(session>=0&&flock(session,LOCK_SH|LOCK_NB)!=0&&errno==EWOULDBLOCK)fail("MAG is being updated. Start it again when the update has finished.");}
- // A ticket that a crash left waiting (player_portal.h). Settings that cannot be read may name it as
- // the player's own file: then it stays.
+ // A ticket that a crash left waiting (player_portal.h), unless another MAG runs from this folder: it
+ // may be waiting for that one. Not .session-lock: holding that alone, even briefly, tells a MAG that
+ // starts now that an update is running. Settings that cannot be read may name it as the player's own
+ // file: then it stays too.
  const fs::path ticket=root/"home/player/portal-ticket.bin";
- {bool readable=true;const auto saved=player_settings(settings,{},readable);if(readable)mag::portal::remove_waiting_ticket(ticket,saved.ticket_file);}
+ {int players=open((root/"home/.players-lock").c_str(),O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC,0600);
+  if(players>=0&&flock(players,LOCK_EX|LOCK_NB)==0){
+   bool readable=true;const auto saved=player_settings(settings,{},readable);if(readable)mag::portal::remove_waiting_ticket(ticket,saved.ticket_file);}
+  if(players>=0)while(flock(players,LOCK_SH)<0&&errno==EINTR){}}  // shared for this launch's whole life
  unsigned char random[16];int rng=open("/dev/urandom",O_RDONLY|O_CLOEXEC);if(rng<0)fail("No system random source");size_t got=0;while(got<16){auto c=read(rng,random+got,16-got);if(c<0&&errno==EINTR)continue;if(c<=0)fail("No system randomness");got+=c;}close(rng);auto token=hex(random,16);
  auto logs=root/"logs"/("launch-"+token);private_directory(logs.parent_path());if(mkdir(logs.c_str(),0700))fail("Cannot create private launch directory");auto request=logs/"handoff-request.json";private_directory(root/"home");private_directory(root/"home/gamedata");private_directory(root/"home/player");{std::error_code none;fs::remove(root/"home/player/launch-message.txt",none);}
  std::map<std::string,std::string> env={{"PATH","/usr/bin:/bin"},{"HOME",(root/"home").string()},{"LANG","C.UTF-8"},{"LD_LIBRARY_PATH",(app/"lib").string()},{"PS3_VFS_ROOT",vfs.string()},{"PS3_BOOT_PATH",MAG_TARGET_LAUNCHER_GUEST},{"PS3RECOMP_VK_WINDOW","1"},{"PS3RECOMP_VK_GUEST_PROGRAMS","1"},{"PS3_HLE_UNRESOLVED","halt"},{"PS3_SYSCALL_UNRESOLVED","halt"},{"MAG_HANDOFF_REQUEST",request.string()},{"MAG_HANDOFF_TOKEN",token},{"MAG_ENGINE_BINARY",engine.string()},{"MAG_ENGINE_ELF",ee.string()},{"MAG_ENGINE_SELF",es.string()},{"MAG_ENGINE_BINARY_SHA256",MAG_ENGINE_SHA256},{"MAG_ENGINE_ELF_SHA256",MAG_ENGINE_ELF_SHA256},{"MAG_ENGINE_SELF_SHA256",MAG_ENGINE_SELF_SHA256},{"MAG_ENGINE_KEY_SHA256",key},
