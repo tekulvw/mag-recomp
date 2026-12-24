@@ -1,6 +1,7 @@
 // Picture prompts (docs/native-controls.md, section 12.5): identities, pictures and when they show.
 // Synthetic textures only.
 #include "mag_game_controls_icons.h"
+#include "mag_game_controls_layout.h"
 #include "player_prompt_art_raster.h"
 #include "player_prompt_image.h"
 #include "player_prompt_labels.h"
@@ -202,6 +203,21 @@ void keys() {
     menu = true;
     const auto pair = mag_game_prompts_icon_labels({"", MagPadButton::Left, "", Use::LeftRight}, s);
     require(pair && *pair == MagPromptIconLabels{"", "", "LEFT", "RIGHT"}, "left and right");
+#if defined(MAG_RETAIL_V212)
+    // The pictures of the supply depot's [dPad_LR] and [PadSquare], and of [SQUARE] elsewhere.
+    unsigned pairs = 0, squares = 0;
+    for (const auto& icon : mag_game_prompts_icon_identities()) {
+        const auto shown = mag_game_prompts_icon_labels(icon, s);
+        pairs += icon.use == Use::LeftRight && shown == pair;
+        squares += icon.button == MagPadButton::Square && icon.width == 24 && shown == MagPromptIconLabels{"Z", "", "", ""};
+    }
+    require(pairs == 1 && squares == 1, "their buttons' keys are drawn");
+#endif
+
+    // Prompt texts leave Smoke screen's placeholder to its picture only where the table has one (12.3).
+    const auto& known_icons = mag_game_prompts_icon_identities();
+    require(mag_guest::SmokePictureKnown == std::any_of(known_icons.begin(), known_icons.end(), [](const auto& i) { return i.action == "VSmoke"; }),
+            "Smoke screen's picture");
 
     // What the adapter reports, by pad channel.
     require(!mag_game_prompts_layout(MagPadButton::R1), "not known at first");

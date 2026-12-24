@@ -115,6 +115,12 @@ constexpr uint32_t AssistCleanWords[] = {AssistFrictionTarget, AssistAdhesionTar
 constexpr uint32_t AssistCleanZeros[] = {0x30, 0x34, 0x38};
 constexpr uint32_t AssistCleanOnes[] = {AssistScale, 0x3C};
 
+// ---- A movie's localized text (3, 12.1): the kind and the text's address in its value record, and how
+// far before the record the game's handler keeps the text's id ----
+constexpr uint32_t PromptValueKind = 0, PromptValueText = 8, PromptIdBefore = 8;
+// Whether 12.5 knows the picture the movies put in place of Smoke screen's placeholder.
+constexpr bool SmokePictureKnown = false;
+
 // ---- The movie system's shape drawing (3, 12.7) ----
 // A shape: its bounds (left, top, right, bottom in twips, floats) and the address of its path data.
 constexpr uint32_t ShapeBounds = 4, ShapePath = 0x28;
