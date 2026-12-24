@@ -51,6 +51,9 @@ class GameControlsPromptsTests(unittest.TestCase):
     def test_text_rewrite_replaces_only_resolvable_placeholders(self):
         self.run_case('rewrite')
 
+    def test_a_placeholder_stays_where_its_picture_is_a_drawn_key_that_is_right(self):
+        self.run_case('drawn')
+
     def test_seam_swaps_the_text_into_scratch_and_restores_the_game_pointer(self):
         self.run_case('seam')
 

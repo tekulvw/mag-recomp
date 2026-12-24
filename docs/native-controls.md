@@ -1632,10 +1632,10 @@ rebinding, and the art through a reference rasteriser. The host backends are com
 ## 12. Button prompts
 
 The game's UI movies draw a PlayStation button icon wherever their text holds a placeholder: an
-action name in square brackets, such as `[Action]`. While the player uses keyboard and mouse, the
-adapter rewrites that text before the movie sees it, so the movie draws the bound key's name in the
-game's own font instead of the icon. Other prompts are pictures, as textures (12.5) or as shapes the
-movie draws itself (12.7); those become drawn keys and mouse buttons. Controller players keep the
+action name in square brackets, such as `[Action]`. Those icons are textures; while the player uses
+keyboard and mouse they become drawn keys and mouse buttons (12.5), as do the pictures a movie draws
+itself as shapes (12.7). Where the drawn key would be missing or wrong, the adapter rewrites the text
+before the movie sees it, so the movie writes the bound key's name in the game's own font instead. Controller players keep the
 game's text and icons.
 
 The behaviour was established from the outside: argument and return values of the game's calls
@@ -1651,14 +1651,14 @@ and keep their icons.
   record in the handler's frame: a u32 kind (at `+0`; on 2.12 at `+4`, after a word that is zero) and at
   `+8` the u32 address of the NUL-terminated text. Kind 4 is a plain UTF-8 string; with a further bit
   set the movie system owns the string, and the record is left alone. The movie copies the text during
-  the call.
+  the call. Eight bytes before the record the handler keeps the text's u32 id, as the movie gave it.
 - A placeholder is `[`, 1 to 32 characters from `A-Z`, `a-z`, `0-9` and `_`, then `]`. Its name's
   token is the CRC-32 of the lower-cased name: the action tokens of section 2.3
   (`mag_game_controls_prompt_action`).
 - The movie turns every placeholder left in the text into an icon by asking the game which pad
   button the named action uses, under the active controller layout. A key written in its place is text:
-  `(E)` in the sentence's own font, size and colour, not a drawn key. A placeholder without a key stays,
-  and becomes the game's picture or, if 12.5 knows that one, a drawn key.
+  `(E)` in the sentence's own font, size and colour, not a drawn key. A drawn key looks better, so a
+  placeholder stays wherever its picture is one that is right (12.3).
 - Three placeholders name buttons, not actions: `[SQUARE]` (the community screen's news),
   `[PadSquare]` and `[dPad_LR]` (the supply depot's bar). On 2.12 the movies add them in their own scripts; no
   localized text in any language holds one, so this seam never sees them. The movie replaces them with
@@ -1698,6 +1698,30 @@ Each placeholder is resolved on its own, from the live profile, every time a mov
 3. Anything else (no catalog action, only controller bindings) stays a placeholder, so the movie
    draws the game's icon.
 
+**A drawn key comes first.** The text is rewritten only where the movie's own picture would not become
+the right key (`mag_game_prompts_picture_right`). The picture is that of the button the game gives the
+action. A shoulder, stick, system or D-pad button's picture shows the on-foot key in every context, a
+face button's the keyboard pad's key in a menu and the on-foot key otherwise (12.5). It is right when the
+key it shows, wherever the text is read, does the action: one of the action's own keys, or one that also
+presses it while downed or seated (2.3). Which text it is decides where it is read. The hook cannot name
+the movie, but it has the text's id (12.1), and each image's movies ask for their texts by fixed ids: the
+HUD's own prompts are listed by id and are read while playing; any other text may be read in a menu.
+
+| Placeholder | Its picture | Text |
+| --- | --- | --- |
+| Confirm, Back | Cross, Circle: the pad's X and C. Every text with them belongs to a menu, also the command map's and the respawn bar's, which hold look or are menus (8.2) | Stays |
+| Interact in a HUD prompt | Circle: Interact's key while playing. While a menu holds look over the prompt the picture shows C, and the menu has the Circle: nothing interacts then | Stays |
+| Interact in another text | Circle: C in a menu | Named: `(E)` |
+| Bleed out | Cross: Jump's key while downed | Named: `(ENTER)` |
+| Change seats | Triangle: Crouch's key, which changes seats on 2.12 alone (2.3) | Stays on 2.12, named on v1.0: `(V)` |
+| Smoke screen in the seat's HUD | On 2.12 a picture of its own (12.5) | Stays on 2.12, named on v1.0: `(B)` |
+| Fire, Aim, weapon and equipment cycling, Sprint, Select, Start | Shoulder, stick or system button: the on-foot key | Stays once the layout is read (12.6); before that, named |
+| The tactical menu's items | The D-pad's up, down and left. No recorded handler watched these actions by name, so the direction's key is the one known to work | Stays |
+| Move forward, Jump, Reload, Crouch | None, or a face button's | Named |
+
+The buttons of Interact, Jump, Bleed out, Crouch, Change seats, Smoke screen and the tactical items are the same in all
+six of 2.12's controller layouts. A HUD prompt fetched before the layout is read stays: it is not shown before then.
+
 A key's label is the name the host's keyboard layout gives it, so a French layout shows `A` where a
 US layout shows `Q`: macOS `UCKeyTranslate` on the selected layout (read on the main thread, again
 whenever the layout changes), Windows `GetKeyNameTextW`, Linux `SDL_GetKeyName` of
@@ -1723,13 +1747,13 @@ movie asks again, which it does when the screen or prompt is rebuilt.
 ### 12.4 Writing the text
 
 `PromptText` does nothing unless the prompts are for keyboard and mouse, the record's kind is a
-string, the text reads as at most 1023 bytes and at least one placeholder resolves. It then writes
+string, the text reads as at most 1023 bytes and at least one placeholder must be named. It then writes
 the new text into the next slot of a ring of 16 slots of 1024 bytes and points the record's `+8` at
 it; a text that does not fit a slot is left unchanged. `PromptTextDone` puts the game's pointer
 back when the record still holds the slot's address. The game's own text is never written. Reads
 and writes go through checked callbacks; a failure leaves the text unchanged, is counted, and the
 first one is logged (`[game-prompts]`). With `MAG_GAME_CONTROLS_TRACE=1` each text that holds a placeholder
-is logged with the device and the result (at most 400 lines).
+is logged with its id, the device and the result (at most 400 lines).
 
 The ring is the last 16 KB of the runtime's HLE window (`VM_HLE_INJECT_BASE`, 16 MB): guest memory
 the runtime owns and never gives the game, above the window's fixed SDK uses at its bottom. The
@@ -1781,12 +1805,9 @@ controller's pictures, pictures of controls the catalog does not know, and the D
 
 ### 12.6 Shoulder and stick prompts, and the key for a button
 
-The shoulder and stick prompts (L1, R1, L2, R2, L3, R3) are not pictures: a movie asks for localized
-text whose whole content is the button's name ("L1"), and draws it in a small box (the pause menu's
-tab switches, for example). The text seam of 12.1 sees that text; a text that is exactly one of those
-six names is replaced, without parentheses, by the key that presses the button now. The game asks
-for these four (L1, R1, L2, R2) when the HUD is built; the tab boxes drawn by the movies themselves
-are shapes (12.7).
+The boxes with a shoulder or stick button's name are shapes (12.7) or textures (12.5). The movies also
+ask for localized texts whose whole content is such a name ("L1"), but on neither image does a movie use
+them after that, so those texts are left alone.
 
 The key for a button (`mag_game_prompts_button_key`), for the face-button pictures of 12.5 as well:
 
@@ -1807,13 +1828,6 @@ The key for a button (`mag_game_prompts_button_key`), for the face-button pictur
    and Triangle crouch. Situational actions (2.3) are not part of the map. Until the adapter has read a
    layout there is no key, since a wrong one is worse than the game's picture.
 3. No such key: the game's text or icon stays.
-
-A box holds about five characters: a longer name keeps its first four (`RSHIFT` becomes `RSHI`).
-The "R3" beside the pause menu's Kill Self ring is not one of these texts: the movie draws it itself
-(12.7).
-
-Some of these texts are fetched when a movie is built (the pause menu's with the HUD), so they show
-the key of the context at that moment, the same limit as 12.2.
 
 Lifetime: the prompts are built with `MAG_GAME_CONTROLS` and start with it at VM begin
 (`mag_game_controls_prompts_runtime.cpp`, its own extension callbacks). `MAG_GAME_CONTROLS=0` or
