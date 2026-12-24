@@ -52,6 +52,8 @@ constexpr ActionId SeatSecondary = 0x2C4380C4;
 // The actions whose buttons a vehicle driver's handler watches (2.3): both triggers (Cycle weapons and
 // Cycle equipment) and the left stick's horizontal (Strafe left and right).
 constexpr ActionId DriveActions[] = {0x2C4380C4, 0xCB535315, 0x44533986, 0xF3468EB5};
+// The channels of L1, L2, R1 and R2, which work the HUD's tactical menu while it is up (2.3).
+constexpr uint32_t ShoulderChannels = 0xF00;
 
 // The engine's portable event flags and the game's published event bits (2.2).
 constexpr std::pair<uint32_t, uint32_t> EventBits[] = {
@@ -332,8 +334,12 @@ struct MagGameControlsAdapter::State {
     std::map<uint32_t, HostCache> host_caches;
     std::map<uint32_t, SystemCache> system_caches;
     std::map<ActionId, ControlOffer> gameplay_receipts, system_receipts;
-    // The last press of each system button a control has read, and the poll that first read it.
-    std::map<ActionId, std::pair<uint64_t, uint64_t>> system_presses;
+    // The last press of each action the player's handler, a system button's control or a UI element has read,
+    // and the poll that first read it.
+    std::map<ActionId, std::pair<uint64_t, uint64_t>> read_presses;
+    // What the UI element being updated watches with no menu up: the HUD's tactical menu (2.3), or neither.
+    enum class Tactical { None, Closed, Open };
+    std::optional<Tactical> tactical;  // Read once per handler update, when first needed.
 
     MagGameControlsMouseAim latch;
     std::optional<MagMouseAimIdentity> latch_identity;
@@ -855,6 +861,7 @@ struct MagGameControlsAdapter::State {
     void update_handler(MagGameControlsCpu& cpu) {
         recognition_handler = 0;
         seat_scope.reset();
+        tactical.reset();
         if (!sample_key || !sealed) return;
         std::vector<uint32_t> registered;
         auto routes = guest.system_routes(&registered);
@@ -910,6 +917,28 @@ struct MagGameControlsAdapter::State {
         }
     }
     bool seated() const { return !seat_handlers.empty(); }
+    // The HUD's own element on 2.12 (2.4): it watches Start and the D-pad's up, down and right, without Cross.
+    // An element that also watches Cross is a menu's, which may stay routed once closed. While the tactical
+    // menu is up it also takes L1, R1, L2 and R2, as the only buttons that act in it.
+    Tactical tactical_menu(uint32_t handler) {
+        if (tactical) return *tactical;
+        uint32_t channels = 0;
+        if (const auto controls = guest.watched_controls(handler))
+            for (const auto& control : *controls) channels |= 1u << control.channel;
+        constexpr uint32_t Hud = 1u << 0 | 1u << 1 | 1u << 3 | 1u << 12, Cross = 1u << 5;
+        tactical = (channels & (Hud | Cross)) != Hud ? Tactical::None
+                   : (channels & ShoulderChannels) == ShoulderChannels ? Tactical::Open : Tactical::Closed;
+        return *tactical;
+    }
+    // Whether only the mouse wheel can have pressed a D-pad direction: the mouse did, and the wheel is bound to
+    // it on foot. A notch zooms the player's scope and is no hold, so it never works the tactical menu.
+    bool wheel_press(ActionId action, const ControlOffer& offer) const {
+        if (offer.source_mask != 1u << unsigned(InputSource::Mouse)) return false;
+        return std::any_of(profile.bindings.begin(), profile.bindings.end(), [&](const auto& b) {
+            return b.action == action && b.control.source == InputSource::Mouse && (b.contexts & uint32_t(InputContext::OnFoot)) &&
+                   (b.control.code == MouseWheelUp || b.control.code == MouseWheelDown);
+        });
+    }
     void handler_exit() {
         if (!handler_depth || --handler_depth) return;
         if (seat_scope) {
@@ -1250,16 +1279,22 @@ struct MagGameControlsAdapter::State {
                 cancel("native system route changed");
                 return false;
             }
-            // With no menu up it is a HUD's, or a closed menu's: Start alone reaches it, to open the pause
-            // menu. The D-pad's keys (the mouse wheel zooms a scope) and Select's stay the player's.
+            // With no menu up it is a HUD's, or a closed menu's: Start reaches it, to open the pause menu, and
+            // the D-pad's keys, not the mouse wheel, reach the HUD's own tactical menu. The rest is the game's.
             if (element && !mag_game_controls_element_button(action, keyboard_pad_live, MAG_GAME_CONTROLS_UI_ROUTES)) return false;
+            if (element && !keyboard_pad_live && catalog->system_channel != 12) {
+                if (tactical_menu(handler) == Tactical::None) return false;
+                if (const auto offer = mag_controls_offer(*sample_key, action); offer && wheel_press(action, *offer)) return false;
+            }
         } else {
             // Confirm and Back are menu buttons (2.3). Menus read them from the keyboard pad (8.2); on
             // foot the only handlers watching them are closed menus that stay routed (the pause menu's),
             // which must not see them: X on foot opened the player card in the hidden pause menu.
             if (catalog && catalog->menu_prompt) return false;
             if (!gameplay_eligible) return false;
-            if (element) return false;
+            // Only the tactical menu, while it is up, takes more: the keys on L1, R1, L2 and R2 (2.3).
+            if (element && (!(ShoulderChannels & 1u << *channel) || keyboard_pad_live ||
+                            tactical_menu(handler) != Tactical::Open)) return false;
             if (!contract_current()) {
                 gameplay_eligible = mouse_eligible = false;
                 return false;
@@ -1274,7 +1309,7 @@ struct MagGameControlsAdapter::State {
             // gets what the player's handler takes on that channel, as a controller's button
             // presses both.
             if (gameplay ? mag_game_controls_token_action(*token) != action
-                         : !(gameplay_routes && contains(*gameplay_routes, handler)) && !registered &&
+                         : !(gameplay_routes && contains(*gameplay_routes, handler)) && !registered && !element &&
                                !(optional_action(action) && contains(system_routes, handler)))
                 return false;
             // In a seat the right mouse button belongs to the seat (its R2, step 4): Aim's own
@@ -1341,7 +1376,7 @@ struct MagGameControlsAdapter::State {
         // Step 8.
         MagGuestTuple current;
         if (!r.bytes(uint64_t(n) + RecordTuple, current.data(), current.size())) return false;
-        RecognitionEntry& entry = renew_entry(n, handler, *token, *binding, *tuning, current, system, preserve, action, tune, value, offer);
+        RecognitionEntry& entry = renew_entry(n, handler, *token, *binding, *tuning, current, system || element, preserve, action, tune, value, offer);
 
         // Step 9.
         const bool blocked = cpu.gpr[5] != 0 || entry.start_blocked;
@@ -1383,21 +1418,21 @@ struct MagGameControlsAdapter::State {
         // A seat's or a driver's own handler acts on some keys alone (its R2 on the right mouse button).
         const bool seat_key = !system && (seat_handlers.count(handler) || drive_handlers.count(handler));
         const bool accept = offer && (gameplay || seat_key) && gameplay_eligible && !blocked && result.value > 0;
+        if ((system || gameplay || element) && offer && offer->down && !blocked && read_presses[action].first != offer->pulse_id)
+            read_presses[action] = {offer->pulse_id, poll_number};
         if (system) {
-            if (offer && offer->down && !blocked && system_presses[action].first != offer->pulse_id)
-                system_presses[action] = {offer->pulse_id, poll_number};
             if (native_contribution) system_caches.erase(n);
             else system_caches[n] = {handler, *token, *binding, *tuning, tuple};
             if (offer) system_receipts[action] = *offer;
         } else if (gameplay) {
             host_caches[n] = {*owner, handler, *token, *binding, *tuning, tuple};
             if (offer) gameplay_receipts[action] = *offer;
-        } else if (optional_action(action) || registered) {
+        } else if (optional_action(action) || registered || element) {
             // Given back like a system button when the adapter lets go (6.5). A press a registered
             // handler used is completed with the player's, at the end of the actor update (7.5),
             // so it never waits to act later on foot.
             system_caches[n] = {handler, *token, *binding, *tuning, tuple};
-            if (registered && offer) gameplay_receipts[action] = *offer;
+            if ((registered || element) && offer) gameplay_receipts[action] = *offer;
         }
         if (accept) mag_controls_accept_action(*sample_key, action, *offer);
 
@@ -1409,7 +1444,7 @@ struct MagGameControlsAdapter::State {
 
     // 7.3 step 8: a fresh engine control for a record the adapter has not seen in this exact form.
     RecognitionEntry& renew_entry(uint32_t n, uint32_t handler, uint32_t token, uint32_t binding, uint32_t tuning,
-                                  const MagGuestTuple& current, bool system, bool preserve, ActionId action,
+                                  const MagGuestTuple& current, bool once, bool preserve, ActionId action,
                                   const Tuning& tune, double value, const std::optional<ControlOffer>& offer) {
         auto it = entries.find(n);
         if (it != entries.end() && it->second.handler == handler && it->second.token == token &&
@@ -1421,14 +1456,15 @@ struct MagGameControlsAdapter::State {
         RecognitionEntry entry{handler, token, binding, tuning, current, ++next_control_id, false, action};
         const uint32_t phase = mag_guest_tuple_phase(current);
         const float held = mag_guest_tuple_value(current), seconds = mag_guest_tuple_seconds(current);
-        // A system button the game still considers held must be released before it acts, and so must one
+        // `once` (a system button, or a UI element's control): one press never acts on two controls in turn.
+        // A button the game still considers held must be released before it acts, and so must one
         // held while its control is new (the game starts those in phase 7): the press that opened a menu
         // never acts on the controls the menu then maps.
-        entry.start_blocked = system && (phase == 6 || phase == 7) && (held > 0.0f || value > 0.0);
+        entry.start_blocked = once && (phase == 6 || phase == 7) && (held > 0.0f || value > 0.0);
         // Nor does a press some control read in an earlier poll act again on one that starts afresh, whatever
         // the game made of the control in between (it reads the pad alone when a frame is withdrawn).
-        if (const auto read = system_presses.find(action); system && offer && offer->down && read != system_presses.end() &&
-                                                           read->second.first == offer->pulse_id && read->second.second != poll_number)
+        if (const auto read = read_presses.find(action); once && offer && offer->down && read != read_presses.end() &&
+                                                         read->second.first == offer->pulse_id && read->second.second != poll_number)
             entry.start_blocked = true;
         // Adopt a hold the game already recognised from the controller, without new events.
         if (preserve && phase >= 2 && phase <= 5 && std::isfinite(held) && held > 0.0f && held <= 1.0f &&
