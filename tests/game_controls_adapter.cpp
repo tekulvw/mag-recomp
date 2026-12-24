@@ -774,9 +774,10 @@ void mouse_look_bounds() {
 // The aim-assist seams as the game reaches them: r3 the record or the camera, r4 the actor or the camera.
 struct Assist {
     Harness& h;
+    uint32_t target(uint32_t camera) { return h.m.get32(camera + CameraTargetField); }
     bool eligibility(uint32_t camera = Camera) {
         h.cpu.gpr[3] = camera + AssistRecord;
-        h.cpu.gpr[4] = camera == OtherCamera ? OtherActor : Actor;
+        h.cpu.gpr[4] = target(camera);
         const bool answered = h.fire(Hook::AssistEligibility);
         require(h.cpu.gpr[3] == (answered ? 0 : camera + AssistRecord), "eligibility result register");
         return answered;
@@ -785,7 +786,7 @@ struct Assist {
         h.m.putf(Outputs, 5.0f);
         h.m.putf(Outputs + 4, 5.0f);
         h.cpu.gpr[3] = camera + AssistRecord;
-        h.cpu.gpr[4] = camera == OtherCamera ? OtherActor : Actor;
+        h.cpu.gpr[4] = target(camera);
         h.cpu.gpr[6] = Outputs;
         h.cpu.gpr[7] = Outputs + 4;
         const bool answered = h.fire(Hook::AssistAdhesion);
@@ -899,6 +900,7 @@ struct AssistPlayer {
     double stick = 0;
     bool connected = true;
     bool asked_late = false;  // a friction seam also runs after the camera's update
+    uint32_t camera = Camera;  // the active one: only it is updated and asked
     explicit AssistPlayer(ControlsProfile profile = mag_game_controls_default_profile()) : h(profile) {
         h.idle_tick();
         mag_controls_set_window_capture(true, true);
@@ -924,17 +926,17 @@ struct AssistPlayer {
         read();
         h.end_poll();
         h.enter_actor();
-        const bool on = a.friction(Hook::AssistFrictionYaw) == 0.3;
-        h.cpu.gpr[3] = Camera + AssistRecord;
-        h.cpu.gpr[4] = Camera;
+        const bool on = a.friction(Hook::AssistFrictionYaw, camera) == 0.3;
+        h.cpu.gpr[3] = camera + AssistRecord;
+        h.cpu.gpr[4] = camera;
         h.fire(Hook::AssistCleanupEnter);
-        const bool denied = a.eligibility();
+        const bool denied = a.eligibility(camera);
         require(denied == !on, "friction and eligibility disagree within a tick");
-        h.m.put32(Camera + AssistRecord, denied ? 0 : 0x00050006);  // the game's own target
-        h.m.putf(Camera + AssistRecord + 8, denied ? 1.0f : 0.25f);
+        h.m.put32(camera + AssistRecord, denied ? 0 : 0x00050006);  // the game's own target
+        h.m.putf(camera + AssistRecord + 8, denied ? 1.0f : 0.25f);
         h.cpu.gpr[3] = 0xDEAD;
         h.fire(Hook::AssistCleanupExit);
-        if (asked_late) a.friction(Hook::AssistFrictionYaw);
+        if (asked_late) a.friction(Hook::AssistFrictionYaw, camera);
         h.end_tick();
         return on;
     }
@@ -1014,6 +1016,77 @@ void aim_assist_handback() {
     p.stick = 0.7;
     require(p.tick(), "the reconnected stick did not restore assist");
 }
+// The camera classes: each listed one is denied after the mouse and native for the controller; another
+// player's camera of the same class and a class that is not listed are left alone either way. On v1.0
+// only the character camera is listed, so the 2.12 vtables are unlisted ones there.
+void aim_assist_cameras() {
+    constexpr uint32_t Derived[] = {0x015596F0, 0x01559448, 0x01559530, 0x01559610};  // far, sprint, rope, ladder
+    constexpr uint32_t Turret = 0x015584B8, Vehicle = 0x01558C90, Unknown = 0x01000000;
+    std::vector<uint32_t> listed = {CameraVtable}, unlisted = {Turret, Vehicle, Unknown};
+#if defined(MAG_RETAIL_V212)
+    listed.insert(listed.end(), std::begin(Derived), std::end(Derived));
+#else
+    unlisted.insert(unlisted.end(), std::begin(Derived), std::end(Derived));
+#endif
+    for (const bool kbm : {false, true}) {
+        Harness h;
+        Assist a{h};
+        h.idle_tick();
+        mag_controls_set_window_capture(true, true);
+        if (kbm) mag_controls_push_relative_mouse(40, 0);
+        h.begin_tick();
+        h.enter_handler();
+        h.end_poll();
+        h.enter_actor();
+        require(mag_controls_assist_allowed(mag_controls_current_policy()) == !kbm, "the policy ignored the device");
+        const auto check = [&](uint32_t vtable, bool denied) {
+            h.m.put32(Camera, vtable);
+            h.m.put32(OtherCamera, vtable);
+            a.all(denied, Camera, denied ? "a listed camera kept assist after the mouse" : "a camera lost native assist");
+            a.all(false, OtherCamera, "another player's camera was denied");
+            a.cleanup();
+        };
+        for (const uint32_t vtable : listed) check(vtable, kbm);
+        for (const uint32_t vtable : unlisted) check(vtable, false);
+        h.end_tick();
+    }
+}
+
+#if defined(MAG_RETAIL_V212)
+// Walk, sprint, walk: the denial is kept per camera, so each camera hands assist back on its own.
+void aim_assist_camera_change() {
+    AssistPlayer p;
+    constexpr uint32_t Walk = Camera, Run = OtherCamera;
+    p.h.m.put32(Run, 0x01559448);
+    p.h.m.put32(Run + CameraTargetField, Actor);
+    require(p.tick(), "a controller session lost native assist");
+    p.camera = Run;
+    require(p.tick(), "the sprint camera lost native assist");
+    // Denied on both cameras, and on the one that was not active when the mouse moved.
+    mag_controls_push_relative_mouse(40, 0);
+    require(!p.tick(), "the mouse left assist on in the sprint camera");
+    p.camera = Walk;
+    require(!p.tick(), "the denial did not follow the change to the walk camera");
+    // Asked again after its update, the walk camera remembers the denial; the player then sprints.
+    p.asked_late = true;
+    require(!p.tick(), "the denial ended by itself");
+    p.asked_late = false;
+    p.camera = Run;
+    AssistPlayer::settle();
+    p.stick = 0.7;
+    require(p.tick() && AssistPlayer::allowed(), "the walk camera's denial held the sprint camera back");
+    require(p.tick(), "assist did not stay with the stick in the sprint camera");
+    // Back to walking: at most the one update that resets the walk camera's record.
+    p.camera = Walk;
+    require(!p.tick(), "the walk camera's denial was dropped before a clean update");
+    require(p.tick(), "assist took more than one assist update to return");
+    p.camera = Run;
+    require(p.tick(), "assist was lost on the next sprint");
+    mag_controls_push_relative_mouse(1, 0);
+    require(!p.tick(), "the mouse did not revoke assist");
+}
+#endif
+
 // KBM mode denies from the first query, before any key was used, on every camera class that runs the update.
 void aim_assist_kbm_mode() {
     auto profile = mag_game_controls_default_profile();
@@ -2891,7 +2964,12 @@ int main(int argc, char** argv) {
         {"route", route_recognition},
         {"mouse", mouse_look},       {"mouse-bounds", mouse_look_bounds}, {"assist", aim_assist},
         {"assist-controller", aim_assist_controller}, {"assist-kbm-mode", aim_assist_kbm_mode},
-        {"assist-handback", aim_assist_handback}, {"assist-seat", aim_assist_seat}, {"lifecycle", lifecycle},
+        {"assist-handback", aim_assist_handback}, {"assist-seat", aim_assist_seat},
+        {"assist-cameras", aim_assist_cameras},
+#if defined(MAG_RETAIL_V212)
+        {"assist-camera-change", aim_assist_camera_change},
+#endif
+        {"lifecycle", lifecycle},
         {"rejoin", rejoin}, {"rejoin-refresh-after-add", rejoin_refresh_after_add},
         {"threads", threads_and_errors}, {"snapshot", update_snapshot}, {"menu", menu_holds_look},
         {"withdrawn", withdrawn_frame},

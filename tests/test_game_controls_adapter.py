@@ -112,6 +112,14 @@ class GameControlsAdapterTests(unittest.TestCase):
     def test_v212_kbm_mode_denies_aim_assist_from_the_start(self):
         self.run_scenario('assist-kbm-mode', self.v212())
 
+    def test_aim_assist_follows_the_policy_on_the_listed_camera_classes_only(self):
+        for binary in (self.binary, self.v212()):
+            with self.subTest(binary=binary.name):
+                self.run_scenario('assist-cameras', binary)
+
+    def test_v212_aim_assist_returns_across_a_change_of_camera(self):
+        self.run_scenario('assist-camera-change', self.v212())
+
     def test_the_trace_says_how_often_aim_assist_was_denied(self):
         for binary in (self.binary, self.v212()):
             with self.subTest(binary=binary.name):

@@ -463,7 +463,7 @@ by the 2.12 statements that read them. Values not listed here are the v1.0 ones,
 | Basic, jump/fall, prone, sprint states | `0x01563D68`, `0x015631C0`, `0x01563B70`, `0x01561CC0` | |
 | Pre-spawn, awaiting-spawn, downed states | `0x01562DD0`, `0x01562200`, `0x015635B0` | |
 | UI handler | vtable `0x0154B758`, update descriptor `0x015AD828` = (`0x00CDE9F4`, TOC) | |
-| Camera | vtables `0x01559B38` and `0x015596F0` (far character camera); target actor `+0x2A0`; assist record `+0x200` | `0x01A644E0`, `+0x22C`, `+0x1A0` |
+| Camera | vtables `0x01559B38` (character), `0x015596F0` (far), `0x01559448` (sprint), `0x01559530` (rope), `0x01559610` (ladder); target actor `+0x2A0`; assist record `+0x200` | `0x01A644E0`, `+0x22C`, `+0x1A0` |
 
 Differences in behaviour, all of them fail-closed toward the native path:
 
@@ -494,14 +494,21 @@ Differences in behaviour, all of them fail-closed toward the native path:
   has u32 zero at `+0` and `+4`, float 1.0 at `+8`, `+0xC`, `+0x10` and `+0x3C`, and floats 0.0 at
   `+0x30`, `+0x34`, `+0x38`, `+0x40` and `+0x44`: what the game's own reset writes. The reset leaves
   the target timers at `+0x14` and `+0x18`, so they do not count. Denying eligibility makes the game
-  take that reset, which also covers the readers of the Move fields that have no seam. The far
-  character camera derives from the character camera and runs the same assist update, so both classes
-  are associated with the owner.
+  take that reset, which also covers the readers of the Move fields that have no seam. The far,
+  sprint, rope and ladder cameras derive from the character camera at offset 0 and run its update, and
+  so the same assist update, on the same target and record: all five classes can be associated with the
+  owner. v1.0's table lists its character camera only. Its other character cameras are not qualified,
+  so assist stays native there.
 - **What assist reached before 2.12 had these seams.** Friction scales the look stick's rate, not the
   mouse's turn, and adhesion is scaled by how far the look stick is pushed, which the adapter holds
   at rest while the mouse has look: neither reached mouse look on foot. A controller stick pushed
-  while the keyboard or mouse was in use kept full assist, and in a seat, where the mouse pushes the
-  stick (7.5), friction and adhesion could act on it. (Read in the 2.12 code; not measured in a match.)
+  while the keyboard or mouse was in use kept full assist. (Read in the 2.12 code; not measured in a
+  match.)
+- **Seats.** The turret and vehicle cameras have updates of their own without the assist update, and
+  eligibility, adhesion and friction all need the active camera to be a character camera (read in the
+  2.12 code). In an APC's gun seat, with an enemy in view, the game asked for no assist and ran no
+  assist update, for the mouse or the controller's stick (`trace assist`). Other seats were not checked
+  in the game.
 - **Button prompts stay native.** The prompt seam is not matched, so it is not installed (3.1): text
   prompts keep the game's button names. The picture prompts of 12.5 read no guest layout (the
   renderer recognizes the icon textures), and a 2.12 seat HUD showed them labelled with keys. The

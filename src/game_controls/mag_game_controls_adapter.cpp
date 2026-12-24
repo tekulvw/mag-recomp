@@ -1543,7 +1543,9 @@ struct MagGameControlsAdapter::State {
         if (!mag_guest_pointer_like(camera) || camera > LastCamera) return false;
         auto r = guest.reads();
         const auto vtable = r.u32(camera);
-        if (!vtable || (*vtable != CameraVtable && (!FarCameraVtable || *vtable != FarCameraVtable))) return false;
+        if (!vtable || std::find(std::begin(AssistCameraVtables), std::end(AssistCameraVtables), *vtable) ==
+                           std::end(AssistCameraVtables))
+            return false;
         if (!owner || !guest.owner_matches(*owner)) return false;
         const auto target = r.u32(uint64_t(camera) + CameraTarget);
         return target && *target == owner->actor && (!record || *record == camera + CameraAssistRecord);

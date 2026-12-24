@@ -48,10 +48,11 @@ constexpr uint32_t AwaitingSpawnStateVtable = 0x01562200;
 constexpr uint8_t DownedStateId = 7;
 constexpr uint32_t DownedStateVtable = 0x015635B0;
 constexpr uint32_t BaseUpdateEntry = 0x00325268, SharedToc = 0x015FC994;
-// Aim assist (2.4, 7.6). The far character camera derives from the character camera and runs the same
-// assist update at the same offsets. The record's offset is the one the camera update passes to the
-// assist update (from 0x004960CC) and the adhesion consumer to the adhesion query (0x0056B5C8).
-constexpr uint32_t CameraVtable = 0x01559B38, FarCameraVtable = 0x015596F0;
+// Aim assist (2.4, 7.6). The character camera, then the far, sprint, rope and ladder ones: these derive
+// from it at offset 0 and run its update (0x00495E28) on themselves, so the target and the record are at
+// the same offsets. The record's offset is the one the camera update passes to the assist update (from
+// 0x004960CC) and the adhesion consumer to the adhesion query (0x0056B5C8).
+constexpr uint32_t AssistCameraVtables[] = {0x01559B38, 0x015596F0, 0x01559448, 0x01559530, 0x01559610};
 constexpr uint32_t CameraTarget = 0x2A0, CameraAssistRecord = 0x200;
 constexpr uint64_t BasicYawCaller = 0x00575684, SprintYawCaller = 0x0059CD44, SprintPitchCaller = 0x0059C6CC;
 // No register holds the actor at SprintPitchDamage on 2.12: the observed scope's actor is used.

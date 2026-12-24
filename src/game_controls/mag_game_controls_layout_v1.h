@@ -59,9 +59,9 @@ constexpr uint32_t AwaitingSpawnStateVtable = 0x01A6C2F8;
 constexpr uint8_t DownedStateId = 7;
 constexpr uint32_t DownedStateVtable = 0x01A6D5B8;
 constexpr uint32_t BaseUpdateEntry = 0x003A2C84, SharedToc = 0x01B35B20;
-constexpr uint32_t CameraVtable = 0x01A644E0;
-// A second camera class the assist rules accept (7.6); none on this image.
-constexpr uint32_t FarCameraVtable = 0;
+// The camera classes whose aim assist follows the policy (2.4, 7.6): the character camera only. This
+// image's other character cameras are not qualified, so assist stays native there.
+constexpr uint32_t AssistCameraVtables[] = {0x01A644E0};
 constexpr uint32_t CameraTarget = 0x22C, CameraAssistRecord = 0x1A0;
 // Caller return addresses of the two angle-rate helpers (section 3).
 constexpr uint64_t BasicYawCaller = 0x0061E7B4, SprintYawCaller = 0x00675CF0, SprintPitchCaller = 0x00676D78;
