@@ -282,6 +282,25 @@ still reaches them (7.3 steps 3 and 6). No other button of such a menu reads the
 keyboard and mouse, Kill Self is Escape, then F (Melee) or G. Lab runs (macOS, hosted Sabotage,
 2026-11-26) showed Escape then F, and Escape then the pad's R3, each killing the player (the downed
 state, then the respawn screens) and the server handling the request; before this rule F did nothing.
+
+**The tactical menu.** On foot and in a seat, holding a D-pad direction opens the HUD's tactical menu and
+letting go closes it about half a second later; a tap only flashes it. Both images' HUD movies bind the same
+directions and buttons (2.12's script read in full; a 2.12 lab trace shows D-pad right adding L1, R1, L2 and
+R2 to the HUD element's controls at once):
+
+| Held | Opens | While it is up |
+| --- | --- | --- |
+| Up | The voice chat channel | L1 mutes the player, R1 the channel; L2 and R2 change channel (leaders only) |
+| Right | Requests to the squad: backup, medic, pickup, repair | L2 and R2 choose, R1 sends |
+| Down | The objective view: names what the player points at | A squad leader's R1 sets the squad's objective, L1 clears it |
+| Left (leaders only) | The leader's abilities | L2 and R2 choose, R1 uses one |
+
+The movie opens nothing while the player is downed, in training, mid-action or on the command map, and with a
+scope up it gives the D-pad to nothing, so it stays the scope's. The keys are the arrows for the directions
+and, on the four buttons, the keys of the actions the active controller layout puts there: by default Fire
+(R1, left mouse button), Aim (L1, right mouse button; in a seat that button is the seat's), Cycle weapons (R2,
+Q) and Cycle equipment (L2, G). v1.0's element gets them as a listed route. 2.12's gets them by what it
+watches (7.3 step 3).
 In a seat the menu's handlers are updated before the seat's (a census of an APC seat), so the pause
 menu holds look there too and the same keys apply.
 
@@ -476,9 +495,10 @@ Differences in behaviour, all of them fail-closed toward the native path:
   listed, and may be registered once at most. A UI element is met when the game updates it instead: at
   its `HandlerEnter` it is a system route for that update (7.2 step 5), and nothing but system buttons
   reaches it: every one (Escape, Tab, the arrows) while the keyboard pad serves a menu (8.2), and Start
-  alone on foot, in a seat and while downed (`mag_game_controls_element_button`, which prompts can ask
-  too). The rest stays with the game there: the mouse wheel is the D-pad on foot, and a notch meant for
-  the scope must press nothing on the HUD. So the arrows do not open the HUD's tactical menu on 2.12.
+  on foot, in a seat and while downed. The HUD's own element also gets the D-pad's keys there, and the
+  tactical menu's four buttons while that menu is up (2.3, 7.3 step 3).
+  `mag_game_controls_element_button` says which system buttons, for the adapter and for prompts. The mouse
+  wheel is the D-pad on foot too, but a notch meant for the scope presses nothing on the HUD.
   The adapter only adds keys to such an element: the game's own reading of a controller always counts
   (7.3 step 6), whatever the mode or the remapping. The pause menu depends on it: on foot, in a seat,
   while downed and on the spawn screens the census shows Start, with the D-pad, watched by such an
@@ -965,11 +985,18 @@ Returns false (the game recognizes the control itself) unless every step below a
    handler.
    - System action: the current handler must still be in the system routes, otherwise cancel
      ("native system route changed") and return false. On an element of an image without UI routes
-     (neither the owner's handler nor registered, 2.4) with the keyboard pad muted, every system button
-     but Start returns false (`mag_game_controls_element_button`), before the control is read or written.
+     (neither the owner's handler nor registered, 2.4) with the keyboard pad muted, Select returns false
+     (`mag_game_controls_element_button`), and so does the D-pad unless the element is the HUD's: it
+     watches Start and the D-pad's up, down and right (channels 12, 0, 1 and 3) and not Cross (5), which
+     every menu's element watches, also one that stays routed once closed. There a press only the mouse
+     made returns false when the wheel is bound to that direction on foot, so another mouse button bound
+     beside the wheel does not work the tactical menu either. All of this is decided before the control is
+     read or written.
    - Confirm and Back (menu buttons, 2.3): return false, on every handler and in every context.
    - Other actions: gameplay must be eligible; without UI routes, a handler that is neither the owner's
-     nor registered returns false (an element, 2.4); the channel contract must still be current (7.4),
+     nor registered returns false (an element, 2.4), except on L1, R1, L2 and R2 (channels 8 to 11) of
+     the HUD's element while it watches all four with the keyboard pad muted: the tactical menu is up
+     (2.3), and it takes the channel's action as a gameplay route would; the channel contract must still be current (7.4),
      otherwise revoke gameplay and mouse eligibility and return false; on the owner's handler the
      token (after aliases) must equal the action; on another handler it must be a gameplay route
      or a registered handler (2.3), which thus gets what the player's handler takes on that
@@ -1018,12 +1045,12 @@ Returns false (the game recognizes the control itself) unless every step below a
 8. Read the current tuple (unreadable: return false). The recognition entry for `n` is renewed with
    a fresh control id (at most 1024 entries) when missing or when its handler, token, binding,
    tuning, action (step 4) or last published tuple differ. On renewal:
-   - a system action whose current phase is 6 or 7 starts blocked (it must be released first) when its
+   - a system action, or any action on an element of step 3, whose current phase is 6 or 7 starts blocked (it must be released first) when its
      current value or the value of step 6 is above zero. The game starts every newly mapped control in
      phase 7 and gives it nothing while its button is held, so the Escape that opened a menu does not
      also press the Start control the menu then maps, which would close it again;
-   - a system action also starts blocked while the press offered is one that some control read in an
-     earlier poll. The mouse lock can drop in the middle of a poll, before the control is read: the game
+   - such an action also starts blocked while the press offered is one that such a control or the player's
+     handler read in an earlier poll: a shot being fired when the tactical menu opens chooses nothing in it. The mouse lock can drop in the middle of a poll, before the control is read: the game
      then reads the pad alone, finds nothing held and leaves phase 7, and the Escape still held would
      press again. A press no control has read yet still acts;
    - with preserve and a current phase of 2 to 5, the hold already recognised by the game is
@@ -1475,7 +1502,7 @@ controls read the pad. The one exception is R3: Melee's keys (F) also press it t
 G, for the pause menu's Kill Self (2.3). Confirm and Back are never taken over at all (2.3): a closed menu that stays
 routed on foot must not see X or Backspace. The player's handler keeps its keys, and the channels the menu consumes reach
 it blocked, as a controller's would. System buttons (Escape, Tab, the arrows) stay with the adapter
-on every route (on foot, on 2.12's elements, Start alone: 2.4). A seat's own hold on the look channels (2.3) is not a menu's: in a turret or a vehicle seat the
+on every route (on foot, on 2.12's elements, Start and the tactical menu's arrows: 2.4). A seat's own hold on the look channels (2.3) is not a menu's: in a turret or a vehicle seat the
 pad stays muted and the mouse stays locked. When look comes back (stably, as above) the pad is muted again at the next poll;
 the gate below makes any key still held from the menu wait for a release. The pad's readers (macOS window pad, SDL keyboard pad, Win32 keyboard
 fallback) obey `mag_input_capture_keyboard_pad_muted()`: owned and not live. When the pad comes back
