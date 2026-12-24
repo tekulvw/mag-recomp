@@ -344,6 +344,10 @@ void mag_controls_note_controller(const ControllerAxes& input,bool pressed) {
     auto& state=controls(); std::lock_guard lock(state.mutex);
     if(pressed || deflected(axes)) state.last_device=InputDevice::Controller;
 }
+void mag_controls_note_keyboard_mouse() {
+    auto& state=controls(); std::lock_guard lock(state.mutex);
+    state.last_device=InputDevice::KeyboardMouse;
+}
 
 namespace {
 const PhysicalInputSample& seal_locked(ControlsState& state,InputFrameKey key) {

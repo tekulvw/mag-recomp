@@ -9,6 +9,9 @@ typedef struct MagInputControllerSample {
     int connected;
     double move_x,move_y,look_x,look_y,left_trigger,right_trigger;
     uint32_t buttons;
+    // The first sample of a controller that had been read at rest before it took the port: what it holds
+    // now was pressed since it was connected.
+    int rested;
 } MagInputControllerSample;
 // One native poll may refresh the host backend several times. Complete returns
 // the latest whole slot-zero sample from within that exact poll. No deadzone,
@@ -39,6 +42,8 @@ void mag_input_capture_set_element_buttons(uint32_t channels);
 uint32_t mag_input_capture_element_buttons(void);
 void mag_input_capture_controller_open(void* controller,unsigned native_port);
 void mag_input_capture_controller_close(void* controller);
+// After controller_open: the backend had read this controller at rest while it had no port yet.
+void mag_input_capture_controller_rested(void* controller);
 void mag_input_capture_backend_begin(void);
 void mag_input_capture_controller_attached(void* controller,int attached);
 // Signed stick axes follow SDL's right/down-positive convention, before cellPad

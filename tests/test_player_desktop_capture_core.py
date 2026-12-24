@@ -66,6 +66,9 @@ class DesktopCaptureCoreTests(unittest.TestCase):
     def test_wheel_steps_are_presses_and_releases_while_ready(self):
         self.run_case('wheel')
 
+    def test_a_press_is_told_without_capture(self):
+        self.run_case('press-seen')
+
 
 if __name__ == '__main__':
     unittest.main()

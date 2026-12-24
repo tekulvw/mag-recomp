@@ -80,6 +80,8 @@ public:
     virtual void push_relative_mouse(double dx, double dy) = 0;
     virtual void set_window_capture(bool focused, bool mouse_captured) = 0;
     virtual void release_source(InputSource source) = 0;
+    // Someone uses the keyboard or mouse in the game window; nothing is pressed by it.
+    virtual void note_press() {}
 };
 
 class DesktopCaptureEngineSink final : public DesktopCaptureSink {
@@ -90,6 +92,7 @@ public:
         mag_controls_set_window_capture(focused, mouse_captured);
     }
     void release_source(InputSource source) override { mag_controls_release_source(source); }
+    void note_press() override { mag_controls_note_keyboard_mouse(); }
 };
 
 class DesktopCaptureCore {
@@ -111,6 +114,11 @@ public:
     // A mouse-button edge: index 0 left, 1 right, 2 middle, 3 and 4 the side buttons.
     void mouse_button(uint32_t index, uint64_t device, bool down, uint64_t time_ns,
                       DesktopCaptureGate::Stamp stamp);
+    // A new key press or click, from the window's own hook, which sees it whether or not capture is
+    // installed. In the front end it is not, and keys act through the SDK's keyboard pad alone: this is
+    // how the prompts learn that the keyboard is in use (docs/native-controls.md, 12.2). A press for a
+    // dialog, the settings panel or another window does not count.
+    void press_seen();
     // Relative motion: dx right-positive, dy down-positive. Returns whether it reached the engine.
     bool mouse_motion(double dx, double dy, DesktopCaptureGate::Stamp stamp);
     // Whole wheel steps, positive away from the user (up). Each step is a press and release of

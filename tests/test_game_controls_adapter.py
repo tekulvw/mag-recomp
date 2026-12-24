@@ -38,7 +38,7 @@ class GameControlsAdapterTests(unittest.TestCase):
     def build(cls, name, *defines):
         src = ROOT / 'src'
         sources = [ROOT / 'tests/game_controls_adapter.cpp', src / 'player_controls_rust.cpp',
-                   src / 'player_input_capture.cpp'] + [src / 'game_controls' / f'{name}.cpp' for name in CONTROLS]
+                   src / 'player_input_capture.cpp', src / 'player_desktop_capture_core.cpp'] + [src / 'game_controls' / f'{name}.cpp' for name in CONTROLS]
         binary = cls.work / name
         args = [cls.compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-pthread', *defines, f'-I{src}',
                 f'-I{src / "game_controls"}', *map(str, sources), str(cls.work / 'cargo/release/libmag_input.a'),
@@ -89,6 +89,7 @@ class GameControlsAdapterTests(unittest.TestCase):
         for binary in (self.binary, self.v212()):
             with self.subTest(binary=binary.name):
                 self.run_scenario('menu-device', binary)
+                self.run_scenario('front-end-devices', binary)
                 self.run_scenario('assist-prompt-device', binary)
 
     def test_a_controller_only_session_keeps_native_aim_assist(self):
