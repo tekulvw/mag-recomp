@@ -544,10 +544,9 @@ Differences in behaviour, all of them fail-closed toward the native path:
   2.12 code). In an APC's gun seat, with an enemy in view, the game asked for no assist and ran no
   assist update, for the mouse or the controller's stick (`trace assist`). Other seats were not checked
   in the game.
-- **Button prompts stay native.** The prompt seam is not matched, so it is not installed (3.1): text
-  prompts keep the game's button names. The picture prompts of 12.5 read no guest layout (the
-  renderer recognizes the icon textures), and a 2.12 seat HUD showed them labelled with keys. The
-  driver's Smoke screen has its own picture there (12.5).
+- **Button prompts.** All three kinds are replaced as on v1.0: localized text (12.1, a value record with
+  its kind in another place), textures (12.5; the driver's Smoke screen has its own there) and the
+  shapes the movies draw (12.7).
 - **Gear tokens.** The player's handler also watches usegear and altusegear (2.3, token aliases), which
   Fire's and Aim's keys press, as the controller's R1 and L1 do.
 - **Change seats on Crouch's keys** while seated (2.3, `SeatChangeOnStance`): the seat HUD's Change
@@ -602,6 +601,7 @@ and, where stated, write registers.
 | `AssistCleanupEnter` / `AssistCleanupExit` | `004F1EEC` | entry/exit | entry r3 assist record, r4 camera |
 | `AssistFrictionYaw`, `AssistFrictionPitch` | `004E1DA8`, `004E1E10` | point | r3 camera, f1 friction scale (writable) |
 | `PromptText` / `PromptTextDone` | `0053BEA8` (a movie's localized-text request) | points, before and after the call returning to `0053BF44` | before: r3 the value record handed to the movie (section 12.1) |
+| `MovieShape` | `00AE92D4` (the movie system draws one shape) | early-result | r3 shape, r4 draw parameters (section 12.7). The function returns nothing |
 
 Caller return addresses: `YawRateEnter` comes from the basic consumer when `lr` is `0x0061E7B4`
 and from the sprint consumer when `lr` is `0x00675CF0`; `SprintPitchRateEnter` from the sprint
@@ -637,9 +637,11 @@ events, pinned by the SHA-256 of each 2.12 lifted body. Its record `v212_control
 | `AssistCleanupEnter` / `AssistCleanupExit` | `00474954` | entry/exit (the assist update's body after its prologue) |
 | `AssistFrictionYaw`, `AssistFrictionPitch` | `00461CC4`, `00461BFC` | before f1 scales the camera's rate (r3 camera) |
 | `AssistFrictionYaw`, `AssistFrictionPitch` | `00461C64`, `0046178C` | the same for a PlayStation Move controller, new on 2.12 |
+| `PromptText` / `PromptTextDone` | `004D3C78` | before and after the call returning to `004D3CC4`, r3 the value record |
+| `MovieShape` | `008EF09C` | early-result |
 
 Caller return addresses on 2.12: basic yaw `0x00575684`, sprint yaw `0x0059CD44`, sprint pitch
-`0x0059C6CC`. No prompt seam is installed, and no UI function is pinned.
+`0x0059C6CC`. No UI function is pinned.
 
 ## 4. Runtime lifetime
 
@@ -1341,6 +1343,8 @@ while Command is held and leaves the engine's window fields unfocused when captu
   scrolling is turned back to the wheel's own direction. macOS reads GameController's scroll
   input, SDL its wheel events, Win32 Raw Input's wheel delta (120 to a notch).
 - The left and right GUI keys are never captured.
+- Without capture the backends still tell the prompts that the keyboard or mouse is in use (12.2). No
+  event is pushed for it.
 - A release that never arrives (a lost report, a modal loop that read the message) does not keep a
   control held. While ready, every 250 ms the core asks the platform whether each held key and
   button is still physically down; one found up on two checks in a row is released as if its
@@ -1542,7 +1546,11 @@ down at 0.55 or more and held down above 0.45 while already down. On the first s
 engine's capture generation changed, push releases for every tracked held code (time now, device
 1), then treat every currently held code as blocked until released and remember the generation.
 Otherwise push a transition for every changed code, except a press of a code that is still
-blocked; releases clear blocks. An incomplete sample changes nothing (a reused hardware sample
+blocked; releases clear blocks. Whether or not presses are pushed, a code that went down since the last
+sample, or a stick newly pushed past half way, makes the controller the device last used (12.2). In a controller's
+first sample the codes already down and a stick already out do not count: they were held when it was
+connected. The exception is a controller that cellPad had read at rest before it gave it a port (on
+Windows it takes a port at its first press or stick push; `rested` in the sample): that use counts. An incomplete sample changes nothing (a reused hardware sample
 neither releases nor connects).
 
 ## 9. Settings
@@ -1695,16 +1703,20 @@ Behaviour inside a real Win32 window is verified on Windows, outside these tests
 The button prompts (section 12) are tested the same way (`tests/test_game_controls_prompts.py`): the
 device choice, placeholder resolution against synthetic profiles, key labels against a fake host
 keyboard layout (kept per layout, renamed after a layout change or rebinding), and the seam against
-fake guest memory holding a value record. The host backends are compiled where their headers exist
+fake guest memory holding a value record. The movie shapes (12.7, `tests/test_game_controls_shapes.py`)
+run for both images against made-up outlines and a fake movie renderer that records its calls: what is
+recognised and what is left alone, place, mirroring, masks, every failure, each context, live switching,
+rebinding, and the art through a reference rasteriser. The host backends are compiled where their headers exist
 (Carbon on macOS, SDL2, MinGW-w64).
 
 ## 12. Button prompts
 
 The game's UI movies draw a PlayStation button icon wherever their text holds a placeholder: an
-action name in square brackets, such as `[Action]`. While the player uses keyboard and mouse, the
-adapter rewrites that text before the movie sees it, so the movie draws the bound key's name in the
-game's own font instead of the icon. Controller players keep the game's text and icons. Drawn key
-and mouse images are not part of this (a later phase).
+action name in square brackets, such as `[Action]`. Those icons are textures; while the player uses
+keyboard and mouse they become drawn keys and mouse buttons (12.5), as do the pictures a movie draws
+itself as shapes (12.7). Where the drawn key would be missing or wrong, the adapter rewrites the text
+before the movie sees it, so the movie writes the bound key's name in the game's own font instead. Controller players keep the
+game's text and icons.
 
 The behaviour was established from the outside: argument and return values of the game's calls
 into the movie system, observed in Training and the front end. Prompts whose action name a movie
@@ -1713,24 +1725,46 @@ and keep their icons.
 
 ### 12.1 Interface facts
 
-- A movie asks the game for localized text; the game's handler (`0053BEA8`) hands the result to the
-  movie in one call, the one returning to `0053BF44`. Just before that call r3 is the address of a
-  value record in the handler's frame: u32 kind at `+0` (4: a UTF-8 string), u32 address of the
-  NUL-terminated text at `+8`. The movie copies the text during the call.
+- A movie asks the game for localized text (`Cmd_GetLocalizedString`). The game's handler (`0053BEA8`;
+  on 2.12 `004D3C78`) hands the result to the movie in one call, the one returning to `0053BF44` (2.12
+  `004D3CC4`), whichever way the text was found. Just before that call r3 is the address of a value
+  record in the handler's frame: a u32 kind (at `+0`; on 2.12 at `+4`, after a word that is zero) and at
+  `+8` the u32 address of the NUL-terminated text. Kind 4 is a plain UTF-8 string; with a further bit
+  set the movie system owns the string, and the record is left alone. The movie copies the text during
+  the call. Eight bytes before the record the handler keeps the text's u32 id, as the movie gave it.
 - A placeholder is `[`, 1 to 32 characters from `A-Z`, `a-z`, `0-9` and `_`, then `]`. Its name's
   token is the CRC-32 of the lower-cased name: the action tokens of section 2.3
   (`mag_game_controls_prompt_action`).
 - The movie turns every placeholder left in the text into an icon by asking the game which pad
-  button the named action uses.
+  button the named action uses, under the active controller layout. A key written in its place is text:
+  `(E)` in the sentence's own font, size and colour, not a drawn key. A drawn key looks better, so a
+  placeholder stays wherever its picture is one that is right (12.3).
+- Three placeholders name buttons, not actions: `[SQUARE]` (the community screen's news),
+  `[PadSquare]` and `[dPad_LR]` (the supply depot's bar). On 2.12 the movies add them in their own scripts; no
+  localized text in any language holds one, so this seam never sees them. The movie replaces them with
+  its Square and left-right pictures, which 12.5 draws as the keys of those buttons. They are not
+  rewritten here: plain text would be worse than the drawn key.
+- The 2.12 training screen can also place pictures for `[FireMode]` and `[TCM_Request]`, but no text uses
+  either, and the player's handler was not seen to watch those actions.
 
 ### 12.2 Which device the prompts are for
 
 Keyboard and mouse when the profile mode is KBM; the controller when it is Controller. In Auto the
 device of the last press decides (`mag_controls_last_device`: a key or mouse button, or a controller
-button, trigger or a stick pushed past half way; mouse motion alone never switches, so the prompts
-do not change while aiming). Before any press it is keyboard and mouse, even with a controller
+button, trigger or a stick newly pushed past half way; mouse motion alone never switches, so the
+prompts do not change while aiming). A stick counts once per push: again only after it has come back to
+0.4 of its travel, so one that no longer centres leaves the prompts to the keyboard (`StickPush`). Before any press it is keyboard and mouse, even with a controller
 connected: a controller counts only once it has sent a press (Windows reports an idle XInput pad on
-many PCs, and a controller player presses a button in the front end anyway).
+many PCs, and a controller player presses a button in the front end anyway). The front end has no
+player handler, so no input is attached there and neither device's presses reach the engine as events;
+their use is told separately:
+
+- Controller: the adapter compares each sample with the one before (`mag_controls_note_controller`, 8.3).
+- Keyboard and mouse: no desktop capture runs there (8.1), and keys act through the SDK's keyboard pad
+  alone. The backends therefore report each new key press or click that the game window itself receives,
+  with or without capture (`mag_controls_note_keyboard_mouse`): the Win32 backend from the window's key
+  and button messages, the SDL backend from its event filter, macOS from a local event monitor. Repeats,
+  the GUI keys, other windows, and typing in a dialog or the settings panel do not count.
 
 A movie fetches its text when it builds a screen or prompt, so a device change shows in prompts
 fetched after it; text already fetched (the HUD's is fetched at spawn) keeps its form until the
@@ -1754,6 +1788,30 @@ Each placeholder is resolved on its own, from the live profile, every time a mov
 3. Anything else (no catalog action, only controller bindings) stays a placeholder, so the movie
    draws the game's icon.
 
+**A drawn key comes first.** The text is rewritten only where the movie's own picture would not become
+the right key (`mag_game_prompts_picture_right`). The picture is that of the button the game gives the
+action. A shoulder, stick, system or D-pad button's picture shows the on-foot key in every context, a
+face button's the keyboard pad's key in a menu and the on-foot key otherwise (12.5). It is right when the
+key it shows, wherever the text is read, does the action: one of the action's own keys, or one that also
+presses it while downed or seated (2.3). Which text it is decides where it is read. The hook cannot name
+the movie, but it has the text's id (12.1), and each image's movies ask for their texts by fixed ids: the
+HUD's own prompts are listed by id and are read while playing; any other text may be read in a menu.
+
+| Placeholder | Its picture | Text |
+| --- | --- | --- |
+| Confirm, Back | Cross, Circle: the pad's X and C. Every text with them belongs to a menu, also the command map's and the respawn bar's, which hold look or are menus (8.2) | Stays |
+| Interact in a HUD prompt | Circle: Interact's key while playing. While a menu holds look over the prompt the picture shows C, and the menu has the Circle: nothing interacts then | Stays |
+| Interact in another text | Circle: C in a menu | Named: `(E)` |
+| Bleed out | Cross: Jump's key while downed | Named: `(ENTER)` |
+| Change seats | Triangle: Crouch's key, which changes seats on 2.12 alone (2.3) | Stays on 2.12, named on v1.0: `(V)` |
+| Smoke screen in the seat's HUD | On 2.12 a picture of its own (12.5) | Stays on 2.12, named on v1.0: `(B)` |
+| Fire, Aim, weapon and equipment cycling, Sprint, Select, Start | Shoulder, stick or system button: the on-foot key | Stays once the layout is read (12.6); before that, named. Select, Start or a D-pad direction whose key does nothing (12.6) keeps the game's picture |
+| The tactical menu's items | The D-pad's up, down and left. No recorded handler watched these actions by name, so no key of theirs is named. The picture is the direction's key where the adapter presses it for that menu, and the game's own where it doesn't, as on 2.12 (12.6) | Stays |
+| Move forward, Jump, Reload, Crouch | None, or a face button's | Named |
+
+The buttons of Interact, Jump, Bleed out, Crouch, Change seats, Smoke screen and the tactical items are the same in all
+six of 2.12's controller layouts. A HUD prompt fetched before the layout is read stays: it is not shown before then.
+
 A key's label is the name the host's keyboard layout gives it, so a French layout shows `A` where a
 US layout shows `Q`: macOS `UCKeyTranslate` on the selected layout (read on the main thread, again
 whenever the layout changes), Windows `GetKeyNameTextW`, Linux `SDL_GetKeyName` of
@@ -1765,7 +1823,7 @@ and any host name that cannot be used, takes a fixed short name: `SPACE`, `ENTER
 `M4`, `M5`. In the text the label replaces the placeholder as `(LABEL)`; square brackets would be
 read as another placeholder.
 
-Picture prompts ask for their labels every frame, so a layout key's label is kept per keyboard
+Picture prompts ask for their labels again and again, so a layout key's label is kept per keyboard
 layout and the host is asked once per key and layout: on Windows the layout is the calling thread's
 `GetKeyboardLayout` handle (a `GetKeyNameTextW` call per frame cost the RSX walker thread about 2.4%
 in a 256-bot match), on macOS the generation of the name table, refilled when the layout
@@ -1779,13 +1837,13 @@ movie asks again, which it does when the screen or prompt is rebuilt.
 ### 12.4 Writing the text
 
 `PromptText` does nothing unless the prompts are for keyboard and mouse, the record's kind is a
-string, the text reads as at most 1023 bytes and at least one placeholder resolves. It then writes
-the new text into the next slot of a ring of 64 slots of 256 bytes and points the record's `+8` at
+string, the text reads as at most 1023 bytes and at least one placeholder must be named. It then writes
+the new text into the next slot of a ring of 16 slots of 1024 bytes and points the record's `+8` at
 it; a text that does not fit a slot is left unchanged. `PromptTextDone` puts the game's pointer
 back when the record still holds the slot's address. The game's own text is never written. Reads
 and writes go through checked callbacks; a failure leaves the text unchanged, is counted, and the
 first one is logged (`[game-prompts]`). With `MAG_GAME_CONTROLS_TRACE=1` each text that holds a placeholder
-is logged with the device and the result (at most 400 lines).
+is logged with its id, the device and the result (at most 400 lines).
 
 The ring is the last 16 KB of the runtime's HLE window (`VM_HLE_INJECT_BASE`, 16 MB): guest memory
 the runtime owns and never gives the game, above the window's fixed SDK uses at its bottom. The
@@ -1793,94 +1851,193 @@ prompts commit it at VM begin; without it they stay off and say so.
 
 ### 12.5 Picture prompts
 
-Some menu prompts are pictures, not text: the movie places a face-button icon next to a plain label
-(the Square beside DELETE on character management and beside REWARDS on the deploy screen, the
-Triangle beside WATCH VIDEO). No placeholder reaches the movie for these, so 12.1 to 12.4 cannot
-change them. Observed from the outside (texture decodes and guest memory around them, in the front
-end and Training), these icons are four 24x24 textures, one per face button, each a single-level
-linear DXT5 image with a 96-byte pitch, the same bytes on every screen that uses them.
+Some prompts are pictures from a texture, not text. A movie places a face-button icon next to a plain
+label (the Square beside DELETE on character management, the Triangle beside WATCH VIDEO). And in the
+HUD's and the training screens' own texts, a movie asks the game which button a control has under the
+active controller layout and puts that button's picture where the control's placeholder was. No text
+reaches 12.1 to 12.4 for these. Each is a single-level linear DXT5 texture whose rows touch (24x24 for
+most; 40x40 and 44x44 face buttons, 48x24 L3 and R3, a 36x24 left stick, a 100x24 Select, and on
+retail 2.12 a 52x28 left-right pair), the same bytes on every screen that uses it.
 
-While the prompts are for keyboard and mouse (12.2), the renderer draws our own key cap in place of
-each of those icons, labelled with the key that presses that button now (12.6):
+While the prompts are for keyboard and mouse (12.2), the renderer draws our own key or mouse button in
+place of each of those pictures:
 
 - Recognition: the runtime's draw engine asks the prompts about every guest 2D texture it decodes
   (`rsx_draw_engine_set_texture_override`, an SDK hook that is inert when unset). A texture is a
-  game icon when its format byte is `0xA8` (linear DXT5), it is 24x24 with one level and pitch 96,
-  and the SHA-256 of its 576 bytes is one of four identities in `mag_game_controls_icons.cpp` (Cross,
-  Circle, Square, Triangle), or on retail 2.12 a fifth, below. Every other texture is declined and never asked about again.
-- The picture: a rounded key outline with the label of 12.6 for that button (in a menu the keyboard
-  pad's X, C, Z, V; on foot the keys bound to Jump, Interact, Reload, Crouch), named as in 12.3,
-  drawn white on clear with the
-  5x7 font of `player_prompt_keycap.cpp` (our own), box-filtered, stored with its rows bottom-up as
-  the game's icons are, and DXT5-encoded into the same 576-byte layout.
-- Switching: once per host frame the prompts re-read the device and the labels (which follow the
-  keyboard pad state and the profile). When the pictures to show change, they start a new override
-  generation, and the renderer decodes the four icons again (their guest bytes, or our pictures) the
-  next time each is drawn. Guest memory is never written; controller players keep the game's icons,
-  and a button with no key keeps its icon.
+  button's picture when its format byte is `0xA8` (linear DXT5), its size, pitch and single level are
+  those of an identity in `mag_game_controls_icons.cpp`, and so is the SHA-256 of its bytes. Every other
+  texture is declined and never asked about again.
+- The key: a face button shows its key of 12.6 (in a menu the keyboard pad's X, C, Z, V; on foot the
+  keys of the actions on it). The other pictures only ever explain on-foot controls, also in the
+  training screens, which are menus: they show the key of the action the active controller layout puts
+  on that button (`mag_game_prompts_gameplay_key`). The left stick stands for walking forward alone and
+  the left-right pair shows both directions' keys.
+- The picture: the art of 12.7 (`player_prompt_art.cpp`) at the texture's size, turned into pixels and
+  DXT5 blocks by `player_prompt_image.cpp`, its rows bottom-up as the game's are. In a wide picture the
+  key is as wide as its name needs and sits in the middle.
+- Switching: the prompts re-read the device and the labels (which follow the keyboard pad state, the
+  profile and the controller layout) when one of these inputs changed, and every 250 ms for the host's
+  keyboard layout, which not every host reports. The RSX walker thread asks whether to each time it wakes,
+  not once per frame: about 15 times a picture in a 2.12 match on Windows, where reading all labels each
+  time took 22 to 43 us, 0.35 to 0.6 ms a picture. `MagGamePromptWatch` therefore compares the inputs
+  alone. In the session file this work is the walker's "other" share. When the pictures to show change, they
+  start a new override generation, and the renderer decodes them again (their guest bytes, or our
+  pictures) the next time each is drawn. Guest memory is never written; controller players keep the
+  game's pictures, and a button with no key keeps its picture.
 
 **The driver's Smoke screen (retail 2.12).** The seat HUD lists its prompts with these pictures: Exit
 beside the Circle, Change seats beside the Triangle and, for a driver, Smoke screen beside an R1. That
-R1 is a fifth 24x24 texture of the same layout. In the 2.12 archives only the vehicle HUD holds it, and
+R1 is another 24x24 texture. In the 2.12 archives only the vehicle HUD holds it, and
 that HUD draws it for Smoke screen alone, so it stands for the action and not for the button: the
 prompts draw the key bound to Smoke screen (`VSmoke`, B by default) in its place, in a menu too
 (`mag_game_prompts_picture_key`). On foot R1 is Fire, whose key (the left mouse button) does not
 release smoke. v1.0 builds do not list this picture. It has not been checked there.
 
-The gunner's sight is not reached. The green R1 box beside the weapon's name is a filled shape with
-letter outlines inside the movie, neither a texture nor a text, so it stays "R1" while the left mouse
-button (Fire) fires the gun.
-
-Not reached either: the in-match pause menu's footer (in Training and in hosted matches) keeps the game's
-pictures. That is the R3 stick ring beside Kill Self, the Triangle beside LEADERSHIP and the Square
-beside EXIT GAME. The results screen's CONTINUE arrow (the Start button, which Return presses on the
-keyboard pad) keeps the game's picture too. These are not the four icon textures, and they reach the
-game by no other path the prompts can use:
-
-- A lab build (2026-11-24, Windows, hosted Sabotage, the pause menu opened and the match played to the
-  results screen) recorded every 2D texture up to 512 px that the draw engine asked the override
-  about. The only face-button pictures among them were the four icons above, and the override
-  replaced each of them when the HUD loaded.
-- The footer still showed the game's Square, Triangle and stick ring, so it does not draw them from
-  those textures. No other recorded texture holds them, and the results screen loaded no arrow
-  texture. The movies draw these pictures themselves, most likely as filled shapes: the CONTINUE
-  arrow's shading matches the movies' 256x1 gradient ramps.
-- No localized text names them. Neither the labels nor the "R3" beside the ring is fetched; of the
-  shoulder and stick names only L1, L2, R1 and R2 are (12.6).
-
-Reaching them would mean changing how the movies draw these symbols, which the prompts do not do.
-The L1/R1 tab boxes of the training menu and the pause menu and the L2/R2 boxes of character
-creation are likewise text the movies carry themselves, with no request to the game that names the
-button (checked: neither the text seam nor a lab rewrite of the image-name answer changes them).
-Not covered: the D3D12 renderer (parked), which does not decode through the draw engine.
+The movies draw most other button pictures themselves, as filled shapes with no texture or text: those
+are 12.7. Not covered: the right stick's picture (looking around has no key), the PlayStation Move
+controller's pictures, pictures of controls the catalog does not know, and the D3D12 renderer (parked), which does not decode through the draw engine.
 
 ### 12.6 Shoulder and stick prompts, and the key for a button
 
-The shoulder and stick prompts (L1, R1, L2, R2, L3, R3) are not pictures: a movie asks for localized
-text whose whole content is the button's name ("L1"), and draws it in a small box (the pause menu's
-tab switches, for example). The text seam of 12.1 sees that text; a text that is exactly one of those
-six names is replaced, without parentheses, by the key that presses the button now. The game asks
-for these four (L1, R1, L2, R2) when the HUD is built; the tab boxes drawn by the movies themselves
-are not reached (12.5).
+The boxes with a shoulder or stick button's name are shapes (12.7) or textures (12.5). The movies also
+ask for localized texts whose whole content is such a name ("L1"), but on neither image does a movie use
+them after that, so those texts are left alone.
 
 The key for a button (`mag_game_prompts_button_key`), for the face-button pictures of 12.5 as well:
 
 1. While the SDK keyboard pad serves menu buttons (not muted, 8.2): the pad's key for the button
-   (`mag_game_controls_pad_layout_key`: Q, E, R, T, F, G for L1, R1, L2, R2, L3, R3).
-2. Otherwise (on foot): the action the game's own controller layout puts on that button (the
-   catalog's controller defaults, 2.3: L1 aim, R1 fire, L2 cycle equipment, R2 cycle weapons, L3
-   sprint, R3 melee, Cross jump, Circle interact, Square reload, Triangle crouch), and its first
-   keyboard or mouse binding in the live profile, named as in 12.3.
+   (`mag_game_controls_pad_layout_key`: Q, E, R, T, F, G for L1, R1, L2, R2, L3, R3). Start, Select and
+   the D-pad are different where the adapter answers a menu's system buttons itself: the player's own
+   key always works there, while the pad's Return, Space and arrows may do nothing. While the adapter
+   owns the keyboard they then show the player's key for the button, one bound both in menus and on
+   foot, since some of these menus are read as on foot. Without such a key the game's picture stays.
+   The menus' controls belong to the UI's elements. With UI routes (5.5) the adapter answers all of
+   them; without, it is known to answer a button only once it has taken that button on a handler that is
+   neither the player's nor registered, in a menu and on foot apart (`mag_input_capture_system_keys`).
+   Until then the elements read the game's pad alone, and the pad's key is the one named.
+2. Otherwise (on foot): the first keyboard or mouse binding, in the live profile, of the action the
+   game's active controller layout puts on that button, named as in 12.3. The game has several layouts;
+   the active one is read, not assumed: each control the player's handler watches carries its pad
+   channel (5.2), and the adapter reports the resulting channel-to-action map (7.4) whenever it changes
+   (`set_layout_sink`). The 16 button channels are, from 0: up, down, left, right, Triangle, Cross,
+   Square, Circle, L1, L2, R1, R2, Start, Select, L3, R3. In the first layout R1 is fire, L1 aim, R2
+   cycle weapons, L2 cycle equipment, L3 sprint, R3 melee, Cross jump, Circle interact, Square reload
+   and Triangle crouch. Situational actions (2.3) are not part of the map. Start, Select and the D-pad
+   are part of it where their keys do what their pictures stand for on foot: Start opens the pause menu and
+   the D-pad works the tactical menu, both on the UI's elements, so each needs the adapter to be known to
+   answer it there on foot (item 1). That the player's own handler respawns on Start and zooms a scope on
+   the D-pad is not enough. Select, the command screen, also counts when the player's handler watches it.
+   In a seat the button of Aim (L1 by default) is not part of the map: the right mouse button is the seat's
+   there and presses nothing on Aim's own button (7.3 step 3). A picture that a movie draws itself (12.7)
+   doesn't say what its button does on foot, so it needs more: L1, R1, L2 and R2 are named there only while
+   the adapter presses that button on a UI element from the player's keys. The adapter tells this for each
+   button as it happens and withdraws it eight polls after the last time
+   (`mag_input_capture_element_buttons`). The tactical menu's lists are drawn this way. Until the adapter
+   has read a layout there is no key, since a wrong one is worse than the game's picture.
 3. No such key: the game's text or icon stays.
-
-A box holds about five characters: a longer name keeps its first four (`RSHIFT` becomes `RSHI`).
-The "R3" beside the pause menu's Kill Self ring is not one of these texts: the movie draws it itself
-(12.5), so it stays "R3" while F (Melee's keys) and the keyboard pad's G press it (2.3).
-
-Some of these texts are fetched when a movie is built (the pause menu's with the HUD), so they show
-the key of the context at that moment, the same limit as 12.2.
 
 Lifetime: the prompts are built with `MAG_GAME_CONTROLS` and start with it at VM begin
 (`mag_game_controls_prompts_runtime.cpp`, its own extension callbacks). `MAG_GAME_CONTROLS=0` or
 `MAG_GAME_PROMPTS=0` keeps them off (text and pictures); the seams then do nothing and no texture override is set. Prompt events are handled on
-whichever thread asks for text, before the adapter's thread-ownership check.
+whichever thread asks for text or draws a movie, before the adapter's thread-ownership check.
+
+### 12.7 Button pictures drawn as shapes
+
+Most of the game's button pictures are part of its movies: filled outlines (a box with "L1" cut out of
+it), or an empty box with the letters as a second shape. While the prompts are for keyboard and mouse,
+the adapter draws our own key or mouse button in place of each one it knows. There are no per-screen
+rules or coordinates: it acts wherever a movie draws the shape.
+
+**Interface facts.** One function of the movie system draws one shape (`MovieShape`, 3 and 3.1). Its
+callers take no result, and all it leaves behind besides the picture is its own cache of prepared
+triangles and its draw counters, so returning at its entry skips this shape and nothing else. The
+offsets are in the layout tables. The function is given:
+
+- the shape: four floats of bounds (left, top, right, bottom, in twips, a twentieth of a movie pixel)
+  and the address of its outline data;
+- the parameters: the display context, a 2 x 3 matrix from twips to movie pixels, and a colour
+  transform (the clip's tint and fade). The context holds the screen pixels per movie pixel, whether a
+  mask is being drawn, and the way to the movie renderer.
+
+Outline data starts with a header byte. Bits 3 and 4 give the bytes of the size that follows it (less
+one, low byte first), bits 0 and 1 say whether a two-byte count each follows, and bits 5 and 6 give the
+bytes (less one) of each of the two counts that end the data. What is between is the outline, the same
+bytes at every scale and resolution, since it is stored before any triangle is made.
+
+The renderer's functions are reached through its table: set the matrix, set the colour transform, set
+vertices (16-bit x and y with an RGBA colour), set 16-bit indices, choose fill by vertex colour, draw
+triangles.
+
+**Where the renderer puts vertices.** It has two stores, sized by the game's `ScaleformConfig`. What is
+not marked for keeping goes into a store that is empty again each frame, and which on 2.12 is 1 KB: too
+little for any key. What is marked goes into a cache of 512 KB, which is how the game's own shapes are
+drawn. The caller owns a two-word handle, zero at first, and passes a pair: the handle's address and a
+flag the renderer clears. On the first use the renderer copies the data into the cache, writes itself and
+the entry's number into the handle, and lists the handle with the entry's place; a handle that names it
+is only looked up. The cache fills from its end and never gives back single entries. A release (a
+renderer function: the handle, and 1 for vertices or 2 for indices) marks it for emptying: at the start
+of the next frame the renderer zeroes every listed handle and starts again. When either store is too
+full the renderer takes nothing and the draw does nothing. It never writes past a store.
+
+**Recognition.** A shape is a button's picture when its bounds, its outline's size and the outline's
+SHA-256 are one of the identities in `mag_game_controls_shape_identities.cpp`. Each image has its own
+table, made from its own movies. Everything else goes to the game untouched; nearly all of it is
+refused on its bounds alone. A shape drawn as a mask is left alone.
+
+**What each stands for.**
+
+| Shapes | Shown |
+| --- | --- |
+| L1, R1, L2, R2, R3, L3, Start, Square and Triangle in menus | The key for the button in a menu (12.6), while the keyboard pad is live. On foot L1, R1, L2 and R2 show the layout action's key while a HUD element reads it (12.6), as the tactical menu does. Any other meaning of the button there is not known, so the game's picture stays |
+| The gunner's R1 and R2 | The keys of Fire and Aim, in every context |
+| The spawn bar's D-pad | The keys for left and right. The bar has this one picture in every state, with up and down unlit, and its script reads only left and right, so up and down show nothing |
+| Letters over an empty box, and "R3" over its stick | One key that covers the box or the stick, drawn when the letters are. The part underneath is drawn as always and never suppressed |
+| v1.0's "R3" beside its stick | The stick becomes the key; the letters are not drawn |
+| The empty button under a separate "X" (nobody can revive you) | An empty key, if a key that bleeds out is labelled X. The X is the movie's own text and stays. Otherwise the game's picture |
+
+A button without a key keeps the game's picture; so does the whole D-pad when left or right has none.
+
+**Drawing.** The key fills the shape's bounds under the shape's own matrix and colour transform and
+takes its turn in the drawing order, so it moves, scales, fades, tints and is masked as the picture
+was. Where a clip is mirrored the key keeps its place and its label still reads normally. The art
+(`player_prompt_art.cpp`, our own) is a white outline and label on a near-black body, as triangles with
+a faded edge one screen pixel wide, so it is sharp at any size. The letters are our own strokes
+(`player_prompt_lettering.cpp`, printable ASCII), whose width is set in screen pixels: a small or
+narrowed word keeps clear strokes. Space, Return and Shift use their marks unless their names fit at
+full width, arrow keys a solid arrowhead, and a name too long for its key a short form. Mouse buttons
+are a mouse with the button filled, wheel steps a mouse with an arrowhead, other mouse buttons a mouse
+with their number.
+
+**Memory.** A key is 3 to 9 KB of triangles, a D-pad 23 KB, so keys use the cache, each picture copied
+once. Because the game's shapes share it, all keys together take at most 128 KB, and none is copied that
+would leave less than 64 KB. A clip that zooms reuses the nearest size already kept until a new size has
+been drawn eight times. Pictures are kept by what they show, so switching devices copies nothing. At most
+64 are kept; one idle for 512 draws is released when its place or its memory is needed. A handle counts
+only while the renderer's own list names it too, and is zeroed otherwise: a renderer made anew would
+trust the old one's handles.
+
+**Failure.** Everything is read and checked, and the triangles written to scratch, before the first call
+into the renderer. If anything is unreadable, the renderer is another class, the cache has too little
+room, or the renderer takes no copy, the game draws its own shape. If the renderer itself fails after
+that, the key may be cut short and the game does not draw over it. The first failure is logged
+(`[game-prompts] left a movie's button picture unchanged`) and all are counted at exit, with the copies
+made and the least room the cache had. The 32 KB of scratch, the last 2 KB of it for the handles, are
+just below the text ring of 12.4.
+
+**Switching.** The device and the labels are read again when the walker's look at their inputs finds a change
+(12.5, "Switching"); the next draw uses them. A reading that meets a picture being drawn is repeated.
+That step never waits for a picture being drawn. With the prompts off the seam costs a null check, and
+with a controller in use one flag read more.
+
+**Cost.** Measured with the synthetic test's `cost` case (optimised build, Apple silicon, 2.12 table;
+host work only, without the renderer's own copying): a menu frame of 418 shapes with 8 buttons 17 us, a
+HUD frame of 812 shapes with 2 buttons 16 us, 800 shapes with none 8 us, and reading the shapes'
+labels once 2 us. `tests/test_game_controls_prompt_watch.py` has the same for the walker's side, with 15
+calls a picture and 45 pictures a second: 45 to 95 us a picture in a match when every call reads all labels
+of 12.5 and 12.7, 1.5 to 3 us with the watch.
+
+**Not reached.** The "R2" and "L2" of the leadership slide are the movie's own static text over a box
+other pictures share, so nothing names them. The spawn bar's left and right alone stay: the movie prints its own "L" and "R" over
+them as text, which would print over keys. Arrows that are not button pictures stay. This was read
+from the 2.12 and v1.0 movies and code and tested on synthetic data; it has not yet been seen in a
+running game.
