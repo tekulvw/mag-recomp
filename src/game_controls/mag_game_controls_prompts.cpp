@@ -55,20 +55,14 @@ std::optional<MagPadButton> mag_game_prompts_button_text(std::string_view text) 
 }
 
 namespace {
-// SDL GameController numbers of the pad buttons (the controller codes of section 8.1; triggers are
-// codes 32 and 33).
-uint32_t controller_code(MagPadButton button) {
-    switch (button) {
-    case MagPadButton::Cross: return 0; case MagPadButton::Circle: return 1;
-    case MagPadButton::Square: return 2; case MagPadButton::Triangle: return 3;
-    case MagPadButton::Select: return 4; case MagPadButton::Start: return 6;
-    case MagPadButton::L3: return 7; case MagPadButton::R3: return 8;
-    case MagPadButton::L1: return 9; case MagPadButton::R1: return 10;
-    case MagPadButton::Up: return 11; case MagPadButton::Down: return 12;
-    case MagPadButton::Left: return 13; case MagPadButton::Right: return 14;
-    case MagPadButton::L2: return 32; case MagPadButton::R2: return 33;
+// The first keyboard or mouse control bound to an action on foot.
+std::string bound_key(ActionId action, const MagGamePromptSources& sources) {
+    if (!action || !sources.bindings || !sources.label) return {};
+    for (const auto& bound : sources.bindings(action, InputContext::OnFoot)) {
+        if (bound.control.source == InputSource::Controller) continue;
+        if (auto label = sources.label(bound.control); !label.empty()) return label;
     }
-    return UINT32_MAX;
+    return {};
 }
 }  // namespace
 
@@ -81,19 +75,40 @@ std::string mag_game_prompts_button_key(MagPadButton button, const MagGamePrompt
     if (!sources.label) return {};
     if (sources.keyboard_pad_live && sources.keyboard_pad_live())
         return sources.label({InputSource::Keyboard, mag_game_controls_pad_layout_key(button)});
-    if (!sources.bindings) return {};
-    // The game's own controller layout (the catalog defaults) says which action the button is.
-    static const ControlsProfile layout = mag_game_controls_default_profile();
-    const uint32_t code = controller_code(button);
-    for (const auto& b : layout.bindings) {
-        if (b.control.source != InputSource::Controller || b.control.code != code || !(b.contexts & uint32_t(InputContext::OnFoot)))
-            continue;
-        for (const auto& bound : sources.bindings(b.action, InputContext::OnFoot)) {
-            if (bound.control.source == InputSource::Controller) continue;
-            if (auto label = sources.label(bound.control); !label.empty()) return label;
-        }
+    return mag_game_prompts_gameplay_key(button, sources);
+}
+
+std::string mag_game_prompts_gameplay_key(MagPadButton button, const MagGamePromptSources& sources) {
+    const auto action = sources.layout ? sources.layout(button) : std::nullopt;
+    return action ? bound_key(*action, sources) : std::string{};
+}
+
+namespace {
+std::array<std::atomic<ActionId>, MagGamePromptChannels> active_layout{};
+std::atomic<bool> layout_known{false};
+// The game's pad channel of a button (section 7.4).
+size_t channel_of(MagPadButton button) {
+    switch (button) {
+    case MagPadButton::Up: return 0; case MagPadButton::Down: return 1;
+    case MagPadButton::Left: return 2; case MagPadButton::Right: return 3;
+    case MagPadButton::Triangle: return 4; case MagPadButton::Cross: return 5;
+    case MagPadButton::Square: return 6; case MagPadButton::Circle: return 7;
+    case MagPadButton::L1: return 8; case MagPadButton::L2: return 9;
+    case MagPadButton::R1: return 10; case MagPadButton::R2: return 11;
+    case MagPadButton::Start: return 12; case MagPadButton::Select: return 13;
+    case MagPadButton::L3: return 14; case MagPadButton::R3: return 15;
     }
-    return {};
+    return 0;
+}
+}  // namespace
+
+void mag_game_prompts_set_layout(std::span<const ActionId, MagGamePromptChannels> actions) {
+    for (size_t i = 0; i < actions.size(); ++i) active_layout[i].store(actions[i], std::memory_order_relaxed);
+    layout_known.store(true, std::memory_order_release);
+}
+std::optional<ActionId> mag_game_prompts_layout(MagPadButton button) {
+    if (!layout_known.load(std::memory_order_acquire)) return std::nullopt;
+    return active_layout[channel_of(button)].load(std::memory_order_relaxed);
 }
 
 std::string mag_game_prompts_picture_key(MagPadButton button, std::string_view action, const MagGamePromptSources& sources) {

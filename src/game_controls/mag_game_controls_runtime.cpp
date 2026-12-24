@@ -3,6 +3,7 @@
  * MAG_GAME_CONTROLS; MAG_GAME_CONTROLS=0 in the environment turns it off at run time. */
 #include "mag_session_monitor.h"
 #include "mag_extension.h"
+#include "mag_game_controls_prompts.h"
 #include "mag_game_controls_adapter.h"
 #include "mag_game_controls_catalog.h"
 #include "mag_game_controls_memory.h"
@@ -216,6 +217,7 @@ void start(const char*) {
     last_status.clear();
     adapter = std::make_unique<MagGameControlsAdapter>(MagGameControlsMemory{nullptr, read, write}, ++sessions,
                                                        profile, capture, mouse_capture);
+    adapter->set_layout_sink(mag_game_prompts_set_layout);
     if (tracing(path)) {
         adapter->set_census(census);
         std::fprintf(stderr, "[game-controls] census on: each distinct input handler is described once\n");

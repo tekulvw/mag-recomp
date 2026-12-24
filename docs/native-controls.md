@@ -1726,43 +1726,47 @@ prompts commit it at VM begin; without it they stay off and say so.
 
 ### 12.5 Picture prompts
 
-Some menu prompts are pictures, not text: the movie places a face-button icon next to a plain label
-(the Square beside DELETE on character management and beside REWARDS on the deploy screen, the
-Triangle beside WATCH VIDEO). No placeholder reaches the movie for these, so 12.1 to 12.4 cannot
-change them. Observed from the outside (texture decodes and guest memory around them, in the front
-end and Training), these icons are four 24x24 textures, one per face button, each a single-level
-linear DXT5 image with a 96-byte pitch, the same bytes on every screen that uses them.
+Some prompts are pictures from a texture, not text. A movie places a face-button icon next to a plain
+label (the Square beside DELETE on character management, the Triangle beside WATCH VIDEO). And in the
+HUD's and the training screens' own texts, a movie asks the game which button a control has under the
+active controller layout and puts that button's picture where the control's placeholder was. No text
+reaches 12.1 to 12.4 for these. Each is a single-level linear DXT5 texture whose rows touch (24x24 for
+most; 40x40 and 44x44 face buttons, 48x24 L3 and R3, a 36x24 left stick, a 100x24 Select, and on
+retail 2.12 a 52x28 left-right pair), the same bytes on every screen that uses it.
 
-While the prompts are for keyboard and mouse (12.2), the renderer draws our own key cap in place of
-each of those icons, labelled with the key that presses that button now (12.6):
+While the prompts are for keyboard and mouse (12.2), the renderer draws our own key or mouse button in
+place of each of those pictures:
 
 - Recognition: the runtime's draw engine asks the prompts about every guest 2D texture it decodes
   (`rsx_draw_engine_set_texture_override`, an SDK hook that is inert when unset). A texture is a
-  game icon when its format byte is `0xA8` (linear DXT5), it is 24x24 with one level and pitch 96,
-  and the SHA-256 of its 576 bytes is one of four identities in `mag_game_controls_icons.cpp` (Cross,
-  Circle, Square, Triangle), or on retail 2.12 a fifth, below. Every other texture is declined and never asked about again.
-- The picture: a rounded key outline with the label of 12.6 for that button (in a menu the keyboard
-  pad's X, C, Z, V; on foot the keys bound to Jump, Interact, Reload, Crouch), named as in 12.3,
-  drawn white on clear with the
-  5x7 font of `player_prompt_keycap.cpp` (our own), box-filtered, stored with its rows bottom-up as
-  the game's icons are, and DXT5-encoded into the same 576-byte layout.
+  button's picture when its format byte is `0xA8` (linear DXT5), its size, pitch and single level are
+  those of an identity in `mag_game_controls_icons.cpp`, and so is the SHA-256 of its bytes. Every other
+  texture is declined and never asked about again.
+- The key: a face button shows its key of 12.6 (in a menu the keyboard pad's X, C, Z, V; on foot the
+  keys of the actions on it). The other pictures only ever explain on-foot controls, also in the
+  training screens, which are menus: they show the key of the action the active controller layout puts
+  on that button (`mag_game_prompts_gameplay_key`). The left stick stands for walking forward alone and
+  the left-right pair shows both directions' keys.
+- The picture: the art of 12.7 (`player_prompt_art.cpp`) at the texture's size, turned into pixels and
+  DXT5 blocks by `player_prompt_image.cpp`, its rows bottom-up as the game's are. In a wide picture the
+  key is as wide as its name needs and sits in the middle.
 - Switching: once per host frame the prompts re-read the device and the labels (which follow the
-  keyboard pad state and the profile). When the pictures to show change, they start a new override
-  generation, and the renderer decodes the four icons again (their guest bytes, or our pictures) the
-  next time each is drawn. Guest memory is never written; controller players keep the game's icons,
-  and a button with no key keeps its icon.
+  keyboard pad state, the profile and the controller layout). When the pictures to show change, they
+  start a new override generation, and the renderer decodes them again (their guest bytes, or our
+  pictures) the next time each is drawn. Guest memory is never written; controller players keep the
+  game's pictures, and a button with no key keeps its picture.
 
 **The driver's Smoke screen (retail 2.12).** The seat HUD lists its prompts with these pictures: Exit
 beside the Circle, Change seats beside the Triangle and, for a driver, Smoke screen beside an R1. That
-R1 is a fifth 24x24 texture of the same layout. In the 2.12 archives only the vehicle HUD holds it, and
+R1 is another 24x24 texture. In the 2.12 archives only the vehicle HUD holds it, and
 that HUD draws it for Smoke screen alone, so it stands for the action and not for the button: the
 prompts draw the key bound to Smoke screen (`VSmoke`, B by default) in its place, in a menu too
 (`mag_game_prompts_picture_key`). On foot R1 is Fire, whose key (the left mouse button) does not
 release smoke. v1.0 builds do not list this picture. It has not been checked there.
 
-The movies draw most other button pictures themselves, as filled shapes with no texture or text (a lab
-build recorded every 2D texture up to 512 px in a hosted match and found none of them): those are 12.7.
-Not covered: the D3D12 renderer (parked), which does not decode through the draw engine.
+The movies draw most other button pictures themselves, as filled shapes with no texture or text: those
+are 12.7. Not covered: the right stick's picture (looking around has no key), the PlayStation Move
+controller's pictures, pictures of controls the catalog does not know, and the D3D12 renderer (parked), which does not decode through the draw engine.
 
 ### 12.6 Shoulder and stick prompts, and the key for a button
 
@@ -1777,10 +1781,15 @@ The key for a button (`mag_game_prompts_button_key`), for the face-button pictur
 
 1. While the SDK keyboard pad serves menu buttons (not muted, 8.2): the pad's key for the button
    (`mag_game_controls_pad_layout_key`: Q, E, R, T, F, G for L1, R1, L2, R2, L3, R3).
-2. Otherwise (on foot): the action the game's own controller layout puts on that button (the
-   catalog's controller defaults, 2.3: L1 aim, R1 fire, L2 cycle equipment, R2 cycle weapons, L3
-   sprint, R3 melee, Cross jump, Circle interact, Square reload, Triangle crouch), and its first
-   keyboard or mouse binding in the live profile, named as in 12.3.
+2. Otherwise (on foot): the first keyboard or mouse binding, in the live profile, of the action the
+   game's active controller layout puts on that button, named as in 12.3. The game has several layouts;
+   the active one is read, not assumed: each control the player's handler watches carries its pad
+   channel (5.2), and the adapter reports the resulting channel-to-action map (7.4) whenever it changes
+   (`set_layout_sink`). The 16 button channels are, from 0: up, down, left, right, Triangle, Cross,
+   Square, Circle, L1, L2, R1, R2, Start, Select, L3, R3. In the first layout R1 is fire, L1 aim, R2
+   cycle weapons, L2 cycle equipment, L3 sprint, R3 melee, Cross jump, Circle interact, Square reload
+   and Triangle crouch. Situational actions (2.3) are not part of the map. Until the adapter has read a
+   layout there is no key, since a wrong one is worse than the game's picture.
 3. No such key: the game's text or icon stays.
 
 A box holds about five characters: a longer name keeps its first four (`RSHIFT` becomes `RSHI`).

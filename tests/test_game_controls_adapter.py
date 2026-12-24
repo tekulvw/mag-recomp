@@ -188,6 +188,9 @@ class GameControlsAdapterTests(unittest.TestCase):
     def test_an_arrow_nothing_on_a_menu_read_never_acts_later(self):
         self.run_scenario('menu-unread-presses')
 
+    def test_prompts_learn_the_games_active_button_layout(self):
+        self.run_scenario('layout-report')
+
     def test_census_reports_each_handler_description_once(self):
         self.run_scenario('census')
 

@@ -78,6 +78,7 @@ MagGamePromptSources live_sources() {
     sources.bindings = mag::mag_controls_action_bindings;
     sources.label = mag::mag_prompt_label;
     sources.keyboard_pad_live = [] { return !mag_input_capture_keyboard_pad_muted(); };
+    sources.layout = mag_game_prompts_layout;
     return sources;
 }
 bool keyboard_prompts() {
@@ -92,9 +93,9 @@ void start_icons() {
     if (!icons) {
         MagPromptIconSources sources;
         sources.keyboard = keyboard_prompts;
-        sources.label = [](const MagPromptIconIdentity& icon) {
+        sources.labels = [](const MagPromptIconIdentity& icon) {
             static const MagGamePromptSources keys = live_sources();
-            return mag_game_prompts_picture_key(icon.button, icon.action, keys);
+            return mag_game_prompts_icon_labels(icon, keys);
         };
         icons = new MagGamePromptIcons(std::move(sources));
     }

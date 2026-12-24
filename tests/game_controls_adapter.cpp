@@ -2113,6 +2113,25 @@ void census() {
     require(census_lines.size() == 2, "a removed sink still reported");
 }
 
+// The picture prompts learn which action the game's active controller layout puts on each button.
+std::vector<std::array<ActionId, 16>> layouts;
+void layout_report() {
+    Harness h;
+    h.adapter->set_layout_sink([](std::span<const ActionId, 16> actions) {
+        std::copy(actions.begin(), actions.end(), layouts.emplace_back().begin());
+    });
+    h.idle_tick();
+    h.idle_tick();
+    require(layouts.size() == 1, "the layout is reported once while it stays the same");
+    require(layouts[0][8] == Fire && layouts[0][10] == Jump && layouts[0][15] == Interact, "each channel's action");
+    require(layouts[0][12] == Start && layouts[0][13] != 0 && layouts[0][0] != 0, "system buttons keep their channels");
+    // Another of the game's layouts: Fire and Jump trade buttons.
+    h.m.put32(h.m.get32(record_of(Fire) + 4) + 8, 10);
+    h.m.put32(h.m.get32(record_of(Jump) + 4) + 8, 8);
+    h.idle_tick();
+    require(layouts.size() == 2 && layouts[1][8] == Jump && layouts[1][10] == Fire, "a changed layout is reported");
+}
+
 // The query API for on-screen prompts: bindings by action and context, the last device used and
 // the profile revision.
 void prompt_queries() {
@@ -2973,7 +2992,7 @@ int main(int argc, char** argv) {
         {"rejoin", rejoin}, {"rejoin-refresh-after-add", rejoin_refresh_after_add},
         {"threads", threads_and_errors}, {"snapshot", update_snapshot}, {"menu", menu_holds_look},
         {"withdrawn", withdrawn_frame},
-        {"menu-pad", menu_keyboard_pad}, {"round-results", round_results_screen}, {"menu-look-pad", menu_holding_look_gets_the_pad}, {"menu-r3", menu_r3_kill_self}, {"situational", situational_actions}, {"gear-tokens", gear_tokens}, {"closed-menu-confirm", closed_menu_never_sees_confirm}, {"downed-x", downed_x_bleeds_out}, {"unread-presses", unread_presses_are_spent}, {"menu-unread-presses", menu_unread_presses_are_spent}, {"census", census},
+        {"menu-pad", menu_keyboard_pad}, {"round-results", round_results_screen}, {"menu-look-pad", menu_holding_look_gets_the_pad}, {"menu-r3", menu_r3_kill_self}, {"situational", situational_actions}, {"gear-tokens", gear_tokens}, {"closed-menu-confirm", closed_menu_never_sees_confirm}, {"downed-x", downed_x_bleeds_out}, {"unread-presses", unread_presses_are_spent}, {"menu-unread-presses", menu_unread_presses_are_spent}, {"census", census}, {"layout-report", layout_report},
         {"prompt-queries", prompt_queries}, {"mounted", mounted_weapon},
         {"registered-on-foot", registered_handler_on_foot}, {"mounted-controller-mode", mounted_weapon_controller_mode},
         {"vehicle-driver", vehicle_driver}, {"seat-context", seat_context}, {"gunner-seat", gunner_seat},

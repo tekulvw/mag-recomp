@@ -269,6 +269,8 @@ struct MagGameControlsAdapter::State {
     std::string error_status;  // status text of the last error (InvalidState and its reason)
     void (*census_sink)(const char*) = nullptr;
     std::set<std::string> census_seen;
+    void (*layout_sink)(std::span<const ActionId, 16>) = nullptr;
+    std::optional<std::array<ActionId, 16>> layout_told;
     std::optional<uint32_t> census_app_state;
 
     // Scopes on the owning thread.
@@ -1072,6 +1074,12 @@ struct MagGameControlsAdapter::State {
             cancel("ambiguous native action channel");
             return false;
         }
+        if (layout_sink && contract) {
+            std::array<ActionId, 16> layout{};
+            for (const auto& [channel, action] : channel_actions)
+                if (channel < layout.size()) layout[channel] = action;
+            if (layout != layout_told) layout_sink(layout), layout_told = layout;
+        }
         mag_controls_set_supported_context(true);
         if (capture && profile.mode != InputMode::Controller) capture(true);
         const auto context = gameplay_eligible ? InputContext::OnFoot : InputContext::Menu;
@@ -1750,6 +1758,11 @@ const char* MagGameControlsAdapter::status() const noexcept { return state_->sta
 void MagGameControlsAdapter::set_census(void (*sink)(const char*)) {
     state_->census_sink = sink;
     state_->census_seen.clear();
+}
+
+void MagGameControlsAdapter::set_layout_sink(void (*sink)(std::span<const ActionId, 16>)) {
+    state_->layout_sink = sink;
+    state_->layout_told.reset();
 }
 
 void MagGameControlsAdapter::request_profile(const ControlsProfile& profile) {
