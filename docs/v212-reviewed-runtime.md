@@ -3,7 +3,7 @@
 Native builds for the explicit `retail-v2.12` target select the optional
 `runtime-v212` role in `profiles/framework.json`:
 
-- Source commit: `ade2cfecbedec2c3ce95f58b679660ee044fd85a`
+- Source commit: `0a370b678aecf999962ac659bee8f4a403323c7e`
 - Checkout: `local/ps3recomp-runtime-v212`
 - Fetch explicitly: `python3 tools/fetch_ps3recomp.py --role runtime-v212`
 
