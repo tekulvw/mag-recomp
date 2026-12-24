@@ -114,6 +114,22 @@ constexpr uint32_t AssistFrictionTarget = 0, AssistAdhesionTarget = 4, AssistSca
 constexpr uint32_t AssistCleanWords[] = {AssistFrictionTarget, AssistAdhesionTarget};
 constexpr uint32_t AssistCleanZeros[] = {0x30, 0x34, 0x38};
 constexpr uint32_t AssistCleanOnes[] = {AssistScale, 0x3C};
+
+// ---- The movie system's shape drawing (3, 12.7) ----
+// A shape: its bounds (left, top, right, bottom in twips, floats) and the address of its path data.
+constexpr uint32_t ShapeBounds = 4, ShapePath = 0x28;
+// The draw call's parameters: the display context, the matrix (two rows of three floats, twips to movie
+// pixels) and the colour transform (a multiplier and an addend for red, green, blue and alpha).
+constexpr uint32_t ShapeDrawContext = 0, ShapeDrawMatrix = 0x0C, ShapeDrawColour = 0x24;
+// The display context: the render configuration, screen pixels per movie pixel, nonzero while a mask is
+// drawn. The configuration's renderer, its vtable's address and slots, the bytes left in its cache of kept
+// vertices and indices, and the list of what is kept (12.7): begin and end of pairs of the owner's handle
+// and the place in the cache.
+constexpr uint32_t DisplayConfig = 0, DisplayPixelScale = 0x24, DisplayMask = 0x44;
+constexpr uint32_t ConfigRenderer = 0x14, MovieRendererVtable = 0x01A4F718, MovieRendererCacheRoom = 0x2E8,
+                   MovieRendererKept = 0x2EC;
+constexpr uint32_t RendererSetMatrix = 0x24, RendererSetColour = 0x2C, RendererSetVertices = 0x40,
+                   RendererSetIndices = 0x44, RendererRelease = 0x48, RendererDrawTriangles = 0x4C, RendererFillVertexColour = 0x68;
 }  // namespace mag_guest
 #endif  // MAG_GAME_CONTROLS_LAYOUT_V1_SCALARS
 

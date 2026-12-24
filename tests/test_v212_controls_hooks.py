@@ -69,6 +69,19 @@ class V212ControlsStage(unittest.TestCase):
                     hook, at = body.index(f'MagControlsHook::{event}, ctx)'), body.index(statement)
                     self.assertEqual(hook < at, placement == 'before')
 
+    def test_a_file_the_movie_picture_stage_also_marks_stays_valid_for_it(self):
+        from tools import v212_movie_picture_hooks as movie
+        binder = 'void func_00B459A8(ppu_context* ctx) {\n        return;\n}\n'
+        pinned = {'00B459A8': hashlib.sha256(binder.rstrip('\n').encode()).hexdigest()}
+        files, pins, dependencies = synthetic_lift(stage)
+        for name, source in files.items():
+            with self.subTest(file=name):
+                marked = movie._instrument_source(source + binder, pinned)
+                hooked_too = common.instrument_source(marked, stage, pins, dependencies)
+                self.assertIn(stage.INCLUDE, hooked_too)
+                self.assertEqual(movie._instrument_source(hooked_too, pinned), hooked_too)
+                self.assertEqual(common.instrument_source(hooked_too, stage, pins, dependencies), hooked_too)
+
     def test_a_changed_body_is_refused(self):
         files, pins, dependencies = synthetic_lift(stage)
         name = '0056BEF8'

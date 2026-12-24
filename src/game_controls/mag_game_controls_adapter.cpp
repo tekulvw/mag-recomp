@@ -755,6 +755,13 @@ struct MagGameControlsAdapter::State {
         mag_controls_capture_controller_axes({sample.move_x, sample.move_y, sample.look_x, sample.look_y,
                                               sample.left_trigger, sample.right_trigger});
         const auto held = controller.current(sample);
+        // The prompts' device (12.2). Without a player every poll ends in a new generation, and the tracking
+        // below then reports no press at all, so a press is told from the last sample alone. In a
+        // controller's first sample whatever is down was held since it was connected, unless the backend had
+        // already read it at rest: then it took its port because it was used, by a button or a stick (8.3).
+        mag_controls_note_controller({sample.move_x, sample.move_y, sample.look_x, sample.look_y,
+                                      sample.left_trigger, sample.right_trigger},
+                                     controller.seen ? (held & ~controller.held).any() : sample.rested != 0);
         const uint64_t time = now_ns();
         if (!controller.seen || mag_controls_current_generation() != controller.generation) {
             // A new device lifetime: release what was tracked and require every held code to be
@@ -1269,6 +1276,14 @@ struct MagGameControlsAdapter::State {
             if (seated() && action == mag_game_controls_seat_alias(SeatSecondary)) return false;
         }
 
+        // A system button that reaches this point on a handler neither the player's nor registered with the
+        // input manager is one the adapter presses on a menu's element: from here on the prompts may name the
+        // player's own key for it, in a menu or on foot as now (12.6).
+        if (system && !gameplay && !registered) {
+            const int in_menu = !mag_input_capture_keyboard_pad_muted();
+            mag_input_capture_set_system_keys(in_menu, mag_input_capture_system_keys(in_menu) | 1u << catalog->system_channel);
+        }
+
         // Step 4. While the player is downed, the player's own Bleed out also reads Confirm's keys
         // (2.3). One action per press: its own keys first, then the alias's, otherwise the action the
         // record last used, so a press finishes on the action it began on.
@@ -1760,6 +1775,9 @@ MagGameControlsAdapter::MagGameControlsAdapter(MagGameControlsMemory memory, uin
     mag_controls_set_supported_context(false);
     state_->seen_generation = mag_controls_current_generation();
     state_->register_shared_native_actions();
+    // With UI routes every menu element is one of the adapter's (5.5); without, only a control it takes
+    // there can tell.
+    for (const int in_menu : {0, 1}) mag_input_capture_set_system_keys(in_menu, MAG_GAME_CONTROLS_UI_ROUTES ? ~0u : 0);
 }
 
 MagGameControlsAdapter::~MagGameControlsAdapter() {

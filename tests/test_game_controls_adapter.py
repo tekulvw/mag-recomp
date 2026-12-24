@@ -38,7 +38,7 @@ class GameControlsAdapterTests(unittest.TestCase):
     def build(cls, name, *defines):
         src = ROOT / 'src'
         sources = [ROOT / 'tests/game_controls_adapter.cpp', src / 'player_controls_rust.cpp',
-                   src / 'player_input_capture.cpp'] + [src / 'game_controls' / f'{name}.cpp' for name in CONTROLS]
+                   src / 'player_input_capture.cpp', src / 'player_desktop_capture_core.cpp'] + [src / 'game_controls' / f'{name}.cpp' for name in CONTROLS]
         binary = cls.work / name
         args = [cls.compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-pthread', *defines, f'-I{src}',
                 f'-I{src / "game_controls"}', *map(str, sources), str(cls.work / 'cargo/release/libmag_input.a'),
@@ -84,6 +84,13 @@ class GameControlsAdapterTests(unittest.TestCase):
 
     def test_aim_assist_is_denied_after_kbm_until_a_clean_cleanup(self):
         self.run_scenario('assist')
+
+    def test_a_controller_used_in_a_menu_is_the_device_in_use(self):
+        for binary in (self.binary, self.v212()):
+            with self.subTest(binary=binary.name):
+                self.run_scenario('menu-device', binary)
+                self.run_scenario('front-end-devices', binary)
+                self.run_scenario('assist-prompt-device', binary)
 
     def test_a_controller_only_session_keeps_native_aim_assist(self):
         self.run_scenario('assist-controller')
@@ -155,6 +162,11 @@ class GameControlsAdapterTests(unittest.TestCase):
 
     def test_in_match_menus_keep_the_legacy_keyboard_pad_live(self):
         self.run_scenario('menu-pad')
+
+    def test_prompts_are_told_whether_the_players_keys_reach_the_menus(self):
+        for binary in (self.binary, self.v212()):
+            with self.subTest(binary=binary.name):
+                self.run_scenario('system-keys', binary)
 
     def test_a_menu_holding_look_on_foot_gets_the_keyboard_pad(self):
         self.run_scenario('menu-look-pad')

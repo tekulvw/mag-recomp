@@ -1,6 +1,7 @@
 #include "player_controls_rust.h"
 #include "input_ffi.h"
 #include "player_host_actions.h"
+#include "player_stick_push.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -30,9 +31,10 @@ struct State {
     InputDevice last_device=InputDevice::None;
     uint64_t profile_revision{};
     HostActionTracker host;
+    StickPush stick;
     State(){check(mag_input_create(1,nullptr,0,&handle));sync_capture();}
     ~State(){mag_input_destroy(handle);}
-    void sync_capture(){host.focus(capture.focused);const auto previous=generation;check(mag_input_capture(handle,uint32_t(capture.focused)|(uint32_t(capture.supported_context)<<1)|(uint32_t(capture.mouse_captured)<<2)|(uint32_t(capture.controller_connected)<<3),&generation));if(previous!=generation)frame.reset();}
+    void sync_capture(){host.focus(capture.focused);if(!capture.controller_connected)stick.disconnected();const auto previous=generation;check(mag_input_capture(handle,uint32_t(capture.focused)|(uint32_t(capture.supported_context)<<1)|(uint32_t(capture.mouse_captured)<<2)|(uint32_t(capture.controller_connected)<<3),&generation));if(previous!=generation)frame.reset();}
     InputPolicy read_policy(){MagInputPolicy result{};check(mag_input_policy_read(handle,&result));return policy(result);}
     void reset(uint32_t source){check(mag_input_reset(handle,source,&generation));if(source==3){frame.reset();sample.reset();diagnostics.clear();}else std::erase_if(diagnostics,[source](auto event){return uint32_t(event.control.source)==source;});if(source==1 || source==3)mouse_motion_seen=false;if(source==2 || source==3)axes.reset();}
 };
@@ -156,11 +158,10 @@ const HostInputFrame& attach(State& s,InputFrameKey k,const InputInterpretation&
 }
 }
 void mag_controls_clear_controller_sample(){auto& s=state();std::lock_guard lock(s.mutex);s.axes.reset();}
-namespace {
-bool deflected(const ControllerAxes& a){return std::max({std::abs(a.move_x),std::abs(a.move_y),std::abs(a.look_x),std::abs(a.look_y)})>0.5;}
-}
-void mag_controls_capture_controller_axes(const ControllerAxes& axes){auto value=normalize_axes(axes);auto& s=state();std::lock_guard lock(s.mutex);if(s.capture.focused&&s.capture.supported_context&&s.capture.controller_connected){s.axes=value;if(deflected(value))s.last_device=InputDevice::Controller;}}
-void mag_controls_push_controller_axes(const ControllerAxes& axes,bool neutral){auto value=normalize_axes(axes);auto& s=state();std::lock_guard lock(s.mutex);s.capture.stick_neutral=neutral;if(s.capture.focused&&s.capture.supported_context&&s.capture.controller_connected){s.axes=value;if(deflected(value))s.last_device=InputDevice::Controller;}}
+void mag_controls_capture_controller_axes(const ControllerAxes& axes){auto value=normalize_axes(axes);auto& s=state();std::lock_guard lock(s.mutex);if(s.capture.focused&&s.capture.supported_context&&s.capture.controller_connected){s.axes=value;if(s.stick.read(value))s.last_device=InputDevice::Controller;}}
+void mag_controls_push_controller_axes(const ControllerAxes& axes,bool neutral){auto value=normalize_axes(axes);auto& s=state();std::lock_guard lock(s.mutex);s.capture.stick_neutral=neutral;if(s.capture.focused&&s.capture.supported_context&&s.capture.controller_connected){s.axes=value;if(s.stick.read(value))s.last_device=InputDevice::Controller;}}
+void mag_controls_note_controller(const ControllerAxes& axes,bool pressed){auto value=normalize_axes(axes);auto& s=state();std::lock_guard lock(s.mutex);if(s.stick.read(value)||pressed)s.last_device=InputDevice::Controller;}
+void mag_controls_note_keyboard_mouse(){auto& s=state();std::lock_guard lock(s.mutex);s.last_device=InputDevice::KeyboardMouse;}
 const PhysicalInputSample& mag_controls_seal_sample(InputFrameKey k){auto& s=state();std::lock_guard lock(s.mutex);return seal(s,k);}
 const HostInputFrame& mag_controls_attach_sample(InputFrameKey k,InputContext context){auto& s=state();std::lock_guard lock(s.mutex);return attach(s,k,{context,{}});}
 const HostInputFrame& mag_controls_attach_sample(InputFrameKey k,const InputInterpretation& interpretation){auto& s=state();std::lock_guard lock(s.mutex);return attach(s,k,interpretation);}

@@ -16,6 +16,9 @@ static CGError fixtureAssociate(boolean_t associated) {if(!associated)++associat
 @end
 @interface FixtureEvent : NSObject
 @property NSWindow* window;
+@property NSEventType type;
+@property BOOL isARepeat;
+@property NSEventModifierFlags modifierFlags;
 + (NSEventModifierFlags)modifierFlags;
 + (id)addLocalMonitorForEventsMatchingMask:(NSEventMask)mask handler:(FixtureEvent* (^)(FixtureEvent*))handler;
 + (void)removeMonitor:(id)monitor;
@@ -62,8 +65,11 @@ void mag_controls_set_window_capture(bool focused,bool){if(!focused)++captureLos
 void mag_controls_push_event(const PhysicalInputEvent&){}
 void mag_controls_push_relative_mouse(double,double){}
 void mag_controls_release_source(InputSource){}
+int pressesSeen{};
+void mag_controls_note_keyboard_mouse(){++pressesSeen;}
 }
-extern "C" int mag_player_input_blocked(void){return 0;}
+static int blocked{};
+extern "C" int mag_player_input_blocked(void){return blocked;}
 static void check(bool condition,const char* reason){if(!condition)throw std::runtime_error(reason);}
 int main(){@autoreleasepool {
     FixtureApp* app=[FixtureApp new];app.active=YES;NSApp=(NSApplication*)app;
@@ -85,6 +91,17 @@ int main(){@autoreleasepool {
     check(input.ready&&input.relative,"clicking the owned window must reacquire without CmdTab");
     input.relative=NO;
     check(hideCalls==unhideCalls,"all cursor-hide ownership must be released in balance");
+    // The press monitor needs no capture: in the front end there is none.
+    requested.store(false);[input refresh];desktop=input;
+    FixtureEvent* press=[FixtureEvent new];press.window=(NSWindow*)window;press.type=NSEventTypeKeyDown;
+    pressSeen(press);check(pressesSeen==1,"a key in the game window is keyboard use");
+    press.isARepeat=YES;pressSeen(press);press.isARepeat=NO;
+    press.modifierFlags=NSEventModifierFlagCommand;pressSeen(press);press.modifierFlags=0;
+    blocked=1;pressSeen(press);blocked=0;
+    press.window=nil;pressSeen(press);press.window=(NSWindow*)window;
+    check(pressesSeen==1,"neither a repeat, a Command shortcut, the settings panel nor another window");
+    press.type=NSEventTypeLeftMouseDown;pressSeen(press);check(pressesSeen==2,"a click is mouse use");
+    desktop=nil;
     requested.store(false);rawMouse.store(false);NSApp=nil;
     return 0;
 }}

@@ -9,6 +9,9 @@ typedef struct MagInputControllerSample {
     int connected;
     double move_x,move_y,look_x,look_y,left_trigger,right_trigger;
     uint32_t buttons;
+    // The first sample of a controller that had been read at rest before it took the port: what it holds
+    // now was pressed since it was connected.
+    int rested;
 } MagInputControllerSample;
 // One native poll may refresh the host backend several times. Complete returns
 // the latest whole slot-zero sample from within that exact poll. No deadzone,
@@ -27,8 +30,15 @@ int mag_input_capture_keyboard_owned(void);
 void mag_input_capture_set_keyboard_pad_live(int live);
 // What the legacy keyboard pad's readers obey: owned and not live.
 int mag_input_capture_keyboard_pad_muted(void);
+// The system buttons (Start, Select, the D-pad; one bit per pad channel) that the adapter presses on the
+// game's menu elements with the player's own keys: in a menu, or on foot. Until a button is known to be
+// pressed there, only the keyboard pad's key can reach it, and on foot none does.
+void mag_input_capture_set_system_keys(int in_menu,uint32_t channels);
+uint32_t mag_input_capture_system_keys(int in_menu);
 void mag_input_capture_controller_open(void* controller,unsigned native_port);
 void mag_input_capture_controller_close(void* controller);
+// After controller_open: the backend had read this controller at rest while it had no port yet.
+void mag_input_capture_controller_rested(void* controller);
 void mag_input_capture_backend_begin(void);
 void mag_input_capture_controller_attached(void* controller,int attached);
 // Signed stick axes follow SDL's right/down-positive convention, before cellPad
