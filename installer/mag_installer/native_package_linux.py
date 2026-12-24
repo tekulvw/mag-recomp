@@ -145,14 +145,26 @@ static void open_browser(const std::string& url) {
 static const char* relink="Link it again in MAG Settings (Account), or run ./MAG --link.";
 // Keeps the phase's single-use ticket file filled while the game runs (player_portal.h).
 static std::unique_ptr<mag::portal::TicketRefill> ticket_refill;
-// A message window through zenity or kdialog, whichever is there; neither: nothing happens.
+// A message window through zenity or kdialog, whichever is there; neither: nothing happens. It closes
+// after five minutes, when MAG ends, and on a signal that stops MAG; once stopping, none opens.
 static void show_dialog(const std::string& text) {
- std::string markup;for(char c:text)if(c=='&')markup+="&amp;";else if(c=='<')markup+="&lt;";else markup+=c;  // zenity reads Pango markup
- pid_t pid=fork();if(pid<0)return;
- if(!pid){int null=open("/dev/null",O_RDWR);if(null>=0){dup2(null,0);dup2(null,1);dup2(null,2);}
-  execlp("zenity","zenity","--warning","--title=MAG","--no-wrap","--text",markup.c_str(),(char*)nullptr);
-  execlp("kdialog","kdialog","--title","MAG","--sorry",text.c_str(),(char*)nullptr);_exit(127);}
+ // The text can come from a server (a ban's reason) and is shown as it is: zenity reads markup, kdialog
+ // guesses whether it is any (<qt> settles that), and both read backslash escapes.
+ std::string plain,lines;
+ for(char c:text){std::string next(1,c);
+  if(c=='&')next="&amp;";else if(c=='<')next="&lt;";else if(c=='\\')next="&#92;";else if(c!='\n'&&(unsigned char)c<32)next=" ";
+  plain+=next;lines+=c=='\n'?"<br>":next;}
+ lines="<qt>"+lines+"</qt>";
+ if(stopping)return;
+ pid_t parent=getpid();pid_t pid=fork();if(pid<0)return;
+ if(!pid){for(int sig:{SIGINT,SIGTERM,SIGHUP})signal(sig,SIG_DFL);
+  prctl(PR_SET_PDEATHSIG,SIGTERM);if(stopping||getppid()!=parent)_exit(1);alarm(300);
+  int null=open("/dev/null",O_RDWR);if(null>=0){dup2(null,0);dup2(null,1);dup2(null,2);}
+  execlp("zenity","zenity","--warning","--title=MAG","--no-wrap","--text",plain.c_str(),(char*)nullptr);
+  execlp("kdialog","kdialog","--title","MAG","--sorry",lines.c_str(),(char*)nullptr);_exit(127);}
+ child=pid;if(stopping)kill(pid,SIGTERM);
  while(waitpid(pid,nullptr,0)<0&&errno==EINTR){}
+ child=0;
 }
 // After the game exits: when a sign-in during the session was refused or expired and never
 // recovered, say so (stderr and the launch log, and a desktop dialog where one can open), once.
@@ -462,8 +474,7 @@ int main(int argc,char** argv) {
  show_game_notice(ticket,logs,interactive);
  end_report();return int(report.engine_exit);
  }catch(const std::exception& e){if(reporting&&report.launch_error.empty())report.launch_error=e.what();end_report();std::string msg="MAG could not start: "+std::string(e.what())+"\n";std::cerr<<msg;if(!root.empty()&&!verifying){int fd=open((root/"launch-error.log").c_str(),O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW,0600);if(fd>=0){write(fd,msg.data(),msg.size());close(fd);}}
-  // Not when a signal ended the launch: the player, or the end of the desktop session, stopped it.
-  if(dialogs&&!stopping){ticket_refill.reset();msg.pop_back();show_dialog(msg);}return 1;}
+  if(dialogs){ticket_refill.reset();msg.pop_back();show_dialog(msg);}return 1;}
 }
 '''
 
