@@ -24,8 +24,8 @@ struct MagGamePromptSources {
     std::function<std::string(mag::PhysicalControl)> label;
     // Whether the SDK keyboard pad serves menu buttons now (not muted, section 8.2).
     std::function<bool()> keyboard_pad_live;
-    // Whether the adapter answers the system buttons (Start, Select, the D-pad) from the profile's keys,
-    // as it does wherever it owns the keyboard (section 8.2). Their keyboard pad keys then do nothing.
+    // Whether the adapter answers the menus' system buttons (Start, Select, the D-pad) from the profile's
+    // keys (section 12.6). Their keyboard pad keys may then do nothing; otherwise only those work.
     std::function<bool()> system_buttons_bound;
     // The action the game's active controller layout puts on a button on foot (section 12.6); nothing
     // before the game's own controls have been read.

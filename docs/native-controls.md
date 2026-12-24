@@ -1781,11 +1781,14 @@ The key for a button (`mag_game_prompts_button_key`), for the face-button pictur
 
 1. While the SDK keyboard pad serves menu buttons (not muted, 8.2): the pad's key for the button
    (`mag_game_controls_pad_layout_key`: Q, E, R, T, F, G for L1, R1, L2, R2, L3, R3). Start, Select and
-   the D-pad are different once a match has a local player: the adapter answers those itself (8.2), and
-   the pad's Return, Space and arrows can do nothing there (always in KBM mode; in Auto without a
-   controller after the player's own key has pressed the button once). While the adapter owns the
-   keyboard they show the player's key for the button, one bound both in menus and on foot, since some
-   of these menus are read as on foot. Without such a key the game's picture stays.
+   the D-pad are different where the adapter answers a menu's system buttons itself: the player's own
+   key always works there, while the pad's Return, Space and arrows may do nothing. While the adapter
+   owns the keyboard they then show the player's key for the button, one bound both in menus and on
+   foot, since some of these menus are read as on foot. Without such a key the game's picture stays.
+   The menus' controls belong to the UI's elements. With UI routes (5.5) the adapter answers all of
+   them; without, it is known to only once it has taken a system button on a handler that is neither the
+   player's nor registered (`mag_input_capture_menu_system_keys`). Until then the elements read the
+   game's pad alone, and the pad's keys are the ones named.
 2. Otherwise (on foot): the first keyboard or mouse binding, in the live profile, of the action the
    game's active controller layout puts on that button, named as in 12.3. The game has several layouts;
    the active one is read, not assumed: each control the player's handler watches carries its pad

@@ -1222,6 +1222,9 @@ struct MagGameControlsAdapter::State {
                 cancel("native system route changed");
                 return false;
             }
+            // Neither the player's handler nor one registered with the input manager: a menu's element.
+            // From here on the prompts may name the player's own keys there (12.6).
+            if (!gameplay && !registered) mag_input_capture_set_menu_system_keys(1);
         } else {
             // Confirm and Back are menu buttons (2.3). Menus read them from the keyboard pad (8.2); on
             // foot the only handlers watching them are closed menus that stay routed (the pause menu's),
@@ -1719,6 +1722,9 @@ MagGameControlsAdapter::MagGameControlsAdapter(MagGameControlsMemory memory, uin
     mag_controls_set_supported_context(false);
     state_->seen_generation = mag_controls_current_generation();
     state_->register_shared_native_actions();
+    // With UI routes every menu element is one of the adapter's (5.5); without, only a control it takes
+    // there can tell.
+    mag_input_capture_set_menu_system_keys(MAG_GAME_CONTROLS_UI_ROUTES);
 }
 
 MagGameControlsAdapter::~MagGameControlsAdapter() {
