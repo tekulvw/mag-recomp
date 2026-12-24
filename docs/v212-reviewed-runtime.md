@@ -93,7 +93,8 @@ untimed, and the watch report is the same. mag-recomp sets neither
 Metal report the version-2 API as unsupported. It changes no SPU lifter source (`tools/` gains only its test) and
 none of the coherent-read SDK semantic sources.
 PR236 changes only the draw engine's check of cached textures, on every backend: a letter the game
-adds to its glyph cache now shows in the picture it is drawn in, instead of up to seven presents later.
+adds to its glyph cache no longer shows up to seven presents late. A CPU write after the texture's first
+use in a frame still shows one frame late.
 Textures with one uncompressed level of at most 4 MiB, and those that recently had a small write the
 sampled check missed, are read in full every frame. `PS3RECOMP_ENG_TEXHASH_PARTIAL=0` restores the old
 check ([ps3recomp-flags.md](ps3recomp-flags.md#retail-212-ab-switches-mag-recomp-does-not-set)). It

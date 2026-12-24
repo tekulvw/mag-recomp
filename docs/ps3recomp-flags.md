@@ -218,11 +218,15 @@ version-2 queue-order API with arrival reservations. It is a safety bound for a 
 queue, not a performance switch; mag-recomp sets neither, and with neither the holds are untimed as
 before.
 
-Fork [#236](https://github.com/tekulvw/ps3recomp/pull/236) makes small texture writes, such as a new
-letter in a glyph cache, show in the picture they are made for. It is on by default in the pin.
-`PS3RECOMP_ENG_TEXHASH_PARTIAL=0` restores the old check, which could be seven presents late, and
-`PS3RECOMP_ENG_TEXHASH_FULL=1` reads every cached texture in full every frame. `RSX_TEXCACHE_STATS=1`
-prints what is read. mag-recomp sets none of them. The v1.0 `runtime` pin does not include the fix.
+Fork [#236](https://github.com/tekulvw/ps3recomp/pull/236) stops small texture writes, such as a new
+letter in a glyph cache, from showing up to seven presents late. A CPU write after the texture's first
+use in a frame still shows one frame late. It is on by default in the pin.
+`PS3RECOMP_ENG_TEXHASH_PARTIAL=0` restores the old check, and `PS3RECOMP_ENG_TEXHASH_FULL=1` reads every
+cached texture in full every frame. `RSX_TEXCACHE_STATS=1` prints what is read. mag-recomp sets none of
+them. On Linux at 60 Hz neither of two spawn countdowns had a gap, against two gaps in each without the
+fix; new pictures per second did not change (31.2 with it, 31.2 and 31.3 without), and bytes read in full
+rose from about 401 to 423 MB per second in a match and from 60-110 to 130-205 MB per second in the main
+menu. The v1.0 `runtime` pin does not include the fix.
 
 The same pin also takes the runtime hot-path fixes of fork
 [#215](https://github.com/tekulvw/ps3recomp/pull/215): the out-of-line PPU read of an SPU-reserved
