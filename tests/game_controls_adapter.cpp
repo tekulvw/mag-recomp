@@ -3612,6 +3612,100 @@ void tactical_menu_keys() {
 #endif
 }
 
+// The tactical menu stays up for half a second after its arrow is let go, and its buttons still work: each of
+// their keys presses its button there, and the player's own control on that channel, which the game marks as
+// taken by the menu, gets nothing, not even when the menu goes with the key still down. The order in which the
+// element watches its controls does not matter: every order the lab traces show, and its reverse.
+void tactical_menu_closing() {
+#if defined(MAG_RETAIL_V212)
+    using Watched = std::vector<std::pair<uint32_t, uint32_t>>;
+    const Watched controller{{0xF22B9163, 9}, {0x6B22C0D9, 8}, {0x266AAEBC, 11}, {0xBF63FF06, 10}, {0x75453127, 7},
+                             {0x33E32A99, 5}, {0x2E8DE676, 12}, {0xE3A54D00, 1}, {0xF1F918C7, 0}, {0x053EC6ED, 3}};
+    const Watched keyboard{{0xF22B9163, 9}, {0x6B22C0D9, 8}, {0x266AAEBC, 11}, {0xBF63FF06, 10}, {0x75453127, 7},
+                           {0x33E32A99, 5}, {0xE3A54D00, 1}, {0xF1F918C7, 0}, {0x053EC6ED, 3}, {0x2E8DE676, 12}};
+    const Watched backwards(controller.rbegin(), controller.rend());
+    for (const Watched& watched : {controller, keyboard, backwards}) {
+        mag_controls_set_window_capture(true, true);
+        Harness h;
+        auto& m = h.m;
+        const uint32_t hud = pause_menu(m);
+        std::map<uint32_t, uint32_t> records;  // by channel
+        for (const auto& [token, channel] : watched) records[channel] = watch(m, hud, uint32_t(records.size()) + 1, token, channel);
+        const auto push = [](InputSource source, uint32_t code, bool is_down) {
+            mag_controls_push_event({{source, code}, is_down, time_ns()});
+        };
+        bool open = true;
+        std::map<uint32_t, unsigned> downs, ups;
+        unsigned player_downs = 0;
+        const auto tick = [&] {
+            h.begin_tick();
+            if (open) {
+                h.enter_handler(hud);
+                for (const auto& [channel, record] : records) {
+                    const bool held = mag_guest_tuple_value(h.tuple_at(record)) > 0.0f;
+                    if (h.recognize_record(record, hud)) {
+                        downs[channel] += (h.cpu.gpr[3] & 2) != 0;
+                        ups[channel] += (h.cpu.gpr[3] & 4) != 0;
+                    } else {
+                        ups[channel] += held;
+                        const std::array<uint8_t, 16> idle{};
+                        require(Memory::write(&m, record + 0x0C, idle.data(), idle.size()), "idle control");
+                    }
+                }
+                h.fire(Hook::HandlerExit);
+            }
+            h.enter_handler();
+            for (const auto& control : OwnerControls)
+                if (control.channel >= 8 && control.channel <= 11) {
+                    h.fire(Hook::ControlLoop);
+                    const uint32_t record = record_of(control.token);
+                    h.cpu.gpr[23] = Handler;
+                    h.cpu.gpr[29] = record;
+                    h.cpu.gpr[3] = h.cpu.gpr[31] = record + 8;
+                    h.cpu.gpr[5] = open;  // taken by the handler before it
+                    h.cpu.fpr[1] = 0;
+                    if (h.fire(Hook::ControlRecognize)) player_downs += (h.cpu.gpr[3] & 2) != 0 || (open && mag_guest_tuple_value(h.tuple_at(record)) > 0);
+                }
+            h.end_poll();
+            h.enter_actor();
+            h.end_tick();
+        };
+        for (int i = 0; i < 3; ++i) tick();
+        push(InputSource::Keyboard, 79, true);
+        for (int i = 0; i < 4; ++i) tick();
+        push(InputSource::Keyboard, 79, false);
+        tick();
+        require(downs[3] == 1 && ups[3] == 1, "the arrow did not open and let go of the tactical menu");
+        const std::array<std::tuple<InputSource, uint32_t, uint32_t>, 4> keys{
+            {{InputSource::Mouse, 0, 8}, {InputSource::Mouse, 1, 9}, {InputSource::Keyboard, 44, 10}, {InputSource::Keyboard, 225, 11}}};
+        for (const auto& [source, code, channel] : keys) {
+            push(source, code, true);
+            tick();
+            tick();
+            require(downs[channel] == 1 && !ups[channel], "a key did not press its button once while the tactical menu closed");
+            push(source, code, false);
+            tick();
+            require(downs[channel] == 1 && ups[channel] == 1, "a button stayed pressed while the tactical menu closed");
+        }
+        require(!player_downs, "a key acted for the player while the tactical menu closed");
+        // Pressed in it and still down when it is gone: nothing for the player until it is pressed again.
+        for (const auto& [source, code, channel] : keys) push(source, code, true);
+        tick();
+        open = false;
+        for (int i = 0; i < 4; ++i) tick();
+        require(!player_downs, "a key pressed in the tactical menu acted for the player once it was gone");
+        for (const auto& [source, code, channel] : keys) push(source, code, false);
+        for (int i = 0; i < 3; ++i) tick();
+        require(!player_downs, "letting go of a key pressed in the tactical menu acted for the player");
+        push(InputSource::Mouse, 0, true);
+        tick();
+        require(player_downs == 1, "Fire did not work after the tactical menu was gone");
+        push(InputSource::Mouse, 0, false);
+        tick();
+    }
+#endif
+}
+
 // The mouse lock or the window's focus goes while an arrow holds the tactical menu open. Only a release closes
 // the menu, so the element gets one, and nothing else: no button in it is pressed, and the arrow still held
 // does not open it again.
@@ -3737,6 +3831,7 @@ int main(int argc, char** argv) {
         {"pause-menu-idle-kbm", [] { pause_menu_idle_controller(false); }},
         {"pause-menu-idle-remap", [] { pause_menu_idle_controller(true); }}, {"pause-menu-lock", pause_menu_lock_drops},
         {"tactical-menu", tactical_menu_keys},
+        {"tactical-menu-closing", tactical_menu_closing},
         {"tactical-menu-lets-go", tactical_menu_lets_go},
         {"pause-menu-lock-first", pause_menu_lock_changes_first}};
     try {

@@ -284,10 +284,12 @@ keyboard and mouse, Kill Self is Escape, then F (Melee) or G. Lab runs (macOS, h
 state, then the respawn screens) and the server handling the request; before this rule F did nothing.
 
 **The tactical menu.** On foot and in a seat, holding a D-pad direction opens the HUD's tactical menu and
-letting go closes it about half a second later; a tap only flashes it. Only a release closes it, so losing
-the mouse lock or the window's focus with the key held gives the element one (6.5). Both images' HUD movies bind the same
-directions and buttons (2.12's script read in full; a 2.12 lab trace shows D-pad right adding L1, R1, L2 and
-R2 to the HUD element's controls at once):
+letting go closes it about half a second later; a tap only flashes it. Its buttons work until it is gone, and
+the game keeps them from the player that long. Only a release closes it, so losing the mouse lock or the
+window's focus with the key held gives the element one (6.5). Both images' HUD movies bind the same directions
+and buttons (2.12's script read in full). A 2.12 lab run with a simulated controller (2026-12-24) showed the
+timing, the four requests in turn, and D-pad right adding L1, R1, L2 and R2 to the HUD element's controls at
+once, with Cross and Circle once an action prompt had been on screen:
 
 | Held | Opens | While it is up |
 | --- | --- | --- |

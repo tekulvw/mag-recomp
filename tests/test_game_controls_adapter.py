@@ -272,6 +272,9 @@ class GameControlsAdapterTests(unittest.TestCase):
     def test_the_arrows_work_the_tactical_menu_on_2_12_and_the_wheel_does_not(self):
         self.run_scenario('tactical-menu', self.v212())
 
+    def test_the_tactical_menu_keeps_its_keys_until_it_is_gone(self):
+        self.run_scenario('tactical-menu-closing', self.v212())
+
     def test_the_tactical_menu_closes_when_the_mouse_lock_or_focus_goes(self):
         self.run_scenario('tactical-menu-lets-go', self.v212())
 
