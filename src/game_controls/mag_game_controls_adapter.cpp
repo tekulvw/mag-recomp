@@ -207,6 +207,11 @@ struct ControllerFeed {
     }
 };
 
+// The controller button (its SDL code) on a system button's channel: the D-pad, Start and Select.
+unsigned native_button(int system_channel) {
+    return system_channel == 12 ? 6 : system_channel == 13 ? 4 : 11 + unsigned(system_channel);
+}
+
 void push_controller(unsigned code, bool down, uint64_t time) {
     mag_controls_push_event({{InputSource::Controller, code}, down, time, 1});
 }
@@ -325,6 +330,8 @@ struct MagGameControlsAdapter::State {
     std::map<uint32_t, HostCache> host_caches;
     std::map<uint32_t, SystemCache> system_caches;
     std::map<ActionId, ControlOffer> gameplay_receipts, system_receipts;
+    // The last press of each system button a control has read, and the poll that first read it.
+    std::map<ActionId, std::pair<uint64_t, uint64_t>> system_presses;
 
     MagGameControlsMouseAim latch;
     std::optional<MagMouseAimIdentity> latch_identity;
@@ -1215,20 +1222,25 @@ struct MagGameControlsAdapter::State {
         const bool system = catalog && catalog->system_channel >= 0;
         const bool gameplay = owner_handler(handler);
         const bool registered = !gameplay && contains(registered_routes, handler);
+        // A UI element that only its own update made a route (route): the adapter adds the player's keys to
+        // it and never takes the game's own reading away.
+        const bool element = !MAG_GAME_CONTROLS_UI_ROUTES && !gameplay && !registered;
         bool menu_button = false;
         if (system) {
             if (!contains(system_routes, handler)) {
                 cancel("native system route changed");
                 return false;
             }
+            // With no menu up it is a HUD's, or a closed menu's: Start alone reaches it, to open the pause
+            // menu. The D-pad's keys (the mouse wheel zooms a scope) and Select's stay the player's.
+            if (element && !mag_game_controls_element_button(action, keyboard_pad_live, MAG_GAME_CONTROLS_UI_ROUTES)) return false;
         } else {
             // Confirm and Back are menu buttons (2.3). Menus read them from the keyboard pad (8.2); on
             // foot the only handlers watching them are closed menus that stay routed (the pause menu's),
             // which must not see them: X on foot opened the player card in the hidden pause menu.
             if (catalog && catalog->menu_prompt) return false;
             if (!gameplay_eligible) return false;
-            // An element that only its update made a route (route) gets the system buttons alone.
-            if (!MAG_GAME_CONTROLS_UI_ROUTES && !gameplay && !registered) return false;
+            if (element) return false;
             if (!contract_current()) {
                 gameplay_eligible = mouse_eligible = false;
                 return false;
@@ -1277,7 +1289,7 @@ struct MagGameControlsAdapter::State {
         const auto offer = mag_controls_offer(*sample_key, action);
         const bool kbm = profile.mode == InputMode::KBM;
         const bool remapped = profile.controller_remap && catalog && catalog->digital_controller;
-        const bool deny_native = ((gameplay || system) && kbm) || remapped;
+        const bool deny_native = (((gameplay || system) && kbm) || remapped) && !element;
         auto existing = entries.find(n);
         if (!offer && existing == entries.end() && !mouse_look && !stick && !deny_native) {
             if (look_trace.on && registered && seat_handlers.count(handler) && mag_game_controls_look_token(action))
@@ -1289,9 +1301,10 @@ struct MagGameControlsAdapter::State {
         const Tuning tune = read_tuning(*tuning);
         // On a menu's button that Melee's keys also press, the pad's own press (the keyboard pad's key for
         // R3, or a controller's) still counts. So does the pad's own system button while the pad serves the
-        // menus and no controller is connected (Return beside Escape).
-        const bool pad_button = system && keyboard_pad_live && !frame->policy.controller_connected;
-        const bool preserve = (!remapped && !kbm && frame->policy.controller_connected) || menu_button || pad_button;
+        // menus (Return beside Escape), unless a connected controller holds that button: the channel does not
+        // say which of the two pressed it, and the mode or the remapping may leave the controller's out.
+        const bool pad_button = system && keyboard_pad_live && !controller.held[native_button(catalog->system_channel)];
+        const bool preserve = (!remapped && !kbm && frame->policy.controller_connected) || menu_button || pad_button || element;
         double value = preserve && !mouse_look && !stick ? native_value(tune, cpu.fpr[1]) : 0.0;
         const bool native_contribution = preserve && value > 0;
         if (offer && offer->down && !mouse_look) value = 1.0;
@@ -1301,7 +1314,7 @@ struct MagGameControlsAdapter::State {
         // Step 8.
         MagGuestTuple current;
         if (!r.bytes(uint64_t(n) + RecordTuple, current.data(), current.size())) return false;
-        RecognitionEntry& entry = renew_entry(n, handler, *token, *binding, *tuning, current, system, preserve, action, tune, value);
+        RecognitionEntry& entry = renew_entry(n, handler, *token, *binding, *tuning, current, system, preserve, action, tune, value, offer);
 
         // Step 9.
         const bool blocked = cpu.gpr[5] != 0 || entry.start_blocked;
@@ -1344,6 +1357,8 @@ struct MagGameControlsAdapter::State {
         const bool seat_key = !system && (seat_handlers.count(handler) || drive_handlers.count(handler));
         const bool accept = offer && (gameplay || seat_key) && gameplay_eligible && !blocked && result.value > 0;
         if (system) {
+            if (offer && offer->down && !blocked && system_presses[action].first != offer->pulse_id)
+                system_presses[action] = {offer->pulse_id, poll_number};
             if (native_contribution) system_caches.erase(n);
             else system_caches[n] = {handler, *token, *binding, *tuning, tuple};
             if (offer) system_receipts[action] = *offer;
@@ -1368,7 +1383,7 @@ struct MagGameControlsAdapter::State {
     // 7.3 step 8: a fresh engine control for a record the adapter has not seen in this exact form.
     RecognitionEntry& renew_entry(uint32_t n, uint32_t handler, uint32_t token, uint32_t binding, uint32_t tuning,
                                   const MagGuestTuple& current, bool system, bool preserve, ActionId action,
-                                  const Tuning& tune, double value) {
+                                  const Tuning& tune, double value, const std::optional<ControlOffer>& offer) {
         auto it = entries.find(n);
         if (it != entries.end() && it->second.handler == handler && it->second.token == token &&
             it->second.binding == binding && it->second.tuning == tuning && it->second.tuple == current &&
@@ -1383,11 +1398,17 @@ struct MagGameControlsAdapter::State {
         // held while its control is new (the game starts those in phase 7): the press that opened a menu
         // never acts on the controls the menu then maps.
         entry.start_blocked = system && (phase == 6 || phase == 7) && (held > 0.0f || value > 0.0);
+        // Nor does a press some control read in an earlier poll act again on one that starts afresh, whatever
+        // the game made of the control in between (it reads the pad alone when a frame is withdrawn).
+        if (const auto read = system_presses.find(action); system && offer && offer->down && read != system_presses.end() &&
+                                                           read->second.first == offer->pulse_id && read->second.second != poll_number)
+            entry.start_blocked = true;
         // Adopt a hold the game already recognised from the controller, without new events.
         if (preserve && phase >= 2 && phase <= 5 && std::isfinite(held) && held > 0.0f && held <= 1.0f &&
             held >= tune.threshold && std::isfinite(seconds) && seconds >= 0.0f)
-            mag_controls_seed_recognizer(*sample_key, handler, entry.id, action,
-                                         {held, duration_ns(seconds), ControlPhase(phase), 0}, tune.config);
+            entry.start_blocked = !mag_controls_seed_recognizer(*sample_key, handler, entry.id, action,
+                                                                {held, duration_ns(seconds), ControlPhase(phase), 0}, tune.config) &&
+                                  entry.start_blocked;
         return entries[n] = entry;
     }
 

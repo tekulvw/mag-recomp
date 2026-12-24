@@ -246,7 +246,7 @@ class GameControlsAdapterTests(unittest.TestCase):
     def test_escape_presses_the_pause_menus_start_once_in_every_context(self):
         self.on_both_images('pause-menu')
 
-    def test_a_closed_pause_menu_gets_the_system_buttons_alone(self):
+    def test_a_ui_element_gets_the_system_buttons_its_context_allows(self):
         self.on_both_images('pause-menu-controls')
 
     def test_one_escape_press_never_opens_and_closes_the_pause_menu(self):
@@ -261,6 +261,13 @@ class GameControlsAdapterTests(unittest.TestCase):
 
     def test_a_controllers_start_stays_the_games_beside_escape(self):
         self.on_both_images('pause-menu-controller')
+
+    def test_an_idle_controller_never_takes_return_away(self):
+        self.on_both_images('pause-menu-idle-kbm')
+        self.on_both_images('pause-menu-idle-remap')
+
+    def test_a_held_escape_presses_start_once_when_the_mouse_lock_drops(self):
+        self.on_both_images('pause-menu-lock')
 
     def test_the_trace_says_what_a_seats_look_controls_were_given(self):
         result = subprocess.run([str(self.binary), 'gunner-seat-trace'], capture_output=True, text=True,
