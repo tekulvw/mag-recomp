@@ -394,6 +394,26 @@ players see their bound keys in the game's button prompts (native-controls.md, s
 `MAG_GAME_PROMPTS=0` in the engine's environment keeps the game's PlayStation icons, as text placeholders and as the menu icon pictures the prompts replace through the runtime's texture override hook (section 12.5). That feature
 sets no runtime switch either.
 
+## The frame clock's own switch
+
+`MAG_REPEAT_PRESENTS` is mag-recomp's own variable, not a runtime switch, so it has no table row and
+the check does not cover it. It is listed here because it changes frame pacing.
+
+- **Unset (the default):** `frame_clock()` in `src/main.cpp` presents each guest flip once.
+- **`MAG_REPEAT_PRESENTS=1`:** restores the earlier behaviour. A flip executed on the clock's outer
+  pass was presented there and again on the next tick, because the outer pass did not consume the
+  flip's receipt (`src/frame_present_policy.h`). Under vsync each repeat used a display refresh and
+  could hold the FIFO walker for one.
+- **Fps figures:** with repeats, every count of presents (the session summary's fps, `[mag] guest
+  frame presented`, `display=` and `guest=` in `[RSX FPS]`) is higher than the number of new
+  pictures. On Vulkan, `guest_flips=` counts new pictures in both modes. Compare the modes on that
+  figure only.
+- **Not measured in the game yet.** The change is backed by the synthetic frame clock test
+  (`tests/test_frame_clock_present_once.py`) until an A/B is recorded here.
+
+Packaged players start the game without inherited `MAG_` variables, so launch `MagRecomp` directly
+to set it.
+
 ## Packaged players and launchers
 
 The supervisors in `installer/mag_installer/native_package*.py` set these for both the launcher
