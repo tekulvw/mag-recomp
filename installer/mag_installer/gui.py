@@ -906,6 +906,9 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
             options = ({'retail_target': _RETAIL_V212, 'decrypted_dir': decrypted.get().strip() or None,
                         'package_folder': (packages.get().strip() or None) if use_packages.get() else ''}
                        if is_v212() else {})
+            if plan and plan.get('legacy'):
+                from .player_build import legacy_notice
+                if not messagebox.askyesno('Update this MAG?',legacy_notice(plan)+'\n\nStart the update now?',parent=window):return
             if plan:
                 controller.start(source.get().strip(),Path(parent.get()).expanduser(),ux.default_cache(),update=True,
                                  jobs=controller.jobs_request(jobs.get(),jobs_choice['default']),
@@ -974,7 +977,7 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
                                            'and keeps the previous version, saves, settings and logs.'
                                            if plan and is_v212() and not plan.get('legacy') else
                                            f'{output} was built by an earlier installer. {controller.update_label(plan)} builds the new MAG in '
-                                           f'{output}{BUILD_SUFFIX}, copies your saves into it and puts it in {output}. Your settings stay, and '
+                                           f'{output}{BUILD_SUFFIX}, copies your saves into it and puts it in {output}: a full build, most of an hour or more. Your settings stay, and '
                                            f'the earlier MAG is kept whole in {plan["legacy"]}. '
                                            + ('Choose Prepare 2.12 (or your prepared 2.12 folder) first.' if is_v212() else
                                               'Leave the game folder and firmware file empty to use the ones from last time.')

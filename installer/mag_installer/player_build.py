@@ -556,16 +556,31 @@ def _replace_legacy(output, build, status, host, write, token, events):
     updating.supervisor_check(app, host)
     updating.validate_mag_folder(stage, host)
     token.check()
+    # A MAG started since the last check may have saved after the copy.
+    reason = updating.running_reason(output, host, events, check_lock=False)
+    if reason:
+        raise InstallerError(reason)
     swap['phase'] = 'renaming'
     write(status)
-    updating._rename(output, old)
+    moved = False
     try:
+        # Neither rename ever replaces or merges into an existing folder (platforms.publish_directory).
+        # On Windows both fail while a program holds a file inside open.
+        updating._rename(output, old)
+        moved = True
         updating._step('legacy-between')
         updating._rename(stage, output)
-    except Exception:
-        updating._rename(old, output)
+    except Exception as exc:
+        if moved:
+            try:
+                updating._rename(old, output)
+            except Exception as again:
+                raise InstallerError(f'The update could not finish ({exc}), and the earlier MAG could not be renamed back '
+                                     f'({again}). Nothing is lost: it is whole in {old}. Close programs that use these '
+                                     f'folders and run the installer again for {output}: it finishes the update first.') from exc
         swap['phase'] = 'rolled-back'
-        raise
+        raise InstallerError(f'{exc}. The earlier MAG is in {output}, unchanged. Close MAG and any program or window that uses '
+                             'that folder, then update again.') from exc
     return _legacy_replaced(output, build, status, host, write)
 
 
@@ -584,8 +599,19 @@ def _legacy_replaced(output, build, status, host, write):
 
 def _legacy_done(output, swap):
     return (f'MAG was updated{" to " + swap["to_version"] if swap.get("to_version") else ""} in {output}, with a copy of your '
-            f'saves; your settings were kept. The earlier MAG is whole in {swap["old"]}, with its own copy of the saves and '
-            'its logs: delete that folder once the new MAG works.')
+            'saves and game data. Your settings, controls and any linked account were kept. The earlier MAG is whole in '
+            f'{swap["old"]}: its launch logs are only there. Delete that folder once the new MAG works.')
+
+
+def legacy_notice(plan):
+    """What a player is told before an update of the earlier layout starts: earlier installers only
+    moved such a folder, in minutes, so a full build must not come as a surprise."""
+    from .update import DEFAULT_PEAK_BYTES, size_text
+    peak = plan['remembered'].get('peak_build_bytes')
+    return (f'{plan["output"]} was built by an earlier installer, so this update is a full build: it can take most of an hour or '
+            f'more and needs about {size_text(peak if type(peak) is int and peak > 0 else DEFAULT_PEAK_BYTES)} free while it runs. '
+            'Your saves and game data are copied to the new MAG; your settings, controls and any linked account stay. The '
+            f'earlier MAG is not changed, only renamed to {plan["legacy"]} at the end; its launch logs stay there.')
 
 
 def _finish_legacy_swap(root, output, build, events):
@@ -1583,7 +1609,8 @@ def _update(root, output, cache, source=None, firmware=None, token=None, events=
             events({'event': 'update-start', 'output': str(output), 'from_version': plan['from_version'],
                     'to_version': plan['to_version'],
                     'message': f'Updating MAG in {output} ({plan["from_version"] or "an earlier MAG"} → '
-                               f'{plan["to_version"] or "this version"}). It stays as it is until the update finishes.'})
+                               f'{plan["to_version"] or "this version"}). It stays as it is until the update finishes.'
+                               + (' ' + legacy_notice(plan) if legacy else '')})
             return install(root, source, output, cache, token=token, events=events, jobs=jobs, voice=voice, firmware=firmware,
                            _update={'environ': environ, 'voice': kept_voice, 'prepare': prepare, 'swap': swap,
                                     'after_tools': lambda: updating.check_space(output, peak, app_bytes,

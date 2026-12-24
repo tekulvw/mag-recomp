@@ -17,7 +17,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from mag_installer import installs, platforms, player_build
+from mag_installer import installs, platforms, player_build, ux
 from mag_installer import update as updating
 from mag_installer.gui import PlayerBuildController
 from mag_installer.model import InstallerError
@@ -665,7 +665,14 @@ class EarlierLayoutTests(UpdateFixture, unittest.TestCase):
                     else:
                         player_build.install(root, root / 'chosen', output, cache, events=events.append)
                     self.assert_updated(output, name, host, before)
+                    # What stays only in the old folder is named; the wait is announced before anything runs.
                     self.assertIn(str(root / 'MAG-old'), events[-1]['message'])
+                    self.assertIn('launch logs are only there', events[-1]['message'])
+                    names = [event['event'] for event in events]
+                    self.assertLess(names.index('update-start'), names.index('stage-start'))
+                    said = ux.format_event(events[names.index('update-start')])
+                    for named in ('full build', 'most of an hour or more', '40.0 GB', str(root / 'MAG-old')):
+                        self.assertIn(named, said)
                     # An ordinary MAG folder from here on.
                     shutil.rmtree(root / 'MAG-old')
                     player_build.update(root, output, cache)
@@ -754,6 +761,125 @@ class EarlierLayoutTests(UpdateFixture, unittest.TestCase):
                         else:
                             player_build.install(root, root / 'chosen', output, cache)
                         self.assert_updated(output, name, host, before)
+
+    def test_the_players_settings_and_account_link_are_not_touched(self):
+        """They live in the player's own configuration folder, which old and new MAG share."""
+        with self.scene('linux-x86_64', 'MAG') as (root, output, cache):
+            config = root / 'config/MAG'; config.mkdir(parents=True)
+            for name in ('settings.json', 'controls.json', 'portal-link.json'):
+                (config / name).write_text('synthetic ' + name)
+            before = digest_tree(config)
+            with patch.dict(os.environ, {'XDG_CONFIG_HOME': str(root / 'config'), 'APPDATA': str(root / 'config')}):
+                player_build.update(root, output, cache)
+            self.assertEqual(digest_tree(config), before)
+
+    def test_an_old_folder_that_appears_during_the_build_is_never_replaced(self):
+        for host, name in HOSTS:
+            for content in ('empty', 'an earlier update'):
+                with self.subTest(host=host, content=content), self.scene(host, name) as (root, output, cache):
+                    before = digest_tree(output)
+                    def appear(*args):
+                        (root / 'MAG-old').mkdir()
+                        if content != 'empty':
+                            (root / 'MAG-old/save.dat').write_text(content)
+                    with patch.object(updating, 'supervisor_check', side_effect=appear), \
+                            self.assertRaisesRegex(InstallerError, 'MAG-old.*unchanged'):
+                        player_build.update(root, output, cache)
+                    self.assertEqual(digest_tree(output), before)
+                    self.assertEqual({p.name for p in (root / 'MAG-old').iterdir()}, set() if content == 'empty' else {'save.dat'})
+                    # And neither is it by the next run, which refuses before it builds.
+                    with self.assertRaisesRegex(InstallerError, 'MAG-old, which already exists'):
+                        player_build.update(root, output, cache)
+                    self.assertEqual(digest_tree(output), before)
+
+    def test_too_little_space_is_said_before_anything_starts(self):
+        real = updating.check_space
+        for host, name in HOSTS:
+            with self.subTest(host=host), self.scene(host, name) as (root, output, cache):
+                before, events = digest_tree(output), []
+                usage = shutil.disk_usage(root)
+                with patch.object(updating, 'check_space', real), \
+                        patch.object(updating.shutil, 'disk_usage', return_value=usage._replace(free=3 * updating.GIB)), \
+                        self.assertRaisesRegex(InstallerError, r'needs about 42\.0 GB free .*3\.0 GB free now.*MAG was not changed'):
+                    player_build.update(root, output, cache, events=events.append)
+                self.assertEqual(digest_tree(output), before)
+                self.assertFalse((root / 'MAG-build').exists())
+                self.assertNotIn('acquire', [event.get('stage') for event in events])
+
+    def test_a_mag_started_during_the_update_stops_it(self):
+        with self.scene('windows-x86_64', 'MAG') as (root, output, cache):
+            before = digest_tree(output)
+            with patch.object(updating, 'running_reason', side_effect=[None, None, 'MAG is running. Close MAG.']), \
+                    self.assertRaisesRegex(InstallerError, 'MAG is running'):
+                player_build.update(root, output, cache)
+            self.assertEqual(digest_tree(output), before)
+            self.assertFalse((root / 'MAG-old').exists())
+
+    def test_a_rename_back_that_fails_too_is_finished_by_the_next_run(self):
+        for host, name in HOSTS:
+            with self.subTest(host=host), self.scene(host, name) as (root, output, cache):
+                before, real = digest_tree(output), updating._rename
+                def held(source, destination):
+                    if Path(destination) == output:
+                        raise InstallerError('synthetic file in use')
+                    real(source, destination)
+                with patch.object(updating, '_rename', side_effect=held), \
+                        self.assertRaisesRegex(InstallerError, 'Nothing is lost.*MAG-old.*run the installer again'):
+                    player_build.update(root, output, cache)
+                self.assertEqual(digest_tree(root / 'MAG-old'), before)
+                player_build.update(root, output, cache)
+                self.assert_updated(output, name, host, before)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows refuses to rename a folder holding an open file')
+    def test_windows_file_held_open_fails_cleanly(self):
+        with self.scene('windows-x86_64', 'MAG') as (root, output, cache):
+            before = digest_tree(output)
+            with open(output / 'build-kit/source/a.txt', 'rb'):  # the old folder: a game, launcher or scanner
+                with self.assertRaisesRegex(InstallerError, 'unchanged. Close MAG and any program'):
+                    player_build.update(root, output, cache)
+                self.assertEqual(digest_tree(output), before)
+                self.assertFalse((root / 'MAG-old').exists())
+            held = []
+            real = updating.supervisor_check
+            def hold(app, host):
+                held.append(open(updating.supervisor_path(app, host), 'rb'))  # the new folder: a scanner
+                return real(app, host)
+            try:
+                with patch.object(updating, 'supervisor_check', side_effect=hold), \
+                        self.assertRaisesRegex(InstallerError, 'unchanged. Close MAG and any program'):
+                    player_build.update(root, output, cache)
+            finally:
+                for handle in held:
+                    handle.close()
+            self.assertEqual(digest_tree(output), before)
+            self.assertFalse((root / 'MAG-old').exists())
+            player_build.update(root, output, cache)
+            self.assert_updated(output, 'MAG', 'windows-x86_64', before)
+
+    @unittest.skipUnless(os.environ.get('MAG_INSTALLER_WINDOW_TESTS') == '1',
+                         'opens an installer window; set MAG_INSTALLER_WINDOW_TESTS=1 (CI does)')
+    def test_the_wizard_asks_before_the_full_build(self):
+        import tkinter as tk
+        from tkinter import messagebox
+        from mag_installer import gui
+        from mag_installer.rpcs3_detect import Detection
+        with self.scene('linux-x86_64', 'MAG') as (root, output, cache):
+            controller = PlayerBuildController(root, readiness=lambda _root: {'ready': True}, detector=lambda: Detection('linux'))
+            window = tk.Tk()
+            try:
+                with patch.object(gui.ux, 'default_cache', return_value=cache), patch.object(controller, 'start') as start, \
+                        patch.object(messagebox, 'askyesno', return_value=False) as ask:
+                    widgets = gui.open_window(window, root, controller=controller)
+                    widgets['parent'].set(str(root))
+                    widgets['build'].configure(state='normal')
+                    widgets['build'].invoke()
+                    self.assertIn('most of an hour or more', ask.call_args.args[1])
+                    start.assert_not_called()
+                    ask.return_value = True
+                    widgets['build'].invoke()
+                    self.assertTrue(start.call_args.kwargs['update'])
+            finally:
+                window.destroy()
 
     def test_what_the_update_cannot_replace_is_refused_unchanged(self):
         with self.scene() as (root, output, cache):

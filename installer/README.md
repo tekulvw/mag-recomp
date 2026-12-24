@@ -495,8 +495,10 @@ Installers before this layout kept the build files inside the `MAG` folder, whos
 files from there (v0.5.6 and earlier). Such a `MAG` folder keeps working as it is. Selecting the
 same location and clicking **Update MAG** builds the new MAG in `MAG-build` from the installer's own
 source, with the game folder and firmware file used last time, copies the saves in `home/` into it
-and checks it. Only then is the earlier `MAG` renamed to `MAG-old` and the new one put in its place.
-`MAG-old` is the earlier MAG as it was, with its own saves and logs, and still starts; delete it
+and checks it. This is a full build, so the wizard says how long it can take and how much space it
+needs, and asks before it starts. Only then is the earlier `MAG` renamed to `MAG-old` and the new one put in its place.
+`MAG-old` is the earlier MAG as it was, with its own saves, and still starts; its launch logs are only
+there; delete it
 once the new MAG works. Your settings are outside both folders and stay. A failed or cancelled
 update leaves the earlier `MAG` in its place. If the computer loses power between the two renames,
 run the installer again for the same location: it finishes them first. Files the installer does not
