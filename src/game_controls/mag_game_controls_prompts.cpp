@@ -167,7 +167,13 @@ bool mag_game_prompts_picture_right(std::string_view name, uint32_t text, const 
         if (action == mag_game_controls_prompt_action(fixed.name)) button = fixed.button;
     for (const auto candidate : all_buttons)
         if (!button && layout(candidate) == action) button = candidate;
-    if (!button) return false;
+    if (!button) {
+        // Start, Select and the D-pad have their own button in every layout. One the layout doesn't hold has no
+        // key that does anything (12.6), so the game's picture is right.
+        const auto* system = mag_game_controls_action(action);
+        return system && system->system_channel >= 0 &&
+               std::any_of(std::begin(all_buttons), std::end(all_buttons), [&](MagPadButton b) { return layout(b).has_value(); });
+    }
     const bool playing = play_text(text);
     if (action == mag_game_controls_prompt_action("VSmoke")) return playing && mag_guest::SmokePictureKnown;
     ActionId usual = 0;  // the first of them on a button is its action on foot, for a HUD built before the layout is read

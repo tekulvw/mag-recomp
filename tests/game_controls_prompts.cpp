@@ -259,6 +259,9 @@ void drawn() {
     w.layout = [](MagPadButton b) { return b == MagPadButton::R2 ? std::optional(mag_game_controls_prompt_action("Fire")) : b == MagPadButton::R1 ? std::optional<ActionId>(0) : first_layout(b); };
     require(is("[Fire]", Other, nullptr) && mag_game_prompts_gameplay_key(MagPadButton::R2, s) == "LMB", "another layout");
     require(is("[SwapNextPri]", Other, "(Q)"), "an action on no known button");
+    // A system button nothing hears: its picture stays the game's, and the text names no dead key.
+    w.layout = [](MagPadButton b) { return b == MagPadButton::Select ? std::optional<ActionId>{} : first_layout(b); };
+    require(is("[CommandScreen]", Other, nullptr) && drawn_key(MagPadButton::Select).empty(), "no key opens the command screen");
     // Before the layout is read a shoulder's picture is still the game's; a HUD prompt is not seen before then.
     w.layout = [](MagPadButton) { return std::optional<ActionId>{}; };
     require(is("[Fire]", Other, "(LMB)") && is("[Action]", Other, "(E)") && is("[Action]", Hud, nullptr), "no layout yet");

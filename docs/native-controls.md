@@ -1715,7 +1715,7 @@ HUD's own prompts are listed by id and are read while playing; any other text ma
 | Bleed out | Cross: Jump's key while downed | Named: `(ENTER)` |
 | Change seats | Triangle: Crouch's key, which changes seats on 2.12 alone (2.3) | Stays on 2.12, named on v1.0: `(V)` |
 | Smoke screen in the seat's HUD | On 2.12 a picture of its own (12.5) | Stays on 2.12, named on v1.0: `(B)` |
-| Fire, Aim, weapon and equipment cycling, Sprint, Select, Start | Shoulder, stick or system button: the on-foot key | Stays once the layout is read (12.6); before that, named |
+| Fire, Aim, weapon and equipment cycling, Sprint, Select, Start | Shoulder, stick or system button: the on-foot key | Stays once the layout is read (12.6); before that, named. Select, Start or a D-pad direction whose key does nothing (12.6) keeps the game's picture |
 | The tactical menu's items | The D-pad's up, down and left. No recorded handler watched these actions by name, so the direction's key is the one known to work | Stays |
 | Move forward, Jump, Reload, Crouch | None, or a face button's | Named |
 
