@@ -117,6 +117,13 @@ void report_at_exit() {
 
 }  // namespace
 
+/* LAB ONLY: src/lab_frame_end_race.cpp sets these. `named` is the list the engine named, `passed`
+ * the one the call is made with. */
+extern "C" {
+void (*mag_lab_frame_end_before)(uint32_t named, uint32_t passed);
+void (*mag_lab_frame_end_after)(void);
+}
+
 extern "C" void mag_frame_end_job_free(ppu_context *ctx) {
     call_started_ns = 0;
     const uint32_t job = uint32_t(ctx->gpr[3]), list = uint32_t(ctx->gpr[4]);
@@ -160,9 +167,11 @@ extern "C" void mag_frame_end_job_free(ppu_context *ctx) {
     }
     /* Whatever the state above: the count is only for the log. */
     if (wait_for_job()) ctx->gpr[4] = site.own_list;
+    if (mag_lab_frame_end_before) mag_lab_frame_end_before(list, uint32_t(ctx->gpr[4]));
 }
 
 extern "C" void mag_frame_end_job_freed(void) {
+    if (mag_lab_frame_end_after) mag_lab_frame_end_after();
     if (!call_started_ns) return;
     const uint64_t took = now_ns() - call_started_ns;
     call_started_ns = 0;

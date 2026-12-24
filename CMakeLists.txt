@@ -595,6 +595,11 @@ endif()
 # calls to the lift. A lift made before it did still builds, with the original call and its freeze.
 if(MAG_IMAGE STREQUAL "mage_g")
     target_sources(${PROJECT_NAME} PRIVATE src/mag_frame_end_free.cpp)
+    # LAB ONLY: this branch is never merged. Inert unless its variables are set.
+    target_sources(${PROJECT_NAME} PRIVATE src/lab_frame_end_race.cpp)
+    set_source_files_properties(src/lab_frame_end_race.cpp PROPERTIES
+        INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu;${PS3RECOMP_DIR}/runtime;${PS3RECOMP_DIR}")
+    list(APPEND MAG_RECEIPT_EXTRA "lab-frame-end-race=${CMAKE_CURRENT_SOURCE_DIR}/src/lab_frame_end_race.cpp")
     list(APPEND MAG_RECEIPT_EXTRA "frame-end-job-free=${CMAKE_CURRENT_SOURCE_DIR}/src/mag_frame_end_free.cpp")
     file(READ "${RECOMP_DIR}/provenance.json" _mag_lift_record)
     string(JSON _mag_frame_end_hooks ERROR_VARIABLE _mag_frame_end_missing GET "${_mag_lift_record}" frame_end_free_hooks)
