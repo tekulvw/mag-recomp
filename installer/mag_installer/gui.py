@@ -902,6 +902,10 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
         if filled:survey()
     def start():
         try:
+            from .player_build import too_old
+            refusal=None if synthetic or not parent.get().strip() else too_old(ux.destination(Path(parent.get()).expanduser()))
+            if refusal:
+                messagebox.showinfo('This MAG is too old to update',refusal,parent=window);return
             plan=update_plan()
             options = ({'retail_target': _RETAIL_V212, 'decrypted_dir': decrypted.get().strip() or None,
                         'package_folder': (packages.get().strip() or None) if use_packages.get() else ''}
@@ -980,7 +984,7 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
                                            f'previous version is kept in {output}{BUILD_SUFFIX}{os.sep}previous. Leave the game folder and '
                                            'firmware file empty to use the ones from last time.'
                                            if plan else
-                                           f'{output} was built by an earlier installer. Build MAG moves its build files beside it, to {output}{BUILD_SUFFIX}, without rebuilding.'
+                                           f'{output} holds a MAG made by version 0.5.6 or earlier, too old to update in place. Click {build.cget("text")} to see how to build a new one next to it; nothing is changed.'
                                            if legacy else f'New output folder: {output}' + ('' if synthetic else f' (build files: {output}{BUILD_SUFFIX})')))
         open_output.configure(state='normal' if output.is_dir() else 'disabled')
         open_logs.configure(state='normal' if controller.logs_folder() and controller.logs_folder().is_dir() else 'disabled')
