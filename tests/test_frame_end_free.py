@@ -77,6 +77,24 @@ class FrameEndFreeRuntimeTests(unittest.TestCase):
         original = self.run_model('v2.12', 50, 20, wait='0').stderr
         self.assertIn('MAG_FRAME_END_JOB_WAIT=0: freeing it without waiting', original)
 
+    def test_the_job_is_seen_wherever_the_engine_can_keep_its_list(self):
+        # A 2.12 engine's list line is at 0x155EBE00. The first version of the hook read nothing from
+        # 0x10000000 up, so it never counted; the wait itself worked.
+        counted = r'pending at 5 of 5 frame ends in \d+ s \(5 not taken up'
+        for target in ('v1.0', 'v2.12'):
+            for line in ('00010000', '0FFFFF00', '10000000', '155EBE00', '2FFFFF00'):
+                with self.subTest(target=target, line=line):
+                    seen = self.run_model(target, 5, 20, 'line='+line)
+                    self.assertEqual(seen.returncode, 0, seen.stdout)
+                    self.assertRegex(seen.stderr, counted)
+            for line in ('30000000', 'FFFFFF00', '0000FF00', '155EBE02'):
+                with self.subTest(target=target, line=line):
+                    fixed = self.run_model(target, 5, 20, 'line='+line)
+                    self.assertEqual((fixed.returncode, fixed.stdout), (0, 'ran 5 frames, 0 records left\n'))
+                    self.assertEqual(fixed.stderr.count(f'or list line 0x{line}: pending jobs are not counted'), 1)
+                    self.assertNotIn('still pending', fixed.stderr)
+                    self.assertEqual(self.run_model(target, 5, 20, 'line='+line, wait='0').returncode, 1)
+
     def test_each_log_line_has_its_own_period_and_the_session(self):
         # With a period of no length, every frame end reports the one before it.
         lines = [line for line in self.run_model('log', 3, 20).stderr.splitlines() if 'session' in line]

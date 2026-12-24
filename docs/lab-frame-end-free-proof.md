@@ -2,8 +2,8 @@
 
 Branch `lab/frame-end-free-proof`, never to be merged. It is the fix branch
 ([frame-end-job-free.md](frame-end-job-free.md)) plus an opt-in delay
-(`src/lab_job_pickup_delay.cpp`) that keeps the SPUs from taking up the job in question. One
-retail 2.12 Windows binary gives all four arms.
+(`src/lab_frame_end_race.cpp`) that keeps the SPUs from taking up the job in question. One
+retail 2.12 binary gives all arms.
 
 ## Build
 
@@ -13,51 +13,81 @@ retail 2.12 Windows binary gives all four arms.
 3. Start the engine directly with the variables below. The packaged supervisor removes inherited
    `MAG_` variables. Use the lab server, never a public one.
 
+## What is held, and why
+
+As far as the code shows, the first job can be pending at the frame-end call only in a frame without a depth flush. In
+the others the main thread has already waited for the depth flush, which is behind the first job in the list, so a delayed
+pickup slows the frame and opens nothing. Build 5168bbf9 delayed every pickup by a fixed time and
+could not tell the two apart; its hook log was also dead on 2.12 (it refused the list's address).
+
+This build (`src/lab_frame_end_race.cpp`, "race build 2") ties the hold to the call instead. SPUs entering
+the main list stay out while the first job is waiting, until the main thread is **at** the call, and
+for the set time after its start. A depth flush behind the job, or 100 ms without the call, ends the hold. An SPU
+already inside the list is not held. So the race can only be forced in a start that has such a frame;
+the log says for each start whether it did.
+
+## Settings
+
+| Variable | Value | Meaning |
+| --- | --- | --- |
+| `MAG_FRAME_END_JOB_WAIT` | `0`, or unset | the original call, or the fixed one |
+| `MAG_LAB_JOB_PICKUP_DELAY_MS` | 1 to 200 | hold until that long after the start of the call |
+| `MAG_LAB_JOB_PICKUP_DELAY_US` | 1 to 200000 | the same in microseconds; not both |
+| `MAG_LAB_JOB_TRACE` | `1` | also the ring of jobs and kick slots; one host core spins |
+
+A value it cannot use ends the engine at once with exit code 2 and a `refused` line.
+
 ## Arms
 
-| Arm | `MAG_FRAME_END_JOB_WAIT` | `MAG_LAB_JOB_PICKUP_DELAY_MS` | Starts | Expected |
-| --- | --- | --- | --- | --- |
-| A original, delayed | `0` | `20` | 5 | Freezes for good in every start, within seconds of the engine's first frames |
-| B fixed, delayed | unset | `20` | 10 | Never freezes, but is slow; "not taken up" keeps rising |
-| C fixed | unset | unset | 10 | Never freezes; "not taken up" at or near 0 |
-| D original | `0` | unset | 10 | Normally no freeze; one is possible, and is the freeze players saw |
+| Arm | Wait | Hold | Trace | Counted starts | Expected |
+| --- | --- | --- | --- | --- | --- |
+| A original | `0` | 20 ms | `1` | 6 | every start freezes at its first open race |
+| B fixed | unset | 20 ms | `1` | 6 | no freeze; the call blocks about 20 ms at each open race |
+| S original | `0` | 50 us, then 500 us | `1` | 5 each | freezes; some may give the kick-slot assertion |
+| D original, plain | `0` | unset | unset | as many as possible | how often the race opens by itself |
+| C fixed, plain | unset | unset | unset | 5, with a match | no side effects; same frame rate as D |
 
-Run them in the order A B C D, then repeat A once at the end. Give each start two minutes from the
-engine's first frame. In one start of B and one of C, also play a match to its end and
-return to the menu, to cover loading and leaving. Compare the frame rate of C and D in the same
-scene; they should be equal.
+Alternate A and B. **A start of A, B or S only counts if it has a `RACE OPEN` line**; repeat the others, and
+report how many there were. Six freezes of six against none of six is p = 0.001 (Fisher's exact test, one-sided).
 
-A freezing 5 of 5 times and B 0 of 10 cannot reasonably be chance (Fisher's exact test, p = 0.0003).
-C and D only check for side effects: the natural freeze is too rare for ten starts to say
-anything about it.
+If the race does not open in any of the first five starts of A, stop: this build then cannot force it, and only
+plain starts are left. With a natural freeze rate of 1 in 15, 44 clean fixed starts in a row are needed for 95%
+confidence that the rate went down; with 1 in 30, 89.
 
-### Short delays
+## What the log says
 
-For a delay below 1 ms, set `MAG_LAB_JOB_PICKUP_DELAY_US` (whole microseconds, 1 to 200000) in place of
-`MAG_LAB_JOB_PICKUP_DELAY_MS` (whole milliseconds, 1 to 200): `100` is 0.1 ms, `500` is 0.5 ms. Delays below
-5 ms are spun, longer ones sleep and can overshoot. Setting both, or a value that is not a whole number in
-range, ends the engine at once with exit code 2 and a `refused` line; such a start does not count.
+- At the start: `frame-end race build 2: MAG_FRAME_END_JOB_WAIT=0 (ORIGINAL call), SPUs held until 20000 us
+  after the call, job trace on, PS3RECOMP_SPURS_NATIVE_PM=1`. The last must be `1`, or nothing is held.
+- For the first 20 open races of a start, within 50 ms:
+  - A: `RACE OPEN at frame end N: first job not taken up (2 of 3); called with list 0x01768CF0, returned after
+    0.0.. ms; then taken 2, job not taken up, record FREED UNTAKEN`
+  - B: the same up to `called with list 0x01768C00, returned after 20... ms; then taken 3, job done, record freed`.
+    This is the proof that the fixed call was made with the right list and waited.
+- At once, then every 5 seconds: `frame ends ..., ... called with list 0x01768C00; ...` with the counts of each state,
+  the calls with the job pending, their total and longest time, and the records freed untaken; and how the holds ended.
+  A killed start loses at most the last 5 seconds of counts and 50 ms of open races.
+- If A has an open race and runs on, **the explanation is wrong or incomplete**: stop and report it. The same if B freezes.
 
-The log gives the holds, how many lasted the full delay, and the longest one measured. That line can be up to 5
-seconds behind, except that a clearly longer hold is logged at once. Judge a short arm by the longest hold too:
-one far above the setting means Windows interrupted the spin. If no hold lasted the full delay, the
-job was always taken up earlier and the arm did not test the race.
+## The ring
 
-## Is the run valid?
+With the trace on, the last 400 records are written between `RING (` and `RING END`, at most twice for each reason:
+a flush job started with a slot that is not active, a flush job used its mailbox (its assertions do), or no
+frame end for 10 seconds. Read the kick-slot assertion like this:
 
-- A and B must log `[mag lab] MAG_LAB_JOB_PICKUP_DELAY_MS=20: installed, delay in effect 20000 us` and
-  `[mag lab] SPU held out of the main job list`. C and D must log neither.
-- A must log `[mag frame end] frame end N is the first whose job no SPU had taken up;
-  MAG_FRAME_END_JOB_WAIT=0: freeing it without waiting`. B logs the same with `waiting for it`.
-- If A does not freeze and this line is missing, the delay ended before the frame end. Repeat A and
-  B with `50`. If the line is there and A still runs on, **the explanation is wrong or incomplete**: stop
-  and report it.
-- `unexpected job ... the original call is kept` in any arm means the hook did nothing. Stop.
+| What the ring shows | Meaning |
+| --- | --- |
+| The flush job starts at the first job's list position (2 so far), right after a call that freed the record untaken, slot not active | too early: the race of this page. Its record's own position reads 2 while the record is still being filled, and the real one after that |
+| Two starts with the same record, slot and cursor | run twice |
+| It starts at its own position with an active slot, and the slot changes to unused or a new value before its end | the slot was reset under it |
+| It starts at its own position, once, with a slot that was never made active | the main thread submitted it too early |
+
+Slot changes are sampled, not trapped: two changes within about a microsecond can show as one, and who made one follows from
+its kind. The main thread makes a slot active or clears it, and the job makes it finished.
 
 ## Is it this freeze?
 
-By the log: no frame follows the "freeing it without waiting" line, while the window stays open and other
-log lines go on. In arms C and D the `[mag frame end]` counts say whether a late pickup came before it.
+By the log: no frame follows a `FREED UNTAKEN` line, while the window stays open and other log lines go on, and the ring for
+"no frame end for 10 s" shows the flush job at the first job's list position.
 
 For certainty, take a dump or samples of one frozen start of A and of every freeze in B, C or D. Keep
 them on the PC. This freeze has all of:
@@ -67,7 +97,8 @@ them on the PC. This freeze has all of:
 2. Main job list (`0x01768C00`; its first word is the address L of the list's line): the count of entries taken up (u16 at
    L+0x72) is below the entry count the last job's record waits for (u16 at record+672; the record's
    address is at `0x01769730`+0x94).
-3. The last-record fields of the two jobs, at `0x0176A430`+0x94 and `0x01769730`+0x94, are equal.
+3. The last-record fields of the two jobs, at `0x0176A430`+0x94 and `0x01769730`+0x94, are equal. They also are in
+   healthy frames, so this alone proves nothing.
 4. The u32 counter at `0x01768914` is not open: its upper u16 is `0xFFFF`.
 
 A main thread waiting anywhere else, for example with a return address of `0x0053CB98`, is another freeze. Report it
@@ -75,7 +106,6 @@ separately; it does not count for or against this fix. Any freeze of this kind i
 
 ## Report
 
-Per arm: starts, freezes, time to freeze, the `[mag frame end]` lines of each start, and the mean
-frame rate. Each `wait on`/`wait off` line gives one minute's count, total time and longest time in the
-call, then the session's. Quit a start that did not freeze from the game or its window: the last
-minute is only logged at a normal exit. From C, also the longest time: it is the most the fix cost a frame.
+Per start: arm, open races, whether it froze and when, whether it asserted, the longest time in the call, and the ring if there
+is one. Quit a start that did not freeze from the game or its window. From C, the longest time in the call is the most the
+fix cost a frame.

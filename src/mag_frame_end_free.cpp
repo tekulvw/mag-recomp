@@ -33,7 +33,9 @@ constexpr uint32_t record_owner = 648, record_end = 672, record_list = 676;
 /* The job entries' counters in a list's cache line: entries taken up so far, then per SPU the
  * entry it is working on (or a value above every entry). */
 constexpr uint32_t line_taken = 0x72, line_lanes = 0x74, lanes = 6;
-constexpr uint32_t guest_low = 0x10000, guest_high = 0x10000000;  /* the engine's own data */
+/* Where the engine keeps its data: records in its image, a list's cache line in a heap (0x155EBE00 on
+ * 2.12). From guest_high up the guest has no memory of its own. */
+constexpr uint32_t guest_low = 0x10000, guest_high = 0x30000000;
 
 /* One log line covers this long, from the first pending job after the line before it. */
 #ifndef MAG_FRAME_END_LOG_SECONDS
@@ -72,17 +74,18 @@ bool wait_for_job() {
 
 bool in_guest(uint32_t address) { return address >= guest_low && address < guest_high && !(address & 3); }
 
-enum class Job { none, done, running, not_taken };
+enum class Job { none, done, running, not_taken, unreadable };
 
 Job job_state() {
     /* The job's last record. The engine can submit the job twice in a frame; both records are in this
      * list, so when the last one is done the first one is too. */
     const uint32_t record = vm_read32(site.job + job_last_record);
-    if (!in_guest(record) || vm_read32(record + record_owner) != site.job ||
-        vm_read32(record + record_list) != site.own_list)
+    if (!record) return Job::none;
+    if (!in_guest(record)) return Job::unreadable;
+    if (vm_read32(record + record_owner) != site.job || vm_read32(record + record_list) != site.own_list)
         return Job::none;
     const uint32_t line = vm_read32(site.own_list);
-    if (!in_guest(line)) return Job::none;
+    if (!in_guest(line)) return Job::unreadable;
     const uint32_t end = vm_read16(record + record_end);
     if (vm_read16(line + line_taken) < end) return Job::not_taken;
     for (uint32_t lane = 0; lane < lanes; ++lane)
@@ -114,6 +117,13 @@ void report_at_exit() {
 
 }  // namespace
 
+/* LAB ONLY: src/lab_frame_end_race.cpp sets these. `named` is the list the engine named, `passed`
+ * the one the call is made with. */
+extern "C" {
+void (*mag_lab_frame_end_before)(uint32_t named, uint32_t passed);
+void (*mag_lab_frame_end_after)(void);
+}
+
 extern "C" void mag_frame_end_job_free(ppu_context *ctx) {
     call_started_ns = 0;
     const uint32_t job = uint32_t(ctx->gpr[3]), list = uint32_t(ctx->gpr[4]);
@@ -131,13 +141,20 @@ extern "C" void mag_frame_end_job_free(ppu_context *ctx) {
     }
     if (period_started_ns && now_ns() - period_started_ns >= log_ns) report();
     const Job state = job_state();
+    if (state == Job::unreadable) {
+        static bool said;
+        if (!said)
+            std::fprintf(stderr, "[mag frame end] unexpected record 0x%08X or list line 0x%08X: pending jobs are "
+                                 "not counted\n", vm_read32(site.job + job_last_record), vm_read32(site.own_list));
+        said = true;
+    }
     const bool busy = state == Job::not_taken || state == Job::running;
     if (busy) {
         call_started_ns = now_ns();
         if (!period_started_ns) period_started_ns = call_started_ns;
     }
     for (Counts *counts : {&session, &period}) {
-        if (state == Job::none || (counts == &period && !period_started_ns)) continue;
+        if (state == Job::none || state == Job::unreadable || (counts == &period && !period_started_ns)) continue;
         add(counts->frames);
         if (busy) add(state == Job::not_taken ? counts->not_taken : counts->running);
     }
@@ -148,10 +165,13 @@ extern "C" void mag_frame_end_job_free(ppu_context *ctx) {
                      wait_for_job() ? "waiting for it" : "MAG_FRAME_END_JOB_WAIT=0: freeing it without waiting");
         std::fflush(stderr);
     }
+    /* Whatever the state above: the count is only for the log. */
     if (wait_for_job()) ctx->gpr[4] = site.own_list;
+    if (mag_lab_frame_end_before) mag_lab_frame_end_before(list, uint32_t(ctx->gpr[4]));
 }
 
 extern "C" void mag_frame_end_job_freed(void) {
+    if (mag_lab_frame_end_after) mag_lab_frame_end_after();
     if (!call_started_ns) return;
     const uint64_t took = now_ns() - call_started_ns;
     call_started_ns = 0;

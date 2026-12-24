@@ -597,8 +597,10 @@ if(MAG_IMAGE STREQUAL "mage_g")
     target_sources(${PROJECT_NAME} PRIVATE src/mag_frame_end_free.cpp)
     # LAB ONLY: this branch is never merged. Its 2.12 runtime has the native job manager it wraps.
     if(MAG_RETAIL_V212)
-        target_sources(${PROJECT_NAME} PRIVATE src/lab_job_pickup_delay.cpp)
-        list(APPEND MAG_RECEIPT_EXTRA "lab-job-pickup-delay=${CMAKE_CURRENT_SOURCE_DIR}/src/lab_job_pickup_delay.cpp")
+        target_sources(${PROJECT_NAME} PRIVATE src/lab_frame_end_race.cpp)
+        set_source_files_properties(src/lab_frame_end_race.cpp PROPERTIES
+            INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu;${PS3RECOMP_DIR}/runtime;${PS3RECOMP_DIR}")
+        list(APPEND MAG_RECEIPT_EXTRA "lab-frame-end-race=${CMAKE_CURRENT_SOURCE_DIR}/src/lab_frame_end_race.cpp")
     endif()
     list(APPEND MAG_RECEIPT_EXTRA "frame-end-job-free=${CMAKE_CURRENT_SOURCE_DIR}/src/mag_frame_end_free.cpp")
     file(READ "${RECOMP_DIR}/provenance.json" _mag_lift_record)

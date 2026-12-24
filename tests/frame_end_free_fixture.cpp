@@ -3,8 +3,8 @@
  * for the list it is told. It drives the shipped hook (src/mag_frame_end_free.cpp) and says
  * whether the frame's last job was ever run, the condition the engine's main thread waits for.
  *
- * argv: frames, SPU delay before each pickup in steps, then any of bad-list, no-hook, unsubmitted and
- * twice (the first job is submitted again just before the frame end). */
+ * argv: frames, SPU delay before each pickup in steps, then any of bad-list, no-hook, unsubmitted,
+ * twice (the first job is submitted again just before the frame end) and line=<address>. */
 #include "ppu_recomp.h"
 #include <cstdio>
 #include <cstdlib>
@@ -26,7 +26,8 @@ constexpr uint32_t first_job = 0x0176A430, wrong_list = 0x01768CF0, list = 0x017
 #else
 constexpr uint32_t first_job = 0x01F6C560, wrong_list = 0x01E82EF0, list = 0x01E82E00;
 #endif
-constexpr uint32_t last_job = 0x02000000, line = 0x02001000, records = 0x02002000, record_bytes = 688;
+constexpr uint32_t last_job = 0x02000000, records = 0x02002000, record_bytes = 688;
+static uint32_t line = 0x155EBE00;  /* the list's cache line, where a 2.12 engine really has it */
 
 static bool used[4];
 static std::vector<uint32_t> entries;  /* the record each entry names; read when it is picked up */
@@ -83,6 +84,8 @@ int main(int argc, char **argv) {
         for (int i = 3; i < argc; ++i) if (!std::strcmp(argv[i], name)) return true;
         return false;
     };
+    for (int i = 3; i < argc; ++i)
+        if (!std::strncmp(argv[i], "line=", 5)) line = uint32_t(std::strtoul(argv[i] + 5, nullptr, 16));
     put32(list, line); put32(wrong_list, 0x02001100);
     int pool_used = 0;
     for (int frame = 0; frame < count; ++frame) {
