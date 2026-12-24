@@ -573,10 +573,12 @@ def package(config, workspace, destination, token=None, events=None):
             shutil.copyfile(_ordinary(contained(workspace, 'src/' + name)), scratch / name)
         from .native_package import _run_tool, copy_update_sources, compile_update_crypto
         update_sources = copy_update_sources(workspace, scratch) if updates is not None else ()
-        crypto_objects = compile_update_crypto([config.get('linux_toolchain', {}).get('cc', 'cc')], scratch, token) if updates is not None else []
-        compiler = config.get('linux_toolchain', {}).get('cxx', 'c++')
+        # Without a toolchain in the config (tests), still the players' own compilers, never plain c++.
+        from .managed_tools import LINUX_COMPILERS
+        compilers = {**LINUX_COMPILERS, **config.get('linux_toolchain', {})}
+        crypto_objects = compile_update_crypto([compilers['cc']], scratch, token) if updates is not None else []
         from .native_package_target import supervisor_definitions
-        _run_tool([compiler, '-std=c++20', '-O2', *['-D' + d for d in supervisor_definitions(supervisor_config)],
+        _run_tool([compilers['cxx'], '-std=c++20', '-O2', *['-D' + d for d in supervisor_definitions(supervisor_config)],
                    '-I' + str(scratch), str(source),
                    *[str(scratch / name) for name in (*SUPERVISOR_SOURCES, *update_sources) if name.endswith('.cpp')], *crypto_objects,
                    '-o', str(destination / 'MAG'), '-pthread', '-lssl', '-lcrypto', '-Wl,-rpath,$ORIGIN/lib'], token)
