@@ -4,6 +4,7 @@
 #include "player_settings_portable.h"
 #include "player_settings_runtime.h"
 #include "player_server_overlay_portable.h"
+#include "player_server_lookup.h"
 #include "player_sha256.h"
 #include "player_sign_in.h"
 #include <cstdlib>
@@ -52,6 +53,18 @@ int main(int argc, char **argv) {
         auto result = mag::create_server_overlay(argv[2], argv[3], {argv[4], 54321, 0, ticket}, argv[5]);
         std::cout << int(result.status) << '\n' << result.root.string() << '\n' << result.message << '\n';
         return result.status == mag::OverlayStatus::Ready || result.status == mag::OverlayStatus::NotNeeded ? 0 : 1;
+    }
+    if (mode == "lookup" && argc == 4) {  // lookup <failures before an answer> <ms each try takes>: a made-up resolver and clock
+        int failures = std::atoi(argv[2]), tries = 0;
+        const std::chrono::milliseconds each(std::atoi(argv[3]));
+        std::chrono::steady_clock::time_point clock{};
+        try {
+            const std::string address = mag::look_up_server("play.example.org",
+                [&]() -> std::string { ++tries; clock += each; return failures-- > 0 ? "" : "192.0.2.7"; },
+                [&](std::chrono::milliseconds t) { std::cout << "wait " << t.count() << '\n'; clock += t; }, [&] { return clock; });
+            std::cout << address << " after " << tries << '\n';
+        } catch (const mag::ServerLookupFailed &failure) { std::cout << failure.what() << "\nfailed after " << tries << '\n'; }
+        return 0;
     }
     if (mode == "legacy" && argc == 4) {  // legacy <vfs> <owned>: remove an earlier version's whole view
         std::cout << mag::remove_legacy_server_view(argv[2], argv[3]) << '\n';

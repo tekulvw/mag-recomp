@@ -606,6 +606,47 @@ class PortablePlayerSettingsTests(unittest.TestCase):
             code, values, err = self.prepare(root, **common, MAG_PLAYER_SETUP='1', MAG_SKIP_SETUP='1')
             self.assertEqual((code, values['MAG_LOCAL_NO_TICKET'], values['MAG_LOCAL_ACCOUNT_NAME']), (0, '1', 'Rook_7'), err)
 
+    def test_server_lookup_is_retried(self):
+        text = ('MAG couldn\'t look up the game server play.example.org. Check your internet connection and the server '
+                'address in MAG Settings.\n')
+        for failures, each_ms, expected in (
+                (0, 5, '192.0.2.7 after 1\n'),
+                (1, 5, 'wait 1000\n192.0.2.7 after 2\n'),            # as just after the computer woke up
+                (2, 5, 'wait 1000\nwait 2000\n192.0.2.7 after 3\n'),
+                (9, 5, 'wait 1000\nwait 2000\n' + text + 'failed after 3\n'),
+                (9, 5000, 'wait 1000\n' + text + 'failed after 2\n'),  # a slow resolver waited by itself
+                (9, 20000, text + 'failed after 1\n')):
+            result = self.run_driver('lookup', str(failures), str(each_ms))
+            self.assertEqual((result.returncode, result.stdout.decode()), (0, expected))
+
+    def test_server_name_without_an_address_ends_the_launch_with_a_note(self):
+        # The launcher would otherwise start without the server and show only its background.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp); vfs = self.vfs(root, RETAIL_LIKE)
+            settings = root / 'config/MAG/settings.json'; settings.parent.mkdir(parents=True); owned = root / 'owned'
+            common = {'MAG_PLAYER_SETTINGS_PATH': str(settings), 'MAG_PLAYER_OVERLAY_ROOT': str(owned), 'PS3_VFS_ROOT': str(vfs)}
+            launcher = {'MAG_PLAYER_SETUP': '1', 'MAG_SKIP_SETUP': '1'}; note = owned / 'sign-in-notice.txt'
+            # A name reserved to never have an address (RFC 6761).
+            settings.write_text(json.dumps({'server_address': 'nothing.invalid', 'player_name': 'Rook_7'}))
+            for phase in (launcher, {}):  # the launcher, then the engine
+                code, values, err = self.prepare(root, **common, **phase)
+                self.assertEqual(code, 10, err)  # the hook's 0: the process ends with exit code 0
+                text = note.read_text(); note.unlink()  # what every supervisor shows once the game is gone
+                self.assertTrue(text.startswith("MAG couldn't look up the game server nothing.invalid. Check your internet connection"), text)
+                self.assertIn('start MAG again', text); self.assertIn(text.strip(), err); self.assertNotIn('Playing offline', err)
+                self.assertEqual((values['PS3_NET_ONLINE'], values['PS3_VFS_OVERLAY']), ('', ''))
+                self.assertFalse((owned / 'launch-message.txt').exists())  # one note, not two
+                self.assertFalse((owned / 'server/overlay').exists())
+            # No server chosen: nothing is looked up and nothing stops the launch.
+            settings.write_text(json.dumps({'server_address': '', 'player_name': 'Rook_7'}))
+            for phase in (launcher, {}):
+                code, values, err = self.prepare(root, **common, **phase)
+                self.assertEqual((code, values['PS3_NET_ONLINE']), (0, ''), err); self.assertFalse(note.exists())
+            # An address needs no lookup.
+            settings.write_text(json.dumps({'server_address': '127.0.0.1', 'player_name': 'Rook_7'}))
+            code, values, err = self.prepare(root, **common, **launcher)
+            self.assertEqual((code, values['PS3_NET_ONLINE']), (0, '1'), err); self.assertFalse(note.exists())
+
     def test_launch_hook(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp); vfs = self.vfs(root, b'-- not the retail member\n')

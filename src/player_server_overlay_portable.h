@@ -7,7 +7,7 @@ namespace mag {
 // ticket setting on, so the engine requests a ticket as the launcher does; otherwise the
 // community no-ticket profile turns it off.
 struct ServerChoice { std::string server_address; int tcp_port = 0, udp_port = 0; bool np_ticket = false; };
-enum class OverlayStatus { NotNeeded, Ready, ArchiveError, Error };
+enum class OverlayStatus { NotNeeded, Ready, ArchiveError, LookupFailed, Error };
 struct OverlayResult { OverlayStatus status; std::filesystem::path root; std::string message; };
 
 // The portable counterpart of the macOS server overlay. With a server chosen, builds (or reuses)
@@ -18,6 +18,8 @@ struct OverlayResult { OverlayStatus status; std::filesystem::path root; std::st
 // (PS3_VFS_OVERLAY, docs/player-settings.md), so the game files are never mirrored or changed.
 // Ready returns the overlay folder in root; NotNeeded (no server) returns an empty root.
 // ArchiveError means the game's own archive is missing, unreadable or not the retail version.
+// LookupFailed means the server's name has no address now (player_server_lookup.h); a reused overlay
+// keeps the address it was built with and needs no lookup.
 OverlayResult create_server_overlay(const std::filesystem::path &source_root, const std::filesystem::path &owned_root,
                                     const ServerChoice &choice, const std::string &expected_member_sha256);
 

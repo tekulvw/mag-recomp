@@ -1,4 +1,5 @@
 #include "player_server_overlay_portable.h"
+#include "player_server_lookup.h"
 #include "player_archive.h"
 #include "player_sha256.h"
 #include "sdata_decrypt.h"
@@ -80,16 +81,17 @@ std::string ipv4(const std::string &host) {
 #endif
     in_addr address{};
     if (inet_pton(AF_INET, host.c_str(), &address) == 1) return host;
-    addrinfo hints{}, *found = nullptr;
-    hints.ai_family = AF_INET; hints.ai_socktype = SOCK_STREAM;
-    require(getaddrinfo(host.c_str(), nullptr, &hints, &found) == 0 && found,
-            "The server hostname could not be resolved to IPv4: " + host);
-    address = reinterpret_cast<sockaddr_in *>(found->ai_addr)->sin_addr;
-    char text[INET_ADDRSTRLEN] = {};
-    const char *converted = inet_ntop(AF_INET, &address, text, sizeof text);
-    freeaddrinfo(found);
-    require(converted != nullptr, "The server address could not be converted to IPv4.");
-    return text;
+    return mag::look_up_server(host, [&]() -> std::string {
+        addrinfo hints{}, *found = nullptr;
+        hints.ai_family = AF_INET; hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo(host.c_str(), nullptr, &hints, &found) != 0 || !found) return {};
+        address = reinterpret_cast<sockaddr_in *>(found->ai_addr)->sin_addr;
+        char text[INET_ADDRSTRLEN] = {};
+        const char *converted = inet_ntop(AF_INET, &address, text, sizeof text);
+        freeaddrinfo(found);
+        require(converted != nullptr, "The server address could not be converted to IPv4.");
+        return text;
+    });
 }
 
 std::string identity(const fs::path &source, const mag::ServerChoice &choice, const std::string &member) {
@@ -272,6 +274,8 @@ mag::OverlayResult mag::create_server_overlay(const fs::path &source_root, const
     } catch (const ArchiveProblem &failure) {
         if (!stage.empty()) { std::error_code ignored; fs::remove_all(stage, ignored); }
         return {OverlayStatus::ArchiveError, {}, failure.what()};
+    } catch (const mag::ServerLookupFailed &failure) {
+        return {OverlayStatus::LookupFailed, {}, failure.what()};  // before anything was staged
     } catch (const std::exception &failure) {
         if (!stage.empty()) { std::error_code ignored; fs::remove_all(stage, ignored); }
         return {OverlayStatus::Error, {}, failure.what()};
