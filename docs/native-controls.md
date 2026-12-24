@@ -509,8 +509,8 @@ Differences in behaviour, all of them fail-closed toward the native path:
   2.12 code). In an APC's gun seat, with an enemy in view, the game asked for no assist and ran no
   assist update, for the mouse or the controller's stick (`trace assist`). Other seats were not checked
   in the game.
-- **Prompt texts stay native.** The prompt text seam is not matched, so it is not installed (3.1): text
-  prompts keep the game's button names. The picture prompts of 12.5 read no guest layout (the
+- **Prompt texts stay native, button pictures do not.** The prompt text seam is not matched, so it is not
+  installed (3.1): a text keeps its own words and the game's button names. The picture prompts of 12.5 read no guest layout (the
   renderer recognizes the icon textures), and a 2.12 seat HUD showed them labelled with keys. The
   driver's Smoke screen has its own picture there (12.5). The pictures the movies draw as shapes have
   their seam on 2.12 (12.7).
