@@ -54,6 +54,12 @@ class GameControlsShapesTests(unittest.TestCase):
     def test_key_mouse_and_pad_art(self):
         self.run_case('art')
 
+    def test_letters_do_not_depend_on_the_host_language(self):
+        output = subprocess.run([str(self.binaries['v2.12']), 'locale'], capture_output=True, text=True)
+        self.assertEqual(output.returncode, 0, output.stderr)
+        if 'no decimal comma' in output.stdout:
+            self.skipTest('no installed locale has a decimal comma')
+
     def test_the_cost_case_draws(self):
         self.run_case('cost')
 

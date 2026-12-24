@@ -42,9 +42,9 @@ const std::vector<MagPromptShapeIdentity> game_shapes = {
     // A gunner's R1 (Fire) and R2 (the secondary weapon, which Aim's keys fire).
     {{-10, -10, 413, 331}, 109, "e7df2b0717e62f208cdc44cbcc2b31f25f7bde9d16f7711fbde384dfef49e7c7", MagPadButton::R1, Role::Key, {}, "Fire"},
     {{-10, -10, 413, 331}, 142, "117cac856c32a32053e0967f8a3b4a5827c88028c28fe09ddeec63fcf119099d", MagPadButton::R2, Role::Key, {}, "AimHold"},
-    // The spawn bar's D-pad, and its left and right alone.
+    // The spawn bar's D-pad. Not its left and right alone: the movie writes "L" and "R" over those as text
+    // of its own, which would print over keys.
     {{0, 0, 1239, 1356}, 202, "993ebdab1cb95ec661fe680c1b1ae916b3dfffd23765b058c7aa4d3798f5dede", MagPadButton::Up, Role::Pad},
-    {{1328, 260, 2532, 663}, 139, "a3059b980b924235760e2a72e8c27db01bb9282a6fc4ed7121818e303c2a72e2", MagPadButton::Left, Role::PadPair},
     // The empty button under the movie's own "X" (nobody can revive you: bleed out).
     {{0, 0, 421, 421}, 87, "9f2bbb20721f8bbc95f901e4b8811c14bec5b94aa4a1082f7fc0923d47eeada9", MagPadButton::Cross, Role::Blank, {}, "Bleedout", "X"},
     // Lettering over an empty box.
@@ -100,9 +100,9 @@ const std::vector<MagPromptShapeIdentity> game_shapes = {
     // A gunner's R1 (Fire) and R2 (the secondary weapon, which Aim's keys fire).
     {{-10, -10, 413, 331}, 109, "e7df2b0717e62f208cdc44cbcc2b31f25f7bde9d16f7711fbde384dfef49e7c7", MagPadButton::R1, Role::Key, {}, "Fire"},
     {{-10, -10, 413, 331}, 148, "89f748743da1602867b164120df0c12217a7f8c827338af4fb239855308871a6", MagPadButton::R2, Role::Key, {}, "AimHold"},
-    // The spawn bar's D-pad, and its left and right alone.
+    // The spawn bar's D-pad. Not its left and right alone: the movie writes "L" and "R" over those as text
+    // of its own, which would print over keys.
     {{0, 0, 1239, 1356}, 202, "993ebdab1cb95ec661fe680c1b1ae916b3dfffd23765b058c7aa4d3798f5dede", MagPadButton::Up, Role::Pad},
-    {{1328, 260, 2532, 663}, 139, "a3059b980b924235760e2a72e8c27db01bb9282a6fc4ed7121818e303c2a72e2", MagPadButton::Left, Role::PadPair},
     // The empty button under the movie's own "X" (nobody can revive you: bleed out).
     {{0, 0, 421, 421}, 87, "9f2bbb20721f8bbc95f901e4b8811c14bec5b94aa4a1082f7fc0923d47eeada9", MagPadButton::Cross, Role::Blank, {}, "Bleedout", "X"},
     // Lettering over an empty box.

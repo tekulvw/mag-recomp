@@ -7,6 +7,7 @@
 #include "player_sha256.h"
 #include <bit>
 #include <chrono>
+#include <clocale>
 #include <cmath>
 #include <cstring>
 #include <iostream>
@@ -143,13 +144,14 @@ constexpr MagPromptShapeRect Tab{-10, -10, 413, 331};
 ActionId action(const char* name) { return mag_game_controls_prompt_action(name); }
 // ---- A player whose device, context and bindings a test changes ----
 struct Player {
-    bool keyboard = true, menu = true;
+    bool keyboard = true, menu = true, in_match = false;  // in a match the adapter answers the system buttons
     ControlsProfile profile = mag_game_controls_default_profile();
     MagGamePromptSources sources() {
         MagGamePromptSources s;
         s.last_device = [this] { return keyboard ? InputDevice::KeyboardMouse : InputDevice::Controller; };
         s.policy = [] { return InputPolicy{}; };
         s.keyboard_pad_live = [this] { return menu; };
+        s.system_buttons_bound = [this] { return in_match; };
         s.bindings = [this](ActionId id, InputContext context) {
             std::vector<ControlBinding> out;
             for (const auto& b : profile.bindings) if (b.action == id && (b.contexts & uint32_t(context))) out.push_back(b);
@@ -178,6 +180,8 @@ void table() {
         require(i.action.empty() || action(i.action.c_str()), "names a known action");
         require((i.role == Role::Cover) == (i.area != MagPromptShapeRect{}), "lettering names the box it covers");
         require((i.role == Role::Blank) == !i.letter.empty(), "an empty button names the movie's letter");
+        // The spawn bar's left and right: the movie prints its own "L" and "R" over them (12.7).
+        require(i.bounds != MagPromptShapeRect{1328, 260, 2532, 663}, "no key under letters the movie writes itself");
         buttons.insert(i.button);
     }
     for (const auto b : {MagPadButton::L1, MagPadButton::R1, MagPadButton::L2, MagPadButton::R2, MagPadButton::R3,
@@ -276,6 +280,18 @@ void failures() {
     refused("a function", [](Guest& g, uint32_t&) { g.put(MovieRendererVtable + RendererDrawTriangles, 0u); });
     refused("a nearly full vertex pool", [](Guest& g, uint32_t&) { g.put(Renderer + MovieRendererRoom, 0x1200u); });
     refused("scratch", [](Guest& g, uint32_t&) { g.writable = false; });
+    // Once the renderer has been called the game must not draw too, whichever call fails.
+    for (int bad = 0; bad < 8; ++bad) {
+        Guest guest;
+        Player player;
+        MagGamePromptShapes shapes(guest.memory(), Scratch, player.shapes(), {identity(Tab, data, MagPadButton::L1)});
+        shapes.refresh();
+        int left = bad;
+        require(shapes.draw(guest.shape(Tab, data), Parameters, {&left, [](void* user, uint32_t, uint32_t, std::span<const uint32_t>) {
+            if ((*static_cast<int*>(user))-- == 0) throw std::runtime_error("the renderer failed");
+        }}), "a key cut short is still ours");
+        require(shapes.failures() == 1 && shapes.drawn() == 0, "and counted as a failure");
+    }
 }
 
 void labels() {
@@ -290,7 +306,7 @@ void labels() {
             button(MagPadButton::R2) == "T" && button(MagPadButton::R3) == "G" && button(MagPadButton::Start) == "ENTER" &&
             button(MagPadButton::Square) == "Z" && button(MagPadButton::Triangle) == "V", "a menu's keys are the keyboard pad's");
     const auto gun = identity(Tab, data, MagPadButton::R1, Role::Key, {}, "Fire"), second = identity(Tab, data, MagPadButton::R2, Role::Key, {}, "AimHold");
-    const auto pad = identity(Tab, data, MagPadButton::Up, Role::Pad), pair = identity(Tab, data, MagPadButton::Left, Role::PadPair);
+    const auto pad = identity(Tab, data, MagPadButton::Up, Role::Pad);
     const auto bleed = identity(Tab, data, MagPadButton::Cross, Role::Blank, {}, "Bleedout", "X");
     require(label(gun) == "LMB" && label(second) == "RMB", "a gunner's weapons are Fire's and Aim's keys");
     player.menu = false;
@@ -302,12 +318,22 @@ void labels() {
     require(label(gun) == "-", "no key for Fire: the game's picture");
     for (const bool menu : {true, false}) {
         player.menu = menu;
-        const auto four = mag_game_prompts_shape_labels(pad, player.sources()), two = mag_game_prompts_shape_labels(pair, player.sources());
+        const auto four = mag_game_prompts_shape_labels(pad, player.sources());
         require(four && *four == MagPromptShapeLabels{"UP", "DOWN", "LEFT", "RIGHT"}, "the D-pad's arrows");
-        require(two && *two == MagPromptShapeLabels{"", "", "LEFT", "RIGHT"}, "left and right alone");
     }
     std::erase_if(player.profile.bindings, [](const auto& b) { return b.control == PhysicalControl{InputSource::Keyboard, 80}; });
-    require(!mag_game_prompts_shape_labels(pad, player.sources()) && !mag_game_prompts_shape_labels(pair, player.sources()), "a direction without a key keeps the whole D-pad");
+    require(!mag_game_prompts_shape_labels(pad, player.sources()), "a direction without a key keeps the whole D-pad");
+    // In a match's menus the adapter answers Start and the D-pad from the profile, and the keyboard pad's
+    // keys for them (Return, the arrows) do nothing.
+    player.profile = mag_game_controls_default_profile();
+    player.menu = player.in_match = true;
+    require(button(MagPadButton::Start) == "ESC" && button(MagPadButton::Square) == "Z", "Escape, not Return; the pad's own buttons stay");
+    std::erase_if(player.profile.bindings, [](const auto& b) { return b.control == PhysicalControl{InputSource::Keyboard, 80}; });
+    require(!mag_game_prompts_shape_labels(pad, player.sources()), "a direction no key presses: the game's D-pad");
+    player.profile.bindings.push_back({{InputSource::Keyboard, 13}, mag_game_controls_token_action(0xEAB2ACF1), uint32_t(InputContext::OnFoot) | uint32_t(InputContext::Menu)});
+    const auto moved = mag_game_prompts_shape_labels(pad, player.sources());
+    require(moved && *moved == MagPromptShapeLabels{"UP", "DOWN", "J", "RIGHT"}, "a rebound direction");
+    player.in_match = false;
     // The movie's own X stands over the empty button: right while X bleeds out, by either action's keys.
     require(mag_game_prompts_shape_labels(bleed, player.sources()).has_value(), "X confirms, so it bleeds out while downed");
     player.rebind("OS_Enter", {InputSource::Keyboard, 28});
@@ -349,6 +375,20 @@ void live() {
     }}) && asked.changed == 0, "a frame in the middle of a draw");
     require(shapes.refresh() && !draw(b), "and the next one changes the pictures");
     require(shapes.failures() == 0, "no errors");
+}
+
+// Letters are the same in every language of the host: a decimal comma must not tear them apart.
+void locale() {
+    for (const char* name : {"de_DE.UTF-8", "de_DE.utf8", "de_DE", "German_Germany.1252", "fr_FR.UTF-8", "fr_FR.utf8"})
+        if (std::setlocale(LC_ALL, name)) break;
+    if (std::strcmp(std::localeconv()->decimal_point, ",")) {
+        std::cout << "no decimal comma\n";
+        return;
+    }
+    const auto& e = mag_prompt_glyph('E').strokes;
+    const auto at = [](const MagPromptPoint& p, float x, float y) { return p.x == x && p.y == y; };
+    require(e.size() == 2 && e[0].points.size() == 4 && e[1].points.size() == 2, "E's two lines");
+    require(at(e[0].points[0], 1, 0) && at(e[0].points[3], 1, 1) && at(e[1].points[0], .02f, .49f) && at(e[1].points[1], .86f, .49f), "E's points");
 }
 
 void art() {
@@ -464,6 +504,7 @@ int main(int argc, char** argv) {
         else if (which == "labels") labels();
         else if (which == "live") live();
         else if (which == "art") art();
+        else if (which == "locale") locale();
         else if (which == "cost") cost();
         else throw std::runtime_error("unknown case");
     } catch (const std::exception& e) { std::cerr << "FAIL: " << e.what() << '\n'; return 1; }
