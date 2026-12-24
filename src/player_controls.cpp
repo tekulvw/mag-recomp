@@ -339,6 +339,11 @@ void mag_controls_capture_controller_axes(const ControllerAxes& input) {
         if(deflected(axes)) state.last_device=InputDevice::Controller;
     }
 }
+void mag_controls_note_controller(const ControllerAxes& input,bool pressed) {
+    const auto axes=normalize_axes(input);
+    auto& state=controls(); std::lock_guard lock(state.mutex);
+    if(pressed || deflected(axes)) state.last_device=InputDevice::Controller;
+}
 
 namespace {
 const PhysicalInputSample& seal_locked(ControlsState& state,InputFrameKey key) {

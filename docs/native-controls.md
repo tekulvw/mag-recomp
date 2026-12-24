@@ -1468,7 +1468,8 @@ down at 0.55 or more and held down above 0.45 while already down. On the first s
 engine's capture generation changed, push releases for every tracked held code (time now, device
 1), then treat every currently held code as blocked until released and remember the generation.
 Otherwise push a transition for every changed code, except a press of a code that is still
-blocked; releases clear blocks. An incomplete sample changes nothing (a reused hardware sample
+blocked; releases clear blocks. Whether or not presses are pushed, a code that went down since the last
+sample, or a stick past half way, makes the controller the device last used (12.2). An incomplete sample changes nothing (a reused hardware sample
 neither releases nor connects).
 
 ## 9. Settings
@@ -1656,7 +1657,9 @@ device of the last press decides (`mag_controls_last_device`: a key or mouse but
 button, trigger or a stick pushed past half way; mouse motion alone never switches, so the prompts
 do not change while aiming). Before any press it is keyboard and mouse, even with a controller
 connected: a controller counts only once it has sent a press (Windows reports an idle XInput pad on
-many PCs, and a controller player presses a button in the front end anyway).
+many PCs, and a controller player presses a button in the front end anyway). The front end has no
+player handler, so no input is attached there and no controller press reaches the engine (8.3): the
+adapter tells the controller's use from each sample itself (`mag_controls_note_controller`).
 
 A movie fetches its text when it builds a screen or prompt, so a device change shows in prompts
 fetched after it; text already fetched (the HUD's is fetched at spawn) keeps its form until the
