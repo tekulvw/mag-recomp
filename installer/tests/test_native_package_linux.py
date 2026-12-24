@@ -8,6 +8,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 from mag_installer.native_package import copy_update_sources, package
@@ -233,6 +234,81 @@ int main(void) {
             check=subprocess.run([supervisor,'--mag-verify-install'],env=env,capture_output=True,text=True,timeout=15)
             self.assertEqual(check.returncode,1);self.assertIn('identity changed',check.stderr)
             self.assertFalse((install/'launch-error.log').exists())
+
+    @unittest.skipUnless(sys.platform=='linux','requires Linux ELF loader and OpenSSL development headers')
+    def test_native_supervisor_shows_a_launch_error_on_the_desktop(self):
+        """A start by double-click has no terminal: a launch error opens a message window through the
+        desktop's own zenity or kdialog (stand-ins here), and stays on standard error and in the log."""
+        import socket
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            install=self.install_fixture(root,'int main(void){return 23;}\n')
+            config=root/'config/MAG';config.mkdir(parents=True,mode=0o700);shown=root/'shown'
+            both,kde,none=root/'both',root/'kde',root/'none'
+            for folder,names in ((both,('zenity','kdialog')),(kde,('kdialog',)),(none,())):
+                folder.mkdir()
+                for name in names:
+                    # The text is the last argument. With a "hold" file the window stays open, and its process is noted.
+                    (folder/name).write_text(f'#!{sys.executable}\nimport os,signal,sys,time\nlimit=signal.alarm(0)\n'
+                        f'hold=os.path.exists({str(root/"hold")!r})\n'
+                        f'open({str(shown)!r}+".part","w").write(str(os.getpid()) if hold else "{name} "+sys.argv[-1] if 0<limit<=300 else "no limit")\n'
+                        f'os.rename({str(shown)!r}+".part",{str(shown)!r})\nif hold: time.sleep(60)\n')
+                    (folder/name).chmod(0o755)
+            def environment(path=both,**extra):
+                shown.unlink(missing_ok=True);(install/'launch-error.log').unlink(missing_ok=True)
+                env={k:v for k,v in os.environ.items() if k not in ('DISPLAY','WAYLAND_DISPLAY') and not k.startswith('MAG_')}
+                return {**env,'PATH':str(path),'XDG_CONFIG_HOME':str(root/'config'),**extra}
+            def running(pid):
+                try:return Path(f'/proc/{pid}/stat').read_text().rsplit(')',1)[1].split()[0]!='Z'
+                except (FileNotFoundError,ProcessLookupError):return False
+            def until(condition):
+                deadline=time.monotonic()+20
+                while not condition():
+                    self.assertLess(time.monotonic(),deadline);time.sleep(0.05)
+            def stopped_by_sigterm():
+                """MAG's exit code when SIGTERM comes while its window is open; the window must close too."""
+                (root/'hold').touch()
+                run=subprocess.Popen([str(install/'MAG/MAG')],env=environment(DISPLAY=':fixture'),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                try:
+                    until(shown.exists);window=int(shown.read_text());self.assertTrue(running(window))
+                    run.terminate();code=run.wait(timeout=20);until(lambda:not running(window));return code
+                finally:
+                    (root/'hold').unlink();run.kill();run.wait()
+            def launch(*args,**extra):
+                env=environment(**extra)
+                run=subprocess.run([str(install/'MAG/MAG'),*args],env=env,capture_output=True,text=True,timeout=60)
+                self.assertEqual(run.returncode,1,run.stderr)
+                return run.stderr,shown.read_text() if shown.exists() else ''
+            # Linked, on the server that takes only tickets, and offline: the portal does not answer.
+            with socket.socket() as closed:
+                closed.bind(('127.0.0.1',0));portal=f'http://127.0.0.1:{closed.getsockname()[1]}'  # bound, never listening
+                (config/'settings.json').write_text(json.dumps({'server_address':'play.magtest.online','player_name':'Rook_7','portal_url':portal}))
+                (config/'portal-link.json').write_text(json.dumps({'schema_version':1,'portal':portal,'device_token':'mgd_'+'Fixture0123456789-_abcdefghijklmnopqrstuvw'}))
+                (config/'portal-link.json').chmod(0o600)
+                error,window=launch(DISPLAY=':fixture')
+                self.assertTrue(window.startswith('zenity MAG could not start: '),(window,error))
+                message=window[len('zenity '):]
+                self.assertIn(message,error);self.assertEqual((install/'launch-error.log').read_text(),message+'\n')
+                self.assertFalse(list((install/'logs').glob('launch-*/launcher.log')))  # the ticket came first
+                self.assertEqual(launch(WAYLAND_DISPLAY='wayland-fixture',path=kde)[1],'kdialog <qt>'+message+'</qt>')
+                self.assertEqual(stopped_by_sigterm(),1)
+                # No way to show a window, or none wanted: standard error and the log, as before.
+                for args,extra in (((),{'DISPLAY':':fixture','path':none}),((),{}),(('--no-prompt',),{'DISPLAY':':fixture'}),
+                                   ((),{'DISPLAY':':fixture','MAG_SKIP_SETUP':'1'})):
+                    error,window=launch(*args,**extra)
+                    self.assertEqual(window,'');self.assertIn(message,error)
+                    self.assertEqual((install/'launch-error.log').read_text(),message+'\n')
+            # A launcher that stops before the game starts.
+            (config/'settings.json').write_text(json.dumps({'server_address':''}))
+            self.assertIn('The game stopped before it started (exit 23)',launch(DISPLAY=':fixture')[1])
+            # Before the launch: missing game files, in a folder whose name would be read as markup and an escape.
+            install=install.rename(root/'a & <b>\\n');(install/'game').rename(root/'elsewhere')
+            for path in (both,kde):self.assertIn('/a &amp; &lt;b>&#92;n/game',launch(DISPLAY=':fixture',path=path)[1])
+            self.assertNotEqual(stopped_by_sigterm(),0)
+            # Before the MAG folder is known: a settings folder that cannot be made.
+            (root/'file').write_text('');self.assertTrue(launch(DISPLAY=':fixture',XDG_CONFIG_HOME=str(root/'file'))[1])
+            # The installer's own check stays quiet.
+            self.assertEqual(launch('--mag-verify-install',DISPLAY=':fixture')[1],'')
 
     def install_fixture(self, root, game_source, config=None):
         """A packaged MAG whose launcher and engine are this synthetic C program."""
