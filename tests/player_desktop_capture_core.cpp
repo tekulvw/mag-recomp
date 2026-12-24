@@ -99,6 +99,8 @@ struct FakeEngine final : DesktopCaptureSink {
         for (auto control : down)
             if (control.source == source) blocked.insert(control), active.erase(control);
     }
+    int notes = 0;
+    void note_press() override { ++notes; }
 };
 
 constexpr PhysicalControl W{InputSource::Keyboard, 26}, D{InputSource::Keyboard, 7};
@@ -119,6 +121,29 @@ struct Fixture {
         core.mouse_button(control.code, 7, down, platform.now_ns(), core.stamp());
     }
 };
+
+// The front end: no capture is installed, so a key reaches the game past this core. That it was pressed
+// is still told, once for each press the window's hook reports.
+void press_seen() {
+    FakePlatform platform;
+    FakeEngine engine;
+    DesktopCaptureCore core{platform, engine};
+    core.refresh();
+    core.key(W.code, true, platform.now_ns(), core.stamp());
+    require(!core.installed() && engine.pushes == 0 && engine.notes == 0, "without a request no event reaches the engine");
+    core.press_seen();
+    require(engine.notes == 1 && engine.pushes == 0 && engine.capture_writes == 0, "a press is told, and nothing else happens");
+    platform.focused = false;
+    core.press_seen();
+    platform.focused = true, platform.blocked = true;
+    core.press_seen();
+    platform.blocked = false, platform.attached = false;
+    core.press_seen();
+    require(engine.notes == 1, "nor for another window, a dialog or the settings panel");
+    Fixture f;
+    f.core.press_seen();
+    require(f.engine.notes == 1 && f.engine.pushes == 0, "the same with capture, without a second event");
+}
 
 void focus_loss_releases() {
     Fixture f;
@@ -531,6 +556,7 @@ int main(int argc, char** argv) {
         else if (which == "reacquire") reacquire_discards_warp_motion();
         else if (which == "click") click_recapture();
         else if (which == "wheel") wheel_steps();
+        else if (which == "press-seen") press_seen();
         else if (which == "lost-release") lost_release();
         else if (which == "macos-keys") macos_keys();
         else return 2;

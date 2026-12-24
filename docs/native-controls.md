@@ -1267,6 +1267,8 @@ while Command is held and leaves the engine's window fields unfocused when captu
   scrolling is turned back to the wheel's own direction. macOS reads GameController's scroll
   input, SDL its wheel events, Win32 Raw Input's wheel delta (120 to a notch).
 - The left and right GUI keys are never captured.
+- Without capture the backends still tell the prompts that the keyboard or mouse is in use (12.2). No
+  event is pushed for it.
 - A release that never arrives (a lost report, a modal loop that read the message) does not keep a
   control held. While ready, every 250 ms the core asks the platform whether each held key and
   button is still physically down; one found up on two checks in a row is released as if its
@@ -1469,7 +1471,10 @@ engine's capture generation changed, push releases for every tracked held code (
 1), then treat every currently held code as blocked until released and remember the generation.
 Otherwise push a transition for every changed code, except a press of a code that is still
 blocked; releases clear blocks. Whether or not presses are pushed, a code that went down since the last
-sample, or a stick past half way, makes the controller the device last used (12.2). An incomplete sample changes nothing (a reused hardware sample
+sample, or a stick past half way, makes the controller the device last used (12.2). In a controller's
+first sample the codes already down do not count: they were held when it was connected. The exception is
+a controller that cellPad had read at rest before it gave it a port (on Windows it takes a port at its
+first press; `rested` in the sample): what it holds was pressed since. An incomplete sample changes nothing (a reused hardware sample
 neither releases nor connects).
 
 ## 9. Settings
@@ -1658,8 +1663,15 @@ button, trigger or a stick pushed past half way; mouse motion alone never switch
 do not change while aiming). Before any press it is keyboard and mouse, even with a controller
 connected: a controller counts only once it has sent a press (Windows reports an idle XInput pad on
 many PCs, and a controller player presses a button in the front end anyway). The front end has no
-player handler, so no input is attached there and no controller press reaches the engine (8.3): the
-adapter tells the controller's use from each sample itself (`mag_controls_note_controller`).
+player handler, so no input is attached there and neither device's presses reach the engine as events;
+their use is told separately:
+
+- Controller: the adapter compares each sample with the one before (`mag_controls_note_controller`, 8.3).
+- Keyboard and mouse: no desktop capture runs there (8.1), and keys act through the SDK's keyboard pad
+  alone. The backends therefore report each new key press or click that the game window itself receives,
+  with or without capture (`mag_controls_note_keyboard_mouse`): the Win32 backend from the window's key
+  and button messages, the SDL backend from its event filter, macOS from a local event monitor. Repeats,
+  the GUI keys, other windows, and typing in a dialog or the settings panel do not count.
 
 A movie fetches its text when it builds a screen or prompt, so a device change shows in prompts
 fetched after it; text already fetched (the HUD's is fetched at spawn) keeps its form until the

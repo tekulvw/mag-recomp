@@ -29,6 +29,7 @@ void mainQueue(void (^block)(void)) {if(NSThread.isMainThread)block();else dispa
 @property(strong) NSMutableArray* observers;
 @property(strong) NSMutableArray* restorers;
 @property(strong) GCKeyboardInput* keyboard;
+@property(strong) id pressMonitor;
 @property(strong) dispatch_source_t reconcileTimer;
 - (void)refresh;
 - (void)requestRecapture;
@@ -293,9 +294,23 @@ void mainQueue(void (^block)(void)) {if(NSThread.isMainThread)block();else dispa
     }
 }
 @end
-namespace { MAGRawDesktopInput* desktop; }
+namespace {
+MAGRawDesktopInput* desktop;
+// New key presses and clicks in the game window, for as long as the process runs: in the front end no
+// capture is installed and keys act through the SDK's keyboard pad alone, yet the prompts must learn
+// that the keyboard is in use (docs/native-controls.md, 12.2). The events go on unchanged.
+void pressSeen(NSEvent* event) {
+    if(!desktop.window || event.window!=desktop.window || mag_player_input_blocked())return;
+    if(event.type==NSEventTypeKeyDown && (event.isARepeat || (event.modifierFlags & NSEventModifierFlagCommand)))return;
+    mag_controls_note_keyboard_mouse();
+}
+id pressMonitor() {
+    return [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown|NSEventMaskLeftMouseDown|NSEventMaskRightMouseDown|NSEventMaskOtherMouseDown
+                                                 handler:^NSEvent*(NSEvent* event){pressSeen(event);return event;}];
+}
+}
 extern "C" void mag_input_desktop_attach_window(void* window) {
-    mainQueue(^{if(!desktop)desktop=[MAGRawDesktopInput new];if(desktop.window!=(__bridge NSWindow*)window) {
+    mainQueue(^{if(!desktop){desktop=[MAGRawDesktopInput new];desktop.pressMonitor=pressMonitor();}if(desktop.window!=(__bridge NSWindow*)window) {
         desktop.relative=NO;desktop->gate.invalidate();mag_controls_set_window_capture(false,false);desktop.window=(__bridge NSWindow*)window;
     }[desktop refresh];});
 }
