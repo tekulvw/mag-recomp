@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 CHECK = r'''
-#include "ppu/ppu_context.h"
+#include "ppu_context.h"
 #undef NDEBUG
 #include <algorithm>
 #include <cassert>
@@ -111,8 +111,7 @@ class GameCacheDeleteTests(unittest.TestCase):
     def test_a_damaged_pair_is_replaced_once_and_nothing_else_is_deleted(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
-            (tmp / 'ppu').mkdir()
-            (tmp / 'ppu/ppu_context.h').write_text('#pragma once\n#include <cstdint>\nstruct ppu_context { uint64_t gpr[32]; };\n')
+            (tmp / 'ppu_context.h').write_text('#pragma once\n#include <cstdint>\nstruct ppu_context { uint64_t gpr[32]; };\n')
             (tmp / 'check.cpp').write_text(CHECK)
             subprocess.run(['c++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-I' + str(tmp), str(ROOT / 'src/game_cache_delete.cpp'),
                             str(tmp / 'check.cpp'), '-o', str(tmp / 'check')], check=True, timeout=120)
@@ -121,6 +120,8 @@ class GameCacheDeleteTests(unittest.TestCase):
             self.assertEqual(run.returncode, 0, run.stderr[-2000:])
             self.assertIn('[mag-cache] the game found its disk cache damaged and deleted /dev_hdd1/cache/TEST00000/data/cache.dat', run.stderr)
             self.assertNotIn(str(tmp), run.stderr)
+            # A deletion that is not carried out is said once, however often the game asks.
+            self.assertEqual(run.stderr.count('the game deleted /dev_hdd1/cache/TEST00000/data/save.dat; MAG reports success but keeps the file'), 1)
 
     def test_the_handler_comes_before_the_runtime_s(self):
         main = (ROOT / 'src/main.cpp').read_text()

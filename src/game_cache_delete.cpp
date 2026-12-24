@@ -7,14 +7,16 @@
 // so the game found the same broken pair again, without end, behind a black window.
 //
 // This handler deletes those two files and nothing else; every other path keeps the runtime's
-// answer. The game alone decides that a cache is broken. ps3recomp should do this itself; drop this
+// answer, with a log line. The game alone decides that a cache is broken. ps3recomp should do this itself; drop this
 // file once a pinned runtime does.
-#include "ppu/ppu_context.h"
+#include "ppu_context.h"
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <set>
 #include <string>
 
 extern "C" uint8_t* vm_base;
@@ -35,13 +37,21 @@ std::string cache_file(const std::string& guest) {
     if (!root || !*root) root = ppu_vfs_root;
     return root && *root ? std::string(root) + "/" + guest.substr(mount.size()) : "";
 }
+// A deletion the game believes happened: said once per path, for the first 20 paths.
+void ignored(const std::string& guest) {
+    static std::mutex lock;
+    static std::set<std::string> said;
+    std::lock_guard<std::mutex> hold(lock);
+    if (said.size() < 20 && said.insert(guest).second)
+        std::fprintf(stderr, "[mag-cache] the game deleted %s; MAG reports success but keeps the file\n", guest.c_str());
+}
 void unlink_file(ppu_context* ctx) {
     std::string guest;
     for (uint32_t at = uint32_t(ctx->gpr[3]); guest.size() < 1024 && (!ppu_vm_size || at < ppu_vm_size) && vm_base[at]; ++at)
         guest += char(vm_base[at]);
     ctx->gpr[3] = 0;
     const std::string file = cache_file(guest);
-    if (file.empty()) return;
+    if (file.empty()) return ignored(guest);
     if (std::remove(file.c_str()) == 0) {
         std::fprintf(stderr, "[mag-cache] the game found its disk cache damaged and deleted %s; it builds a new one\n", guest.c_str());
     } else if (errno != ENOENT) {
