@@ -40,8 +40,7 @@ directly, and the render lab's two traced 2.12 runs never took it. Both submissi
 
 The call names the job's own list. The game's routine then does what it does everywhere else: it
 polls every 10 µs until the job has finished, and frees the record. When the job is already done,
-nothing waits. How often it is not done yet, and what the wait then costs a frame, has not been
-measured.
+nothing waits. In the lab's plain starts it always was ("Evidence").
 
 - When the job was submitted twice, the routine waits for both and frees both records.
 
@@ -78,6 +77,11 @@ adapter's join observer accepts the job's own list at this call as well as the o
 `MAG_FRAME_END_JOB_WAIT=0` restores the original call. Unset, or any other value, waits. One
 build therefore serves both sides of a comparison.
 
+This is a switch for testers, not a player setting. **The installed game ignores it**: its supervisor starts the game without
+inherited `MAG_` variables, and `tools/boot.py` removes them too. To use it, set the variable and start the engine binary
+`MagRecomp` directly with the engine's ELF, as a lab runner does, along with the variables the supervisor would set
+([ps3recomp-flags.md](ps3recomp-flags.md)). The start does not print the setting; the lines below do, once a job is pending.
+
 The hook counts the frame ends at which the job, by its last submission, was still pending, and the time spent in the call
 for those, whether or not it waits:
 
@@ -93,10 +97,39 @@ session without a pending job, and minutes without one have no line. If the job'
 where the engine has no memory, one line says that pending jobs are not counted; the call still waits. The numbers in the example
 are made up.
 
+Reading the state cannot crash the game. The hook only reads aligned addresses from `0x00010000` to `0x30000000`, and guest memory up to
+`0xE0000000` can be read whether the game has allocated it or not: `src/main.cpp` maps it readable at start on macOS and Linux, and on
+Windows reserves it and commits a page at its first access. Unallocated memory reads as zero, and zeroes only affect the log.
+
 ## Evidence
 
-`tests/test_frame_end_free.py` runs the shipped hook against a manufactured job list and record
-pool in which the SPU is late: the original call freezes in the first frame, the hooked one does
-not and leaves no record behind. It does the same with the job submitted twice. The cause was read from one saved freeze of the 2.12 engine on
-Windows. An A/B run in the game, with the pickup delayed on purpose, is still to be done; no
-v1.0 run has been made.
+**Proven in the game on Windows with retail 2.12, with the race forced open. Forced tests of v1.0 and of Linux are still to come.**
+
+The cause was first read from one saved freeze of the 2.12 engine on Windows. The lab branch `lab/frame-end-free-proof`
+(b47ecdc5) then kept the SPUs away from the first job until the main thread was at this call, and for a set time longer. One
+binary, original and fixed call alternated for the 20 ms hold:
+
+| Call | Hold | Starts that stopped for good |
+| --- | --- | --- |
+| Original | 20 ms | 6 of 6, each at its first open race |
+| Original | 50 µs and 500 µs | 10 of 10 |
+| Fixed | 20 ms | 0 of 6, in 25,870 open races |
+
+- Every one of the 16 stops had one record freed before an SPU took the job up, and the game's `kKickCacheActive` assertion.
+  Two of them went on drawing with the main thread stuck, so this fault does not always show as a still picture.
+- With the fixed call no record was freed early. The call waited as long as the hold (longest 22.09 ms).
+- In one start with a short hold, the job was taken up 3 µs before the original call returned. That did no harm.
+
+Without a hold, 12 more starts with either call had no open race and no freeze, and spent 0.000 ms in the call. They show that
+the change does no harm, not that it helps. Five runs of each in the same mode gave 43.27 (fixed) and 43.51 (original) new
+pictures a second, a difference within the spread of single runs. One whole match with the fixed call ran to its end, back
+to the menu and to the next deploy map: 90,050 frame ends, no stall.
+
+How often the race opens by itself is not known. On Linux, 2 of 66 plain 2.12 starts without the fix froze, one with that
+assertion and one without a message. Neither left a stack, so this fault is likely there but not proven. For v1.0, the call, the
+free routine and the wait loop match 2.12's in the code; that does not show whether the main thread can get there with the
+job still pending.
+
+`tests/test_frame_end_free.py` runs the shipped hook against a manufactured job list and record pool in which the SPU is
+late: the original call freezes in the first frame, the hooked one does not and leaves no record behind. It does the same
+with the job submitted twice.
