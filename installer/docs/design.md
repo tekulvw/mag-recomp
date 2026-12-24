@@ -12,7 +12,7 @@ Output uses a sibling staging directory and exclusive lock. POSIX locking keeps 
 
 ### Player build lock
 
-Building MAG, a Retry build and the move from the earlier layout hold a lock on `.MAG.player-lock`
+Building MAG, a Retry build and an update hold a lock on `.MAG.player-lock`
 beside the MAG folder (`.<name>.player-lock` for another folder name), so that only one installer
 works on an installation location at a time. The specification:
 

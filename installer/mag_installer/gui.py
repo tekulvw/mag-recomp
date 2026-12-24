@@ -906,6 +906,9 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
             options = ({'retail_target': _RETAIL_V212, 'decrypted_dir': decrypted.get().strip() or None,
                         'package_folder': (packages.get().strip() or None) if use_packages.get() else ''}
                        if is_v212() else {})
+            if plan and plan.get('legacy'):
+                from .player_build import legacy_notice
+                if not messagebox.askyesno('Update this MAG?',legacy_notice(plan)+'\n\nStart the update now?',parent=window):return
             if plan:
                 controller.start(source.get().strip(),Path(parent.get()).expanduser(),ux.default_cache(),update=True,
                                  jobs=controller.jobs_request(jobs.get(),jobs_choice['default']),
@@ -951,14 +954,12 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
     def refresh():
         for widget in controls:widget.configure(state='disabled' if controller.busy else 'normal')
         build.configure(state='disabled' if controller.busy or controller.blocked else 'normal')
-        legacy=False
         plan=None
         if not synthetic:
             plan=update_plan() if not controller.busy else None
             if not controller.busy:show_plan(plan)
             build.configure(text=controller.update_label(plan) if plan else
                             ('Retry build' if controller.has_journal(Path(parent.get()).expanduser()) else 'Build MAG'))
-            legacy=not controller.busy and not plan and controller.legacy_install(Path(parent.get()).expanduser())
         if target_picker is not None:
             target_picker.configure(state='disabled' if controller.busy else 'readonly')
             prepare_button.configure(state='disabled' if controller.busy else 'normal')
@@ -971,17 +972,21 @@ def open_window(window, root: Path, synthetic: bool = False, controller=None):
                                            'choose Prepare 2.12 (or your prepared 2.12 folder) first. The update replaces '
                                            'the app and game data together and keeps your saves, settings, logs and the '
                                            'previous version (Go back in MAG\'s settings).'
-                                           if plan and is_v212() and plan.get('retail_target') == _RETAIL_V1 else
+                                           if plan and is_v212() and plan.get('retail_target') == _RETAIL_V1 and not plan.get('legacy') else
                                            f'{output} holds MAG. The update replaces the app and game data together '
                                            'and keeps the previous version, saves, settings and logs.'
-                                           if plan and is_v212() else
+                                           if plan and is_v212() and not plan.get('legacy') else
+                                           f'{output} was built by an earlier installer. {controller.update_label(plan)} builds the new MAG in '
+                                           f'{output}{BUILD_SUFFIX}, copies your saves into it and puts it in {output}: a full build, most of an hour or more. Your settings stay, and '
+                                           f'the earlier MAG is kept whole in {plan["legacy"]}. '
+                                           + ('Choose Prepare 2.12 (or your prepared 2.12 folder) first.' if is_v212() else
+                                              'Leave the game folder and firmware file empty to use the ones from last time.')
+                                           if plan and plan.get('legacy') else
                                            f'{output} holds MAG. {controller.update_label(plan)} builds the new version in {output}{BUILD_SUFFIX}, '
                                            'then replaces only the app: the folder, its paths, your saves, settings and logs stay, and the '
                                            f'previous version is kept in {output}{BUILD_SUFFIX}{os.sep}previous. Leave the game folder and '
                                            'firmware file empty to use the ones from last time.'
-                                           if plan else
-                                           f'{output} was built by an earlier installer. Build MAG moves its build files beside it, to {output}{BUILD_SUFFIX}, without rebuilding.'
-                                           if legacy else f'New output folder: {output}' + ('' if synthetic else f' (build files: {output}{BUILD_SUFFIX})')))
+                                           if plan else f'New output folder: {output}' + ('' if synthetic else f' (build files: {output}{BUILD_SUFFIX})')))
         open_output.configure(state='normal' if output.is_dir() else 'disabled')
         open_logs.configure(state='normal' if controller.logs_folder() and controller.logs_folder().is_dir() else 'disabled')
     def preparation_result(result):

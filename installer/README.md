@@ -492,13 +492,28 @@ files of its own; if the launch log says it was left in place, delete that folde
 zipping.
 
 Installers before this layout kept the build files inside the `MAG` folder, whose app read its game
-files from there. Such a `MAG` folder keeps working as it is. Selecting the same location and
-clicking **Build MAG** moves it to the layout above without rebuilding: its finished launcher and
-engine are packaged again with `MAG/game`, its saves and launch logs stay in `MAG`, and everything
-else becomes `MAG-build`. Files the installer does not know in that folder, or an existing
-`MAG-build`, stop the move with nothing changed. An earlier failed build in the `MAG` folder becomes
-`MAG-build` when you click **Retry build**; its managed tools are then rebuilt, because they record
-their old location.
+files from there (v0.5.6 and earlier). Such a `MAG` folder keeps working as it is. Selecting the
+same location and clicking **Update MAG** builds the new MAG in `MAG-build` from the installer's own
+source, with the game folder and firmware file used last time, and checks it. This is a full build,
+so the wizard says how long it can take and how much space it needs, and asks before it starts. It
+then copies `home/` (saves and game data) into the new MAG, compares every byte, renames the earlier
+`MAG` to `MAG-old` and puts the new one in its place.
+
+`MAG-old` is the earlier MAG as it was, with its own saves, and still starts. Its launch logs are
+only there, and so are the separate saves MAG v0.3 and earlier kept for each launch, in
+`logs/launch-*/gamedata`: which of them you would want is not known, so the installer names them
+instead of copying one. Keep `MAG-old` at least until you have started the new MAG and seen your
+saves in it. Your settings are outside both folders and stay.
+
+A failed or cancelled update leaves the earlier `MAG` in its place. If the computer loses power
+during the renames, run the installer again for the same location: it keeps the new MAG only if it
+is in place and whole, else it puts the earlier one back, with anything played in it since, and
+updates again. The update is refused before the build, with nothing changed, when the folder holds
+files the installer does not know, a save cannot be read, `home` is a link, `MAG-old` exists, or the
+drive cannot rename folders safely (exFAT).
+
+An earlier failed build in the `MAG` folder becomes `MAG-build` when you click **Retry build**; its
+managed tools are then rebuilt, because they record their old location.
 
 The installer downloads pinned Python, CMake and Ninja (plus MinGit on Windows) into `MAG-build`;
 players install neither Python nor a package manager. The operating system vendor owns the
@@ -592,11 +607,9 @@ The build log then says `Building with voice chat (...)`, and `MAG-build/build.j
 Opus project's GitHub release) and builds it once into `MAG-build/managed-tools/prefix-opus`; it
 is linked into the game engine, so nothing more is packaged beside MAG, and the
 [build cache](#build-cache) reuses it in later builds. The game's other generated sources and
-compiled objects are reused as usual; the parts voice chat changes are compiled again. A `MAG`
-folder an earlier installer built with its build files inside it cannot gain voice chat by being
-moved to the new layout: move it aside (keep `home/gamedata`) and build again. Without voice chat
-the Voice rows in MAG Settings say "Not in this build yet". With `MAG_GAME_CONTROLS=0` there is no
-push to talk, so voice chat only plays other players.
+compiled objects are reused as usual; the parts voice chat changes are compiled again. Without
+voice chat the Voice rows in MAG Settings say "Not in this build yet". With `MAG_GAME_CONTROLS=0`
+there is no push to talk, so voice chat only plays other players.
 
 On macOS the first time MAG opens the microphone (when you join a match with voice chat on), macOS
 asks whether MAG may use it. Every MAG.app declares why it would ask, whether or not it was built
