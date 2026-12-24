@@ -17,8 +17,12 @@ struct SettingsWindowOptions {
     // in), and an event to signal whenever controls are saved, so the game applies them at once.
     void* game_window = nullptr;
     void* controls_saved = nullptr;
+    // Windows: the game's process. Once it has ended, however it did, the window closes as soon as
+    // nothing in it is unsaved: left open, it would later save its old values over newer ones.
+    void* game_process = nullptr;
     // Linux: a pipe to the game process, for the display preview ("display ...") and saved
-    // controls ("controls"); -1 before the game (a preview window stands in).
+    // controls ("controls"); -1 before the game (a preview window stands in). The game holds its
+    // other end, so it also says when the game has ended (game_process, above).
     int game_events = -1;
 };
 // Shows the window until the player closes it. Saved: setup chose Play MAG, or (in game) something

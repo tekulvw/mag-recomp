@@ -484,6 +484,13 @@ void changed() {
     refresh_updates();
 }
 
+// Whether closing now would lose something: an edit, a question (it disables the window), a binding
+// capture, a display to confirm or an account link in progress.
+bool unsaved() {
+    return s->pending || s->capture.on || !IsWindowEnabled(s->hwnd) || s->account->linking() || s->form->controls_dirty ||
+           settings_form_general_dirty(*s->form);
+}
+
 // ---- Layout: top to bottom, as the macOS stack views place it (all in points) ----
 void layout_group(int& y, const std::vector<Row>& list, bool advanced_part) {
     const int left = MAG_SETTINGS_MARGIN, width = MAG_SETTINGS_WIDTH - 2 * MAG_SETTINGS_MARGIN;
@@ -1645,6 +1652,11 @@ LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
             else if (s->capture.device == SettingsDevice::Controller) poll_controller();
         }
         if (w == ConfirmTimer && s->pending) tick();
+        if (w == UpdateTimer && s->options.game_process && WaitForSingleObject(HANDLE(s->options.game_process), 0) == WAIT_OBJECT_0 &&
+            !unsaved()) {
+            cancel();  // the game has ended, and its settings window goes too
+            return 0;
+        }
         if (w == UpdateTimer && s->updates) {
             bool fresh = false;
             s->updates->current(&fresh);

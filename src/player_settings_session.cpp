@@ -224,13 +224,14 @@ extern "C" int mag_player_settings_window_command(int argc, char** argv, int* co
         return 0;
     mag::SettingsWindowOptions options;
     options.setup = !std::strcmp(argv[1], MAG_PLAYER_SETTINGS_SETUP_SWITCH);
-    // Optional switches: the game window, the event that tells the game controls were saved, and
-    // why setup opened again (the launcher needs a player name, or the server an account link).
+    // Optional switches: the game window, the event that tells the game controls were saved, the
+    // game's process (whose end closes the window), and why setup opened again (the launcher needs a player name, or the server an account link).
     for (int i = 2; i < argc; ++i) {
         const std::string option = argv[i];
         const auto value = [&](const char* name) { return option.rfind(name, 0) == 0 ? option.substr(std::strlen(name)) : std::string(); };
         if (!value("--game-window=").empty()) options.game_window = reinterpret_cast<void*>(std::strtoull(value("--game-window=").c_str(), nullptr, 16));
         if (!value("--controls-event=").empty()) options.controls_saved = reinterpret_cast<void*>(std::strtoull(value("--controls-event=").c_str(), nullptr, 16));
+        if (!value("--game-process=").empty()) options.game_process = reinterpret_cast<void*>(std::strtoull(value("--game-process=").c_str(), nullptr, 16));
         if (option == "--notice=player-name") options.notice = MAG_SETTINGS_NAME_NEEDED;
         if (option == "--notice=account-link") options.notice = MAG_SETTINGS_LINK_NEEDED;
 #ifndef _WIN32
@@ -280,13 +281,17 @@ extern "C" void mag_player_settings_open(void) {
         std::string arguments = MAG_PLAYER_SETTINGS_SWITCH;
         void* event = nullptr;
 #ifdef _WIN32
-        // The window previews display changes on the game window, and says when it saved controls.
+        // The window previews display changes on the game window, says when it saved controls, and
+        // watches for the end of this process (a real handle to it: the pseudo-handle means the caller).
         SECURITY_ATTRIBUTES inherit{sizeof inherit, nullptr, TRUE};
         event = CreateEventW(&inherit, FALSE, FALSE, nullptr);
-        char handles[96];
-        std::snprintf(handles, sizeof handles, " --game-window=%llx --controls-event=%llx",
+        HANDLE game = nullptr;
+        if (!DuplicateHandle(GetCurrentProcess(), GetCurrentProcess(), GetCurrentProcess(), &game, SYNCHRONIZE, TRUE, 0)) game = nullptr;
+        char handles[128];
+        std::snprintf(handles, sizeof handles, " --game-window=%llx --controls-event=%llx --game-process=%llx",
                       static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(s_game_window.load())),
-                      static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(event)));
+                      static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(event)),
+                      static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(game)));
         arguments += handles;
 #endif
         int events = -1, events_write = -1;
@@ -304,6 +309,7 @@ extern "C" void mag_player_settings_open(void) {
         const int code = run_window_process(self, arguments, event, controls_saved, events, events_write);
 #ifdef _WIN32
         if (event) CloseHandle(event);
+        if (game) CloseHandle(game);
 #endif
         if (code < 0) say("the settings window could not start");
         else if (code == 0) apply_saved_controls();  // also after General: harmless when unchanged
