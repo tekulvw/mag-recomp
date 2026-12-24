@@ -471,9 +471,15 @@ Differences in behaviour, all of them fail-closed toward the native path:
   a movement state is named by its vtable alone. The census (section 4) prints the ids.
 - **No UI routes.** The 2.12 UI keeps its packages in a list and its elements in pointer arrays;
   that layout is not qualified. So 5.4 is only "not paused, and no round results" (next item):
-  gameplay is allowed with no routes, and no HUD element takes host input. 5.5 lists the registered
-  handlers only: the UI handler is known by its vtable and update descriptor, is not listed, and may
-  be registered once at most.
+  gameplay is allowed with no routes, and no HUD element takes gameplay or situational input. 5.5 lists
+  the registered handlers only: the UI handler is known by its vtable and update descriptor, is not
+  listed, and may be registered once at most. A UI element is met when the game updates it instead: at
+  its `HandlerEnter` it is a system route for that update (7.2 step 5), so the system buttons (Escape,
+  Tab, the arrows) reach it and nothing else does. The pause menu depends on it: on foot, in a seat,
+  while downed and on the spawn screens the census shows Start, with the D-pad, watched by such an
+  element (channel 12 under a token of its own). Until this rule Escape reached only the player's own
+  respawn control and the keyboard pad's Return is muted on foot, so 2.12 players without a controller
+  could not open the pause menu, and Escape did not close it.
   In-match menus keep the rules that need no UI reading: a disabled player handler, the spawn
   screens' states (8.2) and a menu holding look (7.2) leave the keyboard pad live.
 - **The round's results.** When the server ends a round, the game leaves its gameplay state (id 7) for
@@ -756,7 +762,8 @@ the UI manager's embedded handler, each of which must have slot zero and be a ba
 embedded handler of every active element in every active UI package (bounds as in 5.4, element not
 above `0xFFFFFFAB`), each of which must be a base route. The UI manager's embedded handler must be
 registered exactly once and carry its expected vtable and descriptor; it is not itself listed. Any
-failure makes the whole result unavailable.
+failure makes the whole result unavailable. An image without UI routes (2.4) lists no element; there a
+handler that is not listed but has the base update descriptor is a system route while the game updates it.
 
 ### 5.6 Neutral look
 
@@ -917,7 +924,8 @@ since last seen, reset system and host caches, clear receipts and cancel the mou
    reset host caches, clear gameplay receipts and cancel the mouse latch. Once per poll, find the
    seat handlers (2.3). When r3 is a seat handler, read the pad record's consumed mask now and again
    at its `HandlerExit`: the channels it consumed in its own update are the seat's for this poll.
-5. With an owner and a valid frame, when r3 is a system route: it becomes the current recognition
+5. With an owner and a valid frame, when r3 is a system route (without UI routes, also any other handler
+   with the base update descriptor, for this update, 5.5): it becomes the current recognition
    handler. When it is the owner's handler: re-resolve it (not the same owner cancels "native input
    owner changed"); adopt it (also as the handler-scope owner when gameplay is eligible); read the
    pad record's consumed mask (unreadable cancels); a look channel counts as consumed only when no
@@ -952,7 +960,8 @@ Returns false (the game recognizes the control itself) unless every step below a
    - System action: the current handler must still be in the system routes, otherwise cancel
      ("native system route changed") and return false.
    - Confirm and Back (menu buttons, 2.3): return false, on every handler and in every context.
-   - Other actions: gameplay must be eligible; the channel contract must still be current (7.4),
+   - Other actions: gameplay must be eligible; without UI routes, a handler that is neither the owner's
+     nor registered returns false (an element, 2.4); the channel contract must still be current (7.4),
      otherwise revoke gameplay and mouse eligibility and return false; on the owner's handler the
      token (after aliases) must equal the action; on another handler it must be a gameplay route
      or a registered handler (2.3), which thus gets what the player's handler takes on that
@@ -987,7 +996,9 @@ Returns false (the game recognizes the control itself) unless every step below a
 5. Read tuning low, high, threshold, epsilon and curve kind. Low must be below high, threshold in
    [0,1], epsilon non-negative; otherwise it is an error.
 6. `preserve` = not remapped, not KBM mode, and a controller is connected; or a menu button taken
-   over on a menu's handler while a menu holds look (step 3), so the pad's own press still counts. With preserve and no
+   over on a menu's handler while a menu holds look (step 3), so the pad's own press still counts; or, in any
+   mode, a system action while the keyboard pad is live (8.2) and no controller is connected, so Return,
+   Space and the pad's arrows keep pressing a control that Escape, Tab or an arrow was used on. With preserve and no
    mouse look, the native contribution is f1 normalised into [0,1] over [low, high] and passed
    through the value curve (2.2); otherwise zero. `native contribution` = preserve and that value
    is above zero. An offer that is down (and no mouse look) makes the value 1. Mouse look makes it 0.
@@ -998,8 +1009,10 @@ Returns false (the game recognizes the control itself) unless every step below a
 8. Read the current tuple (unreadable: return false). The recognition entry for `n` is renewed with
    a fresh control id (at most 1024 entries) when missing or when its handler, token, binding,
    tuning, action (step 4) or last published tuple differ. On renewal:
-   - a system action whose current phase is 6 or 7 and whose value is above zero starts blocked
-     (it must be released first);
+   - a system action whose current phase is 6 or 7 starts blocked (it must be released first) when its
+     current value or the value of step 6 is above zero. The game starts every newly mapped control in
+     phase 7 and gives it nothing while its button is held, so the Escape that opened a menu does not
+     also press the Start control the menu then maps, which would close it again;
    - with preserve and a current phase of 2 to 5, the hold already recognised by the game is
      adopted: the current value (finite, above 0, at most 1), hold time and phase seed the engine
      (`mag_controls_seed_recognizer`), without events.
@@ -1456,8 +1469,9 @@ fallback) obey `mag_input_capture_keyboard_pad_muted()`: owned and not live. Whe
 from being muted, a key or stick direction still held counts only after it has been released once
 (`player_input_keyboard_pad_gate.h`), so a gameplay key held across the change does not press a
 menu button. The arrows reach a menu through both paths with the same meaning. Return and Space
-press Start and Select natively, except on a control the adapter already replaces, which then reads
-only the adapter's bindings unless a controller is connected (7.3 step 6).
+press Start and Select natively, also on a control the adapter already replaces (7.3 step 6), except with
+a controller connected in KBM mode or with controller remapping, where such a control reads the
+adapter's bindings alone.
 
 ### 8.3 Controller sample
 

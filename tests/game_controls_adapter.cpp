@@ -2958,6 +2958,227 @@ void mounted_weapon_controller_mode() {
     h.end_tick();
 }
 
+// The in-match pause menu opens on Start, which its own UI handler watches with the D-pad: a closed menu
+// on foot, in a seat, while downed and on the spawn screens. Retail 2.12's UI elements cannot be listed
+// (no UI routes, 2.4), and its adapter left them native: the player's Escape reached nothing there, and
+// the pad's Return is muted on foot, so a player without a controller could not pause or leave a match.
+uint32_t pause_menu(Memory& m) {
+#if defined(MAG_RETAIL_V212)
+    // An element as the game updates it: the base update, registered with neither manager.
+    const uint32_t menu = 0x100E0000, vtable = 0x100E1000;
+    handler_base(m, menu, vtable, true);
+    m.put32(vtable + UpdateSlot, BaseDescriptor);
+#else
+    uint32_t unused = 0;
+    const uint32_t menu = route_handler(m, unused);
+    m.link(menu + 4, {});
+#endif
+    return menu;
+}
+struct PauseMenu {
+    static constexpr uint32_t PadStart = 0x2E8DE676, PadUp = 0xF1F918C7, PadCross = 0x33E32A99;
+    static constexpr uint32_t Escape = 41, Return = 40;
+    Harness h;
+    uint32_t menu, start, up, confirm, other, seats;
+    uint32_t consumed = 0;  // look channels another menu took first
+    float value = 0;
+    bool taken = false;
+    unsigned downs = 0;  // Down events the menu's Start saw since the last clear
+    explicit PauseMenu(ControlsProfile profile = mag_game_controls_default_profile())
+        : h(profile), menu(pause_menu(h.m)), start(watch(h.m, menu, 1, PadStart, 12)), up(watch(h.m, menu, 2, PadUp, 0)),
+          confirm(watch(h.m, menu, 3, PadCross, 10)), other(watch(h.m, menu, 4, 0x12345678, 8)),
+          seats(watch(h.m, menu, 5, SeatNext, 3)) {}
+    static void key(uint32_t code, bool down) { mag_controls_push_event({{InputSource::Keyboard, code}, down, time_ns()}); }
+    // One tick: the menu's handler, then the player's. `raw` is Start as the pad gives it.
+    std::string tick(double raw = 0) {
+        h.m.put32(Pad + 0x80, 0);
+        h.begin_tick();
+        h.enter_handler(menu);
+        const std::string attached = h.status();
+        taken = h.recognize_record(start, menu, raw);
+        value = taken ? mag_guest_tuple_value(h.tuple_at(start)) : float(raw);
+        downs += taken && (h.cpu.gpr[3] & 0x0002);
+        h.fire(Hook::HandlerExit);
+        h.m.put32(Pad + 0x80, consumed);
+        h.enter_handler();
+        h.end_poll();
+        h.enter_actor();
+        h.end_tick();
+        return attached;
+    }
+    // Escape held for three polls presses Start once.
+    void press(const char* where) {
+        downs = 0;
+        key(Escape, true);
+        for (int i = 0; i < 3; ++i) {
+            tick();
+            require(taken && value == 1.0f, (std::string("Escape did not press the pause menu's Start ") + where).c_str());
+        }
+        key(Escape, false);
+        tick();
+        require(value == 0.0f && downs == 1, (std::string("one Escape press was not one Start press ") + where).c_str());
+        tick();
+        require(value == 0.0f && downs == 1, (std::string("Escape acted again after its release ") + where).c_str());
+    }
+};
+void pause_menu_contexts() {
+    PauseMenu p;
+    auto& m = p.h.m;
+    const auto state = [&](uint32_t vtable, uint8_t id) {
+        m.put32(State, vtable);
+        m.put8(State + 0x10, id);
+    };
+    require(p.tick() == Attached, "first tick did not attach on foot");
+    require(!p.taken, "nothing pressed: Start was not left to the game");
+    p.press("on foot");
+    state(0x100F0000, 14);  // a seat's movement state: no soldier aim
+    require(p.tick() == Attached, "a seat did not attach on foot");
+    p.press("in a seat");
+    state(mag_guest::DownedStateVtable, mag_guest::DownedStateId);
+    require(p.tick() == Attached, "the downed state did not attach on foot");
+    p.press("while downed");
+    for (const auto& [vtable, id] : {std::pair{mag_guest::PreSpawnStateVtable, mag_guest::PreSpawnStateId},
+                                     {mag_guest::AwaitingSpawnStateVtable, mag_guest::AwaitingSpawnStateId}}) {
+        state(vtable, id);
+        require(p.tick() == "native menu buttons attached", "a spawn screen attached on foot");
+        p.press("on a spawn screen");
+    }
+    state(BasicStateVtable, 1);
+    m.put32(Pause + PausedField, 1);
+    require(p.tick() == "native menu buttons attached", "a paused game attached on foot");
+    p.press("in a paused game");
+    m.put32(Pause + PausedField, 0);
+    p.tick();
+    p.press("on foot again");
+
+    // The menu open: it holds look, and Escape closes it as Start does.
+    p.consumed = 0xFu << 20;
+    for (int i = 0; i < 4; ++i) p.tick();
+    require(!mag_input_capture_keyboard_pad_muted(), "the open menu did not get the pad");
+    p.press("in the open menu");
+}
+// On foot the menu's handler gets the system buttons alone: Up is its D-pad, but X, Space and the left
+// button press nothing of a closed menu. 2.12 leaves a situational action there to the game too.
+void pause_menu_other_controls() {
+    PauseMenu p;
+    p.tick();
+    for (uint32_t code : {27u, 44u, 82u, 25u}) p.key(code, true);
+    mag_controls_push_event({{InputSource::Mouse, 0}, true, time_ns()});
+    p.h.begin_tick();
+    p.h.enter_handler(p.menu);
+    const auto before = p.h.tuple_at(p.confirm);
+    require(!p.h.recognize_record(p.confirm, p.menu) && p.h.tuple_at(p.confirm) == before, "a key pressed a closed menu's Confirm");
+#if defined(MAG_RETAIL_V212)
+    const auto other = p.h.tuple_at(p.other);
+    require(!p.h.recognize_record(p.other, p.menu) && p.h.tuple_at(p.other) == other, "the left button pressed a closed menu's R1");
+    require(!p.h.recognize_record(p.seats, p.menu), "V was taken over on a closed menu");
+#endif
+    require(p.h.recognize_record(p.up, p.menu) && mag_guest_tuple_value(p.h.tuple_at(p.up)) == 1.0f, "Up did not press the D-pad");
+    p.h.end_poll();
+    p.h.end_tick();
+}
+// Opening a menu maps its controls afresh while Escape is still held. The game starts such a control in
+// phase 7 and gives it nothing until the button is let go, so one press never opens and closes the menu.
+void pause_menu_no_double_toggle() {
+    PauseMenu p;
+    p.tick();
+    p.downs = 0;
+    p.key(p.Escape, true);
+    p.tick();
+    require(p.downs == 1, "Escape did not open the menu");
+    const auto fresh = mag_guest_neutral_tuple();
+    require(Memory::write(&p.h.m, p.start + 0x0C, fresh.data(), fresh.size()), "fresh control");
+    for (int i = 0; i < 3; ++i) p.tick();
+    require(p.downs == 1 && p.value == 0.0f, "the press that opened the menu closed it again");
+    p.key(p.Escape, false);
+    p.tick();
+    p.tick();
+    p.press("after the menu opened");
+}
+// Rebinding: the chosen key opens the menu and Escape no longer does.
+void pause_menu_rebound() {
+    auto profile = mag_game_controls_default_profile();
+    for (auto& binding : profile.bindings)
+        if (binding.action == Start && binding.control.source == InputSource::Keyboard) binding.control.code = 19;  // P
+    PauseMenu p(profile);
+    p.tick();
+    p.key(p.Escape, true);
+    p.tick();
+    require(p.value == 0.0f, "Escape still pressed Start after rebinding it");
+    p.key(p.Escape, false);
+    p.key(19, true);
+    p.tick();
+    require(p.taken && p.value == 1.0f, "the rebound key did not press Start");
+    p.key(19, false);
+    p.tick();
+    require(p.value == 0.0f, "the rebound key stayed pressed");
+}
+// The keyboard pad's Return is Start in an open menu too, and stays so after Escape was used there,
+// in Automatic and in Keyboard & Mouse mode.
+void pause_menu_keeps_return(InputMode mode) {
+    auto profile = mag_game_controls_default_profile();
+    profile.mode = mode;
+    PauseMenu p(profile);
+    p.consumed = 0xFu << 20;
+    for (int i = 0; i < 4; ++i) p.tick();
+    p.tick(1.0);
+    require(p.value == 1.0f, "Return did not press Start in the open menu");
+    p.tick();
+    p.press("in the open menu");
+    p.downs = 0;
+    for (int i = 0; i < 2; ++i) {
+        p.tick(1.0);
+        require(p.value == 1.0f, "Return stopped pressing Start once Escape had been used");
+    }
+    require(p.downs == 1, "Return was not one press");
+    p.tick();
+    require(p.value == 0.0f, "Return stayed pressed");
+    // Back on foot the pad is muted, and its value is no key of the player's.
+    p.consumed = 0;
+    for (int i = 0; i < 4; ++i) p.tick();
+    require(mag_input_capture_keyboard_pad_muted(), "the pad was not muted on foot");
+}
+// A controller's own Start is the game's in every context, before and after Escape was used.
+void pause_menu_controller() {
+    PauseMenu p;
+    int device = 0;
+    mag_input_capture_controller_open(&device, 0);
+    const auto tick = [&](bool down) {
+        p.h.m.put32(Pad + 0x80, 0);
+        p.h.fire(Hook::OuterEnter);
+        p.h.fire(Hook::PollEnter);
+        ++p.h.polls;
+        mag_input_capture_backend_begin();
+        mag_input_capture_controller_attached(&device, 1);
+        for (unsigned axis = 0; axis < 6; ++axis) mag_input_capture_controller_axis(&device, axis, 0);
+        mag_input_capture_controller_button(&device, 6, down);
+        p.h.fire(Hook::SampleSeal);
+        p.h.enter_handler(p.menu);
+        p.taken = p.h.recognize_record(p.start, p.menu, down ? 1.0 : 0.0);
+        p.value = p.taken ? mag_guest_tuple_value(p.h.tuple_at(p.start)) : down ? 1.0f : 0.0f;
+        p.h.fire(Hook::HandlerExit);
+        p.h.enter_handler();
+        p.h.end_poll();
+        p.h.enter_actor();
+        p.h.end_tick();
+    };
+    for (int i = 0; i < 2; ++i) tick(false);
+    require(!p.taken, "an idle controller's Start was taken over");
+    for (int round = 0; round < 2; ++round) {
+        tick(true);
+        require(p.value == 1.0f, "the controller's Start did not press Start");
+        tick(false);
+        require(p.value == 0.0f, "the controller's Start stayed pressed");
+        p.key(p.Escape, true);
+        tick(false);
+        require(p.taken && p.value == 1.0f, "Escape did not press Start with a controller connected");
+        p.key(p.Escape, false);
+        tick(false);
+        require(p.value == 0.0f, "Escape stayed pressed with a controller connected");
+    }
+    require(mag_controls_assist_allowed(mag_controls_current_policy()), "Escape turned aim assist off");
+}
+
 int main(int argc, char** argv) {
     const std::map<std::string, void (*)()> scenarios = {
         {"owner", owner_resolution}, {"lists", malformed_lists}, {"routes", routes}, {"tick", full_tick},
@@ -2979,7 +3200,11 @@ int main(int argc, char** argv) {
         {"vehicle-driver", vehicle_driver}, {"seat-context", seat_context}, {"gunner-seat", gunner_seat},
         {"gunner-seat-trace", gunner_seat_trace},
         {"weapon-seat-travel", weapon_seat_travel},
-        {"weapon-seat-capture-reset", weapon_seat_capture_reset}};
+        {"weapon-seat-capture-reset", weapon_seat_capture_reset},
+        {"pause-menu", pause_menu_contexts}, {"pause-menu-controls", pause_menu_other_controls},
+        {"pause-menu-once", pause_menu_no_double_toggle}, {"pause-menu-rebound", pause_menu_rebound},
+        {"pause-menu-return", [] { pause_menu_keeps_return(InputMode::Auto); }},
+        {"pause-menu-return-kbm", [] { pause_menu_keeps_return(InputMode::KBM); }}, {"pause-menu-controller", pause_menu_controller}};
     try {
         if (argc != 2 || !scenarios.count(argv[1])) throw std::runtime_error("usage: game_controls_adapter <scenario>");
         scenarios.at(argv[1])();
