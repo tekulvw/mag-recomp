@@ -13,6 +13,7 @@
 #include "memory/vm.h"
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -85,12 +86,14 @@ MagGamePromptSources live_sources() {
     sources.element_button = [](unsigned channel) {
         return mag_input_capture_keyboard_owned() && (mag_input_capture_element_buttons() >> channel & 1);
     };
+    sources.revision = mag::mag_controls_profile_revision;
     return sources;
 }
-bool keyboard_prompts() {
+const MagGamePromptSources& picture_sources() {
     static const MagGamePromptSources sources = live_sources();
-    return mag_game_prompts_keyboard(sources);
+    return sources;
 }
+bool keyboard_prompts() { return mag_game_prompts_keyboard(picture_sources()); }
 bool traced() {
     const char* trace = std::getenv("MAG_GAME_CONTROLS_TRACE");
     return trace && !std::strcmp(trace, "1");
@@ -100,8 +103,7 @@ void start_icons() {
         MagPromptIconSources sources;
         sources.keyboard = keyboard_prompts;
         sources.labels = [](const MagPromptIconIdentity& icon) {
-            static const MagGamePromptSources keys = live_sources();
-            return mag_game_prompts_icon_labels(icon, keys);
+            return mag_game_prompts_icon_labels(icon, picture_sources());
         };
         icons = new MagGamePromptIcons(std::move(sources));
     }
@@ -109,11 +111,20 @@ void start_icons() {
     rsx_draw_engine_set_texture_override(answer_texture, icons);
     icons_on.store(true, std::memory_order_release);
 }
-// Once per host frame: a change of device, menu or key labels makes the renderer ask again.
+// A change of device, menu or key labels makes the renderer ask again. The RSX walker calls this each time it
+// wakes, some fifteen times a picture, so nearly every call has to end at the watch.
 void frame_poll() {
-    if (auto* handler = active_shapes.load(std::memory_order_acquire); handler && handler->refresh() && traced())
+    auto* handler = active_shapes.load(std::memory_order_acquire);
+    const bool pictures = icons_on.load(std::memory_order_acquire);
+    if (!handler && !pictures) return;
+    static MagGamePromptWatch watch;
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    if (!watch.due(mag_game_prompts_inputs(picture_sources()), uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count()))) return;
+    bool busy = false;
+    if (handler && handler->refresh(&busy) && traced())
         std::fprintf(stderr, "[game-prompts] movie button shapes: %s\n", handler->showing_keys() ? "keys" : "the game's");
-    if (!icons_on.load(std::memory_order_acquire) || !icons->refresh()) return;
+    if (busy) watch.retry();
+    if (!pictures || !icons->refresh()) return;
     rsx_draw_engine_set_texture_override(answer_texture, icons);
     if (traced()) std::fprintf(stderr, "[game-prompts] menu icons: %s\n", icons->showing_keys() ? "key caps" : "the game's");
 }
@@ -161,8 +172,7 @@ void start(const char*) {
     MagPromptShapeSources pictures;
     pictures.keyboard = keyboard_prompts;
     pictures.labels = [](const MagPromptShapeIdentity& shape) {
-        static const MagGamePromptSources keys = live_sources();
-        return mag_game_prompts_shape_labels(shape, keys);
+        return mag_game_prompts_shape_labels(shape, picture_sources());
     };
     if (!shapes) shapes = new MagGamePromptShapes(MagGameControlsMemory{nullptr, read, write}, base, std::move(pictures));
     shapes->refresh();

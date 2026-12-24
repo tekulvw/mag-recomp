@@ -339,7 +339,7 @@ MagGamePromptShapes::MagGamePromptShapes(MagGameControlsMemory memory, uint32_t 
 }
 MagGamePromptShapes::~MagGamePromptShapes() = default;
 
-bool MagGamePromptShapes::refresh() {
+bool MagGamePromptShapes::refresh(bool* busy) {
     const bool keys = state_->sources.keyboard && state_->sources.keyboard();
     std::vector<std::optional<MagPromptShapeLabels>> labels(state_->identities.size());
     if (keys && state_->sources.labels) {
@@ -350,8 +350,9 @@ bool MagGamePromptShapes::refresh() {
             labels[i] = same ? labels[i - 1] : state_->sources.labels(now);
         }
     }
-    // Never wait: a drawing thread may itself be waiting for this one to take commands. The next frame asks again.
+    // Never wait: a drawing thread may itself be waiting for this one to take commands. The next call asks again.
     std::unique_lock guard(state_->lock, std::try_to_lock);
+    if (busy) *busy = !guard;
     if (!guard) return false;
     const bool any = std::any_of(labels.begin(), labels.end(), [](const auto& l) { return l.has_value(); });
     if (any == keys_.load(std::memory_order_relaxed) && labels == state_->labels) return false;

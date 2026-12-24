@@ -1780,7 +1780,7 @@ and any host name that cannot be used, takes a fixed short name: `SPACE`, `ENTER
 `M4`, `M5`. In the text the label replaces the placeholder as `(LABEL)`; square brackets would be
 read as another placeholder.
 
-Picture prompts ask for their labels every frame, so a layout key's label is kept per keyboard
+Picture prompts ask for their labels again and again, so a layout key's label is kept per keyboard
 layout and the host is asked once per key and layout: on Windows the layout is the calling thread's
 `GetKeyboardLayout` handle (a `GetKeyNameTextW` call per frame cost the RSX walker thread about 2.4%
 in a 256-bot match), on macOS the generation of the name table, refilled when the layout
@@ -1832,8 +1832,12 @@ place of each of those pictures:
 - The picture: the art of 12.7 (`player_prompt_art.cpp`) at the texture's size, turned into pixels and
   DXT5 blocks by `player_prompt_image.cpp`, its rows bottom-up as the game's are. In a wide picture the
   key is as wide as its name needs and sits in the middle.
-- Switching: once per host frame the prompts re-read the device and the labels (which follow the
-  keyboard pad state, the profile and the controller layout). When the pictures to show change, they
+- Switching: the prompts re-read the device and the labels (which follow the keyboard pad state, the
+  profile and the controller layout) when one of these inputs changed, and every 250 ms for the host's
+  keyboard layout, which not every host reports. The RSX walker thread asks whether to each time it wakes,
+  not once per frame: about 15 times a picture in a 2.12 match on Windows, where reading all labels each
+  time took 22 to 43 us, 0.35 to 0.6 ms a picture. `MagGamePromptWatch` therefore compares the inputs
+  alone. In the session file this work is the walker's "other" share. When the pictures to show change, they
   start a new override generation, and the renderer decodes them again (their guest bytes, or our
   pictures) the next time each is drawn. Guest memory is never written; controller players keep the
   game's pictures, and a button with no key keeps its picture.
@@ -1977,13 +1981,17 @@ that, the key may be cut short and the game does not draw over it. The first fai
 made and the least room the cache had. The 32 KB of scratch, the last 2 KB of it for the handles, are
 just below the text ring of 12.4.
 
-**Switching.** Once per host frame the device and the labels are read again; the next draw uses them.
+**Switching.** The device and the labels are read again when the walker's look at their inputs finds a change
+(12.5, "Switching"); the next draw uses them. A reading that meets a picture being drawn is repeated.
 That step never waits for a picture being drawn. With the prompts off the seam costs a null check, and
 with a controller in use one flag read more.
 
 **Cost.** Measured with the synthetic test's `cost` case (optimised build, Apple silicon, 2.12 table;
 host work only, without the renderer's own copying): a menu frame of 418 shapes with 8 buttons 17 us, a
-HUD frame of 812 shapes with 2 buttons 16 us, 800 shapes with none 8 us, and reading the labels 2 us.
+HUD frame of 812 shapes with 2 buttons 16 us, 800 shapes with none 8 us, and reading the shapes'
+labels once 2 us. `tests/test_game_controls_prompt_watch.py` has the same for the walker's side, with 15
+calls a picture and 45 pictures a second: 45 to 95 us a picture in a match when every call reads all labels
+of 12.5 and 12.7, 1.5 to 3 us with the watch.
 
 **Not reached.** The "R2" and "L2" of the leadership slide are the movie's own static text over a box
 other pictures share, so nothing names them. The spawn bar's left and right alone stay: the movie prints its own "L" and "R" over
