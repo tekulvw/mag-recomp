@@ -260,12 +260,15 @@ int main() {
     CHECK(mag_render_terminal_io_run_v212(MagRenderTerminalBinding{5, 6, nullptr, &slot, nullptr, armed}, stream)
               .detail == MAG_RENDER_TERMINAL_DETAIL_INPUT);
     CHECK(armed_seen == 0);
-    // A cancel refused while the report runs is reported, not retried; the report is pending.
+    // A refused cancel leaves cleanup with the report, including a report
+    // that already finished before the run failed.
     scenario = 11;
-    cancel_status = -4;
-    bool pending = false;
-    CHECK(mag_render_terminal_io_run_v212(watching, stream, &pending).status == MAG_RENDER_TERMINAL_FAILED);
-    CHECK(pending);
+    for (int status : {-4, -3}) {
+        cancel_status = status;
+        bool pending = false;
+        CHECK(mag_render_terminal_io_run_v212(watching, stream, &pending).status == MAG_RENDER_TERMINAL_FAILED);
+        CHECK(pending);
+    }
     cancel_status = 0;
     scenario = 13;
     stream.flags = 0;

@@ -214,6 +214,7 @@ MagRenderMainOutcome MagRenderMainOwner::abandon(uint64_t ticket) noexcept {
 /* The host terminal I/O: a scripted result, and a watch report before or after it. */
 static uint32_t terminal_status = MAG_RENDER_TERMINAL_PUBLISHED;
 static int report_before = 1, report_status = RSX_NATIVE_WATCH_ARRIVED, pending_override = -1;
+static bool report_before_arm = false;
 static MagRenderTerminalBinding last_binding{};
 static MagRenderV212StreamInput last_input{};
 MagRenderV212StreamResult mag_render_terminal_io_run_v212(const MagRenderTerminalBinding& b,
@@ -221,7 +222,8 @@ MagRenderV212StreamResult mag_render_terminal_io_run_v212(const MagRenderTermina
                                                           bool* report_pending) noexcept {
     calls.push_back("terminal");
     last_binding = b; last_input = input;
-    // The watch is armed (cookie 88) before the run can publish, so before any report.
+    // Retirement may happen immediately on registration, before the first PUT.
+    if (report_before_arm) b.watched(b.consume_userdata, nullptr, report_status);
     if (b.armed) b.armed(b.consume_userdata, 88);
     if (report_before) b.watched(b.consume_userdata, nullptr, report_status);
     MagRenderV212StreamResult r{};
@@ -419,9 +421,11 @@ extern "C" uint32_t mag_render_adapter_v212_main_release(uint64_t handle) {
 /* The host bridge's arrival order, at link time: whether the native backend took it, and the
  * runtime's scripted answers to arm and take. */
 static int arrival_active = 0, arrival_arm_status = 0, arrival_take_status = 0;
+static bool report_during_arm = false;
 extern "C" int mag_render_frontend_arrival_active(void) { return arrival_active; }
 extern "C" int mag_render_frontend_arrival_arm(uint64_t cookie) {
     calls.push_back("arrival-arm:" + std::to_string(cookie));
+    if (report_during_arm) report_now(report_status);
     return arrival_arm_status;
 }
 extern "C" int mag_render_frontend_arrival_take(uint64_t cookie) {
@@ -926,6 +930,28 @@ int main(int argc, char** argv) {
         CHECK(occurrences("decline:31") == 5 && !contains("arrival-disarm:88"));
         const auto s = mag_render_main_submission_stats();
         CHECK(s.arrival_armed == 5 && s.arrival_taken == 0 && s.arrival_take_refused == 0 && s.commits == 0);
+    } else if (scenario == "packet-arrival-early") {
+        // Run both interleavings deterministically, enough times to reuse
+        // every slot. A late successful arm must not outlive its watch.
+        arrival_active = 1;
+        report_before = 0;
+        for (unsigned i = 0; i < 12; ++i) {
+            report_before_arm = i % 2 == 0;
+            report_during_arm = !report_before_arm;
+            report_status = report_before_arm ? RSX_NATIVE_WATCH_SKIPPED : RSX_NATIVE_WATCH_VM_RETIRED;
+            build();
+            CHECK(armed_submit());
+        }
+        CHECK(occurrences("arrival-arm:88") == 12 && occurrences("arrival-disarm:88") == 12);
+        CHECK(occurrences("decline:31") == 12 && occurrences("release:77") == 12);
+        CHECK(!contains("arrival-take:88") && !contains("owner-commit:31"));
+        report_before_arm = report_during_arm = false;
+        report_before = 1;
+        report_status = RSX_NATIVE_WATCH_ARRIVED;
+        build();
+        CHECK(armed_submit() && occurrences("owner-commit:31") == 1);
+        const auto s = mag_render_main_submission_stats();
+        CHECK(s.watch_skipped == 6 && s.watch_vm_retired == 6 && s.arrival_disarmed == 12);
     } else if (scenario == "packet-arrival-cancelled") {
         // A run that does not publish cancels its watch: the armed cookie is disarmed and the
         // position abandoned, before the original runs.
@@ -1277,7 +1303,7 @@ class MainSubmission(unittest.TestCase):
         self.run_scenario('packet', 'packet-inherited-mismatch')
 
     def test_the_arrival_order_commits_only_into_a_hold_taken_at_arrival(self):
-        for name in ('packet-arrival-commit', 'packet-arrival-refused', 'packet-arrival-not-arrived',
+        for name in ('packet-arrival-commit', 'packet-arrival-refused', 'packet-arrival-not-arrived', 'packet-arrival-early',
                      'packet-arrival-cancelled'):
             with self.subTest(scenario=name):
                 self.run_scenario('packet', name)

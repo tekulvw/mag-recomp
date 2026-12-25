@@ -328,8 +328,10 @@ struct Slot {
     uint64_t vm{};                   // the VM the position was reserved in
     bool native{};                   // a native worker position; else resolved locally
     // Arrival commit: the position was named in the arrival order (arrival), and its watch's
-    // cookie was armed for arrival (armed, cookie). Written before the watch can report.
+    // cookie was armed for arrival (armed, cookie). A report during arming leaves
+    // the slot to watch_armed. The handshake uses mutex while the watch is live.
     bool arrival{}, armed{};
+    bool arming{}, reported_early{};
     uint64_t cookie{};
 };
 std::array<Slot, 8> slots;
@@ -361,6 +363,7 @@ void release(Slot& slot) noexcept {
     slot.vm = 0;
     slot.native = false;
     slot.arrival = slot.armed = false;
+    slot.arming = slot.reported_early = false;
     slot.cookie = 0;
     slot.state.store(0, std::memory_order_release);
 }
@@ -522,28 +525,37 @@ bool take_arrival(Slot& slot) noexcept {
     count(stats.arrival_taken);
     return true;
 }
-/* The terminal I/O's armed callback, on the PPU thread before the run can publish: a packet
- * position named in the arrival order arms its watch's cookie for arrival. */
-void watch_armed(void* userdata, uint64_t cookie) {
-    auto* slot = static_cast<Slot*>(userdata);
-    if (!slot || !slot->arrival) return;
-    const int status = mag_render_frontend_arrival_arm(cookie);
-    slot->cookie = cookie;
-    slot->armed = status == 0;
-    std::lock_guard lock(mutex);
-    if (status) {
-        count(stats.arrival_arm_refused);
-        stats.last_arrival_status = status;
-    } else
-        count(stats.arrival_armed);
-}
-/* A watch cancelled before it could report: its cookie will never arrive, so disarm it. */
+/* A cancelled or already retired watch has no future arrival to consume its arm. */
 void disarm_arrival(Slot& slot) noexcept {
     if (!slot.armed) return;
     (void)mag_render_frontend_arrival_disarm(slot.cookie);
     slot.armed = false;
     std::lock_guard lock(mutex);
     count(stats.arrival_disarmed);
+}
+/* The watch is live as soon as the runtime registers it. A resync, expiry
+ * or VM retirement can report even before this callback starts. Keep the
+ * slot until the arm finishes, without locking across either host call. */
+void watch_armed(void* userdata, uint64_t cookie) {
+    auto* slot = static_cast<Slot*>(userdata);
+    if (!slot || !slot->arrival) return;
+    const int status = mag_render_frontend_arrival_arm(cookie);
+    slot->cookie = cookie;
+    slot->armed = status == 0;
+    {
+        std::lock_guard lock(mutex);
+        if (status) {
+            count(stats.arrival_arm_refused);
+            stats.last_arrival_status = status;
+        } else
+            count(stats.arrival_armed);
+        slot->arming = false;
+        if (!slot->reported_early) return;
+    }
+    if (claim(*slot)) {
+        disarm_arrival(*slot);
+        decline_position(*slot);
+    }
 }
 #endif
 /* The ring watch's report, on the command consumer. Never waits for the GPU. */
@@ -559,6 +571,14 @@ void watched(void* userdata, const rsx_native_handoff_ring_event*, int32_t statu
         case RSX_NATIVE_WATCH_VM_RETIRED: count(stats.watch_vm_retired); break;
         default: count(stats.watch_other); break;
         }
+#if MAG_MAIN_PACKET
+        if (slot && slot->arming) {
+            // No PUT yet. Leave cleanup to the PPU, even if the runtime's
+            // arrival observer has already finished processing this cookie.
+            slot->reported_early = true;
+            return;
+        }
+#endif
     }
 #if MAG_MAIN_PACKET
     // The boundary is read on every arrival, with or without a packet: it is the
@@ -1076,6 +1096,7 @@ bool own(ppu_context* ctx, uint32_t job, uint32_t user, const uint8_t (&block)[0
 #if MAG_MAIN_PACKET
     // A packet position named in the arrival order arms its watch for arrival.
     slot->arrival = native && mag_render_frontend_arrival_active() != 0;
+    slot->arming = slot->arrival;
     if (slot->arrival) binding.armed = watch_armed;
 #endif
     MagRenderV212StreamInput input{};

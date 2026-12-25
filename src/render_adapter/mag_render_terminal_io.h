@@ -177,8 +177,9 @@ struct MagRenderTerminalBinding {
      * when the words arrived; any other status declines the position). Uses
      * consume_userdata. */
     void (*watched)(void*, const rsx_native_handoff_ring_event*, int32_t status);
-    /* Optional: told the watch's cookie once the runtime armed it, before this
-     * run can publish (so before the watch can report). Uses consume_userdata. */
+    /* Optional: told the watch's cookie before this run can publish. The
+     * consumer can already report a skip, expiry or VM retirement. Both
+     * callbacks share consume_userdata and must coordinate its lifetime. */
     void (*armed)(void*, uint64_t cookie);
 };
 /* Runs one Main terminal through the runtime's guest memory and ring hand-off.
@@ -189,11 +190,9 @@ MagRenderMainTerminalResult mag_render_terminal_io_run(const MagRenderTerminalBi
                                                        const MagRenderMainTerminalInput&) noexcept;
 /* Runs one owned 2.12 stream terminal through the runtime's guest memory and ring
  * watch (binding.watched, not consume). A watch armed by a run that did not
- * publish is cancelled before this returns. Cancelling fails only while its
- * report runs, which needs a put of this run past the header; that report's
- * decision stands (an owned run is never replayed). A published run's watch
- * belongs to the consumer. *report_pending (optional) is set when a watch report
- * is still to come or running: the run published, or the cancel was refused.
+ * publish is cancelled before this returns unless its report is running or
+ * already finished. *report_pending (optional) is set when the report owns
+ * cleanup, including a report made before publication.
  * Declines while the adapter's master switch is off. */
 MagRenderV212StreamResult mag_render_terminal_io_run_v212(const MagRenderTerminalBinding&,
                                                           const MagRenderV212StreamInput&,

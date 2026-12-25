@@ -209,8 +209,8 @@ MagRenderV212StreamResult mag_render_terminal_io_run_v212(const MagRenderTermina
     state.binding = &binding;
     const MagRenderTerminalHost host_table = table(state);
     result = mag_render_adapter_v212_stream_terminal(&input, &host_table);
-    /* Only a published run's watch may report: any other armed watch is
-     * cancelled, so no later put by another writer can make it arrive. */
+    /* Prevent a later writer's put from triggering an unpublished run's
+     * watch. A report may already have retired the watch before any put. */
     bool pending = state.armed != 0;
     if (pending && result.status != MAG_RENDER_TERMINAL_PUBLISHED) {
         pending = cellGcm_native_handoff_cancel(state.armed) != 0;
