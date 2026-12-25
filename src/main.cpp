@@ -278,6 +278,7 @@ static DWORD WINAPI frame_clock(LPVOID)
     fprintf(stderr, "[rsx] %s backend init %s\n", RSX_BACKEND_NAME,
             rsx_ok ? "OK -- window open" : "FAILED");
 
+    const bool repeat_presents = mag_repeat_presents(getenv("MAG_REPEAT_PRESENTS"));
     MagFramePresentState present_state;
     ULONGLONG next_tick = mag_frame_clock_ms();
     ULONGLONG next_snapshot = next_tick + 1000;
@@ -364,7 +365,7 @@ static DWORD WINAPI frame_clock(LPVOID)
              * drain mid-frame and flash a partial one. Before the first flip
              * present at the original idle cadence, so completion wakes cannot
              * create a self-sustaining stream of fallback submissions. */
-            cellGcm_latest_flip_receipt(&receipt);
+            if (repeat_presents || !cellGcm_take_flip_receipt(&receipt)) cellGcm_latest_flip_receipt(&receipt);
             if (present_state.latest_is_unpresented(receipt.flip_count)) {
                 present_receipt(receipt);
             } else if (receipt.flip_count == 0 &&
