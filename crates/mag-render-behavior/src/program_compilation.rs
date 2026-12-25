@@ -240,13 +240,16 @@ pub fn vertex_uniform(
         }
     }
     let mut bytes = Vec::with_capacity(8480);
-    let mut push = |row: [u32; 4]| {
-        row.iter()
-            .for_each(|w| bytes.extend_from_slice(&w.to_le_bytes()))
-    };
-    for row in 0..512 {
-        push(bank.get(row).copied().flatten().unwrap_or([0; 4]));
+    // One fixed prefix, with zeroes for unknown or absent unread rows.
+    bytes.resize(512 * 16, 0);
+    for (dst, src) in bytes.as_chunks_mut::<16>().0.iter_mut().zip(bank) {
+        if let Some(row) = src {
+            dst.copy_from_slice(row.map(u32::to_le_bytes).as_flattened());
+        }
     }
+    let mut push = |row: [u32; 4]| {
+        bytes.extend_from_slice(row.map(u32::to_le_bytes).as_flattened());
+    };
     push(viewport_scale);
     push(viewport_offset);
     if current_attribute_mask != 0 {
@@ -809,6 +812,59 @@ mod tests {
 
     fn known_bank() -> Vec<Option<[u32; 4]>> {
         vec![Some([1; 4]); 512]
+    }
+
+    #[test]
+    fn snapshot_uniform_matches_serial_packet_bytes() {
+        use crate::material_values::VertexBank;
+
+        let mut bank = VertexBank::default();
+        let mut current = [None; 16];
+        let scale = [0x8000_0000, 1, 2, 3];
+        let offset = [0x7fc0_0123, 5, 6, 7];
+        current[15] = Some(offset);
+        for i in (0..512).step_by(7) {
+            bank.write(i, [i, i * 9, 0x7fc0_5678, 0x8000_0000]).unwrap();
+        }
+        let snapshot = bank.snapshot();
+        let serial: Vec<_> = (0..512).map(|i| bank.row(i)).collect();
+        assert_eq!(snapshot, serial);
+        bank.write(0, [42; 4]).unwrap();
+        assert_ne!(snapshot, bank.snapshot());
+        for mask in [0, 1 << 15] {
+            let mut rows: Vec<_> = serial.iter().map(|r| r.unwrap_or_default()).collect();
+            rows.extend([scale, offset]);
+            if mask != 0 {
+                rows.extend([[0; 4]; 15]);
+                rows.push(offset);
+            }
+            let expected: Vec<u8> = rows
+                .into_iter()
+                .flatten()
+                .flat_map(u32::to_le_bytes)
+                .collect();
+            let actual = vertex_uniform(
+                &snapshot,
+                &ConstantReads::Rows(vec![0, 511]),
+                scale,
+                offset,
+                mask,
+                &current,
+            )
+            .unwrap();
+            assert_eq!(actual, expected);
+        }
+        assert_eq!(
+            vertex_uniform(
+                &snapshot,
+                &ConstantReads::Indexed,
+                scale,
+                offset,
+                0,
+                &current
+            ),
+            Err(CompileError::UnknownVertexConstant(1))
+        );
     }
 
     #[test]

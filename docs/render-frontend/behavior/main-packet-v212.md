@@ -39,3 +39,13 @@ must search the full table. View image mismatches may reject a candidate early.
 Compare every sampler field including the exact float bits. No identity survives
 the packet. Reserving the final immutable byte count up front must leave every
 offset, zero gap, payload and independent produced allocation unchanged.
+
+## Per-draw vertex constants
+
+Take a fresh snapshot of all 512 vertex rows, including which are known, at
+each draw. Validate the shader's reads before emission, even on a translation
+hit. An unknown required row declines. In the fixed 8192-byte prefix each
+known row contributes its four little-endian words and every absent row is
+zero. Preserve bit patterns, including signed zero and non-finite values.
+Append the same viewport and conditional current-attribute rows as specified
+in program-compilation.md. No snapshot is cached or shared between draws.

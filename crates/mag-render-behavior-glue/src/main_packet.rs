@@ -1733,7 +1733,7 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
                 Variant::Source,
                 &shader_controls,
                 &EffectiveValues {
-                    vertex_bank: (0..512).map(|r| self.values.bank.row(r)).collect(),
+                    vertex_bank: self.values.bank.snapshot(),
                     viewport_scale: scale,
                     viewport_offset: offset,
                     current: [None; 16],
@@ -2690,7 +2690,7 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
                 Variant::Source,
                 &shader_controls,
                 &EffectiveValues {
-                    vertex_bank: (0..512).map(|r| self.values.bank.row(r)).collect(),
+                    vertex_bank: self.values.bank.snapshot(),
                     viewport_scale: scale,
                     viewport_offset: offset,
                     current: [None; 16],
@@ -3376,7 +3376,7 @@ impl<T: ProgramTranslator> Frame<'_, '_, T> {
                 Variant::Source,
                 &shader_controls,
                 &EffectiveValues {
-                    vertex_bank: (0..512).map(|r| self.values.bank.row(r)).collect(),
+                    vertex_bank: self.values.bank.snapshot(),
                     viewport_scale: scale,
                     viewport_offset: offset,
                     current,

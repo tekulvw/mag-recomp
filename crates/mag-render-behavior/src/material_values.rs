@@ -59,6 +59,11 @@ impl Default for VertexBank {
 }
 
 impl VertexBank {
+    /// Snapshot both known and unknown rows for a single packet draw.
+    pub fn snapshot(&self) -> Vec<Option<[u32; 4]>> {
+        self.rows.clone()
+    }
+
     pub fn row(&self, row: u32) -> Option<[u32; 4]> {
         self.rows.get(row as usize).copied().flatten()
     }
