@@ -319,6 +319,12 @@ code; v1.0 does not have the fault and gets no hook. It is on by default; `MAG_F
 restores the original call. A 2.12 engine lift made before the hook existed still builds, with a CMake warning. See
 [docs/frame-end-job-free.md](docs/frame-end-job-free.md).
 
+### AnimPostProcess list wait
+
+A fresh retail 2.12 engine lift also guards the free after Main resets.
+`MAG_ANIM_POST_LIST_WAIT=0` restores the original call in direct launches.
+See [the wait conditions and lab checks](docs/anim-post-list-wait.md).
+
 ## 7. Run
 
 ```sh
