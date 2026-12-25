@@ -60,6 +60,10 @@ void start(const char*) {
         return;
     }
     rsx_pass_enable(0x480);
+    const char* skip = std::getenv("MAG_WORLD_SKIP");
+    if (skip && *skip && std::strcmp(skip, "0") &&
+        !rsx_pass_ablate(skip, std::getenv("MAG_WORLD_ARM")))
+        std::fprintf(stderr, "[world cost] invalid arm or stale arm file, no skips\n");
     previous = spurs_native_pm_payload_hook();
     spurs_native_pm_set_payload_hook(hook);
 }

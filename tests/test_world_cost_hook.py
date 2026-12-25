@@ -22,5 +22,5 @@ class WorldCostHook(unittest.TestCase):
                             ROOT / 'src/mag_world_cost.cpp', ROOT / 'tests/fixtures/world_cost_fixture.cpp',
                             '-o', binary], check=True)
             for enabled, pm, mode in [('0', '1', 'off'), ('1', '0', 'off'), ('1', '1', 'on')]:
-                env = dict(os.environ, MAG_WORLD_COST=enabled, PS3RECOMP_SPURS_NATIVE_PM=pm)
+                env = dict(os.environ, MAG_WORLD_COST=enabled, MAG_WORLD_SKIP="0", PS3RECOMP_SPURS_NATIVE_PM=pm)
                 subprocess.run([binary, mode], env=env, check=True, timeout=10)

@@ -14,6 +14,7 @@ extern "C" {
 void spurs_native_pm_set_payload_hook(spurs_native_pm_payload_fn h) { payload = h; }
 spurs_native_pm_payload_fn spurs_native_pm_payload_hook() { return payload; }
 int rsx_pass_enabled;
+int rsx_pass_ablate(const char*, const char*) { assert(false); return 0; }
 void rsx_pass_enable(uint32_t label) { assert(label == 0x480); ++rsx_pass_enabled; }
 void rsx_pass_tag(uint32_t release, unsigned pass, unsigned fence) {
     assert(release == 0x8000108C && pass == kind && fence == slot);
