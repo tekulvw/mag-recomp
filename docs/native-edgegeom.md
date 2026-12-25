@@ -219,7 +219,9 @@ clip all requested intervals. Set `MAG_NATIVE_EDGEGEOM_RING_WAIT=50ms` **and**
 
 In play, retail 2.12 on Windows (256-bot Escalation, same build and view, one
 120 s window each) ran at 50.2 new pictures/s with `watch` and 41.0 with
-`legacy`. Neither run refused a ring job.
+`legacy`. On Linux, in a build with the fast memory accessors on, the same
+comparison gave 34.4 and 28.9, and 31.5 with `MAG_NATIVE_EDGEGEOM_RING_WAIT=0`.
+Neither policy refused a ring job.
 
 Repeated label samples alternate between
 two private stack slots. Both pins' `runtime/spu/spu_dma.h` can halt an SPU
