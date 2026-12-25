@@ -311,7 +311,9 @@ bool return_job(ppu_context* ctx, uint32_t job) noexcept {
 
 constexpr const MagRenderMainSubmissionStream& stream = mag_render_main_submission_stream;
 constexpr uint32_t kOwnerDraws = 4096;
-constexpr uint64_t kOwnerBytes = uint64_t(32) << 20;
+// The scene charges imported planes and both storage and uploads for
+// textures, in addition to the draw arena. This is a ceiling, not a request.
+constexpr uint64_t kOwnerBytes = uint64_t(MAG_MAIN_PACKET ? 256 : 32) << 20;
 constexpr unsigned kOwnerAttempts = 8;
 constexpr uint32_t kReceiptPeriodUs = 2000;
 MagRenderMainOwner owner;

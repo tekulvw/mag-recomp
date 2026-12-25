@@ -177,7 +177,13 @@ static int create_status = 0, reserve_status = 0;
 [[maybe_unused]] static int import_reserve_status = 0;
 static unsigned creates = 0;
 MagRenderMainOwner::~MagRenderMainOwner() {}
-MagRenderMainOutcome MagRenderMainOwner::create(uint64_t vm, uint32_t, uint64_t) noexcept {
+MagRenderMainOutcome MagRenderMainOwner::create(uint64_t vm, uint32_t draws, uint64_t bytes) noexcept {
+    CHECK(draws == 4096);
+#ifdef PACKET
+    CHECK(bytes == (uint64_t(256) << 20));
+#else
+    CHECK(bytes == (uint64_t(32) << 20));
+#endif
     ++creates; calls.push_back("create:" + std::to_string(vm));
     if (create_status == -2) return {MagRenderMainStatus::BorrowOwnerFailed, -2};  // the native owner is off
     return {create_status ? MagRenderMainStatus::CreateFailed : MagRenderMainStatus::Ok, create_status};

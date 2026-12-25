@@ -1657,7 +1657,10 @@ distributions"):
   upload's default limits (2,048 entries, 256 MiB, 64 MiB per texture). It is dropped when the
   VM changes, when a preparation panics, and when the session latches
   (`mag_render_adapter_v212_main_reset_textures`). Native residency keys stay off, so every
-  packet carries its images' bytes, charged to the Main owner's packet budget (32 MiB).
+  packet carries its images' bytes. The packet build allows 256 MiB per scene. This
+  experimental ceiling covers geometry, uniforms, imports, texture storage and uploads,
+  subject to the worker's separate copy and scene checks. The empty owner and the held
+  guest copy retain their independent 32 MiB limits.
 - **In the packet** uploaded images are owned images with their texels. They are not imports:
   the reservation and the commit see only the render-target imports and their generations.
 
@@ -1718,3 +1721,19 @@ builder's `Target`; a texture's is the builder's `TextureImageUnavailable` once 
    [behavior/colour-snapshot.md](behavior/colour-snapshot.md), packet ABI5), and the 2.12 window
    runs lighting and fog, fog with its rows from the group-13 bank ("Lighting on 2.12", "Fog on
    2.12"), and the group-15 producers ("Group 15 on 2.12"). Still open: a PC run of items 27–38.
+
+### Main packet admission on Vulkan
+
+The [handoff contract](behavior/main-packet-v212.md) applies only to the retail 2.12
+experiment. The planner now numbers identical programs and pipelines once and packs
+immutable buffer uploads into an aligned arena before checking imports. A packing
+failure reports window 32, packet 30. Distinct table entries still have hard limits.
+
+With Main submission PACKET enabled on Vulkan, CMake selects the adapter link's
+`v212-vulkan` feature and passes its glslang package to the existing compiler build.
+This needs the glslang development package including SPIRV and default resource limits.
+Preparation lowers the unique HLSL stages to SPIR-V and checks reflection before
+reservation. A compiler or interface failure reports window 32, packet 27. The CPU
+compiler cache is bounded to 512 entries and 64 MiB of retained payload. A prepared
+handle does not establish device acceptance. Cold compilation is on the held thread.
+Measure its cost separately from steady state before moving work earlier.
