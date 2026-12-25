@@ -1,4 +1,5 @@
 #import "player_server_overlay.h"
+#include "player_server_lookup.h"
 #import <CommonCrypto/CommonDigest.h>
 #include "player_archive.h"
 #include "sdata_decrypt.h"
@@ -21,13 +22,16 @@ static void requireArchive(BOOL ok,NSString *message){if(!ok)throw ArchiveError(
 static NSString *ipv4(NSString *host) {
     struct in_addr address;
     if(inet_pton(AF_INET,host.UTF8String,&address)==1)return host;
-    struct addrinfo hints={},*result=NULL;hints.ai_family=AF_INET;hints.ai_socktype=SOCK_STREAM;
-    int status=getaddrinfo(host.UTF8String,NULL,&hints,&result);
-    require(status==0&&result,[@"The server hostname could not be resolved to IPv4: " stringByAppendingString:host]);
-    address=((struct sockaddr_in*)result->ai_addr)->sin_addr;char text[INET_ADDRSTRLEN];
-    const char *converted=inet_ntop(AF_INET,&address,text,sizeof text);freeaddrinfo(result);
-    require(converted!=NULL,@"The server address could not be converted to IPv4.");
-    return [NSString stringWithUTF8String:text];
+    const std::string name=host.UTF8String;
+    const std::string found=mag::look_up_server(name,[&]()->std::string{
+        struct addrinfo hints={},*result=NULL;hints.ai_family=AF_INET;hints.ai_socktype=SOCK_STREAM;
+        if(getaddrinfo(name.c_str(),NULL,&hints,&result)!=0||!result)return {};
+        struct in_addr resolved=((struct sockaddr_in*)result->ai_addr)->sin_addr;char text[INET_ADDRSTRLEN];
+        const char *converted=inet_ntop(AF_INET,&resolved,text,sizeof text);freeaddrinfo(result);
+        require(converted!=NULL,@"The server address could not be converted to IPv4.");
+        return text;
+    });
+    return [NSString stringWithUTF8String:found.c_str()];
 }
 static BOOL ordinary(NSString *path) {
     NSDictionary *attributes=[NSFileManager.defaultManager attributesOfItemAtPath:path error:NULL];

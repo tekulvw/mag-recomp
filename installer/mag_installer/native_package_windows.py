@@ -87,7 +87,7 @@ static void fail(const wchar_t *message, const wchar_t *detail) {
         char utf8[8192]; int n = WideCharToMultiByte(CP_UTF8, 0, text, -1, utf8, sizeof utf8, NULL, NULL);
         DWORD written; if (n > 1) WriteFile(file, utf8, (DWORD)(n - 1), &written, NULL); CloseHandle(file);
     }
-    MessageBoxW(NULL, text, L"MAG", MB_OK | MB_ICONERROR);
+    MessageBoxW(NULL, text, L"MAG", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
     ExitProcess(1);
 }
 
@@ -238,7 +238,7 @@ static void titled_notice(const wchar_t *logs, const wchar_t *title, const wchar
         char utf8[4096]; int n = WideCharToMultiByte(CP_UTF8, 0, message, -1, utf8, sizeof utf8 - 1, NULL, NULL);
         DWORD written; if (n > 1) { utf8[n - 1] = '\n'; WriteFile(file, utf8, (DWORD)n, &written, NULL); } CloseHandle(file);
     }
-    if (prompt) MessageBoxW(NULL, message, title, MB_OK | icon);
+    if (prompt) MessageBoxW(NULL, message, title, MB_OK | icon | MB_SETFOREGROUND);
 }
 static void notice(const wchar_t *logs, const wchar_t *message, int prompt, UINT icon) {
     titled_notice(logs, L"MAG account", message, prompt, icon);
