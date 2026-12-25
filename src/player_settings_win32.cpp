@@ -369,8 +369,14 @@ void set_hint(const std::string& text) {
     layout();
 }
 
-// The General fields, to and from the form.
-void read_general() {
+// The General fields, to and from the form. A control that is gone reads as empty, unchecked or no
+// choice, which must never reach the settings file: false then, with the form as it was.
+bool read_general() {
+    for (HWND h : {s->server, s->name, s->tcp, s->udp, s->display, s->output, s->rendering, s->anti_aliasing, s->send_reports,
+                   s->check_updates, s->voice_chat, s->voice_volume})
+        if (!IsChild(s->page, h)) return false;
+    for (HWND h : {s->display, s->output, s->rendering, s->anti_aliasing, s->voice_chat, s->voice_volume})
+        if (SendMessageW(h, CB_GETCURSEL, 0, 0) < 0) return false;
     SettingsForm& f = *s->form;
     f.server = narrow(text_of(s->server));
     f.player_name = narrow(text_of(s->name));
@@ -382,9 +388,10 @@ void read_general() {
     f.anti_aliasing = int(SendMessageW(s->anti_aliasing, CB_GETCURSEL, 0, 0));
     f.send_reports = SendMessageW(s->send_reports, BM_GETCHECK, 0, 0) == BST_CHECKED;
     f.check_updates = SendMessageW(s->check_updates, BM_GETCHECK, 0, 0) == BST_CHECKED;
-    if (const int voice = int(SendMessageW(s->voice_chat, CB_GETCURSEL, 0, 0)); voice >= 0) f.voice_chat = voice;
+    f.voice_chat = int(SendMessageW(s->voice_chat, CB_GETCURSEL, 0, 0));
     // The step shown keeps a saved volume between steps; another step replaces it.
-    if (const int step = int(SendMessageW(s->voice_volume, CB_GETCURSEL, 0, 0)); step >= 0) settings_form_set_voice_volume_step(f, step);
+    settings_form_set_voice_volume_step(f, int(SendMessageW(s->voice_volume, CB_GETCURSEL, 0, 0)));
+    return true;
 }
 bool filling = false;  // EN_CHANGE from filling the fields is not an edit
 void fill_general() {
@@ -474,7 +481,11 @@ void refresh_updates() {
 // After any edit (the macOS panel's changed:): Apply, the status line and the Account row.
 void changed() {
     if (s->pending) return;
-    read_general();
+    if (!read_general()) {
+        EnableWindow(s->apply, false);
+        show_error(MAG_SETTINGS_UNREADABLE);
+        return;
+    }
     const bool dirty = s->debug_page ? false : s->controls_page ? s->form->controls_dirty : settings_form_general_dirty(*s->form);
     EnableWindow(s->apply, dirty);
     EnableWindow(s->output, !s->form->borderless);
@@ -1269,7 +1280,7 @@ void apply() {
         changed();
         return;
     }
-    read_general();
+    if (!read_general()) { show_error(MAG_SETTINGS_UNREADABLE); return; }
     PortableSettings draft;
     if (!settings_form_general_draft(*s->form, draft, error)) { show_error(error); return; }
     if (!settings_form_display_changed(s->form->saved, draft)) { save_general(draft); return; }
@@ -1305,7 +1316,7 @@ void play() {
     s->download.cancel();
     if (s->pending) return;
     if (s->form->recovery) { show_error(MAG_SETTINGS_RECOVERY_PLAY); return; }
-    read_general();
+    if (!read_general()) { show_error(MAG_SETTINGS_UNREADABLE); return; }
     std::string error;
     PortableSettings draft;
     if (!settings_form_general_draft(*s->form, draft, error) || !settings_form_play_ready(draft, error)) { show_error(error); return; }
@@ -1552,6 +1563,8 @@ int scrolled_to(HWND hwnd, WPARAM w, int line) {
 
 LRESULT CALLBACK rows_procedure(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
     switch (message) {
+    case WM_CLOSE:  // the page passes it on to the window
+        return SendMessageW(s->page, message, w, l);
     case WM_COMMAND:
         command(LOWORD(w), HIWORD(w));
         return 0;
@@ -1573,10 +1586,11 @@ LRESULT CALLBACK rows_procedure(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
 }
 
 LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM w, LPARAM l);
-// The page: its controls' notifications go to the window, as they did before it scrolled.
+// The page: its controls' notifications go to the window, as they did before it scrolled. So does the
+// WM_CLOSE a multi-line edit control sends its parent on Escape, which would destroy the page.
 LRESULT CALLBACK page_procedure(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
     switch (message) {
-    case WM_COMMAND: case WM_CTLCOLORSTATIC: case WM_CTLCOLORBTN: case WM_HSCROLL:
+    case WM_COMMAND: case WM_CTLCOLORSTATIC: case WM_CTLCOLORBTN: case WM_HSCROLL: case WM_CLOSE:
         return procedure(s->hwnd, message, w, l);
     case WM_ERASEBKGND: {
         RECT r;
