@@ -6,6 +6,7 @@
 #include "mag_extension.h"
 #include "native_edgegeom_cases.h"
 #include "spu_context.h"
+#include "spu_coherency.h"
 #include "spu_interp.h"
 #include "spurs_native_pm.h"   /* the runtime's, or tests/fixtures/native_pm_stub's */
 
@@ -37,9 +38,23 @@ static thread_local unsigned lose_reservations;
 /* Each worker models its own SPU's disjoint ring, label and command hole.
  * Synchronize the second probes to require both workers to enter the wait. */
 static thread_local unsigned refreshes, free_on_refresh, previous_lsa;
+#ifdef MAG_EDGEGEOM_BENCH
+static thread_local void (*sample_label)(uint32_t);
+static thread_local std::chrono::steady_clock::time_point placed;
+#endif
 thread_local uint64_t mag_edgegeom_test_ns;
 static thread_local std::string scenario;
 static thread_local bool loading;
+static thread_local std::vector<uint64_t> parks;
+void mag_edgegeom_test_park(uint64_t ns, bool pending) {
+    if (scenario == "policy") parks.push_back(pending ? 0 : ns);
+}
+
+static void notify_line(uint32_t ea) {
+    spu_lockline_lock();
+    spu_coh_notify_write(ea);
+    spu_lockline_unlock();
+}
 extern "C" int mag_session_loading() { return loading; }
 static std::latch contenders(4);
 constexpr uint32_t kTable = 0x10000000u;
@@ -83,6 +98,7 @@ static void guest_put32(uint32_t ea, uint32_t v) { for (int i = 0; i < 4; ++i) g
 #pragma clang diagnostic ignored "-Wreturn-type-c-linkage"
 #endif
 extern "C" {
+void spu_ch_wake(spu_context*) { std::abort(); }  // no guest reservation holders
 void spu_wrch(spu_context* c, uint32_t ch, u128 v) {
     const uint32_t x = v._u32[0];
     switch (ch) {
@@ -104,7 +120,18 @@ void spu_wrch(spu_context* c, uint32_t ch, u128 v) {
                 previous_lsa = lsa;
                 if (!scenario.empty()) {
                     const unsigned t = refreshes;
-                    if (t) mag_edgegeom_test_ns += (scenario == "gap" && t == 1 ? 60 : 1) * 1'000'000'000ull;
+                    if (scenario == "policy") {
+                        // Neighbour writes coalesce before park. Move to a new
+                        // label line, then write the old line after removal.
+                        if (t == 1) { notify_line(ea + 16); notify_line(ea); }
+                        if (t == 2) {
+                            guest_put32(kTable + 3 * 128 + 20, ea + 128);
+                            guest_put32(ea + 128, 0xCF000080u);
+                        }
+                        if (t == 4) notify_line(ea - 128);
+                        if (t == 5) notify_line(ea);
+                        if (t) mag_edgegeom_test_ns += 100'000;
+                    } else if (t) mag_edgegeom_test_ns += (scenario == "gap" && t == 1 ? 60 : 1) * 1'000'000'000ull;
                     if ((scenario == "move" || scenario == "back") && t == 29) guest_put32(ea, 0xCF000000u);
                     if (scenario == "back" && t == 58) guest_put32(ea, 0xCF000080u);  // still full
                     const bool suspended = t >= 30 && t < 90;
@@ -115,6 +142,9 @@ void spu_wrch(spu_context* c, uint32_t ch, u128 v) {
                     if ((scenario == "host" || scenario == "host-fit") && t == 30) mag_extension()->stop();
                     if (scenario == "race" && t == 30) contenders.arrive_and_wait();
                 } else if (mag_edgegeom_test_ns && refreshes) mag_edgegeom_test_ns += 1'000'000;
+#ifdef MAG_EDGEGEOM_BENCH
+                if (sample_label) sample_label(ea);
+#endif
                 ++refreshes;
                 if (waiting && refreshes == 2) waiting->arrive_and_wait();
                 if (delay_ms) {
@@ -132,6 +162,9 @@ void spu_wrch(spu_context* c, uint32_t ch, u128 v) {
             if (lose_reservations) { --lose_reservations; c->resv_valid = 0; }
             if (c->resv_valid && c->resv_ea == ea) {
                 for (uint32_t i = 0; i < size; ++i) guest[ea + i] = c->ls[lsa + i];
+#ifdef MAG_EDGEGEOM_BENCH
+                if (sample_label) placed = std::chrono::steady_clock::now();
+#endif
                 c->atomic_stat = 0;
             } else c->atomic_stat = 1;
             c->resv_valid = 0;
@@ -628,7 +661,15 @@ static void clock_wait(const char* mode, unsigned spu = 2) {
     guest_put32(label, 0xCF000080u);
     const auto before = guest;
     free_on_refresh = (scenario == "recover" || scenario == "host-fit") ? 31 : 100;
+    if (scenario == "policy") free_on_refresh = 7;
     const int handled = mag_payload_override(make_context(wind_triangle(), true, spu), kJobEntry);
+    if (scenario == "policy") {
+        CHECK(handled && refreshes == 7);
+        for (auto ns : parks) std::printf("park_ns=%llu\n", (unsigned long long)ns);
+        notify_line(label + 128);  // watch storage has gone out of scope
+        mag_extension()->stop();
+        return;
+    }
     if (scenario == "recover") CHECK(handled && refreshes == 31);  // 29 s still, fits on the next probe
     else {
         if (scenario == "host-fit") guest_put32(label, 0xCF000080u);  // undo the simulated consumer's write
@@ -855,7 +896,14 @@ static void native_pm_entry() {
     CHECK(guest32(0x10000180u + 0x0C) == 0xCF000180u);   /* the ring advanced as in handled_invocation */
 }
 
+#ifdef MAG_EDGEGEOM_BENCH
+#include "native_edgegeom_bench.h"
+#endif
+
 int main(int argc, char** argv) {
+#ifdef MAG_EDGEGEOM_BENCH
+    if (argc == 5 && !std::strcmp(argv[1], "bench")) return benchmark(argv[2], argv[3], argv[4]);
+#endif
     if (argc > 1 && !std::strcmp(argv[1], "disabled")) {
         /* Without MAG_NATIVE_EDGEGEOM=1 nothing registers: the seam stays inert. */
         Case c = triangle_case();

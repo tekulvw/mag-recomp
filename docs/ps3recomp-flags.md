@@ -144,8 +144,11 @@ milliseconds (bare or `ms`) or seconds (`s`), including `50ms`, `300` or `2s`.
 Only `0` requests immediate fallback after a blocked refresh. Invalid values
 select the unlimited default. `SPU_LOCKSTEP` forces the single-refresh policy
 to avoid holding its scheduling token. Comparisons and lockstep also restore
-the 64-loss limit. `MAG_NATIVE_EDGEGEOM_STATS=1` adds per-kind histograms,
-maxima, waits over 34 ms, spare and contention counts and long-wait counters.
+the 64-loss limit. Independently, `MAG_NATIVE_EDGEGEOM_RING_POLICY` selects
+`watch` (default, wake on label writes), `legacy` (four yields then timed sleeps)
+or `poll` (busy polling for diagnosis). `MAG_NATIVE_EDGEGEOM_STATS=1` adds
+per-kind histograms, maxima, total wait time, probes and probes per wait,
+waits over 34 ms, spare and contention counts and long-wait counters.
 `MAG_NATIVE_EDGEGEOM_RING_LOG_LIMIT=N` changes the default cap of 200 events
 per refusal reason and 200 long recoveries. The first spare observation, an
 unexpected configured spare and ongoing waits at 2 s and every 10 s thereafter

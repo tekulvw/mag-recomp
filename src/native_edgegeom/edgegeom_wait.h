@@ -41,6 +41,14 @@ struct RingStall {
     }
 };
 
+enum class RingPolicy { watch, legacy, poll };
+
+inline RingPolicy ring_policy(std::string_view value) {
+    if (value == "legacy") return RingPolicy::legacy;
+    if (value == "poll") return RingPolicy::poll;
+    return RingPolicy::watch;
+}
+
 struct RingWait {
     RingStall stall;
     static constexpr uint64_t unlimited = UINT64_MAX;
@@ -49,9 +57,11 @@ struct RingWait {
     uint64_t next_warning_ns = first_warning_ns;
     static constexpr uint64_t previous_ns = 50'000'000;
     uint64_t start_ns = 0;
-    unsigned yields = 0;
+    uint64_t probes = 0;
+    uint64_t burst_ns = 0;
+    unsigned burst = 0, pauses = 0;
 
-    bool started() const { return yields != 0; }
+    bool started() const { return pauses != 0; }
 
     /* A bare number is milliseconds. Reject partial parses and overflow. */
     static uint64_t budget(std::string_view value) {
@@ -75,20 +85,31 @@ struct RingWait {
         return true;
     }
 
-    /* Zero requests a yield. Once the deadline passes, do not back off again. */
-    bool next_pause(uint64_t now_ns, uint64_t& pause_ns, uint64_t budget_ns = unlimited) {
+    /* Zero means a legacy yield or an immediate poll. Keep the first four
+     * backoffs separate from the count of actual reservation retries. */
+    bool next_pause(uint64_t now_ns, uint64_t& pause_ns, uint64_t budget_ns = unlimited,
+                    RingPolicy mode = RingPolicy::legacy) {
         if (!started()) start_ns = now_ns;
         const uint64_t elapsed = now_ns - start_ns;
         if (elapsed >= budget_ns) return false;
-        if (yields < 4) {
-            ++yields;
-            pause_ns = 0;
-        } else {
-            /* Probe promptly for brief stalls, then limit repeated label DMAs. */
-            const uint64_t interval = elapsed < 1'000'000 ? 50'000 :
-                                      elapsed < previous_ns ? 250'000 : 1'000'000;
-            pause_ns = std::min(interval, budget_ns - elapsed);
+        if (pauses < 5) ++pauses;
+        uint64_t interval = 0;
+        if (mode == RingPolicy::watch) interval = 1'000'000;  // missed notification fallback
+        if (mode == RingPolicy::legacy && pauses > 4)
+            interval = elapsed < 1'000'000 ? 50'000 : elapsed < previous_ns ? 250'000 : 1'000'000;
+        pause_ns = std::min(interval, budget_ns - elapsed);
+        return true;
+    }
+
+    /* A line is shared. Bound repeated false wakes even if another label
+     * is written continuously. After eight fast probes take one timed nap. */
+    bool noisy(uint64_t now) {
+        if (!burst || now - burst_ns >= 100'000) {
+            burst = 0;
+            burst_ns = now;
         }
+        if (++burst <= 8) return false;
+        burst = 0;
         return true;
     }
 };
@@ -115,11 +136,13 @@ struct RingWaitTimes {
     static constexpr uint64_t edges_us[] = {100, 1000, 4000, 8000, 16000, 34000, 50000};
     static constexpr unsigned bin_count = sizeof(edges_us) / sizeof(edges_us[0]) + 1;
     std::atomic<uint64_t> bins[bin_count]{};
-    std::atomic<uint64_t> max_us{0};
+    std::atomic<uint64_t> max_us{0}, total_ns{0}, probes{0};
     std::atomic<uint64_t> over_34ms{0};
 
     static bool long_wait(uint64_t ns) { return ns > 34'000'000; }
-    void add(uint64_t ns) {
+    void add(uint64_t ns, uint64_t retries) {
+        total_ns.fetch_add(ns, std::memory_order_relaxed);
+        probes.fetch_add(retries, std::memory_order_relaxed);
         if (long_wait(ns)) over_34ms.fetch_add(1, std::memory_order_relaxed);
         const uint64_t us = ns / 1000;
         unsigned bin = 0;
