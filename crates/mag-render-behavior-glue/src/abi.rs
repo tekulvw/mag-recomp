@@ -465,6 +465,7 @@ impl SceneBuilder {
 
 /// The ABI records of one packet, borrowed from a [`SceneBuilder`].
 pub struct PacketView<'a> {
+    _spirv: Vec<Vec<u32>>,
     _programs_buffers: Vec<Vec<BindingLayout>>,
     _programs_textures: Vec<Vec<TextureSlot>>,
     _programs_samplers: Vec<Vec<SamplerSlot>>,
@@ -547,6 +548,9 @@ impl<'a> PacketView<'a> {
                     .collect()
             })
             .collect();
+        // The native ABI copies SPIR-V through a u32 pointer. A byte vector
+        // only guarantees byte alignment. Do not truncate a partial word.
+        let mut spirv = Vec::new();
         let programs: Vec<Program> = b
             .programs
             .iter()
@@ -555,12 +559,21 @@ impl<'a> PacketView<'a> {
                 stage: p.stage,
                 reserved: p.flags,
                 shader: ShaderStage {
-                    source: p.source.as_ptr().cast::<c_void>(),
-                    source_length: if p.language == LANGUAGE_SPIRV {
-                        (p.source.len() / 4) as u64 * 4
+                    source: if p.language != LANGUAGE_SPIRV {
+                        p.source.as_ptr().cast::<c_void>()
+                    } else if !p.source.len().is_multiple_of(4) {
+                        std::ptr::null()
                     } else {
-                        p.source.len() as u64
+                        let words: Vec<u32> = p
+                            .source
+                            .chunks_exact(4)
+                            .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
+                            .collect();
+                        let ptr = words.as_ptr();
+                        spirv.push(words);
+                        ptr.cast()
                     },
+                    source_length: p.source.len() as u64,
                     entry: p.entry.as_ptr().cast(),
                     entry_length: p.entry.len() as u32,
                     language: p.language,
@@ -815,6 +828,7 @@ impl<'a> PacketView<'a> {
             reserved: 0,
         };
         Self {
+            _spirv: spirv,
             _programs_buffers: programs_buffers,
             _programs_textures: programs_textures,
             _programs_samplers: programs_samplers,

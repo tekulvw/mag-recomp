@@ -1050,3 +1050,26 @@ fn gpu_group_zero_dispatch_round_trips_through_the_validator() {
         assert_eq!(validate(&other), Ok(()), "language {language}");
     }
 }
+
+#[test]
+fn spirv_is_borrowed_as_whole_aligned_words() {
+    let mut builder = SceneBuilder::new(SOURCE);
+    add_compiled(&mut builder, texture_fragment(), true);
+    builder.programs[0].language = LANGUAGE_SPIRV;
+    builder.programs[0].source = 0x0723_0203u32.to_le_bytes().to_vec();
+    {
+        let view = builder.view();
+        // SAFETY: the view owns the live program table and its word storage.
+        let shader = unsafe { &(*view.desc().base.base.programs).shader };
+        let words = shader.source.cast::<u32>();
+        assert!(words.is_aligned());
+        assert_eq!(shader.source_length, 4);
+        assert_eq!(unsafe { words.read() }, 0x0723_0203);
+    }
+    builder.programs[0].source.push(0);
+    let view = builder.view();
+    // SAFETY: as above. A partial word cannot expose a shorter, valid shader.
+    let shader = unsafe { &(*view.desc().base.base.programs).shader };
+    assert_eq!(shader.source_length, 5);
+    assert!(shader.source.is_null());
+}
