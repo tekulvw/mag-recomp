@@ -65,6 +65,27 @@ mod tests {
         unsafe { std::mem::zeroed() }
     }
     #[test]
+    fn refused_bound_reservation_releases_imports_before_retry() {
+        let device = RefCell::new(true);
+        let attempt = |status| {
+            reserve_bound(
+                &mut *device.borrow_mut(),
+                |bound| {
+                    assert!(*bound);
+                    status
+                },
+                |bound| {
+                    *bound = false;
+                    Ok(())
+                },
+            )
+        };
+        assert_eq!(attempt(Err(-4)), Err(-4));
+        assert!(!device.replace(true));
+        assert_eq!(attempt(Ok((2, 3))), Ok((2, 3)));
+        assert!(*device.borrow());
+    }
+    #[test]
     fn independent_packet_v2_layout_matches() {
         checked_v2_layout().unwrap();
     }
@@ -3821,6 +3842,18 @@ pub(crate) fn reserve_position_imported(
 ) -> (i32, Receipt) {
     reserve_position_with(id, Some((bindings, requirements)))
 }
+// Keep one mutable device borrow through reservation and rollback. A refused
+// reservation must leave no bindings behind for the next attempt.
+fn reserve_bound<D>(
+    device: &mut D,
+    reserve: impl FnOnce(&mut D) -> Result<(u64, u64), i32>,
+    release: impl FnOnce(&mut D) -> Result<(), i32>,
+) -> Result<(u64, u64), i32> {
+    reserve(device).inspect_err(|_| {
+        let _ = release(device);
+    })
+}
+
 fn reserve_position_with(
     id: u64,
     imports: Option<(&[raw::ImageBinding], &[raw::ImageRequirement])>,
@@ -3864,7 +3897,11 @@ fn reserve_position_with(
                             .borrow_mut()
                             .bind_imports(bindings, requirements)
                     }?;
-                    match s.backend.device().0.borrow_mut().reserve_submission() {
+                    match reserve_bound(
+                        &mut *s.backend.device().0.borrow_mut(),
+                        SceneDevice::reserve_submission,
+                        SceneDevice::release_imports,
+                    ) {
                         Ok(v) => v,
                         Err(e) => {
                             note_refusal(
@@ -3872,7 +3909,6 @@ fn reserve_position_with(
                                 e,
                                 format_args!("pending={} ready={}", s.pending.len(), s.ready.len()),
                             );
-                            let _ = s.backend.device().0.borrow_mut().release_imports();
                             return Err(e);
                         }
                     }
