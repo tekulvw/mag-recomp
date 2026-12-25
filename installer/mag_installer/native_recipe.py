@@ -315,7 +315,7 @@ REQUIRED_SOURCE_FILES = (
     'tools/spu_programs_lift.py', 'tools/provenance.py',
     'tools/wws_job_lift.py', 'tools/verified_spu_jobs.py', 'tools/payload_override_hooks.py',
     'tools/movie_picture_hooks.py', 'tools/graphics_trace_hooks.py', 'tools/frame_end_free_hooks.py',
-    'tools/installer_ppu_splice.py', 'tools/ppu_function_splice.py',
+    'tools/anim_post_list_wait_hooks.py', 'tools/installer_ppu_splice.py', 'tools/ppu_function_splice.py',
     'profiles/retail-v1.0-ppu-jumptable-splice.json', 'profiles/retail-v1.0-ppu-ctr64-splice.json',
     'profiles/framework.json', 'profiles/retail-v1.0-spu.json',
     'profiles/retail-v1.0-engine-spu.json', 'profiles/retail-v1.0-firmware.json',
