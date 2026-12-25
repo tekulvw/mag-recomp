@@ -124,17 +124,23 @@ Native geometry waits for ring space by default on both targets. In the
 films of the same view showed 27 cyan leaf flashes with immediate fallback and zero
 with the initial 8 ms / 128-retry wait. Wind refusals during filming fell from 992 to 14.
 In Windows retail 2.12 play, first-time shader and pipeline builds of about 70–150 ms
-outlasted the subsequent 50 ms limit. The shim now retains prepared geometry and
-retries placement for up to two seconds, interruptible by host stop. This longer
-limit still needs in-game validation. `MAG_NATIVE_EDGEGEOM_RING_WAIT=50ms` restores
-the prior limit. `MAG_NATIVE_EDGEGEOM_RING_WAIT=0` restores fallback after one
-blocked refresh. `SPU_LOCKSTEP` also suppresses waiting to avoid retaining its
-scheduling token. `MAG_NATIVE_EDGEGEOM_STATS=1` adds per-kind wait histograms,
-maxima, counts over 34 ms and timed events with ring, hole, view and observed
-label movement. The child cannot reliably name the pass.
-`MAG_NATIVE_EDGEGEOM_RING_LOG_LIMIT=N` adjusts the default cap of 200 per
-refusal reason and 200 long recoveries without changing totals. These MAG settings
-are read by the shim.
+outlasted the subsequent 50 ms limit. Both builds leave the shared spare empty
+at setup. With no spare the original waits on the same worker and ring. The
+default now keeps the native result and retries placement indefinitely until
+space appears or host stop interrupts it. Confirm the spare stays empty in play.
+An oversized draw with no spare space completes with an empty command hole.
+
+For comparison, set `MAG_NATIVE_EDGEGEOM_RING_WAIT` to positive integer
+milliseconds (bare or `ms`) or seconds (`s`), including `50ms`, `300` or `2s`.
+Only `0` requests immediate fallback after a blocked refresh. Invalid values
+select the unlimited default. `SPU_LOCKSTEP` forces the single-refresh policy
+to avoid holding its scheduling token. Comparisons and lockstep also restore
+the 64-loss limit. `MAG_NATIVE_EDGEGEOM_STATS=1` adds per-kind histograms,
+maxima, waits over 34 ms, spare and contention counts and long-wait counters.
+`MAG_NATIVE_EDGEGEOM_RING_LOG_LIMIT=N` changes the default cap of 200 events
+per refusal reason and 200 long recoveries. The first spare observation, an
+unexpected configured spare and ongoing waits at 2 s and every 10 s thereafter
+are visible even with stats or capped event logs disabled.
 
 ### macOS retail 2.12 A/B
 

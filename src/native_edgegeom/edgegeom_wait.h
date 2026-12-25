@@ -5,19 +5,46 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <charconv>
+#include <string_view>
 
 namespace mag_edgegeom {
 
 struct RingWait {
-    static constexpr uint64_t default_ns = 2'000'000'000;
+    static constexpr uint64_t unlimited = UINT64_MAX;
+    static constexpr uint64_t first_warning_ns = 2'000'000'000;
+    static constexpr uint64_t repeat_ns = 10'000'000'000;
+    uint64_t next_warning_ns = first_warning_ns;
     static constexpr uint64_t previous_ns = 50'000'000;
     uint64_t start_ns = 0;
     unsigned yields = 0;
 
     bool started() const { return yields != 0; }
 
+    /* A bare number is milliseconds. Reject partial parses and overflow. */
+    static uint64_t budget(std::string_view value) {
+        if (value == "0") return 0;
+        uint64_t scale = 1'000'000;
+        if (value.ends_with("ms")) value.remove_suffix(2);
+        else if (value.ends_with("s")) { value.remove_suffix(1); scale *= 1000; }
+        if (value.empty()) return unlimited;
+        uint64_t n = 0;
+        const char* end = value.data() + value.size();
+        const auto parsed = std::from_chars(value.data(), end, n);
+        return parsed.ec == std::errc{} && parsed.ptr == end && n && n <= unlimited / scale
+            ? n * scale : unlimited;
+    }
+
+    bool warning_due(uint64_t now_ns) {
+        const uint64_t elapsed = now_ns - start_ns;
+        if (!started() || elapsed < next_warning_ns) return false;
+        /* After suspension report once and resume the original cadence. */
+        next_warning_ns += (1 + (elapsed - next_warning_ns) / repeat_ns) * repeat_ns;
+        return true;
+    }
+
     /* Zero requests a yield. Once the deadline passes, do not back off again. */
-    bool next_pause(uint64_t now_ns, uint64_t& pause_ns, uint64_t budget_ns = default_ns) {
+    bool next_pause(uint64_t now_ns, uint64_t& pause_ns, uint64_t budget_ns = unlimited) {
         if (!started()) start_ns = now_ns;
         const uint64_t elapsed = now_ns - start_ns;
         if (elapsed >= budget_ns) return false;
