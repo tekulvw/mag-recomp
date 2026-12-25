@@ -1067,16 +1067,21 @@ pub fn build_v212_main<T: ProgramTranslator>(
                 }
             }
         })?;
+        let builder =
+            crate::v212_packet_pack::pack(packet.builder).map_err(|error| V212MainDecline {
+                packet: Some(MainDeclineReason::Packet),
+                ..V212MainDecline::new(D::Packet, format!("Main packet packing: {error:?}"))
+            })?;
         let (imports, generations): (Vec<PacketImport>, Vec<u64>) = targets
-            .imports(&packet.builder)
+            .imports(&builder)
             .map_err(|detail| V212MainDecline::new(D::Imports, detail))?
             .into_iter()
             .unzip();
-        check_imports(&packet.builder, &imports)?;
+        check_imports(&builder, &imports)?;
         Ok(V212MainPacket {
             draws: packet.stats.draws,
             omitted: packet.omitted,
-            builder: packet.builder,
+            builder,
             imports,
             generations,
             items: cohort.cohort.items().len(),

@@ -37,7 +37,7 @@ pub struct Program {
     pub reserved1: u32,
 }
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StencilFace {
     pub compare: u32,
     pub fail: u32,

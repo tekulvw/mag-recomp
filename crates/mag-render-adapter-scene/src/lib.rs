@@ -66,6 +66,7 @@ pub mod v212_depth_reports;
 pub mod v212_main_ffi;
 pub mod v212_main_targets;
 pub mod v212_main_window;
+pub mod v212_packet_pack;
 #[allow(unsafe_code)] // Synchronous host callback table; nothing retained after the call.
 pub mod v212_stream_ffi;
 pub mod v212_stream_terminal;

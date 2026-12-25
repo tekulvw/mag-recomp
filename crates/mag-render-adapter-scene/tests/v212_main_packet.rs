@@ -2014,3 +2014,145 @@ fn texture_declines_are_listed_by_name_and_the_reset_drops_the_cache() {
     assert_eq!(mag_render_adapter_v212_main_reset_textures(), 0);
     assert_eq!(stats().entries, 0);
 }
+
+// --- Full-size transport ---------------------------------------------------------------------
+
+fn unpacked_training() -> SceneBuilder {
+    let mut guest = build_guest();
+    training(&mut guest);
+    plan_cleared(&guest, &mut resolve, Clear::Nothing)
+        .0
+        .unwrap()
+        .builder
+}
+
+#[test]
+fn two_thousand_main_draws_fit_the_abi_without_losing_state_or_data() {
+    use mag_render_adapter_scene::v212_packet_pack::pack;
+    use mag_render_behavior_glue::abi::OwnedBuffer;
+
+    let mut scene = unpacked_training();
+    let template = scene.passes[1].draws[0].clone();
+    let original = scene.pipelines[template.pipeline as usize].clone();
+    // Reproduce the planner's append-per-partition output, including distinct
+    // uniform data. Keep the original lighting, fog and depth-colour steps.
+    for partition in 1..2000u64 {
+        let mut draw = template.clone();
+        draw.source_partition = partition;
+        let mut pipeline = original.clone();
+        let record = &mut pipeline.record;
+        record.vertex = scene.add_program(scene.programs[record.vertex as usize].clone());
+        record.fragment = scene.add_program(scene.programs[record.fragment as usize].clone());
+        record.state.blend_constant[0] = if partition % 2 == 0 { 0.0 } else { -0.0 };
+        draw.pipeline = scene.add_pipeline(pipeline);
+        for id in [&mut draw.vertices.0, &mut draw.indices.0] {
+            *id = scene.add_buffer(scene.buffers[*id as usize].clone());
+        }
+        for (_, _, id, _, _) in &mut draw.buffers {
+            let OwnedBuffer::Bytes(mut bytes) = scene.buffers[*id as usize].clone() else {
+                panic!()
+            };
+            bytes[..8].copy_from_slice(&partition.to_le_bytes());
+            *id = scene.add_buffer(OwnedBuffer::Bytes(bytes));
+        }
+        scene.passes[1].draws.push(draw);
+    }
+    assert!(scene.programs.len() > 1024 && scene.buffers.len() > 4096);
+    assert!(validate_v5(&scene).is_err());
+    let packed = pack(scene).unwrap();
+    assert!(packed.programs.len() <= 6);
+    assert!(packed.pipelines.len() <= 5);
+    assert_eq!(packed.depth_colour.len(), 3);
+    assert_eq!(packed.passes[1].draws.len(), 2000);
+    let [OwnedBuffer::Bytes(arena)] = packed.buffers.as_slice() else {
+        panic!()
+    };
+    for (n, draw) in packed.passes[1].draws.iter().enumerate().skip(1) {
+        assert_eq!(draw.source_item, template.source_item);
+        assert_eq!(draw.source_partition, n as u64);
+        let sign = packed.pipelines[draw.pipeline as usize]
+            .record
+            .state
+            .blend_constant[0];
+        assert_eq!(sign.to_bits(), ((n % 2) as u32) << 31);
+        for &(_, _, id, offset, _) in &draw.buffers {
+            assert_eq!((id, offset % 256), (0, 0));
+            assert_eq!(&arena[offset as usize..][..8], &(n as u64).to_le_bytes());
+        }
+    }
+    assert_eq!(validate_v5(&packed), Ok(()));
+}
+
+#[test]
+fn packing_rejects_dangling_references_and_cross_buffer_reads() {
+    use mag_render_adapter_scene::v212_packet_pack::{PackError, pack};
+    let scene = unpacked_training();
+    let mut bad = scene.clone();
+    bad.pipelines[0].record.vertex = 999;
+    assert_eq!(pack(bad).err(), Some(PackError::Program(999)));
+    let mut bad = scene.clone();
+    bad.passes[1].draws[0].pipeline = 999;
+    assert_eq!(pack(bad).err(), Some(PackError::Pipeline(999)));
+    let mut bad = scene.clone();
+    bad.passes[1].draws[0].buffers[0].2 = 999;
+    assert_eq!(pack(bad).err(), Some(PackError::Buffer(999)));
+    let mut bad = scene.clone();
+    let (_, _, id, offset, length) = &mut bad.passes[1].draws[0].buffers[0];
+    *offset = 16;
+    *length -= 16;
+    let expected = PackError::Alignment(*id);
+    assert_eq!(pack(bad).err(), Some(expected));
+    let mut excess = scene.clone();
+    for n in 0..1025u32 {
+        let mut distinct = scene.programs[0].clone();
+        distinct.source = n.to_le_bytes().to_vec();
+        excess.add_program(distinct);
+    }
+    assert_eq!(pack(excess).err(), Some(PackError::Capacity("programs")));
+    for offset in [4, u64::MAX] {
+        let mut bad = scene.clone();
+        let (id, _, length) = bad.passes[1].draws[0].indices;
+        bad.passes[1].draws[0].indices = (id, offset, length);
+        assert_eq!(pack(bad).err(), Some(PackError::Range(id)));
+    }
+}
+
+#[test]
+fn packing_preserves_generated_buffers_and_exact_program_interfaces() {
+    use mag_render_adapter_scene::v212_packet_pack::pack;
+    use mag_render_behavior_glue::abi::{OwnedBuffer, OwnedDispatch};
+
+    let mut scene = unpacked_training();
+    let mut compute = scene.programs[0].clone();
+    compute.stage = 2;
+    let first = scene.add_program(compute.clone());
+    let same = scene.add_program(compute.clone());
+    compute.buffers[0].minimum_bytes += 16;
+    let distinct = scene.add_program(compute);
+    let a = scene.add_buffer(OwnedBuffer::Produced(64));
+    let input = scene.add_buffer(OwnedBuffer::Bytes(vec![42; 512]));
+    let b = scene.add_buffer(OwnedBuffer::Produced(64));
+    for (program, id, offset) in [(first, input, 256), (same, a, 0), (distinct, b, 0)] {
+        scene.add_dispatch(OwnedDispatch {
+            program,
+            bindings: vec![(0, id, offset, 64)],
+            groups: [1; 3],
+        });
+    }
+    let packed = pack(scene).unwrap();
+    let dispatches = &packed.dispatches;
+    assert_eq!(dispatches[0].program, dispatches[1].program);
+    assert_ne!(dispatches[1].program, dispatches[2].program);
+    let (_, id, offset, _) = dispatches[0].bindings[0];
+    let OwnedBuffer::Bytes(arena) = &packed.buffers[id as usize] else {
+        panic!()
+    };
+    assert_eq!(offset % 256, 0);
+    assert_eq!(&arena[offset as usize..], &[42; 256]);
+    assert_ne!(dispatches[1].bindings[0].1, dispatches[2].bindings[0].1);
+    for dispatch in &dispatches[1..] {
+        let (_, id, offset, length) = dispatch.bindings[0];
+        assert_eq!((offset, length), (0, 64));
+        assert_eq!(packed.buffers[id as usize], OwnedBuffer::Produced(64));
+    }
+}

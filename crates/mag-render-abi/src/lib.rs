@@ -29,7 +29,7 @@ pub struct BindingLayout {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct VertexAttribute {
     pub location: u32,
     pub format: u32,
@@ -38,7 +38,7 @@ pub struct VertexAttribute {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TextureLayout {
     pub stage: u32,
     pub texture_slot: u32,

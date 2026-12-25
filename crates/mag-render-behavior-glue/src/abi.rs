@@ -36,7 +36,7 @@ pub const BUFFER_BYTES: u32 = 0;
 pub const BUFFER_PRODUCED: u32 = 1;
 
 /// An owned program.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct OwnedProgram {
     /// 0 vertex, 1 fragment, 2 compute.
     pub stage: u32,
@@ -53,7 +53,7 @@ pub struct OwnedProgram {
 }
 
 /// `BindingLayout`, owned.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BindingLayoutRecord {
     pub slot: u32,
     pub access: u32,
@@ -80,7 +80,7 @@ impl BindingLayoutRecord {
 }
 
 /// `TextureSlot`, owned.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TextureSlotRecord {
     pub slot: u32,
     pub dimension: u32,
