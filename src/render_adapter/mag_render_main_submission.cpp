@@ -191,13 +191,13 @@ void print_counters_locked() noexcept {
                  "[mag-render-main-submission] arms=%" PRIu64 " calls=%" PRIu64 " cutover_off=%" PRIu64
                  " not_armed=%" PRIu64 " toc=%" PRIu64 " job_range=%" PRIu64 " job_type=%" PRIu64 " not_main=%" PRIu64
                  " user_range=%" PRIu64 " root_input=%" PRIu64 "/%u latched=%" PRIu64 " compiled_out=%" PRIu64
-                 " no_vm=%" PRIu64 " owner=%" PRIu64 "/%u reserve=%" PRIu64 " slots=%" PRIu64
+                 " wake_invalid=%" PRIu64 " no_vm=%" PRIu64 " owner=%" PRIu64 "/%u reserve=%" PRIu64 " slots=%" PRIu64
                  " terminal_declined=%" PRIu64 " terminal_waiting=%" PRIu64 " terminal_failed=%" PRIu64
                  " detail=%u step=%u owned=%" PRIu64 " jobs_returned=%" PRIu64 " job_return_failed=%" PRIu64
                  " watch=%" PRIu64 "/%" PRIu64 "/%" PRIu64 "/%" PRIu64 "/%" PRIu64 "/%" PRIu64
                  " declines=%" PRIu64 "/%" PRIu64 " abandons=%" PRIu64 "/%" PRIu64 " session_latched=%u owner_detail=%d unarmed=%" PRIu64 " local=%" PRIu64 " wakes=%" PRIu64 "/%" PRIu64 "/%d\n",
                  s.arms, s.calls, s.cutover_off, s.not_armed, s.toc, s.job_range, s.job_type, s.not_main, s.user_range,
-                 s.root_input, s.last_root_refusal, s.latched, s.compiled_out, s.no_vm, s.owner, s.last_owner_status,
+                 s.root_input, s.last_root_refusal, s.latched, s.compiled_out, s.wake_invalid, s.no_vm, s.owner, s.last_owner_status,
                  s.reserve, s.slots, s.terminal_declined, s.terminal_waiting, s.terminal_failed, s.last_terminal_detail,
                  s.last_terminal_step, s.owned, s.jobs_returned, s.job_return_failed, s.watch_arrived,
                  s.watch_mismatch, s.watch_skipped, s.watch_expired, s.watch_vm_retired, s.watch_other,
@@ -612,18 +612,27 @@ QueueWake queue_wake(const ppu_context* ctx) noexcept {
     QueueWake wake{uint32_t(ctx->gpr[3]), 0, 0, uint32_t(ctx->gpr[5]), false};
     if (!range(uint64_t(wake.module) + 0x9C, 4)) return wake;
     const uint32_t queue = vm_read32(uint64_t(wake.module) + 0x9C);
-    if (!range(uint64_t(queue) + 4, 8)) return wake;
+    if ((queue & 3) || !range(queue, 12)) return wake;
     wake.spurs = vm_read32(uint64_t(queue) + 4);
     wake.workload = vm_read32(uint64_t(queue) + 8);
-    wake.valid = wake.spurs != 0 && range(wake.spurs, 16) && wake.workload < 16;
+    // The runtime stores one byte per workload and supports sixteen workloads.
+    wake.valid = !(wake.spurs & 127) && range(wake.spurs, 128) && wake.workload < 16 &&
+                 wake.count && ctx->gpr[5] <= 0xff;
     return wake;
 }
-/* 0: stored; otherwise the runtime's status, or 2 when the queue could not be read. */
-int32_t wake_queue(const QueueWake& wake) noexcept {
-    if (!wake.valid) return 2;
-    return cellSpursReadyCountStore(reinterpret_cast<CellSpurs*>(uintptr_t(wake.spurs)), wake.workload, wake.count);
-}
-void count_wake_locked(int32_t status) noexcept {
+/* After any possible terminal effect both obligations stand independently.
+ * A failure prevents later ownership and never replays this submission. */
+void finish_job(ppu_context* ctx, uint32_t job, const QueueWake& wake, bool failed) noexcept {
+    const bool returned = return_job(ctx, job);
+    const int32_t status =
+        cellSpursReadyCountStore(reinterpret_cast<CellSpurs*>(uintptr_t(wake.spurs)), wake.workload, wake.count);
+    const bool latch = failed || !returned || status != 0;
+#if MAG_MAIN_PACKET
+    if (latch) (void)mag_render_adapter_v212_main_reset_textures();
+#endif
+    std::lock_guard lock(mutex);
+    if (latch) stats.session_latched = true;
+    count(returned ? stats.jobs_returned : stats.job_return_failed);
     if (status == 0) count(stats.queue_wakes);
     else {
         count(stats.queue_wake_failed);
@@ -982,6 +991,7 @@ bool own(ppu_context* ctx, uint32_t job, uint32_t user, const uint8_t (&block)[0
     const uint64_t vm = mag_render_cohort_stats().vm;
     // Taken now: returning the job runs guest code that changes the registers.
     const QueueWake wake = queue_wake(ctx);
+    if (!wake.valid) return decline(stats.wake_invalid);
     {
         std::lock_guard lock(mutex);
         if (!vm) {
@@ -1072,12 +1082,9 @@ bool own(ppu_context* ctx, uint32_t job, uint32_t user, const uint8_t (&block)[0
     }
     if (result.status == MAG_RENDER_TERMINAL_PUBLISHED) {
         // The watch's report resolves the position from here on.
-        const bool returned = return_job(ctx, job);
-        const int32_t woke = returned ? wake_queue(wake) : 1;
+        finish_job(ctx, job, wake, false);
         std::lock_guard lock(mutex);
-        count_wake_locked(woke);
         count(stats.owned);
-        count(returned ? stats.jobs_returned : stats.job_return_failed);
         if (stats.owned <= kOwnedReported) {
             report_now_locked();
             report_queue(wake.module, stats.owned);
@@ -1098,17 +1105,9 @@ bool own(ppu_context* ctx, uint32_t job, uint32_t user, const uint8_t (&block)[0
         return decline(result.status == MAG_RENDER_TERMINAL_WAITING ? stats.terminal_waiting
                                                                      : stats.terminal_declined);
     // A guest effect may have happened: never run the original after it.
-    const bool returned = return_job(ctx, job);
-    const int32_t woke = returned ? wake_queue(wake) : 1;
-#if MAG_MAIN_PACKET
-    // The session latches: no window follows, so its cached texture images are dropped.
-    (void)mag_render_adapter_v212_main_reset_textures();
-#endif
+    finish_job(ctx, job, wake, true);
     std::lock_guard lock(mutex);
-    count_wake_locked(woke);
     count(stats.terminal_failed);
-    count(returned ? stats.jobs_returned : stats.job_return_failed);
-    stats.session_latched = true;
     trace_locked();
     return true;
 }

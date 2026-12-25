@@ -11,10 +11,12 @@
  * - the call is inside the armed Main phase on this thread;
  * - the job is Main's flush job, by its job type;
  * - its root input decodes (crates/mag-render-adapter-scene v212_stream_ffi.rs);
+ * - the skipped push's queue wake is valid,
  * - the build enables ownership (MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN), the
  *   owner reserves a position, and the stream terminal publishes.
  * Then the job's record goes back to the pool through the game's own return
- * path and the submit is skipped. A terminal that failed after a possible guest
+ * path, the workload is woken and the submit is skipped. A return or wake
+ * failure disarms later ownership. A terminal that failed after a possible guest
  * effect is final as well: the submit is skipped, the record returned, and the
  * hook disarms for the session. Any other refusal runs the original submit.
  *
@@ -130,7 +132,7 @@ bool mag_render_main_submission(ppu_context*) noexcept;
 struct MagRenderMainSubmissionStats {
     uint64_t arms, calls, cutover_off;
     uint64_t not_armed, toc, job_range, job_type, not_main, user_range, root_input;
-    uint64_t latched, compiled_out, no_vm, owner, reserve, slots, terminal_declined, terminal_waiting;
+    uint64_t latched, compiled_out, wake_invalid, no_vm, owner, reserve, slots, terminal_declined, terminal_waiting;
     uint64_t terminal_failed, owned;
     uint64_t jobs_returned, job_return_failed;
     uint64_t watch_arrived, watch_mismatch, watch_skipped, watch_expired, watch_vm_retired, watch_other;

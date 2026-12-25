@@ -96,9 +96,13 @@ extern "C" uint32_t mag_render_adapter_v212_root_input(uint32_t kind, const uint
 }
 
 constexpr uint32_t JOB = 0x20000, USER = 0x21000, MAIN = 0x1769730, MARKER = 0x2f000, PASS = 0x2f0b0;
+constexpr uint32_t MAIN_QUEUE = 0x30000, MAIN_SPURS = 0x31000;
 static ppu_context ctx{};
 static void build(uint32_t type = MAIN) {
     std::memset(memory, 0, sizeof memory);
+    put32(MAIN + 0x9c, MAIN_QUEUE);
+    put32(MAIN_QUEUE + 4, MAIN_SPURS);
+    put32(MAIN_QUEUE + 8, 6);
     put32(JOB + 0x288, type);
     put32(JOB + 0x28c, USER);
     put32(USER + 4, 0x00120400);
@@ -152,7 +156,11 @@ static std::function<void()> between;
 #ifdef OWN
 /* The game's single-job return: the stub hands on through a trampoline. */
 static uint64_t return_lr = 0, return_r4 = 0;
-static void returned(void* c) { put32(static_cast<ppu_context*>(c)->gpr[4] + 0x288, 0); calls.push_back("returned"); }
+static bool return_fails = false;
+static void returned(void* c) {
+    if (!return_fails) put32(static_cast<ppu_context*>(c)->gpr[4] + 0x288, 0);
+    calls.push_back("returned");
+}
 void func_00B7F874(ppu_context* c) { return_lr = c->lr; return_r4 = c->gpr[4]; g_trampoline_fn = returned; }
 
 /* Main's worker owner, at link time. */
@@ -227,10 +235,13 @@ static bool complete_on_wake = false;
  * response. */
 struct CellSpurs;
 static int32_t wake_status = 0;
-static unsigned wakes = 0;
+static unsigned wakes = 0, sort_wakes = 0;
 static uint64_t wake_args[3] = {};
 extern "C" int32_t cellSpursReadyCountStore(CellSpurs* spurs, uint32_t workload, uint32_t value) {
-    ++wakes;
+    if (workload == WID) {
+        ++sort_wakes;
+        CHECK(uintptr_t(spurs) == SPURS && value == 5);
+    } else ++wakes;
     wake_args[0] = uint64_t(reinterpret_cast<uintptr_t>(spurs)); wake_args[1] = workload; wake_args[2] = value;
 #ifdef PACKET
     if (complete_on_wake) set_lanes(31, 31);
@@ -637,33 +648,44 @@ int main(int argc, char** argv) {
     } else if (scenario == "queue-wake") {
         // The skipped push would wake its queue's workload: an owned Main gives that wake, with the
         // submit's count (r5), for the SPURS and workload its module's queue object names.
-        constexpr uint32_t QUEUE = 0x30000, SPURS = 0x31000;
         build();
-        put32(MAIN + 0x9c, QUEUE); put32(QUEUE + 4, SPURS); put32(QUEUE + 8, 6);
-        const unsigned before = wakes;
         CHECK(armed_submit());
-        CHECK(wakes == before + 1 && wake_args[0] == SPURS && wake_args[1] == 6 && wake_args[2] == 5);
+        CHECK(wakes == 1 && wake_args[0] == MAIN_SPURS && wake_args[1] == 6 && wake_args[2] == 5);
         auto s = mag_render_main_submission_stats();
         CHECK(s.queue_wakes == 1 && s.queue_wake_failed == 0);
-        // A refused store is counted with its status; an unreadable queue gives no store at all.
+        // A declined terminal runs the original submit, which gives its own wake.
         build();
-        put32(MAIN + 0x9c, QUEUE); put32(QUEUE + 4, SPURS); put32(QUEUE + 8, 6);
-        wake_status = -17;
-        CHECK(armed_submit());
-        build();
-        wake_status = 0;
-        const unsigned stored = wakes;
-        CHECK(armed_submit());
-        CHECK(wakes == stored);
-        s = mag_render_main_submission_stats();
-        CHECK(s.queue_wakes == 1 && s.queue_wake_failed == 2 && s.last_wake_status == 2);
-        // A declined terminal runs the original submit, which gives its own wake: none here.
-        build();
-        put32(MAIN + 0x9c, QUEUE); put32(QUEUE + 4, SPURS); put32(QUEUE + 8, 6);
         terminal_status = MAG_RENDER_TERMINAL_DECLINED;
-        const unsigned declined = wakes;
+        CHECK(!armed_submit() && wakes == 1);
+    } else if (scenario == "wake-invalid") {
+        build(); put32(MAIN + 0x9c, 0);
         CHECK(!armed_submit());
-        CHECK(wakes == declined);
+        build(); put32(MAIN_QUEUE + 4, MAIN_SPURS + 1);
+        CHECK(!armed_submit());
+        build(); put32(MAIN_QUEUE + 8, 16);
+        CHECK(!armed_submit());
+        build(); ctx.gpr[5] = 256;
+        CHECK(!armed_submit());
+        build(); ctx.gpr[5] = 0;
+        CHECK(!armed_submit());
+        CHECK(!wakes && !creates && !contains("terminal") && !contains("returned"));
+        CHECK(mag_render_main_submission_stats().wake_invalid == 5);
+        build();
+        CHECK(armed_submit() && wakes == 1);
+    } else if (scenario == "wake-failed" || scenario == "return-failed") {
+        build();
+        return_fails = scenario == "return-failed";
+        wake_status = return_fails ? 0 : -17;
+        CHECK(armed_submit() && wakes == 1 && contains("returned"));
+        build();
+        CHECK(!armed_submit() && wakes == 1 && occurrences("terminal") == 1);
+        const auto s = mag_render_main_submission_stats();
+        CHECK(s.session_latched && s.latched == 1 && s.owned == 1);
+        CHECK(s.job_return_failed == unsigned(return_fails) && s.queue_wake_failed == unsigned(!return_fails));
+        CHECK(s.last_wake_status == wake_status);
+#ifdef PACKET
+        CHECK(texture_resets == 1);
+#endif
     } else if (scenario == "unarmed") {
         // Without its arm file the cutover owns nothing: the original submit runs.
         build();
@@ -928,12 +950,11 @@ int main(int argc, char** argv) {
         // Completed tickets confirm without a wake; pending ones after the repeated wake.
         build(); sorts(31);
         CHECK(sorted_submit());
-        CHECK(last_main.flags == MAG_RENDER_V212_MAIN_SORT_COMPLETE && wakes == 0);
+        CHECK(last_main.flags == MAG_RENDER_V212_MAIN_SORT_COMPLETE && sort_wakes == 0);
         build(); sorts(27);
         complete_on_wake = true;
         CHECK(sorted_submit());
-        CHECK(last_main.flags == MAG_RENDER_V212_MAIN_SORT_COMPLETE && wakes == 1);
-        CHECK(wake_args[0] == SPURS && wake_args[1] == WID && wake_args[2] == 5);
+        CHECK(last_main.flags == MAG_RENDER_V212_MAIN_SORT_COMPLETE && sort_wakes == 1);
         // Unrelated resets (another array, another queue) change nothing.
         build(); sorts(31);
         between = [] { mag_render_main_submission_queue_reset(QUEUE, 1, false);
@@ -954,7 +975,7 @@ int main(int argc, char** argv) {
             CHECK(last_main.flags == 0);
         }
         const auto s = mag_render_main_submission_stats();
-        CHECK(s.sort_timeout == 3 && s.sort_stopped == 1 && s.sort_confirmed == 0 && wakes == 3);
+        CHECK(s.sort_timeout == 3 && s.sort_stopped == 1 && s.sort_confirmed == 0 && sort_wakes == 3);
         CHECK(s.sort_waits == 3 && s.sort_last_wait_us >= 50000 && s.sort_wait_buckets[4] == 3);
         CHECK(s.sort_last_pending == 0 && s.owned == 4 && s.packet_codes[0] == 4);
     } else if (scenario == "sort-stale") {
@@ -974,7 +995,7 @@ int main(int argc, char** argv) {
             CHECK(last_main.flags == 0);
         }
         const auto s = mag_render_main_submission_stats();
-        CHECK(s.sort_stale == 5 && s.sort_confirmed == 0 && s.sort_reset_hits == 12 && wakes == 0);
+        CHECK(s.sort_stale == 5 && s.sort_confirmed == 0 && s.sort_reset_hits == 12 && sort_wakes == 0);
     } else if (scenario == "sort-shape") {
         // Missing, repeated or unqualified sort submissions, and tickets of an earlier phase.
         build(); sorts(31);
@@ -1012,13 +1033,13 @@ int main(int argc, char** argv) {
         CHECK(last_main.flags == 0);
         s = mag_render_main_submission_stats();
         CHECK(s.sort_shape == 10 && s.sort_confirmed == 1 && s.sort_recorded == 26 && s.sort_rejected == 10);
-        CHECK(wakes == 0);
+        CHECK(sort_wakes == 0);
     } else if (scenario == "sort-wake-failed") {
         build(); sorts(27);
         wake_status = -3;
         complete_on_wake = true;
         CHECK(sorted_submit());
-        CHECK(last_main.flags == 0 && wakes == 1);
+        CHECK(last_main.flags == 0 && sort_wakes == 1);
         const auto s = mag_render_main_submission_stats();
         CHECK(s.sort_wake_failed == 1 && s.sort_confirmed == 0 && s.sort_waits == 1);
     } else if (scenario == "packet-terminal-declined") {
@@ -1166,6 +1187,12 @@ class MainSubmission(unittest.TestCase):
     def test_an_owned_main_gives_its_queues_wake(self):
         for binary in ('own', 'packet'):
             self.run_scenario(binary, 'queue-wake')
+
+    def test_invalid_wake_declines_and_completion_failures_latch(self):
+        for binary in ('own', 'packet'):
+            for scenario in ('wake-invalid', 'wake-failed', 'return-failed'):
+                with self.subTest(binary=binary, scenario=scenario):
+                    self.run_scenario(binary, scenario)
 
     def test_an_unarmed_cutover_owns_nothing(self):
         for binary in ('own', 'packet'):
