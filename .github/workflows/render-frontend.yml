@@ -475,6 +475,16 @@ jobs:
           CC: ${{ runner.os == 'Windows' && 'clang-cl' || 'cc' }}
           CXX: ${{ runner.os == 'Windows' && 'clang-cl' || 'c++' }}
         run: cargo clippy --manifest-path crates/mag-render-adapter-scene/Cargo.toml --features owned-programs --all-targets --locked --offline -- -D warnings
+      - name: Retail 2.12 Main Vulkan packet admission (CPU only)
+        env:
+          CC: ${{ runner.os == 'Windows' && 'clang-cl' || 'cc' }}
+          CXX: ${{ runner.os == 'Windows' && 'clang-cl' || 'c++' }}
+        run: |
+          cargo test --manifest-path crates/mag-render-adapter-scene/Cargo.toml --features v212-vulkan --locked --offline --lib --test v212_main_packet -- --test-threads 2
+          cargo clippy --manifest-path crates/mag-render-adapter-scene/Cargo.toml --features v212-vulkan --locked --offline --lib --test v212_main_packet -- -D warnings
+      - name: Validate retail 2.12 Main commit shaders
+        if: runner.os == 'Linux'
+        run: cargo test --manifest-path crates/mag-render-adapter-scene/Cargo.toml --features v212-vulkan --locked --offline --test v212_main_packet -- --test-threads 2 --ignored validate_main_spirv
       - name: Compiler cache statistics and upload
         if: always() && env.SCCACHE_BIN != ''
         uses: ./.github/actions/sccache

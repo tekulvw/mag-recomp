@@ -1850,6 +1850,17 @@ fn host_input(io: &[u32]) -> V212MainInput {
 
 #[test]
 fn the_c_abi_takes_the_address_map_and_counts_the_window() {
+    exercise_abi(false);
+}
+
+#[cfg(feature = "v212-vulkan")]
+#[test]
+#[ignore = "requires spirv-val to check the actual Main commit payload"]
+fn validate_main_spirv() {
+    exercise_abi(true);
+}
+
+fn exercise_abi(_validate_binary: bool) {
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     mag_render_adapter_core::runtime::enable();
     let mut guest = build_guest();
@@ -1933,7 +1944,7 @@ fn the_c_abi_takes_the_address_map_and_counts_the_window() {
     #[cfg(feature = "v212-vulkan")]
     {
         use mag_render_adapter_scene::v212_main_ffi::mag_render_adapter_v212_main_commit;
-        unsafe extern "C" fn check(_: *mut c_void, desc: *const c_void) -> i32 {
+        unsafe extern "C" fn check(user: *mut c_void, desc: *const c_void) -> i32 {
             // SAFETY: the callback borrows a live descriptor. Check the version
             // before reading the extended table. Never unwind across the ABI.
             if unsafe { desc.cast::<u32>().read() } != 5 {
@@ -1957,19 +1968,40 @@ fn the_c_abi_takes_the_address_map_and_counts_the_window() {
                 {
                     return -3;
                 }
+                // SAFETY: the ABI validator checked the extent. The caller supplies
+                // an exclusive vector for this synchronous callback.
+                let words =
+                    unsafe { std::slice::from_raw_parts(ptr, shader.source_length as usize / 4) };
+                let modules = unsafe { &mut *user.cast::<Vec<Vec<u8>>>() };
+                modules.push(words.iter().flat_map(|word| word.to_le_bytes()).collect());
             }
             0
         }
+        let mut modules = Vec::<Vec<u8>>::new();
         let mut result = -4;
         let committed = unsafe {
             mag_render_adapter_v212_main_commit(
                 prepared.handle,
                 Some(check),
-                std::ptr::null_mut(),
+                std::ptr::from_mut(&mut modules).cast(),
                 &mut result,
             )
         };
         assert_eq!((committed, result), (code::PREPARED, 0));
+        assert!(!modules.is_empty());
+        if _validate_binary {
+            use std::io::Write;
+            use std::process::{Command, Stdio};
+            for module in modules {
+                let mut child = Command::new("spirv-val")
+                    .args(["--target-env", "vulkan1.1", "-"])
+                    .stdin(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                child.stdin.take().unwrap().write_all(&module).unwrap();
+                assert!(child.wait().unwrap().success());
+            }
+        }
         assert_eq!(mag_render_adapter_v212_main_release(prepared.handle), 0);
     }
     #[cfg(not(feature = "v212-vulkan"))]
