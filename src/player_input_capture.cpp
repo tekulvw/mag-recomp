@@ -7,12 +7,14 @@
 namespace {
 std::atomic<bool> keyboard_owned{false};
 std::atomic<bool> keyboard_pad_live{false};
+std::atomic<uint32_t> system_keys[2]{};  // on foot, in a menu
+std::atomic<uint32_t> element_buttons{0};
 struct Capture {
     std::mutex mutex;
     std::atomic<bool> collecting{false};
     std::array<void*,4> controllers{};
     uint64_t last_sample=0,active_sample=0,backend_sequence=0;
-    bool backend_seen=false,invalid=false;
+    bool backend_seen=false,invalid=false,rested=false;
     unsigned axes_seen=0;
     MagInputControllerSample sample{};
 };
@@ -38,6 +40,18 @@ void mag_input_capture_set_keyboard_pad_live(int live) {
 int mag_input_capture_keyboard_pad_muted(void) {
     return keyboard_owned.load(std::memory_order_acquire) && !keyboard_pad_live.load(std::memory_order_acquire);
 }
+void mag_input_capture_set_system_keys(int in_menu,uint32_t channels) {
+    system_keys[in_menu!=0].store(channels,std::memory_order_release);
+}
+uint32_t mag_input_capture_system_keys(int in_menu) {
+    return system_keys[in_menu!=0].load(std::memory_order_acquire);
+}
+void mag_input_capture_set_element_buttons(uint32_t channels) {
+    element_buttons.store(channels,std::memory_order_release);
+}
+uint32_t mag_input_capture_element_buttons(void) {
+    return element_buttons.load(std::memory_order_acquire);
+}
 int mag_input_capture_poll_begin(uint64_t sequence) {
     auto& c=capture();std::lock_guard lock(c.mutex);
     if(!sequence || sequence<=c.last_sample || c.active_sample)return 0;
@@ -51,7 +65,9 @@ int mag_input_capture_poll_complete(uint64_t sequence,MagInputControllerSample* 
     c.active_sample=0;
     c.collecting.store(false,std::memory_order_release);
     if(!c.backend_seen || c.invalid || (c.sample.connected && c.axes_seen!=0x3f))return 0;
-    *out=c.sample;return 1;
+    *out=c.sample;
+    if(c.sample.connected) {out->rested=c.rested;c.rested=false;}
+    return 1;
 }
 void mag_input_capture_poll_abort(uint64_t sequence) {
     auto& c=capture();std::lock_guard lock(c.mutex);
@@ -61,13 +77,18 @@ void mag_input_capture_controller_open(void* controller,unsigned port) {
     auto& c=capture();std::lock_guard lock(c.mutex);
     if(port>=c.controllers.size())return;
     if(port==0 && c.controllers[0]!=controller && c.active_sample && c.backend_seen)c.invalid=true;
+    if(port==0 && c.controllers[0]!=controller)c.rested=false;
     c.controllers[port]=controller;
+}
+void mag_input_capture_controller_rested(void* controller) {
+    auto& c=capture();std::lock_guard lock(c.mutex);
+    if(controller && c.controllers[0]==controller)c.rested=true;
 }
 void mag_input_capture_controller_close(void* controller) {
     auto& c=capture();std::lock_guard lock(c.mutex);
     for(unsigned port=0;port<c.controllers.size();++port)if(c.controllers[port]==controller) {
         c.controllers[port]=nullptr;
-        if(port==0)clear_sample(c);
+        if(port==0) {c.rested=false;clear_sample(c);}
     }
 }
 void mag_input_capture_backend_begin() {

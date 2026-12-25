@@ -1,14 +1,23 @@
 #pragma once
 #include <filesystem>
+#include <functional>
 #include <string>
+#include <vector>
 
 namespace mag {
 // np_ticket: the portal ticket profile (player_sign_in.h). Both phases then keep the game's NP
 // ticket setting on, so the engine requests a ticket as the launcher does; otherwise the
 // community no-ticket profile turns it off.
-struct ServerChoice { std::string server_address; int tcp_port = 0, udp_port = 0; bool np_ticket = false; };
+// engine_phase: the launcher phase just built the overlay, so its address stands without a lookup.
+struct ServerChoice {
+    std::string server_address; int tcp_port = 0, udp_port = 0; bool np_ticket = false, engine_phase = false;
+};
 enum class OverlayStatus { NotNeeded, Ready, ArchiveError, Error };
+// message: why it failed or, when Ready, what the log should say about the server's address ("" for nothing).
 struct OverlayResult { OverlayStatus status; std::filesystem::path root; std::string message; };
+// The IPv4 addresses a host name has now; none when the lookup fails.
+using ServerLookup = std::function<std::vector<std::string>(const std::string &host)>;
+std::vector<std::string> look_up_ipv4(const std::string &host);
 
 // The portable counterpart of the macOS server overlay. With a server chosen, builds (or reuses)
 // <owned_root>/overlay: a folder with the game root's layout that holds the disc settings archive and, when installed, its game-data counterpart,
@@ -16,10 +25,15 @@ struct OverlayResult { OverlayStatus status; std::filesystem::path root; std::st
 // connection override. Unrelated installed archive members are preserved. Reuse checks both outputs and the installed source.
 // The runtime reads those private files instead of the game root
 // (PS3_VFS_OVERLAY, docs/player-settings.md), so the game files are never mirrored or changed.
+// The game gets an IPv4 address, not the name. A server's address can change, so a name is looked up
+// at every launch: an overlay with another address is rebuilt. When the lookup fails, gives
+// no address a server can have, or takes over five seconds, the address of the last launch on that
+// server is used, if there was one.
 // Ready returns the overlay folder in root; NotNeeded (no server) returns an empty root.
 // ArchiveError means the game's own archive is missing, unreadable or not the retail version.
 OverlayResult create_server_overlay(const std::filesystem::path &source_root, const std::filesystem::path &owned_root,
-                                    const ServerChoice &choice, const std::string &expected_member_sha256);
+                                    const ServerChoice &choice, const std::string &expected_member_sha256,
+                                    const ServerLookup &lookup = look_up_ipv4);
 
 // Earlier versions kept a whole view of the game folder in <owned_root>/vfs: real folders, hard
 // links to the game files and the rewritten archive (and .vfs-* stages a stopped launch left).

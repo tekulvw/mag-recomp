@@ -48,6 +48,9 @@ class ClassifyTests(unittest.TestCase):
         # The 2.12 hook tools and the pins shape only the lab link check, not the frontend builds.
         for path in ('tools/v212_render_hooks.py', 'profiles/framework.json', 'cmake/MagRetailTarget.cmake'):
             self.assertEqual(ran([path]) & {'render', 'render_lab'}, {'render_lab'}, path)
+        # The frame-end job free shares the Main phase with the adapter's stages.
+        for path in ('tools/frame_end_free_hooks.py', 'src/mag_frame_end_free.cpp'):
+            self.assertIn('render_lab', ran([path]), path)
         self.assertTrue({'render', 'render_lab'} <= ran(['src/render_adapter/mag_render_cohort_seams.h']))
         self.assertNotIn('render_lab', ran(['crates/mag-render-native/native/mag_render_vulkan.cpp']))
 

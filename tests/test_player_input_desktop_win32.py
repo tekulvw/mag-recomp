@@ -123,6 +123,9 @@ class Win32TranslationTests(unittest.TestCase):
     def test_menu_mode_messages_are_withheld_and_alt_f4_passes(self):
         self.run_case('menu')
 
+    def test_new_presses_are_told_from_the_windows_own_messages(self):
+        self.run_case('presses')
+
 
 class Win32SeamTests(unittest.TestCase):
     @classmethod

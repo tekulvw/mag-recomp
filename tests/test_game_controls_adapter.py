@@ -38,7 +38,7 @@ class GameControlsAdapterTests(unittest.TestCase):
     def build(cls, name, *defines):
         src = ROOT / 'src'
         sources = [ROOT / 'tests/game_controls_adapter.cpp', src / 'player_controls_rust.cpp',
-                   src / 'player_input_capture.cpp'] + [src / 'game_controls' / f'{name}.cpp' for name in CONTROLS]
+                   src / 'player_input_capture.cpp', src / 'player_desktop_capture_core.cpp'] + [src / 'game_controls' / f'{name}.cpp' for name in CONTROLS]
         binary = cls.work / name
         args = [cls.compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-pthread', *defines, f'-I{src}',
                 f'-I{src / "game_controls"}', *map(str, sources), str(cls.work / 'cargo/release/libmag_input.a'),
@@ -84,6 +84,13 @@ class GameControlsAdapterTests(unittest.TestCase):
 
     def test_aim_assist_is_denied_after_kbm_until_a_clean_cleanup(self):
         self.run_scenario('assist')
+
+    def test_a_controller_used_in_a_menu_is_the_device_in_use(self):
+        for binary in (self.binary, self.v212()):
+            with self.subTest(binary=binary.name):
+                self.run_scenario('menu-device', binary)
+                self.run_scenario('front-end-devices', binary)
+                self.run_scenario('assist-prompt-device', binary)
 
     def test_a_controller_only_session_keeps_native_aim_assist(self):
         self.run_scenario('assist-controller')
@@ -156,6 +163,12 @@ class GameControlsAdapterTests(unittest.TestCase):
     def test_in_match_menus_keep_the_legacy_keyboard_pad_live(self):
         self.run_scenario('menu-pad')
 
+    def test_prompts_are_told_whether_the_players_keys_reach_the_menus(self):
+        for binary in (self.binary, self.v212()):
+            with self.subTest(binary=binary.name):
+                self.run_scenario('system-keys', binary)
+                self.run_scenario('element-buttons', binary)
+
     def test_a_menu_holding_look_on_foot_gets_the_keyboard_pad(self):
         self.run_scenario('menu-look-pad')
 
@@ -187,6 +200,12 @@ class GameControlsAdapterTests(unittest.TestCase):
 
     def test_an_arrow_nothing_on_a_menu_read_never_acts_later(self):
         self.run_scenario('menu-unread-presses')
+
+    def test_prompts_learn_the_games_active_button_layout(self):
+        for binary in (self.binary, self.v212()):
+            with self.subTest(binary=binary.name):
+                self.run_scenario('layout-report', binary)
+                self.run_scenario('seat-layout-report', binary)
 
     def test_census_reports_each_handler_description_once(self):
         self.run_scenario('census')
@@ -237,6 +256,40 @@ class GameControlsAdapterTests(unittest.TestCase):
         if cls.weapon_seat_binary is None:
             cls.weapon_seat_binary = cls.build('game_controls_adapter_weapon_seat', '-DMAG_GAME_CONTROLS_TEST_WEAPON_SEAT')
         self.run_scenario('weapon-seat-capture-reset', cls.weapon_seat_binary)
+
+    def on_both_images(self, scenario):
+        for binary in (self.binary, self.v212()):
+            with self.subTest(binary=binary.name):
+                self.run_scenario(scenario, binary)
+
+    def test_escape_presses_the_pause_menus_start_once_in_every_context(self):
+        self.on_both_images('pause-menu')
+
+    def test_a_ui_element_gets_the_system_buttons_its_context_allows(self):
+        self.on_both_images('pause-menu-controls')
+
+    def test_one_escape_press_never_opens_and_closes_the_pause_menu(self):
+        self.on_both_images('pause-menu-once')
+
+    def test_a_rebound_start_key_replaces_escape(self):
+        self.on_both_images('pause-menu-rebound')
+
+    def test_return_keeps_pressing_start_in_an_open_menu_after_escape(self):
+        self.on_both_images('pause-menu-return')
+        self.on_both_images('pause-menu-return-kbm')
+
+    def test_a_controllers_start_stays_the_games_beside_escape(self):
+        self.on_both_images('pause-menu-controller')
+
+    def test_an_idle_controller_never_takes_return_away(self):
+        self.on_both_images('pause-menu-idle-kbm')
+        self.on_both_images('pause-menu-idle-remap')
+
+    def test_a_held_escape_presses_start_once_when_the_mouse_lock_drops(self):
+        self.on_both_images('pause-menu-lock')
+
+    def test_a_new_escape_is_not_lost_when_the_mouse_lock_changes(self):
+        self.on_both_images('pause-menu-lock-first')
 
     def test_the_trace_says_what_a_seats_look_controls_were_given(self):
         result = subprocess.run([str(self.binary), 'gunner-seat-trace'], capture_output=True, text=True,

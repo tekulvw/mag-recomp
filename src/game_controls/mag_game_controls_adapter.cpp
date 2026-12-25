@@ -207,6 +207,11 @@ struct ControllerFeed {
     }
 };
 
+// The controller button (its SDL code) on a system button's channel: the D-pad, Start and Select.
+unsigned native_button(int system_channel) {
+    return system_channel == 12 ? 6 : system_channel == 13 ? 4 : 11 + unsigned(system_channel);
+}
+
 void push_controller(unsigned code, bool down, uint64_t time) {
     mag_controls_push_event({{InputSource::Controller, code}, down, time, 1});
 }
@@ -269,6 +274,10 @@ struct MagGameControlsAdapter::State {
     std::string error_status;  // status text of the last error (InvalidState and its reason)
     void (*census_sink)(const char*) = nullptr;
     std::set<std::string> census_seen;
+    void (*layout_sink)(std::span<const ActionId, 16>) = nullptr;
+    std::optional<std::array<ActionId, 16>> layout_told;
+    // The poll in which a UI element last read each button from the player's keys on foot (12.6).
+    std::array<uint64_t, 16> element_polls{};
     std::optional<uint32_t> census_app_state;
 
     // Scopes on the owning thread.
@@ -281,6 +290,7 @@ struct MagGameControlsAdapter::State {
     // Poll, sample and frame.
     uint64_t poll_number{}, tick{}, attached_tick{}, seen_generation{};
     bool capture_poll_open{}, poll_sealed{}, sealed{};
+    bool keyboard_pad_live{};  // 8.2: the keyboard pad serves the menus this poll
     std::optional<InputFrameKey> sample_key;
     std::optional<HostInputFrame> frame;
 
@@ -323,7 +333,12 @@ struct MagGameControlsAdapter::State {
     std::map<uint32_t, RecognitionEntry> entries;
     std::map<uint32_t, HostCache> host_caches;
     std::map<uint32_t, SystemCache> system_caches;
+    // System controls the adapter itself set to neutral, which looks like a new control, until they are next
+    // read (at the latest in the next whole poll).
+    std::map<uint32_t, SystemCache> given_back;
     std::map<ActionId, ControlOffer> gameplay_receipts, system_receipts;
+    // The last press of each system button a control has read, and the poll that first read it.
+    std::map<ActionId, std::pair<uint64_t, uint64_t>> system_presses;
 
     MagGameControlsMouseAim latch;
     std::optional<MagMouseAimIdentity> latch_identity;
@@ -461,7 +476,9 @@ struct MagGameControlsAdapter::State {
                 ++it;
                 continue;
             }
-            if (!discard && system_control_unchanged(record, cache)) write_neutral(record);
+            const uint32_t phase = mag_guest_tuple_phase(cache.tuple);
+            if (!discard && system_control_unchanged(record, cache) && write_neutral(record) && phase != 6 && phase != 7)
+                given_back[record] = cache;  // One still waiting for a release goes on waiting.
             it = system_caches.erase(it);
         }
     }
@@ -691,12 +708,22 @@ struct MagGameControlsAdapter::State {
         seat_consumed = 0;
         if (!mag_input_capture_poll_begin(poll_number)) throw std::runtime_error("capture layer refused the input poll");
         capture_poll_open = true;
+        tell_element_buttons();
+    }
+    // A button counts for a few polls after its last read, so one missed update doesn't change the picture.
+    void tell_element_buttons() {
+        constexpr uint64_t ElementPolls = 8;
+        uint32_t channels = 0;
+        for (size_t channel = 0; channel < element_polls.size(); ++channel)
+            if (element_polls[channel] && poll_number - element_polls[channel] <= ElementPolls) channels |= 1u << channel;
+        mag_input_capture_set_element_buttons(channels);
     }
     // 8.2: the replacement owns the keyboard only while the local handler is validly registered,
     // and mutes the legacy keyboard pad only while this poll would attach on foot: in an in-match
     // menu it routes the system buttons alone, so the pad keeps the menu's other buttons.
     void update_keyboard_ownership() {
         bool owned = false, on_foot = false;
+        keyboard_pad_live = false;
         try {
             if (const auto local = guest.local_owner()) {
                 owned = !lifecycle.exhausted && !lifecycle.is_tombstoned(local->handler) &&
@@ -711,7 +738,8 @@ struct MagGameControlsAdapter::State {
         }
         // A menu that holds look on foot (the in-match pause menu, the loadout screen) is served
         // by the pad as well.
-        mag_input_capture_set_keyboard_pad_live(owned && (!on_foot || look_held_by_menu));
+        keyboard_pad_live = owned && (!on_foot || look_held_by_menu);
+        mag_input_capture_set_keyboard_pad_live(keyboard_pad_live);
         mag_input_capture_set_keyboard_owner(owned);
     }
     void sample_seal() {
@@ -740,6 +768,13 @@ struct MagGameControlsAdapter::State {
         mag_controls_capture_controller_axes({sample.move_x, sample.move_y, sample.look_x, sample.look_y,
                                               sample.left_trigger, sample.right_trigger});
         const auto held = controller.current(sample);
+        // The prompts' device (12.2). Without a player every poll ends in a new generation, and the tracking
+        // below then reports no press at all, so a press is told from the last sample alone. In a
+        // controller's first sample whatever is down was held since it was connected, unless the backend had
+        // already read it at rest: then it took its port because it was used, by a button or a stick (8.3).
+        mag_controls_note_controller({sample.move_x, sample.move_y, sample.look_x, sample.look_y,
+                                      sample.left_trigger, sample.right_trigger},
+                                     controller.seen ? (held & ~controller.held).any() : sample.rested != 0);
         const uint64_t time = now_ns();
         if (!controller.seen || mag_controls_current_generation() != controller.generation) {
             // A new device lifetime: release what was tracked and require every held code to be
@@ -763,6 +798,7 @@ struct MagGameControlsAdapter::State {
     void poll_exit() {
         if (!poll) return;
         if (poll == 1) {
+            if (frame_valid()) given_back.clear();
             observe(system_receipts);
             spend_unread_presses();
         }
@@ -1072,6 +1108,26 @@ struct MagGameControlsAdapter::State {
             cancel("ambiguous native action channel");
             return false;
         }
+        if (layout_sink && contract) {
+            std::array<ActionId, 16> layout{};
+            // A system button's picture on foot stands for what the UI's elements do with it: Start opens the
+            // pause menu, the D-pad works the tactical menu. Its key is right only where the adapter presses
+            // it there (12.6); that the player's own controls respawn on Start and zoom a scope on the
+            // D-pad doesn't make it so. Select is the player's own: the command screen.
+            constexpr ActionId PadSelect = 0x0A7FD35E;
+            // In a seat Aim's key belongs to the seat (step 4 of 7.3) and presses nothing on Aim's own button.
+            const ActionId seats_own = seated() ? mag_game_controls_seat_alias(SeatSecondary) : 0;
+            const auto pressed = [&](uint32_t channel, ActionId action) {
+                if (seats_own && action == seats_own) return false;
+                return (mag_input_capture_system_keys(0) >> channel & 1) || mag_game_controls_action(action) == nullptr ||
+                       mag_game_controls_action(action)->system_channel < 0 ||
+                       (action == PadSelect && std::any_of(contract->controls.begin(), contract->controls.end(),
+                                                          [&](const auto& c) { return c.channel == channel; }));
+            };
+            for (const auto& [channel, action] : channel_actions)
+                if (channel < layout.size() && pressed(channel, action)) layout[channel] = action;
+            if (layout != layout_told) layout_sink(layout), layout_told = layout;
+        }
         mag_controls_set_supported_context(true);
         if (capture && profile.mode != InputMode::Controller) capture(true);
         const auto context = gameplay_eligible ? InputContext::OnFoot : InputContext::Menu;
@@ -1103,6 +1159,10 @@ struct MagGameControlsAdapter::State {
     // mouse eligibility from the pad record.
     void route(uint32_t handler, uint32_t pad) {
         if (!owner || !frame_valid()) return;
+        // Without UI routes the UI's elements cannot be listed, but the game is updating this one: it is a
+        // system route for this update (5.5). The pause menu's opens on Start, so Escape must reach it.
+        if (!MAG_GAME_CONTROLS_UI_ROUTES && !contains(system_routes, handler) && guest.base_update(handler))
+            system_routes.push_back(handler);
         if (contains(system_routes, handler)) recognition_handler = handler;
         if (!owner_handler(handler)) return;
         const auto current = guest.resolve_owner(handler, true);
@@ -1208,18 +1268,25 @@ struct MagGameControlsAdapter::State {
         const bool system = catalog && catalog->system_channel >= 0;
         const bool gameplay = owner_handler(handler);
         const bool registered = !gameplay && contains(registered_routes, handler);
+        // A UI element that only its own update made a route (route): the adapter adds the player's keys to
+        // it and never takes the game's own reading away.
+        const bool element = !MAG_GAME_CONTROLS_UI_ROUTES && !gameplay && !registered;
         bool menu_button = false;
         if (system) {
             if (!contains(system_routes, handler)) {
                 cancel("native system route changed");
                 return false;
             }
+            // With no menu up it is a HUD's, or a closed menu's: Start alone reaches it, to open the pause
+            // menu. The D-pad's keys (the mouse wheel zooms a scope) and Select's stay the player's.
+            if (element && !mag_game_controls_element_button(action, keyboard_pad_live, MAG_GAME_CONTROLS_UI_ROUTES)) return false;
         } else {
             // Confirm and Back are menu buttons (2.3). Menus read them from the keyboard pad (8.2); on
             // foot the only handlers watching them are closed menus that stay routed (the pause menu's),
             // which must not see them: X on foot opened the player card in the hidden pause menu.
             if (catalog && catalog->menu_prompt) return false;
             if (!gameplay_eligible) return false;
+            if (element) return false;
             if (!contract_current()) {
                 gameplay_eligible = mouse_eligible = false;
                 return false;
@@ -1240,6 +1307,20 @@ struct MagGameControlsAdapter::State {
             // In a seat the right mouse button belongs to the seat (its R2, step 4): Aim's own
             // controls, the player's and any other handler's, are left to the game.
             if (seated() && action == mag_game_controls_seat_alias(SeatSecondary)) return false;
+        }
+
+        // A system button that reaches this point on a handler neither the player's nor registered with the
+        // input manager is one the adapter presses on a menu's element: from here on the prompts may name the
+        // player's own key for it, in a menu or on foot as now (12.6).
+        if (system && !gameplay && !registered) {
+            const int in_menu = !mag_input_capture_keyboard_pad_muted();
+            mag_input_capture_set_system_keys(in_menu, mag_input_capture_system_keys(in_menu) | 1u << catalog->system_channel);
+        }
+        // Any other button there is read from the keys of the action that the layout puts on it. That holds
+        // only while the element is served, so it is told as it happens.
+        if (!system && !game_action(named) && !gameplay && !registered && *channel < element_polls.size()) {
+            element_polls[*channel] = poll_number;
+            tell_element_buttons();
         }
 
         // Step 4. While the player is downed, the player's own Bleed out also reads Confirm's keys
@@ -1266,9 +1347,13 @@ struct MagGameControlsAdapter::State {
         const bool stick = stick_look && !system && mag_game_controls_look_token(action) &&
                            frame->policy.look_owner == LookOwner::Mouse;
         const auto offer = mag_controls_offer(*sample_key, action);
+        std::optional<SystemCache> ours;
+        if (auto given = given_back.extract(n); given && given.mapped().handler == handler && given.mapped().token == *token &&
+                                                given.mapped().binding == *binding && given.mapped().tuning == *tuning)
+            ours = given.mapped();
         const bool kbm = profile.mode == InputMode::KBM;
         const bool remapped = profile.controller_remap && catalog && catalog->digital_controller;
-        const bool deny_native = ((gameplay || system) && kbm) || remapped;
+        const bool deny_native = (((gameplay || system) && kbm) || remapped) && !element;
         auto existing = entries.find(n);
         if (!offer && existing == entries.end() && !mouse_look && !stick && !deny_native) {
             if (look_trace.on && registered && seat_handlers.count(handler) && mag_game_controls_look_token(action))
@@ -1279,8 +1364,11 @@ struct MagGameControlsAdapter::State {
         // Steps 5 to 7.
         const Tuning tune = read_tuning(*tuning);
         // On a menu's button that Melee's keys also press, the pad's own press (the keyboard pad's key for
-        // R3, or a controller's) still counts.
-        const bool preserve = (!remapped && !kbm && frame->policy.controller_connected) || menu_button;
+        // R3, or a controller's) still counts. So does the pad's own system button while the pad serves the
+        // menus (Return beside Escape), unless a connected controller holds that button: the channel does not
+        // say which of the two pressed it, and the mode or the remapping may leave the controller's out.
+        const bool pad_button = system && keyboard_pad_live && !controller.held[native_button(catalog->system_channel)];
+        const bool preserve = (!remapped && !kbm && frame->policy.controller_connected) || menu_button || pad_button || element;
         double value = preserve && !mouse_look && !stick ? native_value(tune, cpu.fpr[1]) : 0.0;
         const bool native_contribution = preserve && value > 0;
         if (offer && offer->down && !mouse_look) value = 1.0;
@@ -1290,7 +1378,7 @@ struct MagGameControlsAdapter::State {
         // Step 8.
         MagGuestTuple current;
         if (!r.bytes(uint64_t(n) + RecordTuple, current.data(), current.size())) return false;
-        RecognitionEntry& entry = renew_entry(n, handler, *token, *binding, *tuning, current, system, preserve, action, tune);
+        RecognitionEntry& entry = renew_entry(n, handler, *token, *binding, *tuning, current, system, preserve, action, tune, value, offer, ours);
 
         // Step 9.
         const bool blocked = cpu.gpr[5] != 0 || entry.start_blocked;
@@ -1333,6 +1421,8 @@ struct MagGameControlsAdapter::State {
         const bool seat_key = !system && (seat_handlers.count(handler) || drive_handlers.count(handler));
         const bool accept = offer && (gameplay || seat_key) && gameplay_eligible && !blocked && result.value > 0;
         if (system) {
+            if (offer && offer->down && !blocked && system_presses[action].first != offer->pulse_id)
+                system_presses[action] = {offer->pulse_id, poll_number};
             if (native_contribution) system_caches.erase(n);
             else system_caches[n] = {handler, *token, *binding, *tuning, tuple};
             if (offer) system_receipts[action] = *offer;
@@ -1357,7 +1447,8 @@ struct MagGameControlsAdapter::State {
     // 7.3 step 8: a fresh engine control for a record the adapter has not seen in this exact form.
     RecognitionEntry& renew_entry(uint32_t n, uint32_t handler, uint32_t token, uint32_t binding, uint32_t tuning,
                                   const MagGuestTuple& current, bool system, bool preserve, ActionId action,
-                                  const Tuning& tune) {
+                                  const Tuning& tune, double value, const std::optional<ControlOffer>& offer,
+                                  const std::optional<SystemCache>& ours) {
         auto it = entries.find(n);
         if (it != entries.end() && it->second.handler == handler && it->second.token == token &&
             it->second.binding == binding && it->second.tuning == tuning && it->second.tuple == current &&
@@ -1368,13 +1459,25 @@ struct MagGameControlsAdapter::State {
         RecognitionEntry entry{handler, token, binding, tuning, current, ++next_control_id, false, action};
         const uint32_t phase = mag_guest_tuple_phase(current);
         const float held = mag_guest_tuple_value(current), seconds = mag_guest_tuple_seconds(current);
-        // A system button the game still considers held must be released before it acts.
-        entry.start_blocked = system && (phase == 6 || phase == 7) && held > 0.0f;
+        // A system button the game still considers held must be released before it acts, and so must one
+        // held while its control is new (the game starts those in phase 7): the press that opened a menu
+        // never acts on the controls the menu then maps.
+        // A control the adapter itself set to neutral (`ours`: the mouse lock changed, say) is not new. A key
+        // counts there, unless an earlier poll read it (below), and so does the pad's own button when the
+        // control was at rest.
+        const bool renewed = ours && ((offer && offer->down) || mag_guest_tuple_value(ours->tuple) == 0.0f);
+        entry.start_blocked = system && !renewed && (phase == 6 || phase == 7) && (held > 0.0f || value > 0.0);
+        // Nor does a press some control read in an earlier poll act again on one that starts afresh, whatever
+        // the game made of the control in between (it reads the pad alone when a frame is withdrawn).
+        if (const auto read = system_presses.find(action); system && offer && offer->down && read != system_presses.end() &&
+                                                           read->second.first == offer->pulse_id && read->second.second != poll_number)
+            entry.start_blocked = true;
         // Adopt a hold the game already recognised from the controller, without new events.
         if (preserve && phase >= 2 && phase <= 5 && std::isfinite(held) && held > 0.0f && held <= 1.0f &&
             held >= tune.threshold && std::isfinite(seconds) && seconds >= 0.0f)
-            mag_controls_seed_recognizer(*sample_key, handler, entry.id, action,
-                                         {held, duration_ns(seconds), ControlPhase(phase), 0}, tune.config);
+            entry.start_blocked = !mag_controls_seed_recognizer(*sample_key, handler, entry.id, action,
+                                                                {held, duration_ns(seconds), ControlPhase(phase), 0}, tune.config) &&
+                                  entry.start_blocked;
         return entries[n] = entry;
     }
 
@@ -1711,6 +1814,10 @@ MagGameControlsAdapter::MagGameControlsAdapter(MagGameControlsMemory memory, uin
     mag_controls_set_supported_context(false);
     state_->seen_generation = mag_controls_current_generation();
     state_->register_shared_native_actions();
+    // With UI routes every menu element is one of the adapter's (5.5); without, only a control it takes
+    // there can tell.
+    for (const int in_menu : {0, 1}) mag_input_capture_set_system_keys(in_menu, MAG_GAME_CONTROLS_UI_ROUTES ? ~0u : 0);
+    mag_input_capture_set_element_buttons(0);
 }
 
 MagGameControlsAdapter::~MagGameControlsAdapter() {
@@ -1750,6 +1857,11 @@ const char* MagGameControlsAdapter::status() const noexcept { return state_->sta
 void MagGameControlsAdapter::set_census(void (*sink)(const char*)) {
     state_->census_sink = sink;
     state_->census_seen.clear();
+}
+
+void MagGameControlsAdapter::set_layout_sink(void (*sink)(std::span<const ActionId, 16>)) {
+    state_->layout_sink = sink;
+    state_->layout_told.reset();
 }
 
 void MagGameControlsAdapter::request_profile(const ControlsProfile& profile) {

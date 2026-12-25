@@ -5,8 +5,9 @@ Three kinds of hook, each one guarded line set:
 - entry/exit scopes around whole functions (the update tick, the input poll, a
   handler update, handler lifecycle functions, the actor pre-update, two
   angle-rate helpers and the assist cleanup);
-- early-result entries on the two assist queries: when the adapter answers, the
-  function returns at once with the result register the adapter set;
+- early-result entries on the two assist queries and the movie system's shape
+  drawing: when the adapter answers, the function returns at once with the result
+  register the adapter set (the drawing returns nothing);
 - points before or after one statement. The statement is named by what it is
   (a call by its return address and callee, a load, store, multiply or compare by
   its registers and offset, or a label) and rendered here in the pinned lifter's
@@ -78,7 +79,12 @@ SCOPES = {
     '004F1EEC': ('AssistCleanupEnter', 'AssistCleanupExit'),
 }
 # Function -> event whose true answer returns from the function at once.
-EARLY = {'004E42BC': 'AssistEligibility', '004F07D0': 'AssistAdhesion'}
+EARLY = {
+    '004E42BC': 'AssistEligibility', '004F07D0': 'AssistAdhesion',
+    # The movie system draws one shape (docs/native-controls.md, section 12.7): r3 the shape, r4 the
+    # draw parameters. It returns nothing.
+    '00AE92D4': 'MovieShape',
+}
 # Function -> [(event, placement, statement, continuation label or None)].
 POINTS = {
     '003A5E2C': [('SampleSeal', 'before', load_single(30, 2, 0x2D18), None)],
@@ -128,6 +134,7 @@ PINS = {
     '006415D0': {'sha256': '6d726222bb6a4b85118467d26f2832ca1940d2dfb75726f5220931bdbc3ee6a6', 'file': 'ppu_recomp_002.cpp'},
     '00676D2C': {'sha256': 'b1b1b5a2046016231259b1ccd1f7aab708aee384e717fc2a1c9ea4b3f481dd84', 'file': 'ppu_recomp_002.cpp'},
     '0053BEA8': {'sha256': 'c1d07029abfd42d81ac659bfcda9ea2894a3d9ca7c15d9fdfd013eb3e7ec0f8b', 'file': 'ppu_recomp_002.cpp'},
+    '00AE92D4': {'sha256': '277ed22ebc76b6fc6cd0d701ee1d7d3ab0e8c3e0acc300d5f9e86307ec2eb6dd', 'file': 'ppu_recomp_004.cpp'},
 }
 # The update tick also carries update-loop and cohort hooks; all three pin it identically.
 SHARED = {'00013C54'}

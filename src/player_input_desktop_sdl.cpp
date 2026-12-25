@@ -194,6 +194,7 @@ struct Backend {
     std::atomic<Uint32> window_id{0};
     std::atomic<bool> dialog{false};
     std::atomic<bool> observing{false};  // capture requested: the filter queues what it sees
+    std::atomic<bool> pressed{false};    // a new key press or click in the game window, observing or not
     // Filter state: written on the window thread before SDL_SetEventFilter, which serializes it
     // with filter calls.
     bool filter_installed = false;
@@ -239,6 +240,12 @@ int SDLCALL filter(void* data, SDL_Event* event) {
         }
         const bool observing = b.observing.load(std::memory_order_acquire);
         const bool repeat = (event->type == SDL_KEYDOWN || event->type == SDL_KEYUP) && event->key.repeat;
+        const Uint32 game = b.window_id.load(std::memory_order_acquire);
+        if (game && (event->type == SDL_KEYDOWN ? !repeat && event->key.windowID == game &&
+                                                      DesktopCaptureCore::captured_key(uint32_t(event->key.keysym.scancode))
+                                                : event->type == SDL_MOUSEBUTTONDOWN && event->button.windowID == game &&
+                                                      event->button.which != SDL_TOUCH_MOUSEID))
+            b.pressed.store(true, std::memory_order_release);
         const bool warp = event->type == SDL_MOUSEMOTION && b.platform.warping.load(std::memory_order_acquire);
         // Warp motion is queued only to be traced; delivery never passes it to the controls.
         if (observing && !repeat && (!warp || b.platform.tracing)) {
@@ -375,6 +382,8 @@ void pump(Backend& b, SDL_Window* window, bool dialog) {
         b.window.store(window, std::memory_order_release);
         b.window_id.store(window ? SDL_GetWindowID(window) : 0, std::memory_order_release);
     }
+    // Presses count for the prompts with or without capture: in the front end there is none.
+    if (b.pressed.exchange(false, std::memory_order_acq_rel)) b.core.press_seen();
     // The filter stays for as long as the window does (Escape); it observes only while capture is
     // requested, and what it queued before capture stopped is dropped.
     set_filter(b, window != nullptr);

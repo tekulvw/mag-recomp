@@ -27,16 +27,14 @@ class V212ControlsStage(unittest.TestCase):
         self.assertEqual(set(stage.SCOPES) | set(stage.EARLY) | set(stage.POINTS), set(stage.PINS))
         self.assertEqual(stage.DEPENDENCIES, {})
 
-    def test_every_event_is_an_adapter_event_and_only_prompts_stay_native(self):
+    def test_every_event_is_an_adapter_event_and_all_of_v1s_are_hooked(self):
         enum = re.search(r'enum class MagControlsHook : uint8_t \{(.*?)\};', HEADER.read_text(), re.S)[1]
         used = {event for pair in stage.SCOPES.values() for event in pair} | set(stage.EARLY.values())
         used |= {event for points in stage.POINTS.values() for event, *_ in points}
         self.assertLessEqual(used, set(re.findall(r'[A-Za-z]+', enum)))
-        # Prompts stay native on 2.12: none of their events has a seam. Everything else v1.0 hooks is hooked.
-        self.assertFalse({event for event in used if event.startswith('Prompt')})
         v1 = {event for pair in controls.SCOPES.values() for event in pair} | set(controls.EARLY.values())
         v1 |= {event for points in controls.POINTS.values() for event, *_ in points}
-        self.assertEqual(used, {event for event in v1 if not event.startswith('Prompt')})
+        self.assertEqual(used, v1)
 
     def test_no_v1_address_is_reused(self):
         self.assertFalse(set(stage.PINS) & (set(controls.PINS) | set(controls.DEPENDENCIES)))
@@ -68,6 +66,19 @@ class V212ControlsStage(unittest.TestCase):
                 with self.subTest(event=event):
                     hook, at = body.index(f'MagControlsHook::{event}, ctx)'), body.index(statement)
                     self.assertEqual(hook < at, placement == 'before')
+
+    def test_a_file_the_movie_picture_stage_also_marks_stays_valid_for_it(self):
+        from tools import v212_movie_picture_hooks as movie
+        binder = 'void func_00B459A8(ppu_context* ctx) {\n        return;\n}\n'
+        pinned = {'00B459A8': hashlib.sha256(binder.rstrip('\n').encode()).hexdigest()}
+        files, pins, dependencies = synthetic_lift(stage)
+        for name, source in files.items():
+            with self.subTest(file=name):
+                marked = movie._instrument_source(source + binder, pinned)
+                hooked_too = common.instrument_source(marked, stage, pins, dependencies)
+                self.assertIn(stage.INCLUDE, hooked_too)
+                self.assertEqual(movie._instrument_source(hooked_too, pinned), hooked_too)
+                self.assertEqual(common.instrument_source(hooked_too, stage, pins, dependencies), hooked_too)
 
     def test_a_changed_body_is_refused(self):
         files, pins, dependencies = synthetic_lift(stage)

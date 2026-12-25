@@ -31,8 +31,15 @@ struct Json {
     double number = 0;
     std::string text;                                   // a string's value
     std::vector<Json> items;                            // an array
-    std::vector<std::pair<std::string, Json>> members;  // an object, in order
+    struct Member;
+    std::vector<Member> members;                        // an object, in order
     const Json *get(const std::string &key) const;      // an object member, or nullptr
+};
+// Complete here, where Json is: std::pair<std::string, Json> inside Json would be instantiated while
+// one of the two is still incomplete, which clang with libstdc++ 13 (Ubuntu 24.04) rejects in C++20.
+struct Json::Member {
+    std::string name;
+    Json value;
 };
 // One JSON value of at most 1 MiB, nested at most 32 deep; trailing text is an error.
 bool parse_json(const std::string &text, Json &out);
