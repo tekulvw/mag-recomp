@@ -10,7 +10,7 @@ from unittest.mock import patch
 from tools import prepare_inputs as inputs, provenance, fetch_ps3recomp as fetcher
 
 ROOT = Path(__file__).resolve().parents[1]
-REVIEWED = 'ade2cfecbedec2c3ce95f58b679660ee044fd85a'
+REVIEWED = '0a370b678aecf999962ac659bee8f4a403323c7e'
 LEGACY = '1ae24611f6f8c54075f7c43dc76cac616dafe663'
 PPU_LIFTER_V212 = 'e01945ed11bb63989066e0be9e711b4d33621013'
 

@@ -1,8 +1,9 @@
 name: PR title
 on:
-  # Validate metadata on title/base edits too. Only trusted base code is checked
-  # out: never run a PR's scripts with pull_request_target privileges.
-  pull_request_target:
+  # Validate metadata on title/base edits too. Reading it needs no more than the
+  # read-only token of pull_request; GitHub refuses to start pull_request_target
+  # on public repositories. The checker comes from the base, not from the PR.
+  pull_request:
     types: [opened, edited, synchronize, reopened, ready_for_review]
 permissions:
   contents: read

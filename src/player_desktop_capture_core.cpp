@@ -206,6 +206,10 @@ void DesktopCaptureCore::mouse_button(uint32_t index, uint64_t device, bool down
     sink_.push_event({{InputSource::Mouse, index}, down, time_ns, device});
 }
 
+void DesktopCaptureCore::press_seen() {
+    if (platform_.window_attached() && platform_.window_focused() && !platform_.input_blocked()) sink_.note_press();
+}
+
 void DesktopCaptureCore::mouse_wheel(int steps, uint64_t device, uint64_t time_ns, DesktopCaptureGate::Stamp stamp) {
     if (!installed_ || !ready_ || !steps || !gate_.accepts(stamp)) return;
     const uint32_t code = steps > 0 ? MouseWheelUp : MouseWheelDown;

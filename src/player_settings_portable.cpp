@@ -274,8 +274,9 @@ extern "C" int mag_player_settings_prepare(void) {
                                                  {settings.server_address,
                                                   mag::maps_tcp_port(settings.server_address, settings.tcp_port),
                                                   settings.udp_port,
-                                                  !settings.ticket_file.empty()}, member_sha256);
+                                                  !settings.ticket_file.empty(), !launcher}, member_sha256);
         if (result.status == mag::OverlayStatus::Ready) {
+            if (!result.message.empty()) say(result.message);
             // Keep the installed files intact; only this target's settings archive is replaced.
             const auto encoded = result.root.u8string();
 #ifdef MAG_RETAIL_V212

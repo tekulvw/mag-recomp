@@ -21,6 +21,13 @@ from .native_package_target import DISC_DATA, UPDATE_TARGET, load_package_inputs
 from .safety import Cancellation, contained, file_digest
 
 
+class PackagingToolError(InstallerError):
+    """A failed packaging tool; `output` is everything it printed, for the build's logs."""
+    def __init__(self, tool, output):
+        super().__init__(f'App packaging tool failed: {tool}: {output[-2000:]}')
+        self.output = output
+
+
 def _run_tool(argv, token):
     token.check()
     process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
@@ -38,7 +45,7 @@ def _run_tool(argv, token):
         except subprocess.TimeoutExpired: process.kill(); process.wait()
         raise
     if process.returncode:
-        raise InstallerError(f'App packaging tool failed: {argv[0]}: {output[-2000:]}')
+        raise PackagingToolError(argv[0], output)
     return output
 
 

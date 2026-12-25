@@ -105,6 +105,17 @@ enum { MAG_WIN32_VK_MENU = 0x12, MAG_WIN32_VK_F4 = 0x73, MAG_WIN32_VK_F10 = 0x79
  * Alt+F4 (a key press) and everything else pass. */
 int mag_win32_withholds_menu_message(unsigned message, uintptr_t wparam);
 
+/* More window messages, restated: presses the window receives with or without Raw Input. */
+enum {
+    MAG_WIN32_WM_KEYDOWN = 0x0100, MAG_WIN32_WM_LBUTTONDOWN = 0x0201, MAG_WIN32_WM_LBUTTONDBLCLK = 0x0203,
+    MAG_WIN32_WM_RBUTTONDOWN = 0x0204, MAG_WIN32_WM_RBUTTONDBLCLK = 0x0206, MAG_WIN32_WM_MBUTTONDOWN = 0x0207,
+    MAG_WIN32_WM_MBUTTONDBLCLK = 0x0209, MAG_WIN32_WM_XBUTTONDOWN = 0x020B, MAG_WIN32_WM_XBUTTONDBLCLK = 0x020D
+};
+/* Whether a message is a new press of a key the capture would take (mag_win32_raw_key_usage) or a
+ * mouse-button press. Auto-repeat, releases, the wheel, motion, media keys and the GUI keys are not.
+ * A key message without a scan code (some programs send such keys) counts by its virtual key. */
+int mag_win32_message_is_press(unsigned message, uintptr_t wparam, intptr_t lparam);
+
 #ifdef __cplusplus
 }
 #endif

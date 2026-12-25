@@ -41,6 +41,21 @@ int main() {try {
     check(mag_input_capture_poll_complete(6,&sample) && !sample.connected && !sample.buttons && sample.look_x==0,"mid-poll disconnect revokes old raw contribution");
     check(mag_input_capture_poll_begin(7),"abortable poll begins");mag_input_capture_poll_abort(7);
     check(!mag_input_capture_poll_complete(7,&sample),"aborted poll is unavailable");
+    // A controller the backend read at rest before it took the port says so in its first sample only.
+    const auto press=[&](uint64_t poll) {
+        check(mag_input_capture_poll_begin(poll),"poll begins");
+        mag_input_capture_backend_begin();mag_input_capture_controller_attached(c,1);axes(c,0);mag_input_capture_controller_button(c,0,1);
+        check(mag_input_capture_poll_complete(poll,&sample) && sample.connected && sample.buttons==1,"a press");
+        return sample.rested!=0;
+    };
+    mag_input_capture_controller_open(c,0);check(!press(8),"held since it was connected, as far as anyone knows");
+    mag_input_capture_controller_close(c);mag_input_capture_controller_open(c,0);mag_input_capture_controller_rested(c1);
+    check(!press(9),"another port's controller");
+    mag_input_capture_controller_close(c);mag_input_capture_controller_open(c,0);mag_input_capture_controller_rested(c);
+    check(press(10) && !press(11),"told once");
+    mag_input_capture_controller_rested(c);mag_input_capture_controller_close(c);mag_input_capture_controller_open(c,0);
+    check(!press(12),"not carried over to the next connection");
+    mag_input_capture_controller_close(c);
 
     // The legacy keyboard pad is muted only while owned and not live; live alone mutes nothing.
     check(!mag_input_capture_keyboard_owned() && !mag_input_capture_keyboard_pad_muted(),"nothing owned at start");
@@ -52,6 +67,15 @@ int main() {try {
     check(mag_input_capture_keyboard_pad_muted(),"an owned keyboard without a live pad mutes it (on foot)");
     mag_input_capture_set_keyboard_owner(0);
     check(!mag_input_capture_keyboard_pad_muted(),"releasing ownership unmutes the pad");
+
+    check(!mag_input_capture_system_keys(0) && !mag_input_capture_system_keys(1),"menu elements read the keyboard pad until the adapter says otherwise");
+    mag_input_capture_set_system_keys(1,1u<<12);
+    check(mag_input_capture_system_keys(1)==1u<<12 && !mag_input_capture_system_keys(0),"a button pressed in menus says nothing about on foot");
+    mag_input_capture_set_system_keys(1,0);
+    check(!mag_input_capture_element_buttons(),"no element is served at first");
+    mag_input_capture_set_element_buttons(1u<<9);
+    check(mag_input_capture_element_buttons()==1u<<9 && !mag_input_capture_system_keys(0),"an element's other buttons are told apart");
+    mag_input_capture_set_element_buttons(0);
 
     // The gate: every input counts before the pad was ever muted; after a mute, an input counts
     // only once seen released.

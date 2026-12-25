@@ -60,7 +60,7 @@ constexpr int SprintPitchDamageActor = -1;
 // The UI handler may be registered at most once.
 constexpr bool UiHandlerRegistered = false;
 // Change seats also reads Crouch/prone's keys while seated (2.3, 7.3 step 4): the seat HUD's Change
-// seats prompt is the Triangle picture, which names Crouch's key (12.5), and no prompt text names V here.
+// seats prompt is the Triangle picture, which names Crouch's key (12.5).
 constexpr bool SeatChangeOnStance = true;
 // The mouse drives a weapon seat's stick by its travel, lifted above the press threshold (7.5): a
 // field hospital turret's press threshold dropped every push of a slow mouse sweep, and a fast sweep
@@ -86,6 +86,28 @@ constexpr uint32_t AssistFrictionTarget = 0, AssistAdhesionTarget = 4, AssistSca
 constexpr uint32_t AssistCleanWords[] = {AssistFrictionTarget, AssistAdhesionTarget};
 constexpr uint32_t AssistCleanZeros[] = {0x30, 0x34, 0x38, 0x40, 0x44};
 constexpr uint32_t AssistCleanOnes[] = {AssistScale, 0x0C, 0x10, 0x3C};
+
+// ---- A movie's localized text (3, 12.1): the kind and the text's address in its value record, and how
+// far before the record the game's handler keeps the text's id ----
+constexpr uint32_t PromptValueKind = 4, PromptValueText = 8, PromptIdBefore = 8;
+// Whether 12.5 knows the picture the movies put in place of Smoke screen's placeholder.
+constexpr bool SmokePictureKnown = true;
+
+// ---- The movie system's shape drawing (3, 12.7) ----
+// A shape: its bounds (left, top, right, bottom in twips, floats) and the address of its path data.
+constexpr uint32_t ShapeBounds = 4, ShapePath = 0x28;
+// The draw call's parameters: the display context, the matrix (two rows of three floats, twips to movie
+// pixels) and the colour transform (a multiplier and an addend for red, green, blue and alpha).
+constexpr uint32_t ShapeDrawContext = 0, ShapeDrawMatrix = 0x0C, ShapeDrawColour = 0x24;
+// The display context: the render configuration, screen pixels per movie pixel, nonzero while a mask is
+// drawn. The configuration's renderer, its vtable's address and slots, the bytes left in its cache of kept
+// vertices and indices, and the list of what is kept (12.7): begin and end of pairs of the owner's handle
+// and the place in the cache.
+constexpr uint32_t DisplayConfig = 0, DisplayPixelScale = 0x24, DisplayMask = 0x4C;
+constexpr uint32_t ConfigRenderer = 0x0C, MovieRendererVtable = 0x0154B4E8, MovieRendererCacheRoom = 0x250,
+                   MovieRendererKept = 0x254;
+constexpr uint32_t RendererSetMatrix = 0x24, RendererSetColour = 0x2C, RendererSetVertices = 0x40,
+                   RendererSetIndices = 0x44, RendererRelease = 0x48, RendererDrawTriangles = 0x4C, RendererFillVertexColour = 0x68;
 }  // namespace mag_guest
 #endif  // MAG_GAME_CONTROLS_LAYOUT_V212_SCALARS
 

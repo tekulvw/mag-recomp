@@ -11,7 +11,7 @@ it reads at run time and CMake options it reads at configure time. This page lis
 mag-recomp sets, with the value, the platforms, the file that sets it, the reason and how to turn
 it off for a comparison. It applies to the runtime pinned in
 [`profiles/framework.json`](../profiles/framework.json) (`mag-recomp/runtime-2026.12.24-textwrites`, `1ae24611`);
-retail 2.12 builds use the `runtime-v212` source commit (`ade2cfec`, [v212-reviewed-runtime.md](v212-reviewed-runtime.md)).
+retail 2.12 builds use the `runtime-v212` source commit (`0a370b67`, [v212-reviewed-runtime.md](v212-reviewed-runtime.md)).
 
 `tools/check_ps3recomp_flags.py` extracts the switches from the sources and fails when this page
 is missing one, lists one nothing sets any more, or gives a value or file the sources no longer
@@ -199,7 +199,7 @@ and v1.0 builds are not measured and keep the runtime defaults. `LWMUTEX_FAST=0`
 
 ### Retail 2.12 A/B switches mag-recomp does not set
 
-The `runtime-v212` pin (`ade2cfec`) adds opt-in runtime switches for pricing two retail 2.12
+The `runtime-v212` pin (`0a370b67`) adds opt-in runtime switches for pricing two retail 2.12
 costs: the semaphore wait `GCM_SEMA_ACQUIRE=1` adds, and the SPU Edge MLAA jobs it waits for
 (fork [#213](https://github.com/tekulvw/ps3recomp/pull/213) and
 [#214](https://github.com/tekulvw/ps3recomp/pull/214)), and two audio switches for the
@@ -227,7 +227,9 @@ them. On Linux at 60 Hz neither of two spawn countdowns had a gap, against two g
 fix; new pictures per second did not change (31.2 with it, 31.2 and 31.3 without), and bytes read in full
 rose from about 401 to 423 MB per second in a match and from 60-110 to 130-205 MB per second in the main
 menu. The v1.0 `runtime` pin has the same fix and switches (fork
-[#237](https://github.com/tekulvw/ps3recomp/pull/237)); it is not measured on v1.0.
+[#237](https://github.com/tekulvw/ps3recomp/pull/237)). On Windows three v1.0 spawn countdowns had no gap,
+against one gap in three with `PS3RECOMP_ENG_TEXHASH_PARTIAL=0`; new pictures per second at the same view
+did not change measurably (76.4 and 76.5 with it, 76.4 and 75.8 without).
 
 The same pin also takes the runtime hot-path fixes of fork
 [#215](https://github.com/tekulvw/ps3recomp/pull/215): the out-of-line PPU read of an SPU-reserved
@@ -394,9 +396,9 @@ The installer's lab-only 2.12 render adapter option (`v212_render_adapter_lab`,
 [Lab build](render-frontend/retail-v2.12.md#lab-build)) passes `-DMAG_V212_RENDER_ADAPTER_LAB=ON` and the
 frontend and adapter options to the engine, never in a release. It sets no runtime switch: on Windows
 the frontend reuses the `PS3RECOMP_VULKAN_INCLUDE_DIR` the Vulkan build already passes.
-With the v1.0 adapter, keyboard and mouse
-players see their bound keys in the game's button prompts (native-controls.md, section 12);
-`MAG_GAME_PROMPTS=0` in the engine's environment keeps the game's PlayStation icons, as text placeholders and as the menu icon pictures the prompts replace through the runtime's texture override hook (section 12.5). That feature
+With the adapter, on v1.0 and on retail
+2.12, keyboard and mouse players see their keys in the game's button prompts (native-controls.md, section 12);
+`MAG_GAME_PROMPTS=0` in the engine's environment keeps the game's PlayStation icons, as text placeholders, as the menu icon pictures the prompts replace through the runtime's texture override hook (section 12.5) and as the shapes the movies draw (section 12.7). That feature
 sets no runtime switch either.
 
 ## Packaged players and launchers
