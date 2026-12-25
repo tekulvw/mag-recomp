@@ -122,7 +122,7 @@ normal. The two unforced films lasted 5.4 minutes each.
 
 The wait recovered 2,134 draws. The 23 remaining refusals were 16 wind and 7 skinned.
 There was no hang. Zero flashes in this sample leaves room for a rarer flash. These
-measurements support waiting by default. The unlimited policy below still needs a game run.
+measurements support waiting by default.
 
 **Deadline.** The old cap allowed four yields and 124 sleeps of 50 µs, nominally
 6.2 ms plus probe and scheduling costs. Either limit could win. In 32 synthetic
@@ -139,11 +139,15 @@ when the consumer is healthy. A 152 ms build without a refusal also shows that
 available space matters. A stationary 15.4-minute Linux run saw no refusals and
 a maximum wait of 12.1 ms.
 
+**Windows cold-cache comparison.** In two runs each, unlimited waiting refused
+zero ring jobs and the longest wait was 357 ms. The 50 ms limit refused 19 and
+21 jobs. These runs predate the stationary-consumer stop.
+
 **Default placement policy.** The [allocation specification](render-frontend/behavior/edge-geometry-job.md#6-output-allocation)
 now establishes that when the spare is full, the original keeps the same SPU
 and waits indefinitely for its own ring. Switching at 50 ms or two seconds
 would restart that wait and risk slightly different positions. Both targets
-retain native results privately and retry placement **without a deadline**.
+retain native results privately and retry placement **without a total time limit**.
 A cached consumed position of zero requires a label read. An allocation may
 end at the ring end but never exactly at the consumed position.
 
@@ -183,6 +187,47 @@ conditional store and retries a lost reservation from a fresh snapshot.
 At 64 losses it counts the job in `losses_64` and starts polite backoff if
 needed. Only bounded comparisons, `0` and lockstep retain the 64-loss refusal.
 A reservation loss never resets a running comparison deadline.
+
+**Stationary consumer.** Only the unlimited policy ends the engine after
+30 active seconds of unchanged fresh samples on one full ring. Each new
+position or label address restarts the interval, even a return to an earlier
+value. A fit ends it even if the reservation then fails. The cap on each
+worker probe gap is one second, including sleep, suspension and debugger stops.
+There is no new clock read on successful placements without stats.
+
+The graphics thread calls `frame_poll` in `src/main.cpp` between passes, even
+without a guest flip. Workers credit time only when another poll confirms
+that the loop ran. If probes continued during a gap of more than a second
+between observed polls, discard that interval. A worker gap over a second
+can contribute one second when a new poll is observed. In both SDKs
+`libs/video/cellGcmSys.c` returns from a pass at a checked self-jump or blocked
+semaphore. A cycle at such a hole still accrues time.
+
+| Possible pause | Why a long pause is safe |
+| --- | --- |
+| Minimised, hidden, display off, suspended swapchain | In both pins, `libs/video/rsx_present_guard.h` skips the window and permits offscreen work. Normal FIFO ticks continue. A blocking acquire, present, resize or GPU wait stops the polls if it holds up the walker. |
+| Boot, loading, match teardown | Loading does not disable FIFO ticks. To allow for missing submissions, `Monitor::loading` in `src/mag_session_monitor.h` also excludes startup, the first minute outside a match, observed map loads until on foot, and the monitor's off-match loading spans including teardown. No interval crossing a sampled loading boundary counts. |
+| Shader compilation, pipeline creation and uploads | Synchronous work in the FIFO pass (including Vulkan pipeline creation and Metal library builds) prevents polling. Background work can continue alongside early FIFO label releases. Backpressure blocking the walker also blocks polling. |
+| System dialogs, menus and settings | In both pins, `libs/system/cellMsgDialog.c` uses guest callbacks. `libs/misc/osk_native.c` requests the keyboard asynchronously. The settings process holds input, and the game menu leaves the walker running. A modal window pump that actually blocks the walker suspends counting. |
+
+**Limits.** A driver that never returns looks like a paused walker and receives
+only the ongoing warnings. Map detection needs the session file observer.
+An observed load without an on-foot signal (for example, controls disabled)
+can keep counting suspended. An unobserved guest delay with the walker still
+polling can look like a stuck ring. This guard diagnoses stationary labels,
+without asserting that the GPU itself has hung.
+
+**Visible stop.** The first worker to claim the stop emits one uncapped
+`fatal=ring_stalled` line with the refusal fields and `still_us`. The full
+`wait_us` includes pauses and earlier movement. The worker leaves the existing
+`game-notice.txt` in the player overlay and uses the SDK fatal SPU exit (86).
+Interactive supervisors display the explanation and keep it in the launch
+logs. Windows and macOS title the notice **MAG stopped**. Direct runs have stderr and the exit status.
+`player_reports.cpp` treats 86 as an engine failure. Codes 87 and 88 identify
+unresolved calls. The separate match stall reporter only records diagnostics.
+The fatal exit skips teardown with live workers. A host stop that wins the
+same atomic transition cancels normally, and peers do not log refusals for
+a fatal stop.
 
 **Live evidence.** A still-blocked invocation emits `waiting=ring` after two
 seconds and every ten seconds thereafter with the same fields as a refusal.
@@ -248,8 +293,8 @@ A context can report STOPPED during valid work. Lockstep uses one blocked
 refresh because sleeping could retain the scheduling token. A native stop
 restores entry state and declines. The seam has no guest cancellation result.
 
-**Limits on consistency.** With an empty spare, the original and native paths
-can both wait forever on a dependency cycle. Native polling can add wakeup
+**Limits on consistency.** With an empty spare, a dependency cycle can block
+both paths until the native safety stop or external intervention. Native polling can add wakeup
 latency. Persistent conditional-store losses or an unexpected usable spare
 can keep native work waiting where the original could proceed. Default ring
 pressure alone no longer changes producer. Identity, service or input refusal,
@@ -259,8 +304,8 @@ Configuration `0x82` is outside the specified stream sets. Every pass carrying i
 is refused independently, including both passes reported on Windows. The shim
 cannot guarantee that every pass of the same object carries the same configuration.
 
-**Game check.** Compare unset `MAG_NATIVE_EDGEGEOM_RING_WAIT` with `50ms` on
-matched cold-cache Windows runs, then repeat warm. Leave forcing unset. Enable
+**Game check.** Repeat the cold-cache Windows comparison with warm caches
+and check the safety stop separately. Leave forcing unset. Enable
 `MAG_NATIVE_EDGEGEOM_STATS=1` and `MAG_NATIVE_EDGEGEOM_RING_LOG_LIMIT=10000`.
 Confirm `spare_configured=0` on both targets and watch for any subsequent
 warning. Align the film with long recoveries, refusals, shader and pipeline builds, and
@@ -387,9 +432,12 @@ Linux, macOS and Windows.
     one-refresh switch, including simultaneous pressure and reservation losses;
   - recovery after 60, 200 and 1000 ms with identical bytes and transfer order, a
     150 ms stall with two dependent workers, permanent pressure and host stop,
-    simulated 5 and 33 second waits, warnings, spare claims and misses, recovery
+    simulated 5 and 33 second waits with no graphics polls, warnings, spare claims and misses, recovery
     after 80 reservation losses, unsupported `0x82`, per-kind timings and label movement,
     diagnostic sampling, timestamps and adjustable log caps;
+  - a test clock covering 29 and 30 seconds, motion and return while full, suspension,
+    a paused walker, loading, host stop on the last probe, a bounded comparison and
+    four contenders producing one fatal line and one supervisor notice
   - data before hole, with each hole line's first word last, for holes of any size;
   - another invocation running inside *finish*;
   - an inert seam when the switch is unset.

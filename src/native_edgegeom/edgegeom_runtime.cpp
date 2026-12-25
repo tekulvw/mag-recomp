@@ -17,6 +17,8 @@
 #include "edgegeom.h"
 #include "edgegeom_wait.h"
 #include "mag_extension.h"
+#include "mag_session_monitor.h"
+#include "player_sign_in_refusal.h"
 #include "spu_context.h"
 /* spu_lifted_lookup: the dispatcher's own resolver. For a resident verified streamed region it
  * compares the region's code once per load and returns NULL while it does not match. */
@@ -98,7 +100,10 @@ const ForceRefuse force_refuse = []() -> ForceRefuse {
 }();
 std::atomic<uint64_t> wind_draws{0};
 const bool stats = [] { const char* e = std::getenv("MAG_NATIVE_EDGEGEOM_STATS"); return e && !std::strcmp(e, "1"); }();
-std::atomic<bool> stopping{false};
+enum class Stop { running, host, stalled };
+std::atomic<Stop> stop{Stop::running};
+std::atomic<uint64_t> graphics_polls{0};
+bool stopping() { return stop.load(std::memory_order_relaxed) != Stop::running; }
 const uint64_t ring_budget_ns = []() -> uint64_t {
     const char* e = std::getenv("MAG_NATIVE_EDGEGEOM_RING_WAIT");
     /* A sleeping worker could hold the optional runtime lockstep token. */
@@ -195,9 +200,10 @@ void report(const char* when) {
 /* One cap per reason. Long recoveries have their own allowance. The view and
  * hole identify where to correlate a parent trace, not a verified pass name. */
 void log_event(Reason reason, Kind kind, const Inputs* in = nullptr,
-               uint32_t ring = 0, uint64_t ns = 0, const LabelProgress& progress = {}, bool ongoing = false) {
+               uint32_t ring = 0, uint64_t ns = 0, const LabelProgress& progress = {}, bool ongoing = false,
+               uint64_t still_ns = 0) {
     static std::atomic<uint64_t> shown[kReasonCount]{};
-    if (!ongoing && shown[reason].fetch_add(1, std::memory_order_relaxed) >= ring_log_limit) return;
+    if (!ongoing && !still_ns && shown[reason].fetch_add(1, std::memory_order_relaxed) >= ring_log_limit) return;
     const auto utc_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     char group[8] = "unknown";
@@ -208,11 +214,15 @@ void log_event(Reason reason, Kind kind, const Inputs* in = nullptr,
         const auto* h = in->userdata + 0x98;
         hole = uint32_t(h[0]) << 24 | uint32_t(h[1]) << 16 | uint32_t(h[2]) << 8 | h[3];
     }
+    const char* event = ongoing ? "waiting" : reason == kHandled ? "recovered" : "refused";
+    const char* detail = reason == kHandled ? "ring" : reason_name(reason);
+    char duration[48]{};
+    if (still_ns) std::snprintf(duration, sizeof duration, " still_us=%llu", (unsigned long long)(still_ns / 1000));
     std::fprintf(stderr, "[native-edgegeom] utc_ms=%lld %s=%s group=%s kind=%s pass=unknown "
-                 "view=0x%08X hole=0x%08X ring=0x%08X label=0x%08X wait_us=%llu consumer_moved=%s\n",
-                 (long long)utc_ms, ongoing ? "waiting" : reason == kHandled ? "recovered" : "refused",
-                 reason == kHandled ? "ring" : reason_name(reason), group, kind_name(kind),
-                 view, hole, ring, progress.address, (unsigned long long)(ns / 1000), progress.result());
+                 "view=0x%08X hole=0x%08X ring=0x%08X label=0x%08X wait_us=%llu consumer_moved=%s%s\n",
+                 (long long)utc_ms, still_ns ? "fatal" : event, still_ns ? "ring_stalled" : detail, group, kind_name(kind),
+                 view, hole, ring, still_ns ? progress.latest_address : progress.address,
+                 (unsigned long long)(ns / 1000), progress.result(), duration);
 }
 
 void early_refusal(Reason reason) {
@@ -230,11 +240,31 @@ uint64_t clock_ns() {
 
 /* Called only after a blocked probe or sustained reservation contention.
  * Warnings must work even without stats and after the ordinary log cap. */
-bool retry_ring(RingWait& wait, Kind kind, const Inputs& in, uint32_t line, const LabelProgress& progress) {
-    if (!ring_budget_ns || stopping.load(std::memory_order_relaxed)) return false;
+bool retry_ring(RingWait& wait, Kind kind, const Inputs& in, uint32_t line, const LabelProgress& progress,
+                bool full) {
+    if (!ring_budget_ns || stopping()) return false;
     uint64_t ns;
     const uint64_t now = clock_ns();
     if (!wait.next_pause(now, ns, ring_budget_ns)) return false;
+    if (full && ring_budget_ns == RingWait::unlimited &&
+        wait.stall.blocked(now, graphics_polls.load(std::memory_order_relaxed), mag_session_loading(),
+                           progress.latest_address, progress.latest)) {
+        // The host and all workers compete for the same transition. No teardown
+        // against live guest threads. Use the SDK's fatal SPU status and the
+        // same one-shot supervisor notice as the level check.
+        Stop expected = Stop::running;
+        if (!stop.compare_exchange_strong(expected, Stop::stalled)) return false;
+        log_event(kHandled, kind, &in, line, now - wait.start_ns, progress, false, wait.stall.still_ns);
+        std::fflush(stderr);
+        if (const char* owned = std::getenv("MAG_PLAYER_OVERLAY_ROOT"); owned && *owned)
+            mag::leave_game_notice(owned, "MAG stopped because a graphics buffer made no progress for 30 seconds. "
+                                          "Restart MAG. If this happens again, include engine.log in your report.");
+#ifdef SPURS_NATIVE_PM_FATAL_EXIT
+        std::_Exit(SPURS_NATIVE_PM_FATAL_EXIT);
+#else
+        std::_Exit(86);  // SDKs before the native policy module header
+#endif
+    }
     const bool first = wait.next_warning_ns == RingWait::first_warning_ns;
     if (wait.warning_due(now)) {
         if (first) waits_over_2s.fetch_add(1, std::memory_order_relaxed);
@@ -272,6 +302,8 @@ bool retry_ring(RingWait& wait, Kind kind, const Inputs& in, uint32_t line, cons
 }
 
 void on_frame() {
+    graphics_polls.fetch_add(1, std::memory_order_relaxed);
+    if (!stats) return;
     const int64_t now = int64_t(clock_ns() / 1000000u);
     int64_t last = last_report_ms.load(std::memory_order_relaxed);
     if (!last) { last_report_ms.store(now); return; }
@@ -279,7 +311,8 @@ void on_frame() {
 }
 
 void on_stop() {
-    stopping.store(true, std::memory_order_relaxed);
+    Stop expected = Stop::running;
+    if (!stop.compare_exchange_strong(expected, Stop::host)) return;
     if (stats) report("exit");
 }
 
@@ -495,7 +528,7 @@ bool run(spu_context* c) {
             return read_ring(record);
         };
         for (;;) {
-            if ((wait.started() || losses) && stopping.load(std::memory_order_relaxed)) {
+            if ((wait.started() || losses) && stopping()) {
                 reason = kRingStopped;
                 break;
             }
@@ -521,6 +554,11 @@ bool run(spu_context* c) {
                         progress.observe(ring.label, fresh);
                 } while (a == Allocation::kFull && --reads);
             }
+            // A stop can arrive during the very refresh that made space.
+            if (wait.started() && stopping()) {
+                reason = kRingStopped;
+                break;
+            }
             if (spare_only || (a == Allocation::kFull && !inspected)) {
                 /* The own candidate was unusable. Replacing its reservation
                  * is safe because any retry starts with a new snapshot. */
@@ -530,8 +568,8 @@ bool run(spu_context* c) {
                 inspected = true;
             }
             if (a == Allocation::kFull) {
-                if (retry_ring(wait, kind, in, line, progress)) continue;
-                reason = stopping.load(std::memory_order_relaxed) ? kRingStopped : kRingFull;
+                if (retry_ring(wait, kind, in, line, progress, true)) continue;
+                reason = stopping() ? kRingStopped : kRingFull;
                 break;
             }
             if (spare_only) {
@@ -560,10 +598,11 @@ bool run(spu_context* c) {
             std::memcpy(c->ls + ring_lsa, record, sizeof record);
             mfc(c, MFC_PUTLLC_CMD, ring_lsa, spare_only ? p.ring_table : line, 128);
             if (spu_rdch(c, MFC_RdAtomicStat)._u32[0] & 1u) {
+                wait.stall = {};  // placement fit, only the reservation failed
                 if (++losses < 64) continue;
                 if (losses == 64) losses_64.fetch_add(1, std::memory_order_relaxed);
                 if (ring_budget_ns != RingWait::unlimited) { reason = kRingContention; break; }
-                if (retry_ring(wait, kind, in, line, progress)) continue;
+                if (retry_ring(wait, kind, in, line, progress, false)) continue;
                 reason = kRingStopped;
                 break;
             }
@@ -586,7 +625,7 @@ bool run(spu_context* c) {
     if (reason != kHandled) {
         /* Refusal after acquisition: the lifted job runs from its entry and repeats the calls. */
         restore();
-        if (stats) {
+        if (stats && stop.load(std::memory_order_relaxed) != Stop::stalled) {
             /* A configuration refusal precedes preparation of the ring pointer.
              * Recover the record address from local inputs only, without a DMA. */
             if (inputs_ok && !line && !(ls32(c, userdata + 0x94) & 2u))
@@ -670,7 +709,7 @@ struct Register {
         MagExtensionCallbacks callbacks{};
         callbacks.payload_override = payload_override;
         callbacks.stop = on_stop;
-        if (stats) callbacks.frame_poll = on_frame;
+        if (stats || ring_budget_ns == RingWait::unlimited) callbacks.frame_poll = on_frame;
         if (mag_extension_register(&callbacks) != 0) {
             std::fprintf(stderr, "[native-edgegeom] could not register the payload override; the lifted job runs\n");
             return;

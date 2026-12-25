@@ -38,6 +38,10 @@ static thread_local unsigned lose_reservations;
  * Synchronize the second probes to require both workers to enter the wait. */
 static thread_local unsigned refreshes, free_on_refresh, previous_lsa;
 thread_local uint64_t mag_edgegeom_test_ns;
+static thread_local std::string scenario;
+static thread_local bool loading;
+extern "C" int mag_session_loading() { return loading; }
+static std::latch contenders(4);
 constexpr uint32_t kTable = 0x10000000u;
 static thread_local unsigned delay_ms;
 static thread_local uint32_t release_cursor;
@@ -98,7 +102,19 @@ void spu_wrch(spu_context* c, uint32_t ch, u128 v) {
                 CHECK(c->int_enable && size == 4 && !services.empty() && services.back() == "get3");
                 if (previous_lsa) CHECK(lsa != previous_lsa);  // avoid the SDK repeat watchdog
                 previous_lsa = lsa;
-                if (mag_edgegeom_test_ns && refreshes) mag_edgegeom_test_ns += 1'000'000;
+                if (!scenario.empty()) {
+                    const unsigned t = refreshes;
+                    if (t) mag_edgegeom_test_ns += (scenario == "gap" && t == 1 ? 60 : 1) * 1'000'000'000ull;
+                    if ((scenario == "move" || scenario == "back") && t == 29) guest_put32(ea, 0xCF000000u);
+                    if (scenario == "back" && t == 58) guest_put32(ea, 0xCF000080u);  // still full
+                    const bool suspended = t >= 30 && t < 90;
+                    loading = scenario == "load" && suspended;
+                    if (scenario != "pause" || !suspended) {
+                        if (auto poll = mag_extension()->frame_poll) poll();
+                    }
+                    if ((scenario == "host" || scenario == "host-fit") && t == 30) mag_extension()->stop();
+                    if (scenario == "race" && t == 30) contenders.arrive_and_wait();
+                } else if (mag_edgegeom_test_ns && refreshes) mag_edgegeom_test_ns += 1'000'000;
                 ++refreshes;
                 if (waiting && refreshes == 2) waiting->arrive_and_wait();
                 if (delay_ms) {
@@ -603,6 +619,24 @@ static void unsupported_configuration() {
     }
 }
 
+static void clock_wait(const char* mode, unsigned spu = 2) {
+    reset();
+    scenario = mode;
+    mag_edgegeom_test_ns = 1;
+    const uint32_t label = 0xB00005D0u + 16 * (spu - 2);
+    ring(0xCF000000u, 0xCF010000u, 0xCF010000u, 0xCF000080u, label, spu);
+    guest_put32(label, 0xCF000080u);
+    const auto before = guest;
+    free_on_refresh = (scenario == "recover" || scenario == "host-fit") ? 31 : 100;
+    const int handled = mag_payload_override(make_context(wind_triangle(), true, spu), kJobEntry);
+    if (scenario == "recover") CHECK(handled && refreshes == 31);  // 29 s still, fits on the next probe
+    else {
+        if (scenario == "host-fit") guest_put32(label, 0xCF000080u);  // undo the simulated consumer's write
+        CHECK(!handled && guest == before);
+        CHECK(refreshes == (scenario == "bounded" ? 41u : 31u));
+    }
+}
+
 static void stop_wait() {
     std::latch blocked(2);
     std::atomic<bool> finished{false};
@@ -855,6 +889,16 @@ int main(int argc, char** argv) {
         if (!failures) two_waiters(Progress::BehindHole, 150);
         unsupported_configuration();
         mag_extension()->stop();
+        return failures ? 1 : 0;
+    }
+    if (argc == 3 && !std::strcmp(argv[1], "clock")) {
+        if (!std::strcmp(argv[2], "race")) {
+            std::thread workers[4];
+            for (unsigned i = 0; i < 4; ++i) workers[i] = std::thread(clock_wait, argv[2], i + 2);
+            for (auto& worker : workers) worker.join();
+            return 1;  // one worker must have terminated the process
+        }
+        clock_wait(argv[2]);
         return failures ? 1 : 0;
     }
     if (argc > 1 && !std::strcmp(argv[1], "long")) {

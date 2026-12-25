@@ -10,7 +10,39 @@
 
 namespace mag_edgegeom {
 
+/* Only count intervals confirmed by the independently polling graphics loop.
+ * A long graphics call while workers keep probing is a pause. If the worker
+ * itself disappeared too, charge at most one second for the missing probes. */
+struct RingStall {
+    static constexpr uint64_t second = 1'000'000'000;
+    uint64_t still_ns = 0, confirmed_ns = 0, probe_ns = 0, poll = 0;
+    uint32_t label = 0, position = 0;
+    bool paused = false;
+
+    bool blocked(uint64_t now, uint64_t graphics_poll, bool loading, uint32_t address, uint32_t value) {
+        const bool changed = label != address || position != value;
+        if (changed) {
+            label = address;
+            position = value;
+            still_ns = 0;
+        }
+        if (changed || loading || paused || poll != graphics_poll) {
+            if (!changed && !loading && !paused) {
+                const uint64_t elapsed = now - confirmed_ns;
+                if (elapsed <= second) still_ns += elapsed;
+                else if (now - probe_ns > second) still_ns += second;
+            }
+            confirmed_ns = now;
+            poll = graphics_poll;
+        }
+        paused = loading;
+        probe_ns = now;
+        return still_ns >= 30 * second;
+    }
+};
+
 struct RingWait {
+    RingStall stall;
     static constexpr uint64_t unlimited = UINT64_MAX;
     static constexpr uint64_t first_warning_ns = 2'000'000'000;
     static constexpr uint64_t repeat_ns = 10'000'000'000;
@@ -64,10 +96,12 @@ struct RingWait {
 /* Only compare fresh samples taken during the wait, never the cached cursor.
  * A change back to the initial value must not erase an observed movement. */
 struct LabelProgress {
-    uint32_t address = 0, first = 0;
+    uint32_t address = 0, first = 0, latest_address = 0, latest = 0;
     bool repeated = false, moved = false, changed_label = false;
 
     void observe(uint32_t label, uint32_t value) {
+        latest_address = label;
+        latest = value;
         if (!address) { address = label; first = value; }
         else if (label != address) changed_label = true;
         else { repeated = true; moved |= value != first; }

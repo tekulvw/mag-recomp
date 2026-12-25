@@ -464,7 +464,8 @@ retail targets and all passes.
 5. A spare miss with no eligible own ring completes without a draw, data or label.
    Use the ordinary empty hole. Otherwise the original retains its worker and
    polls its own label with no deadline. The native path retains its private
-   result and retries placement until successful or the host signals stop.
+   result and retries placement until successful, host stop or the native safety
+   stop below.
 
 **Native policy.** Inspect the spare once per blocked job and report sizes at
 the first blockage. Warn and count any configured spare. For an eligible request
@@ -474,6 +475,15 @@ wait for consumer progress on the spare. Report ongoing waits after two seconds
 and every ten seconds thereafter. Preserve prompt cancellation and ordinary
 refusal semantics before publication. The payload interface has no guest
 cancellation result. No refusal is possible after committing a placement.
+
+**Native safety stop.** In unlimited mode only, end the engine if a full
+own ring has shown the same fresh label address and consumed position for
+30 active seconds. Any observed change starts a new interval even if placement
+still fails. Contention alone is not evidence of a stationary consumer.
+Credit at most one second per worker probe interval. Require the graphics loop
+to keep polling and exclude known loading periods. Keep the warning cadence
+on elapsed time. Host cancellation takes precedence. Exactly one worker reports
+the stall and ends the process before publication, without switching producers.
 
 For comparisons, `MAG_NATIVE_EDGEGEOM_RING_WAIT` accepts a time limit covering
 the entire wait. Zero and SPU lockstep use one blocked refresh without sleeping.
@@ -1069,8 +1079,8 @@ and 3.07 on the right, and between 0.5 and 1.0 on the left, as the formula predi
    scanning local store. A recording's local store also holds input lists left behind by earlier
    jobs, and a scan can pick one of those up.
 4. **Ring boundary cases (resolved, section 6).** Equality at the consumed
-   position is forbidden. An eligible request waits indefinitely when the spare
-   is full. A larger one omits the draw in that case. Continued absence of spare
+   position is forbidden. The original waits indefinitely for an eligible request
+   when the spare is full. A larger one omits the draw in that case. Continued absence of spare
    storage after setup remains an inference pending runtime measurements.
 5. **Depth pass.** Depth children were not recorded. Their descriptor format is the same, but
    their kinds and frequencies are not measured.
