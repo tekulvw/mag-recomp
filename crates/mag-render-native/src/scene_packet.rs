@@ -3090,9 +3090,14 @@ impl ScenePacket {
                     -1,
                 )
             })?;
-        scene
-            .prepare(device)
-            .map_err(|error| packet_failure(self.source, "scene/prepare", None, error, -1))
+        scene.prepare(device).map_err(|error| {
+            let status = match error {
+                mag_render::scene::SceneError::UnsupportedDepthBounds
+                | mag_render::scene::SceneError::StoredDepthWriteConflict => -2,
+                _ => -1,
+            };
+            packet_failure(self.source, "scene/prepare", None, error, status)
+        })
     }
 }
 #[repr(C)]
@@ -3360,7 +3365,11 @@ impl PipelineCache {
             let id = device.compile(p, &packet.programs).map_err(|status| {
                 packet_failure(
                     packet.source,
-                    "cache/compile-pipeline",
+                    if status == -2 && p.state.depth_bounds_enabled != 0 {
+                        "cache/unsupported-depth-bounds-pipeline"
+                    } else {
+                        "cache/compile-pipeline"
+                    },
                     Some(index),
                     format_args!("vertex={} fragment={} stride={} color={} depth={} attributes={} textures={} known={:x} unresolved={:x} depth_enabled={} depth_write={} stencil={} bounds={} bias={} blend={} cull={} samples={} topology={}",
                         p.vertex,p.fragment,p.stride,p.color,p.depth,p.attributes.len(),p.textures.len(),
@@ -4763,6 +4772,16 @@ pub(crate) mod packet_tests {
         }
     }
     impl SceneCatalog for Catalog<'_> {
+        fn depth_bounds_mode(&self, id: u64) -> mag_render::scene::DepthBoundsMode {
+            use mag_render::scene::DepthBoundsMode;
+            let p = &self.0.pipelines[id as usize - 1];
+            let fp = &self.0.programs[p.fragment as usize];
+            match (fp.language, fp.flags) {
+                (1, raw::PROGRAM_STORED_DEPTH_AUX) => DepthBoundsMode::Snapshot,
+                (2 | 3, 0) => DepthBoundsMode::Native,
+                _ => DepthBoundsMode::Unsupported,
+            }
+        }
         fn scene_raster(&self, id: u64) -> Option<raw::RasterState> {
             self.0
                 .pipelines
@@ -4793,7 +4812,11 @@ pub(crate) mod packet_tests {
                 fragment_stage: true,
                 depth_attachment: p.depth != 0,
                 depth: DepthState {
-                    compare: DepthCompare::Disabled,
+                    compare: if p.state.depth_enabled != 0 {
+                        DepthCompare::LessEqual
+                    } else {
+                        DepthCompare::Disabled
+                    },
                     write: p.state.depth_enabled != 0 && p.state.depth_write != 0,
                 },
                 blend: Blend::Opaque,
@@ -6104,6 +6127,47 @@ pub(crate) mod packet_tests {
         r.state.depth_bounds_max = 0.7;
         packet
     }
+    #[test]
+    fn main_group_one_then_wind_requires_live_depth_for_writes() {
+        let mut packet = bounds_fixture();
+        for program in &mut packet.programs {
+            program.language = 3;
+            program.flags = 0;
+            program.source.clear();
+            program.spirv = vec![0x0723_0203];
+        }
+        let wind = &mut packet.pipelines[0];
+        wind.state.depth_enabled = 1;
+        wind.state.depth_compare = 3;
+        wind.state.depth_write = 1;
+        let mut first = wind.clone();
+        first.state.depth_bounds_enabled = 0;
+        packet.pipelines.push(first);
+        let mut draw = packet.passes[0].draws[0].clone();
+        draw.pipeline = 1;
+        draw.partition -= 1;
+        packet.passes[0].draws.insert(0, draw);
+        packet.validate(32, 1 << 20).unwrap();
+        let prepare = |p: &ScenePacket| p.prepare(&Catalog(p), &[1, 2], 32, 1 << 20);
+        let prepared = prepare(&packet).unwrap();
+        assert_eq!(prepared.depth_bounds()[0][0], None);
+        assert!(prepared.depth_bounds()[0][1].is_some());
+
+        // Fixed-function bounds never allow an ordinary texture read of
+        // the attached plane. The scene's alias check precedes layout checks.
+        packet.views[0].image = 2;
+        assert!(prepare(&packet).is_err());
+        packet.views[0].image = 1;
+        // A backend without native support or a stored-depth variant refuses.
+        packet.programs[1].language = 1;
+        assert_eq!(prepare(&packet).err(), Some(-2));
+        // Even if the bounded draw is read-only, an earlier write would
+        // invalidate the snapshot used by the stored-depth variant.
+        packet.programs[1].flags = raw::PROGRAM_STORED_DEPTH_AUX;
+        packet.pipelines[0].state.depth_write = 0;
+        assert_eq!(prepare(&packet).err(), Some(-2));
+    }
+
     #[test]
     fn stored_depth_mode_requires_initialized_readonly_attachment_and_exact_aux_mode() {
         let mut packet = bounds_fixture();

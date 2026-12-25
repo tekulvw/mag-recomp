@@ -6,13 +6,13 @@
 #include <assert.h>
 #include <stdio.h>
 static uint32_t available=7,depth_width=4,depth_height=4;static int wrong_extent,alias;static unsigned queries;
-static mag_native_raster_state raster;
+static mag_native_raster_state raster,group1;
 static mag_native_scene_texture_layout texture={1,0,1,MAG_NATIVE_SCENE_RGBA8,0,0};
 static mag_native_scene_graphics_desc graphics;
 static int buffer(void *u,mag_native_buffer b,mag_native_scene_buffer_info *out){(void)u;if(b.device_generation!=7)return MAG_NATIVE_STALE;*out=(mag_native_scene_buffer_info){b.id==1?48:12,0,0,0};return 0;}
 static int compute(void *u,mag_native_pipeline p,mag_native_scene_compute_info *out){(void)u;(void)p;(void)out;return MAG_NATIVE_STALE;}
 static int graphic(void *u,mag_native_pipeline p,const mag_native_scene_graphics_desc **out,uint32_t *model){(void)u;if(p.device_generation!=7)return MAG_NATIVE_STALE;*out=&graphics;*model=1;return 0;}
-static int state(void *u,mag_native_pipeline p,const mag_native_raster_state **out){(void)u;(void)p;*out=&raster;return 0;}
+static int state(void *u,mag_native_pipeline p,const mag_native_raster_state **out){(void)u;*out=p.id==2?&group1:&raster;return 0;}
 static int image(void *u,mag_native_image ref,uint32_t required,mag_native_import_info *out){(void)u;++queries;if(ref.device_generation!=7||!ref.id)return MAG_NATIVE_STALE;if((required&available)!=required)return MAG_NATIVE_STALE;*out=(mag_native_import_info){ref.id==11?MAG_NATIVE_SCENE_D32S8:MAG_NATIVE_SCENE_RGBA8,wrong_extent?8:(ref.id==11?depth_width:4),ref.id==11?depth_height:4,0,17,alias?99:ref.id,1};return 0;}
 int main(void){
  graphics=(mag_native_scene_graphics_desc){.struct_size=sizeof(graphics),.abi_version=1,.vertex_stride=16,.color_format=MAG_NATIVE_SCENE_RGBA8,.fragment={.source_length=1},.textures=&texture,.texture_count=1};raster.known_fields=MAG_NATIVE_RASTER_KNOWN_ALL;raster.samples=1;
@@ -45,8 +45,34 @@ int main(void){
  v.bounds_count=0;assert(mag_native_scene_validate_v5(&v,&r5,&usage)==MAG_NATIVE_INVALID);v.bounds_count=1;
  bounds.minimum=0.9f;assert(mag_native_scene_validate_v5(&v,&r5,&usage)==MAG_NATIVE_INVALID);bounds.minimum=0.2f;
  pass.depth.load=MAG_NATIVE_SCENE_CLEAR;assert(mag_native_scene_validate_v5(&v,&r5,&usage)==MAG_NATIVE_UNSUPPORTED);pass.depth.load=MAG_NATIVE_SCENE_LOAD;
- raster.depth_enabled=1;raster.depth_write=1;assert(mag_native_scene_validate_v5(&v,&r5,&usage)==MAG_NATIVE_UNSUPPORTED);raster.depth_write=0;
+ raster.depth_enabled=1;raster.depth_write=1;assert(mag_native_scene_validate_v5(&v,&r5,&usage)==MAG_NATIVE_UNSUPPORTED);
+ /* Main writes in group 1, then tests the updated depth and writes in group 3.
+  * Vulkan and D3D12 supply live_depth_bounds only on a capable owner. */
+ mag_native_scene_draw mixed[]={draw,draw};
+ mag_native_depth_bounds ranges[]={{0,0,0,0},bounds};
+ group1=raster;group1.depth_bounds_enabled=0;mixed[0].pipeline.id=2;
+ pass.draws=mixed;pass.draw_count=2;v.bounds=ranges;v.bounds_count=2;
+ assert(mag_native_scene_validate_v5_for_backend(&v,&r5,&usage,1)==MAG_NATIVE_OK);
+ assert(mag_native_scene_validate_v5_for_backend(&v,&r5,&usage,0)==MAG_NATIVE_UNSUPPORTED);
+ assert(mag_native_scene_validate_v5_for_backend(&v,&r5,&usage,2)==MAG_NATIVE_INVALID);
+ /* A snapshot (Metal) remains unsafe even when only the earlier draw writes. */
+ raster.depth_write=0;
+ assert(mag_native_scene_validate_v5(&v,&r5,&usage)==MAG_NATIVE_UNSUPPORTED);
+ assert(mag_native_scene_validate_v5_for_backend(&v,&r5,&usage,1)==MAG_NATIVE_OK);
+ /* Neither ordinary sampling of the attached plane nor a second imported
+  * handle for an attached resource becomes legal with live bounds. */
+ tb.image=2;texture.format=MAG_NATIVE_SCENE_D32S8;
+ assert(mag_native_scene_validate_v5_for_backend(&v,&r5,&usage,1)==MAG_NATIVE_INVALID);
+ tb.image=1;texture.format=MAG_NATIVE_SCENE_RGBA8;alias=1;
+ assert(mag_native_scene_validate_v5_for_backend(&v,&r5,&usage,1)==MAG_NATIVE_INVALID);
+ alias=0;ranges[1].minimum=0.9f;
+ assert(mag_native_scene_validate_v5_for_backend(&v,&r5,&usage,1)==MAG_NATIVE_INVALID);
+ pass.draws=&draw;pass.draw_count=1;v.bounds=&bounds;v.bounds_count=1;
+ pass.depth.load=MAG_NATIVE_SCENE_CLEAR;
+ assert(mag_native_scene_validate_v5_for_backend(&v,&r5,&usage,1)==MAG_NATIVE_UNSUPPORTED);
+ pass.depth.load=MAG_NATIVE_SCENE_LOAD;
  raster.stencil_enabled=1;raster.front_stencil.compare=7;raster.back_stencil.compare=7;raster.front_stencil.write_mask=255;
+ assert(mag_native_scene_validate_v5_for_backend(&v,&r5,&usage,1)==MAG_NATIVE_UNSUPPORTED);
  assert(mag_native_scene_validate_v5(&v,&r5,&usage)==MAG_NATIVE_UNSUPPORTED);raster.front_stencil.write_mask=0;
  assert(mag_native_scene_validate_v5(&v,&r5,&usage)==0);
  /* Color4x4 render area on a distinct initialized8x8 physical depth. */

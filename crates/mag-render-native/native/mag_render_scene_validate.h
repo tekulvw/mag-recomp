@@ -36,6 +36,10 @@ typedef struct mag_native_scene_registry_v4 {
 typedef struct mag_native_import_info {uint32_t format,width,height,reserved;uint64_t owner_lifetime,resource_id,resource_generation;} mag_native_import_info;
 typedef struct mag_native_scene_registry_v5 {const mag_native_scene_registry_v4 *base;int (*image)(void *,mag_native_image,uint32_t required_planes,mag_native_import_info *);} mag_native_scene_registry_v5;
 int mag_native_scene_validate_v5(const mag_native_scene_v5 *,const mag_native_scene_registry_v5 *,mag_native_scene_usage *);
+/* Internal encoder capability, never taken from a packet. Only a native test
+ * enabled on this device reads live depth. Other callers retain snapshot rules. */
+int mag_native_scene_validate_v5_for_backend(const mag_native_scene_v5 *,const mag_native_scene_registry_v5 *,
+                                             mag_native_scene_usage *,int live_depth_bounds);
 int mag_native_scene_validate_v4(const mag_native_scene_v4 *,const mag_native_scene_registry_v4 *,mag_native_scene_usage *);
 int mag_native_scene_validate_v3(const mag_native_scene_v3 *,const mag_native_scene_registry_v2 *,mag_native_scene_usage *);
 int mag_native_scene_validate_v2(const mag_native_scene *,const mag_native_scene_registry_v2 *,mag_native_scene_usage *);

@@ -482,8 +482,7 @@ static int scene_graphics_create_layout(void *opaque, const mag_native_scene_gra
     }
     /* Stored-depth bounds: the device's depth bounds test, with each draw's
      * range set dynamically. It passes exactly when min <= stored <= max for
-     * the depth already in the attachment, the predicate Metal evaluates on
-     * its stored-depth snapshot (the pass writes no depth, so they agree). */
+     * the depth already in the attachment, including earlier writes in this pass. */
     const int bounds = state && state->depth_bounds_enabled;
     if (bounds) depth_state.depthBoundsTestEnable = VK_TRUE, depth_state.minDepthBounds = 0.0f, depth_state.maxDepthBounds = 1.0f;
     VkDynamicState states[3] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_DEPTH_BOUNDS};
@@ -795,7 +794,9 @@ static int submit_scene_owned(frontend_vk *c, const mag_native_scene *scene, mag
     mag_native_scene_registry_v2 registry_v2={&registry,sampler_table,sampler_count,sampler_info};
     mag_native_scene_registry_v4 registry_v4={&registry_v2,scene_raster_info};
     mag_native_scene_registry_v5 registry_v5={&registry_v4,scene_import_info};
-    int status = v5?mag_native_scene_validate_v5(v5,&registry_v5,&usage):v4?mag_native_scene_validate_v4(v4,&registry_v4,&usage):v3?mag_native_scene_validate_v3(v3,&registry_v2,&usage):mag_native_scene_validate_v2(scene, &registry_v2, &usage);
+    const int live_depth_bounds=(c->known_features & c->enabled_features & MAG_RENDER_HOST_FEATURE_DEPTH_BOUNDS)!=0;
+    int status = v5?mag_native_scene_validate_v5_for_backend(v5,&registry_v5,&usage,live_depth_bounds):
+        v4?mag_native_scene_validate_v4(v4,&registry_v4,&usage):v3?mag_native_scene_validate_v3(v3,&registry_v2,&usage):mag_native_scene_validate_v2(scene, &registry_v2, &usage);
     if (status && !vk_refusal_file) (void)VK_REFUSE(status);   /* the shared scene validator */
     if (status)
         return status;
@@ -816,16 +817,14 @@ static int submit_scene_owned(frontend_vk *c, const mag_native_scene *scene, mag
             if(!v5&&(color->width!=depth->width||color->height!=depth->height))return VK_REFUSE(MAG_NATIVE_UNSUPPORTED);
         }
     }
-    /* Bounds-tested draws: the shared validator already required a loaded
-     * depth attachment, no stencil writes and ranges inside [0, 1]; as on
-     * Metal, the draw must also leave the depth unwritten. */
+    /* A native test reads the live attachment before this fragment writes. */
     if(v5&&v5->bounds_count){
         uint32_t flat=0;
         for(uint32_t n=0;n<scene->pass_count;++n)for(uint32_t j=0;j<scene->passes[n].draw_count;++j,++flat){
             if(!v5->bounds[flat].enabled)continue;
             const frontend_vk_pipeline *p=pipeline_find(c,scene->passes[n].draws[j].pipeline);
             if(!p||!p->explicit_raster||!p->raster.depth_bounds_enabled)return VK_REFUSE(MAG_NATIVE_INVALID);
-            if(p->raster.depth_enabled&&p->raster.depth_write)return VK_REFUSE(MAG_NATIVE_UNSUPPORTED);
+            if(!live_depth_bounds)return VK_REFUSE(MAG_NATIVE_UNSUPPORTED);
         }
     }
     status=scene_filter_capabilities(c,scene,v3,sampler_table);

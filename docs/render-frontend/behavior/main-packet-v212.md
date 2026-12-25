@@ -9,3 +9,23 @@ For immutable uploaded buffer data, concatenate whole payloads with zero padding
 For the Vulkan packet experiment only, compile the unique translated HLSL stages on the CPU before reservation with the existing owned program compiler and binding convention. Stage, entry, attribute locations, buffer slots and extents, texture shapes and sampling must agree with the supplied interface. Unused declarations can survive optimization. An undeclared requirement or incompatible type declines the window. Use the compiler's Vulkan binary and entry, preserve the existing viewport convention and avoid any additional position change. Keep compiler reuse bounded. Supply whole, suitably aligned 32-bit words through the synchronous ABI copy. No compiler or device pointer may depend on guest or planner storage after its borrow ends.
 
 Malformed or unsupported input, compilation errors and representational overflow are visible preparation failures. Admission alone establishes neither submission nor completion. Qualify with synthetic large repeated plans, distinct state, real compilation and ABI validation, and incompatible input. Live output still requires a same-view comparison and a successful device receipt.
+
+## Depth bounds and writable Main depth
+
+The group transitions in main-group-transitions.md carry depth writes from Main's
+defaults through group 1 into group 3. Group 3 also enables depth bounds. The test
+uses the depth already stored at the fragment, including earlier draws, before the
+current fragment can write. Preserve the pass, ordered draws, independent write
+enable, comparison, and per-draw ranges.
+
+A Vulkan or D3D12 pipeline with a verified native depth-bounds test on its actual
+owner can do this directly. An unconfirmed or unsupported feature must refuse the
+pipeline explicitly. Loading a valid depth plane is still required. Keep the existing
+bounds range and stencil checks. Ordinary sampling of an attached plane, including
+an alias of an imported resource, remains invalid.
+
+The stored-depth variant in program-compilation.md uses an immutable pre-pass
+snapshot on Metal. It requires the entire pass to leave depth unwritten. A write
+anywhere in that pass makes the snapshot unsuitable and must give a named refusal,
+including a write by a draw without bounds. An unknown test implementation has no
+permission to use live depth. Never drop the test or the write to make a pass fit.

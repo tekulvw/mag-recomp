@@ -14,6 +14,8 @@ pub enum SceneError {
     StaleImage,
     Alias,
     InvalidPass,
+    UnsupportedDepthBounds,
+    StoredDepthWriteConflict,
     InvalidDraw,
     InvalidBindings,
     UnknownPipeline,
@@ -183,7 +185,19 @@ pub struct GraphicsLayout {
     pub buffers: Vec<GraphicsBufferLayout>,
     pub textures: Vec<TextureLayout>,
 }
+/// How a successfully created pipeline observes stored depth.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DepthBoundsMode {
+    Unsupported,
+    Snapshot,
+    Native,
+}
+
 pub trait SceneCatalog: PipelineCatalog {
+    fn depth_bounds_mode(&self, _pipeline: u64) -> DepthBoundsMode {
+        DepthBoundsMode::Unsupported
+    }
+
     fn scene_raster(&self, _pipeline: u64) -> Option<mag_render_abi::packet::RasterState> {
         None
     }
@@ -808,6 +822,7 @@ impl SceneBuilder {
         };
         let mut bytes = self.bytes;
         for (index, pass) in self.passes.iter().enumerate() {
+            let mut bounded = false;
             let mut snapshot = false;
             for (draw, bounds) in pass.draws.iter().zip(&self.bounds[index]) {
                 let state = catalog.scene_raster(draw.pipeline);
@@ -826,7 +841,14 @@ impl SceneBuilder {
                         return Err(SceneError::InvalidPass);
                     }
                     bytes = bytes.checked_add(16).ok_or(SceneError::Capacity)?;
-                    snapshot = true;
+                    bounded = true;
+                    match catalog.depth_bounds_mode(draw.pipeline) {
+                        DepthBoundsMode::Native => {}
+                        DepthBoundsMode::Snapshot => snapshot = true,
+                        DepthBoundsMode::Unsupported => {
+                            return Err(SceneError::UnsupportedDepthBounds);
+                        }
+                    }
                 }
             }
             if snapshot {
@@ -835,9 +857,12 @@ impl SceneBuilder {
                         .scene_graphics(draw.pipeline)
                         .ok_or(SceneError::UnknownPipeline)?;
                     if schema.depth.write {
-                        return Err(SceneError::InvalidPass);
+                        return Err(SceneError::StoredDepthWriteConflict);
                     }
                 }
+            }
+            // Retain the conservative common resource limit on every backend.
+            if bounded {
                 let depth = pass.depth.ok_or(SceneError::InvalidPass)?;
                 bytes = bytes
                     .checked_add(Self::image_bytes(self.state(depth.image)?.plan.desc)?)

@@ -160,7 +160,8 @@ static int add_bytes(mag_native_scene_usage *u, uint64_t n) {
     return MAG_NATIVE_OK;
 }
 static int scene_validate(const mag_native_scene *s, const mag_native_scene_registry *r,
-                              mag_native_scene_usage *u,const mag_native_scene_registry_v2 *v2,const mag_native_scene_v3 *v3,const mag_native_scene_v4 *v4,const mag_native_scene_registry_v4 *registry4,const mag_native_scene_v5 *v5,const mag_native_scene_registry_v5 *registry5) {
+                              mag_native_scene_usage *u,const mag_native_scene_registry_v2 *v2,const mag_native_scene_v3 *v3,const mag_native_scene_v4 *v4,const mag_native_scene_registry_v4 *registry4,const mag_native_scene_v5 *v5,const mag_native_scene_registry_v5 *registry5,
+                              int live_depth_bounds) {
     if (!s || !r || !u || !r->buffer || !r->compute || !r->graphics || s->struct_size != sizeof(*s) ||
         s->abi_version != MAG_NATIVE_SCENE_ABI || s->reserved || (s->resource_count && !s->resources) ||
         s->resource_count > MAG_NATIVE_SCENE_MAX_RESOURCES || !s->images || !s->image_count ||
@@ -342,7 +343,7 @@ static int scene_validate(const mag_native_scene *s, const mag_native_scene_regi
             return MAG_NATIVE_INVALID;
         if(v3&&v3->viewport_count&&!mag_native_viewport_valid(&v3->viewports[pass_index],width,height))return MAG_NATIVE_INVALID;
         if(v4){int stencil_status=mag_native_stencil_pass_validate(v4,registry4,pass_index,stencil_initialized);if(stencil_status)return stencil_status;}
-        int bounds_snapshot=0;
+        int has_bounds=0;
         for (uint32_t draw_index = 0; draw_index < p->draw_count; ++draw_index) {
             const mag_native_scene_draw *d = &p->draws[draw_index];
             const mag_native_depth_bounds *bounds=v5&&v5->bounds_count?&v5->bounds[bound_index]:NULL;++bound_index;
@@ -354,7 +355,7 @@ static int scene_validate(const mag_native_scene *s, const mag_native_scene_regi
                 if(bounds&&bounds->enabled){
                     if(p->depth.image==MAG_NATIVE_SCENE_NONE||p->depth.load!=MAG_NATIVE_SCENE_LOAD||(state->stencil_enabled&&((state->front_stencil.write_mask|state->back_stencil.write_mask)&255u))||(v4&&v4->stencils[pass_index].flags))return MAG_NATIVE_UNSUPPORTED;
                     if(add_bytes(u,16)){return MAG_NATIVE_ALLOCATION_FAILED;}
-                    bounds_snapshot=1;
+                    has_bounds=1;
                 }
             }
 
@@ -444,12 +445,17 @@ static int scene_validate(const mag_native_scene *s, const mag_native_scene_regi
                 sampler_kinds[t->stage][t->sampler_slot] = t->sampler;
             }
         }
-        if(bounds_snapshot){
-            for(uint32_t draw=0;draw<p->draw_count;++draw){
-                const mag_native_raster_state *state=NULL;int status=registry4->raster(r->context,p->draws[draw].pipeline,&state);if(status)return status;
-                const mag_native_scene_graphics_desc *schema=NULL;uint32_t model=0;status=r->graphics(r->context,p->draws[draw].pipeline,&schema,&model);if(status)return status;
-                if(state?(state->depth_enabled&&state->depth_write):schema->depth_write)return MAG_NATIVE_UNSUPPORTED;
+        if(has_bounds){
+            /* A pre-pass snapshot cannot observe earlier depth writes by any
+             * draw in this pass. Native tests see the current attachment. */
+            if(!live_depth_bounds){
+                for(uint32_t draw=0;draw<p->draw_count;++draw){
+                    const mag_native_raster_state *state=NULL;int status=registry4->raster(r->context,p->draws[draw].pipeline,&state);if(status)return status;
+                    const mag_native_scene_graphics_desc *schema=NULL;uint32_t model=0;status=r->graphics(r->context,p->draws[draw].pipeline,&schema,&model);if(status)return status;
+                    if(state?(state->depth_enabled&&state->depth_write):schema->depth_write)return MAG_NATIVE_UNSUPPORTED;
+                }
             }
+            /* Preserve the same conservative budget as CPU scene preparation. */
             const mag_native_scene_image *depth=&s->images[p->depth.image];uint64_t row,rows,bytes;
             if(!mag_native_image_level_layout(depth->format,depth->width,depth->height,&row,&rows,&bytes)||add_bytes(u,bytes))return MAG_NATIVE_ALLOCATION_FAILED;
         }
@@ -496,7 +502,7 @@ void mag_native_scene_graphics_v3_schema(const mag_native_scene_graphics_v3_desc
 }
 
 int mag_native_scene_validate(const mag_native_scene *scene,const mag_native_scene_registry *registry,mag_native_scene_usage *usage){
-    return scene_validate(scene,registry,usage,NULL,NULL,NULL,NULL,NULL,NULL);
+    return scene_validate(scene,registry,usage,NULL,NULL,NULL,NULL,NULL,NULL,0);
 }
 int mag_native_scene_validate_v2(const mag_native_scene *scene,const mag_native_scene_registry_v2 *v2,mag_native_scene_usage *usage){
     if(!v2||!v2->base||v2->sampler_count>MAG_NATIVE_MAX_SAMPLERS||(v2->sampler_count&&(!v2->samplers||!v2->sampler)))return MAG_NATIVE_INVALID;
@@ -505,10 +511,11 @@ int mag_native_scene_validate_v2(const mag_native_scene *scene,const mag_native_
         if(status)return status;
         if(!state)return MAG_NATIVE_INVALID;
     }
-    return scene_validate(scene,v2->base,usage,v2,NULL,NULL,NULL,NULL,NULL);
+    return scene_validate(scene,v2->base,usage,v2,NULL,NULL,NULL,NULL,NULL,0);
 }
 
-static int scene_validate_extended(const mag_native_scene_v3 *v3,const mag_native_scene_registry_v2 *v2,mag_native_scene_usage *usage,const mag_native_scene_v4 *v4,const mag_native_scene_registry_v4 *registry4,const mag_native_scene_v5 *v5,const mag_native_scene_registry_v5 *registry5){
+static int scene_validate_extended(const mag_native_scene_v3 *v3,const mag_native_scene_registry_v2 *v2,mag_native_scene_usage *usage,const mag_native_scene_v4 *v4,const mag_native_scene_registry_v4 *registry4,const mag_native_scene_v5 *v5,const mag_native_scene_registry_v5 *registry5,
+                                   int live_depth_bounds){
     if(!v3||v3->struct_size!=sizeof(*v3)||v3->abi_version!=3||v3->reserved||
        v3->base.struct_size!=sizeof(v3->base)||v3->base.abi_version!=2||v3->base.reserved||!v3->base.scene||
        (v3->image_layout_count&&(v3->image_layout_count!=v3->base.scene->image_count||!v3->image_layouts))||
@@ -518,22 +525,28 @@ static int scene_validate_extended(const mag_native_scene_v3 *v3,const mag_nativ
        v2->sampler_count>MAG_NATIVE_MAX_SAMPLERS||(v2->sampler_count&&(!v2->samplers||!v2->sampler)))return MAG_NATIVE_INVALID;
     for(uint32_t i=0;i<v2->sampler_count;++i){const mag_native_sampler_state *state=NULL;
         int status=v2->sampler(v2->base->context,v2->samplers[i],&state);if(status)return status;if(!state)return MAG_NATIVE_INVALID;}
-    return scene_validate(v3->base.scene,v2->base,usage,v2,v3,v4,registry4,v5,registry5);
+    return scene_validate(v3->base.scene,v2->base,usage,v2,v3,v4,registry4,v5,registry5,live_depth_bounds);
 }
 
-int mag_native_scene_validate_v3(const mag_native_scene_v3 *v3,const mag_native_scene_registry_v2 *v2,mag_native_scene_usage *usage){return scene_validate_extended(v3,v2,usage,NULL,NULL,NULL,NULL);}
+int mag_native_scene_validate_v3(const mag_native_scene_v3 *v3,const mag_native_scene_registry_v2 *v2,mag_native_scene_usage *usage){return scene_validate_extended(v3,v2,usage,NULL,NULL,NULL,NULL,0);}
 int mag_native_scene_validate_v4(const mag_native_scene_v4 *v4,const mag_native_scene_registry_v4 *registry,mag_native_scene_usage *usage){
  if(!v4||v4->struct_size!=sizeof(*v4)||v4->abi_version!=4||v4->reserved||!registry||!registry->base||!registry->raster||!v4->base.base.scene||v4->stencil_count!=v4->base.base.scene->pass_count||!v4->stencils)return MAG_NATIVE_INVALID;
- return scene_validate_extended(&v4->base,registry->base,usage,v4,registry,NULL,NULL);
+ return scene_validate_extended(&v4->base,registry->base,usage,v4,registry,NULL,NULL,0);
 }
 
 int mag_native_scene_validate_v5(const mag_native_scene_v5 *v5,const mag_native_scene_registry_v5 *registry,mag_native_scene_usage *usage){
+ return mag_native_scene_validate_v5_for_backend(v5,registry,usage,0);
+}
+
+int mag_native_scene_validate_v5_for_backend(const mag_native_scene_v5 *v5,const mag_native_scene_registry_v5 *registry,
+                                             mag_native_scene_usage *usage,int live_depth_bounds){
+ if(live_depth_bounds!=0&&live_depth_bounds!=1)return MAG_NATIVE_INVALID;
  if(!v5||v5->struct_size!=sizeof(*v5)||v5->abi_version!=5||v5->reserved||v5->reserved1||!registry||!registry->base||!registry->image||!registry->base->base||!registry->base->raster)return MAG_NATIVE_INVALID;
  const mag_native_scene_v4 *v4=&v5->base;const mag_native_scene *s=v4->base.base.scene;
  if(!s||s->struct_size!=sizeof(*s)||s->abi_version!=1||!s->passes||!s->pass_count||s->pass_count>MAG_NATIVE_SCENE_MAX_PASSES||v4->struct_size!=sizeof(*v4)||v4->abi_version!=4||v4->reserved||!v4->stencils||v4->stencil_count!=s->pass_count||v5->import_count>s->image_count||(v5->import_count&&!v5->imports))return MAG_NATIVE_INVALID;
  uint32_t draws=0;for(uint32_t i=0;i<s->pass_count;++i){if(s->passes[i].draw_count>MAG_NATIVE_SCENE_MAX_DRAWS-draws)return MAG_NATIVE_INVALID;draws+=s->passes[i].draw_count;}
  if(v5->bounds_count&&(v5->bounds_count!=draws||!v5->bounds))return MAG_NATIVE_INVALID;
- return scene_validate_extended(&v4->base,registry->base->base,usage,v4,registry->base,v5,registry);
+ return scene_validate_extended(&v4->base,registry->base->base,usage,v4,registry->base,v5,registry,live_depth_bounds);
 }
 
 int mag_native_occlusion_validate(const mag_native_scene *scene,const mag_native_occlusion_query *queries,

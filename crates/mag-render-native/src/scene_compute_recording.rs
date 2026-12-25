@@ -352,7 +352,13 @@ fn setup_with(
     device
         .graphics
         .insert(1, packet_tests::Catalog(&packet).scene_graphics(1).unwrap());
-    device.rasters.insert(1, packet.pipelines[0].state);
+    device.rasters.insert(
+        1,
+        (
+            packet.pipelines[0].state,
+            mag_render::scene::DepthBoundsMode::Unsupported,
+        ),
+    );
     (device, packet)
 }
 #[test]

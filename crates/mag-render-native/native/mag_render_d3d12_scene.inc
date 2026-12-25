@@ -478,7 +478,9 @@ static int scene_prepare(Context *c, const mag_native_scene *scene,
   plan.extended=extended;plan.stencil=stencil;plan.imported=imported;
   mag_native_scene_registry_v4 registry_v4={&registry_v2,scene_raster_info};
   mag_native_scene_registry_v5 registry_v5={&registry_v4,scene_import_info};
-  int status = imported?mag_native_scene_validate_v5(imported,&registry_v5,&plan.usage):stencil?mag_native_scene_validate_v4(stencil,&registry_v4,&plan.usage):extended ? mag_native_scene_validate_v3(extended, &registry_v2, &plan.usage) : mag_native_scene_validate_v2(scene, &registry_v2, &plan.usage);
+  const bool live_depth_bounds=(c->features & MAG_RENDER_HOST_FEATURE_DEPTH_BOUNDS)!=0;
+  int status = imported?mag_native_scene_validate_v5_for_backend(imported,&registry_v5,&plan.usage,live_depth_bounds):
+      stencil?mag_native_scene_validate_v4(stencil,&registry_v4,&plan.usage):extended ? mag_native_scene_validate_v3(extended, &registry_v2, &plan.usage) : mag_native_scene_validate_v2(scene, &registry_v2, &plan.usage);
   if (status) {return status;}
   if(imported){
     ID3D12Resource *seen[MAG_NATIVE_SCENE_MAX_IMAGES];
@@ -494,16 +496,14 @@ static int scene_prepare(Context *c, const mag_native_scene *scene,
             if(color->width!=depth->width||color->height!=depth->height)return MAG_NATIVE_UNSUPPORTED;
         }
     }
-  /* Bounds-tested draws: the shared validator already required a loaded
-   * depth attachment, no stencil writes and ranges inside [0, 1]; as on
-   * Metal and Vulkan, the draw must also leave the depth unwritten. */
+  /* A native test reads the live attachment before this fragment writes. */
   if(imported&&imported->bounds_count){
     uint32_t flat=0;
     for(uint32_t n=0;n<scene->pass_count;++n)for(uint32_t j=0;j<scene->passes[n].draw_count;++j,++flat){
       if(!imported->bounds[flat].enabled)continue;
       auto p=pipeline(c,scene->passes[n].draws[j].pipeline);
       if(!p||!p->explicit_raster||!p->depth_bounds)return MAG_NATIVE_INVALID;
-      if(p->raster.depth_enabled&&p->raster.depth_write)return MAG_NATIVE_UNSUPPORTED;
+      if(!live_depth_bounds)return MAG_NATIVE_UNSUPPORTED;
     }
   }
   plan.buffers.buffers.resize(scene->resource_count);

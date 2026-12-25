@@ -203,7 +203,7 @@ pub struct SceneDevice<'owner> {
     imports: Vec<scene_extended::Import>,
     inner: BatchDevice<'owner>,
     graphics: BTreeMap<u64, scene::GraphicsLayout>,
-    rasters: BTreeMap<u64, mag_render_abi::packet::RasterState>,
+    rasters: BTreeMap<u64, (mag_render_abi::packet::RasterState, scene::DepthBoundsMode)>,
 }
 impl NativeContext {
     pub fn scene(&mut self, limits: BatchDeviceLimits) -> Result<SceneDevice<'_>, i32> {
@@ -592,7 +592,17 @@ impl SceneDevice<'_> {
         } else {
             scene::Blend::Opaque
         };
-        self.rasters.insert(id, desc.raster);
+        // Only the backend can certify a native bounds pipeline. Vulkan and
+        // D3D12 reject missing device support at creation above. Metal requires
+        // the compiler's explicit stored-depth auxiliary interface.
+        let mode = if desc.raster.depth_bounds_enabled == 0 {
+            scene::DepthBoundsMode::Unsupported
+        } else if flags == 0 {
+            scene::DepthBoundsMode::Native
+        } else {
+            scene::DepthBoundsMode::Snapshot
+        };
+        self.rasters.insert(id, (desc.raster, mode));
         Ok(id)
     }
     unsafe fn register_graphics(
@@ -870,7 +880,12 @@ impl PipelineCatalog for SceneDevice<'_> {
 }
 impl scene::SceneCatalog for SceneDevice<'_> {
     fn scene_raster(&self, id: u64) -> Option<mag_render_abi::packet::RasterState> {
-        self.rasters.get(&id).copied()
+        self.rasters.get(&id).map(|entry| entry.0)
+    }
+    fn depth_bounds_mode(&self, id: u64) -> scene::DepthBoundsMode {
+        self.rasters
+            .get(&id)
+            .map_or(scene::DepthBoundsMode::Unsupported, |entry| entry.1)
     }
     fn scene_graphics(&self, id: u64) -> Option<scene::GraphicsLayout> {
         self.graphics.get(&id).cloned()
