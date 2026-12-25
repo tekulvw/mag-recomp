@@ -36,6 +36,7 @@ enum Reason : uint8_t {
     kForced,          /* MAG_NATIVE_EDGEGEOM_FORCE_REFUSE diagnostic */
     kRingContention,  /* conditional stores exhausted the reservation retry limit */
     kRingNoFit,       /* no consumed position allows this wrap at the current top */
+    kRingStopped,     /* host stop interrupted placement */
     kReasonCount
 };
 const char* reason_name(Reason reason);

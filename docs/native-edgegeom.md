@@ -42,9 +42,10 @@ for the measured benefit and its limits.
 | `MAG_NATIVE_EDGEGEOM_TRACE=N` | Prints the first N job-manager service calls: slot, entry, arguments, context state before the call (status, interrupt enable, interrupt save and frame, pending transfer, host depth, policy mode, image, stack) and the result after it. Diagnostic only. |
 | `MAG_NATIVE_EDGEGEOM_FORCE_REFUSE=1` | Diagnostic: refuses every invocation at the latest refusal point (buffers acquired, ring line reserved; an invocation that draws nothing reserves none and is refused before its hole is written), reason `forced`, so the fallback to the lifted job can be exercised in game. |
 | `MAG_NATIVE_EDGEGEOM_FORCE_REFUSE=wind:N` | Diagnostic for depth equality. Refuse every Nth drawable group-3 wind invocation that reaches placement, across all workers and passes. N is a positive decimal unsigned integer. Other settings besides this and `1` leave forcing off. |
-| `MAG_NATIVE_EDGEGEOM_RING_WAIT=0` | Restore immediate refusal if one label refresh fails to free space. Waiting is on by default for both targets, except under the runtime's optional `SPU_LOCKSTEP` diagnostic. |
-| `MAG_NATIVE_EDGEGEOM_STATS=1` | Every 5 seconds and at exit, prints cumulative invocation counts, mean native time, counts by kind and reason, and [wait histograms](#waiting-for-ring-space). Also logs ring refusals with Unix UTC milliseconds, material group and kind. |
-| `MAG_NATIVE_EDGEGEOM_RING_LOG_LIMIT=N` | With stats enabled, log the first N individual refusals per ring reason per run. Use `10000` for a longer film or `0` for summaries only. The default is 200, also used for invalid or overflowing unsigned decimal values. |
+| `MAG_NATIVE_EDGEGEOM_RING_WAIT=0` | Restore immediate refusal after one blocked refresh. The optional `SPU_LOCKSTEP` diagnostic always uses this policy. |
+| `MAG_NATIVE_EDGEGEOM_RING_WAIT=50ms` | Restore the previous 50 ms limit. Unset or any other value besides `0` selects the default two-second safety limit on both targets. |
+| `MAG_NATIVE_EDGEGEOM_STATS=1` | Every 5 seconds and at exit, prints cumulative invocation counts, mean native time, counts by kind and reason, and [wait histograms](#waiting-for-ring-space). Logs refusals and recoveries over 34 ms with timing, kind, group, addresses and observed label movement. |
+| `MAG_NATIVE_EDGEGEOM_RING_LOG_LIMIT=N` | With stats enabled, log the first N refusals per reason and the first N long recoveries per run. Use `10000` for a longer film or `0` for summaries only. The default is 200, also used for invalid or overflowing unsigned decimal values. |
 
 Example report line: `[native-edgegeom]   kind=index_only handled=48211`.
 
@@ -89,6 +90,7 @@ refused with `output_format`.
 | `non_finite`, `joint`, `budget` | Non-finite inputs or outputs, a palette joint out of range, or more than 65,536 produced vertices |
 | `hole_overflow` | The draw does not fit in the parent's hole |
 | `ring_full` | Still blocked at the wait limit, or after one refresh with waiting disabled |
+| `ring_stopped` | The host stop callback interrupted a wait before publication |
 | `ring_no_fit` | The request fits within the ring capacity but cannot fit at this top for any consumed position. Refused after one refresh without waiting |
 | `ring_contention` | All 64 conditional stores lost their reservations despite finding room |
 | `forced` | A diagnostic selected this invocation at the last safe refusal point |
@@ -137,59 +139,101 @@ the top at the end and the consumer at the start. The end and start are distinct
 addresses. The original job's response at this boundary is unverified, so the shim
 preserves the placement rules and hands the job back with no writes.
 
-For a request that can fit, the first blocked label refresh starts a single
-**50 ms** monotonic budget.
-A picture at 29 fps takes about 34 ms, leaving about 16 ms for scheduling and
-consumer delay. Yield four times, then request 50 µs sleeps until 1 ms has elapsed,
-then 250 µs. This keeps short waits responsive and reduces repeated label reads
-on longer waits (the pinned runtime can add backoff after 256 identical DMAs).
-Limit each requested delay to the remaining budget. Windows uses a high-resolution
-waitable timer per worker, as in the runtime's audio pacing, with a finite wait
-and a `Sleep(1)` fallback on failure. Linux and macOS use `sleep_for`.
-Each wake permits another placement check under a fresh reservation, including
-wrap and the strict end-before-consumer rule. If still full at the deadline,
-fall back. A lost store restarts placement without resetting the clock. The
-64-loss limit remains independent.
+**Why 50 ms failed.** That limit allowed a 34 ms picture plus scheduling margin.
+The specification leaves the original job's response to persistent pressure open.
+In a moving Windows retail 2.12 run on Silverback Ridge, first-time shader and
+pipeline builds occupied the graphics thread for roughly 70–150 ms. The follow-up
+review counted 16 refusals in six moments, up to four in one millisecond. Two
+pictures showed cyan, on the hand and a conifer. The earlier count of 12 refusals
+in five moments covered fewer events. Builds can outlast the old deadline even
+when the consumer is healthy. A 152 ms build without a refusal also shows that
+available space matters. A stationary 15.4-minute Linux run saw no refusals and
+a maximum wait of 12.1 ms.
+
+**Placement policy.** Keep the prepared indices and vertices in the worker's
+private storage. Retry only placement, with a single **two-second** monotonic
+limit starting at the first blocked refresh. This allows twice the one-second
+synthetic stall and over ten times the longest reported picture (184 ms). It is
+a safety limit, not an estimate of normal latency. Yield four times, then request
+50 µs sleeps up to 1 ms elapsed, 250 µs up to 50 ms and 1 ms thereafter. Clip
+requests to the remaining budget. Windows uses a high-resolution waitable timer
+per worker with a finite wait and a `Sleep(1)` fallback. Linux and macOS use
+`sleep_for`. A wake permits a fresh reservation and placement check. A lost
+conditional store restarts placement without resetting the deadline. The separate
+64-loss limit still applies. No write occurs before a successful reservation.
 
 **Measuring the wait.** With stats enabled, `ring_recovered` and `ring_refused`
-count only jobs that entered backoff, grouped by kind and already included in
-the ordinary totals. The corresponding `ring_wait=recovered` and `ring_wait=refused`
-lines give `max_us` and eight comma-separated counts. Bins in µs start at
-**0, 100, 1000, 4000, 8000, 16000, 34000, 50000**, inclusive. The last bin
-is open-ended. Time runs from first blocked refresh through the ring decision,
-including scheduling delays and retries. A refusal after waiting can also be
-forced or caused by reservation loss. Immediate refusals have no wait sample.
+count only jobs that entered backoff. For each kind and outcome, `max_us` measures
+the longest wait through the placement decision, including scheduling and retries.
+`over_34ms` counts waits strictly longer than 34 ms. The eight histogram bins
+start at **0, 100, 1000, 4000, 8000, 16000, 34000, 50000** µs inclusive.
+The last bin is open-ended. The event cap leaves the totals unchanged.
 
-The pinned runtimes release the SPURS scheduler lock around policy work
-(`libs/spurs/cellSpurs.c`, `spurs_pm_worker`). The shim has re-enabled interrupts
-after the two get-buffer calls. MFC tag and atomic status are synchronous, and
-GETLLAR leaves a reservation without holding a writer lock (`runtime/spu/spu_channels.c`).
-The FIFO thread (`src/main.cpp`, `frame_clock`) can drain earlier draws and publish
-their labels (`libs/video/rsx_commands.c`), with a normal idle wait of up to 4 ms.
-Other workers can fill earlier holes while this worker sleeps. Lockstep can retain
-a scheduling token across host sleeps, so it keeps the one-refresh rule.
+Individual events give Unix `utc_ms`, reason or recovery, material group, kind,
+`wait_us`, the ring record address (`ring`), sampled label address (`label`),
+slot 17 view address and command-hole address. Unavailable addresses read zero.
+Early refusals can lack a group or kind. The child has no verified named pass,
+so `pass=unknown` is explicit. Correlate the hole with a parent's command stream
+in the same update. A camera view can be shared and addresses can recur.
+`consumer_moved=yes` means the same label yielded different values during this
+wait, even if it returned to the first value. `no` means all samples agreed.
+It cannot rule out movement between samples or elsewhere in the FIFO.
+`unknown` means fewer than two samples or a changed label address. Diagnostics
+issue no extra guest transfers. A stop summary can precede a worker's last event.
 
-Progress has no guarantee. A missing command hole can block the FIFO, and the
-invocation still owns its worker and buffers 1 and 3. Yielding host CPU cannot run
-another workload on that worker or dispatch a guest interrupt. Scheduler stop can
-return busy with active work. There is no payload checkpoint for savestate or shutdown,
-and context status can be STOPPED during normal execution. The bound limits added
-native retries even if the consumer stops. OS scheduling, individual runtime calls
-and the subsequent lifted job can take longer. No release or finish runs during the wait.
-A timeout on the critical path can cause a visible hitch, and serial waits can add up.
-Compare the session monitor's `over_50ms` counts alongside the histograms.
+**Progress and shutdown.** Both pinned runtimes release the scheduler lock around
+policy work (`libs/spurs/cellSpurs.c`, `spurs_pm_worker`). Interrupts are enabled
+after acquisition. MFC tag and atomic status are synchronous. GETLLAR retains
+no writer lock (`runtime/spu/spu_channels.c`). The FIFO runs independently on
+`src/main.cpp`'s `frame_clock` thread. With early label release, decoding an
+earlier release normally makes space available (`libs/video/cellGcmSys.c`,
+`gcm_defer_label_get`). A pipeline build, present or flush there can delay
+reaching it. Several sleeping workers can recover together. Their wait times
+overlap and must not be added to the build time.
 
-Remaining ways to split a pair include a timeout, an impossible wrap, 64 lost
-reservations, a failed identity check, a pending transfer (`service`, before acquisition), invalid stack,
-buffer or ring state (`inputs`), different pass inputs or hole capacity, and deliberate
-forcing. A service that fails to return safely aborts. No refusal follows a successful
-conditional store.
+Waiting can lengthen a picture. Each worker retains buffers 1 and 3 and cannot
+take another job or service a guest interrupt. A flush or barrier waiting for
+these jobs also waits. A possible cycle is a worker waiting for a label beyond
+a FIFO hole, the FIFO waiting for the hole, and the job filling the hole needing
+that worker or another blocked worker. There is no evidence of that cycle in
+the build stalls. Both SDKs have a separate 50 ms self-jump grace period.
+With an unchanged PUT elsewhere, an unchecked FIFO can resync and skip commands
+after repeatedly seeing a park. Checked streams stay parked. The grace period
+starts at the park, so a 150 ms build before reaching it need not trigger it.
 
-The child lacks a verified picture, pass and partition key. A per-worker flag cannot
-pair draws scheduled on different workers. A global switch after a timeout cannot undo
-an earlier depth draw and risks splitting other pairs. Keep the bounded, counted
-fallback even though a rare flash remains possible. A stronger guarantee would need
-coordination at submission or bit-identical positions.
+The extension stop callback signals all waiting workers even with stats off.
+They check between short sleeps and probes. A normal PPU return invokes stop.
+Window close exits the process directly after the session summary, without
+joining workers. Guest process exit also ends the host. Minimising, pausing,
+savestate and workload stop give no reliable cancellation signal at this seam.
+An SPU context can report STOPPED during valid work. Lockstep retains its
+one-refresh rule because sleeping can hold a scheduling token. The limit bounds
+added native backoff per job. Scheduling, runtime calls, serial waits and any
+subsequent lifted job can take longer. A timeout can cause a visible hitch.
+
+**Limits on consistency.** A spare allocation would require a verified guest
+address, GPU mapping and retirement fence. Deferring placement to another worker
+would also need a way to retain the job's buffers and publish its hole in order.
+Neither contract exists here. DepthNormal is submitted before Main, but the child
+cannot identify all future passes or reserve their space. A late decision cannot
+repair published depth. The verified deformation rules allow rounding differences.
+They do not establish bit-exact parity with the original.
+
+The seam can complete the entire job or decline before publication. A timeout,
+impossible wrap, 64 reservation losses, identity or service refusal, invalid inputs,
+different hole capacities or deliberate forcing can still split producers.
+A service that fails to return safely aborts. For an unconditional single producer
+across ring states, use `MAG_NATIVE_EDGEGEOM=0` for the whole run.
+Configuration `0x82` is outside the specified stream sets. Every pass carrying it
+is refused independently, including both passes reported on Windows. The shim
+cannot guarantee that every pass of the same object carries the same configuration.
+
+**Game check.** Compare unset `MAG_NATIVE_EDGEGEOM_RING_WAIT` with `50ms` on
+matched cold-cache Windows runs, then repeat warm. Leave forcing unset. Enable
+`MAG_NATIVE_EDGEGEOM_STATS=1` and `MAG_NATIVE_EDGEGEOM_RING_LOG_LIMIT=10000`.
+Align the film with long recoveries, refusals, shader and pipeline builds, and
+session `over_50ms` counts. Check for FIFO resync (`jump-park`), missing draws,
+long frames after builds finish, and hangs on pause, minimise, restore or exit.
 
 ## How it works
 
@@ -309,8 +353,10 @@ Linux, macOS and Windows.
   - delayed label progress, impossible and successful wraps, two workers waiting together,
     a label blocked until a peer publishes its hole, mutual timeout, persistent fullness and the
     one-refresh switch, including simultaneous pressure and reservation losses;
-  - recovery past 8 ms, the 64-loss limit, diagnostic sampling, timestamps, adjustable
-    log caps, refusal counts, per-kind wait bins and maximum durations;
+  - recovery after 60, 200 and 1000 ms with identical bytes and transfer order, a
+    150 ms stall with two dependent workers, permanent pressure and host stop,
+    the 64-loss limit, unsupported `0x82`, per-kind timings and label movement,
+    diagnostic sampling, timestamps and adjustable log caps;
   - data before hole, with each hole line's first word last, for holes of any size;
   - another invocation running inside *finish*;
   - an inert seam when the switch is unset.
