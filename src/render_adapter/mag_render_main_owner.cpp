@@ -350,12 +350,31 @@ uint32_t MagRenderMainOwner::drain_receipts(uint32_t max) noexcept {
     return taken;
 }
 
+// Helper and shutdown only, with calls_ held. Taking the outbox alone
+// cannot retire the last GPU submission when no more frames arrive.
+void MagRenderMainOwner::poll_pending_locked() noexcept {
+    {
+        std::lock_guard lock(state_);
+        if (by_native_.size() <= positions_.size()) return;
+    }
+    MagRenderClientReceipt receipt = empty_receipt();
+    if (!mag_render_client_worker_poll(worker_.load(std::memory_order_acquire), &receipt)) {
+        record(receipt);
+        // A poll can publish additional receipts in the same pass.
+        (void)drain_receipts(UINT32_MAX);
+    }
+}
+
 void MagRenderMainOwner::receipt_loop(uint32_t period_us) noexcept {
     try {
         std::unique_lock lock(thread_mutex_);
         while (!stop_) {
             lock.unlock();
             (void)drain_receipts();
+            {
+                std::unique_lock calls(calls_, std::try_to_lock);
+                if (calls.owns_lock()) poll_pending_locked();
+            }
             lock.lock();
             wake_.wait_for(lock, std::chrono::microseconds(period_us), [this] { return stop_; });
         }
@@ -428,6 +447,7 @@ MagRenderMainOutcome MagRenderMainOwner::vm_end(uint32_t close_wait_ms) noexcept
             }
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(close_wait_ms);
             for (;;) {
+                poll_pending_locked();
                 const int status = mag_render_client_worker_close(worker);
                 if (!status) break;
                 if (status != kBusy || std::chrono::steady_clock::now() >= deadline) {

@@ -40,6 +40,8 @@ static std::deque<int> close_statuses;
 static uint64_t next_native = 100;
 static std::mutex receipts_mutex;
 static std::deque<MagRenderClientReceipt> published;
+static uint64_t pending = 0;
+static bool defer_until_poll = false;
 static std::thread::id taker;
 static MagRenderMainOwner* early_drain = nullptr;
 static std::vector<MagRenderPacketImageRequirement> last_requirements;
@@ -114,7 +116,8 @@ int mag_render_client_worker_submit_scene_subgraph_imported_v3_at(uint64_t worke
     note("commit:" + std::to_string(ticket) + ":" + std::to_string(count) + ":" + std::to_string(bindings));
     if (worker != 42) return -3;
     out->ticket = ticket;
-    if (!commit_status) publish(ticket, MAG_RENDER_CLIENT_TERMINAL, 3);
+    if (!commit_status && defer_until_poll) pending = ticket;
+    else if (!commit_status) publish(ticket, MAG_RENDER_CLIENT_TERMINAL, 3);
     return commit_status;
 }
 int mag_render_client_worker_submit_scene_subgraph_imported_v5_at(uint64_t worker, const MagRenderScenePacketV5Desc* p,
@@ -148,8 +151,16 @@ int mag_render_client_worker_take_receipt(uint64_t worker, MagRenderClientReceip
     note("take:" + std::to_string(out->ticket));
     return 0;
 }
+int mag_render_client_worker_poll(uint64_t worker, MagRenderClientReceipt* out) {
+    if (!pending) return -4;
+    note("poll:" + std::to_string(pending));
+    publish(pending, MAG_RENDER_CLIENT_TERMINAL, 3);
+    pending = 0;
+    return mag_render_client_worker_take_receipt(worker, out);
+}
 int mag_render_client_worker_close(uint64_t worker) {
     note("close:" + std::to_string(worker));
+    if (pending) return -4;
     if (close_statuses.empty()) return 0;
     const int status = close_statuses.front();
     close_statuses.pop_front();
@@ -439,7 +450,24 @@ static void abi5() {
     CHECK(is(owner.vm_end(), S::Ok));
 }
 
+static void last_submission() {
+    MagRenderMainOwner owner;
+    created(owner);
+    defer_until_poll = true;
+    uint64_t ticket = 0;
+    CHECK(is(owner.reserve(nullptr, 0, &ticket), S::Ok));
+    CHECK(is(owner.commit(ticket, &packet), S::Ok));
+    CHECK(owner.drain_receipts() == 0);
+    clear_log();
+    CHECK(is(owner.vm_end(0), S::Ok));
+    CHECK(logged({"poll:101", "take:101", "close:42", "release:7"}));
+    MagRenderMainCompletion fact{};
+    CHECK(owner.take_completions(&fact, 1) == 1);
+    CHECK(fact.ticket == ticket && fact.gpu_ok);
+}
+
 static void receipt_thread() {
+    defer_until_poll = true;
     MagRenderMainOwner owner;
     created(owner);
     CHECK(is(owner.start_receipt_thread(200), S::Ok));
@@ -465,6 +493,7 @@ int main(int argc, char** argv) {
     else if (scenario == "early_decline") early_decline();
     else if (scenario == "latch") latch();
     else if (scenario == "vm_end_order") vm_end_order();
+    else if (scenario == "last_submission") last_submission();
     else if (scenario == "receipt_thread") receipt_thread();
     else if (scenario == "generations") generations();
     else if (scenario == "abi5") abi5();
@@ -516,6 +545,9 @@ class MainOwner(unittest.TestCase):
 
     def test_vm_end_order_and_repeat(self):
         self.run_scenario('vm_end_order')
+
+    def test_shutdown_polls_the_last_submission_before_closing(self):
+        self.run_scenario('last_submission')
 
     def test_receipts_drain_on_the_helper_thread(self):
         self.run_scenario('receipt_thread')

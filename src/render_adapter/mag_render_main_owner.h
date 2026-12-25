@@ -124,8 +124,8 @@ public:
      * Never waits; safe on any thread, concurrently with the calls above.
      * Returns the number taken. */
     uint32_t drain_receipts(uint32_t max = 64) noexcept;
-    /* Drains on a helper thread every period_us microseconds until stopped or
-     * vm_end. Not a FIFO thread. Invalid when one is already running. */
+    /* Drains published receipts and polls pending GPU work on a helper thread
+     * every period_us microseconds until stopped or vm_end. Invalid when running. */
     MagRenderMainOutcome start_receipt_thread(uint32_t period_us) noexcept;
     void stop_receipt_thread() noexcept;
     /* Takes up to capacity recorded completion facts, oldest first. */
@@ -154,6 +154,7 @@ private:
     MagRenderMainOutcome commit_with(uint64_t ticket, MagRenderClientReceipt* receipt, Submit&& submit) noexcept;
     void latch(int32_t status) noexcept;
     void record(const MagRenderClientReceipt&) noexcept;
+    void poll_pending_locked() noexcept;
     void receipt_loop(uint32_t period_us) noexcept;
 
     // Serializes every call into the worker except take_receipt.
