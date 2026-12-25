@@ -6,7 +6,7 @@ void func_001B2624(ppu_context*);
 void func_00AFA928(ppu_context*);
 constexpr uint32_t dest = 0x10080;
 alignas(128) static uint8_t arena[dest + bytes + 256];
-static bool hole, locked;
+static bool hole, decommitted, locked;
 static unsigned queried, checks, signals;
 static bool marks[bytes / line];
 static uint64_t watch;
@@ -34,7 +34,8 @@ void spu_coh_notify_write(uint32_t a) {
 int VirtualQuery(void* p, MEMORY_BASIC_INFORMATION* info, size_t) {
     ++queried;
     const bool middle = p != arena + dest;
-    *info = {p, bytes / 2, MEM_COMMIT, hole && middle ? 0 : PAGE_READWRITE};
+    *info = {p, bytes / 2, decommitted && middle ? 0 : MEM_COMMIT,
+             hole && middle ? 0 : PAGE_READWRITE};
     return 1;
 }
 
@@ -71,7 +72,10 @@ int main(int, char** argv) {
     run(false);
     assert(checks == bytes / line && signals == 0);
     marks[73] = marks[bytes / line - 1] = false;
+    const auto before_change = queried;
     hole = true; run(false); hole = false;
+    decommitted = true; run(false); decommitted = false;
+    assert(queried == before_change + 4);
     ppu_vm_size = dest + bytes - 1; run(false); ppu_vm_size = sizeof arena;
     g_gcm_consumer_put_wake_ea = dest + 1024; run(false); g_gcm_consumer_put_wake_ea = 0;
     watch = 1; run(false); watch = 0;

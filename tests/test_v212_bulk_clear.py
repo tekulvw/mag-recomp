@@ -75,7 +75,18 @@ class BulkClear(unittest.TestCase):
                 self.assertIn('matches=1 marked=2 late=0 fallback=1', run.stderr)
                 self.assertIn('matches=1 marked=0 late=2 fallback=0', run.stderr)
                 self.assertIn('matches=0 marked=0 late=0 fallback=0', run.stderr)
-                self.assertRegex(run.stderr, r'picture=1 matches=1 marked=0 late=0 fallback=0 ns=\d+')
+                rows = [dict(field.split('=') for field in line.split()[1:])
+                        for line in run.stderr.splitlines()]
+                self.assertEqual(rows[0]['fallback'], '0')
+                # The fifth call moves an otherwise eligible pool. Do not rebind it.
+                moved = rows[4]
+                self.assertEqual((moved['matches'], moved['fallback'], moved['map_ns']), ('1', '1', '0'))
+                for row in rows:
+                    checks, mapping, fill = (int(row[key]) for key in ('checks_ns', 'map_ns', 'fill_ns'))
+                    self.assertGreaterEqual(checks, mapping)
+                    self.assertGreaterEqual(int(row['ns']), checks + fill)
+                    if row['fallback'] == '1' or row['matches'] == '0':
+                        self.assertEqual(fill, 0)
 
     def test_refuse_wrong_or_missing_call(self):
         for code, target in [(SOURCE.replace(INNER, ''), clear.TARGET),

@@ -22,7 +22,14 @@ constexpr uint32_t bytes = 0x1D0000, line = 128;
 using Clock = std::chrono::steady_clock;
 struct Picture {
     unsigned calls, marked, late, fallback;
-    long long ns;
+    long long ns, checks_ns, map_ns, fill_ns;
+};
+struct Timer {
+    long long& total;
+    Clock::time_point began = Clock::now();
+    ~Timer() {
+        total += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - began).count();
+    }
 };
 thread_local Picture stats{};
 thread_local unsigned long long picture;
@@ -38,7 +45,9 @@ bool ordinary(uint32_t ea) {
         __atomic_load_n(g_vm_critical_range, __ATOMIC_ACQUIRE) ||
         g_gcm_consumer_put_wake_ea - ea < bytes) return false;
 
-    // Windows commits on demand. The SDK's POSIX shim also sees protected pages.
+    // A stable pool address doesn't guarantee stable page protections. Measure
+    // the full walk separately because Linux VirtualQuery parses /proc/self/maps.
+    Timer mapping{stats.map_ns};
     uintptr_t cursor = reinterpret_cast<uintptr_t>(vm_base + ea);
     const uintptr_t end = cursor + bytes;
     while (cursor < end) {
@@ -83,19 +92,26 @@ static bool try_clear(ppu_context* ctx, Fill fill) {
     if (pending != ctx) return false;
     pending = nullptr;
     const uint32_t ea = uint32_t(ctx->gpr[3]);
-    if (ctx->gpr[3] != ea || ctx->gpr[4] || ctx->gpr[5] != bytes || (ea & (line - 1)) ||
-        (pool && ea != pool)) return false;
-    ++stats.calls;
-    ++stats.fallback;
-    if (!ordinary(ea)) return false;
-    pool = ea;
-    const unsigned marked = scan(ea, false);
-    stats.marked += marked;
-    if (marked) return false;
-    --stats.fallback;
-    fill(vm_base + ea);
-    // Order the fill before sampling the bitmap again, including on ARM.
-    std::atomic_thread_fence(std::memory_order_seq_cst);
+    {
+        Timer checks{stats.checks_ns};
+        if (ctx->gpr[3] != ea || ctx->gpr[4] || ctx->gpr[5] != bytes || (ea & (line - 1)))
+            return false;
+        ++stats.calls;
+        ++stats.fallback;
+        if ((pool && ea != pool) || !ordinary(ea)) return false;
+        pool = ea;
+        const unsigned marked = scan(ea, false);
+        stats.marked += marked;
+        if (marked) return false;
+        --stats.fallback;
+    }
+    {
+        Timer filling{stats.fill_ns};
+        fill(vm_base + ea);
+        // Order the fill before sampling the bitmap again, including on ARM.
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+    }
+    Timer recheck{stats.checks_ns};
     stats.late += scan(ea, true);
     std::atomic_thread_fence(std::memory_order_release);
     return true;
@@ -114,7 +130,9 @@ void mag_clear_end() {
 }
 
 void mag_clear_report() {
-    std::fprintf(stderr, "[bulk-clear] picture=%llu matches=%u marked=%u late=%u fallback=%u ns=%lld\n",
-                 ++picture, stats.calls, stats.marked, stats.late, stats.fallback, stats.ns);
+    std::fprintf(stderr, "[bulk-clear] picture=%llu matches=%u marked=%u late=%u fallback=%u ns=%lld "
+                 "checks_ns=%lld map_ns=%lld fill_ns=%lld\n",
+                 ++picture, stats.calls, stats.marked, stats.late, stats.fallback, stats.ns,
+                 stats.checks_ns, stats.map_ns, stats.fill_ns);
     stats = {};
 }

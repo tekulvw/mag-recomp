@@ -28,9 +28,20 @@ hashes and unique seams and adds the helper as a hashed C++ unit. Repeat
 preparation into a new directory after source changes. Restore RECOMP_DIR to
 BASE for an uninstrumented build. Only MAG_BULK_CLEAR=1 enables the experiment.
 
-Each end-of-picture report gives matches, pre-fill marks, late marks, whole-call
-fallbacks among matches and elapsed nanoseconds around the call including the
-stub, drain and any original work. Redirect stderr to a local file during runs.
+An aligned call with the right size and value at a different pool address
+counts as a match and a fallback. The learned address stays fixed.
+The same address can acquire a write watch, lose write permission or have
+pages decommitted between pictures. The runtime's watch flag is process-wide.
+Its clean-since query needs a watched epoch and the DMA commit cache cannot
+prove current permissions. Recheck every region with VirtualQuery each time,
+along with the live probe and GCM gates. The pool must remain stable during
+the call itself.
+
+Each picture reports matches, marks, late marks and fallbacks. `ns` includes
+the stub, drain and original work. `checks_ns` covers eligibility, both scans
+and notifications. It includes `map_ns`, the region walk (Linux reads
+`/proc/self/maps`). `fill_ns` covers only the bulk fill and ordering fence,
+zero on fallback. Redirect stderr to a local file during runs.
 Expect one match with zero marks and zero fallbacks. With the switch off the
 prepared build tests a cached flag at each fill entry, twice around the selected
 call and once at the reporting point. It never enters the helper.
