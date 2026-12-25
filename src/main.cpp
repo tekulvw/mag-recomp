@@ -62,6 +62,7 @@
 #include "mag_session_monitor.h"
 #include "mag_shader_cache.h"
 #include "mag_stall_reporter.h"
+#include "player_sign_in_refusal.h"
 #if defined(MAG_SOCIAL_BRIDGE)
 #include "mag_social_bridge.h"
 #endif
@@ -338,6 +339,7 @@ static DWORD WINAPI frame_clock(LPVOID)
                  * session without running teardown against live workers.
                  * _Exit skips atexit, so the session summary is written first. */
                 mag_session_monitor_finish("window_closed");
+                mag::let_supervisor_come_to_front();  /* it may have a note for the player */
                 _Exit(0);
             }
             /* Present on a guest flip. A present on a fixed clock can catch the

@@ -88,6 +88,10 @@ mag::ActionId mag_game_controls_drive_alias(ActionId action) {
     return action == CycleWeapons ? Forward : action == CycleEquipment ? Backward : 0;
 }
 bool mag_game_controls_menu_button(ActionId action) { return action == Melee; }
+bool mag_game_controls_element_button(ActionId action, bool menu, bool listed) {
+    const auto* found = mag_game_controls_action(action);
+    return found && found->system_channel >= 0 && (menu || listed || action == Start);
+}
 
 uint32_t mag_game_controls_name_token(std::string_view name) {
     uint32_t crc = 0xFFFFFFFFu;

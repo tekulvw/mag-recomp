@@ -1,4 +1,4 @@
-"""The self-contained MAG folder: its layout, relocation, and moving an earlier layout to it.
+"""The self-contained MAG folder: its layout, relocation, and what an earlier layout left.
 
 Synthetic only: generated files stand in for game files, tools and binaries.
 """
@@ -6,9 +6,7 @@ import json
 import os
 from contextlib import ExitStack
 from pathlib import Path
-import platform
 import shutil
-import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -151,87 +149,100 @@ class PlayerLayoutTests(LayoutFixture, unittest.TestCase):
             self.assertEqual((journal['state'], journal['app']), ('complete', str(output / 'MAG.app')))
             self.assertEqual(events[-1]['event'], 'player-build-complete')
 
-    def test_finished_legacy_folder_moves_to_the_new_layout_without_rebuilding(self):
+    def test_a_finished_legacy_folder_is_refused_with_what_to_do_instead(self):
+        """v0.5.6 and earlier: Update, Build and Retry change nothing and explain the new build."""
         for host, name in (('macos-arm64', 'MAG.app'), ('windows-x86_64', 'MAG'), ('linux-x86_64', 'MAG')):
             with self.subTest(host=host), tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
-                root = Path(temp).resolve(); output = self.legacy(root, name=name, host=host); build = root / 'MAG-build'
-                calls = []
-                def package(config, workspace, destination, **kwargs):
-                    calls.append((config, workspace, destination))
-                    destination.mkdir(); (destination / 'new-app.txt').write_text('reads ../game')
-                    (destination.parent / 'game/PS3_GAME').mkdir(parents=True)
-                    return destination
-                tools, _ = self.patches(stack, package=package, host=host)
-                events = []
-                # The source folder is not read: no inputs, tools or compile are needed.
-                self.assertEqual(player_build.install(root, root / 'absent', output, root / 'cache', events=events.append), output)
-                tools.assert_not_called()
-                self.assertEqual(len(calls), 1)
-                self.assertEqual(calls[0][1], output / 'build-work/workspace')  # the finished binaries, before the move
-                self.assertEqual(calls[0][0], {'source_tree': str(output / 'build-kit/source')})
-                self.assertEqual(sorted(p.name for p in output.iterdir()), sorted([name, 'game', 'home', 'logs', 'launch-error.log']))
-                self.assertEqual((output / name / 'new-app.txt').read_text(), 'reads ../game')
-                self.assertEqual((output / 'home/gamedata/save.dat').read_text(), 'synthetic save')
-                self.assertEqual((output / 'logs/launch-1a2b/engine.log').read_text(), 'synthetic launch log')
-                self.assertEqual(sorted(p.name for p in build.iterdir()),
-                                 ['build-kit', 'build-settings.json', 'build-work', 'build.json', 'logs', 'managed-tools'])
-                self.assertEqual(tree(build / 'logs'), ['attempts', 'attempts/1', 'attempts/1/build.json'])
-                journal = json.loads((build / 'build.json').read_text())
-                self.assertEqual((journal['layout'], journal['migration'], journal['state']), (2, 'complete', 'complete'))
-                self.assertEqual((journal['output'], journal['build'], journal['app']), (str(output), str(build), str(output / name)))
-                self.assertTrue(events[-1]['migrated']); self.assertIn('Nothing was rebuilt', events[-1]['message'])
-                # Self-contained afterwards: move it and delete the build folder.
-                moved = root / 'elsewhere/MAG'; moved.parent.mkdir(); output.rename(moved); shutil.rmtree(build)
-                self.assertEqual((moved / 'home/gamedata/save.dat').read_text(), 'synthetic save')
-                self.assertTrue((moved / 'game/PS3_GAME').is_dir())
+                root = Path(temp).resolve(); output = self.legacy(root, name=name, host=host); before = tree(root)
+                tools, packager = self.patches(stack, host=host)
+                stack.enter_context(patch.object(player_build, 'host_key', return_value=host))
+                messages = []
+                for run in (lambda: player_build.update(root, output, root / 'cache'),
+                            lambda: player_build.install(root, root / 'absent', output, root / 'cache'),
+                            lambda: player_build.install(root, root / 'absent', output, root / 'cache', retry=True)):
+                    with self.assertRaises(InstallerError) as refused:
+                        run()
+                    messages.append(str(refused.exception))
+                self.assertEqual(len(set(messages)), 1)
+                for named in ('version 0.5.6 or earlier', 'too old to update in place', 'Nothing was changed', str(root / 'MAG-new'),
+                              'most of an hour or more', '40 GB', f'The MAG in {output} stays as it is',
+                              'do not come along by themselves', str(output / 'home/gamedata'), 'settings', 'linked account'):
+                    self.assertIn(named, messages[0])
+                self.assertNotIn('0.1 to 0.3', messages[0])
+                tools.assert_not_called(); packager.assert_not_called()
+                self.assertEqual(tree(root), before)
 
-    def test_interrupted_legacy_moves_continue_and_never_lose_saves(self):
-        with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
-            root = Path(temp).resolve(); output = self.legacy(root); build = root / 'MAG-build'
-            failures = [InstallerError('synthetic package failure')]
-            def package(config, workspace, destination, **kwargs):
-                destination.mkdir(); (destination.parent / 'game').mkdir()
-                if failures: raise failures.pop()
-                return destination
-            self.patches(stack, package=package)
-            # Packaging fails: the earlier folder still works as it was.
-            with self.assertRaisesRegex(InstallerError, 'synthetic package failure'):
-                player_build.install(root, root / 'absent', output, root / 'cache')
-            self.assertTrue((output / 'MAG.app/Contents/old-app.txt').is_file())
-            self.assertEqual((output / 'home/gamedata/save.dat').read_text(), 'synthetic save')
-            self.assertEqual(json.loads((output / 'build.json').read_text())['migration'], 'staging')
-            # Interrupted after packaging, while the player's files move: it carries on from there.
-            with patch.object(Path, 'rename', side_effect=OSError('synthetic interruption')):
-                with self.assertRaisesRegex(OSError, 'synthetic interruption'):
-                    player_build.install(root, root / 'absent', output, root / 'cache')
-            self.assertEqual(json.loads((output / 'build.json').read_text())['migration'], 'moving')
-            self.assertEqual((output / 'home/gamedata/save.dat').read_text(), 'synthetic save')
-            # Interrupted after the build files moved: the next Build MAG finishes the swap.
-            with patch.object(player_build, '_finish_migration', side_effect=OSError('synthetic power loss')):
-                with self.assertRaisesRegex(OSError, 'power loss'):
-                    player_build.install(root, root / 'absent', output, root / 'cache')
-            self.assertFalse(output.exists())
-            self.assertEqual((build / 'package' / 'home' / 'gamedata' / 'save.dat').read_text(), 'synthetic save')
-            self.assertEqual(json.loads((build / 'build.json').read_text())['migration'], 'swapping')
-            player_build.install(root, root / 'absent', output, root / 'cache')
-            self.assertEqual((output / 'home/gamedata/save.dat').read_text(), 'synthetic save')
-            self.assertFalse((build / 'MAG.app').exists())
-            self.assertEqual(json.loads((build / 'build.json').read_text())['migration'], 'complete')
-
-    def test_legacy_folder_with_unknown_files_or_an_existing_build_folder_is_preserved(self):
-        with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+    def test_saves_of_the_first_versions_are_named(self):
+        """v0.1 to v0.3 kept each launch's saves in its own log folder."""
+        with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve(); output = self.legacy(root)
-            _, packager = self.patches(stack)
-            (output / 'notes.txt').write_text('the player\'s own file')
-            before = tree(output)
-            with self.assertRaisesRegex(InstallerError, 'notes.txt'):
+            for number in range(5):
+                save = output / f'logs/launch-{number}/gamedata/save.dat'
+                save.parent.mkdir(parents=True); save.write_text('synthetic')
+                os.utime(save.parent, (number, number))
+            (output / 'logs/launch-empty/gamedata').mkdir(parents=True)
+            both = player_build.too_old(output)
+            self.assertIn(', '.join(str(output / f'logs/launch-{n}/gamedata') for n in (4, 3, 2)) + ' and 2 more in', both)
+            self.assertIn(str(output / 'home/gamedata'), both)
+            shutil.rmtree(output / 'home')
+            self.assertNotIn(str(output / 'home'), player_build.too_old(output))
+            shutil.rmtree(output / 'logs')
+            self.assertIn('No saves were found', player_build.too_old(output))
+
+    def test_the_command_line_refuses_a_legacy_folder_before_asking_for_the_game(self):
+        import contextlib, io
+        from mag_installer import __main__ as cli
+        with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+            root = Path(temp).resolve(); output = self.legacy(root); self.patches(stack)
+            stack.enter_context(patch.object(cli, 'ROOT', root))
+            said = stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+            self.assertNotEqual(cli.main(['build', '--output', str(output), '--cache', str(root / 'cache')]), 0)
+            self.assertIn('too old to update', said.getvalue())
+
+    @unittest.skipUnless(os.environ.get('MAG_INSTALLER_WINDOW_TESTS') == '1',
+                         'opens an installer window; set MAG_INSTALLER_WINDOW_TESTS=1 (CI does)')
+    def test_the_wizard_refuses_a_legacy_folder(self):
+        import tkinter as tk
+        from tkinter import messagebox
+        from mag_installer import gui
+        from mag_installer.rpcs3_detect import Detection
+        with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+            root = Path(temp).resolve(); output = self.legacy(root); self.patches(stack)
+            controller = PlayerBuildController(root, readiness=lambda _root: {'ready': True}, detector=lambda: Detection('linux'))
+            window = tk.Tk()
+            try:
+                with patch.object(gui.ux, 'default_cache', return_value=root / 'cache'), \
+                        patch.object(controller, 'start') as start, patch.object(messagebox, 'showinfo') as said:
+                    widgets = gui.open_window(window, root, controller=controller)
+                    widgets['parent'].set(str(root))
+                    widgets['build'].configure(state='normal')
+                    widgets['build'].invoke()
+                    self.assertEqual(said.call_args.args[1], player_build.too_old(output))
+                    start.assert_not_called()
+            finally:
+                window.destroy()
+
+    def test_a_move_an_earlier_installer_began_is_finished(self):
+        """v0.6.0 to v0.20.0 moved the saves of an earlier layout while they went; one that stopped there is finished."""
+        for step in ('moving', 'swapping'):
+            with self.subTest(step=step), tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+                root = Path(temp).resolve(); output = self.legacy(root); build = root / 'MAG-build'
+                (output / 'package/MAG.app').mkdir(parents=True); (output / 'package/MAG.app/new-app.txt').write_text('reads ../game')
+                (output / 'package/game/PS3_GAME').mkdir(parents=True)
+                journal = json.loads((output / 'build.json').read_text()); journal['migration'] = step
+                if step == 'swapping':
+                    (output / 'home').rename(output / 'package/home')
+                    journal['layout'] = 2
+                (output / 'build.json').write_text(json.dumps(journal))
+                if step == 'swapping':
+                    output.rename(build)
+                tools, packager = self.patches(stack)
                 player_build.install(root, root / 'absent', output, root / 'cache')
-            (output / 'notes.txt').unlink()
-            (root / 'MAG-build').mkdir()
-            with self.assertRaisesRegex(InstallerError, 'already exists'):
-                player_build.install(root, root / 'absent', output, root / 'cache')
-            packager.assert_not_called()
-            self.assertEqual(tree(output), [p for p in before if p != 'notes.txt'])
+                tools.assert_not_called(); packager.assert_not_called()
+                self.assertEqual((output / 'home/gamedata/save.dat').read_text(), 'synthetic save')
+                self.assertTrue((output / 'MAG.app/new-app.txt').is_file())
+                self.assertFalse((build / 'MAG.app').exists())
+                self.assertEqual(json.loads((build / 'build.json').read_text())['migration'], 'complete')
 
     def test_failed_legacy_build_retries_from_the_build_folder(self):
         with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
@@ -276,33 +287,6 @@ class PlayerLayoutTests(LayoutFixture, unittest.TestCase):
             controller.start(root / 'disc', root, root / 'cache')  # an existing earlier-layout folder is accepted
             controller.worker.join(2); controller.poll()
             self.assertEqual((controller.state, controller.logs), ('complete', root / 'MAG-build/logs'))
-
-
-@unittest.skipUnless(platform.system() == 'Darwin' and Path('/usr/bin/xcrun').is_file(), 'macOS packaging and supervisor')
-class RealMacMigrationTests(LayoutFixture, unittest.TestCase):
-    def test_moved_legacy_install_starts_after_its_build_folder_is_deleted(self):
-        """Real packager and supervisor with fixture images: a finished earlier-layout MAG folder is
-        moved to the new layout, then relocated with its build folder deleted, and still starts."""
-        import test_native_package as fixtures
-        with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
-            root = Path(temp).resolve(); output = self.legacy(root); build = root / 'MAG-build'
-            shutil.rmtree(output / 'build-work/workspace')
-            scratch = root / 'scratch'; scratch.mkdir()
-            fixtures.NativePackageTests().supervisor_workspace(scratch).rename(output / 'build-work/workspace')
-            from mag_installer.native_package import package as real_package
-            self.patches(stack, package=real_package)
-            player_build.install(root, root / 'absent', output, root / 'cache')
-            runtime = json.loads((output / 'MAG.app/Contents/Resources/runtime.json').read_text())
-            self.assertEqual(runtime['game'], '../game')
-            self.assertTrue((output / 'game/PS3_GAME/USRDIR/EBOOT.elf').samefile(
-                build / 'build-work/workspace/local/retail-v1.0/PS3_GAME/USRDIR/EBOOT.elf'))
-            moved = root / 'elsewhere/MAG'; moved.parent.mkdir(); output.rename(moved); shutil.rmtree(build)
-            result = subprocess.run([str(moved / 'MAG.app/Contents/MacOS/MAG')], capture_output=True, text=True, timeout=15)
-            self.assertEqual(result.returncode, 17, result.stderr)
-            # The save written before the move is still there, and the new launch added to it.
-            self.assertEqual((moved / 'home/gamedata/save.dat').read_text(), 'synthetic save')
-            self.assertEqual((moved / 'home/gamedata/save.txt').read_text(), 'x\n')
-            self.assertEqual(len(list((moved / 'logs').glob('launch-*'))), 2)
 
 
 if __name__ == '__main__':
