@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -67,10 +68,20 @@ constexpr uint32_t kMaxDma = 16384;
 constexpr uint32_t kMaxHole = 255u * 16u;   /* configuration byte 1 is the size in 16-byte units */
 
 const bool enabled = [] { const char* e = std::getenv("MAG_NATIVE_EDGEGEOM"); return e && !std::strcmp(e, "1"); }();
-/* MAG_NATIVE_EDGEGEOM_FORCE_REFUSE=1 (diagnostic): refuse every invocation at the latest
- * refusal point, after the buffers are acquired and, when it draws anything, the ring line is
- * reserved, so the fallback to the lifted job can be checked in game. */
-const bool force_refuse = [] { const char* e = std::getenv("MAG_NATIVE_EDGEGEOM_FORCE_REFUSE"); return e && !std::strcmp(e, "1"); }();
+/* Zero disables the diagnostic. "1" includes empty draws. "wind:N" samples only
+ * group 3 with produced vertices and a draw, across all workers. */
+struct ForceRefuse { bool all; unsigned wind_interval; };
+const ForceRefuse force_refuse = []() -> ForceRefuse {
+    const char* e = std::getenv("MAG_NATIVE_EDGEGEOM_FORCE_REFUSE");
+    if (!e) return {};
+    if (!std::strcmp(e, "1")) return {true, 0};
+    if (std::strncmp(e, "wind:", 5)) return {};
+    const char* end = e + std::strlen(e);
+    unsigned interval = 0;
+    const auto parsed = std::from_chars(e + 5, end, interval);
+    return {false, parsed.ec == std::errc{} && parsed.ptr == end ? interval : 0};
+}();
+std::atomic<uint64_t> wind_draws{0};
 const bool stats = [] { const char* e = std::getenv("MAG_NATIVE_EDGEGEOM_STATS"); return e && !std::strcmp(e, "1"); }();
 
 /* Diagnostic counters: [kind][reason]; kind none for refusals decided before the kind. */
@@ -102,8 +113,17 @@ void report(const char* when) {
     std::fflush(stderr);
 }
 
-/* The only clock read in this file. Every caller runs only with the counters on, so an
- * invocation without MAG_NATIVE_EDGEGEOM_STATS reads no clock (tests/test_native_edgegeom.py). */
+/* The aggregate timers use monotonic time. Only the refusal log needs wall time. */
+void log_ring_refusal(Reason reason, Kind kind, unsigned group) {
+    static std::atomic<uint64_t> full{0}, contention{0};
+    auto& shown = reason == kRingFull ? full : contention;
+    if (shown.fetch_add(1, std::memory_order_relaxed) >= 200) return;
+    const auto utc_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    std::fprintf(stderr, "[native-edgegeom] utc_ms=%lld refused=%s group=%u kind=%s\n",
+                 (long long)utc_ms, reason_name(reason), group, kind_name(kind));
+}
+
 uint64_t clock_ns() {
     return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -311,7 +331,7 @@ bool run(spu_context* c) {
         /* Section 6: reserve the ring line, place the request, write it back conditionally. */
         const uint32_t spu = ls32(c, context + kCtxSpu);
         const uint32_t line = p.ring_table + 0x80u * (spu + 1u);
-        reason = kRingFull;
+        reason = kRingContention;
         for (int attempt = 0; attempt < 64; ++attempt) {
             mfc(c, MFC_GETLLAR_CMD, ring_lsa, line, 128);
             (void)spu_rdch(c, MFC_RdAtomicStat);
@@ -327,8 +347,13 @@ bool run(spu_context* c) {
                 const uint32_t fresh = ls32(c, lsa);
                 a = allocate(ring, p.request, &fresh, &X, &consumed);
             }
-            if (a != Allocation::kPlaced) break;
-            if (force_refuse) { reason = kForced; break; }   /* diagnostic: the latest refusal point */
+            if (a != Allocation::kPlaced) { reason = kRingFull; break; }
+            /* Count this draw only on its first placement, never on a lost-store retry. */
+            if (force_refuse.all || (force_refuse.wind_interval && kind == kWind && attempt == 0 &&
+                (wind_draws.fetch_add(1, std::memory_order_relaxed) + 1) % force_refuse.wind_interval == 0)) {
+                reason = kForced;
+                break;
+            }
             write_ring(record, X + p.request, consumed);
             std::memcpy(c->ls + ring_lsa, record, 128);
             mfc(c, MFC_PUTLLC_CMD, ring_lsa, line, 128);
@@ -341,10 +366,12 @@ bool run(spu_context* c) {
     }
     /* Diagnostic: an invocation that draws nothing reserves no ring line, so it is forced to
      * refuse here, before its hole is written (otherwise about 6% of invocations escaped). */
-    if (reason == kHandled && !p.request && force_refuse) reason = kForced;
+    if (reason == kHandled && !p.request && force_refuse.all) reason = kForced;
     if (reason != kHandled) {
         /* Refusal after acquisition: the lifted job runs from its entry and repeats the calls. */
         restore();
+        if (stats && (reason == kRingFull || reason == kRingContention))
+            log_ring_refusal(reason, kind, in.userdata[0xA7]);
         count(kind, reason, 0);
         return false;
     }

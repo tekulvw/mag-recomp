@@ -102,6 +102,20 @@ class NativeEdgeGeomShim(unittest.TestCase):
                                     env=dict(env, MAG_NATIVE_EDGEGEOM='1', MAG_NATIVE_EDGEGEOM_FORCE_REFUSE='1'))
             self.assertEqual(forced.returncode, 0, forced.stdout + forced.stderr)
             self.assertIn('PASS native edgegeom shim force-refuse', forced.stdout)
+            for setting in ('wind:2', 'wind:0', 'wind:2junk', 'wind:-2', 'wind:4294967296'):
+                case = 'partial' if setting == 'wind:2' else 'no-force'
+                sample = subprocess.run([str(binary), case], capture_output=True, text=True,
+                                        env=dict(env, MAG_NATIVE_EDGEGEOM='1', MAG_NATIVE_EDGEGEOM_FORCE_REFUSE=setting))
+                self.assertEqual(sample.returncode, 0, setting + sample.stdout + sample.stderr)
+            evidence = subprocess.run([str(binary), 'ring-evidence'], capture_output=True, text=True,
+                                      env=dict(env, MAG_NATIVE_EDGEGEOM='1', MAG_NATIVE_EDGEGEOM_STATS='1'))
+            self.assertEqual(evidence.returncode, 0, evidence.stdout + evidence.stderr)
+            self.assertNotIn('utc_ms=', on.stderr)
+            for reason, logged, total in [('ring_full', 200, 201), ('ring_contention', 1, 1)]:
+                pattern = rf'utc_ms=\d{{13}} refused={reason} group=3 kind=wind'
+                self.assertEqual(len(re.findall(pattern, evidence.stderr)), logged)
+                self.assertIn(f'kind=wind {reason}={total}\n', evidence.stderr)
+            self.assertIn('invocations=203 handled=1 refused=202', evidence.stderr)
             # without the native job itself nothing is offered, whatever the policy module
             off_npm = subprocess.run([str(binary), 'disabled'], capture_output=True, text=True,
                                      env=dict(env, PS3RECOMP_SPURS_NATIVE_PM='1'))

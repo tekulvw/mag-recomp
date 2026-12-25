@@ -41,9 +41,19 @@ for the measured benefit and its limits.
 | `MAG_NATIVE_EDGEGEOM=1` | Registers the payload override at start (`[native-edgegeom] enabled` on stderr). Any other value leaves the job lifted; an unset variable defaults to `1` in a build that links native Edge. Set it for the whole run; never toggle it within a run (the Depth and Main passes must take positions from the same producer). |
 | `MAG_NATIVE_EDGEGEOM_TRACE=N` | Prints the first N job-manager service calls: slot, entry, arguments, context state before the call (status, interrupt enable, interrupt save and frame, pending transfer, host depth, policy mode, image, stack) and the result after it. Diagnostic only. |
 | `MAG_NATIVE_EDGEGEOM_FORCE_REFUSE=1` | Diagnostic: refuses every invocation at the latest refusal point (buffers acquired, ring line reserved; an invocation that draws nothing reserves none and is refused before its hole is written), reason `forced`, so the fallback to the lifted job can be exercised in game. |
-| `MAG_NATIVE_EDGEGEOM_STATS=1` | Every 5 seconds and at exit, prints the number of invocations, handled and refused, the mean native time per handled invocation, and the counts per kind and reason. |
+| `MAG_NATIVE_EDGEGEOM_FORCE_REFUSE=wind:N` | Diagnostic for depth equality. Refuse every Nth drawable group-3 wind invocation that reaches placement, across all workers and passes. N is a positive decimal unsigned integer. Other settings besides this and `1` leave forcing off. |
+| `MAG_NATIVE_EDGEGEOM_STATS=1` | Every 5 seconds and at exit, prints the number of invocations, handled and refused, the mean native time per handled invocation, and the counts per kind and reason. Also logs the first 200 refusals per ring reason to stderr with Unix UTC milliseconds, material group and kind. |
 
 Example report line: `[native-edgegeom]   kind=index_only handled=48211`.
+
+To deliberately mix producers, try `MAG_NATIVE_EDGEGEOM_FORCE_REFUSE=wind:2`, then
+`wind:3` if the ordering pairs up. Count each eligible job once, even on reservation
+retries. The selected job declines before committing the ring, with its input buffers
+intact. Empty draws and index-only group 3 never advance this sequence. The child has
+no verified pass identifier. Neither cull flavour nor mode distinguishes DepthNormal
+from Main. Sampling can split a pair but cannot guarantee it. Compare against separate
+runs with forcing unset and with `MAG_NATIVE_EDGEGEOM=0`. Allow for the delay from job
+execution to display when comparing `utc_ms` with video.
 
 ### Under a native SPURS job manager
 
@@ -77,6 +87,8 @@ refused with `output_format`.
 | `non_finite`, `joint`, `budget` | Non-finite inputs or outputs, a palette joint out of range, or more than 65,536 produced vertices |
 | `hole_overflow` | The draw does not fit in the parent's hole |
 | `ring_full` | The output ring has no room after one refresh of the consumed position |
+| `ring_contention` | All 64 conditional stores lost their reservations despite finding room |
+| `forced` | A diagnostic selected this invocation at the last safe refusal point |
 | `inputs` | The buffers could not be read or staged |
 
 A refusal decided before the job-manager services are called leaves no trace at all. A later
@@ -246,8 +258,8 @@ hole bytes, ring update, index list and produced vertices.
 | Windows | Training | `84ef5de` | +2.4% flips/s; 6,111,546 of 6,111,554 invocations handled; no freeze or abort |
 | Windows (retail 2.12) | 256-bot Domination, Training | `84d6280` + include fix | +3.9% fps in Domination, MAG CPU −11% to −20%; 0 of 27,681,643 refused ("Retail 2.12 A/B" above) |
 
-Native work averages 4–5 µs per invocation. Refusals in game are the expected `ring_full`
-cases (the ring is momentarily full; the lifted job then waits).
+Native work averages 4–5 µs per invocation. Historical `ring_full` counts also included
+exhausting 64 reservations. Those totals alone cannot establish a lack of space.
 
 The native path is the default wherever it is linked (`src/mag_runtime_defaults.h`):
 v1.0 on every host, and retail 2.12 since its Windows A/B ("Retail 2.12" above).

@@ -26,7 +26,7 @@ static std::map<uint32_t, uint8_t> guest;
 struct Transfer { uint32_t cmd, ea, size; };
 static std::vector<Transfer> transfers;
 static std::vector<std::string> services;
-static bool lose_reservation_once;
+static unsigned lose_reservations;
 static bool link_check = true;
 static bool nested_in_finish;
 static std::vector<uint8_t> next_inputs;   /* buffer 1 as the job manager loads it for the next job */
@@ -77,7 +77,7 @@ void spu_wrch(spu_context* c, uint32_t ch, u128 v) {
             for (uint32_t i = 0; i < size; ++i) c->ls[lsa + i] = peek(ea + i);
             if (x == MFC_GETLLAR_CMD) { c->resv_ea = ea; c->resv_valid = 1; c->atomic_stat = 4; }
         } else if (x == MFC_PUTLLC_CMD) {
-            if (lose_reservation_once) { lose_reservation_once = false; c->resv_valid = 0; }
+            if (lose_reservations) { --lose_reservations; c->resv_valid = 0; }
             if (c->resv_valid && c->resv_ea == ea) {
                 for (uint32_t i = 0; i < size; ++i) guest[ea + i] = c->ls[lsa + i];
                 c->atomic_stat = 0;
@@ -280,7 +280,7 @@ static void ring_refresh_and_retry() {
     /* T at the end: wrap to S, which the cached U blocks; the label frees it. */
     ring(0xCF000000u, 0xCF010000u, 0xCF00FFC0u, 0xCF000040u, 0xB00005D0u);
     guest_put32(0xB00005D0u, 0xCF00F000u);
-    lose_reservation_once = true;
+    lose_reservations = 1;
     spu_context* ctx = make_context(c);
     CHECK(mag_payload_override(ctx, kJobEntry) == 1);
     const uint32_t line = 0x10000180u;
@@ -439,6 +439,48 @@ static void forced_refusals() {
     forced_refusal(c);
 }
 
+static Case wind_triangle() {
+    return wind_case({at(0, 0, 0), at(0.1f, 0, 0), at(0, 0.1f, 0)}, {0, 1, 2});
+}
+
+static void partial_refusals() {
+    reset();
+    ring(0xCF000000u, 0xCF010000u, 0xCF000100u, 0xCF000000u, 0xB00005D0u);
+    const Case wind = wind_triangle();
+    lose_reservations = 1;
+    CHECK(mag_payload_override(make_context(wind), kJobEntry) == 1 && !lose_reservations);
+    Case indices = triangle_case();
+    indices.userdata[0xA7] = 3;
+    CHECK(mag_payload_override(make_context(indices), kJobEntry) == 1);
+    Case empty = wind;
+    empty.indices({0, 0, 0});
+    CHECK(mag_payload_override(make_context(empty), kJobEntry) == 1);
+    forced_refusal(wind);
+    CHECK(transfers.size() == 1 && transfers[0].cmd == MFC_GETLLAR_CMD);
+    CHECK(mag_payload_override(make_context(wind), kJobEntry) == 1);
+    forced_refusal(wind);
+}
+
+static void ring_evidence() {
+    reset();
+    const Case wind = wind_triangle();
+    ring(0xCF000000u, 0xCF010000u, 0xCF010000u, 0xCF000080u, 0xB00005D0u);
+    guest_put32(0xB00005D0u, 0xCF000080u);
+    for (unsigned i = 0; i < 201; ++i)
+        CHECK(mag_payload_override(make_context(wind), kJobEntry) == 0);
+    CHECK(transfers.size() == 201 * 2);  /* one reservation and one refresh apiece */
+    reset();
+    ring(0xCF000000u, 0xCF010000u, 0xCF000100u, 0xCF000000u, 0xB00005D0u);
+    const auto before = guest;
+    lose_reservations = 64;
+    CHECK(mag_payload_override(make_context(wind), kJobEntry) == 0);
+    CHECK(!lose_reservations && transfers.size() == 128 && guest == before);
+    for (const Transfer& t : transfers) CHECK(t.cmd == MFC_GETLLAR_CMD || t.cmd == MFC_PUTLLC_CMD);
+    lose_reservations = 63;
+    CHECK(mag_payload_override(make_context(wind), kJobEntry) == 1 && !lose_reservations);
+    mag_extension()->stop();
+}
+
 /* A native SPURS policy module enters the job from host code: it sets the job's registers, r0 =
  * its job-return address, and offers the entry to its payload hook first. */
 static void native_pm_entry() {
@@ -472,6 +514,20 @@ int main(int argc, char** argv) {
         if (failures) { std::printf("%d failures\n", failures); return 1; }
         std::puts("PASS native edgegeom shim force-refuse");
         return 0;
+    }
+    if (argc > 1 && !std::strcmp(argv[1], "partial")) {
+        partial_refusals();
+        return failures ? 1 : 0;
+    }
+    if (argc > 1 && !std::strcmp(argv[1], "no-force")) {
+        reset();
+        ring(0xCF000000u, 0xCF010000u, 0xCF000100u, 0xCF000000u, 0xB00005D0u);
+        for (int i = 0; i < 2; ++i) CHECK(mag_payload_override(make_context(wind_triangle()), kJobEntry) == 1);
+        return failures ? 1 : 0;
+    }
+    if (argc > 1 && !std::strcmp(argv[1], "ring-evidence")) {
+        ring_evidence();
+        return failures ? 1 : 0;
     }
     if (argc > 1 && !std::strcmp(argv[1], "native-pm")) {
         native_pm_entry();
