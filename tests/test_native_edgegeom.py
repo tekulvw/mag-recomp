@@ -75,7 +75,7 @@ class NativeEdgeGeomShim(unittest.TestCase):
             stub = [] if (sdk / 'runtime/spu/spurs_native_pm.h').is_file() else [FIXTURES / 'native_pm_stub']
             build(binary, [ROOT / 'src/mag_extension.cpp', SOURCES / 'edgegeom_core.cpp', SOURCES / 'edgegeom_runtime.cpp',
                            FIXTURES / 'native_edgegeom_shim.cpp'],
-                  [ROOT / 'src', SOURCES, FIXTURES, *stub, sdk / 'runtime/spu', sdk / 'runtime', sdk], defines)
+                  [ROOT / 'src', SOURCES, FIXTURES, *stub, sdk / 'runtime/spu', sdk / 'runtime', sdk], (*defines, 'MAG_EDGEGEOM_TEST_CLOCK=1'))
             env = {k: v for k, v in os.environ.items()
                    if not k.startswith('MAG_NATIVE_EDGEGEOM') and k not in ('PS3RECOMP_SPURS_NATIVE_PM', 'SPU_LOCKSTEP')}
             off = subprocess.run([str(binary), 'disabled'], capture_output=True, text=True, env=env)
@@ -129,8 +129,30 @@ class NativeEdgeGeomShim(unittest.TestCase):
                 self.assertIsNotNone(row, stalls.stderr)
                 self.assertGreaterEqual(int(row[1]), minimum)
                 self.assertEqual(int(row[2]), count)
-            permanent = subprocess.run([str(binary), 'permanent'], capture_output=True, text=True, timeout=6, env=stats)
+            # Warning events must still be visible with stats off and a zero event cap.
+            for options in (stats, dict(env, MAG_NATIVE_EDGEGEOM='1', MAG_NATIVE_EDGEGEOM_RING_LOG_LIMIT='0')):
+                long = subprocess.run([str(binary), 'long'], capture_output=True, text=True, timeout=5, env=options)
+                self.assertEqual(long.returncode, 0, long.stdout + long.stderr)
+                self.assertEqual(long.stderr.count('spare_configured='), 1)
+                self.assertIn('spare_configured=0 record_zero=1 capacity_bytes=0 remaining_bytes=0', long.stderr)
+                warnings = re.findall(r'waiting=ring group=\d+ kind=(\w+) pass=unknown view=0x20110000 '
+                                      r'hole=0x70000000 ring=0x10000180 label=0xB00005D0 '
+                                      r'wait_us=(\d+) consumer_moved=no', long.stderr)
+                self.assertEqual(warnings, [('wind', '2000000')] + [('skinned', str(t * 1000000))
+                                                                   for t in (2, 12, 22, 32)])
+                if options == stats:
+                    self.assertIn('losses_64=1 waits_over_2s=2 wait_warnings=5', long.stderr)
+                    self.assertIn('invocations=5 handled=5 refused=0', long.stderr)
+            spare = subprocess.run([str(binary), 'spare'], capture_output=True, text=True, timeout=5, env=stats)
+            self.assertEqual(spare.returncode, 0, spare.stdout + spare.stderr)
+            self.assertIn('spare_configured=0 record_zero=0 capacity_bytes=0 remaining_bytes=0', spare.stderr)
+            self.assertEqual(spare.stderr.count('WARNING unexpected spare_configured=1'), 1)
+            self.assertIn('capacity_bytes=256 remaining_bytes=128', spare.stderr)
+            self.assertIn('spare_nonempty=5 spare_draws=2 ring_omitted=4', spare.stderr)
+            permanent = subprocess.run([str(binary), 'permanent'], capture_output=True, text=True, timeout=6,
+                                       env=dict(stats, MAG_NATIVE_EDGEGEOM_RING_WAIT='2s'))
             self.assertEqual(permanent.returncode, 0, permanent.stdout + permanent.stderr)
+            self.assertEqual(permanent.stderr.count('spare_configured='), 1)
             self.assertEqual(permanent.stderr.count('refused=ring_full '), 2)
             self.assertEqual(permanent.stderr.count('consumer_moved=no'), 2)
             self.assertEqual(permanent.stderr.count('over_34ms=1'), 2)
@@ -144,8 +166,6 @@ class NativeEdgeGeomShim(unittest.TestCase):
                                     env=dict(short, MAG_NATIVE_EDGEGEOM_STATS='1'))
             self.assertEqual(waited.returncode, 0, waited.stdout + waited.stderr)
             self.assertIn('kind=wind ring_recovered=4\n', waited.stderr)
-            self.assertIn('kind=wind ring_no_fit=1\n', waited.stderr)
-            self.assertIn('refused=ring_no_fit group=3 kind=wind', waited.stderr)
             self.assertIn('kind=wind ring_full=1\n', waited.stderr)
             self.assertIn('kind=index_only ring_full=2\n', waited.stderr)
             # Count only invocations that actually entered the wait. A lost store
@@ -170,8 +190,7 @@ class NativeEdgeGeomShim(unittest.TestCase):
             self.assertIn('refused=ring_full group=1 kind=index_only', waited.stderr)
             self.assertIn('refused=ring_contention group=3 kind=wind', waited.stderr)
             self.assertRegex(waited.stderr, r'refused=ring_contention .*consumer_moved=yes')
-            self.assertRegex(waited.stderr, r'refused=ring_no_fit .*consumer_moved=unknown')
-            self.assertIn('kind=wind inputs=2\n', waited.stderr)
+            self.assertIn('kind=wind inputs=1\n', waited.stderr)
             self.assertIn('kind=index_only inputs=1\n', waited.stderr)
             self.assertIn('kind=none service=1\n', waited.stderr)
             self.assertNotIn('utc_ms=', on.stderr)
@@ -224,8 +243,9 @@ class NativeEdgeGeomBuild(unittest.TestCase):
         shim = (SOURCES / 'edgegeom_runtime.cpp').read_text()
         self.assertEqual(shim.count('steady_clock::now'), 1)
         body = shim[shim.index('bool run(spu_context* c)'):shim.index('bool payload_override(')]
-        self.assertEqual(body.count('retry_ring(wait)'), 1)
-        self.assertRegex(body, r'if \(a == Allocation::kFull\) \{\s*if \(retry_ring\(wait\)\)')
+        self.assertEqual(body.count('retry_ring(wait,'), 2)
+        self.assertRegex(body, r'if \(a == Allocation::kFull\) \{\s*if \(retry_ring\(wait,')
+        self.assertRegex(body, r'if \(\+\+losses < 64\) continue;[^}]+kRingContention; break; \}\s*if \(retry_ring')
         calls = [m.start() for m in re.finditer(r'clock_ns\(\)', body)]
         self.assertTrue(calls)
         for at in calls:

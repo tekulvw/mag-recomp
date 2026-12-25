@@ -58,6 +58,10 @@ u128 spu_rdch(spu_context* ctx, uint32_t channel);
 #pragma warning(pop)
 #endif
 
+#ifdef MAG_EDGEGEOM_TEST_CLOCK
+extern thread_local uint64_t mag_edgegeom_test_ns;
+#endif
+
 namespace {
 using namespace mag_edgegeom;
 
@@ -97,11 +101,10 @@ const bool stats = [] { const char* e = std::getenv("MAG_NATIVE_EDGEGEOM_STATS")
 std::atomic<bool> stopping{false};
 const uint64_t ring_budget_ns = []() -> uint64_t {
     const char* e = std::getenv("MAG_NATIVE_EDGEGEOM_RING_WAIT");
-    if (e && !std::strcmp(e, "0")) return 0;
     /* A sleeping worker could hold the optional runtime lockstep token. */
     const char* lockstep = std::getenv("SPU_LOCKSTEP");
     if (lockstep && *lockstep && *lockstep != '0') return 0;
-    return e && !std::strcmp(e, "50ms") ? RingWait::previous_ns : RingWait::default_ns;
+    return e ? RingWait::budget(e) : RingWait::unlimited;
 }();
 
 const unsigned ring_log_limit = [] {
@@ -118,6 +121,26 @@ std::atomic<uint64_t> counters[kKindCount][kReasonCount];
 std::atomic<uint64_t> handled_ns{0};
 RingWaitTimes ring_recovered[kKindCount], ring_refused[kKindCount];
 std::atomic<int64_t> last_report_ms{0};
+std::atomic<uint64_t> spare_nonempty{0}, spare_draws{0}, ring_omitted{0};
+std::atomic<uint64_t> waits_over_2s{0}, wait_warnings{0}, losses_64{0};
+
+/* Report sizes and flags only. The original may have incremented its refused
+ * byte counter without configuring a single byte of spare storage. */
+void observe_spare(const RingRecord& r, const uint8_t* bytes, uint32_t request, uint32_t capacity) {
+    /* One first observation across workers, plus one warning if a spare
+     * appears later. A configured first observation sets both bits. */
+    static std::atomic<unsigned> seen{0};
+    const bool configured = r.start || r.end || r.top;
+    if (configured) spare_nonempty.fetch_add(1, std::memory_order_relaxed);
+    const unsigned flags = configured ? 3u : 1u;
+    if ((seen.fetch_or(flags, std::memory_order_relaxed) & flags) == flags) return;
+    const bool zero = std::all_of(bytes, bytes + 128, [](uint8_t b) { return b == 0; });
+    std::fprintf(stderr, "[native-edgegeom] %sspare_configured=%u record_zero=%u capacity_bytes=%u "
+                 "remaining_bytes=%u ring_bytes=%u request_bytes=%u\n",
+                 configured ? "WARNING unexpected " : "", unsigned(configured), unsigned(zero),
+                 r.end >= r.start ? r.end - r.start : 0,
+                 r.top >= r.start && r.top <= r.end ? r.end - r.top : 0, capacity, request);
+}
 
 void count(Kind kind, Reason reason, uint64_t ns) {
     if (!stats) return;
@@ -151,6 +174,11 @@ void report(const char* when) {
     std::fprintf(stderr, "[native-edgegeom] %s: invocations=%llu handled=%llu refused=%llu mean_native_us=%.2f\n", when,
                  (unsigned long long)total, (unsigned long long)handled, (unsigned long long)(total - handled),
                  handled ? handled_ns.load() / 1000.0 / double(handled) : 0.0);
+    std::fprintf(stderr, "[native-edgegeom]   spare_nonempty=%llu spare_draws=%llu ring_omitted=%llu "
+                 "losses_64=%llu waits_over_2s=%llu wait_warnings=%llu\n",
+                 (unsigned long long)spare_nonempty.load(), (unsigned long long)spare_draws.load(),
+                 (unsigned long long)ring_omitted.load(), (unsigned long long)losses_64.load(),
+                 (unsigned long long)waits_over_2s.load(), (unsigned long long)wait_warnings.load());
     for (unsigned k = 0; k < kKindCount; ++k)
         for (unsigned r = 0; r < kReasonCount; ++r) {
             const uint64_t n = counters[k][r].load(std::memory_order_relaxed);
@@ -167,9 +195,9 @@ void report(const char* when) {
 /* One cap per reason. Long recoveries have their own allowance. The view and
  * hole identify where to correlate a parent trace, not a verified pass name. */
 void log_event(Reason reason, Kind kind, const Inputs* in = nullptr,
-               uint32_t ring = 0, uint64_t ns = 0, const LabelProgress& progress = {}) {
+               uint32_t ring = 0, uint64_t ns = 0, const LabelProgress& progress = {}, bool ongoing = false) {
     static std::atomic<uint64_t> shown[kReasonCount]{};
-    if (shown[reason].fetch_add(1, std::memory_order_relaxed) >= ring_log_limit) return;
+    if (!ongoing && shown[reason].fetch_add(1, std::memory_order_relaxed) >= ring_log_limit) return;
     const auto utc_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     char group[8] = "unknown";
@@ -182,7 +210,7 @@ void log_event(Reason reason, Kind kind, const Inputs* in = nullptr,
     }
     std::fprintf(stderr, "[native-edgegeom] utc_ms=%lld %s=%s group=%s kind=%s pass=unknown "
                  "view=0x%08X hole=0x%08X ring=0x%08X label=0x%08X wait_us=%llu consumer_moved=%s\n",
-                 (long long)utc_ms, reason == kHandled ? "recovered" : "refused",
+                 (long long)utc_ms, ongoing ? "waiting" : reason == kHandled ? "recovered" : "refused",
                  reason == kHandled ? "ring" : reason_name(reason), group, kind_name(kind),
                  view, hole, ring, progress.address, (unsigned long long)(ns / 1000), progress.result());
 }
@@ -193,16 +221,29 @@ void early_refusal(Reason reason) {
 }
 
 uint64_t clock_ns() {
+#ifdef MAG_EDGEGEOM_TEST_CLOCK
+    if (mag_edgegeom_test_ns) return mag_edgegeom_test_ns;
+#endif
     return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
-/* A sleeping worker may itself be needed to fill a missing FIFO hole. There is
- * one deadline for all blocked probes, including those after a lost store. */
-bool retry_ring(RingWait& wait) {
+/* Called only after a blocked probe or sustained reservation contention.
+ * Warnings must work even without stats and after the ordinary log cap. */
+bool retry_ring(RingWait& wait, Kind kind, const Inputs& in, uint32_t line, const LabelProgress& progress) {
     if (!ring_budget_ns || stopping.load(std::memory_order_relaxed)) return false;
     uint64_t ns;
-    if (!wait.next_pause(clock_ns(), ns, ring_budget_ns)) return false;
+    const uint64_t now = clock_ns();
+    if (!wait.next_pause(now, ns, ring_budget_ns)) return false;
+    const bool first = wait.next_warning_ns == RingWait::first_warning_ns;
+    if (wait.warning_due(now)) {
+        if (first) waits_over_2s.fetch_add(1, std::memory_order_relaxed);
+        wait_warnings.fetch_add(1, std::memory_order_relaxed);
+        log_event(kHandled, kind, &in, line, now - wait.start_ns, progress, true);
+    }
+#ifdef MAG_EDGEGEOM_TEST_CLOCK
+    if (mag_edgegeom_test_ns) return true;
+#endif
     if (!ns) {
         std::this_thread::yield();
         return true;
@@ -443,33 +484,71 @@ bool run(spu_context* c) {
         const uint32_t spu = ls32(c, context + kCtxSpu);
         line = p.ring_table + 0x80u * (spu + 1u);
         RingWait wait;
-        unsigned losses = 0;
+        uint64_t losses = 0;
+        bool inspected = false;
+        unsigned sample = 0;
+        uint8_t record[128];
+        auto reserve = [&](uint32_t address) {
+            mfc(c, MFC_GETLLAR_CMD, ring_lsa, address, 128);
+            (void)spu_rdch(c, MFC_RdAtomicStat);
+            std::memcpy(record, c->ls + ring_lsa, sizeof record);
+            return read_ring(record);
+        };
         for (;;) {
-            if (wait.started() && stopping.load(std::memory_order_relaxed)) {
+            if ((wait.started() || losses) && stopping.load(std::memory_order_relaxed)) {
                 reason = kRingStopped;
                 break;
             }
-            mfc(c, MFC_GETLLAR_CMD, ring_lsa, line, 128);
-            (void)spu_rdch(c, MFC_RdAtomicStat);
-            uint8_t record[128];
-            std::memcpy(record, c->ls + ring_lsa, 128);
-            const RingRecord ring = read_ring(record);
-            if (ring.label < 0xB0000000u) { reason = kInputs; break; }
+            RingRecord ring = reserve(line);
             uint32_t consumed = 0;
             Allocation a = allocate(ring, p.request, nullptr, &X, &consumed);
-            if (a == Allocation::kNeedsRefresh) {
-                const uint32_t lsa = label_lsa + (ring.label & 15u);
-                mfc(c, MFC_GET_CMD, lsa, ring.label, 4); wait_tag(c);
-                const uint32_t fresh = ls32(c, lsa);
-                a = allocate(ring, p.request, &fresh, &X, &consumed);
-                if (stats && (wait.started() || a == Allocation::kFull)) progress.observe(ring.label, fresh);
-                if (a == Allocation::kNoFit) { reason = kRingNoFit; break; }
+            const bool spare_only = a == Allocation::kSpareOnly;
+            if (a == Allocation::kInvalid || (!spare_only && (ring.label < 0xB0000000u || (ring.label & 3u)))) {
+                reason = kInputs;
+                break;
             }
-            if (a == Allocation::kInvalid) { reason = kInputs; break; }
+            if (a == Allocation::kNeedsRefresh) {
+                /* Unknown U needs initialization before the ordinary refresh.
+                 * Alternate two private words. Both SDKs halt a long sequence
+                 * of identical (EA, LSA) ordinary transfers, ignoring GETLLAR. */
+                unsigned reads = ring.consumed == 0 && !wait.started() ? 2 : 1;
+                do {
+                    const uint32_t lsa = label_lsa + 16 * (sample++ & 1u) + (ring.label & 15u);
+                    mfc(c, MFC_GET_CMD, lsa, ring.label, 4); wait_tag(c);
+                    const uint32_t fresh = ls32(c, lsa);
+                    a = allocate(ring, p.request, &fresh, &X, &consumed);
+                    if (wait.started() || (a == Allocation::kFull && reads == 1))
+                        progress.observe(ring.label, fresh);
+                } while (a == Allocation::kFull && --reads);
+            }
+            if (spare_only || (a == Allocation::kFull && !inspected)) {
+                /* The own candidate was unusable. Replacing its reservation
+                 * is safe because any retry starts with a new snapshot. */
+                const uint32_t capacity = ring.end - ring.start;
+                ring = reserve(p.ring_table);
+                if (!inspected) observe_spare(ring, record, p.request, capacity);
+                inspected = true;
+            }
             if (a == Allocation::kFull) {
-                if (retry_ring(wait)) continue;  /* re-reserve and recompute, even after wrap */
+                if (retry_ring(wait, kind, in, line, progress)) continue;
                 reason = stopping.load(std::memory_order_relaxed) ? kRingStopped : kRingFull;
                 break;
+            }
+            if (spare_only) {
+                /* No consumer can free a linear spare. A miss completes the
+                 * empty hole without writing either record or issuing a label. */
+                if (!ring.top || uint64_t(ring.top) + p.request > ring.end) {
+                    p.surviving = p.request = 0;
+                    if (!force_refuse.all) ring_omitted.fetch_add(1, std::memory_order_relaxed);
+                    break;
+                }
+                if (ring.top < ring.start || ring.location > 1 || (ring.top & 127u) ||
+                    uint64_t(ring.start_offset) + (ring.top - ring.start) + p.request > 0x80000000ull) {
+                    reason = kInputs;
+                    break;
+                }
+                X = ring.top;
+                consumed = ring.consumed;  /* preserve unused word */
             }
             /* Count this draw only on its first placement, never on a lost-store retry. */
             if (force_refuse.all || (force_refuse.wind_interval && kind == kWind && losses == 0 &&
@@ -478,15 +557,21 @@ bool run(spu_context* c) {
                 break;
             }
             write_ring(record, X + p.request, consumed);
-            std::memcpy(c->ls + ring_lsa, record, 128);
-            mfc(c, MFC_PUTLLC_CMD, ring_lsa, line, 128);
+            std::memcpy(c->ls + ring_lsa, record, sizeof record);
+            mfc(c, MFC_PUTLLC_CMD, ring_lsa, spare_only ? p.ring_table : line, 128);
             if (spu_rdch(c, MFC_RdAtomicStat)._u32[0] & 1u) {
                 if (++losses < 64) continue;
-                reason = kRingContention;
+                if (losses == 64) losses_64.fetch_add(1, std::memory_order_relaxed);
+                if (ring_budget_ns != RingWait::unlimited) { reason = kRingContention; break; }
+                if (retry_ring(wait, kind, in, line, progress)) continue;
+                reason = kRingStopped;
                 break;
             }
             x_offset = X - ring.start + ring.start_offset;
-            label = ring.label;
+            if (spare_only) {
+                p.location = ring.location;
+                spare_draws.fetch_add(1, std::memory_order_relaxed);
+            } else label = ring.label;
             break;
         }
         if (stats && wait.started()) {
@@ -504,7 +589,7 @@ bool run(spu_context* c) {
         if (stats) {
             /* A configuration refusal precedes preparation of the ring pointer.
              * Recover the record address from local inputs only, without a DMA. */
-            if (inputs_ok && !line)
+            if (inputs_ok && !line && !(ls32(c, userdata + 0x94) & 2u))
                 line = ls32(c, userdata + 0x94) + 0x80u * (ls32(c, context + kCtxSpu) + 1u);
             log_event(reason, kind, inputs_ok ? &in : nullptr, line, wait_ns, progress);
         }
@@ -521,6 +606,10 @@ bool run(spu_context* c) {
             mfc(c, MFC_PUT_CMD, window, X + done, (n + 15u) & ~15u);
             wait_tag(c);
             done += n;
+        }
+        if (!label && !p.location) {  /* local spare, data before the hole */
+            mfc(c, MFC_GET_CMD, window, X, 4);
+            wait_tag(c);
         }
     }
     /* Section 8 and 9: the hole, every line's first word last. */

@@ -137,14 +137,20 @@ static void ring_wait_policy() {
     for (unsigned i = 0; i < 195; ++i) CHECK(wait.next_pause(1000000 + i * 250000, ns) && ns == 250000);
     CHECK(wait.next_pause(49'990'000, ns) && ns == 250000);
     CHECK(wait.next_pause(50'000'000, ns) && ns == 1000000);
-    CHECK(wait.next_pause(1'999'990'000, ns) && ns == 10000);
-    CHECK(!wait.next_pause(2'000'000'000, ns));
-    CHECK(!wait.next_pause(2'100'000'000, ns));
+    CHECK(wait.next_pause(1'999'990'000, ns) && ns == 1000000);
+    CHECK(wait.next_pause(2'000'000'000, ns));
+    CHECK(wait.next_pause(60'000'000'000, ns));
     RingWait slow;
     CHECK(slow.next_pause(500'000'000, ns));
-    CHECK(!slow.next_pause(2'500'000'000, ns));
+    CHECK(!slow.next_pause(2'500'000'000, ns, RingWait::budget("2s")));
+    CHECK(RingWait::budget("0") == 0 && RingWait::budget("300") == 300'000'000);
+    CHECK(RingWait::budget("50ms") == RingWait::previous_ns);
+    for (auto value : {"", "ms", "-1", "10ms!", "0s", "18446744073710ms", "18446744073709551616"})
+        CHECK(RingWait::budget(value) == RingWait::unlimited);
     RingWait previous;
     CHECK(previous.next_pause(0, ns, RingWait::previous_ns));
+    for (int i = 0; i < 3; ++i) CHECK(previous.next_pause(0, ns, RingWait::previous_ns));
+    CHECK(previous.next_pause(49'990'000, ns, RingWait::previous_ns) && ns == 10000);
     CHECK(!previous.next_pause(50'000'000, ns, RingWait::previous_ns));
 
     LabelProgress cursor;
@@ -179,24 +185,24 @@ static void et5_ring() {
     CHECK(allocate(r, 0x200, nullptr, &x, &u) == Allocation::kNeedsRefresh);
     const uint32_t fresh = 0xC100F000u;
     CHECK(allocate(r, 0x200, &fresh, &x, &u) == Allocation::kPlaced && x == 0xC1000000u && u == fresh);
-    /* Placed below U the allocation must end strictly before it (open question 4). */
+    /* A wrapped end exactly at U is blocked. */
     const uint32_t exact = 0xC1000200u;
     CHECK(allocate(r, 0x200, &exact, &x, &u) == Allocation::kFull);
-    /* A 40 KiB request in 64 KiB. At 28 KiB neither side can hold it,
-     * no matter where the label moves. At 40 KiB the wrapped end hits T. */
-    r.top = r.start + 28 * 1024;
-    for (uint32_t label = r.start; label <= r.end; label += 128)
-        CHECK(allocate(r, 40960, &label, &x, &u) == Allocation::kNoFit);
-    r.top = r.start + 40 * 1024;
-    CHECK(allocate(r, 40960, &r.top, &x, &u) == Allocation::kNoFit);
-    /* Equal pointers allow both an exact tail fit and a strictly shorter wrap. */
-    r.top = r.start + 24 * 1024;
-    CHECK(allocate(r, 40960, &r.top, &x, &u) == Allocation::kPlaced && x == r.top);
-    r.top = r.start + 41 * 1024;
-    CHECK(allocate(r, 40960, &r.top, &x, &u) == Allocation::kPlaced && x == r.start);
+    /* Above half, spare only even when either end has room. */
+    for (unsigned kib : {0, 24, 28, 40, 41, 64}) {
+        r.top = r.start + kib * 1024;
+        CHECK(allocate(r, 40960, &r.top, &x, &u) == Allocation::kSpareOnly);
+    }
+    r.top = r.start + 32768;
+    CHECK(allocate(r, 32768, &r.top, &x, &u) == Allocation::kPlaced && x == r.top);
+    CHECK(allocate(r, 32768, &r.end, &x, &u) == Allocation::kFull);
     r.top = r.end;
-    CHECK(allocate(r, 40960, &r.start, &x, &u) == Allocation::kFull);
-    CHECK(allocate(r, 40960, &r.end, &x, &u) == Allocation::kPlaced && x == r.start);
+    CHECK(allocate(r, 32768, &r.end, &x, &u) == Allocation::kPlaced && x == r.start);
+    r.consumed = 0;
+    r.top = r.start;
+    CHECK(allocate(r, 128, nullptr, &x, &u) == Allocation::kNeedsRefresh);
+    CHECK(allocate(r, 0x80000000u, nullptr, &x, &u) == Allocation::kSpareOnly);
+    CHECK(allocate({}, 128, nullptr, &x, &u) == Allocation::kSpareOnly);
     /* No wrap needed: X = T. */
     r = RingRecord{0xC1000000u, 0, 0xC1010000u, 0xC1001000u, 0, 0xB0000000u, 0xC1000000u};
     CHECK(allocate(r, 0x80, nullptr, &x, &u) == Allocation::kPlaced && x == 0xC1001000u);
