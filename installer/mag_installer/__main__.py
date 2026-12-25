@@ -224,6 +224,8 @@ def main(argv=None):
                                     events=report, jobs=args.jobs, voice=args.voice, **target_options)
                 return 0
             if args.source is None:
+                if refusal := player_build.too_old(output):
+                    raise InstallerError(refusal)
                 raise InstallerError('Choose your game folder with --source to build a new MAG folder.')
             player_build.install(ROOT, args.source, output, cache, token=token, events=report, retry=args.retry,
                                  jobs=args.jobs, **({'voice': args.voice} if args.voice is not None else {}),

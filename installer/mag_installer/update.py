@@ -196,6 +196,25 @@ def check_space(output, peak_bytes, app_bytes, used_bytes=0):
     return {'needed_bytes': need, 'free_bytes': free}
 
 
+def check_rename(output):
+    """Refuse, before the build, a drive that cannot do the renames an update ends with
+    (platforms.publish_directory): exFAT, for one, has no rename that never replaces a folder."""
+    from .player_build import new_build_steps
+    probe = output.with_name(f'.{output.name}.rename-{secrets.token_hex(4)}')
+    moved = probe.with_name(probe.name + '-moved')
+    try:
+        probe.mkdir()
+        publish_directory(probe, moved)
+    except (OSError, InstallerError) as exc:
+        raise InstallerError(f'The MAG in {output} cannot be updated on this drive: folders cannot be renamed safely there, as on '
+                             f'drives formatted as exFAT ({exc}). Nothing was changed.\n\n'
+                             + new_build_steps(output, 'on another drive')) from exc
+    finally:
+        for folder in (probe, moved):
+            if folder.is_dir():
+                folder.rmdir()
+
+
 def same_tree(first, second, token=None):
     """Whether two folders hold the same names and file contents (hard links compare by identity)."""
     token = token or Cancellation()

@@ -5,6 +5,7 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -20,6 +21,23 @@ from .tools import acquire, extract_archive
 ACTIVITY_INTERVAL = 2.0
 
 
+# A compiler's, linker's or CMake's error, or a Python tool's last word.
+_ERROR_LINE = re.compile(r'\b(?:fatal )?error(?: [A-Z]+\d+)?: |^CMake Error|^\w*(?:Error|Exception): ')
+
+
+def _first_error(log, offset):
+    """The first error this stage wrote to its log after `offset`, for the player's message; else ''."""
+    try:
+        with Path(log).open(encoding='utf-8', errors='replace') as lines:
+            lines.seek(offset)
+            for line in lines:
+                if _ERROR_LINE.search(line):
+                    return '\nFirst error: ' + line.strip()[:400]
+    except OSError:
+        pass
+    return ''
+
+
 def run_command(argv, cwd, log, token, env, events=None, stage=None):
     """Run explicit argv without a shell, with bounded cancellation polling."""
     token.check()
@@ -29,6 +47,7 @@ def run_command(argv, cwd, log, token, env, events=None, stage=None):
         raise InstallerError('Windows batch files are unsupported; pin a native executable')
     started = last_activity = time.monotonic()
     with Path(log).open('ab') as output:
+        offset = output.tell()
         try:
             options = {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt' else {'start_new_session': True}
             process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
@@ -47,7 +66,8 @@ def run_command(argv, cwd, log, token, env, events=None, stage=None):
                 stop_process_tree(process, output)
                 raise
             if process.returncode:
-                raise InstallerError(f'Local stage exited with code {process.returncode}; inspect {log}')
+                raise InstallerError(f'Local stage exited with code {process.returncode}; inspect {log}'
+                                     + _first_error(log, offset))
         except OSError as exc:
             raise InstallerError(f'Cannot start pinned tool ({type(exc).__name__}); inspect {log}') from exc
 

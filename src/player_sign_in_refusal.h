@@ -10,6 +10,13 @@
 #include <thread>
 #include <utility>
 #include <vector>
+#ifdef _WIN32
+// As <windows.h> declares it, without that header's macros in every user of this one.
+extern "C" __declspec(dllimport) int __stdcall AllowSetForegroundWindow(unsigned long process);
+#ifdef _MSC_VER
+#pragma comment(lib, "user32.lib")
+#endif
+#endif
 
 namespace mag {
 // The process's TCP traffic so far (mag_session_network_tcp in mag_session_monitor.h). Only the
@@ -248,6 +255,14 @@ inline std::string sign_in_stopped_notice(const SignInAttempts &attempts, const 
     return head + "This server may accept only players signed in with an account: link your magtest.online account in MAG "
                   "Settings (Account), then start MAG again.";
 }
+// Windows gives a new window the keyboard only when the process in front allows it. The game calls
+// this just before it ends, so the supervisor's message comes to the front and Enter closes it. It
+// changes nothing when the player is in another program.
+inline void let_supervisor_come_to_front() {
+#ifdef _WIN32
+    AllowSetForegroundWindow(static_cast<unsigned long>(-1));  // ASFW_ANY
+#endif
+}
 // Leave the note where the supervisors look after the game exits: sign-in-notice.txt in the
 // launch's private player folder (MAG_PLAYER_OVERLAY_ROOT), as the ticket refill does
 // (player_portal.h). With the single-use ticket refill (`refill_ticket`, the ticket file), this
@@ -260,6 +275,7 @@ inline void leave_sign_in_stopped_notice(const std::filesystem::path &owned, con
     std::error_code code;
     const std::filesystem::path folder = refill_ticket.empty() ? owned : refill_ticket.parent_path();
     if (folder.empty()) return;
+    let_supervisor_come_to_front();
     const std::filesystem::path notice = folder / "sign-in-notice.txt";
     if (!refill_ticket.empty()) {
         mark_refused_sign_in(refill_ticket, refused ? "launcher sign-in refused" : "launcher sign-in failed", refused ? "" : text);

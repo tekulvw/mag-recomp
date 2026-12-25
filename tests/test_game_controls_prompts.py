@@ -17,17 +17,21 @@ class GameControlsPromptsTests(unittest.TestCase):
             raise unittest.SkipTest('C++20 compiler required')
         cls.tmp = tempfile.TemporaryDirectory(prefix='mag-game-prompts-')
         cls.addClassCleanup(cls.tmp.cleanup)
-        cls.binary = Path(cls.tmp.name) / 'prompts'
-        subprocess.run([compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I' + str(ROOT / 'src'),
-                        '-I' + str(ROOT / 'src/game_controls'), str(ROOT / 'tests/game_controls_prompts.cpp'),
-                        str(ROOT / 'src/game_controls/mag_game_controls_prompts.cpp'),
-                        str(ROOT / 'src/game_controls/mag_game_controls_catalog.cpp'),
-                        str(ROOT / 'src/player_prompt_labels.cpp'),
-                        str(ROOT / 'src/player_controls.cpp'), '-o', str(cls.binary)], check=True)
+        cls.binaries = {}
+        for image, defines in (('v1.0', []), ('v2.12', ['-DMAG_RETAIL_V212=1'])):
+            cls.binaries[image] = Path(cls.tmp.name) / f'prompts-{image}'
+            subprocess.run([compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', *defines, '-I' + str(ROOT / 'src'),
+                            '-I' + str(ROOT / 'src/game_controls'), str(ROOT / 'tests/game_controls_prompts.cpp'),
+                            str(ROOT / 'src/game_controls/mag_game_controls_prompts.cpp'),
+                            str(ROOT / 'src/game_controls/mag_game_controls_catalog.cpp'),
+                            str(ROOT / 'src/player_prompt_labels.cpp'),
+                            str(ROOT / 'src/player_controls.cpp'), '-o', str(cls.binaries[image])], check=True)
 
     def run_case(self, name):
-        result = subprocess.run([str(self.binary), name], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        for image, binary in self.binaries.items():
+            with self.subTest(image=image):
+                result = subprocess.run([str(binary), name], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_device_follows_the_last_press_with_mode_and_controller_fallbacks(self):
         self.run_case('device')
@@ -46,6 +50,9 @@ class GameControlsPromptsTests(unittest.TestCase):
 
     def test_text_rewrite_replaces_only_resolvable_placeholders(self):
         self.run_case('rewrite')
+
+    def test_a_placeholder_stays_where_its_picture_is_a_drawn_key_that_is_right(self):
+        self.run_case('drawn')
 
     def test_seam_swaps_the_text_into_scratch_and_restores_the_game_pointer(self):
         self.run_case('seam')

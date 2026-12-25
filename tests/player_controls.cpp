@@ -540,6 +540,44 @@ static void prompt_query_tests() {
     check(mag_controls_last_device()==InputDevice::KeyboardMouse,"a resting stick is no device change");
     mag_controls_push_controller_axes({0,-.8,0,0,0,0},false);
     check(mag_controls_last_device()==InputDevice::Controller,"a stick pushed past half way");
+    // A stick that stays out is one push, however it trembles; coming back makes the next one count.
+    mag_controls_push_event({{InputSource::Keyboard,27},false,2});
+    mag_controls_push_event({{InputSource::Keyboard,27},true,2});
+    for(const double y:{-.8,-1.,-.51,-.49,-.45,-.55,-.8}) {
+        mag_controls_push_controller_axes({0,y,0,0,0,0},false);
+        mag_controls_capture_controller_axes({0,y,0,0,0,0});
+        mag_controls_note_controller({0,y,0,0,0,0},false);
+        check(mag_controls_last_device()==InputDevice::KeyboardMouse,"a stick stuck past half way took the device back");
+    }
+    mag_controls_push_controller_axes({0,-.8,.9,0,0,0},false);
+    check(mag_controls_last_device()==InputDevice::Controller,"the other stick is a push of its own");
+    mag_controls_note_keyboard_mouse();
+    mag_controls_push_controller_axes({0,-.4,0,0,0,0},false);
+    check(mag_controls_last_device()==InputDevice::KeyboardMouse,"a stick coming back is no push");
+    mag_controls_push_controller_axes({0,-.8,0,0,0,0},false);
+    check(mag_controls_last_device()==InputDevice::Controller,"the stick's next push");
+    // Out already when the controller connects: only its next push counts.
+    mag_controls_note_keyboard_mouse();
+    mag_controls_set_controller_connection(false);
+    mag_controls_set_controller_connection(true);
+    for(int i=0;i<3;++i) mag_controls_note_controller({0,-.8,0,0,0,0},false);
+    check(mag_controls_last_device()==InputDevice::KeyboardMouse,"a stick held while connecting");
+    mag_controls_note_controller({},false);
+    mag_controls_note_controller({0,-.8,0,0,0,0},false);
+    check(mag_controls_last_device()==InputDevice::Controller,"and pushed again");
+    // A menu that takes no gameplay input still tells which device is in use.
+    mag_controls_set_capture_state({true,false,false,true,true,false,3});
+    mag_controls_push_event({{InputSource::Keyboard,27},true,4});
+    mag_controls_push_controller_axes({0,-.8,0,0,0,0},false);
+    check(mag_controls_last_device()==InputDevice::KeyboardMouse,"no axes are taken there");
+    mag_controls_note_controller({.1,0,0,0,0,0},false);
+    check(mag_controls_last_device()==InputDevice::KeyboardMouse,"a resting controller is not in use");
+    mag_controls_note_controller({},true);
+    check(mag_controls_last_device()==InputDevice::Controller,"a button there");
+    mag_controls_push_event({{InputSource::Keyboard,27},false,5});
+    mag_controls_push_event({{InputSource::Keyboard,27},true,6});
+    mag_controls_note_controller({0,0,0,.9,0,0},false);
+    check(mag_controls_last_device()==InputDevice::Controller,"a stick there");
 }
 
 // Host actions (Push to talk): held only while a binding is down and the window has focus; a key

@@ -211,18 +211,15 @@ class PlayerBuildTests(unittest.TestCase):
                         install(host, voice=True)
                     self.assertTrue(voice_option.remembered(cache))
 
-    def test_earlier_layout_is_not_moved_without_the_voice_rebuild(self):
+    def test_earlier_layout_is_refused_with_either_voice_option(self):
         with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
             root = Path(temp).resolve(); source = root / 'inputs'; _inputs(source); cache = root / 'cache'
             self.build(stack)
             output = root / 'MAG'; output.mkdir()
             (output / 'build.json').write_text(json.dumps({'schema_version': 2, 'layout': 1, 'state': 'complete'}))
-            with patch.object(player_build, '_migrate') as migrate:
-                with self.assertRaisesRegex(InstallerError, 'without voice chat'):
-                    player_build.install(root, source, output, cache, voice=True)
-                migrate.assert_not_called()
-                player_build.install(root, source, output, cache, voice=False)
-                migrate.assert_called_once()
+            for voice in (True, False):
+                with self.assertRaisesRegex(InstallerError, 'too old to update'):
+                    player_build.install(root, source, output, cache, voice=voice)
 
 
 class FrontEndTests(unittest.TestCase):

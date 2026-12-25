@@ -7,10 +7,12 @@ import json
 import os
 import pathlib
 import random
+import re
 import shutil
 import struct
 import subprocess
 import tempfile
+import time
 import unittest
 import zlib
 from tools import psarc
@@ -646,6 +648,77 @@ class PortablePlayerSettingsTests(unittest.TestCase):
             settings.write_text(json.dumps({'server_address': '127.0.0.1', 'player_name': 'Rook_7'}))
             code, values, err = self.prepare(root, **common, **launcher)
             self.assertEqual((code, values['PS3_NET_ONLINE']), (0, '1'), err); self.assertFalse(note.exists())
+
+    def test_server_name_is_looked_up_at_every_launch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp); vfs = self.vfs(root, RETAIL_LIKE); owned = root / 'owned/server'
+            sha = hashlib.sha256(RETAIL_LIKE).hexdigest()
+            archive, marker = owned / 'overlay' / ARCHIVE, owned / 'server-overlay.txt'
+
+            def launch(answer, host='play.example.org', engine=False, code=0, seconds=0):
+                env = {**os.environ, 'MAG_TEST_LOOKUP': answer, 'MAG_TEST_LOOKUP_SECONDS': str(seconds), **({'MAG_TEST_ENGINE': '1'} if engine else {})}
+                result = self.run_driver('overlay', vfs, owned, host, sha, env=env)
+                self.assertEqual(result.returncode, code, result.stdout)
+                lookups = result.stderr.decode().count('[driver] lookup')
+                return lookups, result.stdout.decode().split('\n')[2]
+
+            def address():
+                return re.findall(rb'MAPSServerAddr = "([^"]*)"', psarc.parse(archive.read_bytes())[2](1))[-1].decode()
+
+            self.assertEqual(launch('192.0.2.1'), (1, '')); self.assertEqual(address(), '192.0.2.1')
+            inode = archive.stat().st_ino
+            self.assertEqual(launch('192.0.2.1'), (1, '')); self.assertEqual(archive.stat().st_ino, inode)  # reused
+            # A name with several addresses keeps the one it has, in whatever order they come.
+            self.assertEqual(launch('192.0.2.9 192.0.2.1'), (1, '')); self.assertEqual(archive.stat().st_ino, inode)
+            # The server moved: the next launch follows it. The engine phase keeps the launcher's address.
+            lookups, said = launch('192.0.2.2'); self.assertEqual((lookups, address()), (1, '192.0.2.2'))
+            self.assertIn('new address: 192.0.2.2 (was 192.0.2.1)', said)
+            self.assertEqual(launch('192.0.2.3', engine=True), (0, '')); self.assertEqual(address(), '192.0.2.2')
+            # The lookup fails: the last known address, and the log says so. Also when the overlay is rebuilt.
+            inode = archive.stat().st_ino
+            lookups, said = launch(''); self.assertEqual((lookups, address(), archive.stat().st_ino), (1, '192.0.2.2', inode))
+            self.assertIn('could not be looked up; using its last known address 192.0.2.2', said)
+            archive.write_bytes(b'damaged'); self.assertIn('last known address', launch('')[1]); self.assertEqual(address(), '192.0.2.2')
+            # An installation from before the marker named the address is cured by its next launch.
+            old = ''.join(line for line in marker.read_text().splitlines(True) if not line.startswith('server_ipv4='))
+            marker.write_text(old); launch('192.0.2.4'); self.assertEqual(address(), '192.0.2.4')
+            self.assertIn('server_ipv4=192.0.2.4\n', marker.read_text())
+            # Even there, a failed lookup finds the old address: in the archive.
+            marker.write_text(old.split('archive_sha256=')[0] + 'archive_sha256=' + hashlib.sha256(archive.read_bytes()).hexdigest() + '\n')
+            self.assertIn('last known address 192.0.2.4', launch('')[1]); self.assertEqual(address(), '192.0.2.4')
+            # An answer no server can have is a failed lookup; a private network address is not.
+            for useless in ('0.0.0.0', '0.1.2.3', '127.0.0.1', '127.0.1.1', '224.0.0.1', '239.255.255.250', '240.0.0.1', '255.255.255.255'):
+                self.assertIn('last known address 192.0.2.4', launch(useless)[1], useless); self.assertEqual(address(), '192.0.2.4')
+            launch('0.0.0.0 192.0.2.5'); self.assertEqual(address(), '192.0.2.5')
+            self.assertIn("couldn't look up the game server other.example.org", launch('0.0.0.0', host='other.example.org', code=1)[1])
+            for lan in ('10.0.0.5', '172.16.0.5', '192.168.1.5', '169.254.1.5', '100.64.0.5'):
+                launch(lan, host='gamebox.lan'); self.assertEqual(address(), lan)
+            launch('127.0.0.1', host='LocalHost'); self.assertEqual(address(), '127.0.0.1')
+            launch('192.0.2.4')
+            # DNS that does not answer: five seconds, then the last known address. A slow answer still counts.
+            began = time.monotonic(); said = launch('192.0.2.6', seconds=25)[1]
+            self.assertLess(time.monotonic() - began, 20); self.assertGreater(time.monotonic() - began, 4)
+            self.assertIn('last known address 192.0.2.4', said); self.assertEqual(address(), '192.0.2.4')
+            launch('192.0.2.4', seconds=1); launch('192.0.2.6', seconds=1); self.assertEqual(address(), '192.0.2.6')
+            # Another server never gets this one's address, and a numeric address needs no lookup.
+            self.assertIn("couldn't look up the game server other.example.org", launch('', host='other.example.org', code=1)[1])
+            self.assertEqual(launch('', host='192.0.2.8'), (0, '')); self.assertEqual(address(), '192.0.2.8')
+            self.assertEqual(launch('', host=''), (0, ''))  # no server: nothing to look up
+
+    def test_launch_uses_the_last_known_address(self):
+        # The whole launch hook, with the system's resolver and a name reserved to have no address (RFC 6761).
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp); vfs = self.vfs(root, RETAIL_LIKE); owned = root / 'owned'
+            settings = root / 'settings.json'
+            settings.write_text(json.dumps({'server_address': 'nothing.invalid', 'player_name': 'Rook_7', 'tcp_port': 54321}))
+            common = {'MAG_PLAYER_SETTINGS_PATH': str(settings), 'MAG_PLAYER_OVERLAY_ROOT': str(owned), 'PS3_VFS_ROOT': str(vfs)}
+            result = self.run_driver('overlay', vfs, owned / 'server', 'nothing.invalid', hashlib.sha256(RETAIL_LIKE).hexdigest(),
+                                     env={**os.environ, 'MAG_TEST_LOOKUP': '192.0.2.1'})
+            self.assertEqual(result.returncode, 0, result.stdout)
+            code, values, err = self.prepare(root, **common, MAG_PLAYER_SETUP='1', MAG_SKIP_SETUP='1')
+            self.assertEqual((code, values['PS3_NET_ONLINE']), (0, '1'), err); self.assertIn('last known address 192.0.2.1', err)
+            code, values, err = self.prepare(root, **common)  # the engine: the same address, no second lookup
+            self.assertEqual((code, values['PS3_NET_ONLINE']), (0, '1'), err); self.assertNotIn('looked up', err)
 
     def test_launch_hook(self):
         with tempfile.TemporaryDirectory() as tmp:

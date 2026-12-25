@@ -7,11 +7,14 @@
 #include "player_server_lookup.h"
 #include "player_sha256.h"
 #include "player_sign_in.h"
+#include <chrono>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 // The settings window (player_settings_session.cpp) is not part of this driver: a stand-in reports
@@ -50,7 +53,17 @@ int main(int argc, char **argv) {
     }
     if (mode == "overlay" && (argc == 6 || argc == 7)) {  // overlay <vfs> <owned> <server> <member sha> [ticket]
         const bool ticket = argc == 7 && std::string(argv[6]) == "ticket";
-        auto result = mag::create_server_overlay(argv[2], argv[3], {argv[4], 54321, 0, ticket}, argv[5]);
+        // MAG_TEST_LOOKUP: a made-up resolver's answer, addresses separated by spaces ("" fails the lookup).
+        const char *answer = std::getenv("MAG_TEST_LOOKUP");
+        // MAG_TEST_LOOKUP_SECONDS: how long it takes.
+        const char *seconds = std::getenv("MAG_TEST_LOOKUP_SECONDS");
+        const mag::ServerLookup made_up = [answer, wait = seconds ? std::atoi(seconds) : 0](const std::string &host) {
+            std::cerr << "[driver] lookup " << host << '\n';
+            std::this_thread::sleep_for(std::chrono::seconds(wait));
+            std::istringstream in(answer); return std::vector<std::string>(std::istream_iterator<std::string>(in), {});
+        };
+        auto result = mag::create_server_overlay(argv[2], argv[3], {argv[4], 54321, 0, ticket, std::getenv("MAG_TEST_ENGINE") != nullptr},
+                                                 argv[5], answer ? made_up : mag::ServerLookup(mag::look_up_ipv4));
         std::cout << int(result.status) << '\n' << result.root.string() << '\n' << result.message << '\n';
         return result.status == mag::OverlayStatus::Ready || result.status == mag::OverlayStatus::NotNeeded ? 0 : 1;
     }

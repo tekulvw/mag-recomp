@@ -586,19 +586,22 @@ class UpdateRefusalTests(UpdateFixture, unittest.TestCase):
             with self.assertRaisesRegex(InstallerError, 'There is no MAG folder'):
                 player_build.update(root, root / 'Elsewhere', cache)
 
-    def test_the_earlier_layout_is_moved_first_then_updated(self):
+    def test_a_drive_without_safe_renames_is_refused_before_the_build(self):
+        """exFAT: the rename that never replaces a folder is not supported there."""
         with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
-            root = Path(temp).resolve(); source = root / 'inputs'; self.inputs(source)
-            output = self.legacy(root); cache = root / 'cache'
-            self.setup_host(stack, 'macos-arm64', '0.16.0')
-            # This fixture builds only tiny synthetic files. Capacity refusal has
-            # its own tests; a developer's free disk must not decide migration.
-            usage = shutil.disk_usage(root)
-            stack.enter_context(patch.object(updating.shutil, 'disk_usage', return_value=usage._replace(free=100 * updating.GIB)))
-            player_build.update(root, output, cache, source=source)
+            root, source, output, cache = self.installed(temp)
+            tools = self.setup_host(stack, 'macos-arm64', '0.16.0'); tools.reset_mock()
+            stack.enter_context(patch.object(updating, 'check_space'))
+            before = digest_tree(root)
+            with patch.object(updating, 'publish_directory', side_effect=InstallerError('Operation not supported')):
+                with self.assertRaises(InstallerError) as refused:
+                    player_build.update(root, output, cache)
+            for named in ('exFAT', 'Nothing was changed', 'on another drive', 'most of an hour or more', str(output / 'home/gamedata')):
+                self.assertIn(named, str(refused.exception))
+            tools.assert_not_called()
+            self.assertEqual(digest_tree(root), before)
+            player_build.update(root, output, cache)
             self.assertEqual(updating.app_version(output / 'MAG.app', 'macos-arm64'), '0.16.0')
-            self.assertEqual((output / 'home/gamedata/save.dat').read_text(), 'synthetic save')
-            self.assertEqual((output / 'logs/launch-1a2b/engine.log').read_text(), 'synthetic launch log')
 
 
 @unittest.skipIf(os.name == 'nt', 'POSIX modes')

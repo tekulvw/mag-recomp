@@ -3,6 +3,7 @@
  * MAG_GAME_CONTROLS; MAG_GAME_CONTROLS=0 in the environment turns it off at run time. */
 #include "mag_session_monitor.h"
 #include "mag_extension.h"
+#include "mag_game_controls_prompts.h"
 #include "mag_game_controls_adapter.h"
 #include "mag_game_controls_catalog.h"
 #include "mag_game_controls_memory.h"
@@ -151,8 +152,8 @@ void trace_cost(MagControlsHook event, std::chrono::steady_clock::time_point sta
 }
 bool hook_owned(MagControlsHook event, ppu_context* ctx) noexcept;
 bool hook(MagControlsHook event, ppu_context* ctx) noexcept {
-    // Button prompts (section 12) run on whichever thread asks for UI text.
-    if (event == MagControlsHook::PromptText || event == MagControlsHook::PromptTextDone)
+    // Button prompts (section 12) run on whichever thread asks for UI text or draws a movie.
+    if (event >= MagControlsHook::PromptText)
         return mag_game_prompts_hook(event, ctx);
     if (!trace_hooks) return hook_owned(event, ctx);
     const auto start = std::chrono::steady_clock::now();
@@ -216,6 +217,7 @@ void start(const char*) {
     last_status.clear();
     adapter = std::make_unique<MagGameControlsAdapter>(MagGameControlsMemory{nullptr, read, write}, ++sessions,
                                                        profile, capture, mouse_capture);
+    adapter->set_layout_sink(mag_game_prompts_set_layout);
     if (tracing(path)) {
         adapter->set_census(census);
         std::fprintf(stderr, "[game-controls] census on: each distinct input handler is described once\n");
@@ -226,7 +228,7 @@ void start(const char*) {
     std::fprintf(stderr, "[game-controls] registered; controller sticks keep the native response; awaiting the local player\n");
 #if defined(MAG_RETAIL_V212)
     // docs/native-controls.md, 2.4: what the 2.12 table leaves native.
-    std::fprintf(stderr, "[game-controls] retail 2.12: on-foot only; HUD routes and button prompts stay native\n");
+    std::fprintf(stderr, "[game-controls] retail 2.12: on-foot only; HUD routes stay native\n");
 #endif
 }
 void stop() {
