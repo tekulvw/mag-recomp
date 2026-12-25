@@ -32,10 +32,35 @@ def log_rows(arm, origin=1, ms=32, cap=15, gpu=0, unknown=1, shadow=1, other=1):
                 ns = ' '.join(f'{k}_ns={round(flip//32*v*1e6)}' for k, v in times.items())
                 seen = flip*30 if runs else 0
                 ends = flip//32*(unknown if not i else 30)
-                yield (f'[rsx pass] flip={flip} samples={flip//32} bad=0 pass={name} runs={int(flip*runs)} '
-                       f'ends={ends} {ns} seen={seen} skipped={seen if mask & (1<<i) else 0} '
+                yield (f'[rsx pass] flip={flip} samples={flip//32} bad=0 sync=1 losses=0 peak=2 pass={name} runs={int(flip*runs)} '
+                       f'progress12={flip} progress20=0 progress36=0 ends={ends} {ns} seen={seen} skipped={seen if mask & (1<<i) else 0} '
                        f'reports=0 mask={mask} base_ns={origin} now_ns={origin+second*10**9}')
         yield f'[mag] guest frame presented {round(second*1000/ms)} t={second}.0'
+
+
+def with_loss(lines, flip, recovery, disarmed=0):
+    """Model a quarantine, including a possible recovery between reports."""
+    announced = recovered = False
+    for line in lines:
+        if line.startswith('[rsx pass] flip='):
+            boundary = int(line.split()[2].split('=')[1])
+            if boundary >= flip:
+                if not announced:
+                    yield (f'[rsx pass] lost synchronization reason=tag-duplicate label=0x480 '
+                           f'io=0x10c value=0x10c expected=0x10c pending=2 pass=1 '
+                           f'flip={flip} losses=1 disarmed={disarmed}')
+                    announced = True
+                if boundary >= recovery and not recovered:
+                    yield f'[rsx pass] RECOVERED flip={recovery} losses=1'
+                    recovered = True
+                line = line.replace('losses=0', 'losses=1')
+                if boundary < recovery:
+                    line = line.replace('sync=1', 'sync=0')
+                if boundary-128 < recovery:
+                    line = line.replace('bad=0', 'bad=1')
+                if disarmed:
+                    line = line.replace(f'mask={disarmed}', 'mask=0')
+        yield line
 
 
 class RetainedWorldCost(unittest.TestCase):
@@ -195,6 +220,56 @@ class RetainedWorldCost(unittest.TestCase):
             cost.report(arms)
         path.unlink()
         with self.assertRaisesRegex(ValueError, 'world0.log'):
+            cost.report(arms)
+
+    def test_smoke_uses_recovered_window_and_shows_all_rates(self):
+        path = self.root/'smoke.log'
+        path.write_text('\n'.join(with_loss(log_rows('base'), 92, 245)))
+        cmd = [sys.executable, counters.__file__, 'smoke', str(path)]
+        smoke = json.loads(subprocess.check_output(cmd))
+        self.assertTrue(smoke['usable'])
+        self.assertEqual(smoke['runs_per_picture'], dict.fromkeys(counters.WORLD, 1))
+        self.assertEqual(smoke['losses'][0]['reason'], 'tag-duplicate')
+        self.assertEqual(smoke['progress_markers']['progress12'], 512)
+        self.assertEqual(smoke['recoveries'], [dict(flip=245, losses=1)])
+        result = subprocess.run(cmd+['128', '512'], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse(json.loads(result.stdout)['usable'])
+        # The dirty interval ends at 256. Its cumulative endpoints can
+        # still serve as the baseline for a new, clean interval.
+        self.assertTrue(counters.read_log(path).smoke(256, 512)['usable'])
+
+    def test_reject_loss_even_when_recovered_between_snapshots(self):
+        lines = list(with_loss(log_rows('base'), 150, 166))
+        with self.assertRaisesRegex(ValueError, 'tag-duplicate'):
+            counters.summarize(lines, 'base', 128, 384)
+        # Even if the diagnostic is missing, either independent guard suffices.
+        for drop in ('bad=1', 'losses=1'):
+            silent = [line.replace(drop, drop[:-1]+'0') for line in lines if 'lost synchronization' not in line]
+            with self.assertRaisesRegex(ValueError, 'unusable synchronization'):
+                counters.summarize(silent, 'base', 128, 384)
+        self.assertTrue(counters.summarize(lines, 'base', 256, 384))
+
+    def test_counted_and_traced_losses_only_invalidate_affected_windows(self):
+        timing = (1, 230000000001, 238000000001)
+        for flip, window in [(2000, 'counted'), (5450, 'trace')]:
+            log = counters.EngineLog(with_loss(log_rows('base'), flip, flip+1))
+            with self.assertRaisesRegex(ValueError, 'tag-duplicate'):
+                log.traced('base', timing, guest_start=100)
+            if window == 'counted':
+                self.assertTrue(log.traced('base', timing)['trace'])
+            else:
+                self.assertTrue(log.measure('base', 1280, 5248))
+        for flip in (55, 5800):
+            log = counters.EngineLog(with_loss(log_rows('base'), flip, flip+1))
+            self.assertTrue(log.traced('base', timing, guest_start=100)['counted'])
+
+    def test_report_refuses_disarmed_world_after_recovery(self):
+        arms = dict(base=[self.trace('base')], world=[self.trace('world')])
+        path = self.root/'world.log'
+        lines = path.read_text().splitlines()
+        path.write_text('\n'.join(with_loss(lines, 512, 513, disarmed=62)))
+        with self.assertRaisesRegex(ValueError, 'skip disarmed'):
             cost.report(arms)
 
     def test_guest_windows_and_overhead(self):
