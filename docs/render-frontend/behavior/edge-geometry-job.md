@@ -266,8 +266,9 @@ the invocation to the original job and makes no guest-visible change.
    Mode `0x2A` occurs in game: index-only, group 1, a few invocations per run on Windows and
    Linux.
 3. Blend-shape count 0.
-4. Configuration byte 6 is `0x10` or `0x11`, byte 7 is 0, byte 5 is `0xFF`, and bytes 12–15 are
-   `0xFFFFFFFF`.
+4. Configuration byte 0 must be one of the specified stream sets (`0x81`, `0x83` or
+   `0x84`). In particular, reject `0x82` in every pass. Configuration byte 6 is
+   `0x10` or `0x11`, byte 7 is 0, byte 5 is `0xFF`, and bytes 12–15 are `0xFFFFFFFF`.
 5. Hole size: configuration byte 1 is non-zero and equals userdata `+0x9C`. `H` is non-zero and
    16-byte aligned.
 6. **Stream lengths.** The listed lengths, counting slots 2 and 8 as continuations, must cover
@@ -451,13 +452,23 @@ The ring record is updated atomically on its 128-byte line. Its in-use region ru
 6. For a request that can fit after consumer progress, the native path may wait for the
    consumer and retry against a fresh record and label. This is a bounded host policy.
    The original's response to persistent fullness was not observed in these recordings.
-   Allow up to 50 ms of backoff from the first blocked refresh, on a monotonic clock.
+   Retain the prepared output privately. Repeat only placement, with a single
+   monotonic safety limit of 2 seconds from the first blocked refresh. Stop
+   backing off on host stop, including when diagnostics are disabled. The
+   payload contract still requires a refusal before publication and normal
+   completion after publication. There is no guest cancellation result.
    A wake permits a fresh placement check. If still blocked at the deadline, refuse.
    No probe count limits the wait. A failed conditional store invalidates the entire
    placement without restarting the clock. Refuse separately at 64 such losses.
-   Neither failure publishes any part of the result. On either refusal, both buffers
-   and guest memory remain untouched. The one-refresh policy is available with
-   `MAG_NATIVE_EDGEGEOM_RING_WAIT=0` and applies during SPU lockstep.
+   On refusal both buffers and guest memory remain untouched. For comparison,
+   `MAG_NATIVE_EDGEGEOM_RING_WAIT=50ms` selects the former deadline and
+   `MAG_NATIVE_EDGEGEOM_RING_WAIT=0` the single refresh used in SPU lockstep.
+7. Diagnostics may compare successive samples of the same label during a wait.
+   Report whether a change was observed, with an unknown result for insufficient
+   samples. Log the ring record address, slot 17 view address and hole address
+   for correlation when available.
+   None establishes a named pass. Never infer DepthNormal or Main from culling,
+   worker, address order or mode. No extra guest transfers are permitted.
 
 The record line is shared with the original job running on the same virtual SPU in other
 invocations. Native and original invocations must therefore follow exactly this protocol, so that
