@@ -126,8 +126,17 @@ with the initial 8 ms / 128-retry wait. Wind refusals during filming fell from 9
 In Windows retail 2.12 play, first-time shader and pipeline builds of about 70–150 ms
 outlasted the subsequent 50 ms limit. Both builds leave the shared spare empty
 at setup. With no spare the original waits on the same worker and ring. The
-default now keeps the native result and retries placement indefinitely until
-space appears or host stop interrupts it. Confirm the spare stays empty in play.
+default keeps the native result without a total wait limit. In two cold-cache
+Windows runs per policy, unlimited waiting refused no ring job (longest wait
+357 ms), while 50 ms refused 19 and 21.
+
+Only the unlimited policy stops the engine if the consumed position stays
+unchanged for 30 active seconds on a full ring. Movement restarts the clock.
+Each probe gap contributes at most one second. Counting requires graphics
+polls and excludes known loads. Host stop cancels immediately. A single
+`fatal=ring_stalled` line includes `still_us`, and the packaged supervisor
+receives the game notice and exit 86. See the [pause cases and limits](native-edgegeom.md#waiting-for-ring-space).
+Confirm the spare stays empty in play.
 An oversized draw with no spare space completes with an empty command hole.
 
 For comparison, set `MAG_NATIVE_EDGEGEOM_RING_WAIT` to positive integer

@@ -77,7 +77,7 @@ class NativeEdgeGeomShim(unittest.TestCase):
                            FIXTURES / 'native_edgegeom_shim.cpp'],
                   [ROOT / 'src', SOURCES, FIXTURES, *stub, sdk / 'runtime/spu', sdk / 'runtime', sdk], (*defines, 'MAG_EDGEGEOM_TEST_CLOCK=1'))
             env = {k: v for k, v in os.environ.items()
-                   if not k.startswith('MAG_NATIVE_EDGEGEOM') and k not in ('PS3RECOMP_SPURS_NATIVE_PM', 'SPU_LOCKSTEP')}
+                   if not k.startswith('MAG_NATIVE_EDGEGEOM') and k not in ('PS3RECOMP_SPURS_NATIVE_PM', 'SPU_LOCKSTEP', 'MAG_PLAYER_OVERLAY_ROOT')}
             off = subprocess.run([str(binary), 'disabled'], capture_output=True, text=True, env=env)
             self.assertEqual(off.returncode, 0, off.stdout + off.stderr)
             self.assertIn('PASS native edgegeom shim disabled', off.stdout)
@@ -143,6 +143,33 @@ class NativeEdgeGeomShim(unittest.TestCase):
                 if options == stats:
                     self.assertIn('losses_64=1 waits_over_2s=2 wait_warnings=5', long.stderr)
                     self.assertIn('invocations=5 handled=5 refused=0', long.stderr)
+            # A blocked walker can leave the label still even as the worker keeps probing.
+            # Pause after 29 s, resume at t=90. Only the next second counts toward the stop.
+            notice = Path(tmp) / 'game-notice.txt'
+            for case, seconds in [('still', 30), ('move', 59), ('back', 88), ('gap', 89), ('pause', 91),
+                                  ('load', 91), ('race', 30), ('host', 0), ('host-fit', 0),
+                                  ('recover', 0), ('bounded', 0)]:
+                options = dict(env, MAG_NATIVE_EDGEGEOM='1', MAG_NATIVE_EDGEGEOM_RING_LOG_LIMIT='0',
+                               MAG_PLAYER_OVERLAY_ROOT=tmp)
+                if case in ('race', 'bounded'):
+                    options = dict(stats, MAG_PLAYER_OVERLAY_ROOT=tmp)
+                if case == 'bounded':
+                    options['MAG_NATIVE_EDGEGEOM_RING_WAIT'] = '40s'
+                run = subprocess.run([str(binary), 'clock', case], capture_output=True, text=True,
+                                     env=options, timeout=5)
+                self.assertEqual(run.returncode, 86 if seconds else 0, case + run.stdout + run.stderr)
+                self.assertEqual(run.stderr.count('fatal='), int(bool(seconds)), run.stderr)
+                self.assertEqual(notice.exists(), bool(seconds))
+                if seconds:
+                    moved = 'yes' if case in ('move', 'back') else 'no'
+                    self.assertRegex(run.stderr, r'utc_ms=\d+ fatal=ring_stalled group=3 kind=wind pass=unknown '
+                                     r'view=0x20110000 hole=0x70000000 ring=0x[0-9A-F]{8} label=0xB0000[56][0-9A-F]0 '
+                                     rf'wait_us={seconds}000000 consumer_moved={moved} still_us=30000000\n')
+                    self.assertNotIn('refused=ring_', run.stderr)
+                    self.assertIn('30 seconds', notice.read_text())
+                    notice.unlink()
+                elif case == 'bounded':
+                    self.assertIn('refused=ring_full', run.stderr)
             spare = subprocess.run([str(binary), 'spare'], capture_output=True, text=True, timeout=5, env=stats)
             self.assertEqual(spare.returncode, 0, spare.stdout + spare.stderr)
             self.assertIn('spare_configured=0 record_zero=0 capacity_bytes=0 remaining_bytes=0', spare.stderr)
