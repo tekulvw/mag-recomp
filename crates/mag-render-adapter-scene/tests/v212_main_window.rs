@@ -457,10 +457,10 @@ fn a_held_copy_reads_each_range_once_and_never_after_it_is_sealed() {
     assert_eq!(copy.read(0x1004, 8).unwrap(), first[4..12]);
     assert_eq!(source.reads.get(), 1);
     // A read past it copies again, within the budget.
-    copy.read(0x100C, 8).unwrap();
+    assert_eq!(copy.read(0x100C, 8).unwrap()[..4], first[12..]);
     assert_eq!(
         (source.reads.get(), copy.regions(), copy.copied_bytes()),
-        (2, 2, 24)
+        (2, 2, 20)
     );
     assert_eq!(copy.read(0x2000, 48).unwrap_err().reason, "copy budget");
     assert!(copy.over_budget());
@@ -468,6 +468,30 @@ fn a_held_copy_reads_each_range_once_and_never_after_it_is_sealed() {
     assert!(copy.read(0x3000, 4).is_err());
     assert_eq!(copy.read(0x1000, 16).unwrap(), first);
     assert_eq!(source.reads.get(), 2);
+}
+
+#[test]
+fn wider_and_crossing_reads_preserve_the_first_observation_and_only_charge_gaps() {
+    let source = Changing {
+        reads: Cell::new(0),
+    };
+    let copy = HeldCopy::new(&source, 16);
+    let inner = copy.read(0x1004, 4).unwrap();
+    let wide = copy.read(0x1000, 12).unwrap();
+    assert_eq!(wide[4..8], inner);
+    let full = copy.read(0x1000, 16).unwrap();
+    assert_eq!(full[..12], wide);
+    assert_eq!(copy.copied_bytes(), 16);
+    assert!(!copy.over_budget());
+    copy.seal();
+    assert_eq!(copy.read(0x1006, 10).unwrap(), full[6..]);
+    assert!(copy.read(0x1006, 11).is_err());
+    assert_eq!(source.reads.get(), 4);
+
+    let edge = HeldCopy::new(&source, 4);
+    assert!(edge.read(u32::MAX - 1, 3).is_err());
+    assert_eq!(edge.read(u32::MAX - 1, 2).unwrap().len(), 2);
+    assert_eq!(source.reads.get(), 5);
 }
 
 #[test]

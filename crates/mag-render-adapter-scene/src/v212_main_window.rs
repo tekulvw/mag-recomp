@@ -29,7 +29,6 @@
 use mag_render_adapter_core::cohort::{
     CohortBuilder, CohortError, CohortHeader, OwnedVisibilityCohort,
 };
-use mag_render_adapter_core::guest_memory::GuestSnapshot;
 use mag_render_behavior::guest::{GuestMemory, SourceError};
 use mag_render_behavior::pass_layout::RETAIL_V212 as PASS_V212;
 use mag_render_behavior::producers::RETAIL_V212;
@@ -295,7 +294,7 @@ fn decline(reason: D, error: impl fmt::Debug) -> V212MainDecline {
 /// An owned copy of guest memory, filled from `source` only while the submission is held.
 ///
 /// A read inside a range already copied is served from that copy. Any other read copies the
-/// range from the source first, unless the copy is sealed or the byte budget would be exceeded;
+/// uncovered gaps from the source first, unless the copy is sealed or the byte budget would be exceeded;
 /// then it fails. So two reads of one address in a window always agree, and nothing is read from
 /// the guest after [`HeldCopy::seal`].
 pub struct HeldCopy<'s> {
@@ -339,15 +338,6 @@ impl<'s> HeldCopy<'s> {
         self.over_budget.get()
     }
 
-    fn cached(&self, address: u32, length: u32) -> Option<Vec<u8>> {
-        let regions = self.regions.borrow();
-        let (&base, bytes) = regions.range(..=address).next_back()?;
-        let snapshot = GuestSnapshot::new(base, bytes).ok()?;
-        snapshot
-            .copy_bytes(u64::from(address), length as usize)
-            .ok()
-    }
-
     fn refuse(address: u32, length: u32, reason: &str) -> SourceError {
         SourceError {
             address,
@@ -359,30 +349,51 @@ impl<'s> HeldCopy<'s> {
 
 impl GuestMemory for HeldCopy<'_> {
     fn read(&self, address: u32, length: u32) -> Result<Vec<u8>, SourceError> {
-        if let Some(bytes) = self.cached(address, length) {
-            return Ok(bytes);
+        let end = u64::from(address) + u64::from(length);
+        if end > 1 << 32 {
+            return Err(Self::refuse(address, length, "guest range overflow"));
         }
-        let Some(source) = self.source.get() else {
-            return Err(Self::refuse(address, length, "outside the sealed copy"));
-        };
-        let total = self.copied.get().saturating_add(u64::from(length));
-        if total > self.budget {
-            self.over_budget.set(true);
-            return Err(Self::refuse(address, length, "copy budget"));
+        // Keep disjoint intervals. A read can start inside one, cross several
+        // gaps and end inside another. Never replace a byte already observed.
+        let mut out = Vec::new();
+        let mut cursor = u64::from(address);
+        while cursor < end {
+            let at = cursor as u32;
+            let gap_end = {
+                let regions = self.regions.borrow();
+                if let Some((&base, bytes)) = regions.range(..=at).next_back() {
+                    let offset = (at - base) as usize;
+                    if offset < bytes.len() {
+                        let n = (bytes.len() - offset).min((end - cursor) as usize);
+                        out.extend_from_slice(&bytes[offset..offset + n]);
+                        cursor += n as u64;
+                        continue;
+                    }
+                }
+                regions
+                    .range(at..)
+                    .next()
+                    .map_or(end, |(&next, _)| end.min(u64::from(next)))
+            };
+            let Some(source) = self.source.get() else {
+                return Err(Self::refuse(address, length, "outside the sealed copy"));
+            };
+            let gap = (gap_end - cursor) as u32;
+            let total = self.copied.get() + u64::from(gap);
+            if total > self.budget {
+                self.over_budget.set(true);
+                return Err(Self::refuse(address, length, "copy budget"));
+            }
+            let bytes = source.read(at, gap)?;
+            if bytes.len() != gap as usize {
+                return Err(Self::refuse(at, gap, "short guest read"));
+            }
+            out.extend_from_slice(&bytes);
+            self.regions.borrow_mut().insert(at, bytes);
+            self.copied.set(total);
+            cursor = gap_end;
         }
-        let bytes = source.read(address, length)?;
-        if bytes.len() != length as usize {
-            return Err(Self::refuse(address, length, "short guest read"));
-        }
-        self.copied.set(total);
-        let mut regions = self.regions.borrow_mut();
-        let keep = regions
-            .get(&address)
-            .is_none_or(|existing| existing.len() < bytes.len());
-        if keep {
-            regions.insert(address, bytes.clone());
-        }
-        Ok(bytes)
+        Ok(out)
     }
 }
 
