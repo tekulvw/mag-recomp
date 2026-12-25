@@ -90,6 +90,9 @@ void mag_session_monitor_finish(const char *ending);
 uint64_t mag_session_now_ns(void);
 uint64_t mag_session_last_frame_ns(void);
 int mag_session_in_match(void);
+/* Lock-free for guest workers. Covers startup, observed map loads and the
+ * monitor's loading intervals outside a match. */
+int mag_session_loading(void);
 /* Seconds since the monitor started (0 before), for the engine log's frame markers. */
 double mag_session_seconds(void);
 
@@ -570,6 +573,12 @@ public:
     uint64_t last_frame_ns() const { return last_ns_.load(std::memory_order_relaxed); }
     double seconds(uint64_t now_ns) const { return now_ns > start_ns_ ? double(now_ns - start_ns_) / 1e9 : 0.0; }
     int phase() const { return phase_.load(std::memory_order_relaxed); }
+    bool loading(uint64_t now_ns) const {
+        const int p = phase();
+        if (p == MAG_SESSION_PHASE_MATCH) return false;
+        return p == MAG_SESSION_PHASE_STARTING || now_ns - start_ns_ < boot_seconds * 1000000000ull ||
+               load_open_.load(std::memory_order_relaxed) || now_ns <= loading_until_ns_.load(std::memory_order_relaxed);
+    }
     void set_drop_config(const DropConfig &);
     /* About once a second (the summary writer): closes the frame-rate window since the previous
      * tick and runs the drop detector on it. Off the frame clock's path. */
@@ -685,7 +694,8 @@ private:
     Histogram minute_base_{};
     uint64_t minute_frames_base_ = 0, minute_us_base_ = 0, minute_slow_base_ = 0, minute_slow100_base_ = 0;
     std::vector<FrameDip> dips_;
-    uint64_t loading_from_ns_ = 0, loading_until_ns_ = 0;  /* the latest loading span */
+    uint64_t loading_from_ns_ = 0;
+    std::atomic<uint64_t> loading_until_ns_{0};  /* the latest loading span */
     uint64_t loading_slow_[4] = {};
     double loading_seconds_ = 0;
     /* Off-match slow frames that were not loading, the latest load_lead_frames: a loading frame
@@ -751,7 +761,8 @@ private:
     uint64_t state_frames_ = 0, state_looked_ = 0;
     std::vector<FrameStates> states_;  /* kept: outside loading first, then longest first */
     /* Map loads: the one waiting for the local player on foot, and the build counters at its start. */
-    bool load_open_ = false, load_builds_known_ = false;
+    std::atomic<bool> load_open_{false};
+    bool load_builds_known_ = false;
     Builds load_builds_base_;
 };
 

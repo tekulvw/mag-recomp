@@ -34,8 +34,8 @@ enum Reason : uint8_t {
     kInputs,          /* the caller could not read or stage the inputs */
     kService,         /* a job-manager service could not be called before admission */
     kForced,          /* MAG_NATIVE_EDGEGEOM_FORCE_REFUSE diagnostic */
-    kRingContention,  /* conditional stores exhausted the reservation retry limit */
-    kRingNoFit,       /* no consumed position allows this wrap at the current top */
+    kRingContention,  /* comparison mode exhausted 64 conditional stores */
+    kRingStopped,     /* host stop interrupted placement */
     kReasonCount
 };
 const char* reason_name(Reason reason);
@@ -74,6 +74,7 @@ struct Prepared {
     uint32_t request = 0;        /* n: 0 when nothing is drawn */
     uint32_t hole_address = 0;   /* H */
     uint32_t hole_bytes = 0;     /* 16·h */
+    uint32_t location = 0;       /* RSX local (0) or main (1) */
     uint32_t ring_table = 0;     /* R */
     unsigned declaration_count = 0;
     OutputDeclaration declarations[16]{};
@@ -83,18 +84,16 @@ struct Prepared {
 
 /* Ring record fields (section "Output ring record"). */
 struct RingRecord {
-    uint32_t start, start_offset, end, top, zero, label, consumed;
+    uint32_t start, start_offset, end, top, location, label, consumed;
 };
 RingRecord read_ring(const uint8_t record[128]);
 /* Writes top and consumed back into a copy of the line; every other byte is unchanged. */
 void write_ring(uint8_t record[128], uint32_t top, uint32_t consumed);
 
-enum class Allocation { kPlaced, kNeedsRefresh, kFull, kInvalid, kNoFit };
-/* Section 6, one attempt. With refreshed_consumed null the cached U is used and kNeedsRefresh
- * is returned when the candidate is not free; with it, U is replaced first and kFull is returned
- * when the candidate is still blocked but consumer progress could help, kNoFit otherwise.
- * Invalid bounds or requests outside the ring capacity return kInvalid
- * without waiting. On kPlaced, *start is X and *consumed the U to store. */
+enum class Allocation { kPlaced, kNeedsRefresh, kFull, kInvalid, kSpareOnly };
+/* Section 6. A request above half capacity or without an own ring can only
+ * use spare storage. Otherwise try cached U, requesting a label read when
+ * unknown or blocked. Only kPlaced produces X and U for publication. */
 Allocation allocate(const RingRecord& ring, uint32_t request, const uint32_t* refreshed_consumed,
                     uint32_t* start, uint32_t* consumed);
 
@@ -105,7 +104,8 @@ public:
      * guest-visible depends on this call. */
     Reason prepare(const Inputs& in, Prepared& out);
 
-    /* The hole for a placed invocation (section 8). `x_offset` is the RSX local offset of X.
+    /* The hole for a placed invocation (section 8). `x_offset` is the RSX offset of X.
+     * A zero label denotes a spare placement without a ring release.
      * Writes exactly prepared.hole_bytes bytes. */
     static void build_hole(const Prepared& prepared, uint32_t x, uint32_t x_offset, uint32_t label,
                            uint8_t* out);

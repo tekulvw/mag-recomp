@@ -123,12 +123,37 @@ Native geometry waits for ring space by default on both targets. In the
 [Linux retail 2.12 comparison](native-edgegeom.md#waiting-for-ring-space), two 5.4-minute
 films of the same view showed 27 cyan leaf flashes with immediate fallback and zero
 with the initial 8 ms / 128-retry wait. Wind refusals during filming fell from 992 to 14.
-The revised 50 ms deadline allows a full picture at the measured 29 fps and still needs
-in-game validation. `MAG_NATIVE_EDGEGEOM_RING_WAIT=0` restores fallback after one blocked
-refresh. `SPU_LOCKSTEP` also suppresses waiting to avoid holding its scheduling token.
-`MAG_NATIVE_EDGEGEOM_STATS=1` adds per-kind wait histograms and maxima. Set
-`MAG_NATIVE_EDGEGEOM_RING_LOG_LIMIT=N` to change the 200-line cap per refusal reason
-without changing the totals. These MAG settings are read by the shim.
+In Windows retail 2.12 play, first-time shader and pipeline builds of about 70–150 ms
+outlasted the subsequent 50 ms limit. Both builds leave the shared spare empty
+at setup. With no spare the original waits on the same worker and ring. The
+default keeps the native result without a total wait limit. In two cold-cache
+Windows runs per policy, unlimited waiting refused no ring job (longest wait
+357 ms), while 50 ms refused 19 and 21.
+
+Only the unlimited policy stops the engine if the consumed position stays
+unchanged for 30 active seconds on a full ring. Movement restarts the clock.
+Each probe gap contributes at most one second. Counting requires graphics
+polls and excludes known loads. A parked worker sees host stop on wake or
+when its requested 1 ms timeout expires, before retrying. A single
+`fatal=ring_stalled` line includes `still_us`, and the packaged supervisor
+receives the game notice and exit 86. See the [pause cases and limits](native-edgegeom.md#waiting-for-ring-space).
+Confirm the spare stays empty in play.
+An oversized draw with no spare space completes with an empty command hole.
+
+For comparison, set `MAG_NATIVE_EDGEGEOM_RING_WAIT` to positive integer
+milliseconds (bare or `ms`) or seconds (`s`), including `50ms`, `300` or `2s`.
+Only `0` requests immediate fallback after a blocked refresh. Invalid values
+select the unlimited default. `SPU_LOCKSTEP` forces the single-refresh policy
+to avoid holding its scheduling token. Comparisons and lockstep also restore
+the 64-loss limit. Independently, `MAG_NATIVE_EDGEGEOM_RING_POLICY` selects
+`watch` (default, wake on label writes), `legacy` (four yields then timed sleeps)
+or `poll` (busy polling for diagnosis). `MAG_NATIVE_EDGEGEOM_STATS=1` adds
+per-kind histograms, maxima, total wait time, probes and probes per wait,
+waits over 34 ms, spare and contention counts and long-wait counters.
+`MAG_NATIVE_EDGEGEOM_RING_LOG_LIMIT=N` changes the default cap of 200 events
+per refusal reason and 200 long recoveries. The first spare observation, an
+unexpected configured spare and ongoing waits at 2 s and every 10 s thereafter
+are visible even with stats or capped event logs disabled.
 
 ### macOS retail 2.12 A/B
 

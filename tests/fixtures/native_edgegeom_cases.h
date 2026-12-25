@@ -107,3 +107,20 @@ inline Case wind_case(const std::vector<Vertex>& vs, std::initializer_list<uint1
     return c;
 }
 
+inline Case skinned_case(const std::vector<Vertex>& vs, std::initializer_list<uint16_t> idx,
+                         const std::vector<std::vector<float>>& matrices, const std::vector<uint8_t>& influences) {
+    Case c(0x08, 2, 7);
+    c.slot[19][0] = 0x83; c.slot[19][6] = 0x11;
+    c.attributes(vs);
+    c.layout({{0, 2, 3, 1, 0}, {12, 6, 1, 2, 2}, {16, 3, 4, 3, 14}}, 24);
+    c.hole(15);
+    c.counts(uint16_t(vs.size()), uint16_t(idx.size())); c.indices(idx);
+    c.slot[21].assign(8, 0);
+    c.slot[3].assign(matrices.size() * 48, 0);
+    for (size_t m = 0; m < matrices.size(); ++m) for (int e = 0; e < 12; ++e) putf(c.slot[3], 48 * m + 4 * e, matrices[m][e]);
+    c.slot[5].assign(((influences.size() + 15) / 16) * 16, 0);
+    std::memcpy(c.slot[5].data(), influences.data(), influences.size());
+    /* Bring the produced triangle into view: object scale 0.1, translation (-0.1, -0.3, 0). */
+    putf(c.userdata, 0x7C, 0.1f); putf(c.userdata, 0x70, -0.1f); putf(c.userdata, 0x74, -0.3f);
+    return c;
+}
