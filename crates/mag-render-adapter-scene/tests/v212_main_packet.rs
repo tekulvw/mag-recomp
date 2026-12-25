@@ -1597,6 +1597,7 @@ fn an_unmodified_training_window_runs_fog_and_validates_as_abi5() {
         .map(|p| p.draws[0].source_item & PRODUCER_IDENTITY != 0)
         .collect();
     assert_eq!(kinds, vec![true, false, true]);
+    assert_eq!(packet.draws, 3);
     let (main, fog) = (&b.passes[1], &b.passes[2]);
     assert_eq!(fog.colour.image, main.colour.image);
     assert_eq!(fog.depth.image, main.depth.image);
@@ -1941,6 +1942,7 @@ fn exercise_abi(_validate_binary: bool) {
         )
     };
     assert_eq!(status, code::PREPARED, "{prepared:?}");
+    assert_eq!(prepared.draws, 3);
     #[cfg(feature = "v212-vulkan")]
     {
         use mag_render_adapter_scene::v212_main_ffi::mag_render_adapter_v212_main_commit;

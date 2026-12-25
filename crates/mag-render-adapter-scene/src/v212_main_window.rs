@@ -1079,7 +1079,13 @@ pub fn build_v212_main<T: ProgramTranslator>(
             .unzip();
         check_imports(&builder, &imports)?;
         Ok(V212MainPacket {
-            draws: packet.stats.draws,
+            // Traversal counts items before partition expansion and producer
+            // insertion. Report the physical draws the worker will receive.
+            draws: builder
+                .passes
+                .iter()
+                .map(|pass| pass.draws.len() as u32)
+                .sum(),
             omitted: packet.omitted,
             builder,
             imports,
