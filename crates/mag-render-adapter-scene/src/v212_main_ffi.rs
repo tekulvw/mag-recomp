@@ -310,6 +310,8 @@ fn address_map(input: &V212MainInput, io: Option<&[u32]>) -> FixedAddressMap {
 }
 
 struct Session {
+    #[cfg(feature = "v212-vulkan")]
+    vulkan: vulkan::Compiler,
     compiler: ProgramCompiler<RsxTranslator>,
     store: DeformationStore,
     /// Decoded asset textures, kept across the windows of one VM.
@@ -329,6 +331,8 @@ fn session() -> MutexGuard<'static, Session> {
     SESSION
         .get_or_init(|| {
             Mutex::new(Session {
+                #[cfg(feature = "v212-vulkan")]
+                vulkan: vulkan::Compiler::default(),
                 compiler: ProgramCompiler::new(RsxTranslator, true),
                 store: DeformationStore::new(),
                 textures: TextureUploadCache::new(UploadLimits::default()),
@@ -603,6 +607,8 @@ fn prepare(
     let (built, window) = {
         let mut session = session();
         let Session {
+            #[cfg(feature = "v212-vulkan")]
+            vulkan,
             compiler,
             store,
             textures,
@@ -626,6 +632,8 @@ fn prepare(
             compiler,
             store,
         );
+        #[cfg(feature = "v212-vulkan")]
+        let built = built.and_then(|packet| vulkan.prepare(packet));
         let surfaces = targets.inner().declines();
         if !surfaces.is_empty() {
             let mut counts = surface_declines();
@@ -1201,6 +1209,9 @@ pub unsafe extern "C" fn mag_render_adapter_v212_main_commit(
 pub extern "C" fn mag_render_adapter_v212_main_release(handle: u64) -> u32 {
     u32::from(take_packet(handle).is_some())
 }
+
+#[cfg(feature = "v212-vulkan")]
+mod vulkan;
 
 #[cfg(test)]
 mod tests {

@@ -85,6 +85,28 @@ class RenderAdapterBuild(unittest.TestCase):
         for source in ('mag-render-programs/build.rs', 'native/compiler.cpp', 'colour_snapshot.wgsl'):
             self.assertIn(source, rule)
 
+    @unittest.skipUnless(shutil.which('rustc') and shutil.which('cargo'), 'Rust toolchain required')
+    def test_only_the_v212_vulkan_packet_selects_the_program_compiler(self):
+        self.record_v212(stages=('configuration', 'update-loop', 'cohort', 'main-submission'))
+        self.located_sdk()
+        (self.sdk / 'libs/video/rsx_native_handoff.h').write_text(
+            'int cellGcm_native_handoff_ring_watch(void);\nint rsx_draw_engine_native_registers(void);\n'
+            'int rsx_draw_engine_native_image(void);\n')
+        (self.sdk / 'glslang-config.cmake').write_text(''.join(
+            f'add_library(glslang::{name} INTERFACE IMPORTED)\n'
+            for name in ('glslang', 'SPIRV', 'glslang-default-resource-limits')))
+        for packet in ('OFF', 'ON'):
+            self.configure('-DMAG_RENDER_ADAPTER=ON', '-DMAG_RETAIL_V212=ON', '-DTEST_VULKAN_RULE=ON',
+                           '-DMAG_RENDER_FRONTEND_RUST=ON', '-DMAG_RENDER_FRONTEND_NATIVE=ON',
+                           '-DTEST_RENDER_ARCHIVE=ON', '-DMAG_RENDER_ADAPTER_COHORT=ON',
+                           '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION=ON', '-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN=ON',
+                           f'-DMAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET={packet}', f'-Dglslang_DIR={self.sdk}')
+            build = self.tmp / 'build'
+            rule = (build / 'build.ninja').read_text()
+            self.assertEqual('vulkan,v212-vulkan' in rule, packet == 'ON')
+            self.assertEqual('MAG_RENDER_GLSLANG_DIR=' in rule, packet == 'ON')
+            self.assertEqual('rust-render-program-compiler=' in (build / 'archive.txt').read_text(), packet == 'ON')
+
     def test_prepared_lift_adds_bridge_guards_and_receipts(self):
         self.record(stages=['configuration', 'shadow-view'])
         self.configure('-DMAG_RENDER_ADAPTER=ON', '-DMAG_RENDER_ADAPTER_SHADOW_VIEW=ON')

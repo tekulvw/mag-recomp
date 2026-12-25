@@ -12,6 +12,8 @@ crate-type = ["staticlib"]
 
 [features]
 default = []
+# CPU lowering for the opt-in retail 2.12 Vulkan packet.
+v212-vulkan = ["mag-render-adapter-scene/v212-vulkan"]
 metal = ["mag-render-native/metal"]
 vulkan = ["mag-render-native/vulkan"]
 d3d12 = ["mag-render-native/d3d12"]

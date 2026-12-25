@@ -231,6 +231,7 @@ version = "0.1.0"
 name = "mag-render-adapter-core"
 version = "0.1.0"
 dependencies = [
+ "mag-render-programs",
  "sha2",
 ]
 
@@ -252,6 +253,7 @@ dependencies = [
  "mag-render-adapter-core",
  "mag-render-behavior",
  "mag-render-behavior-glue",
+ "mag-render-programs",
  "sha2",
 ]
 
@@ -287,6 +289,7 @@ name = "mag-render-programs"
 version = "0.1.0"
 dependencies = [
  "cc",
+ "naga",
 ]
 
 [[package]]

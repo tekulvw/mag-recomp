@@ -120,6 +120,17 @@ function(mag_enable_render_frontend target)
         list(APPEND _extra_dependencies ${_adapter_sources} "${_root}/crates/mag-render-adapter-core/Cargo.toml"
             "${_build_crate}/Cargo.toml" "${_build_crate}/Cargo.lock")
     endif()
+    add_library(mag_render STATIC IMPORTED GLOBAL)
+    if(MAG_RENDER_ADAPTER AND MAG_RETAIL_V212 AND MAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET
+       AND _backend STREQUAL "vulkan")
+        set(_compiler_module "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MagRenderPrograms.cmake")
+        include("${_compiler_module}")
+        mag_render_link_program_compiler(mag_render)
+        set(_cargo_features --features "vulkan,v212-vulkan")
+        list(APPEND _native_environment "MAG_RENDER_GLSLANG_DIR=${MAG_RENDER_GLSLANG_DIR}")
+        list(APPEND _extra_dependencies "${_compiler_module}")
+        list(APPEND _planner_receipt "rust-render-program-compiler=${_compiler_module}")
+    endif()
     add_custom_command(OUTPUT "${_library}"
         COMMAND "${CMAKE_COMMAND}" -E env "RUSTUP_TOOLCHAIN=${_channel}"
             "CARGO_TARGET_DIR=${_cargo_output}" "RUSTC=${MAG_RENDER_RUSTC}" ${_native_environment}
@@ -128,7 +139,6 @@ function(mag_enable_render_frontend target)
         DEPENDS ${_rust_sources} ${_extra_dependencies} "${_crate}/Cargo.toml" "${_crate}/Cargo.lock" "${_root}/rust-toolchain.toml"
         VERBATIM)
     add_custom_target(mag_render_build DEPENDS "${_library}")
-    add_library(mag_render STATIC IMPORTED GLOBAL)
     set_target_properties(mag_render PROPERTIES IMPORTED_LOCATION "${_library}"
         INTERFACE_INCLUDE_DIRECTORIES "${_root}/src")
     add_dependencies(mag_render mag_render_build)

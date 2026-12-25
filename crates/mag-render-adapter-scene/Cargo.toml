@@ -11,6 +11,8 @@ name = "mag_render_adapter_scene"
 
 [features]
 default = []
+# CPU lowering for the opt-in retail 2.12 Vulkan packet.
+v212-vulkan = ["owned-programs"]
 # Owned program compilation of material draws; needs the pinned native
 # compiler libraries of `mag-render-programs`.
 owned-programs = ["dep:mag-render-programs", "mag-render-adapter-core/owned-programs"]

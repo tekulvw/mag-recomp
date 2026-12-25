@@ -1930,6 +1930,49 @@ fn the_c_abi_takes_the_address_map_and_counts_the_window() {
         )
     };
     assert_eq!(status, code::PREPARED, "{prepared:?}");
+    #[cfg(feature = "v212-vulkan")]
+    {
+        use mag_render_adapter_scene::v212_main_ffi::mag_render_adapter_v212_main_commit;
+        unsafe extern "C" fn check(_: *mut c_void, desc: *const c_void) -> i32 {
+            // SAFETY: the callback borrows a live descriptor. Check the version
+            // before reading the extended table. Never unwind across the ABI.
+            if unsafe { desc.cast::<u32>().read() } != 5 {
+                return -1;
+            }
+            let desc = unsafe { &*desc.cast::<mag_render_abi::packet::DescV5>() };
+            if let Err(code) = unsafe { mag_render_native::validate_scene_packet_v5(desc) } {
+                return code;
+            }
+            let base = &desc.base.base.base.base;
+            if base.program_count == 0 || desc.step_count == 0 {
+                return -2;
+            }
+            for index in 0..base.program_count as usize {
+                let shader = unsafe { &(*base.programs.add(index)).shader };
+                let ptr = shader.source.cast::<u32>();
+                if shader.language != 3
+                    || !ptr.is_aligned()
+                    || shader.source_length < 20
+                    || unsafe { ptr.read() } != 0x0723_0203
+                {
+                    return -3;
+                }
+            }
+            0
+        }
+        let mut result = -4;
+        let committed = unsafe {
+            mag_render_adapter_v212_main_commit(
+                prepared.handle,
+                Some(check),
+                std::ptr::null_mut(),
+                &mut result,
+            )
+        };
+        assert_eq!((committed, result), (code::PREPARED, 0));
+        assert_eq!(mag_render_adapter_v212_main_release(prepared.handle), 0);
+    }
+    #[cfg(not(feature = "v212-vulkan"))]
     assert_eq!(mag_render_adapter_v212_main_release(prepared.handle), 1);
     assert_eq!(mag_render_adapter_v212_main_reset_textures(), 3);
     let after = stats();
