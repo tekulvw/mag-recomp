@@ -611,6 +611,17 @@ if(MAG_IMAGE STREQUAL "mage_g" AND MAG_RETAIL_V212)
         target_sources(${PROJECT_NAME} PRIVATE src/mag_world_cost.cpp)
         set_source_files_properties(src/mag_world_cost.cpp PROPERTIES
             INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu;${PS3RECOMP_DIR}/runtime;${PS3RECOMP_DIR}")
+        list(APPEND MAG_RECEIPT_EXTRA
+            "v212-world-cost-hook=${CMAKE_CURRENT_SOURCE_DIR}/src/mag_world_cost.cpp"
+            "v212-world-cost-api=${PS3RECOMP_DIR}/libs/video/rsx_pass_cost.h"
+            "v212-world-cost-counters=${PS3RECOMP_DIR}/libs/video/rsx_pass_cost.inc"
+            "v212-world-cost-passes=${CMAKE_CURRENT_SOURCE_DIR}/tools/retained_pass_cost.py"
+            "v212-world-cost-analysis=${CMAKE_CURRENT_SOURCE_DIR}/tools/retained_world_cost.py")
+        set_property(TARGET ${PROJECT_NAME} APPEND PROPERTY LINK_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/retained_pass_cost.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/retained_world_cost.py")
+    else()
+        message(STATUS "Retail 2.12 world cost diagnostics omitted (SDK lacks libs/video/rsx_pass_cost.h)")
     endif()
     target_sources(${PROJECT_NAME} PRIVATE src/mag_jobio_wws.cpp)
     set_source_files_properties(src/mag_jobio_wws.cpp PROPERTIES
