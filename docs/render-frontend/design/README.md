@@ -7,6 +7,7 @@ behaviour the frontend must reproduce is specified separately, in
 
 | Note | Covers |
 | --- | --- |
+| [retained-scene.md](retained-scene.md) | Rigid instance generations, lifetime, pass fallback and the behavior needed before integration |
 | [main-chunked-planning.md](main-chunked-planning.md) | Planning Main's items in parallel ranges, and choosing the ranges |
 | [main-early-completion.md](main-early-completion.md) | Releasing the game before the capture ends, the torn-capture guard and the re-commit |
 | [capture-preservation.md](capture-preservation.md) | Reading the capture's inputs as of the submit with copy on first write, and why it did not pay |
