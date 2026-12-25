@@ -248,9 +248,9 @@ static void present_guest_frame(const CellGcmFlipReceipt& receipt)
     /* This thread increments and guest threads read, so interlocked rather
      * than a volatile ++, which on arm64 is neither atomic nor a fence. */
     LONG count = InterlockedIncrement(&g_frames_presented);
-    /* Present-to-present timing for the session summary: a clock read and a few relaxed
-     * counters (src/mag_session_monitor.h). */
-    mag_session_frame_presented();
+    /* Frame timing for the session summary: a clock read and a few relaxed counters for a new
+     * flip, two for a repeat (src/mag_session_monitor.h). */
+    mag_session_frame_presented(receipt.flip_count);
     /* t= is the session monitor's clock (seconds since the engine started), the one the
      * session summary's times use, so the log lines up with the report. */
     if (count <= 3 || count % 120 == 0)

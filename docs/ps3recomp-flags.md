@@ -444,10 +444,10 @@ the check does not cover it. It is listed here because it changes frame pacing.
   pass was presented there and again on the next tick, because the outer pass did not consume the
   flip's receipt (`src/frame_present_policy.h`). Under vsync each repeat used a display refresh and
   could hold the FIFO walker for one.
-- **Fps figures:** with repeats, every count of presents (the session summary's fps, `[mag] guest
-  frame presented`, `display=` and `guest=` in `[RSX FPS]`) is higher than the number of new
-  pictures. On Vulkan, `guest_flips=` counts new pictures in both modes. Compare the modes on that
-  figure only.
+- **Fps figures:** with repeats, every count of presents (`[mag] guest frame presented`, `display=`
+  and `guest=` in `[RSX FPS]`) is higher than the number of new pictures. In both modes, `guest_flips=`
+  (Vulkan) and the session summary (from `schema_version` 2) count new pictures; compare the modes
+  on those only.
 - **Not measured in the game yet.** The change is backed by the synthetic frame clock test
   (`tests/test_frame_clock_present_once.py`) until an A/B is recorded here.
 
