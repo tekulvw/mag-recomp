@@ -9,10 +9,10 @@ again here, by 2.12 address and register, in that lifter's output form, and
 every instrumented function is pinned to the SHA-256 of its complete 2.12
 lifted body. The adapter's events and their meaning are unchanged.
 
-This stage covers on-foot gameplay only: the update tick, the input poll,
-handler updates and lifecycle, the actor update, the mouse look consumers and
-aim assist. It installs no button prompt seam (PlayStation prompts stay),
-because its 2.12 record is not qualified.
+This stage covers on-foot gameplay (the update tick, the input poll, handler
+updates and lifecycle, the actor update, the mouse look consumers and aim
+assist), the localized text the movies ask for and the button pictures they
+draw as shapes.
 
 The base lift is left untouched and must be the complete, unprepared lift of
 the exact 2.12 engine by the pinned lifter. The output directory must be new.
@@ -34,6 +34,7 @@ if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.render_hooks import common
 from tools.render_hooks.common import HookError
+from tools.v212_movie_picture_hooks import INCLUDE as MOVIE_INCLUDE
 from tools.render_hooks.controls import call, label, load_single, multiply_single, store_word
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,6 +47,8 @@ SCHEMA_VERSION = 1
 
 NAME = 'controls'
 GUARD = 'defined(MAG_GAME_CONTROLS_HOOKS) && MAG_GAME_CONTROLS_HOOKS'
+# The movie picture stage of the base lift checks that its include is the file's first line.
+LEADING = MOVIE_INCLUDE
 INCLUDE = '#if ' + GUARD + '\n#include "mag_game_controls_hooks.h"\n#endif\n'
 
 # Function -> (entry event, exit event) of a whole-function scope.
@@ -67,7 +70,12 @@ SCOPES = {
     '00474954': ('AssistCleanupEnter', 'AssistCleanupExit'),
 }
 # Function -> event whose true answer returns from the function at once.
-EARLY = {'004633D8': 'AssistEligibility', '00472710': 'AssistAdhesion'}
+EARLY = {
+    '004633D8': 'AssistEligibility', '00472710': 'AssistAdhesion',
+    # The movie system draws one shape (docs/native-controls.md, section 12.7): r3 the shape, r4 the
+    # draw parameters. It returns nothing.
+    '008EF09C': 'MovieShape',
+}
 # Function -> [(event, placement, statement, continuation label or None)].
 POINTS = {
     # Every path out of the pad reading joins at this label before the handlers are processed.
@@ -96,6 +104,12 @@ POINTS = {
     '00461BFC': [('AssistFrictionPitch', 'before', multiply_single(1, 0, 1), None)],
     '00461C64': [('AssistFrictionYaw', 'before', multiply_single(1, 0, 1), None)],
     '0046178C': [('AssistFrictionPitch', 'before', multiply_single(1, 0, 1), None)],
+    # The localized text handed to a movie: every path joins at this call, r3 the value record
+    # (docs/native-controls.md, section 12.1).
+    '004D3C78': [
+        ('PromptText', 'before', call('004D3CC4', '003431AC'), None),
+        ('PromptTextDone', 'after', call('004D3CC4', '003431AC'), None),
+    ],
 }
 PINS = {
     '000190D4': {'sha256': '2a3ad66fc0fcbc2e4ff23acf5e104e02e9504d87ce437c1c0d5bed068e675d08', 'file': 'ppu_recomp_000.cpp'},
@@ -114,11 +128,13 @@ PINS = {
     '004633D8': {'sha256': '045802fc7eb4690e670266414a48bd1945805ff619379efbea9bdf15c7beee3a', 'file': 'ppu_recomp_001.cpp'},
     '00472710': {'sha256': 'c5f5ca88a877c3b9a8fbb964e77a459fd2fccc3440c9dec98f1e1ded027453e8', 'file': 'ppu_recomp_001.cpp'},
     '00474954': {'sha256': '4c42ac945a80d47d5689062f5922834f185110f36e8fcd68807ebdcd18dc2392', 'file': 'ppu_recomp_001.cpp'},
+    '004D3C78': {'sha256': '7618c33af7df3797c784dc6d5edf54688e478e71a65875198e6a7598b8e4a5de', 'file': 'ppu_recomp_002.cpp'},
     '00525474': {'sha256': 'd5ae5a7230d1f0147da26590d649f725d6c84f552cdeb34e5ef8a53571355183', 'file': 'ppu_recomp_002.cpp'},
     '0056BEF8': {'sha256': '924d964fc0e2362ef17565fd4d94de972699ff716e4ff340c86ef7eb994755a8', 'file': 'ppu_recomp_002.cpp'},
     '00575320': {'sha256': '5d38973e4b04b436c7380832e9c896c14d37e1f0d49f107e0eaf7bdc54ed9a2d', 'file': 'ppu_recomp_002.cpp'},
     '00575DA4': {'sha256': '8864f0235711479e0c9a2747bd60a0f9f2b8652a8f4a393ea0e7d9b3b5ef208d', 'file': 'ppu_recomp_002.cpp'},
     '0059C684': {'sha256': '5e624d4db438db5ed369d0b320512d7e108b71dba411b7f526bfd16d49f95687', 'file': 'ppu_recomp_002.cpp'},
+    '008EF09C': {'sha256': 'dde216de0d37be735c0db622709647749f29f2a701451f7ac26d28367ecc2a50', 'file': 'ppu_recomp_003.cpp'},
 }
 DEPENDENCIES = {}
 

@@ -8,7 +8,8 @@ stage) compiles adapter sources that no default build does. A break there, such 
 that two of its translation units both define, used to surface only in a full engine build. This check
 configures tests/fixtures/cmake_render_adapter_lab, which reads the real MagRetailTarget.cmake,
 MagRender.cmake and MagRenderAdapter.cmake and the pinned runtime-v212 checkout, and builds one module
-from every adapter source those list, the native frontend's host bridge and the hooked lifted units.
+from every adapter source those list, the native frontend's host bridge, the frame-end job free that
+every 2.12 engine links and the hooked lifted units.
 References to the runtime, the lifted program and the Rust archive stay unresolved; the link fails
 on a duplicate definition, which a canary target confirms under the same link options.
 
@@ -16,8 +17,10 @@ The prepared lift is synthetic. Its ppu_recomp.h is what the pinned 2.12 PPU lif
 (lifter-ppu-v212) writes for a lift with nonlocal control flow, with the reviewed coherent-read
 integration tools/lift.py adds; it declares only the functions the hooks name. Its lifted units hold
 one empty body per function the 2.12 hook stages instrument, carrying each seam statement the hooks
-anchor on, instrumented by tools/v212_render_hooks.py itself (candidate seams included), in the files
-those functions are pinned to. Its provenance.json carries the hook record that tool writes. No game
+anchor on, in the files those functions are pinned to. tools/frame_end_free_hooks.py and
+tools/v212_render_hooks.py (candidate seams included) instrument them through their own identity
+checks, against the synthetic bodies' hashes, in either order; the check fails if one refuses the
+other's lines or the two orders differ. Its provenance.json carries the hook record that tool writes. No game
 file is read.
 
 Variants: observe (the Main submission hook), own (with _OWN) and packet (with _OWN and _PACKET).
@@ -33,11 +36,12 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from unittest import mock
 
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.prepare_inputs import ROOT, WORKSPACE, load_framework
-from tools import v212_ppu_coherent_reads, v212_render_hooks
+from tools import frame_end_free_hooks, v212_ppu_coherent_reads, v212_render_hooks
 from tools.render_hooks import common
 
 FIXTURE = ROOT / 'tests/fixtures/cmake_render_adapter_lab'
@@ -70,8 +74,8 @@ def load_lifter(lifter):
     return module
 
 
-def hooked_bodies():
-    """{pinned lifted file: [instrumented function body]} for every 2.12 hook stage, candidates included."""
+def synthetic_bodies():
+    """The 2.12 hook stages, candidates included, and {pinned lifted file: [function body without hooks]}."""
     stages = v212_render_hooks.select(list(v212_render_hooks.STAGE_TYPES), candidates=True)
     owners = {}
     for stage in stages:
@@ -87,23 +91,61 @@ def hooked_bodies():
             for lr, target, _ in stage.CALLS.get(name, []):
                 statements.append(f'        ctx->lr = 0x{lr}; func_{target}(ctx); DRAIN_TRAMPOLINE(ctx);\n')
         body = common.signature(name) + '\n' + ''.join(dict.fromkeys(statements)) + '}'
-        for stage in instrumenting:
-            body = stage.instrument_body(body, name)
         labels = set(GOTO.findall(body)) - set(re.findall(r'^(\w+):', body, re.M))
         body = body[:-1] + ''.join(f'{label}:;\n' for label in sorted(labels)) + '}'
         files.setdefault(filename, []).append(body)
     return stages, files
 
 
+def instrument(stages, sources):
+    """`sources` with the frame-end job free and every stage, and that hook's record.
+
+    Both tools check their pins, here the synthetic bodies' hashes; either may run first."""
+    elf, key = v212_render_hooks.ELF_SHA256, frame_end_free_hooks.KEY
+    pins = {name: {'sha256': common.sha256_text(match[0]), 'file': filename}
+            for filename, source in sources.items()
+            for name, match in common.bodies(source, set(FUNCTION.findall(source))).items()}
+    site = frame_end_free_hooks.SITES[elf]
+    site = dict(site, body_sha256=pins[site['function']]['sha256'])
+
+    def frame_end(files):
+        return {name: frame_end_free_hooks.instrument_source(source, elf, stages) for name, source in files.items()}
+
+    def render(files, carried=()):
+        for stage in stages:
+            others = [other for other in stages if other is not stage] + list(carried)
+            files = {name: v212_render_hooks.instrument_source(source, stage, others) for name, source in files.items()}
+        return files
+
+    with mock.patch.dict(frame_end_free_hooks.SITES, {elf: site}):
+        for stage in stages:
+            # Only the instrumented functions are in the synthetic lift.
+            stage.PINS, stage.DEPENDENCIES = {name: pins[name] for name in stage.PINS}, {}
+        review = frame_end_free_hooks.review_record(elf)
+        carried = frame_end_free_hooks.carried_by({key: review, 'elf_sha256': elf})
+        lifted = render(frame_end(sources), carried)  # as tools/lift.py and then the preparation do
+        if frame_end(render(sources)) != lifted:
+            raise SystemExit('the frame-end job free and the render hooks give different text in the other order')
+        if render(frame_end(lifted), carried) != lifted:
+            raise SystemExit('the frame-end job free or a render hook stage does not keep an instrumented lift')
+    return lifted, review
+
+
 def prepare_lift(lifter, directory):
     """Write the synthetic prepared lift into a fresh `directory` and return its hook record."""
     generator = load_lifter(lifter)
-    stages, files = hooked_bodies()
+    stages, files = synthetic_bodies()
     if directory.exists():
         shutil.rmtree(directory)
     directory.mkdir(parents=True)
+    preamble = '\n'.join(generator.PPULifter()._preamble_lines())
+    # The record names the real stages, so take it before the stages get the synthetic bodies' pins.
+    base = hashlib.sha256(b'synthetic render adapter lab lift').hexdigest()
+    record = v212_render_hooks.review_record(stages, base, set(files))
+    units, frame_end = instrument(stages, {filename: preamble + '\n' + '\n\n'.join(bodies) + '\n'
+                                           for filename, bodies in files.items()})
     defined = {name for bodies in files.values() for body in bodies for name in FUNCTION.findall(body.split('\n', 1)[0])}
-    referenced = {name for bodies in files.values() for body in bodies for name in FUNCTION.findall(body)}
+    referenced = {name for unit in units.values() for name in FUNCTION.findall(unit)}
     # PPULifter.emit_header: the preamble (with the nonlocal support a 2.12 engine lift carries), then
     # the defined functions and the external call targets.
     lines = [generator.HEADER_PREAMBLE + generator.NONLOCAL_PREAMBLE]
@@ -113,16 +155,11 @@ def prepare_lift(lifter, directory):
     profile = v212_ppu_coherent_reads.load_profile()
     header = v212_ppu_coherent_reads._instrument_generic_header(header, profile['generic_fragments_sha256'])
     (directory / 'ppu_recomp.h').write_text(header)
-    preamble = '\n'.join(generator.PPULifter()._preamble_lines())
-    # Each stage puts its include first in every file it changes, in stage order.
-    includes = ''.join(stage.INCLUDE for stage in reversed(stages))
-    for filename, bodies in sorted(files.items()):
-        (directory / filename).write_text(includes + preamble + '\n' + '\n\n'.join(bodies) + '\n')
-    base = hashlib.sha256(b'synthetic render adapter lab lift').hexdigest()
-    record = v212_render_hooks.review_record(stages, base, set(files))
+    for filename, unit in sorted(units.items()):
+        (directory / filename).write_text(unit)
     (directory / 'provenance.json').write_text(json.dumps(
         {'status': 'complete', 'target': v212_render_hooks.TARGET, 'synthetic': __doc__.splitlines()[0],
-         v212_render_hooks.KEY: record}, indent=2) + '\n')
+         v212_render_hooks.KEY: record, frame_end_free_hooks.KEY: frame_end}, indent=2) + '\n')
     return record
 
 

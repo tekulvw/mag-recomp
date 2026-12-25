@@ -312,6 +312,13 @@ it by default on every host; set `MAG_NATIVE_EDGEGEOM=0` for the lifted path. Re
 accept it too (apply the tool to `generated/retail-v2.12/spu-original`) and take the same default.
 See [docs/native-edgegeom.md](docs/native-edgegeom.md).
 
+### Frame-end job free
+
+`tools/lift.py` adds a hook to the retail 2.12 engine lift that fixes a freeze in that version's own
+code; v1.0 does not have the fault and gets no hook. It is on by default; `MAG_FRAME_END_JOB_WAIT=0`
+restores the original call. A 2.12 engine lift made before the hook existed still builds, with a CMake warning. See
+[docs/frame-end-job-free.md](docs/frame-end-job-free.md).
+
 ## 7. Run
 
 ```sh

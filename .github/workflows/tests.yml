@@ -211,6 +211,21 @@ jobs:
         run: python -m unittest discover -s tests -t . -v
       - name: Tool self-tests
         run: python -m unittest discover -s tools -p 'test_*.py' -t . -v
+      - name: Packaged Linux supervisor with the players' compiler
+        # Build MAG compiles it on the player's PC with Ubuntu's clang and libstdc++, which refuse code
+        # the g++ of the tests above accepts. The installer workflow runs all the packaging tests; this
+        # one is in the required check too. The runner image is Ubuntu 24.04, the oldest supported one.
+        working-directory: installer/tests
+        env:
+          PYTHONPATH: ..
+        run: |
+          versions=$(echo '#include <vector>' | /usr/bin/clang++ -std=c++20 -x c++ -dM -E - |
+            awk '$2 == "__clang_major__" || $2 == "_GLIBCXX_RELEASE" { print $2 "=" $3 }' | sort | xargs)
+          echo "$versions"
+          if [ "$versions" != '_GLIBCXX_RELEASE=13 __clang_major__=18' ]; then
+            echo "::warning::Not Ubuntu 24.04's clang 18 and libstdc++ 13, so this does not cover the oldest supported players: $versions"
+          fi
+          python -m unittest test_native_package_linux.LinuxPackageTests.test_supervisor_compiles_with_the_players_compiler -v
       - name: Compiler cache statistics and upload
         if: always() && env.SCCACHE_BIN != ''
         uses: ./.github/actions/sccache

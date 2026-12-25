@@ -54,6 +54,27 @@ void keys() {
         }
 }
 
+// The window's own messages, which come with or without Raw Input: lParam holds the scan code in bits
+// 16 to 23, the E0 prefix in bit 24 and "was down before" in bit 30.
+void presses() {
+    const auto message = [](unsigned id, uintptr_t key, unsigned scan, bool e0 = false, bool was_down = false) {
+        return mag_win32_message_is_press(id, key, intptr_t(1u | scan << 16 | unsigned(e0) << 24 | unsigned(was_down) << 30)) != 0;
+    };
+    require(message(0x100, 'X', 0x2D) && message(0x100, 'C', 0x2E), "X and C");
+    require(message(0x100, 0x25, 0x4B, true) && message(0x100, 0x27, 0x4D, true), "the arrows");
+    require(message(0x100, 0x0D, 0x1C) && message(0x100, 0x1B, 0x01), "Return and Escape");
+    require(message(0x104, 0x12, 0x38), "Alt");
+    require(!message(0x100, 'X', 0x2D, false, true), "auto-repeat is no new press");
+    require(!message(0x101, 'X', 0x2D) && !message(0x105, 0x12, 0x38), "a release is no press");
+    require(!message(0x100, 0x5B, 0x5B, true) && !message(0x100, 0xAF, 0x30, true), "neither the Windows key nor a volume key");
+    require(message(0x100, 'X', 0) && message(0x100, 0x25, 0) && message(0x100, 0x70, 0), "a sent key without a scan code");
+    require(!message(0x100, 0x5B, 0) && !message(0x100, 0xAF, 0) && !message(0x100, 0xE7, 0) && !message(0x100, 0xFF, 0),
+            "nor these without one");
+    for (const unsigned id : {0x201u, 0x203u, 0x204u, 0x206u, 0x207u, 0x209u, 0x20Bu, 0x20Du}) require(mag_win32_message_is_press(id, 0, 0) != 0, "a click");
+    for (const unsigned id : {0x200u, 0x202u, 0x205u, 0x208u, 0x20Au, 0x20Cu, 0x0Fu, 0xFFu, 0x102u, 0x106u})
+        require(!mag_win32_message_is_press(id, 'X', 0x2D0001), "motion, releases, the wheel, characters, raw input and paint");
+}
+
 void repeats() {
     MagWin32KeyState state{};
     require(mag_win32_key_edge(&state, 26, 1) == 1, "first press is an edge");
@@ -210,6 +231,7 @@ int main(int argc, char** argv) {
         else if (name == "fallback") fallback();
         else if (name == "focus") focus();
         else if (name == "menu") menu_mode();
+        else if (name == "presses") presses();
         else return 2;
     } catch (const std::exception& error) {
         std::cerr << name << ": " << error.what() << '\n';

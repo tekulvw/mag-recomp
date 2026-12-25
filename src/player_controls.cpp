@@ -1,5 +1,6 @@
 #include "player_controls.h"
 #include "player_host_actions.h"
+#include "player_stick_push.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -35,6 +36,7 @@ struct ControlsState {
     uint64_t profile_revision=0;
     std::map<std::pair<uint64_t,uint32_t>,uint64_t> retired;
     HostActionTracker host;
+    StickPush stick;
     std::optional<std::chrono::steady_clock::time_point> kbm_time; // last accepted or held gameplay KBM input
 };
 ControlsState& controls() { static ControlsState state; return state; }
@@ -84,6 +86,7 @@ void update_capture_locked(ControlsState& state,const InputCaptureState& capture
         if(state.capture.mouse_captured && !capture.mouse_captured) release_locked(state,InputSource::Mouse);
         if(state.capture.controller_connected && !capture.controller_connected) release_locked(state,InputSource::Controller);
     }
+    if(!capture.controller_connected) state.stick.disconnected();
     state.capture=capture;
 }
 
@@ -309,9 +312,6 @@ void mag_controls_push_relative_mouse(double dx,double dy) {
 }
 void mag_controls_push_mouse(int64_t dx,int64_t dy) {mag_controls_push_relative_mouse(double(dx),double(dy));}
 namespace {
-bool deflected(const ControllerAxes& a) {
-    return std::max({std::abs(a.move_x),std::abs(a.move_y),std::abs(a.look_x),std::abs(a.look_y)})>0.5;
-}
 ControllerAxes normalize_axes(const ControllerAxes& input) {
     ControllerAxes axes=input;
     for(double* value:{&axes.move_x,&axes.move_y,&axes.look_x,&axes.look_y,&axes.left_trigger,&axes.right_trigger})
@@ -327,7 +327,7 @@ void mag_controls_push_controller_axes(const ControllerAxes& input,bool neutral)
     const auto axes=normalize_axes(input);
     auto& state=controls(); std::lock_guard lock(state.mutex);
     if(!enabled(state) || !state.capture.controller_connected) return;
-    if(deflected(axes)) state.last_device=InputDevice::Controller;
+    if(state.stick.read(axes)) state.last_device=InputDevice::Controller;
     if(neutral) state.controller_axes_rearmed=true;
     if(state.controller_axes_rearmed) state.controller_axes=axes;
 }
@@ -336,8 +336,17 @@ void mag_controls_capture_controller_axes(const ControllerAxes& input) {
     auto& state=controls(); std::lock_guard lock(state.mutex);
     if(enabled(state) && state.capture.controller_connected) {
         state.controller_axes=axes;
-        if(deflected(axes)) state.last_device=InputDevice::Controller;
+        if(state.stick.read(axes)) state.last_device=InputDevice::Controller;
     }
+}
+void mag_controls_note_controller(const ControllerAxes& input,bool pressed) {
+    const auto axes=normalize_axes(input);
+    auto& state=controls(); std::lock_guard lock(state.mutex);
+    if(state.stick.read(axes) || pressed) state.last_device=InputDevice::Controller;
+}
+void mag_controls_note_keyboard_mouse() {
+    auto& state=controls(); std::lock_guard lock(state.mutex);
+    state.last_device=InputDevice::KeyboardMouse;
 }
 
 namespace {

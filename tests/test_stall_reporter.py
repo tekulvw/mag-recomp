@@ -33,23 +33,23 @@ class StallReporterTests(unittest.TestCase):
 
     def test_live_thread_reports_a_frozen_match(self):
         env = dict(os.environ, MAG_STALL_REPORT_SECONDS='1,2')
-        result = subprocess.run([str(self.binary), 'live'], capture_output=True, text=True, timeout=60, env=env)
+        # Longer than the binary's own limits (30 s for each of five waits), which say what went wrong.
+        result = subprocess.run([str(self.binary), 'live'], capture_output=True, text=True, timeout=180, env=env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        err = result.stderr
-        first = err.index('[mag-stall] no guest frame for ')
-        self.assertIn('(report 1)', err[first:first + 120])
-        self.assertIn('(report 2)', err)
-        self.assertIn('[mag-stall] guest-tid 3 inside firmware call sys_lwcond_wait', err)
-        self.assertIn('[mag-stall] audio periods 1', err)
-        self.assertEqual(err.count('[WATCHDOG]   guest-tid 3 lr=0x00010000'), 2)
-        self.assertIn('[mag-stall] guest frames resumed after ', err)
-        self.assertLess(err.index('(report 2)'), err.index('resumed after'))
+        report = ['[mag-stall] guest-tid 3 inside firmware call sys_lwcond_wait', '[mag-stall] audio periods 1',
+                  '[mag-stall] guest link registers follow ([WATCHDOG] guest-tid lr r3 sp)',
+                  '[WATCHDOG]   guest-tid 3 lr=0x00010000']
+        head = '[mag-stall] no guest frame for {} s in a match (report {}); process CPU over the stall 0.0 s'
+        self.assertEqual(result.stderr.splitlines(), [
+            head.format('1.5', 1), *report, head.format('2.5', 2), *report,
+            '[mag-stall] guest frames resumed after 7.0 s'])
 
     def test_off_writes_nothing(self):
         env = dict(os.environ, MAG_STALL_REPORT_SECONDS='off')
-        result = subprocess.run([str(self.binary), 'live'], capture_output=True, text=True, timeout=60, env=env)
-        self.assertNotIn('[mag-stall]', result.stderr)
-        self.assertIn('listings=0', result.stdout)
+        result = subprocess.run([str(self.binary), 'off'], capture_output=True, text=True, timeout=60, env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stderr, '')
+        self.assertIn('looks=0 listings=0', result.stdout)
 
     def test_built_into_the_engine(self):
         cmake = (ROOT / 'CMakeLists.txt').read_text()

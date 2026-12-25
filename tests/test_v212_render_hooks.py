@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tools import v212_controls_hooks, v212_render_hooks as tool
+from tools import frame_end_free_hooks, v212_controls_hooks, v212_render_hooks as tool
 from tools.render_hooks import cohort, common, configuration, shadow_view, update_loop
 from tools.render_hooks.common import HookError
 
@@ -95,7 +95,7 @@ class Tables(unittest.TestCase):
         for stage in (tool.UpdateLoop, tool.Cohort):
             self.assertEqual(stage.PINS[tool.UPDATE], tool.UPDATE_PIN)
         self.assertEqual(tool.UpdateLoop.SHARED, {tool.UPDATE})
-        # The Main phase is shared with the main-submission stage's arm scope.
+        # The Main phase is shared with the main-submission stage's arm scope and the frame-end job free.
         self.assertEqual(tool.Cohort.SHARED, {tool.UPDATE, tool.MainSubmission.MAIN_PHASE})
 
     def test_every_cohort_role_and_entry_function_is_pinned(self):
@@ -262,6 +262,40 @@ class Instrument(unittest.TestCase):
         self.assertEqual(v212_controls_hooks.strip_body(restored, tool.UPDATE), original)
         self.assertEqual(tool.base_stages({}), [])
 
+    def test_the_frame_end_job_free_and_the_stages_work_in_either_order(self):
+        frame_end, name = frame_end_free_hooks, tool.MainSubmission.MAIN_PHASE
+        for candidates in (False, True):
+            selected = stages(candidates)
+            files, pins, dependencies = synthetic_lift(selected)
+            source = files[pins[name]['file']]
+            site = dict(frame_end.SITES[tool.ELF_SHA256], body_sha256=pins[name]['sha256'])
+            with mock.patch.dict(frame_end.SITES, {tool.ELF_SHA256: site}):
+                carried = frame_end.carried_by({frame_end.KEY: {}, 'elf_sha256': tool.ELF_SHA256})
+                lifted = frame_end.instrument_source(source, tool.ELF_SHA256)
+                # Without the shared declaration, each still refuses the other's lines.
+                with self.assertRaisesRegex(HookError, f'{name} does not match its pin'):
+                    instrument_all(lifted, selected, pins, dependencies)
+                rendered = instrument_all(source, selected, pins, dependencies)
+                with self.assertRaisesRegex(ValueError, 'identity mismatch'):
+                    frame_end.instrument_source(rendered, tool.ELF_SHA256)
+                both = instrument_all(lifted, selected, pins, dependencies, carried)
+                self.assertEqual(frame_end.instrument_source(rendered, tool.ELF_SHA256, selected), both)
+                self.assertEqual(frame_end.instrument_source(both, tool.ELF_SHA256, selected), both)
+                self.assertEqual(instrument_all(both, selected, pins, dependencies, carried), both)
+                self.assertEqual(frame_end.strip_instrumentation(both), rendered)
+                body = common.bodies(both, {name})[name][0]
+                order = [body.index(part) for part in (
+                    'MagRenderMainSubmissionArm', frame_end.BEFORE, 'mag_render_cohort_001B79B0(ctx', frame_end.AFTER)]
+                self.assertEqual(order, sorted(order))
+                # A changed statement is refused by both, with every hook present.
+                changed = both.replace(f'synthetic_prologue(ctx, 0x{name});', f'synthetic_prologue(ctx, 0x{name}, 1);')
+                self.assertNotEqual(changed, both)
+                with self.assertRaisesRegex(HookError, 'does not match its pin'):
+                    instrument_all(changed, selected, pins, dependencies, carried)
+                with self.assertRaisesRegex(ValueError, 'identity mismatch'):
+                    frame_end.instrument_source(changed, tool.ELF_SHA256, selected)
+        self.assertEqual(frame_end.carried_by({}), [])
+
     def test_the_movie_capture_include_stays_first(self):
         from tools.v212_movie_picture_hooks import INCLUDE as movie
         selected = stages()
@@ -323,6 +357,39 @@ class Preparation(unittest.TestCase):
                 self.assertEqual(prepared['outputs'][name], hashlib.sha256((output / name).read_bytes()).hexdigest())
             with self.assertRaisesRegex(ValueError, 'identity mismatch'):
                 tool.validate_record(dict(review, stages=['ui-handoff']), tool.ELF_SHA256)
+
+    def test_preparation_keeps_the_base_lifts_frame_end_job_free(self):
+        frame_end, name = frame_end_free_hooks, tool.MainSubmission.MAIN_PHASE
+        files, pins, dependencies = synthetic_lift(stages())
+        site = dict(frame_end.SITES[tool.ELF_SHA256], body_sha256=pins[name]['sha256'])
+        for stage_type in tool.STAGE_TYPES.values():
+            self.enterContext(mock.patch.object(stage_type, 'PINS', {n: pins[n] for n in stage_type.PINS}))
+            self.enterContext(mock.patch.object(stage_type, 'DEPENDENCIES',
+                                                {n: dependencies.get(n) or pins[n] for n in stage_type.DEPENDENCIES}))
+        self.enterContext(mock.patch.dict(frame_end.SITES, {tool.ELF_SHA256: site}))
+        from tools.provenance import validate_lift
+        with tempfile.TemporaryDirectory() as tmp:
+            base, output = Path(tmp) / 'base', Path(tmp) / 'out'
+            base.mkdir()
+            outputs = {}
+            for filename, text in files.items():
+                text = frame_end.instrument_source(text, tool.ELF_SHA256)
+                (base / filename).write_text(text)
+                outputs[filename] = hashlib.sha256(text.encode()).hexdigest()
+            record = {'target': tool.TARGET, 'lifter_role': tool.LIFTER_ROLE, 'sdk_revision': tool.LIFTER_REVISION,
+                      'elf_sha256': tool.ELF_SHA256, 'status': 'complete', 'exit_code': 0, 'audit_exit': 0,
+                      'outputs': outputs, frame_end.KEY: frame_end.review_record(tool.ELF_SHA256)}
+            (base / 'provenance.json').write_text(json.dumps(record))
+            with mock.patch('builtins.print') as printed:
+                tool.print_pins(base, ['main-submission', 'cohort'])
+            self.assertEqual(json.loads(printed.call_args.args[0])['cohort']['functions'][name], pins[name])
+            prepared = tool.prepare(base, output, ['configuration', 'update-loop', 'cohort', 'main-submission'])
+            self.assertEqual(prepared[frame_end.KEY], record[frame_end.KEY])
+            self.assertEqual(prepared[tool.KEY]['base_hooks'], [])
+            self.assertEqual(validate_lift(output, tool.ELF_SHA256, tool.TARGET), prepared)
+            unit = (output / pins[name]['file']).read_text()
+            self.assertEqual([unit.count(line) for line in (frame_end.DECLARATION, frame_end.BEFORE, frame_end.AFTER)],
+                             [1, 1, 1])
 
     def test_lift_validation_accepts_this_record_and_still_refuses_v1_hooks(self):
         from tools.provenance import validate_v212_lift_extensions
