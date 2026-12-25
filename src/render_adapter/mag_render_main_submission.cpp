@@ -904,16 +904,12 @@ uint64_t prepare_packet(ppu_context* ctx, uint64_t vm, uint64_t source, uint32_t
     input.user_block = user;
     input.marker_base = low_word(ctx->gpr[25]);
     input.pass = low_word(ctx->gpr[19]);
-    // Set only when this update's Main sort tickets are confirmed complete; else the window
-    // copies and checks the cohort, then declines at SortUnconfirmed.
+    // Without confirmed tickets the window declines before reading the cohort.
     input.flags = confirm_sorts(ctx) == SortOutcome::Confirmed ? MAG_RENDER_V212_MAIN_SORT_COMPLETE : 0;
     input.vm = vm;
     input.invocation = source;
     input.ppu_owner = ctx->thread_id;
-    {
-        std::lock_guard lock(mutex);
-        input.pass_occurrence = stats.arms ? stats.arms : 1;
-    }
+    input.pass_occurrence = arm.occurrence;
     input.execution_update = 0;
     input.publication = source;
     // The predicted inherited state: the boundary the last arrival read.

@@ -490,6 +490,9 @@ int main(int argc, char** argv) {
             { ctx.lr = 0x1b7d74; MagRenderMainSubmissionArm inner(&ctx); }
             CHECK(mag_render_main_submission_stats().arms == 8);
             submit();
+#ifdef PACKET
+            CHECK(last_main.pass_occurrence == 7 && last_main.pass_occurrence == captures.back());
+#endif
         }
         CHECK(mag_render_main_submission_stats().not_armed == 2);
     } else if (scenario == "capture-hand-off") {
