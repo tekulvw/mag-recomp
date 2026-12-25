@@ -42,6 +42,7 @@ for the measured benefit and its limits.
 | `MAG_NATIVE_EDGEGEOM_TRACE=N` | Prints the first N job-manager service calls: slot, entry, arguments, context state before the call (status, interrupt enable, interrupt save and frame, pending transfer, host depth, policy mode, image, stack) and the result after it. Diagnostic only. |
 | `MAG_NATIVE_EDGEGEOM_FORCE_REFUSE=1` | Diagnostic: refuses every invocation at the latest refusal point (buffers acquired, ring line reserved; an invocation that draws nothing reserves none and is refused before its hole is written), reason `forced`, so the fallback to the lifted job can be exercised in game. |
 | `MAG_NATIVE_EDGEGEOM_FORCE_REFUSE=wind:N` | Diagnostic for depth equality. Refuse every Nth drawable group-3 wind invocation that reaches placement, across all workers and passes. N is a positive decimal unsigned integer. Other settings besides this and `1` leave forcing off. |
+| `MAG_NATIVE_EDGEGEOM_RING_POLICY=watch` | Choose how to wait at process start. `watch` (default, also for unknown values) wakes on label writes. `legacy` uses the earlier yields and sleeps. `poll` continuously retries on the same worker and can consume a core per waiter. |
 | `MAG_NATIVE_EDGEGEOM_RING_WAIT=0` | Restore immediate refusal after one blocked refresh. The optional `SPU_LOCKSTEP` diagnostic always uses this policy. |
 | `MAG_NATIVE_EDGEGEOM_RING_WAIT=50ms` | Compare with a bounded wait. Use a positive decimal integer in milliseconds (bare or suffixed `ms`) or seconds (suffix `s`). Examples include `300`, `50ms` and `2s`. Unset, invalid or overflowing values select unlimited waiting. Only the literal `0` disables waiting. |
 | `MAG_NATIVE_EDGEGEOM_STATS=1` | Every 5 seconds and at exit, prints cumulative invocation counts, mean native time, counts by kind and reason, and [wait histograms](#waiting-for-ring-space). Logs refusals and recoveries over 34 ms with timing, kind, group, addresses and observed label movement. |
@@ -172,11 +173,31 @@ and every affected job increments `spare_nonempty`. An eligible job still waits
 on its own ring as a deliberate diagnostic policy. A configured spare would
 invalidate the assumption that this wait always matches the original.
 
-Yield four times, then request 50 µs sleeps up to 1 ms elapsed, 250 µs up to
-50 ms and 1 ms thereafter. Clip requests to any selected comparison deadline.
-Windows uses a high-resolution timer per worker with a finite wait and a
-`Sleep(1)` fallback. Linux and macOS use `sleep_for`. A wake permits a fresh
-reservation and placement check. Repeated label samples alternate between
+**Wake policy.** Both pins publish graphics labels with `vm_write32` in
+`libs/video/cellGcmSys.c`. The inline store in `runtime/ppu/ppu_memory.h`
+notifies watches on marked lines. The ring reservation covers a different
+address. Use `spu_coh_watch_add` on the label's 128-byte line without changing
+the guest reservation or event mask. The SDK keeps the line marked for future
+coherent stores, even after the last watch leaves.
+
+Recheck immediately after registration or a change of line. Latch writes
+between that check and parking. No lock is held while asleep. A notification
+can come from an adjacent label, so always reserve and recompute placement.
+A 1 ms timeout covers missed notifications and keeps the safety checks running.
+After eight retries in a 100 µs burst, remove the watch and request one 50 µs
+sleep before retrying. Host stop signals parked workers. Watch removal under
+the SDK lock synchronizes with callbacks before the job releases its storage.
+
+`legacy` yields four times, then requests 50 µs sleeps up to 1 ms elapsed,
+250 µs up to 50 ms and 1 ms thereafter. This also paces sustained reservation
+losses under `watch`. For these sleeps Windows uses a high-resolution timer
+per worker with a finite wait and a `Sleep(1)` fallback. Linux and macOS use
+`sleep_for`. The diagnostic `poll` skips all pauses. All three retain the
+same placement checks, stop handling and warning cadence. Comparison deadlines
+clip all requested intervals. Set `MAG_NATIVE_EDGEGEOM_RING_WAIT=50ms` **and**
+`MAG_NATIVE_EDGEGEOM_RING_POLICY=legacy` to reproduce the previous pacing and cap.
+
+Repeated label samples alternate between
 two private stack slots. Both pins' `runtime/spu/spu_dma.h` can halt an SPU
 after 256 identical ordinary transfer pairs (guest and local addresses) and
 30 seconds. Atomic reservations do not reset that check. Alternating prevents
@@ -240,6 +261,11 @@ successful spare claims and empty draws caused by a spare miss.
 **Measuring the wait.** With stats enabled, `ring_recovered` and `ring_refused`
 count only jobs that entered backoff. For each kind and outcome, `max_us` measures
 the longest wait through the placement decision, including scheduling and retries.
+`total_us` sums elapsed time across those jobs, truncated once after summing.
+`probes` counts placement attempts after entering a wait, including the
+successful retry and any lost reservations. It excludes the initial miss.
+`probes_per_wait` is the mean for that kind and outcome. Use differences
+of successive totals and counts to compare equal windows.
 `over_34ms` counts waits strictly longer than 34 ms. The eight histogram bins
 start at **0, 100, 1000, 4000, 8000, 16000, 34000, 50000** µs inclusive.
 The last bin is open-ended. The event cap leaves the totals unchanged.
@@ -441,6 +467,45 @@ Linux, macOS and Windows.
   - data before hole, with each hole line's first word last, for holes of any size;
   - another invocation running inside *finish*;
   - an inert seam when the switch is unset.
+
+### Synthetic ring latency
+
+Run `MAG_TEST_SDK=local/ps3recomp-runtime-v212 nice -n 15 python3 tests/bench_edgegeom_ring.py`
+on Linux or macOS. On Windows set `MAG_TEST_SDK` and run
+`python tests/bench_edgegeom_ring.py` from a terminal. The headless benchmark
+first times 2,000 calls each to the shim's 20, 50 and 250 µs sleep requests.
+On Windows it makes the engine's timer resolution requests and reports their
+status and the number of `Sleep(1)` fallbacks. Use the measured p50 and p99
+for that machine. The timer request alone cannot establish wake latency.
+
+Four workers alternate straight and wrapped placements.
+The shim uses the pinned SDK's coherence implementation with synthetic MFC
+and a consumer with uneven 20–2600 µs gaps. Each worker sees roughly four
+gaps per wait. Before wake and scheduling delays, their rolling sums fall
+below 1 ms (22%), in 1–4 ms (44%) or in 4–8 ms (34%). The Linux Escalation
+wait histogram was about 20%, 45%, 33% with another 2% in 8–16 ms. Actual
+release times and dependencies are unknown. See the measured `bins` on
+stderr. `chain` gates each new
+release on the preceding job finishing. `independent` allows overlap.
+Measure from each actual release to the conditional store. `fallback`
+times the real immediate refusal followed by a synthetic busy poll ending
+at observation. It omits the original job's other work. The consumer
+uses busy intervals to avoid timer coalescing. CPU is summed
+worker CPU time divided by wall time. These rates depend on host scheduling.
+
+The benchmark alone also compares `spin` (32 µs of paused polling before
+legacy backoff) and `short` (fixed 20 µs sleeps). On Linux the benchmark
+sets and verifies 50,000 ns timer slack on each worker, matching the lab.
+It repeats `legacy`, `short` and `watch` at 1 ns, changing only worker slack.
+Compare the two `legacy` rows to isolate slack, then compare policies at
+equal slack. The consumer keeps its inherited settings. Other hosts run
+once per policy with native timers. No timer slack changes apply in play.
+
+Sleep duration includes timer slack and scheduling. A release partway
+through a sleep pays only the remaining delay. Label notification can
+interrupt the ordinary `watch` timeout, while the occasional noise-control
+sleep still depends on timer precision. Use the measured release-to-placement
+latency and chained throughput to assess the effect.
 
 ### Culling
 

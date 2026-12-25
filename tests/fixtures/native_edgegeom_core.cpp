@@ -153,6 +153,22 @@ static void ring_wait_policy() {
     CHECK(previous.next_pause(49'990'000, ns, RingWait::previous_ns) && ns == 10000);
     CHECK(!previous.next_pause(50'000'000, ns, RingWait::previous_ns));
 
+    CHECK(ring_policy("") == RingPolicy::watch && ring_policy("watch") == RingPolicy::watch);
+    CHECK(ring_policy("poll ") == RingPolicy::watch && ring_policy("legacy") == RingPolicy::legacy);
+    CHECK(ring_policy("poll") == RingPolicy::poll);
+    RingWait watched;
+    CHECK(watched.next_pause(0, ns, RingWait::unlimited, RingPolicy::watch) && ns == 1'000'000);
+    for (unsigned i = 0; i < 8; ++i) CHECK(!watched.noisy(i * 1000));
+    CHECK(watched.noisy(8000));
+    for (unsigned i = 0; i < 10; ++i) CHECK(!watched.noisy(i * 100'000 + 9000));
+    CHECK(watched.next_pause(49'990'000, ns, RingWait::previous_ns, RingPolicy::watch) && ns == 10000);
+    CHECK(!watched.next_pause(50'000'000, ns, RingWait::previous_ns, RingPolicy::watch));
+    RingWait poll;
+    CHECK(poll.next_pause(10, ns, RingWait::unlimited, RingPolicy::poll) && !ns);
+    poll.probes = 100000;
+    CHECK(poll.next_pause(60'000'000'000, ns, RingWait::unlimited, RingPolicy::poll) && !ns);
+    CHECK(poll.warning_due(60'000'000'000) && !poll.warning_due(60'000'000'001));
+
     LabelProgress cursor;
     cursor.observe(1, 10);
     CHECK(!std::strcmp(cursor.result(), "unknown"));
@@ -166,14 +182,15 @@ static void ring_wait_policy() {
 
     RingWaitTimes times;
     for (unsigned edge : {100, 1000, 4000, 8000, 16000, 34000, 50000}) {
-        times.add((edge - 1) * 1000);
-        times.add(edge * 1000);
+        times.add((edge - 1) * 1000, 1);
+        times.add(edge * 1000, 2);
     }
-    times.add(72'000'000);
-    times.add(0);
+    times.add(72'000'000, 3);
+    times.add(0, 0);
     CHECK(times.max_us == 72000 && times.over_34ms == 3);
     for (const auto& bin : times.bins) CHECK(bin == 2);
-    times.add(34'000'001);
+    times.add(34'000'001, 4);
+    CHECK(times.probes == 28 && times.total_ns == 332'193'001);
     CHECK(times.over_34ms == 4);
 }
 

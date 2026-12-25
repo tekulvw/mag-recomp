@@ -57,6 +57,20 @@ class NativeEdgeGeomCore(unittest.TestCase):
             self.assertIn('PASS native edgegeom wind vectors (64 cases)', run.stdout)
 
 
+def build_shim(binary, sdk, defines):
+    # Use the actual watch list and its removal barriers with synthetic MFC traffic.
+    coh = binary.with_suffix('.o')
+    subprocess.run([compiler(), '-x', 'c', '-std=gnu11', '-O2', '-I' + str(sdk / 'include'),
+                    '-I' + str(sdk), '-I' + str(sdk / 'runtime'), '-c',
+                    str(sdk / 'runtime/spu/spu_coherency.c'), '-o', str(coh)], check=True)
+    stub = [] if (sdk / 'runtime/spu/spurs_native_pm.h').is_file() else [FIXTURES / 'native_pm_stub']
+    libs = ['-lwinmm'] if sys.platform == 'win32' and 'MAG_EDGEGEOM_BENCH=1' in defines else []
+    build(binary, [ROOT / 'src/mag_extension.cpp', SOURCES / 'edgegeom_core.cpp', SOURCES / 'edgegeom_runtime.cpp',
+                   FIXTURES / 'native_edgegeom_shim.cpp', coh, *libs],
+          [ROOT / 'src', SOURCES, FIXTURES, *stub, sdk / 'runtime/spu', sdk / 'runtime', sdk],
+          (*defines, 'MAG_EDGEGEOM_TEST_CLOCK=1'))
+
+
 @unittest.skipUnless(compiler() and runtime_checkout(), 'clang++ and a ps3recomp runtime checkout required')
 class NativeEdgeGeomShim(unittest.TestCase):
     def test_integration_contract(self):
@@ -71,13 +85,10 @@ class NativeEdgeGeomShim(unittest.TestCase):
         sdk = runtime_checkout()
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / ('shim.exe' if sys.platform == 'win32' else 'shim')
-            # the runtime's native policy-module header, or the stand-in when the SDK predates it
-            stub = [] if (sdk / 'runtime/spu/spurs_native_pm.h').is_file() else [FIXTURES / 'native_pm_stub']
-            build(binary, [ROOT / 'src/mag_extension.cpp', SOURCES / 'edgegeom_core.cpp', SOURCES / 'edgegeom_runtime.cpp',
-                           FIXTURES / 'native_edgegeom_shim.cpp'],
-                  [ROOT / 'src', SOURCES, FIXTURES, *stub, sdk / 'runtime/spu', sdk / 'runtime', sdk], (*defines, 'MAG_EDGEGEOM_TEST_CLOCK=1'))
+            build_shim(binary, sdk, defines)
             env = {k: v for k, v in os.environ.items()
                    if not k.startswith('MAG_NATIVE_EDGEGEOM') and k not in ('PS3RECOMP_SPURS_NATIVE_PM', 'SPU_LOCKSTEP', 'MAG_PLAYER_OVERLAY_ROOT')}
+            env['PS3RECOMP_COH_VERSIONS'] = '1' if defines else '0'
             off = subprocess.run([str(binary), 'disabled'], capture_output=True, text=True, env=env)
             self.assertEqual(off.returncode, 0, off.stdout + off.stderr)
             self.assertIn('PASS native edgegeom shim disabled', off.stdout)
@@ -112,6 +123,18 @@ class NativeEdgeGeomShim(unittest.TestCase):
                                         env=dict(env, MAG_NATIVE_EDGEGEOM='1', MAG_NATIVE_EDGEGEOM_FORCE_REFUSE=setting))
                 self.assertEqual(sample.returncode, 0, setting + sample.stdout + sample.stderr)
             stats = dict(env, MAG_NATIVE_EDGEGEOM='1', MAG_NATIVE_EDGEGEOM_STATS='1')
+            for mode in (None, 'watch', 'legacy', 'poll', 'invalid'):
+                options = dict(stats, MAG_NATIVE_EDGEGEOM_RING_WAIT='1ms')
+                if mode:
+                    options['MAG_NATIVE_EDGEGEOM_RING_POLICY'] = mode
+                policy = subprocess.run([str(binary), 'clock', 'policy'], capture_output=True, text=True,
+                                        env=options, timeout=5)
+                self.assertEqual(policy.returncode, 0, policy.stdout + policy.stderr)
+                # Immediate retries on registration and retargeting. One
+                # coalesced wake, a timeout, a stale write, then a new wake.
+                parks = [] if mode in ('legacy', 'poll') else ['0', '800000', '600000', '0']
+                self.assertEqual(re.findall(r'park_ns=(\d+)', policy.stdout), parks)
+                self.assertIn('total_us=600 probes=6 probes_per_wait=6.00', policy.stderr)
             stalls = subprocess.run([str(binary), 'stalls'], capture_output=True, text=True, timeout=8, env=stats)
             self.assertEqual(stalls.returncode, 0, stalls.stdout + stalls.stderr)
             for delay in (60, 200, 1000):
@@ -143,6 +166,7 @@ class NativeEdgeGeomShim(unittest.TestCase):
                 if options == stats:
                     self.assertIn('losses_64=1 waits_over_2s=2 wait_warnings=5', long.stderr)
                     self.assertIn('invocations=5 handled=5 refused=0', long.stderr)
+                    self.assertIn('total_us=33001000 probes=33001 probes_per_wait=33001.00', long.stderr)
             # A blocked walker can leave the label still even as the worker keeps probing.
             # Pause after 29 s, resume at t=90. Only the next second counts toward the stop.
             notice = Path(tmp) / 'game-notice.txt'

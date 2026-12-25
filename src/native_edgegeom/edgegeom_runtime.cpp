@@ -20,6 +20,7 @@
 #include "mag_session_monitor.h"
 #include "player_sign_in_refusal.h"
 #include "spu_context.h"
+#include "spu_coherency.h"
 /* spu_lifted_lookup: the dispatcher's own resolver. For a resident verified streamed region it
  * compares the region's code once per load and returns NULL while it does not match. */
 #include "spu_interp.h"
@@ -36,9 +37,13 @@
 #include <atomic>
 #include <charconv>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <optional>
+#include <stop_token>
 #include <thread>
 
 /* The runtime's channel interface (runtime/spu/spu_channels.c), declared as the interpreter does. */
@@ -62,6 +67,11 @@ u128 spu_rdch(spu_context* ctx, uint32_t channel);
 
 #ifdef MAG_EDGEGEOM_TEST_CLOCK
 extern thread_local uint64_t mag_edgegeom_test_ns;
+extern void mag_edgegeom_test_park(uint64_t ns, bool pending);
+#endif
+
+#ifdef MAG_EDGEGEOM_BENCH
+extern bool mag_edgegeom_bench_pause(uint64_t elapsed_ns);
 #endif
 
 namespace {
@@ -110,6 +120,11 @@ const uint64_t ring_budget_ns = []() -> uint64_t {
     const char* lockstep = std::getenv("SPU_LOCKSTEP");
     if (lockstep && *lockstep && *lockstep != '0') return 0;
     return e ? RingWait::budget(e) : RingWait::unlimited;
+}();
+
+const RingPolicy policy = [] {
+    const char* e = std::getenv("MAG_NATIVE_EDGEGEOM_RING_POLICY");
+    return ring_policy(e ? e : "");
 }();
 
 const unsigned ring_log_limit = [] {
@@ -163,11 +178,15 @@ void report_wait(Kind kind, const char* outcome, const RingWaitTimes& times) {
     if (!count) return;
     std::fprintf(stderr, "[native-edgegeom]   kind=%s ring_%s=%llu\n", kind_name(kind), outcome,
                  (unsigned long long)count);
+    const auto probes = times.probes.load(std::memory_order_relaxed);
     static_assert(RingWaitTimes::bin_count == 8);
-    std::fprintf(stderr, "[native-edgegeom]   kind=%s ring_wait=%s max_us=%llu bins=%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu over_34ms=%llu\n",
+    std::fprintf(stderr, "[native-edgegeom]   kind=%s ring_wait=%s max_us=%llu bins=%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu over_34ms=%llu "
+                 "total_us=%llu probes=%llu probes_per_wait=%.2f\n",
                  kind_name(kind), outcome, (unsigned long long)times.max_us.load(std::memory_order_relaxed),
                  bins[0], bins[1], bins[2], bins[3], bins[4], bins[5], bins[6], bins[7],
-                 (unsigned long long)times.over_34ms.load(std::memory_order_relaxed));
+                 (unsigned long long)times.over_34ms.load(std::memory_order_relaxed),
+                 (unsigned long long)(times.total_ns.load(std::memory_order_relaxed) / 1000),
+                 (unsigned long long)probes, double(probes) / double(count));
 }
 
 void report(const char* when) {
@@ -238,14 +257,90 @@ uint64_t clock_ns() {
         std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
+/* One private signal per blocked job. The SDK invokes wake inside coherence
+ * and synchronizes removal with any callback in flight. Never enter the SDK
+ * with the signal mutex held. wait_for releases it while parked. */
+std::stop_source& ring_stop() {
+    static std::stop_source source;
+    return source;
+}
+
+struct LabelWatch {
+    spu_coh_watch watch{};
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool pending = false;
+
+    static void wake(void* opaque) {
+        auto& w = *static_cast<LabelWatch*>(opaque);
+        std::lock_guard lock(w.mutex);
+        if (!w.pending) {
+            w.pending = true;
+            w.cv.notify_one();
+        }
+    }
+    explicit LabelWatch(uint32_t label) {
+        spu_lockline_lock();
+        spu_coh_watch_add(&watch, label, wake, this);
+        spu_lockline_unlock();
+    }
+    ~LabelWatch() {
+        spu_lockline_lock();
+        spu_coh_watch_remove(&watch);
+        spu_lockline_unlock();
+    }
+    void park(uint64_t ns) {
+        std::stop_callback cancel(ring_stop().get_token(), [this] { wake(this); });
+        std::unique_lock lock(mutex);
+#ifdef MAG_EDGEGEOM_TEST_CLOCK
+        if (mag_edgegeom_test_ns) mag_edgegeom_test_park(ns, pending);
+        else
+#endif
+            cv.wait_for(lock, std::chrono::nanoseconds(ns), [this] { return pending; });
+        pending = false;
+    }
+};
+
+struct JobWait : RingWait {
+    std::optional<LabelWatch> label_watch;
+};
+
+/* False identifies the Windows Sleep(1) fallback for timer calibration. */
+bool ring_sleep(uint64_t ns) {
+#ifdef _WIN32
+    /* As in the runtime's audio pacing, use a relative high-resolution timer.
+     * Each worker needs its own one-shot so peers cannot reset its wakeup. */
+    constexpr DWORD high_resolution = 0x00000002;  /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */
+    struct Timer {
+        HANDLE handle = CreateWaitableTimerExW(nullptr, nullptr, high_resolution, TIMER_MODIFY_STATE | SYNCHRONIZE);
+        ~Timer() { if (handle) CloseHandle(handle); }
+    };
+    static thread_local Timer timer;
+    LARGE_INTEGER due;
+    due.QuadPart = -static_cast<LONGLONG>((ns + 99) / 100);
+    if (timer.handle && SetWaitableTimer(timer.handle, &due, 0, nullptr, nullptr, FALSE)) {
+        /* A timeout also returns to the probe. Never wait indefinitely on a timer. */
+        const DWORD result = WaitForSingleObject(timer.handle, 1);
+        if (result == WAIT_OBJECT_0 || result == WAIT_TIMEOUT) return true;
+    }
+    Sleep(1);
+    return false;
+#else
+    std::this_thread::sleep_for(std::chrono::nanoseconds(ns));
+    return true;
+#endif
+}
+
 /* Called only after a blocked probe or sustained reservation contention.
  * Warnings must work even without stats and after the ordinary log cap. */
-bool retry_ring(RingWait& wait, Kind kind, const Inputs& in, uint32_t line, const LabelProgress& progress,
+bool retry_ring(JobWait& wait, Kind kind, const Inputs& in, uint32_t line, const LabelProgress& progress,
                 bool full) {
     if (!ring_budget_ns || stopping()) return false;
     uint64_t ns;
     const uint64_t now = clock_ns();
-    if (!wait.next_pause(now, ns, ring_budget_ns)) return false;
+    // A failed conditional store need not involve a consumer label.
+    const auto mode = !full && policy == RingPolicy::watch ? RingPolicy::legacy : policy;
+    if (!wait.next_pause(now, ns, ring_budget_ns, mode)) return false;
     if (full && ring_budget_ns == RingWait::unlimited &&
         wait.stall.blocked(now, graphics_polls.load(std::memory_order_relaxed), mag_session_loading(),
                            progress.latest_address, progress.latest)) {
@@ -271,6 +366,21 @@ bool retry_ring(RingWait& wait, Kind kind, const Inputs& in, uint32_t line, cons
         wait_warnings.fetch_add(1, std::memory_order_relaxed);
         log_event(kHandled, kind, &in, line, now - wait.start_ns, progress, true);
     }
+#ifdef MAG_EDGEGEOM_BENCH
+    if (mag_edgegeom_bench_pause(now - wait.start_ns)) return true;
+#endif
+    if (mode == RingPolicy::poll) return true;
+    if (mode == RingPolicy::watch && !wait.noisy(now)) {
+        auto& signal = wait.label_watch;
+        if (!signal || signal->watch.line != (progress.latest_address & ~127u)) {
+            signal.emplace(progress.latest_address);
+            return true;  // recheck after arming, even if the store preceded registration
+        }
+        signal->park(ns);
+        return true;
+    }
+    wait.label_watch.reset();
+    if (mode == RingPolicy::watch) ns = std::min<uint64_t>(50'000, ns);
 #ifdef MAG_EDGEGEOM_TEST_CLOCK
     if (mag_edgegeom_test_ns) return true;
 #endif
@@ -278,26 +388,7 @@ bool retry_ring(RingWait& wait, Kind kind, const Inputs& in, uint32_t line, cons
         std::this_thread::yield();
         return true;
     }
-#ifdef _WIN32
-    /* As in the runtime's audio pacing, use a relative high-resolution timer.
-     * Each worker needs its own one-shot so peers cannot reset its wakeup. */
-    constexpr DWORD high_resolution = 0x00000002;  /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */
-    struct Timer {
-        HANDLE handle = CreateWaitableTimerExW(nullptr, nullptr, high_resolution, TIMER_MODIFY_STATE | SYNCHRONIZE);
-        ~Timer() { if (handle) CloseHandle(handle); }
-    };
-    static thread_local Timer timer;
-    LARGE_INTEGER due;
-    due.QuadPart = -static_cast<LONGLONG>((ns + 99) / 100);
-    if (timer.handle && SetWaitableTimer(timer.handle, &due, 0, nullptr, nullptr, FALSE)) {
-        /* A timeout also returns to the probe. Never wait indefinitely on a timer. */
-        const DWORD result = WaitForSingleObject(timer.handle, 1);
-        if (result == WAIT_OBJECT_0 || result == WAIT_TIMEOUT) return true;
-    }
-    Sleep(1);  /* Older Windows or timer failure. The engine requests 1 ms resolution. */
-#else
-    std::this_thread::sleep_for(std::chrono::nanoseconds(ns));
-#endif
+    ring_sleep(ns);
     return true;
 }
 
@@ -313,6 +404,7 @@ void on_frame() {
 void on_stop() {
     Stop expected = Stop::running;
     if (!stop.compare_exchange_strong(expected, Stop::host)) return;
+    if (policy == RingPolicy::watch) ring_stop().request_stop();
     if (stats) report("exit");
 }
 
@@ -516,7 +608,7 @@ bool run(spu_context* c) {
         /* Section 6: reserve the ring line, place the request, write it back conditionally. */
         const uint32_t spu = ls32(c, context + kCtxSpu);
         line = p.ring_table + 0x80u * (spu + 1u);
-        RingWait wait;
+        JobWait wait;
         uint64_t losses = 0;
         bool inspected = false;
         unsigned sample = 0;
@@ -532,6 +624,7 @@ bool run(spu_context* c) {
                 reason = kRingStopped;
                 break;
             }
+            if (wait.started()) ++wait.probes;
             RingRecord ring = reserve(line);
             uint32_t consumed = 0;
             Allocation a = allocate(ring, p.request, nullptr, &X, &consumed);
@@ -616,7 +709,7 @@ bool run(spu_context* c) {
         if (stats && wait.started()) {
             wait_ns = clock_ns() - wait.start_ns;
             auto& times = reason == kHandled ? ring_recovered[kind] : ring_refused[kind];
-            times.add(wait_ns);
+            times.add(wait_ns, wait.probes);
         }
     }
     /* Diagnostic: an invocation that draws nothing reserves no ring line, so it is forced to
@@ -725,3 +818,7 @@ struct Register {
 } registration;
 
 }  // namespace
+
+#ifdef MAG_EDGEGEOM_BENCH
+bool mag_edgegeom_bench_sleep(uint64_t ns) { return ring_sleep(ns); }
+#endif
