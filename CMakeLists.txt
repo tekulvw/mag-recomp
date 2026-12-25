@@ -606,6 +606,12 @@ endif()
 # job manager. Inert unless MAG_JOB_IO_DIR and MAG_JOB_IO_MODULES are both set
 # (docs/render-frontend/behavior/material-flush-job-v212.md, "Capture").
 if(MAG_IMAGE STREQUAL "mage_g" AND MAG_RETAIL_V212)
+    # The pass diagnostics API exists only in the separate lab SDK patch.
+    if(EXISTS "${PS3RECOMP_DIR}/libs/video/rsx_pass_cost.h")
+        target_sources(${PROJECT_NAME} PRIVATE src/mag_world_cost.cpp)
+        set_source_files_properties(src/mag_world_cost.cpp PROPERTIES
+            INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu;${PS3RECOMP_DIR}/runtime;${PS3RECOMP_DIR}")
+    endif()
     target_sources(${PROJECT_NAME} PRIVATE src/mag_jobio_wws.cpp)
     set_source_files_properties(src/mag_jobio_wws.cpp PROPERTIES
         INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu;${PS3RECOMP_DIR}/runtime;${PS3RECOMP_DIR}")
