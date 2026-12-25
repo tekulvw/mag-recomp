@@ -96,6 +96,25 @@ function(mag_enable_render_frontend target)
             "${_root}/crates/mag-render/Cargo.toml" "${_root}/crates/mag-render/Cargo.lock")
     endif()
     if(MAG_RENDER_ADAPTER)
+        # Cargo cannot notice changed transitive sources if the outer build
+        # never invokes it. Track the same inputs in the adapter receipt.
+        set(_planner_receipt "")
+        foreach(_part IN ITEMS adapter-scene behavior behavior-glue programs)
+            set(_part_root "${_root}/crates/mag-render-${_part}")
+            file(GLOB_RECURSE _part_sources CONFIGURE_DEPENDS "${_part_root}/src/*.rs")
+            list(APPEND _extra_dependencies ${_part_sources} "${_part_root}/Cargo.toml")
+            list(APPEND _planner_receipt
+                "rust-render-${_part}-sources=${_part_root}/src"
+                "rust-render-${_part}-manifest=${_part_root}/Cargo.toml")
+        endforeach()
+        set(_programs "${_root}/crates/mag-render-programs")
+        file(GLOB_RECURSE _planner_native CONFIGURE_DEPENDS
+            "${_programs}/native/*" "${_root}/shaders/render_frontend/*.wgsl")
+        list(APPEND _extra_dependencies ${_planner_native} "${_programs}/build.rs")
+        list(APPEND _planner_receipt
+            "rust-render-programs-native=${_programs}/native"
+            "rust-render-programs-build=${_programs}/build.rs"
+            "rust-render-adapter-shaders=${_root}/shaders/render_frontend")
         file(GLOB_RECURSE _adapter_sources CONFIGURE_DEPENDS
             "${_root}/crates/mag-render-adapter-core/src/*.rs" "${_build_crate}/src/*.rs")
         list(APPEND _extra_dependencies ${_adapter_sources} "${_root}/crates/mag-render-adapter-core/Cargo.toml"
@@ -152,7 +171,7 @@ function(mag_enable_render_frontend target)
     set(_adapter_receipt "")
     if(MAG_RENDER_ADAPTER)
         mag_render_adapter_apply(${target} "${_root}")
-        set(_adapter_receipt ${MAG_RENDER_ADAPTER_RECEIPT_EXTRA}
+        set(_adapter_receipt ${MAG_RENDER_ADAPTER_RECEIPT_EXTRA} ${_planner_receipt}
             "rust-render-adapter-core-sources=${_root}/crates/mag-render-adapter-core/src"
             "rust-render-adapter-core-manifest=${_root}/crates/mag-render-adapter-core/Cargo.toml"
             "rust-render-adapter-link-sources=${_build_crate}/src"

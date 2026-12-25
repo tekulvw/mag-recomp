@@ -69,6 +69,22 @@ class RenderAdapterBuild(unittest.TestCase):
                        'MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN', 'MAG_RENDER_ADAPTER_MAIN_SUBMISSION_PACKET'):
             self.assertIn(f'{option}:BOOL=OFF', cache)
 
+    @unittest.skipUnless(shutil.which('rustc') and shutil.which('cargo'), 'Rust toolchain required')
+    def test_archive_tracks_the_planner_sources_and_receipts(self):
+        self.record_v212()
+        self.configure('-DMAG_RENDER_ADAPTER=ON', '-DMAG_RETAIL_V212=ON',
+                       '-DMAG_RENDER_FRONTEND_RUST=ON', '-DMAG_RENDER_FRONTEND_NATIVE=ON',
+                       '-DTEST_RENDER_ARCHIVE=ON')
+        build = self.tmp / 'build'
+        receipt = (build / 'archive.txt').read_text()
+        ninja = (build / 'build.ninja').read_text().replace(chr(92), '/')
+        rule = next(line for line in ninja.splitlines() if 'CUSTOM_COMMAND' in line and 'v212_main_window.rs' in line)
+        for part in ('adapter-scene', 'behavior', 'behavior-glue', 'programs'):
+            self.assertIn(f'rust-render-{part}-sources=', receipt)
+            self.assertIn(f'mag-render-{part}/src/lib.rs', rule)
+        for source in ('mag-render-programs/build.rs', 'native/compiler.cpp', 'colour_snapshot.wgsl'):
+            self.assertIn(source, rule)
+
     def test_prepared_lift_adds_bridge_guards_and_receipts(self):
         self.record(stages=['configuration', 'shadow-view'])
         self.configure('-DMAG_RENDER_ADAPTER=ON', '-DMAG_RENDER_ADAPTER_SHADOW_VIEW=ON')
