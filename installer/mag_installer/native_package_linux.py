@@ -143,7 +143,8 @@ static void open_browser(const std::string& url) {
  while(waitpid(pid,nullptr,0)<0&&errno==EINTR){}
 }
 static const char* relink="Link it again in MAG Settings (Account), or run ./MAG --link.";
-// Keeps the phase's single-use ticket file filled while the game runs (player_portal.h).
+// Keeps the phase's ticket file, which each sign-in takes, filled while the game runs (player_portal.h).
+static mag::portal::SessionTicket session_ticket;  // reused for every sign-in of this run, in memory only
 static std::unique_ptr<mag::portal::TicketRefill> ticket_refill;
 // A message window through zenity or kdialog, whichever is there; neither: nothing happens. It closes
 // after five minutes, when MAG ends, and on a signal that stops MAG; once stopping, none opens.
@@ -234,7 +235,7 @@ static int unlink_account(const fs::path& link_file) {
  std::cout<<"MAG is no longer linked on this computer."<<(link.portal.empty()?std::string():" To also remove it from your account, use "+link.portal+"/account.")<<"\n";
  return 0;
 }
-// Before each phase: a fresh ticket from the linked account, or the name sign-in when unlinked.
+// Before each phase: a ticket from the linked account, or the name sign-in when unlinked.
 // The launcher phase also takes the ticket's player name, which the game then saves.
 // The IBus address SDL would find in this session with the player's own HOME, which the game's
 // private HOME hides: SDL's IBus lookup reads IBUS_ADDRESS= from
@@ -260,15 +261,15 @@ static void portal_ticket(std::map<std::string,std::string>& env,const fs::path&
  if(portal.empty()||settings.server_address.empty())return;
  if(!settings.ticket_file.empty()){if(launcher)std::cerr<<"MAG account: the ticket_file setting is used instead of the account link.\n";return;}
  auto transport=mag::portal::make_platform_transport();
- auto result=mag::portal::prepare_launch_ticket(*transport,link_file,ticket,portal,settings.server_address,relink);
+ auto result=mag::portal::prepare_phase_ticket(session_ticket,*transport,link_file,ticket,portal,settings.server_address,relink);
  using State=mag::portal::LaunchTicket::State;
  if(result.state==State::Ready){
   env["MAG_PLAYER_PORTAL_TICKET"]=result.file.string();
-  // Each sign-in (a reconnect, a return to the lobby) takes a fresh ticket from the file, which
-  // this supervisor keeps filled; the device token never enters the game process.
+  // Each sign-in (a reconnect, a return to the lobby) takes the ticket from the file, which this
+  // supervisor fills again; the device token never enters the game process.
   env["PS3RECOMP_NP_TICKET_REFILL"]="1";
   ticket_refill=mag::portal::start_ticket_refill(mag::portal::make_platform_transport,link_file,ticket,portal,settings.server_address,
-                                                 relink,result.expires_at,[](const std::string& line){std::cerr<<"MAG account: "<<line<<"\n";});
+                                                 relink,result.expires_at,[](const std::string& line){std::cerr<<"MAG account: "<<line<<"\n";},&session_ticket);
   if(launcher&&result.player_name!=settings.player_name){
    env["MAG_PLAYER_SET_NAME"]=result.player_name;
    std::cerr<<"MAG account: you play as "<<result.player_name<<", the name on your linked account"
@@ -465,7 +466,7 @@ int main(int argc,char** argv) {
  if(read_file(request,4096)!=expected)fail("Engine handoff request identity mismatch");
  check(engine,MAG_ENGINE_SHA256);check(ee,MAG_ENGINE_ELF_SHA256);check(es,MAG_ENGINE_SELF_SHA256);
  for(auto i=env.begin();i!=env.end();)if(i->first.find("MAG_HANDOFF_")==0||i->first.find("MAG_ENGINE_")==0||i->first=="MAG_PLAYER_SETUP"||i->first=="MAG_PLAYER_SET_SERVER"||i->first=="MAG_PLAYER_SET_NAME"||i->first=="MAG_SKIP_SETUP")i=env.erase(i);else ++i;
- // The engine signs in again (MAS, statistics) and gets its own fresh ticket; it reads the name the
+ // The engine signs in again (MAS, statistics) with the same ticket while it can be reused; it reads the name the
  // launcher saved, so the settings are read again here.
  {std::map<std::string,std::string> none;auto engine_settings=player_settings(settings,none,settings_usable);
   portal_ticket(env,link_file,ticket,engine_settings,false);

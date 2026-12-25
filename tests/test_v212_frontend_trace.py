@@ -97,7 +97,7 @@ void ppu_register_function(uint64_t,void(*)(ppu_context*));
     def test_sign_in_watch_marks_a_refused_ticket_sign_in(self):
         result, marker = self.watch('watch-refused')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(marker, 'UI_Error\n')
+        self.assertEqual(marker, 'UI_Error\n\n0')
         self.assertIn(b'[mag-net] error screen before the ticket sign-in completed', result.stderr)
         self.assertNotIn(b'[mag-frontend]', result.stderr)
 
@@ -105,7 +105,7 @@ void ppu_register_function(uint64_t,void(*)(ppu_context*));
         result, marker = self.watch('watch-unanswered')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(marker, 'UI_Error\nMAG couldn\'t reach the game server. Check your internet connection, or the '
-                                 'server may be down. Then start MAG again.')
+                                 'server may be down. Then start MAG again.\n1')
         self.assertIn(b'the game server never answered', result.stderr)
 
     def test_sign_in_watch_tells_a_lost_connection_apart(self):
