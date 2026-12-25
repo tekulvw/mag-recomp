@@ -19,8 +19,11 @@ export MAG_HUD_MOVIE_SKIP=2 MAG_HUD_MOVIE_ARM="$PWD/runs/hud.arm"
 ```
 
 Start with the file absent. Create it during a warmed match, remove it before
-menus. Without a path the switch includes menus. Unset or zero disables the
-test. N=1 suppresses every requested picture. Reprepare after source edits.
+menus. Skipping requires both a positive interval and an existing regular file
+at `MAG_HUD_MOVIE_ARM`. Without either, all movies draw. Each time the file
+appears the cadence restarts. N=1 suppresses every armed picture with movies.
+Preparation checks one movie definition and one accepted update seam. The
+movie caller dispatches indirectly. Reprepare after source edits.
 Restore RECOMP_DIR to BASE for an uninstrumented build.
 
 The report gives the accepted update number, its skip bit and cumulative

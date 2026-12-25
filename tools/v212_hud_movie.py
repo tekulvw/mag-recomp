@@ -2,7 +2,6 @@
 import argparse
 import json
 from pathlib import Path
-import re
 import shutil
 import tempfile
 
@@ -12,20 +11,13 @@ from tools.render_hooks import common
 from tools.v212_controls_hooks import ELF_SHA256, LIFTER_REVISION, TARGET, sha256_file
 from tools.v212_render_hooks import UPDATE, UpdateLoop
 
-MOVIE, WRAPPER = '008C1C80', '0034CE58'
+MOVIE = '008C1C80'
 KEY = 'v212_hud_movie_lab'
 HELPER = Path(__file__).with_suffix('.cpp')
 GATE = 'extern const unsigned mag_hud_interval; '
 
 
 def instrument(body, name):
-    if name == WRAPPER:
-        # Direct calls and trampolined tail calls both reach the same entry.
-        edges = re.findall(r'\bfunc_008C1C80\(ctx\); DRAIN_TRAMPOLINE\(ctx\);'
-                           r'|\bg_trampoline_fn = [^;\n]*\bfunc_008C1C80; return;', body)
-        if len(edges) != 1:
-            raise ValueError('expected one movie draw from 0034CE58 to 008C1C80')
-        return body
     if name == UPDATE:
         tick = ('        { ' + GATE + 'extern void mag_hud_picture(); '
                 'if (mag_hud_interval) mag_hud_picture(); }\n')
@@ -44,7 +36,9 @@ def prepare(base, output):
     record = validate_lift(base, ELF_SHA256, TARGET)
     if record['sdk_revision'] != LIFTER_REVISION or KEY in record or (base / HELPER.name).exists():
         raise ValueError('expected the pinned 2.12 engine without this experiment')
-    names = (MOVIE, WRAPPER, UPDATE)
+    # The movie is called indirectly. Require unique definitions of the two
+    # functions we instrument, independent of the caller's dispatch.
+    names = (MOVIE, UPDATE)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         stage = Path(tmp) / 'lift'

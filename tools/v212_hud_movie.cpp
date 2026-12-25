@@ -26,7 +26,7 @@ thread_local State state{};
 
 bool armed() {
     static const char* path = std::getenv("MAG_HUD_MOVIE_ARM");
-    if (!path) return true;
+    if (!path || !*path) return false;
     std::error_code error;
     return std::filesystem::is_regular_file(path, error);
 }

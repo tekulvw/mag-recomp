@@ -7,7 +7,6 @@ import tempfile
 import unittest
 
 from tools import v212_hud_movie as hud
-from tools.render_hooks.controls import call
 
 HEADER = """
 #include <cstdint>
@@ -17,9 +16,10 @@ struct ppu_context { uint64_t lr; };
 inline void func_0018D174(ppu_context*) {}
 """
 MOVIE = hud.common.signature(hud.MOVIE) + '\n    std::putchar(\'m\');\n}\n'
-DRAW = call('00012340', hud.MOVIE)
-SOURCE = ('#include "ppu_recomp.h"\n' + MOVIE + hud.common.signature(hud.WRAPPER)
-          + '\n' + DRAW + '\n}\n' + hud.common.signature(hud.UPDATE)
+WRAPPER = (hud.common.signature('0034CE58') + '\n    draw(ctx); DRAIN_TRAMPOLINE(ctx);\n}\n')
+SOURCE = ('#include "ppu_recomp.h"\n' + MOVIE
+          + 'static void (*volatile draw)(ppu_context*) = &func_008C1C80;\n'
+          + WRAPPER + hud.common.signature(hud.UPDATE)
           + '\n' + hud.UpdateLoop.ACCEPTED + '\n}\n')
 DRIVER = r"""
 #include <cassert>
@@ -69,9 +69,9 @@ class HudMovie(unittest.TestCase):
             clean = {k: v for k, v in os.environ.items() if not k.startswith('MAG_HUD_MOVIE_')}
             for n, arm, pattern, totals in [
                     (None, False, '11111111', None), ('0', True, '11111111', None),
-                    ('1', False, '00000000', 'drawn=0 skipped=8'),
-                    ('2', False, '10101010', 'drawn=4 skipped=4'),
-                    ('3', False, '11011011', 'drawn=6 skipped=2'),
+                    ('1', False, '11111111', None), ('2', False, '11111111', None),
+                    ('1', True, '10000100', 'drawn=0 skipped=6'),
+                    ('3', True, '11101111', 'drawn=5 skipped=1'),
                     ('2', True, '11010110', 'drawn=3 skipped=3')]:
                 with self.subTest(n=n, arm=arm):
                     env = clean.copy()
@@ -83,23 +83,27 @@ class HudMovie(unittest.TestCase):
                     self.assertEqual(run.stdout, ''.join('+mm' if x == '1' else '+' for x in pattern))
                     if totals:
                         self.assertIn(totals, run.stderr.splitlines()[-1])
-                        self.assertEqual(len(run.stderr.splitlines()), 6 if arm else 8)
+                        self.assertEqual(len(run.stderr.splitlines()), 6)
                     else:
                         self.assertEqual(run.stderr, '')
 
-    def test_tail_call(self):
-        tail = '        { g_trampoline_fn = (void(*)(void*))func_008C1C80; return; }'
+    def test_only_entry_and_update_are_instrumented(self):
         with tempfile.TemporaryDirectory() as tmp:
             base, out = Path(tmp) / 'base', Path(tmp) / 'out'
-            fixture(base, SOURCE.replace(DRAW, tail))
+            fixture(base)
             hud.prepare(base, out)
-            self.assertIn(tail, (out / 'ppu_recomp_001.cpp').read_text())
+            self.assertIn(WRAPPER, (out / 'ppu_recomp_001.cpp').read_text())
+            record = json.loads((out / 'provenance.json').read_text())
+            self.assertEqual(set(record[hud.KEY]['input_functions']), {hud.MOVIE, hud.UPDATE})
 
     def test_refuse_changed_seams_or_target(self):
-        for code, target in [(SOURCE.replace(DRAW, ''), hud.TARGET),
-                             (SOURCE.replace(DRAW, DRAW * 2), hud.TARGET),
-                             (SOURCE.replace(hud.UpdateLoop.ACCEPTED, ''), hud.TARGET),
-                             (SOURCE + MOVIE, hud.TARGET), (SOURCE, 'retail-v1.0')]:
+        seam = hud.UpdateLoop.ACCEPTED
+        for code, target in [(SOURCE.replace(MOVIE, ''), hud.TARGET),
+                             (SOURCE + MOVIE, hud.TARGET),
+                             (SOURCE.replace(MOVIE, MOVIE.replace('ctx', 'other')), hud.TARGET),
+                             (SOURCE.replace(seam, ''), hud.TARGET),
+                             (SOURCE.replace(seam, seam * 2), hud.TARGET),
+                             (SOURCE, 'retail-v1.0')]:
             with tempfile.TemporaryDirectory() as tmp:
                 base, out = Path(tmp) / 'base', Path(tmp) / 'out'
                 fixture(base, code, target)
