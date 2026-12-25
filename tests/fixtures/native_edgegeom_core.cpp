@@ -2,6 +2,7 @@
  * (docs/render-frontend/behavior/edge-geometry-job.md ET-1..ET-9, and vectors of the codec and
  * deformation specifications it cites). Every input is generated here; no title data. */
 #include "native_edgegeom_cases.h"
+#include "edgegeom_wait.h"
 
 #include <cmath>
 #include <cstdio>
@@ -122,6 +123,34 @@ static void et4_zero_area() {
     Case w = wind_case({at(0, 0, 0), at(0.1f, 0, 0), at(0.2f, 0, 0)}, {0, 1, 2});
     Prepared p;
     CHECK(run(w, p) == kHandled && p.surviving == 0);
+}
+
+static void ring_wait_policy() {
+    /* Fast timers must not run out of probes. A late wake must not restart
+     * the budget, even when the initial clock value was zero. */
+    RingWait wait;
+    uint64_t ns = 1;
+    CHECK(!wait.started());
+    for (unsigned i = 0; i < 4; ++i) CHECK(wait.next_pause(0, ns) && !ns);
+    CHECK(wait.started());
+    for (unsigned i = 0; i < 20; ++i) CHECK(wait.next_pause(i * 50000, ns) && ns == 50000);
+    for (unsigned i = 0; i < 195; ++i) CHECK(wait.next_pause(1000000 + i * 250000, ns) && ns == 250000);
+    CHECK(wait.next_pause(49'990'000, ns) && ns == 10000);
+    CHECK(!wait.next_pause(50'000'000, ns));
+    CHECK(!wait.next_pause(65'000'000, ns));
+    RingWait slow;
+    CHECK(slow.next_pause(500'000'000, ns));
+    CHECK(!slow.next_pause(550'000'000, ns));
+
+    RingWaitTimes times;
+    for (unsigned edge : {100, 1000, 4000, 8000, 16000, 34000, 50000}) {
+        times.add(edge - 1);
+        times.add(edge);
+    }
+    times.add(72000);
+    times.add(0);
+    CHECK(times.max_us == 72000);
+    for (const auto& bin : times.bins) CHECK(bin == 2);
 }
 
 static void et5_ring() {
@@ -447,6 +476,7 @@ static void codecs() {
 
 int main() {
     codecs();
+    ring_wait_policy();
     et1_facing(); et2_frustum(); et3_small_primitive(); near_plane(); et10_behind_camera(); group3_mode8_wind(); ni3_ripple(); et4_zero_area(); et5_ring();
     et6_et7_et8_holes(); et9_instances();
     gz1_placement(); gz3_wind(); ni1_wind(); sk_skinning();

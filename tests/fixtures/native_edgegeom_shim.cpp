@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <latch>
 #include <thread>
 #include <cstdio>
@@ -36,6 +37,8 @@ static thread_local unsigned lose_reservations;
 /* Each worker models its own SPU's disjoint ring, label and command hole.
  * Synchronize the second probes to require both workers to enter the wait. */
 static thread_local unsigned refreshes, free_on_refresh;
+static thread_local bool delayed_label;
+static thread_local std::chrono::steady_clock::time_point release_time;
 static thread_local std::latch* waiting;
 static bool link_check = true;
 static bool nested_in_finish;
@@ -88,6 +91,11 @@ void spu_wrch(spu_context* c, uint32_t ch, u128 v) {
                 CHECK(c->int_enable && size == 4 && !services.empty() && services.back() == "get3");
                 ++refreshes;
                 if (waiting && refreshes == 2) waiting->arrive_and_wait();
+                if (delayed_label) {
+                    const auto now = std::chrono::steady_clock::now();
+                    if (refreshes == 2) release_time = now + std::chrono::milliseconds(12);
+                    if (refreshes >= 2 && now >= release_time) free_on_refresh = refreshes;
+                }
                 if (refreshes == free_on_refresh) guest_put32(ea, 0xCF00F000u);
             }
             for (uint32_t i = 0; i < size; ++i) c->ls[lsa + i] = peek(ea + i);
@@ -240,6 +248,7 @@ static Case triangle_case() {
 static void reset() {
     guest.clear(); transfers.clear(); services.clear();
     refreshes = free_on_refresh = lose_reservations = 0;
+    delayed_label = false;
     waiting = nullptr;
 }
 
@@ -436,8 +445,10 @@ static void refusals_leave_entry_state() {
     ctx = make_context(c);
     std::memcpy(&before, ctx, sizeof before);
     const auto ring_before = guest;
+    const auto start = std::chrono::steady_clock::now();
     CHECK(mag_payload_override(ctx, kJobEntry) == 0);
-    CHECK(refreshes > 1 && refreshes <= 129 && transfers.size() == 2 * refreshes);
+    CHECK(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(50));
+    CHECK(refreshes > 1 && transfers.size() == 2 * refreshes);
     CHECK((services == std::vector<std::string>{"get1", "get3"}));
     CHECK(ctx->int_enable == before.int_enable);
     CHECK(guest == ring_before && !std::memcmp(ctx->gpr, before.gpr, sizeof before.gpr) && ctx->pc == kJobEntry);
@@ -556,6 +567,13 @@ static void wait_cases() {
     delayed_wind();
     two_waiters();
     refusals_leave_entry_state();
+    /* A label blocked past the former 8 ms deadline can still recover. */
+    reset();
+    ring(0xCF000000u, 0xCF010000u, 0xCF010000u, 0xCF000080u, 0xB00005D0u);
+    guest_put32(0xB00005D0u, 0xCF000080u);
+    delayed_label = true;
+    CHECK(mag_payload_override(make_context(wind_triangle()), kJobEntry) == 1);
+    CHECK(refreshes >= 3 && guest32(0x1000018Cu) == 0xCF000080u);
     /* Losing every reservation after waiting is still contention. */
     reset();
     ring(0xCF000000u, 0xCF010000u, 0xCF010000u, 0xCF000080u, 0xB00005D0u);

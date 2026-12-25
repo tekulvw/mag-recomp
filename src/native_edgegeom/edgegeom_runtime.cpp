@@ -5,7 +5,17 @@
  * the runtime's MFC channel interface (spu_wrch/spu_rdch) on tag 31, and every job-manager
  * service is called as the lifted job's own calls are (service()). MAG_NATIVE_EDGEGEOM_STATS=1 adds
  * handled/refused counters per kind and reason, printed every few seconds and at exit. */
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 #include "edgegeom.h"
+#include "edgegeom_wait.h"
 #include "mag_extension.h"
 #include "spu_context.h"
 /* spu_lifted_lookup: the dispatcher's own resolver. For a resident verified streamed region it
@@ -92,16 +102,41 @@ const bool ring_wait = [] {
     return !lockstep || !*lockstep || *lockstep == '0';
 }();
 
+const unsigned ring_log_limit = [] {
+    const char* e = std::getenv("MAG_NATIVE_EDGEGEOM_RING_LOG_LIMIT");
+    if (!e) return 200u;
+    const char* end = e + std::strlen(e);
+    unsigned limit = 0;
+    const auto parsed = std::from_chars(e, end, limit);
+    return parsed.ec == std::errc{} && parsed.ptr == end ? limit : 200u;
+}();
+
 /* Diagnostic counters: [kind][reason]; kind none for refusals decided before the kind. */
 std::atomic<uint64_t> counters[kKindCount][kReasonCount];
 std::atomic<uint64_t> handled_ns{0};
-std::atomic<uint64_t> ring_recovered[kKindCount]{};
+RingWaitTimes ring_recovered[kKindCount], ring_refused[kKindCount];
 std::atomic<int64_t> last_report_ms{0};
 
 void count(Kind kind, Reason reason, uint64_t ns) {
     if (!stats) return;
     counters[kind][reason].fetch_add(1, std::memory_order_relaxed);
     if (reason == kHandled) handled_ns.fetch_add(ns, std::memory_order_relaxed);
+}
+
+void report_wait(Kind kind, const char* outcome, const RingWaitTimes& times) {
+    uint64_t count = 0;
+    unsigned long long bins[RingWaitTimes::bin_count];
+    for (unsigned i = 0; i < RingWaitTimes::bin_count; ++i) {
+        bins[i] = times.bins[i].load(std::memory_order_relaxed);
+        count += bins[i];
+    }
+    if (!count) return;
+    std::fprintf(stderr, "[native-edgegeom]   kind=%s ring_%s=%llu\n", kind_name(kind), outcome,
+                 (unsigned long long)count);
+    static_assert(RingWaitTimes::bin_count == 8);
+    std::fprintf(stderr, "[native-edgegeom]   kind=%s ring_wait=%s max_us=%llu bins=%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
+                 kind_name(kind), outcome, (unsigned long long)times.max_us.load(std::memory_order_relaxed),
+                 bins[0], bins[1], bins[2], bins[3], bins[4], bins[5], bins[6], bins[7]);
 }
 
 void report(const char* when) {
@@ -120,9 +155,8 @@ void report(const char* when) {
                                 (unsigned long long)n);
         }
     for (unsigned k = 0; k < kKindCount; ++k) {
-        const uint64_t recovered = ring_recovered[k].load(std::memory_order_relaxed);
-        if (recovered) std::fprintf(stderr, "[native-edgegeom]   kind=%s ring_recovered=%llu\n",
-                                    kind_name(Kind(k)), (unsigned long long)recovered);
+        report_wait(Kind(k), "recovered", ring_recovered[k]);
+        report_wait(Kind(k), "refused", ring_refused[k]);
     }
     std::fflush(stderr);
 }
@@ -131,7 +165,7 @@ void report(const char* when) {
 void log_ring_refusal(Reason reason, Kind kind, unsigned group) {
     static std::atomic<uint64_t> full{0}, contention{0};
     auto& shown = reason == kRingFull ? full : contention;
-    if (shown.fetch_add(1, std::memory_order_relaxed) >= 200) return;
+    if (shown.fetch_add(1, std::memory_order_relaxed) >= ring_log_limit) return;
     const auto utc_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     std::fprintf(stderr, "[native-edgegeom] utc_ms=%lld refused=%s group=%u kind=%s\n",
@@ -143,23 +177,43 @@ uint64_t clock_ns() {
         std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
-/* Only a failed label refresh starts this invocation's budget. While the FIFO
- * thread can advance the label independently, it may be stuck at a hole that
- * needs this worker. Never wait indefinitely or re-enter the job manager here. */
-struct RingWait {
-    unsigned retries = 0;
-    uint64_t start_ns = 0;
-
-    bool retry() {
-        if (!ring_wait || retries >= 128) return false;
-        const uint64_t now = clock_ns();
-        if (!retries) start_ns = now;
-        if (now - start_ns >= 8'000'000) return false;
-        if (++retries <= 4) std::this_thread::yield();
-        else std::this_thread::sleep_for(std::chrono::microseconds(50));
+/* A sleeping worker may itself be needed to fill a missing FIFO hole. There is
+ * one deadline for all blocked probes, including those after a lost store. */
+bool retry_ring(RingWait& wait) {
+    if (!ring_wait) return false;
+    uint64_t ns;
+    if (!wait.next_pause(clock_ns(), ns)) return false;
+    if (!ns) {
+        std::this_thread::yield();
         return true;
     }
-};
+#ifdef _WIN32
+    /* As in the runtime's audio pacing, use a relative high-resolution timer.
+     * Each worker needs its own one-shot so peers cannot reset its wakeup. */
+    constexpr DWORD high_resolution = 0x00000002;  /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */
+    struct Timer {
+        HANDLE handle = CreateWaitableTimerExW(nullptr, nullptr, high_resolution, TIMER_MODIFY_STATE | SYNCHRONIZE);
+        ~Timer() { if (handle) CloseHandle(handle); }
+    };
+    static thread_local Timer timer;
+    LARGE_INTEGER due;
+    due.QuadPart = -static_cast<LONGLONG>((ns + 99) / 100);
+    if (timer.handle && SetWaitableTimer(timer.handle, &due, 0, nullptr, nullptr, FALSE)) {
+        /* A timeout also returns to the probe. Never wait indefinitely on a timer. */
+        const DWORD result = WaitForSingleObject(timer.handle, 1);
+        if (result == WAIT_OBJECT_0 || result == WAIT_TIMEOUT) return true;
+    }
+    Sleep(1);  /* Older Windows or timer failure. The engine requests 1 ms resolution. */
+#else
+    std::this_thread::sleep_for(std::chrono::nanoseconds(ns));
+#endif
+    return true;
+}
+
+void record_wait(const RingWait& wait, Kind kind, Reason result) {
+    auto& times = result == kHandled ? ring_recovered[kind] : ring_refused[kind];
+    times.add((clock_ns() - wait.start_ns) / 1000);
+}
 
 void on_frame() {
     const int64_t now = int64_t(clock_ns() / 1000000u);
@@ -382,7 +436,7 @@ bool run(spu_context* c) {
             }
             if (a == Allocation::kInvalid) { reason = kInputs; break; }
             if (a == Allocation::kFull) {
-                if (wait.retry()) continue;  /* re-reserve and recompute, even after wrap */
+                if (retry_ring(wait)) continue;  /* re-reserve and recompute, even after wrap */
                 reason = kRingFull;
                 break;
             }
@@ -400,11 +454,11 @@ bool run(spu_context* c) {
                 reason = kRingContention;
                 break;
             }
-            if (stats && wait.retries) ring_recovered[kind].fetch_add(1, std::memory_order_relaxed);
             x_offset = X - ring.start + ring.start_offset;
             label = ring.label;
             break;
         }
+        if (stats && wait.started()) record_wait(wait, kind, reason);
     }
     /* Diagnostic: an invocation that draws nothing reserves no ring line, so it is forced to
      * refuse here, before its hole is written (otherwise about 6% of invocations escaped). */

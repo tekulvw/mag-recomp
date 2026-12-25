@@ -445,9 +445,13 @@ The ring record is updated atomically on its 128-byte line. Its in-use region ru
 5. If a refreshed position still blocks the request, the native path may wait for the
    consumer and retry against a fresh record and label. This is a bounded host policy.
    The original's response to persistent fullness was not observed in these recordings.
-   Use one wait budget per invocation. A failed conditional store invalidates the entire
-   placement and consumes a separate reservation retry. Neither failure publishes any
-   part of the result. On exhaustion, refuse before modifying either buffer or guest memory.
+   Allow up to 50 ms of backoff from the first blocked refresh, on a monotonic clock.
+   A wake permits a fresh placement check. If still blocked at the deadline, refuse.
+   No probe count limits the wait. A failed conditional store invalidates the entire
+   placement without restarting the clock. Refuse separately at 64 such losses.
+   Neither failure publishes any part of the result. On either refusal, both buffers
+   and guest memory remain untouched. The one-refresh policy is available with
+   `MAG_NATIVE_EDGEGEOM_RING_WAIT=0` and applies during SPU lockstep.
 
 The record line is shared with the original job running on the same virtual SPU in other
 invocations. Native and original invocations must therefore follow exactly this protocol, so that
@@ -629,7 +633,12 @@ That reduces its own error, but it does not remove the original's, so the tolera
   Main and Depth must take their positions from the same producer. Admission must therefore be a
   pure function of the invocation's inputs (checks 1–9), and enabling the native path must be a
   per-run setting, never toggled within a frame. Even for equal inputs a ring-allocation
-  refusal can mix producers between passes. Waiting for transient pressure reduces that risk.
+  refusal can mix producers between passes. In the Linux retail 2.12 comparison,
+  forcing alternate drawable group-3 wind jobs onto the original path made leaves
+  flash cyan in 98.6% of filmed pictures. Waiting for transient pressure reduced
+  27 flashes to zero in matched 5.4-minute samples, with some refusals remaining.
+  That experiment used the earlier 8 ms / 128-retry policy. See the
+  [measurements and limits](../../native-edgegeom.md#waiting-for-ring-space).
 - **Wind parity.** With the game's wind values, produced positions match the original to within
   the stated tolerance. A frame that mixes producers for one partition therefore differs only by
   rounding. Even a subpixel difference can break a depth EQUAL test.

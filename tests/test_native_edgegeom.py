@@ -113,7 +113,25 @@ class NativeEdgeGeomShim(unittest.TestCase):
             stats = dict(env, MAG_NATIVE_EDGEGEOM='1', MAG_NATIVE_EDGEGEOM_STATS='1')
             waited = subprocess.run([str(binary), 'wait'], capture_output=True, text=True, timeout=10, env=stats)
             self.assertEqual(waited.returncode, 0, waited.stdout + waited.stderr)
-            self.assertIn('kind=wind ring_recovered=2\n', waited.stderr)
+            self.assertIn('kind=wind ring_recovered=3\n', waited.stderr)
+            # Count only invocations that actually entered the wait. A lost store
+            # after recovery can still lead to refusal, distinct from a timeout.
+            rows = re.findall(r'kind=(\w+) ring_wait=(\w+) max_us=(\d+) bins=([0-9,]+)', waited.stderr)
+            self.assertEqual(len(rows), 4, waited.stderr)
+            expected = {('wind', 'recovered'): 3, ('wind', 'refused'): 1,
+                        ('index_only', 'recovered'): 1, ('index_only', 'refused'): 1}
+            for kind, result, maximum, counts in rows:
+                bins = list(map(int, counts.split(',')))
+                self.assertEqual(len(bins), 8)
+                self.assertEqual(sum(bins), expected.pop((kind, result)))
+                peak = int(maximum)
+                index = sum(peak >= edge for edge in (100, 1000, 4000, 8000, 16000, 34000, 50000))
+                self.assertGreater(bins[index], 0)
+                self.assertFalse(any(bins[index + 1:]))
+                if (kind, result) == ('wind', 'recovered'):
+                    self.assertGreaterEqual(peak, 12000)
+                if (kind, result) == ('index_only', 'refused'):
+                    self.assertGreaterEqual(peak, 50000)
             self.assertIn('kind=index_only ring_recovered=1\n', waited.stderr)
             self.assertIn('refused=ring_full group=1 kind=index_only', waited.stderr)
             self.assertIn('refused=ring_contention group=3 kind=wind', waited.stderr)
@@ -121,11 +139,15 @@ class NativeEdgeGeomShim(unittest.TestCase):
             self.assertIn('kind=index_only inputs=1\n', waited.stderr)
             self.assertIn('kind=none service=1\n', waited.stderr)
             self.assertNotIn('utc_ms=', on.stderr)
-            for option in ({'SPU_LOCKSTEP': '1'}, {'MAG_NATIVE_EDGEGEOM_RING_WAIT': '0'}):
+            for limit, logged_full in ((None, 200), ('0', 0), ('3', 3), ('5000', 201), ('4oops', 200),
+                                       ('-1', 200), ('4294967296', 200)):
+                option = {'SPU_LOCKSTEP': '1'} if limit is None else {
+                    'MAG_NATIVE_EDGEGEOM_RING_WAIT': '0', 'MAG_NATIVE_EDGEGEOM_RING_LOG_LIMIT': limit}
                 evidence = subprocess.run([str(binary), 'ring-evidence'], capture_output=True, text=True,
                                           timeout=10, env=dict(stats, **option))
                 self.assertEqual(evidence.returncode, 0, evidence.stdout + evidence.stderr)
-                for reason, logged, total in [('ring_full', 200, 201), ('ring_contention', 1, 1)]:
+                self.assertNotIn('ring_wait=', evidence.stderr)
+                for reason, logged, total in [('ring_full', logged_full, 201), ('ring_contention', min(1, logged_full), 1)]:
                     pattern = rf'utc_ms=\d{{13}} refused={reason} group=3 kind=wind'
                     self.assertEqual(len(re.findall(pattern, evidence.stderr)), logged)
                     self.assertIn(f'kind=wind {reason}={total}\n', evidence.stderr)
@@ -166,8 +188,8 @@ class NativeEdgeGeomBuild(unittest.TestCase):
         shim = (SOURCES / 'edgegeom_runtime.cpp').read_text()
         self.assertEqual(shim.count('steady_clock::now'), 1)
         body = shim[shim.index('bool run(spu_context* c)'):shim.index('bool payload_override(')]
-        self.assertEqual(body.count('wait.retry()'), 1)
-        self.assertRegex(body, r'if \(a == Allocation::kFull\) \{\s*if \(wait.retry\(\)\)')
+        self.assertEqual(body.count('retry_ring(wait)'), 1)
+        self.assertRegex(body, r'if \(a == Allocation::kFull\) \{\s*if \(retry_ring\(wait\)\)')
         calls = [m.start() for m in re.finditer(r'clock_ns\(\)', body)]
         self.assertTrue(calls)
         for at in calls:
