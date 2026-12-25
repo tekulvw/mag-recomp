@@ -119,6 +119,17 @@ SPU pool busy −29%. Refusal census 0 of 27.7M invocations refused; visual chec
 ([native-edgegeom.md](native-edgegeom.md), "Retail 2.12 A/B"). `MAG_NATIVE_EDGEGEOM=0` restores
 the lifted job on either target.
 
+Native geometry waits for ring space by default on both targets. In the
+[Linux retail 2.12 comparison](native-edgegeom.md#waiting-for-ring-space), two 5.4-minute
+films of the same view showed 27 cyan leaf flashes with immediate fallback and zero
+with the initial 8 ms / 128-retry wait. Wind refusals during filming fell from 992 to 14.
+The revised 50 ms deadline allows a full picture at the measured 29 fps and still needs
+in-game validation. `MAG_NATIVE_EDGEGEOM_RING_WAIT=0` restores fallback after one blocked
+refresh. `SPU_LOCKSTEP` also suppresses waiting to avoid holding its scheduling token.
+`MAG_NATIVE_EDGEGEOM_STATS=1` adds per-kind wait histograms and maxima. Set
+`MAG_NATIVE_EDGEGEOM_RING_LOG_LIMIT=N` to change the 200-line cap per refusal reason
+without changing the totals. These MAG settings are read by the shim.
+
 ### macOS retail 2.12 A/B
 
 Retail 2.12 builds on macOS set `PS3RECOMP_SPU_CHANNEL_INLINE`, `PS3RECOMP_SPU_IB_FAST`,

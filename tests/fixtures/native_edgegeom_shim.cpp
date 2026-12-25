@@ -10,28 +10,45 @@
 #include "spurs_native_pm.h"   /* the runtime's, or tests/fixtures/native_pm_stub's */
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <latch>
+#include <thread>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
 #include <string>
 
-static int failures;
+static std::atomic<int> failures{0};
 #define CHECK(cond)                                                                     \
     do {                                                                                \
         if (!(cond)) { std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #cond); ++failures; } \
     } while (0)
 
 /* ---- stand-in runtime ---------------------------------------------------------------- */
-static std::map<uint32_t, uint8_t> guest;
-struct Transfer { uint32_t cmd, ea, size; };
-static std::vector<Transfer> transfers;
-static std::vector<std::string> services;
-static bool lose_reservation_once;
+static thread_local std::map<uint32_t, uint8_t> guest;
+struct Transfer {
+    uint32_t cmd, ea, size;
+    bool operator==(const Transfer&) const = default;
+};
+static thread_local std::vector<Transfer> transfers;
+static thread_local std::vector<std::string> services;
+static thread_local unsigned lose_reservations;
+/* Each worker models its own SPU's disjoint ring, label and command hole.
+ * Synchronize the second probes to require both workers to enter the wait. */
+static thread_local unsigned refreshes, free_on_refresh;
+static thread_local bool delayed_label;
+static thread_local std::chrono::steady_clock::time_point release_time;
+static thread_local std::latch* waiting;
+/* A single-line command hole gates the FIFO's write to the other SPU's label.
+ * Only the fenced store replacing B's jump-to-self can release A. */
+constexpr uint32_t kHoleB = 0x70000100u, kLabelA = 0xB00005F0u;
+static thread_local std::atomic<bool>* hole_b_published;
 static bool link_check = true;
 static bool nested_in_finish;
 static std::vector<uint8_t> next_inputs;   /* buffer 1 as the job manager loads it for the next job */
 static int nested_handled;
-static uint32_t buffer1_start, buffer1_len, buffer3_start, buffer3_len;
+static thread_local uint32_t buffer1_start, buffer1_len, buffer3_start, buffer3_len;
 constexpr uint32_t kGet = 0x100, kFinish = 0x200, kRelease = 0x300, kContext = 0x1330, kUserdata = 0xC40;
 
 static uint8_t peek(uint32_t ea) { const auto it = guest.find(ea); return it == guest.end() ? 0 : it->second; }
@@ -49,7 +66,7 @@ constexpr uint32_t kOtherEntry = 0x15370, kOtherModuleAddress = 0x013C1880;
 #endif
 static int residency_state = 1;            /* pending */
 static bool code_matches = true;
-static unsigned lookups;
+static thread_local unsigned lookups;
 static void lifted_entry(spu_context*) {}
 
 static uint32_t guest32(uint32_t ea) { uint32_t v = 0; for (int i = 0; i < 4; ++i) v = v << 8 | peek(ea + i); return v; }
@@ -74,10 +91,23 @@ void spu_wrch(spu_context* c, uint32_t ch, u128 v) {
         if (!ok_size || (lsa & 15) != (ea & 15)) { std::printf("FAIL dma shape lsa=%x ea=%x size=%u\n", lsa, ea, size); ++failures; }
         transfers.push_back({x, ea, size});
         if (x == MFC_GET_CMD || x == MFC_GETLLAR_CMD) {
+            if (x == MFC_GET_CMD) {
+                CHECK(c->int_enable && size == 4 && !services.empty() && services.back() == "get3");
+                ++refreshes;
+                if (waiting && refreshes == 2) waiting->arrive_and_wait();
+                if (delayed_label) {
+                    const auto now = std::chrono::steady_clock::now();
+                    if (refreshes == 2) release_time = now + std::chrono::milliseconds(12);
+                    if (refreshes >= 2 && now >= release_time) free_on_refresh = refreshes;
+                }
+                if (hole_b_published && ea == kLabelA) {
+                    if (hole_b_published->load(std::memory_order_acquire)) guest_put32(ea, 0xCF00F000u);
+                } else if (refreshes == free_on_refresh) guest_put32(ea, 0xCF00F000u);
+            }
             for (uint32_t i = 0; i < size; ++i) c->ls[lsa + i] = peek(ea + i);
             if (x == MFC_GETLLAR_CMD) { c->resv_ea = ea; c->resv_valid = 1; c->atomic_stat = 4; }
         } else if (x == MFC_PUTLLC_CMD) {
-            if (lose_reservation_once) { lose_reservation_once = false; c->resv_valid = 0; }
+            if (lose_reservations) { --lose_reservations; c->resv_valid = 0; }
             if (c->resv_valid && c->resv_ea == ea) {
                 for (uint32_t i = 0; i < size; ++i) guest[ea + i] = c->ls[lsa + i];
                 c->atomic_stat = 0;
@@ -85,6 +115,11 @@ void spu_wrch(spu_context* c, uint32_t ch, u128 v) {
             c->resv_valid = 0;
         } else {
             for (uint32_t i = 0; i < size; ++i) guest[ea + i] = c->ls[lsa + i];
+            if (hole_b_published && x == MFC_PUTF_CMD && ea == kHoleB) {
+                CHECK(size == 4 && guest32(kHoleB) == 0x00041710u);
+                CHECK(guest32(kHoleB + 22 * 4) == 0xCF000180u);
+                hole_b_published->store(true, std::memory_order_release);
+            }
         }
         break;
     }
@@ -180,8 +215,8 @@ static int npm_sets;
 extern "C" void spurs_native_pm_set_payload_hook(spurs_native_pm_payload_fn fn) { npm_hook = fn; ++npm_sets; }
 
 /* ---- an invocation in local store ------------------------------------------------------- */
-static spu_context* make_context(const Case& in, bool resident = true) {
-    static spu_context ctx;
+static spu_context* make_context(const Case& in, bool resident = true, unsigned spu = 2) {
+    static thread_local spu_context ctx;
     std::memset(&ctx, 0, sizeof ctx);
     ctx.ls = ctx.ls_store;
     ctx.status = SPU_STATUS_STOPPED;   /* as the runtime's SPURS policy contexts are */
@@ -194,7 +229,7 @@ static spu_context* make_context(const Case& in, bool resident = true) {
     for (auto& w : ctx.gpr[3]._u32) w = kContext;
     if (resident) ctx.resident_code[1] = {0x4000, kCodeSpan, kModuleAddress, 77, residency_state, 0};
     auto put = [&](uint32_t a, uint32_t v) { for (int i = 0; i < 4; ++i) ctx.ls[a + i] = uint8_t(v >> (24 - 8 * i)); };
-    put(kContext + 0x00, 2);                     /* virtual SPU 2 */
+    put(kContext + 0x00, spu);
     put(kContext + 0x20, kUserdata);
     put(kContext + 0x34, kGet); put(kContext + 0x44, kFinish); put(kContext + 0x48, kRelease);
     std::memcpy(ctx.ls + kUserdata, in.userdata.data(), 192);
@@ -208,8 +243,8 @@ static spu_context* make_context(const Case& in, bool resident = true) {
     return &ctx;
 }
 
-static void ring(uint32_t start, uint32_t end, uint32_t top, uint32_t consumed, uint32_t label) {
-    const uint32_t line = 0x10000000u + 0x80u * 3u;             /* R + 0x80·(s + 1), s = 2 */
+static void ring(uint32_t start, uint32_t end, uint32_t top, uint32_t consumed, uint32_t label, unsigned spu = 2) {
+    const uint32_t line = 0x10000000u + 0x80u * (spu + 1);
     guest_put32(line + 0x00, start); guest_put32(line + 0x04, start - 0xC0000000u); guest_put32(line + 0x08, end);
     guest_put32(line + 0x0C, top); guest_put32(line + 0x10, 0); guest_put32(line + 0x14, label);
     guest_put32(line + 0x18, consumed);
@@ -221,7 +256,12 @@ static Case triangle_case() {
     return c;
 }
 
-static void reset() { guest.clear(); transfers.clear(); services.clear(); }
+static void reset() {
+    guest.clear(); transfers.clear(); services.clear();
+    refreshes = free_on_refresh = lose_reservations = 0;
+    delayed_label = false;
+    waiting = nullptr;
+}
 
 static void handled_invocation() {
     reset();
@@ -280,7 +320,7 @@ static void ring_refresh_and_retry() {
     /* T at the end: wrap to S, which the cached U blocks; the label frees it. */
     ring(0xCF000000u, 0xCF010000u, 0xCF00FFC0u, 0xCF000040u, 0xB00005D0u);
     guest_put32(0xB00005D0u, 0xCF00F000u);
-    lose_reservation_once = true;
+    lose_reservations = 1;
     spu_context* ctx = make_context(c);
     CHECK(mag_payload_override(ctx, kJobEntry) == 1);
     const uint32_t line = 0x10000180u;
@@ -376,6 +416,13 @@ static void refusals_leave_entry_state() {
     ctx = make_context(c);
     CHECK(mag_payload_override(ctx, 0x12D28) == 0 && services.empty());
 
+    /* A pending transfer prevents acquisition. The shim must not drain it. */
+    ctx = make_context(c);
+    g_spu_trampoline_fn = lifted_entry;
+    CHECK(mag_payload_override(ctx, kJobEntry) == 0 && services.empty() && transfers.empty());
+    CHECK(g_spu_trampoline_fn == lifted_entry && ctx->pc == kJobEntry && ctx->int_enable);
+    g_spu_trampoline_fn = nullptr;
+
     /* Admission refusal after acquiring the buffers: the entry state is back, nothing written. */
     reset();
     c.userdata[0xA7] = 11; c.slot[19][6] = 0x11;
@@ -389,7 +436,19 @@ static void refusals_leave_entry_state() {
     CHECK(guest == guest_before);
     for (const Transfer& t : transfers) CHECK(t.cmd == MFC_GET_CMD || t.cmd == MFC_GETLLAR_CMD);
 
-    /* Ring full after one refresh: refused before touching the record. */
+    /* A valid draw can still lack staging space. Never start ring allocation. */
+    reset();
+    c = triangle_case();
+    c.hole(40);
+    ctx = make_context(c);
+    buffer3_len = 128;
+    std::memcpy(&before, ctx, sizeof before);
+    CHECK(mag_payload_override(ctx, kJobEntry) == 0 && transfers.empty());
+    CHECK((services == std::vector<std::string>{"get1", "get3"}));
+    CHECK(!std::memcmp(ctx->gpr, before.gpr, sizeof before.gpr));
+    CHECK(!std::memcmp(ctx->ls + buffer1_start, before.ls_store + buffer1_start, buffer1_len + buffer3_len));
+
+    /* A permanently full ring must give up without publishing anything. */
     reset();
     c = triangle_case();
     ring(0xCF000000u, 0xCF010000u, 0xCF00FFC0u, 0xCF000040u, 0xB00005D0u);
@@ -397,7 +456,12 @@ static void refusals_leave_entry_state() {
     ctx = make_context(c);
     std::memcpy(&before, ctx, sizeof before);
     const auto ring_before = guest;
+    const auto start = std::chrono::steady_clock::now();
     CHECK(mag_payload_override(ctx, kJobEntry) == 0);
+    CHECK(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(50));
+    CHECK(refreshes > 1 && transfers.size() == 2 * refreshes);
+    CHECK((services == std::vector<std::string>{"get1", "get3"}));
+    CHECK(ctx->int_enable == before.int_enable);
     CHECK(guest == ring_before && !std::memcmp(ctx->gpr, before.gpr, sizeof before.gpr) && ctx->pc == kJobEntry);
     /* The lifted job that runs next reads its inputs from the buffers: a refusal after the ring
      * reservation must leave every buffer byte as the job manager loaded it (a ring line staged
@@ -439,6 +503,173 @@ static void forced_refusals() {
     forced_refusal(c);
 }
 
+static Case wind_triangle() {
+    return wind_case({at(0, 0, 0), at(0.1f, 0, 0), at(0, 0.1f, 0)}, {0, 1, 2});
+}
+
+static void partial_refusals() {
+    reset();
+    ring(0xCF000000u, 0xCF010000u, 0xCF000100u, 0xCF000000u, 0xB00005D0u);
+    const Case wind = wind_triangle();
+    lose_reservations = 1;
+    CHECK(mag_payload_override(make_context(wind), kJobEntry) == 1 && !lose_reservations);
+    Case indices = triangle_case();
+    indices.userdata[0xA7] = 3;
+    CHECK(mag_payload_override(make_context(indices), kJobEntry) == 1);
+    Case empty = wind;
+    empty.indices({0, 0, 0});
+    CHECK(mag_payload_override(make_context(empty), kJobEntry) == 1);
+    forced_refusal(wind);
+    CHECK(transfers.size() == 1 && transfers[0].cmd == MFC_GETLLAR_CMD);
+    CHECK(mag_payload_override(make_context(wind), kJobEntry) == 1);
+    forced_refusal(wind);
+}
+
+/* Exactly at the end, wrap to the start. A label equal to the proposed new
+ * top still blocks placement. Compare every byte and transfer after recovery
+ * with an immediate placement, including a lost conditional store. */
+static void delayed_wind() {
+    const Case wind = wind_triangle();
+    auto place = [&](unsigned release) {
+        reset();
+        ring(0xCF000000u, 0xCF010000u, 0xCF010000u, 0xCF000080u, 0xB00005D0u);
+        guest_put32(0xB00005D0u, 0xCF000080u);
+        free_on_refresh = release;
+        lose_reservations = 1;
+        CHECK(mag_payload_override(make_context(wind), kJobEntry) == 1);
+        CHECK(refreshes == release + 1 && !lose_reservations);
+        CHECK(guest32(0x1000018Cu) == 0xCF000080u && guest32(0x10000198u) == 0xCF00F000u);
+        CHECK((services == std::vector<std::string>{"get1", "get3", "release3", "finish"}));
+    };
+    place(1);
+    const auto immediate = transfers;
+    const auto expected = guest;
+    place(4);
+    CHECK(guest == expected);
+    CHECK(transfers.size() == immediate.size() + 6);
+    if (transfers.size() < 6) return;
+    for (int i = 0; i < 6; ++i)
+        CHECK(transfers[i].cmd == (i % 2 ? MFC_GET_CMD : MFC_GETLLAR_CMD));
+    CHECK(std::equal(transfers.begin() + 6, transfers.end(), immediate.begin(), immediate.end()));
+}
+
+static void impossible_wrap() {
+    reset();
+    /* Seven wind vertices plus indices round up to 256 bytes. Only 128
+     * bytes remain on either side of the top, even after the ring drains. */
+    std::vector<Vertex> vertices(7, at(0, 0, 0));
+    vertices[1] = at(0.1f, 0, 0);
+    vertices[2] = at(0, 0.1f, 0);
+    const Case c = wind_case(vertices, {0, 1, 2});
+    ring(0xCF000000u, 0xCF000100u, 0xCF000080u, 0xCF000000u, 0xB00005D0u);
+    guest_put32(0xB00005D0u, 0xCF000080u);
+    spu_context* ctx = make_context(c);
+    const auto before = guest;
+    const auto buffers = std::vector<uint8_t>(ctx->ls + buffer1_start, ctx->ls + buffer3_start + buffer3_len);
+    CHECK(mag_payload_override(ctx, kJobEntry) == 0);
+    CHECK(refreshes == 1 && transfers.size() == 2 && guest == before);
+    CHECK(std::equal(buffers.begin(), buffers.end(), ctx->ls + buffer1_start));
+    CHECK((services == std::vector<std::string>{"get1", "get3"}));
+}
+
+enum class Progress { Independent, BehindHole, Stalled };
+
+static void two_waiters(Progress progress) {
+    std::latch both(2);
+    std::atomic<bool> published{false};
+    auto worker = [&](unsigned spu) {
+        reset();
+        const uint32_t label = 0xB00005D0u + 16 * spu;
+        ring(0xCF000000u, 0xCF010000u, 0xCF000100u, 0xCF000180u, label, spu);
+        guest_put32(label, 0xCF000180u);
+        const bool a = spu == 2;
+        Case c = a ? wind_triangle() : triangle_case();
+        const uint32_t hole = a ? 0x70000000u : kHoleB;
+        put32(c.userdata, 0x98, hole);
+        spu_context* ctx = make_context(c, true, spu);
+        const uint32_t line = 0x10000000u + 128 * (spu + 1);
+        const auto before = guest;
+        if (progress != Progress::Independent) hole_b_published = &published;
+        if (progress == Progress::Independent || (!a && progress == Progress::BehindHole))
+            free_on_refresh = 2;
+        waiting = &both;
+        const auto start = std::chrono::steady_clock::now();
+        const int handled = mag_payload_override(ctx, kJobEntry);
+        waiting = nullptr;
+        hole_b_published = nullptr;
+        if (progress == Progress::Stalled) {
+            CHECK(!handled && refreshes >= 2 && guest == before);
+            CHECK(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(50));
+            CHECK((services == std::vector<std::string>{"get1", "get3"}));
+            for (const auto& t : transfers) CHECK(t.cmd == MFC_GETLLAR_CMD || t.cmd == MFC_GET_CMD);
+            return;
+        }
+        CHECK(handled && refreshes >= 2);
+        if (progress == Progress::Independent || !a) CHECK(refreshes == 2);
+        else CHECK(published.load());
+        CHECK(guest32(line + 12) == 0xCF000180u && guest32(line + 24) == 0xCF00F000u);
+        CHECK(guest32(0xCF000100u) == 1 && guest32(hole) == 0x00041710u);
+    };
+    std::thread peer(worker, 3);
+    worker(2);
+    peer.join();
+    CHECK(published.load() == (progress == Progress::BehindHole));
+}
+
+static void wait_cases() {
+    delayed_wind();
+    impossible_wrap();
+    two_waiters(Progress::Independent);
+    two_waiters(Progress::BehindHole);
+    two_waiters(Progress::Stalled);
+    refusals_leave_entry_state();
+    /* A label blocked past the former 8 ms deadline can still recover. */
+    reset();
+    ring(0xCF000000u, 0xCF010000u, 0xCF010000u, 0xCF000080u, 0xB00005D0u);
+    guest_put32(0xB00005D0u, 0xCF000080u);
+    delayed_label = true;
+    CHECK(mag_payload_override(make_context(wind_triangle()), kJobEntry) == 1);
+    CHECK(refreshes >= 3 && guest32(0x1000018Cu) == 0xCF000080u);
+    /* Losing every reservation after waiting is still contention. */
+    reset();
+    ring(0xCF000000u, 0xCF010000u, 0xCF010000u, 0xCF000080u, 0xB00005D0u);
+    guest_put32(0xB00005D0u, 0xCF000080u);
+    free_on_refresh = 2;
+    lose_reservations = 64;
+    CHECK(mag_payload_override(make_context(wind_triangle()), kJobEntry) == 0);
+    CHECK(!lose_reservations && refreshes == 65 && guest32(0x1000018Cu) == 0xCF010000u);
+    /* An impossible request and an invalid label cannot be fixed by waiting. */
+    reset();
+    ring(0xCF000000u, 0xCF000040u, 0xCF000000u, 0xCF000000u, 0xB00005D0u);
+    CHECK(mag_payload_override(make_context(wind_triangle()), kJobEntry) == 0);
+    CHECK(!refreshes && transfers.size() == 1);
+    reset();
+    ring(0xCF000000u, 0xCF010000u, 0xCF010000u, 0xCF000080u, 0);
+    CHECK(mag_payload_override(make_context(wind_triangle()), kJobEntry) == 0);
+    CHECK(!refreshes && transfers.size() == 1);
+    mag_extension()->stop();
+}
+
+static void ring_evidence() {
+    reset();
+    const Case wind = wind_triangle();
+    ring(0xCF000000u, 0xCF010000u, 0xCF010000u, 0xCF000080u, 0xB00005D0u);
+    guest_put32(0xB00005D0u, 0xCF000080u);
+    for (unsigned i = 0; i < 201; ++i)
+        CHECK(mag_payload_override(make_context(wind), kJobEntry) == 0);
+    CHECK(transfers.size() == 201 * 2);  /* one reservation and one refresh apiece */
+    reset();
+    ring(0xCF000000u, 0xCF010000u, 0xCF000100u, 0xCF000000u, 0xB00005D0u);
+    const auto before = guest;
+    lose_reservations = 64;
+    CHECK(mag_payload_override(make_context(wind), kJobEntry) == 0);
+    CHECK(!lose_reservations && transfers.size() == 128 && guest == before);
+    for (const Transfer& t : transfers) CHECK(t.cmd == MFC_GETLLAR_CMD || t.cmd == MFC_PUTLLC_CMD);
+    lose_reservations = 63;
+    CHECK(mag_payload_override(make_context(wind), kJobEntry) == 1 && !lose_reservations);
+    mag_extension()->stop();
+}
+
 /* A native SPURS policy module enters the job from host code: it sets the job's registers, r0 =
  * its job-return address, and offers the entry to its payload hook first. */
 static void native_pm_entry() {
@@ -469,13 +700,31 @@ int main(int argc, char** argv) {
     }
     if (argc > 1 && !std::strcmp(argv[1], "force-refuse")) {
         forced_refusals();
-        if (failures) { std::printf("%d failures\n", failures); return 1; }
+        if (failures) { std::printf("%d failures\n", failures.load()); return 1; }
         std::puts("PASS native edgegeom shim force-refuse");
         return 0;
     }
+    if (argc > 1 && !std::strcmp(argv[1], "partial")) {
+        partial_refusals();
+        return failures ? 1 : 0;
+    }
+    if (argc > 1 && !std::strcmp(argv[1], "no-force")) {
+        reset();
+        ring(0xCF000000u, 0xCF010000u, 0xCF000100u, 0xCF000000u, 0xB00005D0u);
+        for (int i = 0; i < 2; ++i) CHECK(mag_payload_override(make_context(wind_triangle()), kJobEntry) == 1);
+        return failures ? 1 : 0;
+    }
+    if (argc > 1 && !std::strcmp(argv[1], "wait")) {
+        wait_cases();
+        return failures ? 1 : 0;
+    }
+    if (argc > 1 && !std::strcmp(argv[1], "ring-evidence")) {
+        ring_evidence();
+        return failures ? 1 : 0;
+    }
     if (argc > 1 && !std::strcmp(argv[1], "native-pm")) {
         native_pm_entry();
-        if (failures) { std::printf("%d failures\n", failures); return 1; }
+        if (failures) { std::printf("%d failures\n", failures.load()); return 1; }
         std::puts("PASS native edgegeom shim native-pm");
         return 0;
     }
@@ -490,7 +739,7 @@ int main(int argc, char** argv) {
     ring_refresh_and_retry();
     refusals_leave_entry_state();
     nothing_drawn();
-    if (failures) { std::printf("%d failures\n", failures); return 1; }
+    if (failures) { std::printf("%d failures\n", failures.load()); return 1; }
     std::puts("PASS native edgegeom shim");
     return 0;
 }

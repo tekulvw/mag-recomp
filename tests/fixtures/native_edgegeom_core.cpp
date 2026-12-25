@@ -2,6 +2,7 @@
  * (docs/render-frontend/behavior/edge-geometry-job.md ET-1..ET-9, and vectors of the codec and
  * deformation specifications it cites). Every input is generated here; no title data. */
 #include "native_edgegeom_cases.h"
+#include "edgegeom_wait.h"
 
 #include <cmath>
 #include <cstdio>
@@ -124,6 +125,34 @@ static void et4_zero_area() {
     CHECK(run(w, p) == kHandled && p.surviving == 0);
 }
 
+static void ring_wait_policy() {
+    /* Fast timers must not run out of probes. A late wake must not restart
+     * the budget, even when the initial clock value was zero. */
+    RingWait wait;
+    uint64_t ns = 1;
+    CHECK(!wait.started());
+    for (unsigned i = 0; i < 4; ++i) CHECK(wait.next_pause(0, ns) && !ns);
+    CHECK(wait.started());
+    for (unsigned i = 0; i < 20; ++i) CHECK(wait.next_pause(i * 50000, ns) && ns == 50000);
+    for (unsigned i = 0; i < 195; ++i) CHECK(wait.next_pause(1000000 + i * 250000, ns) && ns == 250000);
+    CHECK(wait.next_pause(49'990'000, ns) && ns == 10000);
+    CHECK(!wait.next_pause(50'000'000, ns));
+    CHECK(!wait.next_pause(65'000'000, ns));
+    RingWait slow;
+    CHECK(slow.next_pause(500'000'000, ns));
+    CHECK(!slow.next_pause(550'000'000, ns));
+
+    RingWaitTimes times;
+    for (unsigned edge : {100, 1000, 4000, 8000, 16000, 34000, 50000}) {
+        times.add(edge - 1);
+        times.add(edge);
+    }
+    times.add(72000);
+    times.add(0);
+    CHECK(times.max_us == 72000);
+    for (const auto& bin : times.bins) CHECK(bin == 2);
+}
+
 static void et5_ring() {
     RingRecord r{0xC1000000u, 0x01000000u, 0xC1010000u, 0xC100FF00u, 0, 0xB00005D0u, 0xC1008000u};
     uint32_t x = 0, u = 0;
@@ -135,6 +164,21 @@ static void et5_ring() {
     /* Placed below U the allocation must end strictly before it (open question 4). */
     const uint32_t exact = 0xC1000200u;
     CHECK(allocate(r, 0x200, &exact, &x, &u) == Allocation::kFull);
+    /* A 40 KiB request in 64 KiB. At 28 KiB neither side can hold it,
+     * no matter where the label moves. At 40 KiB the wrapped end hits T. */
+    r.top = r.start + 28 * 1024;
+    for (uint32_t label = r.start; label <= r.end; label += 128)
+        CHECK(allocate(r, 40960, &label, &x, &u) == Allocation::kNoFit);
+    r.top = r.start + 40 * 1024;
+    CHECK(allocate(r, 40960, &r.top, &x, &u) == Allocation::kNoFit);
+    /* Equal pointers allow both an exact tail fit and a strictly shorter wrap. */
+    r.top = r.start + 24 * 1024;
+    CHECK(allocate(r, 40960, &r.top, &x, &u) == Allocation::kPlaced && x == r.top);
+    r.top = r.start + 41 * 1024;
+    CHECK(allocate(r, 40960, &r.top, &x, &u) == Allocation::kPlaced && x == r.start);
+    r.top = r.end;
+    CHECK(allocate(r, 40960, &r.start, &x, &u) == Allocation::kFull);
+    CHECK(allocate(r, 40960, &r.end, &x, &u) == Allocation::kPlaced && x == r.start);
     /* No wrap needed: X = T. */
     r = RingRecord{0xC1000000u, 0, 0xC1010000u, 0xC1001000u, 0, 0xB0000000u, 0xC1000000u};
     CHECK(allocate(r, 0x80, nullptr, &x, &u) == Allocation::kPlaced && x == 0xC1001000u);
@@ -447,6 +491,7 @@ static void codecs() {
 
 int main() {
     codecs();
+    ring_wait_policy();
     et1_facing(); et2_frustum(); et3_small_primitive(); near_plane(); et10_behind_camera(); group3_mode8_wind(); ni3_ripple(); et4_zero_area(); et5_ring();
     et6_et7_et8_holes(); et9_instances();
     gz1_placement(); gz3_wind(); ni1_wind(); sk_skinning();

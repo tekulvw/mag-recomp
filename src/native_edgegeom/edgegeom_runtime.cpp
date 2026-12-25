@@ -5,7 +5,17 @@
  * the runtime's MFC channel interface (spu_wrch/spu_rdch) on tag 31, and every job-manager
  * service is called as the lifted job's own calls are (service()). MAG_NATIVE_EDGEGEOM_STATS=1 adds
  * handled/refused counters per kind and reason, printed every few seconds and at exit. */
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 #include "edgegeom.h"
+#include "edgegeom_wait.h"
 #include "mag_extension.h"
 #include "spu_context.h"
 /* spu_lifted_lookup: the dispatcher's own resolver. For a resident verified streamed region it
@@ -22,10 +32,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 
 /* The runtime's channel interface (runtime/spu/spu_channels.c), declared as the interpreter does. */
 #if defined(__clang__)
@@ -67,21 +79,64 @@ constexpr uint32_t kMaxDma = 16384;
 constexpr uint32_t kMaxHole = 255u * 16u;   /* configuration byte 1 is the size in 16-byte units */
 
 const bool enabled = [] { const char* e = std::getenv("MAG_NATIVE_EDGEGEOM"); return e && !std::strcmp(e, "1"); }();
-/* MAG_NATIVE_EDGEGEOM_FORCE_REFUSE=1 (diagnostic): refuse every invocation at the latest
- * refusal point, after the buffers are acquired and, when it draws anything, the ring line is
- * reserved, so the fallback to the lifted job can be checked in game. */
-const bool force_refuse = [] { const char* e = std::getenv("MAG_NATIVE_EDGEGEOM_FORCE_REFUSE"); return e && !std::strcmp(e, "1"); }();
+/* Zero disables the diagnostic. "1" includes empty draws. "wind:N" samples only
+ * group 3 with produced vertices and a draw, across all workers. */
+struct ForceRefuse { bool all; unsigned wind_interval; };
+const ForceRefuse force_refuse = []() -> ForceRefuse {
+    const char* e = std::getenv("MAG_NATIVE_EDGEGEOM_FORCE_REFUSE");
+    if (!e) return {};
+    if (!std::strcmp(e, "1")) return {true, 0};
+    if (std::strncmp(e, "wind:", 5)) return {};
+    const char* end = e + std::strlen(e);
+    unsigned interval = 0;
+    const auto parsed = std::from_chars(e + 5, end, interval);
+    return {false, parsed.ec == std::errc{} && parsed.ptr == end ? interval : 0};
+}();
+std::atomic<uint64_t> wind_draws{0};
 const bool stats = [] { const char* e = std::getenv("MAG_NATIVE_EDGEGEOM_STATS"); return e && !std::strcmp(e, "1"); }();
+const bool ring_wait = [] {
+    const char* e = std::getenv("MAG_NATIVE_EDGEGEOM_RING_WAIT");
+    if (e && !std::strcmp(e, "0")) return false;
+    /* A sleeping worker could hold the optional runtime lockstep token. */
+    const char* lockstep = std::getenv("SPU_LOCKSTEP");
+    return !lockstep || !*lockstep || *lockstep == '0';
+}();
+
+const unsigned ring_log_limit = [] {
+    const char* e = std::getenv("MAG_NATIVE_EDGEGEOM_RING_LOG_LIMIT");
+    if (!e) return 200u;
+    const char* end = e + std::strlen(e);
+    unsigned limit = 0;
+    const auto parsed = std::from_chars(e, end, limit);
+    return parsed.ec == std::errc{} && parsed.ptr == end ? limit : 200u;
+}();
 
 /* Diagnostic counters: [kind][reason]; kind none for refusals decided before the kind. */
 std::atomic<uint64_t> counters[kKindCount][kReasonCount];
 std::atomic<uint64_t> handled_ns{0};
+RingWaitTimes ring_recovered[kKindCount], ring_refused[kKindCount];
 std::atomic<int64_t> last_report_ms{0};
 
 void count(Kind kind, Reason reason, uint64_t ns) {
     if (!stats) return;
     counters[kind][reason].fetch_add(1, std::memory_order_relaxed);
     if (reason == kHandled) handled_ns.fetch_add(ns, std::memory_order_relaxed);
+}
+
+void report_wait(Kind kind, const char* outcome, const RingWaitTimes& times) {
+    uint64_t count = 0;
+    unsigned long long bins[RingWaitTimes::bin_count];
+    for (unsigned i = 0; i < RingWaitTimes::bin_count; ++i) {
+        bins[i] = times.bins[i].load(std::memory_order_relaxed);
+        count += bins[i];
+    }
+    if (!count) return;
+    std::fprintf(stderr, "[native-edgegeom]   kind=%s ring_%s=%llu\n", kind_name(kind), outcome,
+                 (unsigned long long)count);
+    static_assert(RingWaitTimes::bin_count == 8);
+    std::fprintf(stderr, "[native-edgegeom]   kind=%s ring_wait=%s max_us=%llu bins=%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
+                 kind_name(kind), outcome, (unsigned long long)times.max_us.load(std::memory_order_relaxed),
+                 bins[0], bins[1], bins[2], bins[3], bins[4], bins[5], bins[6], bins[7]);
 }
 
 void report(const char* when) {
@@ -99,14 +154,64 @@ void report(const char* when) {
             if (n) std::fprintf(stderr, "[native-edgegeom]   kind=%s %s=%llu\n", kind_name(Kind(k)), reason_name(Reason(r)),
                                 (unsigned long long)n);
         }
+    for (unsigned k = 0; k < kKindCount; ++k) {
+        report_wait(Kind(k), "recovered", ring_recovered[k]);
+        report_wait(Kind(k), "refused", ring_refused[k]);
+    }
     std::fflush(stderr);
 }
 
-/* The only clock read in this file. Every caller runs only with the counters on, so an
- * invocation without MAG_NATIVE_EDGEGEOM_STATS reads no clock (tests/test_native_edgegeom.py). */
+/* The aggregate timers use monotonic time. Only the refusal log needs wall time. */
+void log_ring_refusal(Reason reason, Kind kind, unsigned group) {
+    static std::atomic<uint64_t> shown[kReasonCount]{};
+    if (shown[reason].fetch_add(1, std::memory_order_relaxed) >= ring_log_limit) return;
+    const auto utc_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    std::fprintf(stderr, "[native-edgegeom] utc_ms=%lld refused=%s group=%u kind=%s\n",
+                 (long long)utc_ms, reason_name(reason), group, kind_name(kind));
+}
+
 uint64_t clock_ns() {
     return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+/* A sleeping worker may itself be needed to fill a missing FIFO hole. There is
+ * one deadline for all blocked probes, including those after a lost store. */
+bool retry_ring(RingWait& wait) {
+    if (!ring_wait) return false;
+    uint64_t ns;
+    if (!wait.next_pause(clock_ns(), ns)) return false;
+    if (!ns) {
+        std::this_thread::yield();
+        return true;
+    }
+#ifdef _WIN32
+    /* As in the runtime's audio pacing, use a relative high-resolution timer.
+     * Each worker needs its own one-shot so peers cannot reset its wakeup. */
+    constexpr DWORD high_resolution = 0x00000002;  /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */
+    struct Timer {
+        HANDLE handle = CreateWaitableTimerExW(nullptr, nullptr, high_resolution, TIMER_MODIFY_STATE | SYNCHRONIZE);
+        ~Timer() { if (handle) CloseHandle(handle); }
+    };
+    static thread_local Timer timer;
+    LARGE_INTEGER due;
+    due.QuadPart = -static_cast<LONGLONG>((ns + 99) / 100);
+    if (timer.handle && SetWaitableTimer(timer.handle, &due, 0, nullptr, nullptr, FALSE)) {
+        /* A timeout also returns to the probe. Never wait indefinitely on a timer. */
+        const DWORD result = WaitForSingleObject(timer.handle, 1);
+        if (result == WAIT_OBJECT_0 || result == WAIT_TIMEOUT) return true;
+    }
+    Sleep(1);  /* Older Windows or timer failure. The engine requests 1 ms resolution. */
+#else
+    std::this_thread::sleep_for(std::chrono::nanoseconds(ns));
+#endif
+    return true;
+}
+
+void record_wait(const RingWait& wait, Kind kind, Reason result) {
+    auto& times = result == kHandled ? ring_recovered[kind] : ring_refused[kind];
+    times.add((clock_ns() - wait.start_ns) / 1000);
 }
 
 void on_frame() {
@@ -311,8 +416,9 @@ bool run(spu_context* c) {
         /* Section 6: reserve the ring line, place the request, write it back conditionally. */
         const uint32_t spu = ls32(c, context + kCtxSpu);
         const uint32_t line = p.ring_table + 0x80u * (spu + 1u);
-        reason = kRingFull;
-        for (int attempt = 0; attempt < 64; ++attempt) {
+        RingWait wait;
+        unsigned losses = 0;
+        for (;;) {
             mfc(c, MFC_GETLLAR_CMD, ring_lsa, line, 128);
             (void)spu_rdch(c, MFC_RdAtomicStat);
             uint8_t record[128];
@@ -326,25 +432,42 @@ bool run(spu_context* c) {
                 mfc(c, MFC_GET_CMD, lsa, ring.label, 4); wait_tag(c);
                 const uint32_t fresh = ls32(c, lsa);
                 a = allocate(ring, p.request, &fresh, &X, &consumed);
+                if (a == Allocation::kNoFit) { reason = kRingNoFit; break; }
             }
-            if (a != Allocation::kPlaced) break;
-            if (force_refuse) { reason = kForced; break; }   /* diagnostic: the latest refusal point */
+            if (a == Allocation::kInvalid) { reason = kInputs; break; }
+            if (a == Allocation::kFull) {
+                if (retry_ring(wait)) continue;  /* re-reserve and recompute, even after wrap */
+                reason = kRingFull;
+                break;
+            }
+            /* Count this draw only on its first placement, never on a lost-store retry. */
+            if (force_refuse.all || (force_refuse.wind_interval && kind == kWind && losses == 0 &&
+                (wind_draws.fetch_add(1, std::memory_order_relaxed) + 1) % force_refuse.wind_interval == 0)) {
+                reason = kForced;
+                break;
+            }
             write_ring(record, X + p.request, consumed);
             std::memcpy(c->ls + ring_lsa, record, 128);
             mfc(c, MFC_PUTLLC_CMD, ring_lsa, line, 128);
-            if (spu_rdch(c, MFC_RdAtomicStat)._u32[0] & 1u) continue;   /* reservation lost: retry */
+            if (spu_rdch(c, MFC_RdAtomicStat)._u32[0] & 1u) {
+                if (++losses < 64) continue;
+                reason = kRingContention;
+                break;
+            }
             x_offset = X - ring.start + ring.start_offset;
             label = ring.label;
-            reason = kHandled;
             break;
         }
+        if (stats && wait.started()) record_wait(wait, kind, reason);
     }
     /* Diagnostic: an invocation that draws nothing reserves no ring line, so it is forced to
      * refuse here, before its hole is written (otherwise about 6% of invocations escaped). */
-    if (reason == kHandled && !p.request && force_refuse) reason = kForced;
+    if (reason == kHandled && !p.request && force_refuse.all) reason = kForced;
     if (reason != kHandled) {
         /* Refusal after acquisition: the lifted job runs from its entry and repeats the calls. */
         restore();
+        if (stats && (reason == kRingFull || reason == kRingContention || reason == kRingNoFit))
+            log_ring_refusal(reason, kind, in.userdata[0xA7]);
         count(kind, reason, 0);
         return false;
     }

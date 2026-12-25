@@ -41,9 +41,21 @@ for the measured benefit and its limits.
 | `MAG_NATIVE_EDGEGEOM=1` | Registers the payload override at start (`[native-edgegeom] enabled` on stderr). Any other value leaves the job lifted; an unset variable defaults to `1` in a build that links native Edge. Set it for the whole run; never toggle it within a run (the Depth and Main passes must take positions from the same producer). |
 | `MAG_NATIVE_EDGEGEOM_TRACE=N` | Prints the first N job-manager service calls: slot, entry, arguments, context state before the call (status, interrupt enable, interrupt save and frame, pending transfer, host depth, policy mode, image, stack) and the result after it. Diagnostic only. |
 | `MAG_NATIVE_EDGEGEOM_FORCE_REFUSE=1` | Diagnostic: refuses every invocation at the latest refusal point (buffers acquired, ring line reserved; an invocation that draws nothing reserves none and is refused before its hole is written), reason `forced`, so the fallback to the lifted job can be exercised in game. |
-| `MAG_NATIVE_EDGEGEOM_STATS=1` | Every 5 seconds and at exit, prints the number of invocations, handled and refused, the mean native time per handled invocation, and the counts per kind and reason. |
+| `MAG_NATIVE_EDGEGEOM_FORCE_REFUSE=wind:N` | Diagnostic for depth equality. Refuse every Nth drawable group-3 wind invocation that reaches placement, across all workers and passes. N is a positive decimal unsigned integer. Other settings besides this and `1` leave forcing off. |
+| `MAG_NATIVE_EDGEGEOM_RING_WAIT=0` | Restore immediate refusal if one label refresh fails to free space. Waiting is on by default for both targets, except under the runtime's optional `SPU_LOCKSTEP` diagnostic. |
+| `MAG_NATIVE_EDGEGEOM_STATS=1` | Every 5 seconds and at exit, prints cumulative invocation counts, mean native time, counts by kind and reason, and [wait histograms](#waiting-for-ring-space). Also logs ring refusals with Unix UTC milliseconds, material group and kind. |
+| `MAG_NATIVE_EDGEGEOM_RING_LOG_LIMIT=N` | With stats enabled, log the first N individual refusals per ring reason per run. Use `10000` for a longer film or `0` for summaries only. The default is 200, also used for invalid or overflowing unsigned decimal values. |
 
 Example report line: `[native-edgegeom]   kind=index_only handled=48211`.
+
+To deliberately mix producers, try `MAG_NATIVE_EDGEGEOM_FORCE_REFUSE=wind:2`, then
+`wind:3` if the ordering pairs up. Count each eligible job once, even on reservation
+retries. The selected job declines before committing the ring, with its input buffers
+intact. Empty draws and index-only group 3 never advance this sequence. The child has
+no verified pass identifier. Neither cull flavour nor mode distinguishes DepthNormal
+from Main. Sampling can split a pair but cannot guarantee it. Compare against separate
+runs with forcing unset and with `MAG_NATIVE_EDGEGEOM=0`. Allow for the delay from job
+execution to display when comparing `utc_ms` with video.
 
 ### Under a native SPURS job manager
 
@@ -76,16 +88,108 @@ refused with `output_format`.
 | `kind`, `codec`, `output_format` | A production rule, input codec or output layout this implementation does not implement |
 | `non_finite`, `joint`, `budget` | Non-finite inputs or outputs, a palette joint out of range, or more than 65,536 produced vertices |
 | `hole_overflow` | The draw does not fit in the parent's hole |
-| `ring_full` | The output ring has no room after one refresh of the consumed position |
-| `inputs` | The buffers could not be read or staged |
+| `ring_full` | Still blocked at the wait limit, or after one refresh with waiting disabled |
+| `ring_no_fit` | The request fits within the ring capacity but cannot fit at this top for any consumed position. Refused after one refresh without waiting |
+| `ring_contention` | All 64 conditional stores lost their reservations despite finding room |
+| `forced` | A diagnostic selected this invocation at the last safe refusal point |
+| `inputs` | Invalid stack, buffer, staging area, ring bounds, request size or label |
 
-A refusal decided before the job-manager services are called leaves no trace at all. A later
+A refusal before the job-manager services makes no transfers and leaves both buffers intact. A later
 refusal hands the lifted job its exact entry registers and untouched buffers (the ring line and
 label word are staged in the invocation's own stack frame), and that job repeats the
 buffer-acquisition calls, as the specification's integration contract allows. A private replay
 that runs the job manager and the original job from recorded local store confirms that a refusal
 at the latest point followed by the lifted job leaves the same job-manager state and transfers as
 the lifted job alone.
+
+### Waiting for ring space
+
+DepthNormal and Main can use the same inputs yet disagree at depth EQUAL if a refusal
+changes the producer. Wind, instanced wind, ripple and skinned positions all have
+floating-point tolerances. Index-only draws keep the original positions but borderline
+culling can still differ. The same wait applies to every kind with a nonempty request.
+
+**Linux evidence, retail 2.12.** In one build (`bab25869`) and the same view, forcing
+every second wind draw onto the lifted path made leaves cyan in 98.6% of filmed
+pictures. A pixel that fails Main's depth test can retain DepthNormal's encoded
+normal. The two unforced films lasted 5.4 minutes each.
+
+| Ring policy | Flashes in film | Wind refusals in film | Whole-run `ring_full` | fps |
+| --- | ---: | ---: | ---: | ---: |
+| One refresh (`MAG_NATIVE_EDGEGEOM_RING_WAIT=0`) | 27 | 992 | 2,492 | 29.1 |
+| Earlier wait (8 ms or 128 retries) | 0 | 14 | 23 | 29.6 |
+
+The wait recovered 2,134 draws. The 23 remaining refusals were 16 wind and 7 skinned.
+There was no hang. Zero flashes in this sample leaves room for a rarer flash. These
+measurements support waiting by default. The longer deadline below still needs a game run.
+
+**Deadline.** The old cap allowed four yields and 124 sleeps of 50 µs, nominally
+6.2 ms plus probe and scheduling costs. Either limit could win. In 32 synthetic
+full-ring runs on macOS the 8 ms limit won every time (103–105 retries). The Linux
+films did not identify which limit fired.
+
+**When waiting cannot help.** A 40 KiB draw at a top of 28 KiB in a 64 KiB ring
+has only 36 KiB left at the end. A wrap must end strictly before the consumed
+position, which must itself be at or below the top for a wrap. No label update
+can make that placement possible. The shim reports `ring_no_fit` after one refresh.
+Under the specified rules equal pointers mean empty. A full span can instead have
+the top at the end and the consumer at the start. The end and start are distinct
+addresses. The original job's response at this boundary is unverified, so the shim
+preserves the placement rules and hands the job back with no writes.
+
+For a request that can fit, the first blocked label refresh starts a single
+**50 ms** monotonic budget.
+A picture at 29 fps takes about 34 ms, leaving about 16 ms for scheduling and
+consumer delay. Yield four times, then request 50 µs sleeps until 1 ms has elapsed,
+then 250 µs. This keeps short waits responsive and reduces repeated label reads
+on longer waits (the pinned runtime can add backoff after 256 identical DMAs).
+Limit each requested delay to the remaining budget. Windows uses a high-resolution
+waitable timer per worker, as in the runtime's audio pacing, with a finite wait
+and a `Sleep(1)` fallback on failure. Linux and macOS use `sleep_for`.
+Each wake permits another placement check under a fresh reservation, including
+wrap and the strict end-before-consumer rule. If still full at the deadline,
+fall back. A lost store restarts placement without resetting the clock. The
+64-loss limit remains independent.
+
+**Measuring the wait.** With stats enabled, `ring_recovered` and `ring_refused`
+count only jobs that entered backoff, grouped by kind and already included in
+the ordinary totals. The corresponding `ring_wait=recovered` and `ring_wait=refused`
+lines give `max_us` and eight comma-separated counts. Bins in µs start at
+**0, 100, 1000, 4000, 8000, 16000, 34000, 50000**, inclusive. The last bin
+is open-ended. Time runs from first blocked refresh through the ring decision,
+including scheduling delays and retries. A refusal after waiting can also be
+forced or caused by reservation loss. Immediate refusals have no wait sample.
+
+The pinned runtimes release the SPURS scheduler lock around policy work
+(`libs/spurs/cellSpurs.c`, `spurs_pm_worker`). The shim has re-enabled interrupts
+after the two get-buffer calls. MFC tag and atomic status are synchronous, and
+GETLLAR leaves a reservation without holding a writer lock (`runtime/spu/spu_channels.c`).
+The FIFO thread (`src/main.cpp`, `frame_clock`) can drain earlier draws and publish
+their labels (`libs/video/rsx_commands.c`), with a normal idle wait of up to 4 ms.
+Other workers can fill earlier holes while this worker sleeps. Lockstep can retain
+a scheduling token across host sleeps, so it keeps the one-refresh rule.
+
+Progress has no guarantee. A missing command hole can block the FIFO, and the
+invocation still owns its worker and buffers 1 and 3. Yielding host CPU cannot run
+another workload on that worker or dispatch a guest interrupt. Scheduler stop can
+return busy with active work. There is no payload checkpoint for savestate or shutdown,
+and context status can be STOPPED during normal execution. The bound limits added
+native retries even if the consumer stops. OS scheduling, individual runtime calls
+and the subsequent lifted job can take longer. No release or finish runs during the wait.
+A timeout on the critical path can cause a visible hitch, and serial waits can add up.
+Compare the session monitor's `over_50ms` counts alongside the histograms.
+
+Remaining ways to split a pair include a timeout, an impossible wrap, 64 lost
+reservations, a failed identity check, a pending transfer (`service`, before acquisition), invalid stack,
+buffer or ring state (`inputs`), different pass inputs or hole capacity, and deliberate
+forcing. A service that fails to return safely aborts. No refusal follows a successful
+conditional store.
+
+The child lacks a verified picture, pass and partition key. A per-worker flag cannot
+pair draws scheduled on different workers. A global switch after a timeout cannot undo
+an earlier depth draw and risks splitting other pairs. Keep the bounded, counted
+fallback even though a rare flash remains possible. A stronger guarantee would need
+coordination at submission or bit-identical positions.
 
 ## How it works
 
@@ -194,14 +298,19 @@ Linux, macOS and Windows.
 
 - The core fixture checks the specification's vectors ET-1 to ET-10 and the vectors of the codec
   and deformation specifications (normals, rebased halves, wave, GZ-1, GZ-3, NI-1, NI-3, SK-1, SK-2,
-  SK-7), plus near-plane, continuation-slot, group-11 and refusal cases.
+  SK-7), plus near-plane, continuation-slot, group-11 and refusal cases. It also checks
+  synthetic clock schedules, deadline clipping and every wait histogram boundary.
 - The shim fixture runs against a stand-in job manager and MFC, built once for each retail target
   (with `MAG_RETAIL_V212` for 2.12). It checks:
   - identity against the runtime's residency records, and that the other retail target's module
     and entry are refused;
   - the service calls and their order, with SPURS policy contexts that are not RUNNING;
   - that refusals leave the entry registers and every buffer byte untouched;
-  - the ring retry and refresh;
+  - delayed label progress, impossible and successful wraps, two workers waiting together,
+    a label blocked until a peer publishes its hole, mutual timeout, persistent fullness and the
+    one-refresh switch, including simultaneous pressure and reservation losses;
+  - recovery past 8 ms, the 64-loss limit, diagnostic sampling, timestamps, adjustable
+    log caps, refusal counts, per-kind wait bins and maximum durations;
   - data before hole, with each hole line's first word last, for holes of any size;
   - another invocation running inside *finish*;
   - an inert seam when the switch is unset.
@@ -246,8 +355,8 @@ hole bytes, ring update, index list and produced vertices.
 | Windows | Training | `84ef5de` | +2.4% flips/s; 6,111,546 of 6,111,554 invocations handled; no freeze or abort |
 | Windows (retail 2.12) | 256-bot Domination, Training | `84d6280` + include fix | +3.9% fps in Domination, MAG CPU −11% to −20%; 0 of 27,681,643 refused ("Retail 2.12 A/B" above) |
 
-Native work averages 4–5 µs per invocation. Refusals in game are the expected `ring_full`
-cases (the ring is momentarily full; the lifted job then waits).
+Native work averages 4–5 µs per invocation. Historical `ring_full` counts also included
+impossible wraps and exhausting 64 reservations. Those totals alone cannot establish a lack of space.
 
 The native path is the default wherever it is linked (`src/mag_runtime_defaults.h`):
 v1.0 on every host, and retail 2.12 since its Windows A/B ("Retail 2.12" above).
