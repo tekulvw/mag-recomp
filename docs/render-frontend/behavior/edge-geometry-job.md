@@ -442,7 +442,13 @@ The ring record is updated atomically on its 128-byte line. Its in-use region ru
 3. If the candidate is not free, refresh `U` from the 4-byte value at `L` and try again. A
    refresh writes the new `U` to `+0x18` when the record is updated.
 4. On success, `T` becomes `X + n` and the record is written back. All other fields are unchanged.
-5. If a refreshed position still blocks the request, the native path may wait for the
+5. If a refreshed position still blocks the request, check whether any change to
+   `U` could help. When `n > E − T` the request must wrap. A wrap requires
+   `S + n < U ≤ T`, so if `S + n ≥ T` the native path refuses immediately
+   (`ring_no_fit`). Only the owning SPU can advance `T`. Even when `U = T`,
+   a wrap reaching or crossing that point would leave the old consumed position
+   equal to the new top or inside the new data. Do not rebase the ring or its label.
+6. For a request that can fit after consumer progress, the native path may wait for the
    consumer and retry against a fresh record and label. This is a bounded host policy.
    The original's response to persistent fullness was not observed in these recordings.
    Allow up to 50 ms of backoff from the first blocked refresh, on a monotonic clock.

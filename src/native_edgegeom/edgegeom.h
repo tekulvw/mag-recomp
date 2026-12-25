@@ -35,6 +35,7 @@ enum Reason : uint8_t {
     kService,         /* a job-manager service could not be called before admission */
     kForced,          /* MAG_NATIVE_EDGEGEOM_FORCE_REFUSE diagnostic */
     kRingContention,  /* conditional stores exhausted the reservation retry limit */
+    kRingNoFit,       /* no consumed position allows this wrap at the current top */
     kReasonCount
 };
 const char* reason_name(Reason reason);
@@ -88,10 +89,11 @@ RingRecord read_ring(const uint8_t record[128]);
 /* Writes top and consumed back into a copy of the line; every other byte is unchanged. */
 void write_ring(uint8_t record[128], uint32_t top, uint32_t consumed);
 
-enum class Allocation { kPlaced, kNeedsRefresh, kFull, kInvalid };
+enum class Allocation { kPlaced, kNeedsRefresh, kFull, kInvalid, kNoFit };
 /* Section 6, one attempt. With refreshed_consumed null the cached U is used and kNeedsRefresh
  * is returned when the candidate is not free; with it, U is replaced first and kFull is returned
- * when the candidate is still not free. Invalid bounds or an impossible request return kInvalid
+ * when the candidate is still blocked but consumer progress could help, kNoFit otherwise.
+ * Invalid bounds or requests outside the ring capacity return kInvalid
  * without waiting. On kPlaced, *start is X and *consumed the U to store. */
 Allocation allocate(const RingRecord& ring, uint32_t request, const uint32_t* refreshed_consumed,
                     uint32_t* start, uint32_t* consumed);

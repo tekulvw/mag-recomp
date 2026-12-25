@@ -113,13 +113,17 @@ class NativeEdgeGeomShim(unittest.TestCase):
             stats = dict(env, MAG_NATIVE_EDGEGEOM='1', MAG_NATIVE_EDGEGEOM_STATS='1')
             waited = subprocess.run([str(binary), 'wait'], capture_output=True, text=True, timeout=10, env=stats)
             self.assertEqual(waited.returncode, 0, waited.stdout + waited.stderr)
-            self.assertIn('kind=wind ring_recovered=3\n', waited.stderr)
+            self.assertIn('kind=wind ring_recovered=4\n', waited.stderr)
+            self.assertIn('kind=wind ring_no_fit=1\n', waited.stderr)
+            self.assertIn('refused=ring_no_fit group=3 kind=wind', waited.stderr)
+            self.assertIn('kind=wind ring_full=1\n', waited.stderr)
+            self.assertIn('kind=index_only ring_full=2\n', waited.stderr)
             # Count only invocations that actually entered the wait. A lost store
             # after recovery can still lead to refusal, distinct from a timeout.
             rows = re.findall(r'kind=(\w+) ring_wait=(\w+) max_us=(\d+) bins=([0-9,]+)', waited.stderr)
             self.assertEqual(len(rows), 4, waited.stderr)
-            expected = {('wind', 'recovered'): 3, ('wind', 'refused'): 1,
-                        ('index_only', 'recovered'): 1, ('index_only', 'refused'): 1}
+            expected = {('wind', 'recovered'): 4, ('wind', 'refused'): 2,
+                        ('index_only', 'recovered'): 2, ('index_only', 'refused'): 2}
             for kind, result, maximum, counts in rows:
                 bins = list(map(int, counts.split(',')))
                 self.assertEqual(len(bins), 8)
@@ -130,9 +134,9 @@ class NativeEdgeGeomShim(unittest.TestCase):
                 self.assertFalse(any(bins[index + 1:]))
                 if (kind, result) == ('wind', 'recovered'):
                     self.assertGreaterEqual(peak, 12000)
-                if (kind, result) == ('index_only', 'refused'):
+                if result == 'refused':
                     self.assertGreaterEqual(peak, 50000)
-            self.assertIn('kind=index_only ring_recovered=1\n', waited.stderr)
+            self.assertIn('kind=index_only ring_recovered=2\n', waited.stderr)
             self.assertIn('refused=ring_full group=1 kind=index_only', waited.stderr)
             self.assertIn('refused=ring_contention group=3 kind=wind', waited.stderr)
             self.assertIn('kind=wind inputs=2\n', waited.stderr)

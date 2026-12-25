@@ -89,6 +89,7 @@ refused with `output_format`.
 | `non_finite`, `joint`, `budget` | Non-finite inputs or outputs, a palette joint out of range, or more than 65,536 produced vertices |
 | `hole_overflow` | The draw does not fit in the parent's hole |
 | `ring_full` | Still blocked at the wait limit, or after one refresh with waiting disabled |
+| `ring_no_fit` | The request fits within the ring capacity but cannot fit at this top for any consumed position. Refused after one refresh without waiting |
 | `ring_contention` | All 64 conditional stores lost their reservations despite finding room |
 | `forced` | A diagnostic selected this invocation at the last safe refusal point |
 | `inputs` | Invalid stack, buffer, staging area, ring bounds, request size or label |
@@ -127,7 +128,17 @@ measurements support waiting by default. The longer deadline below still needs a
 full-ring runs on macOS the 8 ms limit won every time (103–105 retries). The Linux
 films did not identify which limit fired.
 
-The first blocked label refresh now starts a single **50 ms** monotonic budget.
+**When waiting cannot help.** A 40 KiB draw at a top of 28 KiB in a 64 KiB ring
+has only 36 KiB left at the end. A wrap must end strictly before the consumed
+position, which must itself be at or below the top for a wrap. No label update
+can make that placement possible. The shim reports `ring_no_fit` after one refresh.
+Under the specified rules equal pointers mean empty. A full span can instead have
+the top at the end and the consumer at the start. The end and start are distinct
+addresses. The original job's response at this boundary is unverified, so the shim
+preserves the placement rules and hands the job back with no writes.
+
+For a request that can fit, the first blocked label refresh starts a single
+**50 ms** monotonic budget.
 A picture at 29 fps takes about 34 ms, leaving about 16 ms for scheduling and
 consumer delay. Yield four times, then request 50 µs sleeps until 1 ms has elapsed,
 then 250 µs. This keeps short waits responsive and reduces repeated label reads
@@ -168,8 +179,8 @@ and the subsequent lifted job can take longer. No release or finish runs during 
 A timeout on the critical path can cause a visible hitch, and serial waits can add up.
 Compare the session monitor's `over_50ms` counts alongside the histograms.
 
-Remaining ways to split a pair include a timeout or 64 lost reservations, a failed
-identity check, a pending transfer (`service`, before acquisition), invalid stack,
+Remaining ways to split a pair include a timeout, an impossible wrap, 64 lost
+reservations, a failed identity check, a pending transfer (`service`, before acquisition), invalid stack,
 buffer or ring state (`inputs`), different pass inputs or hole capacity, and deliberate
 forcing. A service that fails to return safely aborts. No refusal follows a successful
 conditional store.
@@ -295,7 +306,8 @@ Linux, macOS and Windows.
     and entry are refused;
   - the service calls and their order, with SPURS policy contexts that are not RUNNING;
   - that refusals leave the entry registers and every buffer byte untouched;
-  - delayed label progress, wrap, two workers waiting together, persistent fullness and the
+  - delayed label progress, impossible and successful wraps, two workers waiting together,
+    a label blocked until a peer publishes its hole, mutual timeout, persistent fullness and the
     one-refresh switch, including simultaneous pressure and reservation losses;
   - recovery past 8 ms, the 64-loss limit, diagnostic sampling, timestamps, adjustable
     log caps, refusal counts, per-kind wait bins and maximum durations;
@@ -344,7 +356,7 @@ hole bytes, ring update, index list and produced vertices.
 | Windows (retail 2.12) | 256-bot Domination, Training | `84d6280` + include fix | +3.9% fps in Domination, MAG CPU −11% to −20%; 0 of 27,681,643 refused ("Retail 2.12 A/B" above) |
 
 Native work averages 4–5 µs per invocation. Historical `ring_full` counts also included
-exhausting 64 reservations. Those totals alone cannot establish a lack of space.
+impossible wraps and exhausting 64 reservations. Those totals alone cannot establish a lack of space.
 
 The native path is the default wherever it is linked (`src/mag_runtime_defaults.h`):
 v1.0 on every host, and retail 2.12 since its Windows A/B ("Retail 2.12" above).

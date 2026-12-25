@@ -164,6 +164,21 @@ static void et5_ring() {
     /* Placed below U the allocation must end strictly before it (open question 4). */
     const uint32_t exact = 0xC1000200u;
     CHECK(allocate(r, 0x200, &exact, &x, &u) == Allocation::kFull);
+    /* A 40 KiB request in 64 KiB. At 28 KiB neither side can hold it,
+     * no matter where the label moves. At 40 KiB the wrapped end hits T. */
+    r.top = r.start + 28 * 1024;
+    for (uint32_t label = r.start; label <= r.end; label += 128)
+        CHECK(allocate(r, 40960, &label, &x, &u) == Allocation::kNoFit);
+    r.top = r.start + 40 * 1024;
+    CHECK(allocate(r, 40960, &r.top, &x, &u) == Allocation::kNoFit);
+    /* Equal pointers allow both an exact tail fit and a strictly shorter wrap. */
+    r.top = r.start + 24 * 1024;
+    CHECK(allocate(r, 40960, &r.top, &x, &u) == Allocation::kPlaced && x == r.top);
+    r.top = r.start + 41 * 1024;
+    CHECK(allocate(r, 40960, &r.top, &x, &u) == Allocation::kPlaced && x == r.start);
+    r.top = r.end;
+    CHECK(allocate(r, 40960, &r.start, &x, &u) == Allocation::kFull);
+    CHECK(allocate(r, 40960, &r.end, &x, &u) == Allocation::kPlaced && x == r.start);
     /* No wrap needed: X = T. */
     r = RingRecord{0xC1000000u, 0, 0xC1010000u, 0xC1001000u, 0, 0xB0000000u, 0xC1000000u};
     CHECK(allocate(r, 0x80, nullptr, &x, &u) == Allocation::kPlaced && x == 0xC1001000u);

@@ -79,7 +79,7 @@ const char* reason_name(Reason r) {
     static const char* const names[kReasonCount] = {
         "handled", "identity", "mode", "blend_shapes", "configuration", "hole", "stream_short", "kind",
         "codec", "index_range", "non_finite", "joint", "budget", "output_format", "hole_overflow",
-        "ring_full", "inputs", "service", "forced", "ring_contention"};
+        "ring_full", "inputs", "service", "forced", "ring_contention", "ring_no_fit"};
     return r < kReasonCount ? names[r] : "unknown";
 }
 
@@ -164,7 +164,11 @@ Allocation allocate(const RingRecord& ring, uint32_t n, const uint32_t* refreshe
     bool free;
     if (U > T) free = X == T && X + N < U;          /* free bytes [T, U); must end before U */
     else free = X == T || X + N < U;                /* free bytes [T, E) and [S, U) */
-    if (!free) return refreshed ? Allocation::kFull : Allocation::kNeedsRefresh;
+    if (!free) {
+        if (!refreshed) return Allocation::kNeedsRefresh;
+        /* A wrap requires S + N < U <= T. Only U can advance while we wait. */
+        return X != T && S + N >= T ? Allocation::kNoFit : Allocation::kFull;
+    }
     *start = uint32_t(X);
     *consumed = uint32_t(U);
     return Allocation::kPlaced;

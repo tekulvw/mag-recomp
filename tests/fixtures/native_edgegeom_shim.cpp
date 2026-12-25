@@ -40,6 +40,10 @@ static thread_local unsigned refreshes, free_on_refresh;
 static thread_local bool delayed_label;
 static thread_local std::chrono::steady_clock::time_point release_time;
 static thread_local std::latch* waiting;
+/* A single-line command hole gates the FIFO's write to the other SPU's label.
+ * Only the fenced store replacing B's jump-to-self can release A. */
+constexpr uint32_t kHoleB = 0x70000100u, kLabelA = 0xB00005F0u;
+static thread_local std::atomic<bool>* hole_b_published;
 static bool link_check = true;
 static bool nested_in_finish;
 static std::vector<uint8_t> next_inputs;   /* buffer 1 as the job manager loads it for the next job */
@@ -96,7 +100,9 @@ void spu_wrch(spu_context* c, uint32_t ch, u128 v) {
                     if (refreshes == 2) release_time = now + std::chrono::milliseconds(12);
                     if (refreshes >= 2 && now >= release_time) free_on_refresh = refreshes;
                 }
-                if (refreshes == free_on_refresh) guest_put32(ea, 0xCF00F000u);
+                if (hole_b_published && ea == kLabelA) {
+                    if (hole_b_published->load(std::memory_order_acquire)) guest_put32(ea, 0xCF00F000u);
+                } else if (refreshes == free_on_refresh) guest_put32(ea, 0xCF00F000u);
             }
             for (uint32_t i = 0; i < size; ++i) c->ls[lsa + i] = peek(ea + i);
             if (x == MFC_GETLLAR_CMD) { c->resv_ea = ea; c->resv_valid = 1; c->atomic_stat = 4; }
@@ -109,6 +115,11 @@ void spu_wrch(spu_context* c, uint32_t ch, u128 v) {
             c->resv_valid = 0;
         } else {
             for (uint32_t i = 0; i < size; ++i) guest[ea + i] = c->ls[lsa + i];
+            if (hole_b_published && x == MFC_PUTF_CMD && ea == kHoleB) {
+                CHECK(size == 4 && guest32(kHoleB) == 0x00041710u);
+                CHECK(guest32(kHoleB + 22 * 4) == 0xCF000180u);
+                hole_b_published->store(true, std::memory_order_release);
+            }
         }
         break;
     }
@@ -542,30 +553,75 @@ static void delayed_wind() {
     CHECK(std::equal(transfers.begin() + 6, transfers.end(), immediate.begin(), immediate.end()));
 }
 
-static void two_waiters() {
+static void impossible_wrap() {
+    reset();
+    /* Seven wind vertices plus indices round up to 256 bytes. Only 128
+     * bytes remain on either side of the top, even after the ring drains. */
+    std::vector<Vertex> vertices(7, at(0, 0, 0));
+    vertices[1] = at(0.1f, 0, 0);
+    vertices[2] = at(0, 0.1f, 0);
+    const Case c = wind_case(vertices, {0, 1, 2});
+    ring(0xCF000000u, 0xCF000100u, 0xCF000080u, 0xCF000000u, 0xB00005D0u);
+    guest_put32(0xB00005D0u, 0xCF000080u);
+    spu_context* ctx = make_context(c);
+    const auto before = guest;
+    const auto buffers = std::vector<uint8_t>(ctx->ls + buffer1_start, ctx->ls + buffer3_start + buffer3_len);
+    CHECK(mag_payload_override(ctx, kJobEntry) == 0);
+    CHECK(refreshes == 1 && transfers.size() == 2 && guest == before);
+    CHECK(std::equal(buffers.begin(), buffers.end(), ctx->ls + buffer1_start));
+    CHECK((services == std::vector<std::string>{"get1", "get3"}));
+}
+
+enum class Progress { Independent, BehindHole, Stalled };
+
+static void two_waiters(Progress progress) {
     std::latch both(2);
+    std::atomic<bool> published{false};
     auto worker = [&](unsigned spu) {
         reset();
         const uint32_t label = 0xB00005D0u + 16 * spu;
         ring(0xCF000000u, 0xCF010000u, 0xCF000100u, 0xCF000180u, label, spu);
         guest_put32(label, 0xCF000180u);
-        spu_context* ctx = make_context(spu == 2 ? wind_triangle() : triangle_case(), true, spu);
+        const bool a = spu == 2;
+        Case c = a ? wind_triangle() : triangle_case();
+        const uint32_t hole = a ? 0x70000000u : kHoleB;
+        put32(c.userdata, 0x98, hole);
+        spu_context* ctx = make_context(c, true, spu);
         const uint32_t line = 0x10000000u + 128 * (spu + 1);
-        free_on_refresh = 2;
+        const auto before = guest;
+        if (progress != Progress::Independent) hole_b_published = &published;
+        if (progress == Progress::Independent || (!a && progress == Progress::BehindHole))
+            free_on_refresh = 2;
         waiting = &both;
-        CHECK(mag_payload_override(ctx, kJobEntry) == 1);
+        const auto start = std::chrono::steady_clock::now();
+        const int handled = mag_payload_override(ctx, kJobEntry);
         waiting = nullptr;
-        CHECK(refreshes == 2 && guest32(line + 12) == 0xCF000180u && guest32(line + 24) == 0xCF00F000u);
-        CHECK(guest32(0xCF000100u) == 1 && guest32(0x70000000u) == 0x00041710u);
+        hole_b_published = nullptr;
+        if (progress == Progress::Stalled) {
+            CHECK(!handled && refreshes >= 2 && guest == before);
+            CHECK(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(50));
+            CHECK((services == std::vector<std::string>{"get1", "get3"}));
+            for (const auto& t : transfers) CHECK(t.cmd == MFC_GETLLAR_CMD || t.cmd == MFC_GET_CMD);
+            return;
+        }
+        CHECK(handled && refreshes >= 2);
+        if (progress == Progress::Independent || !a) CHECK(refreshes == 2);
+        else CHECK(published.load());
+        CHECK(guest32(line + 12) == 0xCF000180u && guest32(line + 24) == 0xCF00F000u);
+        CHECK(guest32(0xCF000100u) == 1 && guest32(hole) == 0x00041710u);
     };
     std::thread peer(worker, 3);
     worker(2);
     peer.join();
+    CHECK(published.load() == (progress == Progress::BehindHole));
 }
 
 static void wait_cases() {
     delayed_wind();
-    two_waiters();
+    impossible_wrap();
+    two_waiters(Progress::Independent);
+    two_waiters(Progress::BehindHole);
+    two_waiters(Progress::Stalled);
     refusals_leave_entry_state();
     /* A label blocked past the former 8 ms deadline can still recover. */
     reset();

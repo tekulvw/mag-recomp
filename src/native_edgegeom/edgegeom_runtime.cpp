@@ -163,9 +163,8 @@ void report(const char* when) {
 
 /* The aggregate timers use monotonic time. Only the refusal log needs wall time. */
 void log_ring_refusal(Reason reason, Kind kind, unsigned group) {
-    static std::atomic<uint64_t> full{0}, contention{0};
-    auto& shown = reason == kRingFull ? full : contention;
-    if (shown.fetch_add(1, std::memory_order_relaxed) >= ring_log_limit) return;
+    static std::atomic<uint64_t> shown[kReasonCount]{};
+    if (shown[reason].fetch_add(1, std::memory_order_relaxed) >= ring_log_limit) return;
     const auto utc_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     std::fprintf(stderr, "[native-edgegeom] utc_ms=%lld refused=%s group=%u kind=%s\n",
@@ -433,6 +432,7 @@ bool run(spu_context* c) {
                 mfc(c, MFC_GET_CMD, lsa, ring.label, 4); wait_tag(c);
                 const uint32_t fresh = ls32(c, lsa);
                 a = allocate(ring, p.request, &fresh, &X, &consumed);
+                if (a == Allocation::kNoFit) { reason = kRingNoFit; break; }
             }
             if (a == Allocation::kInvalid) { reason = kInputs; break; }
             if (a == Allocation::kFull) {
@@ -466,7 +466,7 @@ bool run(spu_context* c) {
     if (reason != kHandled) {
         /* Refusal after acquisition: the lifted job runs from its entry and repeats the calls. */
         restore();
-        if (stats && (reason == kRingFull || reason == kRingContention))
+        if (stats && (reason == kRingFull || reason == kRingContention || reason == kRingNoFit))
             log_ring_refusal(reason, kind, in.userdata[0xA7]);
         count(kind, reason, 0);
         return false;
