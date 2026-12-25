@@ -638,8 +638,7 @@ fn unestablished_window_inputs_decline_by_name_after_the_cohort() {
         build(&image, &SUBMISSION, Some(0x1000), false).reason,
         D::InheritedStateUnavailable
     );
-    // Lists copied before Main's sort is known to have completed are checked, then declined,
-    // before any other window input.
+    // No read may race a sort writer, even for diagnostics.
     let unsorted = V212MainSubmission {
         sort_complete: false,
         ..SUBMISSION
@@ -647,8 +646,20 @@ fn unestablished_window_inputs_decline_by_name_after_the_cohort() {
     let decline = build(&image, &unsorted, Some(0x1000), true);
     assert_eq!(
         (decline.reason, decline.cohort_items),
-        (D::SortUnconfirmed, Some(COHORT.len()))
+        (D::SortUnconfirmed, None)
     );
+    assert_eq!(decline.copied_bytes, 0);
+    let source = Changing {
+        reads: Cell::new(0),
+    };
+    let copy = HeldCopy::new(&source, 64);
+    assert_eq!(
+        copy_cohort(&copy, &unsorted, &budgets())
+            .unwrap_err()
+            .reason,
+        D::SortUnconfirmed
+    );
+    assert_eq!(source.reads.get(), 0);
     // A cohort decline comes first and says the cohort was not reached.
     let mut broken = Image::new();
     broken.half(PASS + L::PASS_CAMERA, 9);
@@ -998,7 +1009,7 @@ mod ffi {
         };
         assert_eq!(
             (status, out.cohort_items),
-            (D::SortUnconfirmed.code(), COHORT.len() as u32)
+            (D::SortUnconfirmed.code(), u32::MAX)
         );
 
         // A guest the host cannot read declines at the command list.

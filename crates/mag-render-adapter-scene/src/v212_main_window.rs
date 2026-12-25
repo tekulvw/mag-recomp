@@ -20,9 +20,8 @@
 //!    producer-generation flag comes from the copied renderer, and the colour-target selector
 //!    from the prediction.
 //! 5. [`build_v212_main`]: the four steps, then `main_packet::build_main_packet`, and the
-//!    surfaces the packet imports ([`V212Targets`]). A cohort copied before Main's sort jobs are
-//!    known to have completed is checked and then declined
-//!    ([`V212MainSubmission::sort_complete`]).
+//!    surfaces the packet imports ([`V212Targets`]). Cohort reads require
+//!    [`V212MainSubmission::sort_complete`].
 //!
 //! Every failure is a typed [`V212MainDecline`]; no partial packet escapes. The guest-data
 //! offsets used here are interface facts listed in [`layout`], each with its evidence in the
@@ -151,7 +150,7 @@ pub enum V212MainDeclineReason {
     Cohort,
     /// The copy reached its byte budget.
     CopyBudget,
-    /// Main's sort jobs are not known to have completed, so the copied lists may be torn.
+    /// Main's sort jobs are not known to have completed, so no lists are read.
     SortUnconfirmed,
     /// Main's 2.12 setup sources could not be read, or hold a value 2.12 was not observed with
     /// (`setup::V212SetupError`).
@@ -424,8 +423,7 @@ pub struct V212MainSubmission {
     pub identity: V212MainIdentity,
     /// The host has seen Main's sort jobs complete. The sort jobs write the lists and the
     /// marker block and may still run at the submission. The packet arm's host sets this only
-    /// after this update's sort tickets have completed; without it the cohort is copied for its
-    /// checks and the window then declines.
+    /// after this update's sort tickets have completed; otherwise no cohort data is read.
     pub sort_complete: bool,
 }
 
@@ -527,6 +525,12 @@ pub fn copy_cohort(
     submission: &V212MainSubmission,
     budgets: &V212CopyBudgets,
 ) -> Result<V212MainCohort, V212MainDecline> {
+    if !submission.sort_complete {
+        return Err(V212MainDecline::new(
+            D::SortUnconfirmed,
+            "Main's sort jobs are not known to have completed",
+        ));
+    }
     // The command list before the user block names the cohort input record.
     let command = submission
         .user_block
@@ -1039,12 +1043,6 @@ pub fn build_v212_main<T: ProgramTranslator>(
     let result = (|| {
         let cohort = copy_cohort(&copy, submission, budgets)?;
         cohort_items = Some(cohort.cohort.items().len());
-        if !submission.sort_complete {
-            return Err(V212MainDecline::new(
-                D::SortUnconfirmed,
-                "Main's sort jobs are not known to have completed",
-            ));
-        }
         let (setup, record) = copy_setup(&copy, submission, &cohort)?;
         let window = main_window(&copy, &cohort, &submission.identity, record, inputs)?;
         let packet = build_main_packet(&window, targets, compiler, store).map_err(|decline| {

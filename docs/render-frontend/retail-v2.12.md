@@ -329,7 +329,7 @@ adds the packet to the owned path. Before step 1, on the PPU thread, inside the 
    owner's host lifetime ("Surface identities"; none while the owner has no lifetime, and then
    the targets decline), and the RSX address map its asset textures are read through ("Asset
    textures"). It sets `FLAG_SORT_COMPLETE` only when the sort is confirmed; otherwise
-   the window copies and checks the cohort and declines with `SortUnconfirmed` (27).
+   the window declines with `SortUnconfirmed` (27) before reading the cohort.
 2. **Reserve.** A prepared packet's position is reserved with its imports: each surface the
    window resolved ("Surface identities") is borrowed again by its backend handle, and the
    reservation refuses one borrowed at another generation than the window resolved it at. If
@@ -1302,8 +1302,8 @@ A texture whose upload declines still declines the window with the builder's
 [material-textures.md](behavior/material-textures.md) does not establish (a non-resident texture
 object, for example) decline with `TextureSources` (15).
 
-So on 2.12 a window that copies its cohort declines at `SortUnconfirmed` when its sort was not
-confirmed, and at `InheritedStateUnavailable` on a VM's first owned update. Otherwise it reaches the
+On 2.12 an unconfirmed sort declines at `SortUnconfirmed` before any cohort read.
+A confirmed window can decline at `InheritedStateUnavailable` on a VM's first owned update. Otherwise it reaches the
 planner, which reads the pass record with the 2.12 layout ("The pass record"), its invocation
 values ("Main's invocation values") and then its targets; the surfaces are established ("Surface
 identities"). The ladder from there, each step reached only once the one before is passed:
