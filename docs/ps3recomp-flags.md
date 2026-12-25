@@ -123,12 +123,18 @@ Native geometry waits for ring space by default on both targets. In the
 [Linux retail 2.12 comparison](native-edgegeom.md#waiting-for-ring-space), two 5.4-minute
 films of the same view showed 27 cyan leaf flashes with immediate fallback and zero
 with the initial 8 ms / 128-retry wait. Wind refusals during filming fell from 992 to 14.
-The revised 50 ms deadline allows a full picture at the measured 29 fps and still needs
-in-game validation. `MAG_NATIVE_EDGEGEOM_RING_WAIT=0` restores fallback after one blocked
-refresh. `SPU_LOCKSTEP` also suppresses waiting to avoid holding its scheduling token.
-`MAG_NATIVE_EDGEGEOM_STATS=1` adds per-kind wait histograms and maxima. Set
-`MAG_NATIVE_EDGEGEOM_RING_LOG_LIMIT=N` to change the 200-line cap per refusal reason
-without changing the totals. These MAG settings are read by the shim.
+In Windows retail 2.12 play, first-time shader and pipeline builds of about 70–150 ms
+outlasted the subsequent 50 ms limit. The shim now retains prepared geometry and
+retries placement for up to two seconds, interruptible by host stop. This longer
+limit still needs in-game validation. `MAG_NATIVE_EDGEGEOM_RING_WAIT=50ms` restores
+the prior limit. `MAG_NATIVE_EDGEGEOM_RING_WAIT=0` restores fallback after one
+blocked refresh. `SPU_LOCKSTEP` also suppresses waiting to avoid retaining its
+scheduling token. `MAG_NATIVE_EDGEGEOM_STATS=1` adds per-kind wait histograms,
+maxima, counts over 34 ms and timed events with ring, hole, view and observed
+label movement. The child cannot reliably name the pass.
+`MAG_NATIVE_EDGEGEOM_RING_LOG_LIMIT=N` adjusts the default cap of 200 per
+refusal reason and 200 long recoveries without changing totals. These MAG settings
+are read by the shim.
 
 ### macOS retail 2.12 A/B
 

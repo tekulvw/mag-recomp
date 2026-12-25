@@ -82,8 +82,9 @@ class NativeEdgeGeomShim(unittest.TestCase):
             self.assertEqual(off.returncode, 0, off.stdout + off.stderr)
             self.assertIn('PASS native edgegeom shim disabled', off.stdout)
             self.assertNotIn('native-edgegeom', off.stderr)
+            short = dict(env, MAG_NATIVE_EDGEGEOM='1', MAG_NATIVE_EDGEGEOM_RING_WAIT='50ms')
             on = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10,
-                                env=dict(env, MAG_NATIVE_EDGEGEOM='1'))
+                                env=short)
             self.assertEqual(on.returncode, 0, on.stdout + on.stderr)
             self.assertIn('PASS native edgegeom shim', on.stdout)
             self.assertNotIn('native SPURS policy modules', on.stderr)
@@ -96,7 +97,7 @@ class NativeEdgeGeomShim(unittest.TestCase):
             self.assertIn('also offered to native SPURS policy modules', npm.stderr)
             for value in ('0', ''):
                 zero = subprocess.run([str(binary)], capture_output=True, text=True,
-                                      env=dict(env, MAG_NATIVE_EDGEGEOM='1', PS3RECOMP_SPURS_NATIVE_PM=value))
+                                      env=dict(short, PS3RECOMP_SPURS_NATIVE_PM=value))
                 self.assertEqual(zero.returncode, 0, zero.stdout + zero.stderr)
                 self.assertNotIn('native SPURS policy modules', zero.stderr)
             # The diagnostic forced refusal refuses every invocation, including those that draw
@@ -111,7 +112,36 @@ class NativeEdgeGeomShim(unittest.TestCase):
                                         env=dict(env, MAG_NATIVE_EDGEGEOM='1', MAG_NATIVE_EDGEGEOM_FORCE_REFUSE=setting))
                 self.assertEqual(sample.returncode, 0, setting + sample.stdout + sample.stderr)
             stats = dict(env, MAG_NATIVE_EDGEGEOM='1', MAG_NATIVE_EDGEGEOM_STATS='1')
-            waited = subprocess.run([str(binary), 'wait'], capture_output=True, text=True, timeout=10, env=stats)
+            stalls = subprocess.run([str(binary), 'stalls'], capture_output=True, text=True, timeout=8, env=stats)
+            self.assertEqual(stalls.returncode, 0, stalls.stdout + stalls.stderr)
+            for delay in (60, 200, 1000):
+                self.assertIn(f'stall_ms={delay} handled=1', stalls.stdout)
+            self.assertNotIn('refused=ring_', stalls.stderr)
+            self.assertEqual(stalls.stderr.count('recovered=ring '), 5)
+            self.assertEqual(stalls.stderr.count('consumer_moved=yes'), 5)
+            self.assertIn('kind=skinned configuration=2', stalls.stderr)
+            for hole in ('70000000', '70000100'):
+                self.assertIn('refused=configuration group=7 kind=skinned pass=unknown '
+                              f'view=0x20110000 hole=0x{hole} ring=0x10000180', stalls.stderr)
+            for kind, count, minimum in [('wind', 3, 1000000), ('skinned', 1, 200000), ('index_only', 1, 150000)]:
+                row = re.search(rf'kind={kind} ring_wait=recovered max_us=(\d+) bins=[0-9,]+ over_34ms=(\d+)',
+                                stalls.stderr)
+                self.assertIsNotNone(row, stalls.stderr)
+                self.assertGreaterEqual(int(row[1]), minimum)
+                self.assertEqual(int(row[2]), count)
+            permanent = subprocess.run([str(binary), 'permanent'], capture_output=True, text=True, timeout=6, env=stats)
+            self.assertEqual(permanent.returncode, 0, permanent.stdout + permanent.stderr)
+            self.assertEqual(permanent.stderr.count('refused=ring_full '), 2)
+            self.assertEqual(permanent.stderr.count('consumer_moved=no'), 2)
+            self.assertEqual(permanent.stderr.count('over_34ms=1'), 2)
+            for ring in ('10000180', '10000200'):
+                self.assertRegex(permanent.stderr, rf'refused=ring_full .*ring=0x{ring} .*wait_us=2\d{{6}} ')
+            for options in (stats, dict(env, MAG_NATIVE_EDGEGEOM='1')):
+                stop = subprocess.run([str(binary), 'stop'], capture_output=True, text=True, timeout=4, env=options)
+                self.assertEqual(stop.returncode, 0, stop.stdout + stop.stderr)
+                self.assertEqual('refused=ring_stopped ' in stop.stderr, options == stats)
+            waited = subprocess.run([str(binary), 'wait'], capture_output=True, text=True, timeout=10,
+                                    env=dict(short, MAG_NATIVE_EDGEGEOM_STATS='1'))
             self.assertEqual(waited.returncode, 0, waited.stdout + waited.stderr)
             self.assertIn('kind=wind ring_recovered=4\n', waited.stderr)
             self.assertIn('kind=wind ring_no_fit=1\n', waited.stderr)
@@ -139,6 +169,8 @@ class NativeEdgeGeomShim(unittest.TestCase):
             self.assertIn('kind=index_only ring_recovered=2\n', waited.stderr)
             self.assertIn('refused=ring_full group=1 kind=index_only', waited.stderr)
             self.assertIn('refused=ring_contention group=3 kind=wind', waited.stderr)
+            self.assertRegex(waited.stderr, r'refused=ring_contention .*consumer_moved=yes')
+            self.assertRegex(waited.stderr, r'refused=ring_no_fit .*consumer_moved=unknown')
             self.assertIn('kind=wind inputs=2\n', waited.stderr)
             self.assertIn('kind=index_only inputs=1\n', waited.stderr)
             self.assertIn('kind=none service=1\n', waited.stderr)
@@ -197,7 +229,7 @@ class NativeEdgeGeomBuild(unittest.TestCase):
         calls = [m.start() for m in re.finditer(r'clock_ns\(\)', body)]
         self.assertTrue(calls)
         for at in calls:
-            self.assertIn('stats ?', body[max(0, at - 40):at], body[max(0, at - 80):at + 20])
+            self.assertRegex(body[max(0, at - 80):at], r'stats \? $|if \(stats && wait.started\(\)\) \{\s+wait_ns = $')
         self.assertIn('const bool stats = [] {', shim)
 
     def test_runtime_switch_is_exact(self):

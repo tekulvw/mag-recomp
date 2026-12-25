@@ -135,22 +135,40 @@ static void ring_wait_policy() {
     CHECK(wait.started());
     for (unsigned i = 0; i < 20; ++i) CHECK(wait.next_pause(i * 50000, ns) && ns == 50000);
     for (unsigned i = 0; i < 195; ++i) CHECK(wait.next_pause(1000000 + i * 250000, ns) && ns == 250000);
-    CHECK(wait.next_pause(49'990'000, ns) && ns == 10000);
-    CHECK(!wait.next_pause(50'000'000, ns));
-    CHECK(!wait.next_pause(65'000'000, ns));
+    CHECK(wait.next_pause(49'990'000, ns) && ns == 250000);
+    CHECK(wait.next_pause(50'000'000, ns) && ns == 1000000);
+    CHECK(wait.next_pause(1'999'990'000, ns) && ns == 10000);
+    CHECK(!wait.next_pause(2'000'000'000, ns));
+    CHECK(!wait.next_pause(2'100'000'000, ns));
     RingWait slow;
     CHECK(slow.next_pause(500'000'000, ns));
-    CHECK(!slow.next_pause(550'000'000, ns));
+    CHECK(!slow.next_pause(2'500'000'000, ns));
+    RingWait previous;
+    CHECK(previous.next_pause(0, ns, RingWait::previous_ns));
+    CHECK(!previous.next_pause(50'000'000, ns, RingWait::previous_ns));
+
+    LabelProgress cursor;
+    cursor.observe(1, 10);
+    CHECK(!std::strcmp(cursor.result(), "unknown"));
+    cursor.observe(1, 10);
+    CHECK(!std::strcmp(cursor.result(), "no"));
+    cursor.observe(1, 20);
+    cursor.observe(1, 10);
+    CHECK(!std::strcmp(cursor.result(), "yes"));
+    cursor.observe(2, 30);
+    CHECK(!std::strcmp(cursor.result(), "unknown"));
 
     RingWaitTimes times;
     for (unsigned edge : {100, 1000, 4000, 8000, 16000, 34000, 50000}) {
-        times.add(edge - 1);
-        times.add(edge);
+        times.add((edge - 1) * 1000);
+        times.add(edge * 1000);
     }
-    times.add(72000);
+    times.add(72'000'000);
     times.add(0);
-    CHECK(times.max_us == 72000);
+    CHECK(times.max_us == 72000 && times.over_34ms == 3);
     for (const auto& bin : times.bins) CHECK(bin == 2);
+    times.add(34'000'001);
+    CHECK(times.over_34ms == 4);
 }
 
 static void et5_ring() {
@@ -315,24 +333,6 @@ static void ni1_wind() {
         CHECK(get32(v + 12) == pack_normal_cmp(0.5f, -1, 0.25f));
         CHECK(near(getf(v + 20), 0.1f) && near(getf(v + 40 + 4), 0.1f));
     }
-}
-
-static Case skinned_case(const std::vector<Vertex>& vs, std::initializer_list<uint16_t> idx,
-                         const std::vector<std::vector<float>>& matrices, const std::vector<uint8_t>& influences) {
-    Case c(0x08, 2, 7);
-    c.slot[19][0] = 0x83; c.slot[19][6] = 0x11;
-    c.attributes(vs);
-    c.layout({{0, 2, 3, 1, 0}, {12, 6, 1, 2, 2}, {16, 3, 4, 3, 14}}, 24);
-    c.hole(15);
-    c.counts(uint16_t(vs.size()), uint16_t(idx.size())); c.indices(idx);
-    c.slot[21].assign(8, 0);
-    c.slot[3].assign(matrices.size() * 48, 0);
-    for (size_t m = 0; m < matrices.size(); ++m) for (int e = 0; e < 12; ++e) putf(c.slot[3], 48 * m + 4 * e, matrices[m][e]);
-    c.slot[5].assign(((influences.size() + 15) / 16) * 16, 0);
-    std::memcpy(c.slot[5].data(), influences.data(), influences.size());
-    /* Bring the produced triangle into view: object scale 0.1, translation (-0.1, -0.3, 0). */
-    putf(c.userdata, 0x7C, 0.1f); putf(c.userdata, 0x70, -0.1f); putf(c.userdata, 0x74, -0.3f);
-    return c;
 }
 
 /* skinning-deformation.md SK-1, SK-2 and SK-7 (no object direction transform in this job). */
