@@ -170,6 +170,13 @@ class WindowsSetupTests(unittest.TestCase):
         source = (ROOT / 'installer/mag_installer/native_package_windows.py').read_text()
         self.assertEqual(source.count('if (mag_portal_take_notice(ticket, sign_in, 1024)) notice(logs, sign_in, prompt, MB_ICONWARNING);'), 2)
         self.assertIn('take_sign_in_notice(fs::path(ticket_file), text)', portal)
+        # The waiting ticket goes when a launch fails (ExitProcess runs no destructors), and at each
+        # start when a crash left one, unless the settings name it as the player's own file.
+        failing = source[source.index('static void fail('):source.index('static void join(')]
+        self.assertLess(failing.index('mag_portal_stop();'), failing.index('MessageBoxW('))
+        self.assertLess(source.index('mag_portal_clean_start(settings, ticket, players);'), source.index('DWORD chosen = run_settings('))
+        self.assertIn('if (!launch_settings(settings_file, nullptr, settings)) return;', portal)
+        self.assertLess(portal.index('if (!alone) return;'), portal.index('remove_waiting_ticket(fs::path(ticket_file)'))
         # A problem the game found with its own files is said the same way, under its own title.
         self.assertIn('if (mag_portal_take_game_notice(ticket, sign_in, 1024))', source)
         self.assertIn('titled_notice(logs, code == 86 ? L"MAG stopped" : L"MAG game files", sign_in, prompt, MB_ICONWARNING);', source)

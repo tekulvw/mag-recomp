@@ -35,6 +35,12 @@ int mag_portal_phase(const wchar_t *settings_file, const wchar_t *server_choice,
 int mag_portal_take_notice(const wchar_t *ticket_file, wchar_t *message, int capacity);
 /* The same for a problem the game found with its own files (game-notice.txt beside the ticket). */
 int mag_portal_take_game_notice(const wchar_t *ticket_file, wchar_t *message, int capacity);
+/* At each start: remove a ticket that an earlier session left waiting because it ended without its
+ * cleanup (player_portal.h, remove_waiting_ticket). Never a file the ticket_file setting names.
+ * `players_lock` is held (shared) for the process's life; another MAG holding it keeps the ticket. */
+void mag_portal_clean_start(const wchar_t *settings_file, const wchar_t *ticket_file, const wchar_t *players_lock);
+/* Before a failed launch ends: stop the refill and remove the waiting ticket. */
+void mag_portal_stop(void);
 
 /* Friends and presence while the engine runs (docs/player-social.md): when this computer is linked
  * to the portal that applies to the settings, prepare the spool folder `spool_dir`, run the portal
