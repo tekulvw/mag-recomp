@@ -84,13 +84,14 @@ MagRenderCohortStats mag_render_cohort_stats() noexcept { MagRenderCohortStats s
  * each submission hands them. */
 static std::vector<uint64_t> captures;
 void mag_render_main_capture_submission(const ppu_context*, uint64_t occurrence) noexcept { captures.push_back(occurrence); }
+static MagRenderV212RootInput decoded{};
 extern "C" uint32_t mag_render_adapter_v212_root_input(uint32_t kind, const uint8_t* block, uint32_t bytes,
                                                        MagRenderV212RootInput* out) {
     calls.push_back("decode");
     if (kind != MAG_RENDER_V212_RUN_MAIN || bytes != 0x50 || !block || !out) return 3;
     // The stand-in checks one field: the cursor the harness wrote at +4.
     if (block[4] != 0x00 || block[5] != 0x12) return 70;
-    *out = MagRenderV212RootInput{};
+    *out = decoded;
     out->refusal = root_refusal;
     return root_refusal;
 }
@@ -106,6 +107,14 @@ static void build(uint32_t type = MAIN) {
     put32(JOB + 0x288, type);
     put32(JOB + 0x28c, USER);
     put32(USER + 4, 0x00120400);
+    decoded.ring_start = 0x120000;
+    decoded.cursor = 0x120400;
+    decoded.ring_bytes = 0x10000;
+    decoded.put_address = 0x130000;
+    decoded.reference_address = 0x130004;
+    decoded.state_address = 0x130008;
+    decoded.epoch_address = 0x130018;
+    decoded.fence_table_address = 0x13001c;
     // The pass record names itself; its bank table (+0x208) holds seventeen synthetic IO offsets.
     put32(PASS + 0x1fc, PASS);
     for (uint32_t slot = 0; slot < 17; ++slot) put32(PASS + 0x208 + 4 * slot, 0x700000 + 0x100 * slot);
@@ -506,6 +515,28 @@ int main(int argc, char** argv) {
 #endif
         }
         CHECK(mag_render_main_submission_stats().not_armed == 2);
+    } else if (scenario == "invalid-storage") {
+        // Adjacent spans are fine, but each must fit in the VM and stay
+        // separate even when the overlapping word would be written last.
+        build(); decoded.put_address = decoded.cursor;
+        CHECK(!armed_submit());
+        build(); decoded.epoch_address = decoded.state_address + 12;
+        CHECK(!armed_submit());
+        build(); decoded.reference_address = decoded.fence_table_address + 60;
+        CHECK(!armed_submit());
+        build(); decoded.state_address = sizeof memory - 12;
+        CHECK(!armed_submit());
+        build(); decoded.epoch_address = sizeof memory;
+        CHECK(!armed_submit());
+        build(); decoded.fence_table_address = 4;
+        CHECK(!armed_submit());
+        build(); decoded.ring_bytes = sizeof memory;
+        CHECK(!armed_submit());
+        const auto s = mag_render_main_submission_stats();
+        CHECK(s.root_input == 7 && s.last_root_refusal == MAG_RENDER_TERMINAL_DETAIL_INPUT);
+        CHECK(!contains("terminal") && !contains("returned") && !contains("create:9"));
+        build();
+        CHECK(armed_submit());
     } else if (scenario == "capture-hand-off") {
         // Every submission with the switch on reaches the captures first, cutover or not, with the
         // arm's occurrence inside an armed Main phase and 0 outside one.
@@ -1121,6 +1152,10 @@ class MainSubmission(unittest.TestCase):
     def test_every_refusal_runs_the_original_submit(self):
         for binary in self.binaries:
             self.run_scenario(binary, 'refusals')
+
+    def test_invalid_terminal_storage_declines_before_ownership(self):
+        for binary in ('own', 'packet'):
+            self.run_scenario(binary, 'invalid-storage')
 
     def test_every_submission_reaches_the_lab_captures_first(self):
         for binary in self.binaries:

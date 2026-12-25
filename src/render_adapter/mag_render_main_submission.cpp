@@ -166,6 +166,23 @@ bool range(uint64_t address, uint64_t bytes) noexcept {
     const uint64_t end = ppu_vm_size ? ppu_vm_size : (uint64_t(1) << 32);
     return vm_base && address >= 0x10000 && address < end && bytes <= end - address;
 }
+/* Rust checks the cursor, offsets, alignment and 32-bit arithmetic. Check the
+ * host's actual bounds and storage separation before the terminal can write
+ * any chunk. The whole ring is live across wraps and the host reads 16 fences. */
+bool main_storage_valid(const MagRenderV212RootInput& root) noexcept {
+    struct Span { uint64_t address, bytes; };
+    const Span spans[] = {
+        {root.ring_start, root.ring_bytes}, {root.put_address, 4}, {root.reference_address, 4},
+        {root.state_address, 16}, {root.epoch_address, 4}, {root.fence_table_address, 16 * 4},
+    };
+    for (const Span& span : spans) {
+        if (!range(span.address, span.bytes)) return false;
+        for (const Span* prior = spans; prior != &span; ++prior)
+            if (span.address < prior->address + prior->bytes && prior->address < span.address + span.bytes)
+                return false;
+    }
+    return true;
+}
 /* Bounded counters under the seam trace: at powers of two of the calls, then
  * every 4096th, at most 64 lines. */
 void print_counters_locked() noexcept;
@@ -1166,10 +1183,10 @@ bool mag_render_main_submission(ppu_context* ctx) noexcept {
     // submission order, so the root input's own slot is the one to use.
     MagRenderV212RootInput root{};
     const uint32_t refusal = mag_render_adapter_v212_root_input(MAG_RENDER_V212_RUN_MAIN, block, 0x50, &root);
-    if (refusal) {
+    if (refusal || !main_storage_valid(root)) {
         {
             std::lock_guard lock(mutex);
-            stats.last_root_refusal = refusal;
+            stats.last_root_refusal = refusal ? refusal : MAG_RENDER_TERMINAL_DETAIL_INPUT;
         }
         return decline(stats.root_input);
     }
