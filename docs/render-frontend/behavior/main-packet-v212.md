@@ -29,3 +29,13 @@ snapshot on Metal. It requires the entire pass to leave depth unwritten. A write
 anywhere in that pass makes the snapshot unsuitable and must give a named refusal,
 including a write by a draw without bounds. An unknown test implementation has no
 permission to use live depth. Never drop the test or the write to make a pass fit.
+
+## Repeated descriptors and allocation
+
+Number every distinct descriptor by its first occurrence within the packet.
+A recurring vertex/fragment pair or adjacent equal pipeline can take its prior
+number after an exact comparison using the same key as the full table. A miss
+must search the full table. View image mismatches may reject a candidate early.
+Compare every sampler field including the exact float bits. No identity survives
+the packet. Reserving the final immutable byte count up front must leave every
+offset, zero gap, payload and independent produced allocation unchanged.

@@ -271,8 +271,8 @@ fn view_bits(view: &ImageView) -> [u32; 10] {
     ]
 }
 
-fn sampler_bits(s: &Sampler) -> Vec<u32> {
-    let mut bits = vec![
+fn sampler_bits(s: &Sampler) -> [u32; 18] {
+    [
         (s.known_fields >> 32) as u32,
         s.known_fields as u32,
         s.min_filter,
@@ -283,10 +283,15 @@ fn sampler_bits(s: &Sampler) -> Vec<u32> {
         s.wrap_r,
         s.comparison_enabled,
         s.comparison,
-    ];
-    bits.extend([s.lod_min, s.lod_max, s.lod_bias, s.max_anisotropy].map(f32::to_bits));
-    bits.extend(s.border.map(f32::to_bits));
-    bits
+        s.lod_min.to_bits(),
+        s.lod_max.to_bits(),
+        s.lod_bias.to_bits(),
+        s.max_anisotropy.to_bits(),
+        s.border[0].to_bits(),
+        s.border[1].to_bits(),
+        s.border[2].to_bits(),
+        s.border[3].to_bits(),
+    ]
 }
 
 impl SceneBuilder {
@@ -384,11 +389,9 @@ impl SceneBuilder {
 
     /// Adds a view, de-duplicated by the bits of every field.
     pub fn add_view(&mut self, view: ImageView, dimension: u32) -> u32 {
-        if let Some(found) = self
-            .views
-            .iter()
-            .position(|(v, d)| view_bits(v) == view_bits(&view) && *d == dimension)
-        {
+        if let Some(found) = self.views.iter().position(|(v, d)| {
+            v.image == view.image && view_bits(v) == view_bits(&view) && *d == dimension
+        }) {
             return index(found);
         }
         self.views.push((view, dimension));
@@ -397,11 +400,8 @@ impl SceneBuilder {
 
     /// Adds a sampler, de-duplicated by the bits of every field.
     pub fn add_sampler(&mut self, sampler: Sampler) -> u32 {
-        if let Some(found) = self
-            .samplers
-            .iter()
-            .position(|s| sampler_bits(s) == sampler_bits(&sampler))
-        {
+        let bits = sampler_bits(&sampler);
+        if let Some(found) = self.samplers.iter().position(|s| sampler_bits(s) == bits) {
             return index(found);
         }
         self.samplers.push(sampler);

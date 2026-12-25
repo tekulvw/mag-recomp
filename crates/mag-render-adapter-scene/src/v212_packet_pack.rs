@@ -18,14 +18,22 @@ pub enum PackError {
 /// the complete source and reflection for a program.
 fn intern<'a, T: Clone + 'a, K: Eq + Hash>(
     table: &'a [T],
+    distance: usize,
     key: impl Fn(&'a T) -> K,
     name: &'static str,
 ) -> Result<(Vec<T>, Vec<u32>), PackError> {
     let mut seen = HashMap::new();
     let mut unique = Vec::new();
     let mut ids = Vec::with_capacity(table.len());
-    for item in table {
-        let id = seen.entry(key(item)).or_insert_with(|| {
+    for (n, item) in table.iter().enumerate() {
+        // Most draws append a vertex/fragment pair and one pipeline. Avoid hashing
+        // long shader sources on a repeat, even when each draw owns its own copy.
+        let candidate = key(item);
+        if n >= distance && candidate == key(&table[n - distance]) {
+            ids.push(ids[n - distance]);
+            continue;
+        }
+        let id = seen.entry(candidate).or_insert_with(|| {
             unique.push(item.clone());
             unique.len() - 1
         });
@@ -148,28 +156,33 @@ fn pack_buffers(scene: &mut SceneBuilder) -> Result<(), PackError> {
     }
 
     let mut slices = Vec::with_capacity(scene.buffers.len());
-    let mut arena = Vec::new();
     let mut packed = Vec::new();
-    if scene
-        .buffers
-        .iter()
-        .any(|b| matches!(b, OwnedBuffer::Bytes(_)))
-    {
-        packed.push(OwnedBuffer::Bytes(Vec::new()));
-    }
-    for (i, (buffer, align)) in scene.buffers.drain(..).zip(alignment).enumerate() {
-        let slice = match buffer {
-            OwnedBuffer::Bytes(bytes) => {
-                let start = arena
-                    .len()
+    let mut size = 0usize;
+    for (i, (buffer, &align)) in scene.buffers.iter().zip(&alignment).enumerate() {
+        match buffer {
+            OwnedBuffer::Bytes(bytes) if !bytes.is_empty() => {
+                size = size
                     .checked_next_multiple_of(align)
-                    .ok_or(PackError::Capacity("buffer offset"))?;
-                let end = start
+                    .ok_or(PackError::Capacity("buffer offset"))?
                     .checked_add(bytes.len())
                     .ok_or(PackError::Capacity("buffer size"))?;
-                arena
-                    .try_reserve(end - arena.len())
-                    .map_err(|_| PackError::Capacity("upload arena"))?;
+            }
+            OwnedBuffer::Produced(n) if *n > 0 => {}
+            _ => return Err(PackError::Range(i as u32)),
+        }
+    }
+    let mut arena = Vec::new();
+    if size != 0 {
+        arena
+            .try_reserve_exact(size)
+            .map_err(|_| PackError::Capacity("upload arena"))?;
+        packed.push(OwnedBuffer::Bytes(Vec::new()));
+    }
+    for (buffer, align) in scene.buffers.drain(..).zip(alignment) {
+        let slice = match buffer {
+            OwnedBuffer::Bytes(bytes) => {
+                // Same immutable lengths and alignments as the checked sizing pass.
+                let start = arena.len().next_multiple_of(align);
                 arena.resize(start, 0);
                 arena.extend_from_slice(&bytes);
                 Slice {
@@ -189,9 +202,6 @@ fn pack_buffers(scene: &mut SceneBuilder) -> Result<(), PackError> {
                 }
             }
         };
-        if slice.length == 0 {
-            return Err(PackError::Range(i as u32));
-        }
         slices.push(slice);
     }
     if !arena.is_empty() {
@@ -216,7 +226,7 @@ fn pack_buffers(scene: &mut SceneBuilder) -> Result<(), PackError> {
 
 /// Consume the plan so a failed rewrite cannot leave a partially remapped packet.
 pub fn pack(mut scene: SceneBuilder) -> Result<SceneBuilder, PackError> {
-    let (programs, ids) = intern(&scene.programs, |p| p, "programs")?;
+    let (programs, ids) = intern(&scene.programs, 2, |p| p, "programs")?;
     scene.programs = programs;
     let program = |id: u32| ids.get(id as usize).copied().ok_or(PackError::Program(id));
     for dispatch in &mut scene.dispatches {
@@ -229,7 +239,7 @@ pub fn pack(mut scene: SceneBuilder) -> Result<SceneBuilder, PackError> {
             record.fragment = program(record.fragment)?;
         }
     }
-    let (pipelines, ids) = intern(&scene.pipelines, pipeline_key, "pipelines")?;
+    let (pipelines, ids) = intern(&scene.pipelines, 1, pipeline_key, "pipelines")?;
     scene.pipelines = pipelines;
     for draw in scene.passes.iter_mut().flat_map(|pass| &mut pass.draws) {
         draw.pipeline = ids

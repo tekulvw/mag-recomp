@@ -2233,3 +2233,58 @@ fn packing_preserves_generated_buffers_and_exact_program_interfaces() {
         assert_eq!(packed.buffers[id as usize], OwnedBuffer::Produced(64));
     }
 }
+
+#[test]
+fn packed_repeats_match_serial_descriptor_numbers_and_upload_bytes() {
+    use mag_render_adapter_scene::v212_packet_pack::pack;
+    use mag_render_behavior_glue::abi::OwnedBuffer;
+
+    let mut scene = unpacked_training();
+    let (view, dim) = scene.views[0];
+    let mut sampler = scene.samplers[0];
+    let mut seen = Vec::new();
+    scene.views.clear();
+    scene.samplers.clear();
+    for (image, dimension, sign) in [
+        (2, 2, 0.0),
+        (2, 2, -0.0),
+        (2, 4, 0.0),
+        (3, 2, 0.0),
+        (2, 2, 0.0),
+    ] {
+        let mut v = view;
+        v.image = image;
+        sampler.border[3] = sign;
+        let vid = scene.add_view(v, dimension);
+        let sid = scene.add_sampler(sampler);
+        seen.push((vid, sid));
+    }
+    assert_eq!(seen, [(0, 0), (0, 1), (1, 0), (2, 0), (0, 0)]);
+    assert_eq!(scene.samplers[1].border[3].to_bits(), (-0.0f32).to_bits());
+    assert_eq!(scene.views[0].1, dim);
+
+    let pair = scene.programs[..2].to_vec();
+    scene.programs.clear();
+    scene.pipelines.clear();
+    scene.passes.clear();
+    scene.buffers.clear();
+    let mut serial = Vec::new();
+    let mut bytes = Vec::new();
+    for n in [0, 1, 0, 1, 2, 1, 0, 1, 2, 1] {
+        let mut p = pair[n % 2].clone();
+        if n == 2 {
+            p.source.push(42);
+        }
+        if !serial.contains(&p) {
+            serial.push(p.clone());
+        }
+        scene.add_program(p);
+        let payload = vec![n as u8; n + 1];
+        bytes.resize(bytes.len().next_multiple_of(4), 0);
+        bytes.extend_from_slice(&payload);
+        scene.add_buffer(OwnedBuffer::Bytes(payload));
+    }
+    let packed = pack(scene).unwrap();
+    assert_eq!(packed.programs, serial);
+    assert_eq!(packed.buffers, [OwnedBuffer::Bytes(bytes)]);
+}
