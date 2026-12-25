@@ -8,12 +8,18 @@ exclusive path breakdown is a timing hypothesis, never an extra saving.
 import argparse
 import bisect
 from collections import Counter, defaultdict, namedtuple
+from decimal import Decimal, InvalidOperation
 import json
 import math
 from pathlib import Path
 import random
 import statistics
 import struct
+
+if __package__:
+    from . import retained_pass_cost as passes
+else:
+    import retained_pass_cost as passes
 
 # v212_spu_prepare.assign_image_ids applied to the identities in
 # docs/render-frontend/behavior/material-flush-job-v212.md.
@@ -31,6 +37,18 @@ BLOCK = 16
 mean = statistics.fmean
 
 
+def trace_time(meta):
+    try:
+        origin = int(meta[b'base_ns'])
+        start, end = (origin + int(Decimal(meta[key].decode())*1000)
+                      for key in (b'start_us', b'end_us'))
+    except (KeyError, InvalidOperation, OverflowError, ValueError) as error:
+        raise ValueError('need trace base_ns, start_us and end_us') from error
+    if not 0 < origin <= start < end:
+        raise ValueError('invalid trace window')
+    return origin, start, end
+
+
 def pictures(path):
     """Index complete kind-8 intervals before reading end-ordered, overlapping spans."""
     flips = []
@@ -43,6 +61,7 @@ def pictures(path):
             raise ValueError('need a zero-drop ps3_ftrace')
         if meta.get(b'clock') not in (b'CLOCK_MONOTONIC', b'QPC'):
             raise ValueError('unsupported clock')
+        origin, start, end = trace_time(meta)
         for line in src:
             if line.startswith(b'T '):
                 if line.split()[2:] == [b'main']:
@@ -60,6 +79,8 @@ def pictures(path):
         flips.sort()
         if any(b <= a for a, b in zip(flips, flips[1:])):
             raise ValueError('duplicate flip')
+        if flips[0] < (start-origin)/1000 or flips[-1] > (end-origin)/1000:
+            raise ValueError('flip outside trace window')
         buckets = [bytearray() for _ in flips[1:]]
         src.seek(0)
         for line in src:
@@ -82,7 +103,7 @@ def pictures(path):
             by[kind].append(Event(s, t, who, a, b))
         for events in by.values():
             events.sort()
-        yield meta[b'clock'].decode(), (flips[i+1]-flips[i])/1000, by
+        yield meta[b'clock'].decode(), (flips[i+1]-flips[i])/1000, by, (origin, start, end)
         buckets[i] = None
 
 
@@ -217,7 +238,7 @@ def capture(path, link_us=80):
     rows = []
     routes = Counter()
     observed = Counter()
-    for clock, ms, by in pictures(path):
+    for clock, ms, by, timing in pictures(path):
         costs, route = path_cost(ms, by, link_us/1000)
         routes[route] += 1
         observed.update(FLUSH[r.a] for r in by[15] if r.a in FLUSH and r.s >= 0)
@@ -233,8 +254,11 @@ def capture(path, link_us=80):
     if not any(raw['drain_ex_wait'] for _, _, raw in rows):
         raise ValueError('missing drain activity')
     times = [ms for ms, _, _ in rows]
-    extra = [ms-costs['main_elapsed']-costs['spu_flush'] for ms, costs, _ in rows]
-    summary = dict(file=path.name, pictures=len(rows), mean_ms=mean(times),
+    # For a stop test even an unmodeled picture could disappear entirely.
+    extra = [0 if costs['unassigned'] == ms else ms-costs['main_elapsed']-costs['spu_flush']
+             for ms, costs, _ in rows]
+    summary = dict(file=path.name, trace_window_ns=timing, span_ms=sum(times),
+                   pictures=len(rows), mean_ms=mean(times), upstream_ceiling_ms=mean(times)-mean(extra),
                    p95_ms=sorted(times)[math.ceil(.95*len(rows))-1], pps=1000/mean(times),
                    routes=dict(routes), modeled_fraction=(routes['via_main']+routes['via_fifo'])/len(rows),
                    observed_job_starts={name: observed[name] for name in FLUSH.values()},
@@ -277,16 +301,67 @@ def compare(control, treatment, optimistic=False, percent=False, drain=False):
     draws = sorted(mean(effect(a(rng), b(rng)) for a, b in rng.choices(samplers, k=len(pairs)))
                    for _ in range(2000))
     units = 'pct' if percent else 'ms'
-    return {('overhead_pct' if percent else 'removable_ms'): mean(points),
+    return {('overhead_pct' if percent else 'gross_ms'): mean(points),
             'per_repeat_'+units: points, 'interval95_'+units: [draws[49], draws[1949]],
             'exploratory': len(pairs) < 3 or any(min(len(a), len(b)) < 2*BLOCK for a, b in pairs)}
 
 
-def report(arms, link_us=80):
+def control_pair(start, off, base):
+    off, base = passes.read_log(off), passes.read_log(base)
+    if off.snapshots or off.armed or base.armed:
+        raise ValueError('need an uninstrumented O and an unarmed B control')
+    o, _, _ = off.guest(start)
+    b, lo, hi = base.guest(start)
+    measured = base.measure('base', *base.boundaries(lo, hi))
+    return dict(start_s=start, off=o, base=b, counted=measured,
+                overhead_pct=100*(b['ms']/o['ms']-1),
+                upper_pct=100*((b['ms']+b['rounding_ms'])/(o['ms']-o['rounding_ms'])-1))
+
+
+def decision(bases, worlds, contrast, control):
+    coverage = min(r['modeled_fraction'] for r in bases+worlds)
+    result = dict(status='hold', min_route_fraction=coverage)
+    if control is None:
+        return dict(result, reason='need --control and counted guest windows')
+    caps, guest, discounts, upper = [], [], [], []
+    for b, w in zip(bases, worlds):
+        bc, wc = b['passes'], w['passes']
+        caps.append(bc['counted']['world_cpu_ms'])
+        # A positive GPU or MLAA delta might be entirely incidental. These
+        # are conservative stresses on go, never added to the path totals.
+        gpu = max(0, bc['counted']['gpu_wait_ms']-wc['counted']['gpu_wait_ms'])
+        mlaa = max(0, b['path_ms']['spu_w5']-w['path_ms']['spu_w5'])
+        discounts.append(gpu+mlaa)
+        delta = bc['guest']['ms']-wc['guest']['ms']
+        error = bc['guest']['rounding_ms']+wc['guest']['rounding_ms']
+        guest.append((delta, error))
+        upper.append(delta+error+w['upstream_ceiling_ms'])
+    low = contrast['interval95_ms'][0]
+    lower = min(low, min(d-e for d, e in guest))-max(discounts)
+    optimistic = max(max(upper), contrast['plus_flush_and_main']['interval95_ms'][1])
+    result.update(base_caps_ms=caps, guest_deltas_ms=[d for d, _ in guest],
+                  gpu_mlaa_discounts_ms=discounts, stressed_lower_ms=lower,
+                  optimistic_upper_ms=optimistic)
+    if control['upper_pct'] >= 1:
+        return dict(result, reason='profiling overhead including rounding reaches 1%')
+    if contrast['exploratory'] or min(r['span_ms'] for r in bases+worlds) < 7000:
+        return dict(result, reason='need three full matched repeats with at least 7 s of flips each')
+    if coverage < .95:
+        return dict(result, reason='less than 95% modeled routes')
+    if lower >= 8 and min(caps) >= 8:
+        return dict(result, status='go', reason='guest, trace and world CPU cap clear 8 ms')
+    if optimistic < 8:
+        return dict(result, status='stop', reason='optimistic upper including upstream below 8 ms')
+    return dict(result, reason='threshold unresolved')
+
+
+def report(arms, link_us=80, control=None):
     seen = set()
     clocks = set()
     runs = defaultdict(list)
-    for name, paths in arms.items():
+    origins = set()
+    for name in sorted(arms, key=lambda k: k != 'base'):
+        paths = arms[name]
         if len(paths) != len(arms['base']):
             raise ValueError('use equal repeat counts in matched order')
         for path in paths:
@@ -295,21 +370,30 @@ def report(arms, link_us=80):
             seen.add(path.resolve())
             try:
                 run = capture(path, link_us)
-            except (ValueError, IndexError, struct.error) as exc:
+                if name.replace('_', '-') in passes.MASK:
+                    timing = run[1]['trace_window_ns']
+                    if timing[0] in origins:
+                        raise ValueError('reused trace clock origin')
+                    origins.add(timing[0])
+                    log = passes.read_log(path.with_suffix('.log'))
+                    base = runs['base'][len(runs[name])][1]['passes'] if name != 'base' else None
+                    run[1]['passes'] = log.traced(name.replace('_', '-'), timing, base,
+                                                  control and control['start_s'])
+            except (ValueError, KeyError, OSError, IndexError, struct.error) as exc:
                 raise ValueError(f'{path.name}: {exc}') from exc
             runs[name].append(run)
             clocks.add(run[0])
     if len(clocks) != 1:
         raise ValueError('compare one clock and host at a time')
-    results = dict(clock=clocks.pop(), link_us=link_us,
+    results = dict(clock=clocks.pop(), link_us=link_us, control=control,
                    runs={k: [run[1] for run in group] for k, group in runs.items()},
                    vs_base={}, notes=[
                        'FIFO flip interval savings include scheduling changes and omit replacement costs.',
                        '95% paired-run and circular block bootstrap (up to 16 pictures) excludes scene drift.',
-                       'Path is inferred. Main elapsed includes preemption. W5 is unidentified.',
+                       'Path inferred. Main includes preemption. W5 tail at acquire 0x680 is MLAA-associated.',
                        'plus_flush_and_main also erases residual modeled SPU flush and all main elapsed.',
-                       'Missing routes receive zero upstream credit. The sensitivity is conditional.',
-                       'Check route coverage and long untraced repeats before applying the 8 ms gate.'])
+                       'Optimistic case also erases entire W intervals with missing routes.',
+                       'Gross savings include GPU and MLAA changes. Check the gate across link tolerances.'])
     for name, group in runs.items():
         if name in ('base', 'off'):
             continue
@@ -321,9 +405,10 @@ def report(arms, link_us=80):
                 for k in group[0][1][category]}
         if name == 'world':
             scenario = compare(runs['base'], group, optimistic=True)
-            if any(run[1]['modeled_fraction'] < 1 for run in group):
+            if any(run[1]['modeled_fraction'] < .95 for run in runs['base']+group):
                 scenario['exploratory'] = True
             contrast['plus_flush_and_main'] = scenario
+            results['gate'] = decision(results['runs']['base'], results['runs']['world'], contrast, control)
         results['vs_base'][name] = contrast
     if 'main' in runs and 'empty_main' in runs:
         results['main_to_empty'] = compare(runs['main'], runs['empty_main'])
@@ -336,17 +421,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--link-us', type=int, choices=(40, 80, 160), default=80,
                         help='lane and poll adjacency for path sensitivity (default 80)')
+    parser.add_argument('--control', nargs=3, metavar=('START_S', 'O_LOG', 'B_LOG'),
+                        help='count 120 s from guest START_S in every log, check O/B overhead')
     for name in ('base', 'main', 'depth-main', 'world', 'empty-main', 'off'):
-        parser.add_argument('--'+name, type=Path, nargs='+', required=name == 'base',
+        parser.add_argument('--'+name, type=Path, nargs='+',
                             help={'base': 'timers on, no skip', 'off': 'timers off, no skip',
                                   'empty-main': 'separate owned empty Main experiment'}.get(name))
     args = parser.parse_args()
-    arms = {k: v for k, v in vars(args).items() if v and k != 'link_us'}
-    if len(arms) < 2:
-        parser.error('supply a comparison arm')
+    arms = {k: v for k, v in vars(args).items() if v and k not in ('link_us', 'control')}
+    if (arms or not args.control) and ('base' not in arms or len(arms) < 2):
+        parser.error('supply a base and comparison arm')
     try:
-        print(json.dumps(report(arms, args.link_us), indent=2, allow_nan=False))
-    except (OSError, ValueError) as exc:
+        control = None
+        if args.control:
+            start, off, base = args.control
+            control = control_pair(float(start), off, base)
+        result = report(arms, args.link_us, control) if arms else control
+        print(json.dumps(result, indent=2, allow_nan=False))
+    except (OSError, ValueError, KeyError) as exc:
         parser.error(str(exc))
 
 
