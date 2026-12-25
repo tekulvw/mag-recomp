@@ -237,7 +237,7 @@ int arrival_submit(void* user, uint64_t life, uint64_t name, const void* info, v
     else if (status == MAG_RENDER_HOST_QUEUE_ORDER_EXPIRED) {
         arrival_count(a.stats.expired);
         arrival_report("hold expired, batch not submitted", a.stats.expired, status);
-    } else
+    } else if (!status)
         arrival_count(a.stats.submitted);
     return status;
 }

@@ -165,6 +165,14 @@ int main(int argc, char** argv) {
         const auto s = stats();
         CHECK(s.adopted == 1 && s.reservations == 2 && s.arms == 1 && s.bound == 1 && s.submitted == 1);
         CHECK(s.take_refused == 1 && s.expired == 0 && s.active == 1 && s.hold_timeout_ms == 250);
+    } else if (scenario == "submit-failed") {
+        CHECK(adopt() == 0);
+        const uint64_t name = reserve();
+        CHECK(mag_render_frontend_arrival_arm(88) == 0 && mag_render_frontend_arrival_take(88) == 0);
+        submit_status = -4;
+        CHECK(submit(name, true) == -4);
+        const auto s = stats();
+        CHECK(s.expired == 0 && s.submitted == 0 && s.last_status == -4);
     } else if (scenario == "expired") {
         // A hold past its deadline: the runtime refuses the batch, and the native backend sees
         // the expired status, not a device failure.
@@ -249,7 +257,7 @@ int main(int argc, char** argv) {
 }
 '''
 
-SCENARIOS = ('off', 'refused', 'commit', 'expired', 'abandon', 'unbound', 'take-refused', 'lost', 'cancelled',
+SCENARIOS = ('off', 'refused', 'commit', 'submit-failed', 'expired', 'abandon', 'unbound', 'take-refused', 'lost', 'cancelled',
              'stale')
 
 
@@ -293,6 +301,9 @@ class ArrivalOrderTests(unittest.TestCase):
         for name in ('commit', 'expired', 'abandon', 'unbound', 'take-refused', 'lost', 'cancelled', 'stale'):
             with self.subTest(scenario=name):
                 self.run_scenario(name)
+
+    def test_failed_queue_submission_is_not_counted_as_submitted(self):
+        self.run_scenario('submit-failed')
 
     def test_refusals_are_logged_bounded(self):
         self.assertIn('[mag-render-arrival] hold expired, batch not submitted: count=1 status=-5',
