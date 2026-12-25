@@ -1,74 +1,103 @@
 # Retained rigid scene
 
-**Status.** A proposed host contract and an isolated synthetic model in
-`crates/mag-retained-scene`. The [cost experiment](../retained-world-lab.md)
-comes first. No guest hooks, addresses, renderer integration or claim about
-object layout. Wait for a written [behavior specification](../behavior/README.md)
-before connecting anything. Validate the mirror read-only alongside original
-rendering. One stale read stops the experiment.
+**Step 1 only.** The analyst's first retail 2.12 scene-object specification
+is based on code reading. None of its findings have been confirmed in a run.
+The [cost experiment](../retained-world-lab.md) must justify step 2 before any
+guest observation. `crates/mag-retained-scene` remains a synthetic host model.
+Validate read-only alongside original rendering first. One stale read stops
+validation.
 
-## Host contract
+## Population and lifetime
 
-* **Identity.** A producer maps the allocation site and instance to an opaque
-  slot. Each create mints a fresh nonwrapping generation, including reuse at
-  the same address or after world reset. All events carry that identity from
-  their source. Never look up the current generation to fill in an old event.
-  Duplicate live creates or missing provenance invalidate the affected group.
-  Destroy or stream unload removes matching generations atomically from new
-  reads. Late events cannot retire replacements.
-* **Change detection.** Invalidate before a possible write. A completed write
-  advances the revision and leaves the object dirty. Copy a coherent, pinned
-  source outside the registry lock, then compare identity, revision and writer
-  status under the lock before installing. Incomplete writes stay unreadable.
-  A revision check alone cannot make racing guest memory access safe.
-  Account for all CPU, DMA and alias writes. Recopy uncertain ranges at a
-  proven quiescent boundary or decline. Reuse only a validated immutable copy.
-* **Memory and threads.** Producers report events, a mirror worker refreshes
-  dirty objects and the render owner acquires a complete group under a short
-  lock. Bound live entries, group size and distinct retained versions. Hold
-  immutable references through the last reader and eventually through GPU
-  completion. Keep mesh, texture and palette storage independently versioned
-  with its own byte budget, residency leases and deferred retirement. The
-  skeleton stores asset identities only. It cannot authorize a GPU read.
-* **Passes and fallback.** Freeze one update after its publication barrier.
-  DepthNormal, both shadows and Main can read the same geometry and transform
-  versions with per-view visibility and pass-specific materials. Preserve
-  order, depth equality and reports. Before any publication, validate the
-  entire group, its dependencies, imports, versions, reservations and side
-  effects. A gap returns the whole group to its original ordered path.
-  Escalate to the whole pass or dependent passes if a group cannot be isolated.
-  Never replay after partial submission. Initially all rendering and all SPU
-  jobs remain original, including sorting, Edge, material binding and flush,
-  queries, ring synchronization, Other, shadows, skinned and transparent work,
-  post, UI and every non-render job. No takeover until separately qualified.
+Each object represents one placement and references a shared definition. Use a host
+slot keyed by world incarnation and object address. Mint a nonwrapping
+generation on creation, including copies. Capture it at the event source.
+The pool can reuse the address **in the same update**, even for the same
+kind and definition. Check both as additional evidence. A late destroy can
+retire only its original generation. A reset invalidates the world even
+without individual removals. Decline on missed events or duplicate live creates.
 
-## Facts requested from the analyst, in priority order
+Separate allocation, membership, visibility and final destruction. Removal
+drops a reference and allows reinsertion. Hiding leaves membership intact.
+Ordinary membership changes queue during the frozen window. Scan all lists
+inside every ready window, starting with the first after loading. Compare
+sets of incarnations against effective events. Loading may bypass insertion,
+and stored positions go stale. Keep loaded fixed, later fixed, separate and
+moving populations distinct. Compare even loaded fixed placements until
+their stability is demonstrated. Keep special and unsupported kinds original.
 
-For each provide 2.12 evidence, scope, exceptions and a **behavioral**
-description of the observable interface and ordering. Mark unknowns explicitly.
+## Capture early in the current update
 
-1. **Creation and identity.** What is one renderable rigid instance versus a
-   shared resource, proxy or draw item? Which stable keys, allocation domain,
-   spawn/clone events, initial enumeration and publication point identify it?
-   How does a held item resolve to that instance and its submeshes?
-2. **Destruction and reuse.** Which events mark hide, detach, final removal,
-   free, pool recycle and world reset? What token distinguishes a delayed
-   event from a new occupant? Which readers can outlive removal, and what
-   prevents reclaim during a snapshot?
-3. **Streaming.** Which cells or owners create and retire instances, meshes,
-   LODs, materials and textures? Give dependency keys, aliases, readiness
-   signals, relocation, eviction and reload rules, including shared assets.
-4. **Transforms and bounds.** Give the published rigid pose and bounds
-   interface, coordinate system, units, matrix convention, hierarchy, scale,
-   origin changes, visibility flags and current/previous buffer selection.
-   How are rigid, attached and deforming instances distinguished?
-5. **Change and synchronization.** List each writer and reader, dirty or
-   revision signals, CPU and DMA aliases, update identifier, fences and safe
-   copy windows. Which updates can overlap, arrive late or be missed?
-6. **Pass membership.** How do views select groups, materials, instances,
-   LODs and order? Which reports, query counts, state transitions and later
-   consumers require the original work? What is the smallest safe fallback?
-7. **Palettes.** Give skeleton and palette identity, joint remap, bind and
-   pose conventions, storage version, update and retirement barriers, sharing
-   across passes, and exceptional deformation cases. Keep these original
-   until separately specified and tested.
+**Copy at A, when membership freezes, before regular culling.** The likely
+valid interval for this picture ends at C, the culling wait return. Updates
+can already be writing next picture's placements by Main. Frozen membership
+alone guarantees neither a stable pose nor stable resource storage. Moving
+and later-fixed bounds are recomputed during culling and are unavailable
+as final bounds at A.
+
+* Capture placement, visibility, material replacements and instance lighting
+  on the update thread. Recheck the definition and node array each update.
+  Fixed poses appear world-relative. Compose hierarchical rotations,
+  translations and uniform scales down the tree. Nonpositive accumulated
+  scale hides the subtree.
+* Assume no dirty marks. Direct stores can bypass setters. Compare owned
+  bytes each update, including animated material parameters. The update
+  counter labels the snapshot. The skeleton's write tokens and revisions
+  protect host publication only. Require proven coherent, live sources
+  throughout the copy. Recheck generation and revision before installing.
+  Reject races or missed boundaries. Include DMA and alias writers in
+  that proof. A host revision cannot protect a concurrent guest read.
+* Resource records can outlive their backing. Track separate content
+  generations per mesh and texture on arrival, eviction or relocation.
+  Require a usable definition (state 2), nodes and resident backing.
+  A stale pixel offset can survive eviction. Check the memory reference.
+  Copy only while resident. Never follow a saved guest pointer later.
+* Workers process immutable host copies. Bound entries, versions and asset
+  bytes. Acquire complete groups under a short lock and retain versions
+  through readers and eventual GPU completion. The skeleton holds asset
+  identities only. On unload, retire matching versions from new reads
+  immediately and keep existing leases until completion.
+
+## Rendering contract
+
+A candidate draw key is object incarnation, node and mesh within the current
+definition. Items and their transforms are temporary. A reverse link is
+unproven. Never resolve duplicates by mesh alone. Keep original culling,
+camera masks, light selection and LOD/fade updates, including persistent
+state written back by culling. DepthNormal, shadows and Main could share
+validated versions with per-view transforms and pass materials.
+
+Validate dependencies, ordering, depth equality, reports and reservations
+before publishing anything. Count failures and return the whole group to
+its ordered original path, expanding to dependent passes if inseparable.
+Never replay after partial publication. All rendering, synchronization and
+SPU jobs remain original, including sorting, Edge, binding, flush, Other,
+deformation, transparency, post, UI and non-render work.
+
+## Proposed step 2 observations
+
+Private, update-thread only. Include thread ID, update, observation point
+and incarnation. Emit identities, generations, hashes and counts only.
+
+1. **L1 · placement timing.** At window opening A, regular return B, culling
+   wait return C (mark if absent), object update return D and Main return E,
+   record hashes of placements and object flag bytes separately for moving,
+   separate moving, unbounded and later-fixed lists. Count changes between
+   adjacent observations and placement changes without a setter.
+2. **L2 · population.** At A and window close F count every list. Compare
+   consecutive A joins and leaves with requested and effective events,
+   accounting for queued changes at close. Count creates, destroys and
+   reuse ages in updates, including zero. Once per level count by kind
+   and definition flags.
+3. **L3 · pairing.** For each Main item count candidate objects owning its
+   mesh whose computed placement matches its transform, using A and E
+   separately. Compare bitwise and within `1e-4`. Tabulate zero, one and
+   multiple matches by group and kind. Never log transforms or item data.
+
+## Remaining questions for the analyst, in priority order
+
+1. Prove capture safety, including intervening writers, reset and reuse coverage.
+2. Resolve fixed poses, ambiguous item links, attachments and special populations.
+3. Establish streaming event coverage, backing reuse delays and safe copy barriers.
+4. Identify all culling consumers, ordered effects and safe fallback boundaries.
+5. Specify palette writers, joint mapping, pose lifetime and group 7 deformation.
