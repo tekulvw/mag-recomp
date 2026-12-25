@@ -217,6 +217,10 @@ same placement checks, stop handling and warning cadence. Comparison deadlines
 clip all requested intervals. Set `MAG_NATIVE_EDGEGEOM_RING_WAIT=50ms` **and**
 `MAG_NATIVE_EDGEGEOM_RING_POLICY=legacy` to reproduce the previous pacing and cap.
 
+In play, retail 2.12 on Windows (256-bot Escalation, same build and view, one
+120 s window each) ran at 50.2 new pictures/s with `watch` and 41.0 with
+`legacy`. Neither run refused a ring job.
+
 Repeated label samples alternate between
 two private stack slots. Both pins' `runtime/spu/spu_dma.h` can halt an SPU
 after 256 identical ordinary transfer pairs (guest and local addresses) and
