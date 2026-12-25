@@ -36,8 +36,11 @@ static thread_local std::vector<std::string> services;
 static thread_local unsigned lose_reservations;
 /* Each worker models its own SPU's disjoint ring, label and command hole.
  * Synchronize the second probes to require both workers to enter the wait. */
-static thread_local unsigned refreshes, free_on_refresh;
+static thread_local unsigned refreshes, free_on_refresh, previous_lsa;
+thread_local uint64_t mag_edgegeom_test_ns;
+constexpr uint32_t kTable = 0x10000000u;
 static thread_local unsigned delay_ms;
+static thread_local uint32_t release_cursor;
 static thread_local std::chrono::steady_clock::time_point release_time;
 static thread_local std::latch* waiting;
 /* A single-line command hole gates the FIFO's write to the other SPU's label.
@@ -91,8 +94,11 @@ void spu_wrch(spu_context* c, uint32_t ch, u128 v) {
         if (!ok_size || (lsa & 15) != (ea & 15)) { std::printf("FAIL dma shape lsa=%x ea=%x size=%u\n", lsa, ea, size); ++failures; }
         transfers.push_back({x, ea, size});
         if (x == MFC_GET_CMD || x == MFC_GETLLAR_CMD) {
-            if (x == MFC_GET_CMD) {
+            if (x == MFC_GET_CMD && ea >= 0xB0000000u && ea < 0xC0000000u) {
                 CHECK(c->int_enable && size == 4 && !services.empty() && services.back() == "get3");
+                if (previous_lsa) CHECK(lsa != previous_lsa);  // avoid the SDK repeat watchdog
+                previous_lsa = lsa;
+                if (mag_edgegeom_test_ns && refreshes) mag_edgegeom_test_ns += 1'000'000;
                 ++refreshes;
                 if (waiting && refreshes == 2) waiting->arrive_and_wait();
                 if (delay_ms) {
@@ -102,7 +108,7 @@ void spu_wrch(spu_context* c, uint32_t ch, u128 v) {
                 }
                 if (hole_b_published && ea == kLabelA) {
                     if (hole_b_published->load(std::memory_order_acquire)) guest_put32(ea, 0xCF00F000u);
-                } else if (refreshes == free_on_refresh) guest_put32(ea, 0xCF00F000u);
+                } else if (refreshes == free_on_refresh) guest_put32(ea, release_cursor);
             }
             for (uint32_t i = 0; i < size; ++i) c->ls[lsa + i] = peek(ea + i);
             if (x == MFC_GETLLAR_CMD) { c->resv_ea = ea; c->resv_valid = 1; c->atomic_stat = 4; }
@@ -216,6 +222,7 @@ extern "C" void spurs_native_pm_set_payload_hook(spurs_native_pm_payload_fn fn) 
 
 /* ---- an invocation in local store ------------------------------------------------------- */
 static spu_context* make_context(const Case& in, bool resident = true, unsigned spu = 2) {
+    previous_lsa = 0;   // sample destinations alternate within each invocation
     static thread_local spu_context ctx;
     std::memset(&ctx, 0, sizeof ctx);
     ctx.ls = ctx.ls_store;
@@ -258,8 +265,10 @@ static Case triangle_case() {
 
 static void reset() {
     guest.clear(); transfers.clear(); services.clear();
+    mag_edgegeom_test_ns = 0;
     refreshes = free_on_refresh = lose_reservations = 0;
     delay_ms = 0;
+    release_cursor = 0xCF00F000u;
     waiting = nullptr;
 }
 
@@ -459,7 +468,7 @@ static void refusals_leave_entry_state() {
     const auto start = std::chrono::steady_clock::now();
     CHECK(mag_payload_override(ctx, kJobEntry) == 0);
     CHECK(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(50));
-    CHECK(refreshes > 1 && transfers.size() == 2 * refreshes);
+    CHECK(refreshes > 1 && transfers.size() == 2 * refreshes + 1);
     CHECK((services == std::vector<std::string>{"get1", "get3"}));
     CHECK(ctx->int_enable == before.int_enable);
     CHECK(guest == ring_before && !std::memcmp(ctx->gpr, before.gpr, sizeof before.gpr) && ctx->pc == kJobEntry);
@@ -531,8 +540,11 @@ static void delayed_wrap(const Case& draw, unsigned millis = 0) {
         reset();
         ring(0xCF000000u, 0xCF010000u, 0xCF010000u, 0xCF000080u, 0xB00005D0u);
         guest_put32(0xB00005D0u, 0xCF000080u);
-        if (!release) delay_ms = millis;
         free_on_refresh = release;
+        if (!release && millis >= 5000) {
+            mag_edgegeom_test_ns = 1;
+            free_on_refresh = 1 + millis;
+        } else if (!release) delay_ms = millis;
         lose_reservations = 1;
         const auto start = std::chrono::steady_clock::now();
         const int handled = mag_payload_override(make_context(draw), kJobEntry);
@@ -540,7 +552,8 @@ static void delayed_wrap(const Case& draw, unsigned millis = 0) {
             std::chrono::steady_clock::now() - start).count();
         if (!release) {
             std::printf("stall_ms=%u handled=%d elapsed_us=%lld\n", millis, handled, (long long)elapsed);
-            CHECK(elapsed >= millis * 1000);
+            if (mag_edgegeom_test_ns) CHECK(refreshes == millis + 2);
+            else CHECK(elapsed >= millis * 1000);
         }
         CHECK(handled == 1 && !lose_reservations);
         if (release) CHECK(refreshes == release + 1);
@@ -554,9 +567,15 @@ static void delayed_wrap(const Case& draw, unsigned millis = 0) {
     CHECK(guest == expected);
     if (transfers.size() < immediate.size()) { CHECK(false); return; }
     const size_t extra = transfers.size() - immediate.size();
-    CHECK(extra >= 2 && extra % 2 == 0);
-    for (size_t i = 0; i < extra; ++i)
-        CHECK(transfers[i].cmd == (i % 2 ? MFC_GET_CMD : MFC_GETLLAR_CMD));
+    CHECK(extra >= 3 && extra % 2 == 1);
+    unsigned spare_reads = 0;
+    for (size_t i = 0; i < extra; ++i) {
+        if (transfers[i].ea == kTable) {
+            CHECK(i == 2 && transfers[i].cmd == MFC_GETLLAR_CMD);
+            ++spare_reads;
+        } else CHECK(transfers[i].cmd == ((i - spare_reads) % 2 ? MFC_GET_CMD : MFC_GETLLAR_CMD));
+    }
+    CHECK(spare_reads == 1);
     CHECK(std::equal(transfers.begin() + extra, transfers.end(), immediate.begin(), immediate.end()));
 }
 
@@ -586,6 +605,7 @@ static void unsupported_configuration() {
 
 static void stop_wait() {
     std::latch blocked(2);
+    std::atomic<bool> finished{false};
     std::thread worker([&] {
         reset();
         ring(0xCF000000u, 0xCF010000u, 0xCF010000u, 0xCF000080u, 0xB00005D0u);
@@ -593,35 +613,99 @@ static void stop_wait() {
         const auto before = guest;
         waiting = &blocked;
         CHECK(mag_payload_override(make_context(wind_triangle()), kJobEntry) == 0);
-        CHECK(refreshes >= 2 && guest == before && transfers.size() == 2 * refreshes);
+        finished.store(true);
+        CHECK(refreshes >= 2 && guest == before && transfers.size() == 2 * refreshes + 1);
         CHECK((services == std::vector<std::string>{"get1", "get3"}));
     });
     blocked.arrive_and_wait();
     std::this_thread::sleep_for(std::chrono::milliseconds(80));  // past the old deadline
     const auto start = std::chrono::steady_clock::now();
-    CHECK(mag_extension()->stop);
+    CHECK(!finished.load() && mag_extension()->stop);
     if (mag_extension()->stop) mag_extension()->stop();
     worker.join();
-    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(1));
+    const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now() - start).count();
+    std::printf("stop_us=%lld\n", (long long)us);
+    CHECK(us < 250000);
 }
 
-static void impossible_wrap() {
+static void spare_only() {
+    for (uint32_t capacity : {0u, 128u}) {
+        reset();
+        ring(0xCF000000u, 0xCF000000u + capacity, 0xCF000000u, 0, 0);
+        guest_put32(kTable + 20, 128);  // original refused bytes, no spare
+        CHECK(mag_payload_override(make_context(triangle_case()), kJobEntry) == 1);
+        CHECK(!refreshes && guest32(kTable + 20) == 128);
+        CHECK(guest32(0x70000000u) == 0x00041710u);
+        for (unsigned i = 1; i < 4; ++i) CHECK(guest32(0x70000000u + 8 * i) == 0x00041714u);
+        for (unsigned i = 32; i < 112; ++i) CHECK(!peek(0x70000000u + i));
+        for (const auto& t : transfers)
+            CHECK(t.cmd == MFC_GETLLAR_CMD || (t.ea >= 0x70000000u && t.ea < 0x70000070u));
+        CHECK((services == std::vector<std::string>{"get1", "get3", "release3", "finish"}));
+    }
     reset();
-    /* Seven wind vertices plus indices round up to 256 bytes. Only 128
-     * bytes remain on either side of the top, even after the ring drains. */
-    std::vector<Vertex> vertices(7, at(0, 0, 0));
-    vertices[1] = at(0.1f, 0, 0);
-    vertices[2] = at(0, 0.1f, 0);
-    const Case c = wind_case(vertices, {0, 1, 2});
-    ring(0xCF000000u, 0xCF000100u, 0xCF000080u, 0xCF000000u, 0xB00005D0u);
+    Case fixed = triangle_case();
+    put32(fixed.userdata, 0x94, kTable | 2);
+    expect_refusal(fixed);
+    CHECK(transfers.empty());
+}
+
+static void configure_spare(uint32_t start, uint32_t location) {
+    guest_put32(kTable, start);
+    guest_put32(kTable + 4, 0x2000);
+    guest_put32(kTable + 8, start + 256);
+    guest_put32(kTable + 12, start + 128);
+    guest_put32(kTable + 16, location);
+    guest_put32(kTable + 20, 512);
+}
+
+static void unexpected_spare() {
+    /* Exactly half. An eligible job still waits on its own label even
+     * though the unexpected spare could accommodate the entire request. */
+    reset();
+    ring(0xCF000000u, 0xCF000100u, 0xCF000000u, 0, 0xB00005D0u);
     guest_put32(0xB00005D0u, 0xCF000080u);
-    spu_context* ctx = make_context(c);
-    const auto before = guest;
-    const auto buffers = std::vector<uint8_t>(ctx->ls + buffer1_start, ctx->ls + buffer3_start + buffer3_len);
-    CHECK(mag_payload_override(ctx, kJobEntry) == 0);
-    CHECK(refreshes == 1 && transfers.size() == 2 && guest == before);
-    CHECK(std::equal(buffers.begin(), buffers.end(), ctx->ls + buffer1_start));
-    CHECK((services == std::vector<std::string>{"get1", "get3"}));
+    configure_spare(0xD0000000u, 0);
+    release_cursor = 0xCF000100u;
+    free_on_refresh = 4;
+    CHECK(mag_payload_override(make_context(wind_triangle()), kJobEntry) == 1);
+    CHECK(refreshes == 4 && guest32(kTable + 12) == 0xD0000080u);
+    CHECK(transfers.size() >= 4 && transfers[1].cmd == MFC_GET_CMD && transfers[2].cmd == MFC_GET_CMD);
+    CHECK(transfers.size() >= 4 && transfers[3].cmd == MFC_GETLLAR_CMD && transfers[3].ea == kTable);
+    CHECK(guest32(0x1000018Cu) == 0xCF000080u);
+    /* No eligible own ring. Claim the last 128 bytes after one reservation
+     * loss, with no own release, then complete an empty draw on exhaustion. */
+    for (uint32_t location : {0u, 1u}) {
+        reset();
+        const uint32_t base = location ? 0x30000000u : 0xD0000000u;
+        configure_spare(base, location);
+        lose_reservations = 1;
+        CHECK(mag_payload_override(make_context(wind_triangle()), kJobEntry) == 1);
+        CHECK(!refreshes && !lose_reservations && guest32(kTable + 12) == base + 256);
+        CHECK(guest32(kTable + 20) == 512 && guest32(base + 128) == 1);
+        CHECK(guest32(0x70000000u + 11 * 4) == ((location << 31) | 0x2090));
+        CHECK(guest32(0x70000000u + 23 * 4) == 0x2080);
+        CHECK(guest32(0x70000000u + 24 * 4) == (0x10 | location));
+        CHECK(guest32(0x70000000u + 31 * 4) == 0);
+        CHECK(guest32(0x70000000u + 33 * 4) == 0);
+        unsigned reads = 0;
+        for (auto t : transfers) {
+            if (t.cmd == MFC_GET_CMD) { CHECK(t.size == 4 && t.ea == base + 128); ++reads; }
+            if (t.cmd == MFC_PUTLLC_CMD) CHECK(t.ea == kTable);
+        }
+        CHECK(reads == 1 - location);
+        CHECK(mag_payload_override(make_context(wind_triangle()), kJobEntry) == 1);
+        CHECK(guest32(kTable + 12) == base + 256 && !guest32(0x70000020u));
+    }
+}
+
+static void unlimited_contention() {
+    reset();
+    ring(0xCF000000u, 0xCF010000u, 0xCF000100u, 0xCF000000u, 0xB00005D0u);
+    lose_reservations = 80;
+    CHECK(mag_payload_override(make_context(wind_triangle()), kJobEntry) == 1);
+    CHECK(!lose_reservations && guest32(0x1000018Cu) == 0xCF000180u);
+    CHECK(!refreshes && guest32(0x70000000u) == 0x00041710u);
 }
 
 enum class Progress { Independent, BehindHole, Stalled };
@@ -673,7 +757,6 @@ static void two_waiters(Progress progress, unsigned stall_ms = 0) {
 
 static void wait_cases() {
     delayed_wrap(wind_triangle());
-    impossible_wrap();
     two_waiters(Progress::Independent);
     two_waiters(Progress::BehindHole);
     two_waiters(Progress::Stalled);
@@ -693,11 +776,7 @@ static void wait_cases() {
     lose_reservations = 64;
     CHECK(mag_payload_override(make_context(wind_triangle()), kJobEntry) == 0);
     CHECK(!lose_reservations && refreshes == 65 && guest32(0x1000018Cu) == 0xCF010000u);
-    /* An impossible request and an invalid label cannot be fixed by waiting. */
-    reset();
-    ring(0xCF000000u, 0xCF000040u, 0xCF000000u, 0xCF000000u, 0xB00005D0u);
-    CHECK(mag_payload_override(make_context(wind_triangle()), kJobEntry) == 0);
-    CHECK(!refreshes && transfers.size() == 1);
+    /* An invalid own label is refused before any wait. */
     reset();
     ring(0xCF000000u, 0xCF010000u, 0xCF010000u, 0xCF000080u, 0);
     CHECK(mag_payload_override(make_context(wind_triangle()), kJobEntry) == 0);
@@ -712,7 +791,7 @@ static void ring_evidence() {
     guest_put32(0xB00005D0u, 0xCF000080u);
     for (unsigned i = 0; i < 201; ++i)
         CHECK(mag_payload_override(make_context(wind), kJobEntry) == 0);
-    CHECK(transfers.size() == 201 * 2);  /* one reservation and one refresh apiece */
+    CHECK(transfers.size() == 201 * 3);  /* own record, label, spare */
     reset();
     ring(0xCF000000u, 0xCF010000u, 0xCF000100u, 0xCF000000u, 0xB00005D0u);
     const auto before = guest;
@@ -775,6 +854,19 @@ int main(int argc, char** argv) {
         if (!failures) delayed_wrap(wind_triangle(), 1000);
         if (!failures) two_waiters(Progress::BehindHole, 150);
         unsupported_configuration();
+        mag_extension()->stop();
+        return failures ? 1 : 0;
+    }
+    if (argc > 1 && !std::strcmp(argv[1], "long")) {
+        delayed_wrap(wind_triangle(), 5000);
+        delayed_wrap(skinned_triangle(), 33000);
+        unlimited_contention();
+        if (mag_extension()->stop) mag_extension()->stop();
+        return failures ? 1 : 0;
+    }
+    if (argc > 1 && !std::strcmp(argv[1], "spare")) {
+        spare_only();
+        unexpected_spare();
         mag_extension()->stop();
         return failures ? 1 : 0;
     }
