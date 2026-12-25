@@ -3,7 +3,7 @@
 Native builds for the explicit `retail-v2.12` target select the optional
 `runtime-v212` role in `profiles/framework.json`:
 
-- Source commit: `f4afd6b58df13fbe02e1f3c7df7f412642139f42`
+- Source commit: `0a370b678aecf999962ac659bee8f4a403323c7e`
 - Checkout: `local/ps3recomp-runtime-v212`
 - Fetch explicitly: `python3 tools/fetch_ps3recomp.py --role runtime-v212`
 
@@ -34,8 +34,9 @@ The source commit also carries fork PRs
 [229](https://github.com/tekulvw/ps3recomp/pull/229),
 [230](https://github.com/tekulvw/ps3recomp/pull/230),
 [231](https://github.com/tekulvw/ps3recomp/pull/231),
-[232](https://github.com/tekulvw/ps3recomp/pull/232) and
-[233](https://github.com/tekulvw/ps3recomp/pull/233). PR215's PPU hot-path fixes, PR221's
+[232](https://github.com/tekulvw/ps3recomp/pull/232),
+[233](https://github.com/tekulvw/ps3recomp/pull/233) and
+[236](https://github.com/tekulvw/ps3recomp/pull/236). PR215's PPU hot-path fixes, PR221's
 indirect-call fast path and PR224's library-free VMX conversion scaling (`vmx_ldexpf`, bit-identical
 to the C library's `ldexpf`) have no switch and are active in every 2.12 build at this pin. PRs 213,
 214, 216, 219, 220 and 222 add opt-in semaphore, MLAA-pricing, audio, PPU read snapshot, SPU job
@@ -91,9 +92,15 @@ untimed, and the watch report is the same. mag-recomp sets neither
 ([ps3recomp-flags.md](ps3recomp-flags.md#retail-212-ab-switches-mag-recomp-does-not-set)). D3D12 and
 Metal report the version-2 API as unsupported. It changes no SPU lifter source (`tools/` gains only its test) and
 none of the coherent-read SDK semantic sources.
+PR236 changes only the draw engine's check of cached textures, on every backend: a letter the game
+adds to its glyph cache no longer shows up to seven presents late. A CPU write after the texture's first
+use in a frame still shows one frame late.
+Textures with one uncompressed level of at most 4 MiB, and those that recently had a small write the
+sampled check missed, are read in full every frame. `PS3RECOMP_ENG_TEXHASH_PARTIAL=0` restores the old
+check ([ps3recomp-flags.md](ps3recomp-flags.md#retail-212-ab-switches-mag-recomp-does-not-set)). It
+changes no SPU lifter source and none of the coherent-read SDK semantic sources.
 
-This is a full source commit pin without a release. The profile names no tag for it; the fork's
-`mag-recomp/runtime-2026.12.16-arrival` tag points at the same commit. Fetching it produces
+This is a full source commit pin without a tag or release. Fetching it produces
 a clean detached checkout. The default fetch continues to fetch the original
 four roles and skips optional roles.
 
