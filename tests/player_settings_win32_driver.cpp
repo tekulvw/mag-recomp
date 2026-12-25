@@ -237,6 +237,8 @@ static void in_game(const fs::path& folder) {
         CHECK(enabled(window, IdApply));
         click(window, IdApply);
         CHECK(read(settings).find("\"send_reports\": false") != std::string::npos);
+        CHECK(read(folder / "settings.previous.json").find("Rook_7") != std::string::npos &&
+              read(folder / "settings.previous.json").find("send_reports") == std::string::npos);  // what the save replaced
         SendMessageW(reports, BM_CLICK, 0, 0);
         settle(window);
         click(window, IdApply);
