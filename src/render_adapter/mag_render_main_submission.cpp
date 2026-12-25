@@ -113,6 +113,7 @@ bool cutover() noexcept {
     return on;
 }
 #if defined(MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN) && MAG_RENDER_ADAPTER_MAIN_SUBMISSION_OWN
+MagRenderMainOwner owner;
 /* The owned path borrows the runtime's native owner, which the runtime enables
  * only with PS3RECOMP_RSX_NATIVE_OWNER=1, read once at backend initialization
  * (libs/video/rsx_native_owner.h); without it every owner create fails with
@@ -222,6 +223,17 @@ void print_counters_locked() noexcept {
                  unsigned(s.session_latched), s.last_owner_detail, s.cutover_unarmed, s.local_resolved, s.queue_wakes, s.queue_wake_failed,
                  s.last_wake_status);
 #if MAG_MAIN_PACKET
+    const auto gpu = owner.stats();
+    std::fprintf(stderr,
+                 "[mag-render-main-cost] prepare_us=%" PRIu64 "/%" PRIu64 "/%" PRIu64
+                 " reserve_us=%" PRIu64 "/%" PRIu64 "/%" PRIu64 " commit_us=%" PRIu64 "/%" PRIu64 "/%" PRIu64
+                 " copy_bytes=%" PRIu64 " draws=%u imports=%u commit_detail=%d receipts=%" PRIu64
+                 " gpu_ok=%" PRIu64 " gpu_failed=%" PRIu64 " empty=%" PRIu64 " unmatched=%" PRIu64 " dropped=%" PRIu64 "\n",
+                 s.prepare_time.calls, s.prepare_time.total_us, s.prepare_time.max_us,
+                 s.reserve_time.calls, s.reserve_time.total_us, s.reserve_time.max_us,
+                 s.commit_time.calls, s.commit_time.total_us, s.commit_time.max_us,
+                 s.last_copy_bytes, s.last_draws, s.last_imports, s.last_commit_detail, gpu.receipts,
+                 gpu.gpu_completed, gpu.gpu_failed, gpu.terminal_declines, gpu.unmatched_receipts, gpu.completions_dropped);
     // Codes and builder reasons with a nonzero count, as code:count.
     char codes[512], reasons[512];
     auto list = [](char* out, size_t size, const uint64_t* counts, unsigned n) {
@@ -316,7 +328,6 @@ constexpr uint32_t kOwnerDraws = 4096;
 constexpr uint64_t kOwnerBytes = uint64_t(MAG_MAIN_PACKET ? 256 : 32) << 20;
 constexpr unsigned kOwnerAttempts = 8;
 constexpr uint32_t kReceiptPeriodUs = 2000;
-MagRenderMainOwner owner;
 uint64_t owner_vm{};
 unsigned owner_attempts{};
 std::atomic<uint64_t> observation{};
@@ -397,6 +408,15 @@ void abandon_position(Slot& slot) noexcept {
     count(outcome.status == MagRenderMainStatus::Ok ? stats.position_abandons : stats.position_abandon_failed);
 }
 #if MAG_MAIN_PACKET
+using Timer = std::chrono::steady_clock;
+uint64_t elapsed_us(Timer::time_point start) noexcept {
+    return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(Timer::now() - start).count());
+}
+void record_locked(MagRenderMainSubmissionStats::Timing& t, uint64_t us) noexcept {
+    count(t.calls);
+    t.total_us = us > UINT64_MAX - t.total_us ? UINT64_MAX : t.total_us + us;
+    t.max_us = std::max(t.max_us, us);
+}
 /* One commit through the Rust packet handle: the owner's outcome for the ticket, and whether
  * the packet came as ABI5. */
 struct Commit {
@@ -428,7 +448,9 @@ void commit_position(Slot& slot) noexcept {
     Commit commit{slot.ticket, {MagRenderMainStatus::Error, 0}, false, false};
     const uint64_t packet = slot.packet.exchange(0, std::memory_order_acq_rel);
     int32_t status = 0;
+    const auto start = Timer::now();
     (void)mag_render_adapter_v212_main_commit(packet, commit_packet, &commit, &status);
+    const auto commit_us = elapsed_us(start);
     bool declined = false, decline_failed = false;
     if (!commit.called || (commit.outcome.status != MagRenderMainStatus::Ok &&
                            commit.outcome.status != MagRenderMainStatus::Refused &&
@@ -439,6 +461,8 @@ void commit_position(Slot& slot) noexcept {
     }
     release(slot);
     std::lock_guard lock(mutex);
+    record_locked(stats.commit_time, commit_us);
+    stats.last_commit_detail = commit.outcome.detail;
     stats.last_commit_status = uint32_t(commit.outcome.status);
     if (!commit.called) count(stats.commit_lost);
     else if (commit.outcome.status == MagRenderMainStatus::Ok) count(stats.commits);
@@ -974,9 +998,11 @@ uint64_t prepare_packet(ppu_context* ctx, uint64_t vm, uint64_t source, uint32_t
     MagRenderV212MainResult result{};
     // Without a host lifetime the window gets no resolver, and its targets decline.
     MagRenderMainSurfaceResolver resolver{&mag_render_main_surface_ops(), owner.host_lifetime()};
+    const auto start = Timer::now();
     uint32_t code = mag_render_adapter_v212_main_prepare_with_surfaces(
         &input, read_guest, nullptr, resolver.owner_lifetime ? mag_render_main_resolve_surface : nullptr, &resolver,
         &result);
+    const auto prepare_us = elapsed_us(start);
     uint64_t packet = code ? 0 : result.handle;
     if (packet && result.imports) {
         try {
@@ -1002,6 +1028,10 @@ uint64_t prepare_packet(ppu_context* ctx, uint64_t vm, uint64_t source, uint32_t
     count(packet ? stats.packets_prepared : stats.packets_declined);
     stats.last_packet_code = code;
     stats.last_packet_reason = result.packet_reason;
+    record_locked(stats.prepare_time, prepare_us);
+    stats.last_copy_bytes = result.copied_bytes;
+    stats.last_draws = result.draws;
+    stats.last_imports = result.imports;
     stats.last_cohort_items = result.cohort_items;
     if (code == MAG_RENDER_V212_MAIN_PACKET_DECLINED)
         count(stats.packet_reasons[result.packet_reason < MAG_RENDER_V212_MAIN_PACKET_REASONS
@@ -1048,15 +1078,21 @@ bool own(ppu_context* ctx, uint32_t job, uint32_t user, const uint8_t (&block)[0
     uint64_t ticket = 0, packet = 0;
 #if MAG_MAIN_PACKET
     {
-        // The packet's position is reserved with its imports. A refusal leaves the
-        // empty Main: a position-only reservation, as without a packet.
+        // The packet's position is reserved with its imports. On refusal the
+        // empty Main uses a local slot and takes no native position.
         std::vector<MagRenderMainImport> imports;
         std::vector<uint64_t> generations;
         packet = prepare_packet(ctx, vm, source, job, user, imports, generations);
         if (packet) {
+            const auto start = Timer::now();
             const MagRenderMainOutcome reserved =
                 owner.reserve(imports.empty() ? nullptr : imports.data(), uint32_t(imports.size()), &ticket, nullptr,
                               generations.empty() ? nullptr : generations.data());
+            const auto reserve_us = elapsed_us(start);
+            {
+                std::lock_guard lock(mutex);
+                record_locked(stats.reserve_time, reserve_us);
+            }
             if (reserved.status != MagRenderMainStatus::Ok) {
                 (void)mag_render_adapter_v212_main_release(packet);
                 packet = ticket = 0;

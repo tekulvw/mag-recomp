@@ -177,6 +177,14 @@ static int create_status = 0, reserve_status = 0;
 [[maybe_unused]] static int import_reserve_status = 0;
 static unsigned creates = 0;
 MagRenderMainOwner::~MagRenderMainOwner() {}
+MagRenderMainOwnerStats MagRenderMainOwner::stats() const noexcept {
+    MagRenderMainOwnerStats result{};
+    result.receipts = 7;
+    result.gpu_completed = 3;
+    result.gpu_failed = 1;
+    result.terminal_declines = 3;
+    return result;
+}
 MagRenderMainOutcome MagRenderMainOwner::create(uint64_t vm, uint32_t draws, uint64_t bytes) noexcept {
     CHECK(draws == 4096);
 #ifdef PACKET
@@ -386,6 +394,8 @@ extern "C" uint32_t mag_render_adapter_v212_main_prepare_with_surfaces(const Mag
     out->code = prepare_code;
     out->packet_reason = prepare_reason;
     out->cohort_items = 6;
+    out->copied_bytes = 4097;
+    out->draws = prepare_code ? 0 : 9;
     out->imports = prepare_code ? 0 : 1;
     out->handle = prepare_code ? 0 : HANDLE;
     return prepare_code;
@@ -765,6 +775,9 @@ int main(int argc, char** argv) {
         const auto s = mag_render_main_submission_stats();
         CHECK(s.owned == 1 && s.commits == 1 && s.packets_prepared == 1 && s.packet_codes[0] == 1);
         CHECK(s.position_declines == 0 && s.packets_released == 0 && s.watch_arrived == 2);
+        CHECK(s.prepare_time.calls == 1 && s.reserve_time.calls == 1 && s.commit_time.calls == 1);
+        CHECK(s.prepare_time.total_us == s.prepare_time.max_us && s.commit_time.total_us == s.commit_time.max_us);
+        CHECK(s.last_copy_bytes == 4097 && s.last_draws == 9 && s.last_imports == 1);
         // Without the arrival order nothing is armed or taken.
         CHECK(!contains("arrival-arm:88") && !contains("arrival-take:88") && !last_binding.armed);
         CHECK(s.arrival_armed + s.arrival_arm_refused + s.arrival_taken + s.arrival_take_refused == 0);
@@ -1328,6 +1341,10 @@ class MainSubmission(unittest.TestCase):
         self.assertTrue(any('codes=28:1,32:1 reasons=7:1 last=32/7' in line for line in packet), packet)
         self.assertTrue(all(line.endswith(' omit=1/1/2 omitted=DirectGeometry:1,UnsupportedGeometry:1')
                             for line in packet), packet)
+        cost = [line for line in lines if line.startswith('[mag-render-main-cost] ')]
+        self.assertEqual(len(cost), len(packet))
+        self.assertTrue(any('prepare_us=2/' in line and 'reserve_us=0/0/0 commit_us=0/0/0' in line
+                            and 'receipts=7 gpu_ok=3 gpu_failed=1 empty=3' in line for line in cost), cost)
         surfaces = [line for line in lines if line.startswith('[mag-render-main-surfaces] ')]
         self.assertEqual(len(surfaces), len(packet))
         self.assertIn('[mag-render-main-surfaces] declines=11:2', surfaces)

@@ -148,6 +148,12 @@ struct MagRenderMainSubmissionStats {
     // Of commits, those whose packet came as ABI5 (with depth-colour steps).
     uint64_t commits_abi5;
     uint32_t last_packet_code, last_packet_reason, last_cohort_items, last_commit_status;
+    // Wall time of each synchronous call, including refusals. Prepare excludes the sort wait.
+    struct Timing { uint64_t calls, total_us, max_us; };
+    Timing prepare_time, reserve_time, commit_time;
+    uint64_t last_copy_bytes;
+    uint32_t last_draws, last_imports;
+    int32_t last_commit_detail;
     // Main's sort confirmation (packet builds; zero otherwise). Each preparation lands in exactly
     // one of sort_confirmed .. sort_stopped. sort_recorded and sort_rejected count the sort
     // submissions seen in armed phases; sort_reset_hits the queue resets that made a ticket stale.

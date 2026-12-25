@@ -1737,3 +1737,23 @@ reservation. A compiler or interface failure reports window 32, packet 27. The C
 compiler cache is bounded to 512 entries and 64 MiB of retained payload. A prepared
 handle does not establish device acceptance. Cold compilation is on the held thread.
 Measure its cost separately from steady state before moving work earlier.
+
+### C9 cost and completion counters
+
+Each bounded packet report now includes a `[mag-render-main-cost]` line. The
+`prepare_us`, `reserve_us` and `commit_us` triples give cumulative call count, total
+microseconds and maximum microseconds including refusals. Prepare times the Rust
+preparation call after sort confirmation and address mapping. Reserve includes image
+borrows. Commit times the synchronous handle call on arrival, including the worker
+round trip. Compare deltas of totals and counts across the same interval. The maxima
+are process high-water marks. The most recent preparation supplies `copy_bytes`
+(held guest reads only), `draws` and `imports`. The most recent commit supplies the
+native `commit_detail`. These last values can belong to different windows.
+
+`receipts`, `gpu_ok`, `gpu_failed`, `empty`, `unmatched` and `dropped` come from the
+owner. Empty counts declined native positions including definite post-admission
+rejection. A locally resolved empty Main never took a position and appears under
+`local` on the submission line. Dropped counts eviction from the bounded completion
+history. The cumulative counters survive eviction. Receipts can lag the submission
+report and give no presentation identity. Compare against new pictures and check
+the actual view separately.
