@@ -26,6 +26,8 @@ const FAILED: u32 = 8;
 /// for the receipt's ticket, or they could not be read.
 pub(crate) const QUERY_RESULTS: u32 = 16;
 pub(crate) const QUERY_LOST: u32 = 32;
+/// A position released empty, including a definite refusal after admission.
+const DECLINED: u32 = 64;
 pub use mag_render_abi::Source;
 #[repr(C)]
 pub struct Draw {

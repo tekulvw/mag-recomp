@@ -162,7 +162,7 @@ MagRenderMainOutcome MagRenderMainOwner::reserve(const MagRenderMainImport* impo
         try {
             std::lock_guard lock(state_);
             const uint64_t handle = next_ticket_;
-            by_native_.emplace(reserved.ticket, Awaiting{handle, false});
+            by_native_.emplace(reserved.ticket, handle);
             try {
                 positions_.emplace(handle, std::move(position));
             } catch (...) {
@@ -222,8 +222,6 @@ MagRenderMainOutcome MagRenderMainOwner::commit_with(uint64_t ticket, MagRenderC
             std::lock_guard lock(state_);
             count(stats_.commit_refused);
             if (!declined) count(stats_.commit_declines);
-            const auto awaiting = by_native_.find(position.native_ticket);
-            if (awaiting != by_native_.end()) awaiting->second.declined = true;
             return outcome(MagRenderMainStatus::Refused, status);
         }
         std::lock_guard lock(state_);
@@ -291,14 +289,8 @@ MagRenderMainOutcome MagRenderMainOwner::release_position(uint64_t ticket, bool 
             return outcome(MagRenderMainStatus::Refused, status);
         }
         count(decline ? stats_.declines : stats_.abandons);
-        const auto awaiting = by_native_.find(native);
-        if (awaiting != by_native_.end()) {
-            // An abandoned position publishes no terminal receipt.
-            if (decline)
-                awaiting->second.declined = true;
-            else
-                by_native_.erase(awaiting);
-        }
+        // An abandoned position publishes no terminal receipt.
+        if (!decline) by_native_.erase(native);
         return outcome(MagRenderMainStatus::Ok);
     } catch (...) {
         return outcome(MagRenderMainStatus::Error);
@@ -316,7 +308,8 @@ void MagRenderMainOwner::record(const MagRenderClientReceipt& receipt) noexcept 
         fact.native_ticket = receipt.ticket;
         fact.status = receipt.status;
         fact.flags = receipt.flags;
-        fact.gpu_ok = receipt.status == 0 &&
+        fact.declined = (receipt.flags & MAG_RENDER_CLIENT_DECLINED) != 0;
+        fact.gpu_ok = !fact.declined && receipt.status == 0 &&
                       !(receipt.flags & (MAG_RENDER_CLIENT_FAILED | MAG_RENDER_CLIENT_UNCERTAIN));
         fact.source = receipt.source;
         fact.admitted_items = receipt.admitted_items;
@@ -324,13 +317,13 @@ void MagRenderMainOwner::record(const MagRenderClientReceipt& receipt) noexcept 
         fact.draws = receipt.draws;
         const auto awaiting = by_native_.find(receipt.ticket);
         if (awaiting != by_native_.end()) {
-            fact.ticket = awaiting->second.ticket;
-            fact.declined = awaiting->second.declined;
+            fact.ticket = awaiting->second;
             by_native_.erase(awaiting);
         } else {
             count(stats_.unmatched_receipts);
         }
-        count(fact.gpu_ok ? stats_.gpu_completed : stats_.gpu_failed);
+        if (fact.declined) count(stats_.terminal_declines);
+        else count(fact.gpu_ok ? stats_.gpu_completed : stats_.gpu_failed);
         if (completions_.size() >= kMaxCompletions) {
             completions_.pop_front();
             count(stats_.completions_dropped);

@@ -23,6 +23,9 @@ extern "C" {
 /* ABI4 packets with occlusion queries: counts held for this ticket, or lost. */
 #define MAG_RENDER_CLIENT_QUERY_RESULTS 16u
 #define MAG_RENDER_CLIENT_QUERY_LOST 32u
+/* Position released empty. No GPU completion. FAILED also set on an
+ * encoding or submission refusal after admission. */
+#define MAG_RENDER_CLIENT_DECLINED 64u
 typedef struct MagRenderClientSource {
  uint64_t engine_update,cohort,publication,pass_occurrence;
 } MagRenderClientSource;

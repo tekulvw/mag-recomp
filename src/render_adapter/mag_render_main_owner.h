@@ -62,8 +62,8 @@ struct MagRenderMainImport {
 };
 /* A terminal receipt as a completion fact. ticket is the owner's ticket, or 0
  * for a receipt of no ticket this owner issued. gpu_ok: the worker reported
- * the ticket's work completed without failure (a declined ticket completes
- * with nothing drawn). Completion is not presentation. */
+ * the ticket's GPU work completed without failure. A declined position
+ * has no GPU completion. Completion is not presentation. */
 struct MagRenderMainCompletion {
     uint64_t ticket, native_ticket;
     int32_t status;
@@ -79,7 +79,7 @@ struct MagRenderMainOwnerStats {
     uint64_t commits, commit_refused, commit_declines;
     uint64_t declines, decline_refused, abandons, abandon_refused;
     uint64_t unknown_tickets, latched_refusals, indeterminate;
-    uint64_t receipts, gpu_completed, gpu_failed, unmatched_receipts, completions_dropped;
+    uint64_t receipts, gpu_completed, gpu_failed, terminal_declines, unmatched_receipts, completions_dropped;
     uint64_t closes, close_failed, owner_released, vm_ends;
     int32_t latched_status;
     bool created, latched, ended;
@@ -148,10 +148,6 @@ private:
         std::vector<MagRenderPacketImageRequirement> requirements;
         std::vector<MagRenderPacketImageBinding> bindings;
     };
-    struct Awaiting {
-        uint64_t ticket;
-        bool declined;
-    };
     MagRenderMainOutcome gate_locked(bool releasing) noexcept;
     MagRenderMainOutcome release_position(uint64_t ticket, bool declined) noexcept;
     template <typename Submit>
@@ -169,7 +165,7 @@ private:
     std::atomic<uint64_t> worker_{0};
     uint64_t next_ticket_{1};
     std::map<uint64_t, Position> positions_;
-    std::map<uint64_t, Awaiting> by_native_; // native ticket -> owner ticket, until its terminal
+    std::map<uint64_t, uint64_t> by_native_; // native ticket -> owner ticket, until its terminal
     bool ending_{};
     std::deque<MagRenderMainCompletion> completions_;
     MagRenderMainOwnerStats stats_{};

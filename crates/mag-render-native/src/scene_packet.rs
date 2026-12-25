@@ -86,6 +86,24 @@ mod tests {
         assert!(*device.borrow());
     }
     #[test]
+    fn positioned_refusal_is_a_decline_without_gpu_draws_or_uncertainty() {
+        let receipt = Receipt {
+            ticket: 12,
+            flags: DIAGNOSTIC,
+            draws: 9,
+            ..Receipt::default()
+        };
+        let refused = declined_terminal(receipt, -3);
+        assert_eq!(refused.flags, DIAGNOSTIC | TERMINAL | DECLINED | FAILED);
+        assert_eq!((refused.ticket, refused.draws, refused.status), (12, 0, -3));
+        let explicit = declined_terminal(receipt, 0);
+        assert_eq!(explicit.flags, DIAGNOSTIC | TERMINAL | DECLINED);
+        assert_eq!(
+            (explicit.ticket, explicit.draws, explicit.status),
+            (12, 0, 0)
+        );
+    }
+    #[test]
     fn independent_packet_v2_layout_matches() {
         checked_v2_layout().unwrap();
     }
@@ -3947,6 +3965,18 @@ pub(crate) fn abandon_position(id: u64, ticket: u64) -> i32 {
         })
     })
 }
+// Publish the disposition in the receipt itself, before another thread can
+// drain it. Admitted items remain source accounting, draws are never issued.
+fn declined_terminal(mut receipt: Receipt, status: i32) -> Receipt {
+    receipt.flags |= TERMINAL | DECLINED;
+    if status != 0 {
+        receipt.flags |= FAILED;
+    }
+    receipt.draws = 0;
+    receipt.status = status;
+    receipt
+}
+
 /// Declines the outstanding position `ticket` whose receipt the host already
 /// published (it may be waiting for that ticket's terminal): the position is
 /// released empty, as `abandon_position` does, and a terminal receipt for its
@@ -3981,11 +4011,8 @@ pub(crate) fn decline_position(id: u64, ticket: u64) -> i32 {
                     format_args!("ticket={ticket}"),
                 );
             }
-            let mut terminal = reserved;
-            terminal.flags |= TERMINAL;
-            terminal.status = 0;
             s.ready.push_back(super::Pending {
-                receipt: terminal,
+                receipt: declined_terminal(reserved, 0),
                 identities: vec![],
             });
             let _ = s.publish_ready();
@@ -4118,25 +4145,17 @@ fn encode_reserved(
         let _ = s.backend.device().0.borrow_mut().abandon_reservation();
         let _ = s.backend.device().0.borrow_mut().release_imports();
         s.backend.retire_unused_submission_id(receipt.ticket);
-        let mut failed = receipt;
-        let declined = positioned && definite;
-        // A declined positioned commit completes empty (its state was
-        // published; nothing was drawn); anything else fails closed.
-        failed.flags |= if declined {
-            TERMINAL
+        let status = if status < 0 { status } else { -6 };
+        let failed = if positioned && definite {
+            declined_terminal(receipt, status)
         } else {
-            TERMINAL | FAILED | UNCERTAIN
-        };
-        failed.status = if declined {
-            0
-        } else if status < 0 {
-            status
-        } else {
-            -6
-        };
-        if !declined {
             s.acknowledged_failure = true;
-        }
+            Receipt {
+                flags: receipt.flags | TERMINAL | FAILED | UNCERTAIN,
+                status,
+                ..receipt
+            }
+        };
         s.ready.push_back(super::Pending {
             receipt: failed,
             identities: vec![],
@@ -4165,8 +4184,14 @@ fn encode_reserved(
                     let _ = s.admissions.remove(admission, source);
                     return Ok(());
                 }
-                Err(_) => {
-                    definite(s, -6);
+                Err(error) => {
+                    let status = match error {
+                        BackendError::DeviceRejected { code } => {
+                            -(code.min(i32::MAX as u32) as i32)
+                        }
+                        _ => -6,
+                    };
+                    definite(s, status);
                     if let Ok(p) = s.admissions.remove(admission, source) {
                         let _ = s.packet_cache.unpin(&p.pipelines);
                     }

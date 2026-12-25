@@ -41,6 +41,7 @@ static uint64_t next_native = 100;
 static std::mutex receipts_mutex;
 static std::deque<MagRenderClientReceipt> published;
 static std::thread::id taker;
+static MagRenderMainOwner* early_drain = nullptr;
 static std::vector<MagRenderPacketImageRequirement> last_requirements;
 static std::vector<MagRenderPacketImageBinding> last_bindings;
 static int owner_userdata;
@@ -129,7 +130,8 @@ int mag_render_client_worker_submit_scene_subgraph_imported_v5_at(uint64_t worke
 }
 int mag_render_client_worker_decline_position(uint64_t, uint64_t ticket) {
     note("decline:" + std::to_string(ticket));
-    if (!decline_status) publish(ticket, MAG_RENDER_CLIENT_TERMINAL, 0);
+    if (!decline_status) publish(ticket, MAG_RENDER_CLIENT_TERMINAL | MAG_RENDER_CLIENT_DECLINED, 0);
+    if (early_drain) early_drain->drain_receipts();
     return decline_status;
 }
 int mag_render_client_worker_abandon_position(uint64_t, uint64_t ticket) {
@@ -282,7 +284,7 @@ static void single_use() {
     CHECK(owner.take_completions(facts, 8) == 5);
     CHECK(facts[0].ticket == t1 && facts[0].native_ticket == 101 && facts[0].gpu_ok && !facts[0].declined &&
           facts[0].draws == 3);
-    CHECK(facts[1].ticket == t2 && facts[1].gpu_ok && facts[1].declined && facts[1].draws == 0);
+    CHECK(facts[1].ticket == t2 && !facts[1].gpu_ok && facts[1].declined && facts[1].draws == 0);
     CHECK(facts[2].ticket == t4 && facts[2].declined);
     CHECK(facts[3].ticket == 0 && facts[3].native_ticket == 104 && !facts[3].gpu_ok && facts[3].status == -6);
     CHECK(facts[4].ticket == 0 && facts[4].native_ticket == 999);
@@ -291,8 +293,24 @@ static void single_use() {
     CHECK(stats.reserves == 4 && stats.reserve_refused == 1 && stats.image_borrow_failed == 1);
     CHECK(stats.commits == 1 && stats.commit_refused == 1 && stats.commit_declines == 1);
     CHECK(stats.declines == 1 && stats.abandons == 1 && stats.unknown_tickets == 9);
-    CHECK(stats.receipts == 5 && stats.gpu_completed == 4 && stats.gpu_failed == 1 && stats.unmatched_receipts == 2);
+    CHECK(stats.receipts == 5 && stats.gpu_completed == 2 && stats.terminal_declines == 2 && stats.gpu_failed == 1 && stats.unmatched_receipts == 2);
     CHECK(!stats.latched && stats.indeterminate == 0);
+}
+
+static void early_decline() {
+    MagRenderMainOwner owner;
+    created(owner);
+    uint64_t ticket = 0;
+    CHECK(is(owner.reserve(nullptr, 0, &ticket), S::Ok));
+    // Drain while the worker call is still on the stack.
+    early_drain = &owner;
+    CHECK(is(owner.decline(ticket), S::Ok));
+    early_drain = nullptr;
+    MagRenderMainCompletion fact{};
+    CHECK(owner.take_completions(&fact, 1) == 1);
+    CHECK(fact.ticket == ticket && fact.declined && !fact.gpu_ok && fact.draws == 0);
+    const auto stats = owner.stats();
+    CHECK(stats.terminal_declines == 1 && stats.gpu_completed == 0 && stats.gpu_failed == 0);
 }
 
 static void latch() {
@@ -444,6 +462,7 @@ int main(int argc, char** argv) {
     if (scenario == "switch_off") switch_off();
     else if (scenario == "create_failures") create_failures();
     else if (scenario == "single_use") single_use();
+    else if (scenario == "early_decline") early_decline();
     else if (scenario == "latch") latch();
     else if (scenario == "vm_end_order") vm_end_order();
     else if (scenario == "receipt_thread") receipt_thread();
@@ -485,6 +504,9 @@ class MainOwner(unittest.TestCase):
 
     def test_create_reports_the_exact_failure(self):
         self.run_scenario('create_failures')
+
+    def test_decline_is_visible_before_the_worker_returns(self):
+        self.run_scenario('early_decline')
 
     def test_each_ticket_is_used_once(self):
         self.run_scenario('single_use')
