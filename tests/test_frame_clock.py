@@ -42,7 +42,7 @@ class FrameClockSourceTests(unittest.TestCase):
         start = source.index('static DWORD WINAPI frame_clock(LPVOID)')
         body = source[start:source.index('    return 0;\n}', start)]
         self.assertNotIn('GetTickCount', body)
-        self.assertEqual(len(re.findall(r'mag_frame_clock_ms\(\)', body)), 4)
+        self.assertEqual(len(re.findall(r'mag_frame_clock_ms\(\)', body)), 7)
 
 
 if __name__ == '__main__':
