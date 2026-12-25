@@ -82,6 +82,14 @@ def game_commands(image, sdk, work, header, v212=False):
         options = ['-DMAG_RETAIL_TARGET=retail-v2.12', '-DMAG_V212_EXPERIMENTAL_BUILD=ON', f'-DMAG_WORKSPACE={profiles.parent}',
                    f'-DMAG_V212_PACE_DIR={lift}']
     rustc = script(work / 'rustc', 'echo "rustc $RUSTUP_TOOLCHAIN (synthetic)"\n')
+    # Opus in a prefix of its own, as the installer gives it. Its folder must not be /usr/include:
+    # named on the command line, that hides the C library's headers from the C++ library's.
+    opus = work / 'opus'
+    for folder in ('include', 'lib'):
+        (opus / folder).mkdir(parents=True, exist_ok=True)
+    if not (opus / 'include/opus').exists():
+        (opus / 'include/opus').symlink_to('/usr/include/opus')
+    (opus / 'lib/libopus.a').touch()  # only linked
     build = work / ('game-' + image + ('-212' if v212 else ''))
     run(['cmake', '-S', ROOT, '-B', build, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON',
          '-DCMAKE_C_COMPILER=' + LINUX_COMPILERS['cc'], '-DCMAKE_CXX_COMPILER=' + LINUX_COMPILERS['cxx'],
@@ -89,7 +97,7 @@ def game_commands(image, sdk, work, header, v212=False):
          f'-DMAG_FIRMWARE_DIR={firmware}', f'-DMAG_IMAGE={image}', '-DPORT_ENABLE_SPU=OFF', f'-DPython3_EXECUTABLE={python}',
          f'-DSPU_DIR={spu}', '-DMAG_NATIVE_EDGEGEOM=' + ('ON' if image == 'mage_g' else 'OFF'),
          '-DMAG_GAME_CONTROLS=ON', '-DMAG_INPUT_RUST=ON', '-DMAG_INPUT_CARGO=/bin/false', f'-DMAG_INPUT_RUSTC={rustc}',
-         '-DMAG_VOICE=ON', *options], check=True)
+         '-DMAG_VOICE=ON', f'-DMAG_OPUS_ROOT={opus}', *options], check=True)
     wanted = {sdk / name for name in SCAFFOLD}
     commands = json.loads((build / 'compile_commands.json').read_text())
     return [entry for entry in commands
