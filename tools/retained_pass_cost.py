@@ -4,6 +4,7 @@ import json
 import math
 from pathlib import Path
 import re
+from statistics import fmean
 
 PASSES = ('unassigned', 'DepthNormal', 'Other', 'Shadow0', 'Shadow1', 'Main', 'post', 'UI')
 WORLD = PASSES[1:6]
@@ -11,6 +12,7 @@ STAGES = ('fifo', 'vertex', 'bind', 'encode', 'wait', 'gpu_wait', 'idle', 'gap')
 COUNTS = ('runs', 'seen', 'skipped', 'reports')
 MASK = {'base': 0, 'main': 32, 'depth-main': 34, 'world': 62}
 SECOND = 1_000_000_000
+FPS = re.compile(r'\[RSX FPS\].*?\bguest_flips=(\S+)')
 FRAME = re.compile(r'\[mag\] guest frame presented (\d+) t=([\d.]+)')
 
 
@@ -18,6 +20,7 @@ class EngineLog:
     def __init__(self, lines):
         self.snapshots = {}
         self.frames = []
+        self.rates = []
         self.armed = None
         self.losses = []
         self.recoveries = []
@@ -25,6 +28,9 @@ class EngineLog:
             match = FRAME.search(line)
             if match:
                 self.frames.append((index, int(match[1]), float(match[2])))
+            rate = FPS.search(line)
+            if rate:
+                self.rates.append((index, float(rate[1])))
             marker = line.partition('[rsx pass] ')[2]
             if marker.startswith('lost synchronization'):
                 fields = dict(re.findall(r'(\w+)=([^\s]+)', marker))
@@ -65,7 +71,53 @@ class EngineLog:
             row['line'] = index
             block[name] = row
 
+    def flip_rates(self, lo, hi, seconds, clock_error):
+        # vk_fps_report prints a rate per interval of at least one second.
+        # Omit the first crossing bin. Durations are not logged. Even if
+        # all excess time belonged to the most extreme bin, its effect on
+        # the weighted mean is bounded by excess/total * maximum deviation.
+        rates = [r for i, r in self.rates if lo < i < hi][1:]
+        n = len(rates)
+        if n < .9*seconds or n > seconds+clock_error or not rates:
+            raise ValueError(f'need continuous [RSX FPS] guest_flips coverage ({n} bins in {seconds:.2f} s)')
+        if any(not math.isfinite(r) or r <= 0 for r in rates):
+            raise ValueError('invalid guest_flips in counted window')
+        hz = fmean(rates)
+        error = .005 + (1-n/(seconds+clock_error))*max(abs(r-hz) for r in rates)
+        if hz <= error:
+            raise ValueError('guest_flips uncertainty too large')
+        quarters = [fmean(rates[i*n//4:(i+1)*n//4]) for i in range(4)]
+        return dict(guest_flips_hz=hz, bins=n, rate_error_hz=error, quarter_hz=quarters)
+
+    def flip_clock(self, begin, finish):
+        stamps = []
+        for flip in range(begin, finish+1, 128):
+            rows = self.snapshots.get(flip, {})
+            times = {(r['base_ns'], r['now_ns']) for r in rows.values()}
+            if len(times) != 1:
+                raise ValueError(f'missing or inconsistent pass clock at flip {flip}')
+            stamps.append(times.pop())
+        if all(pair == (0, 0) for pair in stamps):
+            # An untraced B0 can lack the SDK clock. Bound the elapsed
+            # time by the session timestamps on either side of each row.
+            def bracket(flip):
+                line = self.snapshots[flip]['Main']['line']
+                low = max((t for i, _, t in self.frames if i < line), default=None)
+                high = min((t for i, _, t in self.frames if i > line), default=None)
+                if low is None or high is None:
+                    raise ValueError('need session timestamps bracketing unclocked B0')
+                return low-.05, high+.05
+
+            a, b = bracket(begin)
+            c, d = bracket(finish)
+            return (c+d-a-b)/2, (d-c+b-a)/2, 'pass_flips_session_bracket'
+        if (len({o for o, _ in stamps}) != 1 or not 0 < stamps[0][0] <= stamps[0][1]
+                or any(a[1] >= b[1] for a, b in zip(stamps, stamps[1:]))):
+            raise ValueError('invalid or reset pass clock')
+        return (stamps[-1][1]-stamps[0][1])/SECOND, 1/SECOND, 'pass_flips'
+
     def guest(self, start):
+        """Measure new pictures. Presentation ticks only locate the window and diagnose repeats."""
         if not math.isfinite(start) or start < 0:
             raise ValueError('need a guest start time in seconds')
         frames = self.frames
@@ -75,10 +127,37 @@ class EngineLog:
         if not selected or selected[-1][2]-selected[0][2] < 100:
             raise ValueError('need at least 100 s of guest frame lines inside the 120 s window')
         first, last = selected[0], selected[-1]
-        seconds, count = last[2]-first[2], last[1]-first[1]
-        # Guest lines print tenths. Two rounded endpoints can differ by 0.1 s.
-        return dict(first_s=first[2], last_s=last[2], pictures=count,
-                    ms=1000*seconds/count, rounding_ms=100/count), first[0], last[0]
+        elapsed = last[2]-first[2]
+        presented = (last[1]-first[1])/elapsed
+        lo, hi = first[0], last[0]
+        if self.snapshots:
+            begin, finish = self.boundaries(lo, hi)
+            seconds, error, source = self.flip_clock(begin, finish)
+            # The two bracketing reports enclose the presentation markers.
+            # Permit their tenth-second rounding and at most 15 s of slack.
+            if seconds+error < elapsed-.1 or seconds-elapsed > 15 or error > .03*seconds:
+                raise ValueError('pass clock does not bracket a stable counted window')
+            stats = self.flip_rates(self.snapshots[begin]['Main']['line'],
+                                    self.snapshots[finish]['Main']['line'], seconds, error)
+            pictures = finish-begin
+            hz = pictures/seconds
+            # Request and FIFO consumption boundaries may differ slightly.
+            disagreement = abs(hz-stats['guest_flips_hz'])/hz
+            if disagreement > .02:
+                raise ValueError(f"FIFO {hz:.3f} Hz and guest_flips {stats['guest_flips_hz']:.3f} Hz "
+                                 "disagree by more than 2%")
+            stats.update(first_flip=begin, last_flip=finish, pictures=pictures,
+                         seconds=seconds, disagreement_pct=100*disagreement)
+            margin = 1000*error/pictures
+        else:
+            source = 'guest_flips'
+            stats = self.flip_rates(lo, hi, elapsed, .1)
+            hz = stats['guest_flips_hz']
+            margin = 1000/(hz-stats['rate_error_hz'])-1000/hz
+        stats.update(first_s=first[2], last_s=last[2], source=source, new_fps=hz,
+                     ms=1000/hz, margin_ms=margin, presented_fps=presented,
+                     repeat_share=max(0., 1-hz/presented))
+        return stats
 
     def boundaries(self, first_line, last_line):
         before = [f for f, rows in self.snapshots.items()
@@ -210,8 +289,8 @@ class EngineLog:
         first, last = max(before), min(after)
         result = {'trace': self.measure(arm, first, last, base and base['trace'])}
         if guest_start is not None:
-            guest, lo, hi = self.guest(guest_start)
-            begin, finish = self.boundaries(lo, hi)
+            guest = self.guest(guest_start)
+            begin, finish = guest['first_flip'], guest['last_flip']
             if times[finish] > start or end-start != 8*SECOND:
                 raise ValueError('schedule the 8 s trace after the counted window and one report')
             if self.armed and times[begin]-self.armed['now_ns'] < 15*SECOND:

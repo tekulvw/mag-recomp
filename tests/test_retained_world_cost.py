@@ -17,13 +17,14 @@ CHAIN = ['1 7 0 0 1000 3000', '4 0 0 7 4000 9940', '4 0 0 5 10000 14000',
          '15 0 1369dd54 0 13000 14000']
 
 
-def log_rows(arm, origin=1, ms=32, cap=15, gpu=0, unknown=1, shadow=1, other=1):
+def log_rows(arm, origin=1, ms=32, cap=15, gpu=0, unknown=1, shadow=1, other=1, presents=60, rate=None):
     mask = counters.MASK.get(arm, 0)
     if mask:
         yield f'[rsx pass] ARMED flip=16 mask={mask} base_ns={origin} now_ns={origin+60*10**9} INVALID PICTURE'
-    for second in range(64, 249, 4):
-        flip = 128*((second-60)//4)
-        if arm != 'off':
+    rate = 1000/ms if rate is None else rate
+    flip = 128
+    for second in range(61, 249):
+        while arm != 'off' and 60+flip*ms/1000 <= second:
             for i, name in enumerate(counters.PASSES):
                 runs = shadow if name.startswith('Shadow') else other if name == 'Other' else 1
                 times = {k: 40 for k in counters.STAGES}
@@ -34,8 +35,11 @@ def log_rows(arm, origin=1, ms=32, cap=15, gpu=0, unknown=1, shadow=1, other=1):
                 ends = flip//32*(unknown if not i else 30)
                 yield (f'[rsx pass] flip={flip} samples={flip//32} bad=0 sync=1 losses=0 peak=2 pass={name} runs={int(flip*runs)} '
                        f'progress12={flip} progress20=0 progress36=0 ends={ends} {ns} seen={seen} skipped={seen if mask & (1<<i) else 0} '
-                       f'reports=0 mask={mask} base_ns={origin} now_ns={origin+second*10**9}')
-        yield f'[mag] guest frame presented {round(second*1000/ms)} t={second}.0'
+                       f'reports=0 mask={mask} base_ns={origin} now_ns={origin+60*10**9+round(flip*ms*1e6)}')
+            flip += 128
+        yield f'[RSX FPS] display={presents:.2f} guest={presents:.2f} clock=host_present_call window=1 guest_flips={rate:.2f}'
+        if second % 2 == 0:
+            yield f'[mag] guest frame presented {round(second*presents)} t={second}.0'
 
 
 def with_loss(lines, flip, recovery, disarmed=0):
@@ -277,9 +281,15 @@ class RetainedWorldCost(unittest.TestCase):
         args = [sys.executable, cost.__file__, '--control', '100',
                 off.with_suffix('.log'), base.with_suffix('.log')]
         result = json.loads(subprocess.check_output(args))
-        self.assertEqual(result['base']['pictures'], 3750)
+        self.assertEqual(result['base']['pictures'], result['counted']['pictures'])
+        self.assertEqual(result['base']['ms'], 32)
+        self.assertEqual(result['off']['ms'], 32)
+        self.assertAlmostEqual(result['off']['repeat_share'], 1-31.25/60)
         self.assertEqual(result['overhead_pct'], 0)
-        self.assertTrue(0 < result['upper_pct'] < 1)
+        self.assertEqual(result['overhead_status'], 'unresolved')
+        self.assertAlmostEqual(result['bound_ms'], .32)
+        self.assertLess(result['base']['margin_ms'], 1e-8)
+        self.assertGreater(result['off']['margin_ms'], 0)
         log = counters.EngineLog(log_rows('base'))
         with self.assertRaisesRegex(ValueError, '100 s'):
             log.guest(180)
@@ -289,6 +299,40 @@ class RetainedWorldCost(unittest.TestCase):
             counters.EngineLog(log_rows('world')).traced('world', timing, ref, 72)
         with self.assertRaisesRegex(ValueError, 'after the counted'):
             log.traced('base', timing, guest_start=110)
+
+    def test_flip_sources_must_agree_and_have_coverage(self):
+        for rate in (0, 24, 36):
+            with self.subTest(rate=rate), self.assertRaisesRegex(ValueError, 'guest_flips'):
+                counters.EngineLog(log_rows('base', rate=rate)).guest(100)
+        for arm in ('base', 'off'):
+            lines = [r for r in log_rows(arm) if 'RSX FPS' not in r]
+            with self.assertRaisesRegex(ValueError, 'coverage'):
+                counters.EngineLog(lines).guest(100)
+        no_clock = [r.split(' base_ns=')[0]+' base_ns=0 now_ns=0' if 'flip=' in r else r
+                    for r in log_rows('base')]
+        b = counters.EngineLog(no_clock).guest(100)
+        self.assertEqual(b['source'], 'pass_flips_session_bracket')
+        self.assertLess(abs(b['ms']-32), b['margin_ms'])
+        with self.assertRaisesRegex(ValueError, 'disagree'):
+            counters.EngineLog(r.replace('guest_flips=31.25', 'guest_flips=20.00')
+                               for r in no_clock).guest(100)
+
+    def test_off_rate_weighting_and_control_noise(self):
+        # One 2 s interval at 20 Hz among 1 s intervals at 40 Hz.
+        rows = [r for r in log_rows('off', ms=25)]
+        ix = [i for i, r in enumerate(rows) if 'RSX FPS' in r]
+        rows[ix[60]] = rows[ix[60]].replace('guest_flips=40.00', 'guest_flips=20.00')
+        del rows[ix[59]]
+        run = counters.EngineLog(rows).guest(100)
+        exact = 1000*119/(117*40+2*20)
+        self.assertLess(abs(run['ms']-exact), run['margin_ms'])
+        off, base = self.root/'off.log', self.root/'base.log'
+        off.write_text('\n'.join(log_rows('off', ms=32)))
+        base.write_text('\n'.join(log_rows('base', ms=33)))
+        control = cost.control_pair(100, off, base)
+        self.assertEqual(control['overhead_status'], 'unresolved')
+        self.assertGreater(control['bound_ms'], 1)
+        self.assertAlmostEqual(control['overhead_pct'], 3.125)
 
     def test_gate_stresses_gpu_mlaa_cap_routes_and_upstream(self):
         def full(name, ms):
@@ -300,21 +344,42 @@ class RetainedWorldCost(unittest.TestCase):
                     events.append(' '.join(fields[:4]+[str(int(t)+i*ms*1000) for t in fields[4:]]))
             return self.trace(name, ms, n, extra=events)
         arms = {a: [full(a+str(i), ms) for i in range(3)] for a, ms in [('base', 32), ('world', 20)]}
-        control = dict(start_s=100, upper_pct=.5)
+        control = cost.control_pair(100, self.trace('off', 32).with_suffix('.log'),
+                                    self.trace('control_b', 32).with_suffix('.log'))
         result = cost.report(arms, control=control)
         self.assertEqual(result['gate']['status'], 'go')
         self.assertAlmostEqual(result['gate']['guest_deltas_ms'][0], 12)
-        self.assertAlmostEqual(result['gate']['optimistic_upper_ms'], 16.0+100/3750+100/6000)
+        # Identical presentation rates would give the old gate 0 ms and
+        # hold. New pictures accelerate by 12 ms, flipping hold to go.
+        rates = result['rates']
+        self.assertEqual(set(rates), {'O', 'B0', 'B1', 'B2', 'B3', 'W1', 'W2', 'W3'})
+        self.assertEqual(rates['B1']['presented_fps'], rates['W1']['presented_fps'])
+        self.assertGreater(rates['B1']['repeat_share'], rates['W1']['repeat_share'])
+        self.assertEqual(rates['B1']['ms']-rates['W1']['ms'], 12)
+        self.assertAlmostEqual(result['gate']['stressed_lower_ms'], 11.68)
+        self.assertAlmostEqual(result['gate']['optimistic_upper_ms'], 16.32)
         contrast = result['vs_base']['world']
         runs = [result['runs'][a] for a in ('base', 'world')]
 
         def gate():
             return cost.decision(*runs, contrast, control)['status']
 
+        # Conversely a host-only gain can masquerade as corroboration
+        # for an optimistic short trace. Keep the path/trace fixed and
+        # substitute slower W counted windows with more presentations.
+        for run in runs[0]:
+            run['passes']['guest'] = counters.EngineLog(log_rows('base', ms=32, presents=40)).guest(100)
+        for run in runs[1]:
+            run['passes']['guest'] = counters.EngineLog(log_rows('world', ms=26, presents=80)).guest(100)
+        self.assertGreater(1000/40-1000/80, 8)
+        self.assertEqual(gate(), 'hold')  # only 6 ms on new pictures
+        for run in runs[1]:
+            run['passes']['guest'] = counters.EngineLog(log_rows('world', ms=20)).guest(100)
+        self.assertEqual(gate(), 'go')
         base = runs[0][0]
-        control['upper_pct'] = 1
+        control['bound_ms'] = 4.1
         self.assertEqual(gate(), 'hold')
-        control['upper_pct'] = .5
+        control['bound_ms'] = .32
         base['passes']['counted']['world_cpu_ms'] = 7
         self.assertEqual(gate(), 'hold')
         base['passes']['counted']['world_cpu_ms'] = 15
@@ -327,6 +392,9 @@ class RetainedWorldCost(unittest.TestCase):
         self.assertEqual(gate(), 'hold')  # optimistic trace still high
         contrast['plus_flush_and_main']['interval95_ms'] = [7, 7]
         self.assertEqual(gate(), 'stop')
+        control['bound_ms'] = 1.1
+        self.assertEqual(gate(), 'hold')
+        control['bound_ms'] = .32
         base['modeled_fraction'] = .94
         self.assertEqual(gate(), 'hold')
         # Verify the optimistic stop with full traces, including the 4 ms

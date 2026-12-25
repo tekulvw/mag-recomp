@@ -308,14 +308,29 @@ def compare(control, treatment, optimistic=False, percent=False, drain=False):
 
 def control_pair(start, off, base):
     off, base = passes.read_log(off), passes.read_log(base)
-    if off.snapshots or off.armed or base.armed:
+    if off.snapshots or off.armed or base.armed or not base.snapshots:
         raise ValueError('need an uninstrumented O and an unarmed B control')
-    o, _, _ = off.guest(start)
-    b, lo, hi = base.guest(start)
-    measured = base.measure('base', *base.boundaries(lo, hi))
+    o, b = off.guest(start), base.guest(start)
+    measured = base.measure('base', b['first_flip'], b['last_flip'])
+    # One pair cannot identify run-to-run noise or certify 1%. Stress
+    # the gate with the full observed control spread, allowing each arm
+    # to vary as much as its contiguous quarter rates and clock bounds.
+    # This sensitivity budget is not a confidence limit on true overhead.
+    limits = []
+    for run in (o, b):
+        for rate in run['quarter_hz'] + [run['guest_flips_hz']]:
+            center = run['ms'] * run['guest_flips_hz']/rate
+            limits.extend((center-run['margin_ms'], center+run['margin_ms']))
+    spread = max(limits)-min(limits)
+    bound = max(.01*o['ms'], spread)
     return dict(start_s=start, off=o, base=b, counted=measured,
-                overhead_pct=100*(b['ms']/o['ms']-1),
-                upper_pct=100*((b['ms']+b['rounding_ms'])/(o['ms']-o['rounding_ms'])-1))
+                overhead_pct=100*(b['ms']/o['ms']-1), overhead_status='unresolved',
+                observed_spread_ms=spread, bound_ms=bound, bound_pct=100*bound/o['ms'],
+                note='Single O/B0 pair. Sensitivity allowance uses the control spread with a 1% floor.')
+
+
+def rate_summary(run):
+    return {key: run[key] for key in ('ms', 'new_fps', 'presented_fps', 'repeat_share', 'source')}
 
 
 def decision(bases, worlds, contrast, control):
@@ -333,23 +348,26 @@ def decision(bases, worlds, contrast, control):
         mlaa = max(0, b['path_ms']['spu_w5']-w['path_ms']['spu_w5'])
         discounts.append(gpu+mlaa)
         delta = bc['guest']['ms']-wc['guest']['ms']
-        error = bc['guest']['rounding_ms']+wc['guest']['rounding_ms']
+        error = bc['guest']['margin_ms']+wc['guest']['margin_ms']
         guest.append((delta, error))
         upper.append(delta+error+w['upstream_ceiling_ms'])
+    # B and W both instrument the FIFO. Allow the entire budget to
+    # affect one member and none of the other, in either direction.
+    overhead = control['bound_ms']
     low = contrast['interval95_ms'][0]
-    lower = min(low, min(d-e for d, e in guest))-max(discounts)
-    optimistic = max(max(upper), contrast['plus_flush_and_main']['interval95_ms'][1])
+    lower = min(low, min(d-e for d, e in guest))-max(discounts)-overhead
+    optimistic = max(max(upper), contrast['plus_flush_and_main']['interval95_ms'][1])+overhead
+    cap_floor = min(caps)-overhead
     result.update(base_caps_ms=caps, guest_deltas_ms=[d for d, _ in guest],
+                  overhead_bound_ms=overhead, stressed_cap_ms=cap_floor,
                   gpu_mlaa_discounts_ms=discounts, stressed_lower_ms=lower,
                   optimistic_upper_ms=optimistic)
-    if control['upper_pct'] >= 1:
-        return dict(result, reason='profiling overhead including rounding reaches 1%')
     if contrast['exploratory'] or min(r['span_ms'] for r in bases+worlds) < 7000:
         return dict(result, reason='need three full matched repeats with at least 7 s of flips each')
     if coverage < .95:
         return dict(result, reason='less than 95% modeled routes')
-    if lower >= 8 and min(caps) >= 8:
-        return dict(result, status='go', reason='guest, trace and world CPU cap clear 8 ms')
+    if lower >= 8 and cap_floor >= 8:
+        return dict(result, status='go', reason='new-picture, trace and world CPU bounds clear 8 ms')
     if optimistic < 8:
         return dict(result, status='stop', reason='optimistic upper including upstream below 8 ms')
     return dict(result, reason='threshold unresolved')
@@ -394,6 +412,13 @@ def report(arms, link_us=80, control=None):
                        'plus_flush_and_main also erases residual modeled SPU flush and all main elapsed.',
                        'Optimistic case also erases entire W intervals with missing routes.',
                        'Gross savings include GPU and MLAA changes. Check the gate across link tolerances.'])
+    if control:
+        rates = results['rates'] = {'O': rate_summary(control['off']), 'B0': rate_summary(control['base'])}
+        for name, group in results['runs'].items():
+            prefix = {'base': 'B', 'world': 'W'}.get(name, name)
+            for i, run in enumerate(group, 1):
+                if 'passes' in run:
+                    rates[f'{prefix}{i}'] = rate_summary(run['passes']['guest'])
     for name, group in runs.items():
         if name in ('base', 'off'):
             continue
@@ -422,7 +447,7 @@ def main():
     parser.add_argument('--link-us', type=int, choices=(40, 80, 160), default=80,
                         help='lane and poll adjacency for path sensitivity (default 80)')
     parser.add_argument('--control', nargs=3, metavar=('START_S', 'O_LOG', 'B_LOG'),
-                        help='count 120 s from guest START_S in every log, check O/B overhead')
+                        help='count new flips over 120 s from session START_S, estimate O/B overhead')
     for name in ('base', 'main', 'depth-main', 'world', 'empty-main', 'off'):
         parser.add_argument('--'+name, type=Path, nargs='+',
                             help={'base': 'timers on, no skip', 'off': 'timers off, no skip',
