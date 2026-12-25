@@ -27,6 +27,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 
 /* The runtime's channel interface (runtime/spu/spu_channels.c), declared as the interpreter does. */
 #if defined(__clang__)
@@ -83,10 +84,18 @@ const ForceRefuse force_refuse = []() -> ForceRefuse {
 }();
 std::atomic<uint64_t> wind_draws{0};
 const bool stats = [] { const char* e = std::getenv("MAG_NATIVE_EDGEGEOM_STATS"); return e && !std::strcmp(e, "1"); }();
+const bool ring_wait = [] {
+    const char* e = std::getenv("MAG_NATIVE_EDGEGEOM_RING_WAIT");
+    if (e && !std::strcmp(e, "0")) return false;
+    /* A sleeping worker could hold the optional runtime lockstep token. */
+    const char* lockstep = std::getenv("SPU_LOCKSTEP");
+    return !lockstep || !*lockstep || *lockstep == '0';
+}();
 
 /* Diagnostic counters: [kind][reason]; kind none for refusals decided before the kind. */
 std::atomic<uint64_t> counters[kKindCount][kReasonCount];
 std::atomic<uint64_t> handled_ns{0};
+std::atomic<uint64_t> ring_recovered[kKindCount]{};
 std::atomic<int64_t> last_report_ms{0};
 
 void count(Kind kind, Reason reason, uint64_t ns) {
@@ -110,6 +119,11 @@ void report(const char* when) {
             if (n) std::fprintf(stderr, "[native-edgegeom]   kind=%s %s=%llu\n", kind_name(Kind(k)), reason_name(Reason(r)),
                                 (unsigned long long)n);
         }
+    for (unsigned k = 0; k < kKindCount; ++k) {
+        const uint64_t recovered = ring_recovered[k].load(std::memory_order_relaxed);
+        if (recovered) std::fprintf(stderr, "[native-edgegeom]   kind=%s ring_recovered=%llu\n",
+                                    kind_name(Kind(k)), (unsigned long long)recovered);
+    }
     std::fflush(stderr);
 }
 
@@ -128,6 +142,24 @@ uint64_t clock_ns() {
     return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count());
 }
+
+/* Only a failed label refresh starts this invocation's budget. While the FIFO
+ * thread can advance the label independently, it may be stuck at a hole that
+ * needs this worker. Never wait indefinitely or re-enter the job manager here. */
+struct RingWait {
+    unsigned retries = 0;
+    uint64_t start_ns = 0;
+
+    bool retry() {
+        if (!ring_wait || retries >= 128) return false;
+        const uint64_t now = clock_ns();
+        if (!retries) start_ns = now;
+        if (now - start_ns >= 8'000'000) return false;
+        if (++retries <= 4) std::this_thread::yield();
+        else std::this_thread::sleep_for(std::chrono::microseconds(50));
+        return true;
+    }
+};
 
 void on_frame() {
     const int64_t now = int64_t(clock_ns() / 1000000u);
@@ -331,8 +363,9 @@ bool run(spu_context* c) {
         /* Section 6: reserve the ring line, place the request, write it back conditionally. */
         const uint32_t spu = ls32(c, context + kCtxSpu);
         const uint32_t line = p.ring_table + 0x80u * (spu + 1u);
-        reason = kRingContention;
-        for (int attempt = 0; attempt < 64; ++attempt) {
+        RingWait wait;
+        unsigned losses = 0;
+        for (;;) {
             mfc(c, MFC_GETLLAR_CMD, ring_lsa, line, 128);
             (void)spu_rdch(c, MFC_RdAtomicStat);
             uint8_t record[128];
@@ -347,9 +380,14 @@ bool run(spu_context* c) {
                 const uint32_t fresh = ls32(c, lsa);
                 a = allocate(ring, p.request, &fresh, &X, &consumed);
             }
-            if (a != Allocation::kPlaced) { reason = kRingFull; break; }
+            if (a == Allocation::kInvalid) { reason = kInputs; break; }
+            if (a == Allocation::kFull) {
+                if (wait.retry()) continue;  /* re-reserve and recompute, even after wrap */
+                reason = kRingFull;
+                break;
+            }
             /* Count this draw only on its first placement, never on a lost-store retry. */
-            if (force_refuse.all || (force_refuse.wind_interval && kind == kWind && attempt == 0 &&
+            if (force_refuse.all || (force_refuse.wind_interval && kind == kWind && losses == 0 &&
                 (wind_draws.fetch_add(1, std::memory_order_relaxed) + 1) % force_refuse.wind_interval == 0)) {
                 reason = kForced;
                 break;
@@ -357,10 +395,14 @@ bool run(spu_context* c) {
             write_ring(record, X + p.request, consumed);
             std::memcpy(c->ls + ring_lsa, record, 128);
             mfc(c, MFC_PUTLLC_CMD, ring_lsa, line, 128);
-            if (spu_rdch(c, MFC_RdAtomicStat)._u32[0] & 1u) continue;   /* reservation lost: retry */
+            if (spu_rdch(c, MFC_RdAtomicStat)._u32[0] & 1u) {
+                if (++losses < 64) continue;
+                reason = kRingContention;
+                break;
+            }
+            if (stats && wait.retries) ring_recovered[kind].fetch_add(1, std::memory_order_relaxed);
             x_offset = X - ring.start + ring.start_offset;
             label = ring.label;
-            reason = kHandled;
             break;
         }
     }

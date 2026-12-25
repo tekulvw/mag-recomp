@@ -295,8 +295,9 @@ the invocation to the original job and makes no guest-visible change.
 10. Ring allocation (section 6) succeeds.
 
 Checks 1–9 depend only on the invocation's inputs. So a given partition, mode and pass inputs
-always get the same decision. Check 10 depends on ring state; when it fails the original job runs,
-with the same output as a native success except for where the data is placed.
+always get the same decision given valid runtime state and sufficient staging space.
+Check 10 depends on ring state. On refusal the original job runs, subject to the
+producer differences under Tolerance.
 
 ### 2. Decoding
 
@@ -441,9 +442,12 @@ The ring record is updated atomically on its 128-byte line. Its in-use region ru
 3. If the candidate is not free, refresh `U` from the 4-byte value at `L` and try again. A
    refresh writes the new `U` to `+0x18` when the record is updated.
 4. On success, `T` becomes `X + n` and the record is written back. All other fields are unchanged.
-5. If the candidate is still not free after one refresh, the native path refuses the invocation
-   (admission check 10) without touching the record. Waiting is not specified; the original's
-   behaviour in this case was not observed.
+5. If a refreshed position still blocks the request, the native path may wait for the
+   consumer and retry against a fresh record and label. This is a bounded host policy.
+   The original's response to persistent fullness was not observed in these recordings.
+   Use one wait budget per invocation. A failed conditional store invalidates the entire
+   placement and consumes a separate reservation retry. Neither failure publishes any
+   part of the result. On exhaustion, refuse before modifying either buffer or guest memory.
 
 The record line is shared with the original job running on the same virtual SPU in other
 invocations. Native and original invocations must therefore follow exactly this protocol, so that
@@ -570,7 +574,8 @@ descriptor or the input streams *(observed)*.
   non-finite input lane: refused before any effect.
 - Hole size 0, hole address 0 or misaligned, or content that does not fit: refused.
 - `Vout` above 65,536 (indices must fit in 16 bits): refused.
-- Ring allocation not satisfiable after one refresh: refused before any effect.
+- Ring allocation still blocked after bounded refreshes, or reservation retries exhausted:
+  refused before any effect, with separate reasons.
 - Unknown mode word, flavour, group or configuration byte: refused.
 - Group 6, and the stream set with a tangent (configuration byte 0 `0x84`) with any group but 4:
   refused. The original stops on both. The retail 2.12 build draws group 6 by a rule that is not
@@ -623,14 +628,11 @@ That reduces its own error, but it does not remove the original's, so the tolera
   borderline triangle choices can differ, and those triangles cover no sample. For produced kinds,
   Main and Depth must take their positions from the same producer. Admission must therefore be a
   pure function of the invocation's inputs (checks 1–9), and enabling the native path must be a
-  per-run setting, never toggled within a frame. Under these conditions only a ring-allocation
-  refusal can mix producers. When that happens, the next invocation on that SPU may instead run
-  the original. Implementations should avoid it by making native admission take the same
-  allocation decision the original would.
+  per-run setting, never toggled within a frame. Even for equal inputs a ring-allocation
+  refusal can mix producers between passes. Waiting for transient pressure reduces that risk.
 - **Wind parity.** With the game's wind values, produced positions match the original to within
   the stated tolerance. A frame that mixes producers for one partition therefore differs only by
-  rounding, not by a visible sway difference. Depth EQUAL ties at that level are already
-  tolerated between hosts.
+  rounding. Even a subpixel difference can break a depth EQUAL test.
 - **Caches.** Any cache of decoded or produced vertices must key on source bytes, codec
   parameters and every userdata and view input it reads, never on output values.
 
@@ -1029,7 +1031,7 @@ and 3.07 on the right, and between 0.5 and 1.0 on the left, as the formula predi
    jobs, and a scan can pick one of those up.
 4. **Ring boundary cases.** Whether an allocation may end exactly at `U`, and what the job does
    when a refreshed `U` still leaves no room (wait or omit the draw), were not observed. The
-   native path refuses the second case.
+   native path bounds the wait in the second case.
 5. **Depth pass.** Depth children were not recorded. Their descriptor format is the same, but
    their kinds and frequencies are not measured.
 6. **Userdata bytes without a verified meaning** (`+0x00..+0x1F`, `+0x58..+0x5F`, `+0xA6`,

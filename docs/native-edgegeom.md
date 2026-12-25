@@ -42,6 +42,7 @@ for the measured benefit and its limits.
 | `MAG_NATIVE_EDGEGEOM_TRACE=N` | Prints the first N job-manager service calls: slot, entry, arguments, context state before the call (status, interrupt enable, interrupt save and frame, pending transfer, host depth, policy mode, image, stack) and the result after it. Diagnostic only. |
 | `MAG_NATIVE_EDGEGEOM_FORCE_REFUSE=1` | Diagnostic: refuses every invocation at the latest refusal point (buffers acquired, ring line reserved; an invocation that draws nothing reserves none and is refused before its hole is written), reason `forced`, so the fallback to the lifted job can be exercised in game. |
 | `MAG_NATIVE_EDGEGEOM_FORCE_REFUSE=wind:N` | Diagnostic for depth equality. Refuse every Nth drawable group-3 wind invocation that reaches placement, across all workers and passes. N is a positive decimal unsigned integer. Other settings besides this and `1` leave forcing off. |
+| `MAG_NATIVE_EDGEGEOM_RING_WAIT=0` | Restore immediate refusal if one label refresh fails to free space. Waiting is on by default for both targets, except under the runtime's optional `SPU_LOCKSTEP` diagnostic. |
 | `MAG_NATIVE_EDGEGEOM_STATS=1` | Every 5 seconds and at exit, prints the number of invocations, handled and refused, the mean native time per handled invocation, and the counts per kind and reason. Also logs the first 200 refusals per ring reason to stderr with Unix UTC milliseconds, material group and kind. |
 
 Example report line: `[native-edgegeom]   kind=index_only handled=48211`.
@@ -86,18 +87,56 @@ refused with `output_format`.
 | `kind`, `codec`, `output_format` | A production rule, input codec or output layout this implementation does not implement |
 | `non_finite`, `joint`, `budget` | Non-finite inputs or outputs, a palette joint out of range, or more than 65,536 produced vertices |
 | `hole_overflow` | The draw does not fit in the parent's hole |
-| `ring_full` | The output ring has no room after one refresh of the consumed position |
+| `ring_full` | Still blocked at the wait limit, or after one refresh with waiting disabled |
 | `ring_contention` | All 64 conditional stores lost their reservations despite finding room |
 | `forced` | A diagnostic selected this invocation at the last safe refusal point |
-| `inputs` | The buffers could not be read or staged |
+| `inputs` | Invalid stack, buffer, staging area, ring bounds, request size or label |
 
-A refusal decided before the job-manager services are called leaves no trace at all. A later
+A refusal before the job-manager services makes no transfers and leaves both buffers intact. A later
 refusal hands the lifted job its exact entry registers and untouched buffers (the ring line and
 label word are staged in the invocation's own stack frame), and that job repeats the
 buffer-acquisition calls, as the specification's integration contract allows. A private replay
 that runs the job manager and the original job from recorded local store confirms that a refusal
 at the latest point followed by the lifted job leaves the same job-manager state and transfers as
 the lifted job alone.
+
+### Waiting for ring space
+
+DepthNormal and Main can use the same inputs yet disagree at depth EQUAL if a refusal
+changes the producer. Wind, instanced wind, ripple and skinned positions all have
+floating-point tolerances. Index-only draws keep the original positions but borderline
+culling can still differ. The same wait applies to every kind with a nonempty request.
+
+Only a placement still blocked after refreshing the consumed label starts the wait.
+Yield four times, then sleep 50 µs between probes. Recheck the record under a fresh
+reservation each time, including the wrap and strict end-before-consumer rule. Stop
+backing off after 8 ms of monotonic time or 128 retries, whichever comes first.
+Losing a conditional store restarts placement without resetting that budget. The
+64-loss limit is independent. With stats on, `ring_recovered` counts draws by kind
+that committed natively after waiting. These draws are already included in `handled`.
+
+The pinned runtimes release the SPURS scheduler lock around policy work
+(`libs/spurs/cellSpurs.c`, `spurs_pm_worker`). The shim has re-enabled interrupts
+after the two get-buffer calls. MFC tag and atomic status are synchronous, and
+GETLLAR leaves a reservation without holding a writer lock (`runtime/spu/spu_channels.c`).
+The FIFO thread (`src/main.cpp`, `frame_clock`) can drain earlier draws and publish
+their labels (`libs/video/rsx_commands.c`), with a normal idle wait of up to 4 ms.
+The 8 ms budget allows two such intervals. Lockstep can retain a scheduling token
+across host sleeps, so it keeps the one-refresh rule.
+
+Progress has no guarantee. A missing command hole can block the FIFO, and the
+invocation still owns its worker and buffers 1 and 3. Yielding host CPU cannot run
+another workload on that worker or dispatch a guest interrupt. Scheduler stop can
+return busy with active work. There is no payload checkpoint for savestate or shutdown,
+and context status can be STOPPED during normal execution. The bound limits added
+native retries even if the consumer stops. OS scheduling, individual runtime calls
+and the subsequent lifted job can take longer. No release or finish runs during the wait.
+
+Remaining ways to split a pair include a timeout or 64 lost reservations, a failed
+identity check, a pending transfer (`service`, before acquisition), invalid stack,
+buffer or ring state (`inputs`), different pass inputs or hole capacity, and deliberate
+forcing. A service that fails to return safely aborts. No refusal follows a successful
+conditional store.
 
 ## How it works
 
@@ -213,7 +252,9 @@ Linux, macOS and Windows.
     and entry are refused;
   - the service calls and their order, with SPURS policy contexts that are not RUNNING;
   - that refusals leave the entry registers and every buffer byte untouched;
-  - the ring retry and refresh;
+  - delayed label progress, wrap, two workers waiting together, persistent fullness and the
+    one-refresh switch, including simultaneous pressure and reservation losses;
+  - the 64-loss limit, diagnostic sampling, timestamps, log cap and refusal counts;
   - data before hole, with each hole line's first word last, for holes of any size;
   - another invocation running inside *finish*;
   - an inert seam when the switch is unset.

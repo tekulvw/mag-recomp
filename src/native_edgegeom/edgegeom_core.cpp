@@ -159,7 +159,7 @@ void write_ring(uint8_t r[128], uint32_t top, uint32_t consumed) {
 Allocation allocate(const RingRecord& ring, uint32_t n, const uint32_t* refreshed, uint32_t* start, uint32_t* consumed) {
     const uint64_t S = ring.start, E = ring.end, T = ring.top, N = n;
     const uint64_t U = refreshed ? *refreshed : ring.consumed;
-    if (S > E || T < S || T > E || N == 0 || N > E - S) return refreshed ? Allocation::kFull : Allocation::kNeedsRefresh;
+    if (S > E || T < S || T > E || N == 0 || N > E - S) return Allocation::kInvalid;
     const uint64_t X = T + N <= E ? T : S;
     bool free;
     if (U > T) free = X == T && X + N < U;          /* free bytes [T, U); must end before U */

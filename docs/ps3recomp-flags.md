@@ -117,7 +117,9 @@ of 50 ms or more falling from 161 to 44 a minute, Alyeska Terminus +2.4%. The Do
 come from those 2 maps only. Training fps +0.4% (not significant), p99 −0.77 ms, MAG CPU −20%,
 SPU pool busy −29%. Refusal census 0 of 27.7M invocations refused; visual check clean
 ([native-edgegeom.md](native-edgegeom.md), "Retail 2.12 A/B"). `MAG_NATIVE_EDGEGEOM=0` restores
-the lifted job on either target.
+the lifted job on either target. With native geometry enabled, `MAG_NATIVE_EDGEGEOM_RING_WAIT=0`
+restores fallback after one unsuccessful label refresh. The runtime's optional `SPU_LOCKSTEP`
+also suppresses the bounded wait to avoid sleeping with its scheduling token.
 
 ### macOS retail 2.12 A/B
 

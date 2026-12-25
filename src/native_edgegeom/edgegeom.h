@@ -88,10 +88,11 @@ RingRecord read_ring(const uint8_t record[128]);
 /* Writes top and consumed back into a copy of the line; every other byte is unchanged. */
 void write_ring(uint8_t record[128], uint32_t top, uint32_t consumed);
 
-enum class Allocation { kPlaced, kNeedsRefresh, kFull };
+enum class Allocation { kPlaced, kNeedsRefresh, kFull, kInvalid };
 /* Section 6, one attempt. With refreshed_consumed null the cached U is used and kNeedsRefresh
  * is returned when the candidate is not free; with it, U is replaced first and kFull is returned
- * when the candidate is still not free. On kPlaced, *start is X and *consumed the U to store. */
+ * when the candidate is still not free. Invalid bounds or an impossible request return kInvalid
+ * without waiting. On kPlaced, *start is X and *consumed the U to store. */
 Allocation allocate(const RingRecord& ring, uint32_t request, const uint32_t* refreshed_consumed,
                     uint32_t* start, uint32_t* consumed);
 

@@ -29,6 +29,8 @@ def build(binary, sources, includes, defines=()):
     flags = ['-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror', '-ffp-contract=off', *('-D' + d for d in defines)]
     if sys.platform == 'win32':
         flags += ['-D_CRT_SECURE_NO_WARNINGS']
+    else:
+        flags += ['-pthread']
     subprocess.run([compiler(), *flags, *('-I' + str(i) for i in includes), *map(str, sources), '-o', str(binary)],
                    check=True, capture_output=True, text=True)
 
@@ -75,12 +77,13 @@ class NativeEdgeGeomShim(unittest.TestCase):
                            FIXTURES / 'native_edgegeom_shim.cpp'],
                   [ROOT / 'src', SOURCES, FIXTURES, *stub, sdk / 'runtime/spu', sdk / 'runtime', sdk], defines)
             env = {k: v for k, v in os.environ.items()
-                   if not k.startswith('MAG_NATIVE_EDGEGEOM') and k != 'PS3RECOMP_SPURS_NATIVE_PM'}
+                   if not k.startswith('MAG_NATIVE_EDGEGEOM') and k not in ('PS3RECOMP_SPURS_NATIVE_PM', 'SPU_LOCKSTEP')}
             off = subprocess.run([str(binary), 'disabled'], capture_output=True, text=True, env=env)
             self.assertEqual(off.returncode, 0, off.stdout + off.stderr)
             self.assertIn('PASS native edgegeom shim disabled', off.stdout)
             self.assertNotIn('native-edgegeom', off.stderr)
-            on = subprocess.run([str(binary)], capture_output=True, text=True, env=dict(env, MAG_NATIVE_EDGEGEOM='1'))
+            on = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10,
+                                env=dict(env, MAG_NATIVE_EDGEGEOM='1'))
             self.assertEqual(on.returncode, 0, on.stdout + on.stderr)
             self.assertIn('PASS native edgegeom shim', on.stdout)
             self.assertNotIn('native SPURS policy modules', on.stderr)
@@ -107,15 +110,26 @@ class NativeEdgeGeomShim(unittest.TestCase):
                 sample = subprocess.run([str(binary), case], capture_output=True, text=True,
                                         env=dict(env, MAG_NATIVE_EDGEGEOM='1', MAG_NATIVE_EDGEGEOM_FORCE_REFUSE=setting))
                 self.assertEqual(sample.returncode, 0, setting + sample.stdout + sample.stderr)
-            evidence = subprocess.run([str(binary), 'ring-evidence'], capture_output=True, text=True,
-                                      env=dict(env, MAG_NATIVE_EDGEGEOM='1', MAG_NATIVE_EDGEGEOM_STATS='1'))
-            self.assertEqual(evidence.returncode, 0, evidence.stdout + evidence.stderr)
+            stats = dict(env, MAG_NATIVE_EDGEGEOM='1', MAG_NATIVE_EDGEGEOM_STATS='1')
+            waited = subprocess.run([str(binary), 'wait'], capture_output=True, text=True, timeout=10, env=stats)
+            self.assertEqual(waited.returncode, 0, waited.stdout + waited.stderr)
+            self.assertIn('kind=wind ring_recovered=2\n', waited.stderr)
+            self.assertIn('kind=index_only ring_recovered=1\n', waited.stderr)
+            self.assertIn('refused=ring_full group=1 kind=index_only', waited.stderr)
+            self.assertIn('refused=ring_contention group=3 kind=wind', waited.stderr)
+            self.assertIn('kind=wind inputs=2\n', waited.stderr)
+            self.assertIn('kind=index_only inputs=1\n', waited.stderr)
+            self.assertIn('kind=none service=1\n', waited.stderr)
             self.assertNotIn('utc_ms=', on.stderr)
-            for reason, logged, total in [('ring_full', 200, 201), ('ring_contention', 1, 1)]:
-                pattern = rf'utc_ms=\d{{13}} refused={reason} group=3 kind=wind'
-                self.assertEqual(len(re.findall(pattern, evidence.stderr)), logged)
-                self.assertIn(f'kind=wind {reason}={total}\n', evidence.stderr)
-            self.assertIn('invocations=203 handled=1 refused=202', evidence.stderr)
+            for option in ({'SPU_LOCKSTEP': '1'}, {'MAG_NATIVE_EDGEGEOM_RING_WAIT': '0'}):
+                evidence = subprocess.run([str(binary), 'ring-evidence'], capture_output=True, text=True,
+                                          timeout=10, env=dict(stats, **option))
+                self.assertEqual(evidence.returncode, 0, evidence.stdout + evidence.stderr)
+                for reason, logged, total in [('ring_full', 200, 201), ('ring_contention', 1, 1)]:
+                    pattern = rf'utc_ms=\d{{13}} refused={reason} group=3 kind=wind'
+                    self.assertEqual(len(re.findall(pattern, evidence.stderr)), logged)
+                    self.assertIn(f'kind=wind {reason}={total}\n', evidence.stderr)
+                self.assertIn('invocations=203 handled=1 refused=202', evidence.stderr)
             # without the native job itself nothing is offered, whatever the policy module
             off_npm = subprocess.run([str(binary), 'disabled'], capture_output=True, text=True,
                                      env=dict(env, PS3RECOMP_SPURS_NATIVE_PM='1'))
@@ -146,12 +160,14 @@ class NativeEdgeGeomBuild(unittest.TestCase):
         self.assertIn('spu_lifted_lookup(c, kEntry)', shim)
         self.assertNotIn('m.size == kModuleImage', shim)
 
-    def test_no_clock_read_without_counters(self):
-        # Every invocation without MAG_NATIVE_EDGEGEOM_STATS must stay clock-free: the one clock
-        # read sits in clock_ns(), and each per-invocation call is guarded by the cached flag.
+    def test_no_clock_read_on_fast_path_without_counters(self):
+        # A failed refresh can start a deadline. Successful placements still
+        # skip all clocks unless statistics are enabled.
         shim = (SOURCES / 'edgegeom_runtime.cpp').read_text()
         self.assertEqual(shim.count('steady_clock::now'), 1)
         body = shim[shim.index('bool run(spu_context* c)'):shim.index('bool payload_override(')]
+        self.assertEqual(body.count('wait.retry()'), 1)
+        self.assertRegex(body, r'if \(a == Allocation::kFull\) \{\s*if \(wait.retry\(\)\)')
         calls = [m.start() for m in re.finditer(r'clock_ns\(\)', body)]
         self.assertTrue(calls)
         for at in calls:
