@@ -3878,6 +3878,9 @@ fn reserve_position_with(
                 );
                 return Err(-4);
             }
+            if s.backend.next_submission_id() == u64::MAX {
+                return Err(-6);
+            }
             let (generation, native) = match imports {
                 None => s.backend.device().0.borrow_mut().reserve_position()?,
                 Some((bindings, requirements)) => {
@@ -3934,6 +3937,7 @@ pub(crate) fn abandon_position(id: u64, ticket: u64) -> i32 {
                 return Err(-3);
             }
             s.position = None;
+            s.backend.retire_unused_submission_id(ticket);
             // The reserved buffer first (see decline_position).
             let released = s.backend.device().0.borrow_mut().abandon_reservation();
             if s.position_imports.take().is_some() {
@@ -3962,6 +3966,7 @@ pub(crate) fn decline_position(id: u64, ticket: u64) -> i32 {
                 return Err(-3);
             };
             s.position = None;
+            s.backend.retire_unused_submission_id(ticket);
             // Commit the reserved buffer first: releasing image pins may wait
             // for the host's owner lock, whose holder may itself be waiting on
             // work queued behind this position.
@@ -3992,7 +3997,8 @@ pub(crate) fn decline_position(id: u64, ticket: u64) -> i32 {
 pub(crate) fn abandon_any_position(id: u64) {
     let _ = ffi(|| {
         with_session(id, |s| {
-            if s.position.take().is_some() {
+            if let Some(position) = s.position.take() {
+                s.backend.retire_unused_submission_id(position.ticket);
                 let _ = s.backend.device().0.borrow_mut().abandon_reservation();
                 if s.position_imports.take().is_some() {
                     let _ = s.backend.device().0.borrow_mut().release_imports();
@@ -4111,6 +4117,7 @@ fn encode_reserved(
     let failure_as = |s: &mut super::Session, status: i32, definite: bool| {
         let _ = s.backend.device().0.borrow_mut().abandon_reservation();
         let _ = s.backend.device().0.borrow_mut().release_imports();
+        s.backend.retire_unused_submission_id(receipt.ticket);
         let mut failed = receipt;
         let declined = positioned && definite;
         // A declined positioned commit completes empty (its state was

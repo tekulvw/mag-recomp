@@ -95,6 +95,44 @@ fn terminal(control: &Arc<Mutex<Script>>, ticket: SubmissionTicket) {
     );
 }
 #[test]
+fn unused_positions_never_alias_a_later_submission() {
+    let (store, version, mut backend, control) = fixture();
+    let declined = backend.next_submission_id();
+    backend.retire_unused_submission_id(declined);
+    let abandoned = backend.next_submission_id();
+    assert_ne!(declined, abandoned);
+    backend.retire_unused_submission_id(abandoned);
+    let refused = backend.next_submission_id();
+    assert_ne!(abandoned, refused);
+    // A pre-driver refusal leaves the predicted ID unconsumed.
+    assert_eq!(
+        backend.submit(frame(), 7, vec![]),
+        Err(BackendError::LeaseLimit)
+    );
+    backend.retire_unused_submission_id(refused);
+    let rejected = backend.next_submission_id();
+    assert_ne!(refused, rejected);
+    control
+        .lock()
+        .unwrap()
+        .dispositions
+        .push_back(SubmitDisposition::DefinitelyRejected { code: 3 });
+    assert!(
+        backend
+            .submit(frame(), 7, vec![store.lease(version).unwrap()])
+            .is_err()
+    );
+    let expected = backend.next_submission_id();
+    assert_ne!(rejected, expected);
+    backend.retire_unused_submission_id(rejected);
+    let actual = backend
+        .submit(frame(), 7, vec![store.lease(version).unwrap()])
+        .unwrap();
+    assert_eq!(actual.submission_id, expected);
+    terminal(&control, actual);
+    assert!(backend.poll().unwrap().errors.is_empty());
+}
+#[test]
 fn delayed_completion_retains_resource_until_actual_terminal() {
     let (mut store, v, mut backend, control) = fixture();
     let ticket = backend

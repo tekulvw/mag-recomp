@@ -203,14 +203,22 @@ impl<D: RenderDevice> RenderBackend<D> {
         }
         self.submit_inner(frame, false, commands, leases)
     }
-    /// Diagnostic source rendering only: absent world, camera and display-frame
-    /// identities stay zero. This cannot qualify a replacement or FPS run.
-    /// Resource ownership and actual terminal requirements are unchanged.
     /// The submission id the next accepted submit will be assigned. Only an
     /// observation: nothing is reserved or consumed by calling this.
     pub fn next_submission_id(&self) -> u64 {
         self.next_submission
     }
+    /// A queue position exposed this ID to the caller but was released empty.
+    /// Submission may already have consumed it, even on a device refusal.
+    pub fn retire_unused_submission_id(&mut self, id: u64) {
+        if self.next_submission == id {
+            // The last value is the exhausted sentinel, never an issued ID.
+            self.next_submission = id.saturating_add(1);
+        }
+    }
+    /// Diagnostic source rendering only: absent world, camera and display-frame
+    /// identities stay zero. This cannot qualify a replacement or FPS run.
+    /// Resource ownership and actual terminal requirements are unchanged.
     pub fn submit_diagnostic(
         &mut self,
         source_publication: u64,
