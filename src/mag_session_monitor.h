@@ -81,8 +81,9 @@ void mag_session_set_phase(enum MagSessionPhase phase);
  * phase becomes MAG_SESSION_PHASE_MENU at once, without waiting for the menu's buttons, and the
  * transition that follows is loading (Monitor::match_ended). */
 void mag_session_match_ended(void);
-/* Writes the final summary. `ending` says how the session ended ("exit", "window_closed"). Called
- * at exit (an atexit handler does it when nothing else did) and before an abrupt _Exit. */
+/* Writes the final summary. `ending` is "exit", "window_closed", "window_error" or
+ * "sign_in_refused". Called at exit (an atexit handler does it when nothing else did)
+ * and before an abrupt _Exit. */
 void mag_session_monitor_finish(const char *ending);
 /* For the stall reporter (src/mag_stall_reporter.h): the monitor's clock, the time of the latest
  * presented frame on it (0 before the first), and whether the phase is MAG_SESSION_PHASE_MATCH. */
