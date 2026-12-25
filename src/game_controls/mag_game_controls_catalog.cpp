@@ -90,7 +90,7 @@ mag::ActionId mag_game_controls_drive_alias(ActionId action) {
 bool mag_game_controls_menu_button(ActionId action) { return action == Melee; }
 bool mag_game_controls_element_button(ActionId action, bool menu, bool listed) {
     const auto* found = mag_game_controls_action(action);
-    return found && found->system_channel >= 0 && (menu || listed || action == Start);
+    return found && found->system_channel >= 0 && (menu || listed || action != Select);
 }
 
 uint32_t mag_game_controls_name_token(std::string_view name) {
