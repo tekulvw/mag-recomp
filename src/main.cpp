@@ -337,6 +337,10 @@ static DWORD WINAPI frame_clock(LPVOID)
                 /* A blocked guest may never unwind. End the owned host
                  * session without running teardown against live workers.
                  * _Exit skips atexit, so the session summary is written first. */
+                if (pump_result == -2) {  /* fatal Vulkan window failure */
+                    mag_session_monitor_finish("window_error");
+                    _Exit(7);
+                }
                 mag_session_monitor_finish("window_closed");
                 _Exit(0);
             }
