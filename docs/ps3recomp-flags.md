@@ -133,7 +133,8 @@ Windows runs per policy, unlimited waiting refused no ring job (longest wait
 Only the unlimited policy stops the engine if the consumed position stays
 unchanged for 30 active seconds on a full ring. Movement restarts the clock.
 Each probe gap contributes at most one second. Counting requires graphics
-polls and excludes known loads. Host stop cancels immediately. A single
+polls and excludes known loads. A parked worker sees host stop on wake or
+when its requested 1 ms timeout expires, before retrying. A single
 `fatal=ring_stalled` line includes `still_us`, and the packaged supervisor
 receives the game notice and exit 86. See the [pause cases and limits](native-edgegeom.md#waiting-for-ring-space).
 Confirm the spare stays empty in play.

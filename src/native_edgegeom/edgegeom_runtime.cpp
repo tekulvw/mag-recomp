@@ -43,7 +43,6 @@
 #include <cstring>
 #include <mutex>
 #include <optional>
-#include <stop_token>
 #include <thread>
 
 /* The runtime's channel interface (runtime/spu/spu_channels.c), declared as the interpreter does. */
@@ -68,6 +67,8 @@ u128 spu_rdch(spu_context* ctx, uint32_t channel);
 #ifdef MAG_EDGEGEOM_TEST_CLOCK
 extern thread_local uint64_t mag_edgegeom_test_ns;
 extern void mag_edgegeom_test_park(uint64_t ns, bool pending);
+extern void mag_edgegeom_test_before_park(std::mutex&, uint64_t& ns);
+extern void mag_edgegeom_test_after_park(bool notified);
 #endif
 
 #ifdef MAG_EDGEGEOM_BENCH
@@ -259,12 +260,9 @@ uint64_t clock_ns() {
 
 /* One private signal per blocked job. The SDK invokes wake inside coherence
  * and synchronizes removal with any callback in flight. Never enter the SDK
- * with the signal mutex held. wait_for releases it while parked. */
-std::stop_source& ring_stop() {
-    static std::stop_source source;
-    return source;
-}
-
+ * with the signal mutex held. wait_for releases it while parked. Guest
+ * exit can run static destructors with workers live, so use only job-local
+ * synchronization. The bounded timeout also covers host stop. */
 struct LabelWatch {
     spu_coh_watch watch{};
     std::mutex mutex;
@@ -290,13 +288,19 @@ struct LabelWatch {
         spu_lockline_unlock();
     }
     void park(uint64_t ns) {
-        std::stop_callback cancel(ring_stop().get_token(), [this] { wake(this); });
         std::unique_lock lock(mutex);
 #ifdef MAG_EDGEGEOM_TEST_CLOCK
-        if (mag_edgegeom_test_ns) mag_edgegeom_test_park(ns, pending);
-        else
+        if (mag_edgegeom_test_ns) {
+            mag_edgegeom_test_park(ns, pending);
+            pending = false;
+            return;
+        }
+        mag_edgegeom_test_before_park(mutex, ns);
 #endif
-            cv.wait_for(lock, std::chrono::nanoseconds(ns), [this] { return pending; });
+        cv.wait_for(lock, std::chrono::nanoseconds(ns), [this] { return pending; });
+#ifdef MAG_EDGEGEOM_TEST_CLOCK
+        mag_edgegeom_test_after_park(pending);
+#endif
         pending = false;
     }
 };
@@ -404,7 +408,6 @@ void on_frame() {
 void on_stop() {
     Stop expected = Stop::running;
     if (!stop.compare_exchange_strong(expected, Stop::host)) return;
-    if (policy == RingPolicy::watch) ring_stop().request_stop();
     if (stats) report("exit");
 }
 

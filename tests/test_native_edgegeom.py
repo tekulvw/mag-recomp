@@ -59,14 +59,16 @@ class NativeEdgeGeomCore(unittest.TestCase):
 
 def build_shim(binary, sdk, defines):
     # Use the actual watch list and its removal barriers with synthetic MFC traffic.
-    coh = binary.with_suffix('.o')
-    subprocess.run([compiler(), '-x', 'c', '-std=gnu11', '-O2', '-I' + str(sdk / 'include'),
-                    '-I' + str(sdk), '-I' + str(sdk / 'runtime'), '-c',
-                    str(sdk / 'runtime/spu/spu_coherency.c'), '-o', str(coh)], check=True)
+    objects = []
+    for source in (sdk / 'runtime/spu/spu_coherency.c', FIXTURES / 'native_edgegeom_vm.c'):
+        obj = binary.with_suffix('.' + source.stem + '.o')
+        subprocess.run([compiler(), '-x', 'c', '-std=gnu11', '-O2', '-I' + str(sdk / 'include'),
+                        '-I' + str(sdk), '-I' + str(sdk / 'runtime'), '-c', str(source), '-o', str(obj)], check=True)
+        objects.append(obj)
     stub = [] if (sdk / 'runtime/spu/spurs_native_pm.h').is_file() else [FIXTURES / 'native_pm_stub']
     libs = ['-lwinmm'] if sys.platform == 'win32' and 'MAG_EDGEGEOM_BENCH=1' in defines else []
     build(binary, [ROOT / 'src/mag_extension.cpp', SOURCES / 'edgegeom_core.cpp', SOURCES / 'edgegeom_runtime.cpp',
-                   FIXTURES / 'native_edgegeom_shim.cpp', coh, *libs],
+                   FIXTURES / 'native_edgegeom_shim.cpp', *objects, *libs],
           [ROOT / 'src', SOURCES, FIXTURES, *stub, sdk / 'runtime/spu', sdk / 'runtime', sdk],
           (*defines, 'MAG_EDGEGEOM_TEST_CLOCK=1'))
 
@@ -209,8 +211,11 @@ class NativeEdgeGeomShim(unittest.TestCase):
             self.assertEqual(permanent.stderr.count('over_34ms=1'), 2)
             for ring in ('10000180', '10000200'):
                 self.assertRegex(permanent.stderr, rf'refused=ring_full .*ring=0x{ring} .*wait_us=2\d{{6}} ')
+            for case in ('store', 'shared'):
+                wake = subprocess.run([str(binary), case], capture_output=True, text=True, timeout=90, env=stats)
+                self.assertEqual(wake.returncode, 0, case + wake.stdout + wake.stderr)
             for options in (stats, dict(env, MAG_NATIVE_EDGEGEOM='1')):
-                stop = subprocess.run([str(binary), 'stop'], capture_output=True, text=True, timeout=4, env=options)
+                stop = subprocess.run([str(binary), 'stop'], capture_output=True, text=True, timeout=30, env=options)
                 self.assertEqual(stop.returncode, 0, stop.stdout + stop.stderr)
                 self.assertEqual('refused=ring_stopped ' in stop.stderr, options == stats)
             waited = subprocess.run([str(binary), 'wait'], capture_output=True, text=True, timeout=10,

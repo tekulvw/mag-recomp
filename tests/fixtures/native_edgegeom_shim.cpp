@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <mutex>
 #include <string>
 
 static std::atomic<int> failures{0};
@@ -48,6 +49,43 @@ static thread_local bool loading;
 static thread_local std::vector<uint64_t> parks;
 void mag_edgegeom_test_park(uint64_t ns, bool pending) {
     if (scenario == "policy") parks.push_back(pending ? 0 : ns);
+}
+
+/* Publish the actual watch mutex just before wait_for. Taking it after
+ * the latch proves the worker released it into the wait. Only the store
+ * cases extend the fallback so slow scheduling cannot look like a wake. */
+struct ParkProbe {
+    std::latch first{1}, second{1};
+    std::mutex* mutex = nullptr;
+    bool active = false, stopping = false;
+    unsigned entries = 0, timeouts = 0;
+
+    std::unique_lock<std::mutex> parked(unsigned entry = 1) {
+        (entry == 1 ? first : second).wait();
+        for (;;) {
+            std::unique_lock lock(*mutex);
+            if (active) return lock;
+            // The ordinary 1 ms timeout may have won the race. Try the next park.
+            lock.unlock();
+            std::this_thread::yield();
+        }
+    }
+};
+static thread_local ParkProbe* probe;
+void mag_edgegeom_test_before_park(std::mutex& mutex, uint64_t& ns) {
+    if (!probe) return;
+    CHECK(ns == 1'000'000 && !mag_edgegeom_test_ns);
+    if (!probe->stopping) ns = 30'000'000'000ull;
+    probe->active = true;
+    if (++probe->entries == 1) {
+        probe->mutex = &mutex;
+        probe->first.count_down();
+    } else if (probe->entries == 2) probe->second.count_down();
+}
+void mag_edgegeom_test_after_park(bool notified) {
+    if (!probe) return;
+    probe->active = false;
+    if (!notified) ++probe->timeouts;
 }
 
 static void notify_line(uint32_t ea) {
@@ -98,6 +136,11 @@ static void guest_put32(uint32_t ea, uint32_t v) { for (int i = 0; i < 4; ++i) g
 #pragma clang diagnostic ignored "-Wreturn-type-c-linkage"
 #endif
 extern "C" {
+void edge_test_vm_init();
+void edge_test_vm_free();
+uint32_t edge_test_read32(uint32_t);
+void edge_test_write32(uint32_t, uint32_t);
+
 void spu_ch_wake(spu_context*) { std::abort(); }  // no guest reservation holders
 void spu_wrch(spu_context* c, uint32_t ch, u128 v) {
     const uint32_t x = v._u32[0];
@@ -145,6 +188,7 @@ void spu_wrch(spu_context* c, uint32_t ch, u128 v) {
 #ifdef MAG_EDGEGEOM_BENCH
                 if (sample_label) sample_label(ea);
 #endif
+                if (probe && !probe->stopping) guest_put32(ea, edge_test_read32(ea));
                 ++refreshes;
                 if (waiting && refreshes == 2) waiting->arrive_and_wait();
                 if (delay_ms) {
@@ -678,30 +722,55 @@ static void clock_wait(const char* mode, unsigned spu = 2) {
     }
 }
 
+static void store_wait(unsigned count) {
+    edge_test_vm_init();
+    constexpr uint32_t labels[] = {0xB00005D0u, 0xB00005E0u};
+    ParkProbe probes[2];
+    std::thread workers[2];
+    for (unsigned i = 0; i < count; ++i) edge_test_write32(labels[i], 0xCF000080u);
+    for (unsigned i = 0; i < count; ++i) {
+        workers[i] = std::thread([&, i] {
+            reset();
+            probe = &probes[i];
+            ring(0xCF000000u, 0xCF010000u, 0xCF010000u, 0xCF000080u, labels[i], 2 + i);
+            CHECK(mag_payload_override(make_context(wind_triangle(), true, 2 + i), kJobEntry) == 1);
+            CHECK(guest32(kTable + (3 + i) * 128 + 24) == 0xCF00F000u);
+            CHECK(probe->timeouts == 0 && probe->entries == 1 + i && refreshes == 3 + i);
+        });
+    }
+    for (unsigned i = 0; i < count; ++i) probes[i].parked().unlock();
+    edge_test_write32(labels[0], 0xCF00F000u);
+    workers[0].join();
+    if (count == 2) {
+        // The neighbour must have woken, found its own label full and parked again.
+        probes[1].parked(2).unlock();
+        edge_test_write32(labels[1], 0xCF00F000u);
+        workers[1].join();
+    }
+    edge_test_vm_free();
+}
+
 static void stop_wait() {
-    std::latch blocked(2);
-    std::atomic<bool> finished{false};
+    ParkProbe parked;
+    parked.stopping = true;
     std::thread worker([&] {
         reset();
+        probe = &parked;
         ring(0xCF000000u, 0xCF010000u, 0xCF010000u, 0xCF000080u, 0xB00005D0u);
         guest_put32(0xB00005D0u, 0xCF000080u);
         const auto before = guest;
-        waiting = &blocked;
         CHECK(mag_payload_override(make_context(wind_triangle()), kJobEntry) == 0);
-        finished.store(true);
-        CHECK(refreshes >= 2 && guest == before && transfers.size() == 2 * refreshes + 1);
+        CHECK(refreshes == parked.entries + 1 && guest == before && transfers.size() == 2 * refreshes + 1);
         CHECK((services == std::vector<std::string>{"get1", "get3"}));
     });
-    blocked.arrive_and_wait();
+    parked.first.wait();
     std::this_thread::sleep_for(std::chrono::milliseconds(80));  // past the old deadline
-    const auto start = std::chrono::steady_clock::now();
-    CHECK(!finished.load() && mag_extension()->stop);
-    if (mag_extension()->stop) mag_extension()->stop();
+    auto lock = parked.parked();
+    const unsigned prior = parked.timeouts;
+    mag_extension()->stop();
+    lock.unlock();
     worker.join();
-    const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
-        std::chrono::steady_clock::now() - start).count();
-    std::printf("stop_us=%lld\n", (long long)us);
-    CHECK(us < 250000);
+    CHECK(parked.timeouts == prior + 1 && parked.entries == parked.timeouts);
 }
 
 static void spare_only() {
@@ -970,6 +1039,10 @@ int main(int argc, char** argv) {
         std::printf("permanent_ms=%lld\n", (long long)elapsed);
         CHECK(elapsed >= 2000 && elapsed < 4000);
         mag_extension()->stop();
+        return failures ? 1 : 0;
+    }
+    if (argc > 1 && (!std::strcmp(argv[1], "store") || !std::strcmp(argv[1], "shared"))) {
+        store_wait(!std::strcmp(argv[1], "shared") ? 2 : 1);
         return failures ? 1 : 0;
     }
     if (argc > 1 && !std::strcmp(argv[1], "stop")) {

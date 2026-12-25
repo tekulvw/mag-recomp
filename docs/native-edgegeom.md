@@ -185,8 +185,28 @@ between that check and parking. No lock is held while asleep. A notification
 can come from an adjacent label, so always reserve and recompute placement.
 A 1 ms timeout covers missed notifications and keeps the safety checks running.
 After eight retries in a 100 µs burst, remove the watch and request one 50 µs
-sleep before retrying. Host stop signals parked workers. Watch removal under
-the SDK lock synchronizes with callbacks before the job releases its storage.
+sleep before retrying. Host stop sets an atomic flag. A parked worker checks
+it on notification or timeout, before the next reservation. Scheduling can
+delay resumption beyond the requested 1 ms.
+
+Guest exit can run static destructors without a host stop or worker joins.
+Keep the mutex, condition variable and watch in the waiting job. Removal
+under the SDK lock drains callbacks before the job releases its storage.
+Both pins keep their watch lists and locks in C storage without exit
+destructors. Only the owning worker uses and closes its Windows sleep timer.
+
+The cost of a permanent mark scales with traffic on that line, including
+stores and retail 2.12 coherent PPU loads outside the roughly 17 waits per
+picture measured in Escalation. In a synthetic arm64 macOS check with
+2.12 version counters, marking added about 5 ns per uncontended inline
+store after watch removal (about 9 µs for 1,800 such stores). A store with
+one parked worker averaged 0.6 µs, with four 4–5 µs. These measure the
+writer only. One wait can wake many times on neighbouring writes.
+
+The SDK callback receives only the pointer supplied at registration.
+Filtering before wake would need SDK support for overlapping store ranges
+or another safe label read inside coherence. Check graphics CPU and probes
+per wait for evidence of excessive wakes before adding that work.
 
 `legacy` yields four times, then requests 50 µs sleeps up to 1 ms elapsed,
 250 µs up to 50 ms and 1 ms thereafter. This also paces sustained reservation
@@ -458,6 +478,7 @@ Linux, macOS and Windows.
     one-refresh switch, including simultaneous pressure and reservation losses;
   - recovery after 60, 200 and 1000 ms with identical bytes and transfer order, a
     150 ms stall with two dependent workers, permanent pressure and host stop,
+    real parks with inline SDK label stores, including two labels on one line,
     simulated 5 and 33 second waits with no graphics polls, warnings, spare claims and misses, recovery
     after 80 reservation losses, unsupported `0x82`, per-kind timings and label movement,
     diagnostic sampling, timestamps and adjustable log caps;
