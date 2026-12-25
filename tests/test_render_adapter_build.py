@@ -105,7 +105,8 @@ class RenderAdapterBuild(unittest.TestCase):
             rule = (build / 'build.ninja').read_text()
             self.assertEqual('vulkan,v212-vulkan' in rule, packet == 'ON')
             self.assertEqual('MAG_RENDER_GLSLANG_DIR=' in rule, packet == 'ON')
-            self.assertEqual('rust-render-program-compiler=' in (build / 'archive.txt').read_text(), packet == 'ON')
+            # The receipt names the compiler recipe either way: the 2.12 lab recipe wants fixed names.
+            self.assertIn('rust-render-program-compiler=', (build / 'archive.txt').read_text())
 
     def test_prepared_lift_adds_bridge_guards_and_receipts(self):
         self.record(stages=['configuration', 'shadow-view'])

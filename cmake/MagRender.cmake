@@ -98,22 +98,29 @@ function(mag_enable_render_frontend target)
     if(MAG_RENDER_ADAPTER)
         # Cargo cannot notice changed transitive sources if the outer build
         # never invokes it. Track the same inputs in the adapter receipt.
-        set(_planner_receipt "")
         foreach(_part IN ITEMS adapter-scene behavior behavior-glue programs)
             set(_part_root "${_root}/crates/mag-render-${_part}")
             file(GLOB_RECURSE _part_sources CONFIGURE_DEPENDS "${_part_root}/src/*.rs")
             list(APPEND _extra_dependencies ${_part_sources} "${_part_root}/Cargo.toml")
-            list(APPEND _planner_receipt
-                "rust-render-${_part}-sources=${_part_root}/src"
-                "rust-render-${_part}-manifest=${_part_root}/Cargo.toml")
         endforeach()
         set(_programs "${_root}/crates/mag-render-programs")
         file(GLOB_RECURSE _planner_native CONFIGURE_DEPENDS
             "${_programs}/native/*" "${_root}/shaders/render_frontend/*.wgsl")
         list(APPEND _extra_dependencies ${_planner_native} "${_programs}/build.rs")
-        list(APPEND _planner_receipt
-            "rust-render-programs-native=${_programs}/native"
-            "rust-render-programs-build=${_programs}/build.rs"
+        # Spelled out, and the same for every adapter build: the 2.12 lab recipe requires exactly
+        # these names (installer/mag_installer/native_v212.py, RENDER_RECEIPT).
+        set(_planner_receipt
+            "rust-render-adapter-scene-sources=${_root}/crates/mag-render-adapter-scene/src"
+            "rust-render-adapter-scene-manifest=${_root}/crates/mag-render-adapter-scene/Cargo.toml"
+            "rust-render-behavior-sources=${_root}/crates/mag-render-behavior/src"
+            "rust-render-behavior-manifest=${_root}/crates/mag-render-behavior/Cargo.toml"
+            "rust-render-behavior-glue-sources=${_root}/crates/mag-render-behavior-glue/src"
+            "rust-render-behavior-glue-manifest=${_root}/crates/mag-render-behavior-glue/Cargo.toml"
+            "rust-render-programs-sources=${_root}/crates/mag-render-programs/src"
+            "rust-render-programs-manifest=${_root}/crates/mag-render-programs/Cargo.toml"
+            "rust-render-programs-native=${_root}/crates/mag-render-programs/native"
+            "rust-render-programs-build=${_root}/crates/mag-render-programs/build.rs"
+            "rust-render-program-compiler=${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MagRenderPrograms.cmake"
             "rust-render-adapter-shaders=${_root}/shaders/render_frontend")
         file(GLOB_RECURSE _adapter_sources CONFIGURE_DEPENDS
             "${_root}/crates/mag-render-adapter-core/src/*.rs" "${_build_crate}/src/*.rs")
@@ -129,7 +136,6 @@ function(mag_enable_render_frontend target)
         set(_cargo_features --features "vulkan,v212-vulkan")
         list(APPEND _native_environment "MAG_RENDER_GLSLANG_DIR=${MAG_RENDER_GLSLANG_DIR}")
         list(APPEND _extra_dependencies "${_compiler_module}")
-        list(APPEND _planner_receipt "rust-render-program-compiler=${_compiler_module}")
     endif()
     add_custom_command(OUTPUT "${_library}"
         COMMAND "${CMAKE_COMMAND}" -E env "RUSTUP_TOOLCHAIN=${_channel}"

@@ -80,6 +80,13 @@ RENDER_RECEIPT = {
     'rust-render-adapter-link-manifest': RENDER_LINK_CRATE + '/Cargo.toml',
     'rust-render-adapter-link-lock': RENDER_LINK_CRATE + '/Cargo.lock',
     'rust-render-adapter-build': 'cmake/MagRenderAdapter.cmake',
+    **{f'rust-render-{part}-{kind}': f'crates/mag-render-{part}/{path}'
+       for part in ('adapter-scene', 'behavior', 'behavior-glue', 'programs')
+       for kind, path in (('sources', 'src'), ('manifest', 'Cargo.toml'))},
+    'rust-render-programs-native': 'crates/mag-render-programs/native',
+    'rust-render-programs-build': 'crates/mag-render-programs/build.rs',
+    'rust-render-program-compiler': 'cmake/MagRenderPrograms.cmake',
+    'rust-render-adapter-shaders': 'shaders/render_frontend',
 }
 RENDER_RECEIPT_PREFIXES = ('rust-render-', 'render-adapter-')
 INSTALL_RECEIPT = 'installation-receipt.json'
