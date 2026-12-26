@@ -223,6 +223,8 @@ static inline int mag_settings_voice_volume_step(int percent) {  /* the nearest 
 #define MAG_SETTINGS_NAME_NEEDED "Enter a player name to play on a server. It is the name you sign in with."
 /* The official server signs players in only with a linked account (player_portal.h, server_requires_ticket). */
 #define MAG_SETTINGS_LINK_NEEDED "This server accepts only magtest.online accounts. Click Link Account… in the Account row, approve this computer in your browser, then Play MAG."
+// Windows: a control of the page is gone or has no choice, so its value is not the player's.
+#define MAG_SETTINGS_UNREADABLE "The settings on this page can no longer be read, so nothing was saved. Close this window and open it again."
 #define MAG_SETTINGS_RECOVERY_PLAY "Review these defaults and click Apply to replace the damaged settings file."
 #define MAG_SETTINGS_DAMAGED "The settings file is damaged. Review these defaults and Apply to replace it."
 

@@ -11,7 +11,7 @@ it reads at run time and CMake options it reads at configure time. This page lis
 mag-recomp sets, with the value, the platforms, the file that sets it, the reason and how to turn
 it off for a comparison. It applies to the runtime pinned in
 [`profiles/framework.json`](../profiles/framework.json) (`mag-recomp/runtime-2026.11.27-depthsnap`, `e01945ed`);
-retail 2.12 builds use the `runtime-v212` source commit (`f4afd6b5`, [v212-reviewed-runtime.md](v212-reviewed-runtime.md)).
+retail 2.12 builds use the `runtime-v212` source commit (`4d0a5d50`, [v212-reviewed-runtime.md](v212-reviewed-runtime.md)).
 
 `tools/check_ps3recomp_flags.py` extracts the switches from the sources and fails when this page
 is missing one, lists one nothing sets any more, or gives a value or file the sources no longer
@@ -119,6 +119,42 @@ SPU pool busy −29%. Refusal census 0 of 27.7M invocations refused; visual chec
 ([native-edgegeom.md](native-edgegeom.md), "Retail 2.12 A/B"). `MAG_NATIVE_EDGEGEOM=0` restores
 the lifted job on either target.
 
+Native geometry waits for ring space by default on both targets. In the
+[Linux retail 2.12 comparison](native-edgegeom.md#waiting-for-ring-space), two 5.4-minute
+films of the same view showed 27 cyan leaf flashes with immediate fallback and zero
+with the initial 8 ms / 128-retry wait. Wind refusals during filming fell from 992 to 14.
+In Windows retail 2.12 play, first-time shader and pipeline builds of about 70–150 ms
+outlasted the subsequent 50 ms limit. Both builds leave the shared spare empty
+at setup. With no spare the original waits on the same worker and ring. The
+default keeps the native result without a total wait limit. In two cold-cache
+Windows runs per policy, unlimited waiting refused no ring job (longest wait
+357 ms), while 50 ms refused 19 and 21.
+
+Only the unlimited policy stops the engine if the consumed position stays
+unchanged for 30 active seconds on a full ring. Movement restarts the clock.
+Each probe gap contributes at most one second. Counting requires graphics
+polls and excludes known loads. A parked worker sees host stop on wake or
+when its requested 1 ms timeout expires, before retrying. A single
+`fatal=ring_stalled` line includes `still_us`, and the packaged supervisor
+receives the game notice and exit 86. See the [pause cases and limits](native-edgegeom.md#waiting-for-ring-space).
+Confirm the spare stays empty in play.
+An oversized draw with no spare space completes with an empty command hole.
+
+For comparison, set `MAG_NATIVE_EDGEGEOM_RING_WAIT` to positive integer
+milliseconds (bare or `ms`) or seconds (`s`), including `50ms`, `300` or `2s`.
+Only `0` requests immediate fallback after a blocked refresh. Invalid values
+select the unlimited default. `SPU_LOCKSTEP` forces the single-refresh policy
+to avoid holding its scheduling token. Comparisons and lockstep also restore
+the 64-loss limit. Independently, `MAG_NATIVE_EDGEGEOM_RING_POLICY` selects
+`watch` (default, wake on label writes), `legacy` (four yields then timed sleeps)
+or `poll` (busy polling for diagnosis). `MAG_NATIVE_EDGEGEOM_STATS=1` adds
+per-kind histograms, maxima, total wait time, probes and probes per wait,
+waits over 34 ms, spare and contention counts and long-wait counters.
+`MAG_NATIVE_EDGEGEOM_RING_LOG_LIMIT=N` changes the default cap of 200 events
+per refusal reason and 200 long recoveries. The first spare observation, an
+unexpected configured spare and ongoing waits at 2 s and every 10 s thereafter
+are visible even with stats or capped event logs disabled.
+
 ### macOS retail 2.12 A/B
 
 Retail 2.12 builds on macOS set `PS3RECOMP_SPU_CHANNEL_INLINE`, `PS3RECOMP_SPU_IB_FAST`,
@@ -199,7 +235,7 @@ and v1.0 builds are not measured and keep the runtime defaults. `LWMUTEX_FAST=0`
 
 ### Retail 2.12 A/B switches mag-recomp does not set
 
-The `runtime-v212` pin (`f4afd6b5`) adds opt-in runtime switches for pricing two retail 2.12
+The `runtime-v212` pin (`4d0a5d50`) adds opt-in runtime switches for pricing two retail 2.12
 costs: the semaphore wait `GCM_SEMA_ACQUIRE=1` adds, and the SPU Edge MLAA jobs it waits for
 (fork [#213](https://github.com/tekulvw/ps3recomp/pull/213) and
 [#214](https://github.com/tekulvw/ps3recomp/pull/214)), and two audio switches for the
@@ -217,6 +253,16 @@ Fork [#233](https://github.com/tekulvw/ps3recomp/pull/233) adds `PS3RECOMP_VK_OR
 version-2 queue-order API with arrival reservations. It is a safety bound for a host that holds the
 queue, not a performance switch; mag-recomp sets neither, and with neither the holds are untimed as
 before.
+
+Fork [#236](https://github.com/tekulvw/ps3recomp/pull/236) stops small texture writes, such as a new
+letter in a glyph cache, from showing up to seven presents late. A CPU write after the texture's first
+use in a frame still shows one frame late. It is on by default in the pin.
+`PS3RECOMP_ENG_TEXHASH_PARTIAL=0` restores the old check, and `PS3RECOMP_ENG_TEXHASH_FULL=1` reads every
+cached texture in full every frame. `RSX_TEXCACHE_STATS=1` prints what is read. mag-recomp sets none of
+them. On Linux at 60 Hz neither of two spawn countdowns had a gap, against two gaps in each without the
+fix; new pictures per second did not change (31.2 with it, 31.2 and 31.3 without), and bytes read in full
+rose from about 401 to 423 MB per second in a match and from 60-110 to 130-205 MB per second in the main
+menu. The v1.0 `runtime` pin does not include the fix.
 
 The same pin also takes the runtime hot-path fixes of fork
 [#215](https://github.com/tekulvw/ps3recomp/pull/215): the out-of-line PPU read of an SPU-reserved
