@@ -5,100 +5,17 @@
 #include "player_settings_text.h"
 #include "player_sign_in.h"
 #include <cctype>
-#include <map>
 #include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace {
-struct Value { bool text = false, boolean = false; std::string string; long long number = 0; };
-
-// A flat JSON object whose values are strings, integers or true/false: all the settings file holds.
-bool parse_object(const std::string &s, std::map<std::string, Value> &out, std::string &error) {
-    size_t i = 0;
-    auto space = [&] { while (i < s.size() && std::isspace((unsigned char)s[i])) ++i; };
-    auto string = [&](std::string &value) {
-        if (i >= s.size() || s[i] != '"') return false;
-        for (++i; i < s.size(); ++i) {
-            char c = s[i];
-            if (c == '"') { ++i; return true; }
-            if ((unsigned char)c < 0x20) return false;
-            if (c == '\\') {
-                if (++i >= s.size()) return false;
-                char e = s[i];
-                if (e == '"' || e == '\\' || e == '/') value += e;
-                else if (e == 'n') value += '\n'; else if (e == 't') value += '\t';
-                else if (e == 'r') value += '\r'; else if (e == 'b') value += '\b'; else if (e == 'f') value += '\f';
-                else if (e == 'u') {  // Other tools may escape a path's non-ASCII characters.
-                    auto hex = [&](unsigned &unit) {
-                        if (i + 4 >= s.size()) return false;
-                        unit = 0;
-                        for (int k = 0; k < 4; ++k) {
-                            char h = s[++i];
-                            if (!std::isxdigit((unsigned char)h)) return false;
-                            unit = unit * 16 + unsigned(std::isdigit((unsigned char)h) ? h - '0' : (std::tolower((unsigned char)h) - 'a' + 10));
-                        }
-                        return true;
-                    };
-                    unsigned code = 0, low = 0;
-                    if (!hex(code) || (code >= 0xDC00 && code < 0xE000)) return false;
-                    if (code >= 0xD800 && code < 0xDC00) {
-                        if (i + 2 >= s.size() || s[i + 1] != '\\' || s[i + 2] != 'u') return false;
-                        i += 2;
-                        if (!hex(low) || low < 0xDC00 || low >= 0xE000) return false;
-                        code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
-                    }
-                    if (code < 0x80) value += char(code);
-                    else if (code < 0x800) { value += char(0xC0 | code >> 6); value += char(0x80 | (code & 0x3F)); }
-                    else if (code < 0x10000) { value += char(0xE0 | code >> 12); value += char(0x80 | (code >> 6 & 0x3F)); value += char(0x80 | (code & 0x3F)); }
-                    else { value += char(0xF0 | code >> 18); value += char(0x80 | (code >> 12 & 0x3F)); value += char(0x80 | (code >> 6 & 0x3F)); value += char(0x80 | (code & 0x3F)); }
-                }
-                else return false;
-            } else value += c;
-        }
-        return false;
-    };
-    space();
-    if (i >= s.size() || s[i++] != '{') { error = "Settings must contain an object."; return false; }
-    space();
-    if (i < s.size() && s[i] == '}') { ++i; space(); return i == s.size() || (error = "Unexpected text after the settings.", false); }
-    for (;;) {
-        space(); std::string key;
-        if (!string(key)) { error = "Settings keys must be strings."; return false; }
-        space();
-        if (i >= s.size() || s[i++] != ':') { error = "Malformed settings."; return false; }
-        space(); Value value;
-        if (i < s.size() && s[i] == '"') { value.text = true; if (!string(value.string)) { error = "Malformed settings text."; return false; } }
-        else if (s.compare(i, 4, "true") == 0 || s.compare(i, 5, "false") == 0) {
-            value.boolean = true; value.number = s[i] == 't'; i += s[i] == 't' ? 4 : 5;
-        } else {
-            size_t start = i;
-            if (i < s.size() && s[i] == '-') ++i;
-            while (i < s.size() && std::isdigit((unsigned char)s[i])) ++i;
-            if (i == start || i - start > 12 || (i < s.size() && (s[i] == '.' || s[i] == 'e' || s[i] == 'E'))) {
-                error = "Setting \"" + key + "\" must be text or a whole number."; return false;
-            }
-            value.number = std::stoll(s.substr(start, i - start));
-        }
-        if (out.count(key)) { error = "Setting \"" + key + "\" appears twice."; return false; }
-        out[key] = value;
-        space();
-        if (i < s.size() && s[i] == ',') { ++i; continue; }
-        if (i < s.size() && s[i] == '}') { ++i; break; }
-        error = "Malformed settings."; return false;
-    }
-    space();
-    if (i != s.size()) { error = "Unexpected text after the settings."; return false; }
-    return true;
-}
-
 std::string quoted(const std::string &value) {
     std::string out = "\"";
     for (char c : value) { if (c == '"' || c == '\\') out += '\\'; out += c; }
     return out + "\"";
 }
-
 }
 
 bool mag::check_server_address(std::string &host, std::string &error) {
@@ -164,6 +81,12 @@ bool mag::check_anti_aliasing(const std::string &mode, std::string &error) {
     return false;
 }
 
+bool mag::check_edge_smoothing(const std::string &mode, std::string &error) {
+    if (mode == "on" || mode == "off") return true;
+    error = "Choose On or Off for edge smoothing.";
+    return false;
+}
+
 bool mag::check_vertical_fov(int degrees, std::string &error) {
     if (degrees >= MAG_FOV_DEFAULT && degrees <= MAG_FOV_MAX) return true;
     error = MAG_SETTINGS_FOV_RULE;
@@ -217,45 +140,52 @@ std::vector<std::pair<std::string, std::string>> mag::voice_environment(const Po
 }
 
 bool mag::parse_portable_settings(const std::string &json, PortableSettings &settings, std::string &error) {
-    std::map<std::string, Value> values;
-    if (!parse_object(json, values, error)) return false;
+    // Check the entire document, including nested values in options from newer versions.
+    // Only known settings enter the launch snapshot or a subsequent save.
+    using Kind = portal::JsonValue::Kind;
+    portal::JsonObject values;
+    if (!portal::parse_json_object(json, values)) {
+        error = "Malformed settings. Expected a JSON object with no duplicate keys.";
+        return false;
+    }
     PortableSettings parsed;
     auto text = [&](const char *key, std::string &target) {
         auto it = values.find(key);
         if (it == values.end()) return true;
-        if (!it->second.text) { error = std::string("Setting \"") + key + "\" must be text."; return false; }
-        target = it->second.string; return true;
+        if (it->second.kind != Kind::String) { error = std::string("Setting \"") + key + "\" must be text."; return false; }
+        target = it->second.text; return true;
     };
     auto port = [&](const char *key, int &target) {
         auto it = values.find(key);
         if (it == values.end()) return true;
-        if (it->second.text || it->second.boolean || it->second.number < 0 || it->second.number > 65535) {
+        if (!it->second.integral || it->second.integer < 0 || it->second.integer > 65535) {
             error = "Ports must be between 1 and 65535, or 0 for the game default."; return false;
         }
-        target = int(it->second.number); return true;
+        target = int(it->second.integer); return true;
     };
     auto number = [&](const char *key, int &target) {
         auto it = values.find(key);
         if (it == values.end()) return true;
-        if (it->second.text || it->second.boolean || it->second.number < 0 || it->second.number > 100000) {
+        if (!it->second.integral || it->second.integer < 0 || it->second.integer > 100000) {
             error = std::string("Setting \"") + key + "\" must be a whole number."; return false;
         }
-        target = int(it->second.number); return true;
+        target = int(it->second.integer); return true;
     };
     auto flag = [&](const char *key, bool &target) {
         auto it = values.find(key);
         if (it == values.end()) return true;
-        if (!it->second.boolean) { error = std::string("Setting \"") + key + "\" must be true or false."; return false; }
-        target = it->second.number != 0; return true;
+        if (it->second.kind != Kind::Bool) { error = std::string("Setting \"") + key + "\" must be true or false."; return false; }
+        target = it->second.boolean; return true;
     };
     auto version = values.find("schema_version");
-    if (version != values.end() && (version->second.text || version->second.boolean || version->second.number != 1)) { error = "This settings version is not supported."; return false; }
+    if (version != values.end() && (!version->second.integral || version->second.integer != 1)) { error = "This settings version is not supported."; return false; }
     if (!text("server_address", parsed.server_address) || !text("player_name", parsed.player_name) ||
         !port("tcp_port", parsed.tcp_port) || !port("udp_port", parsed.udp_port) ||
         !text("ticket_file", parsed.ticket_file) || !text("portal_url", parsed.portal_url) ||
         !text("display_mode", parsed.display_mode) || !number("output_width", parsed.output_width) ||
         !number("output_height", parsed.output_height) || !number("render_scale", parsed.render_scale) ||
-        !text("anti_aliasing", parsed.anti_aliasing) || !number("vertical_fov_degrees", parsed.vertical_fov_degrees) ||
+        !text("anti_aliasing", parsed.anti_aliasing) || !text("edge_smoothing", parsed.edge_smoothing) ||
+        !number("vertical_fov_degrees", parsed.vertical_fov_degrees) ||
         !flag("send_reports", parsed.send_reports) || !flag("check_updates", parsed.check_updates) ||
         !text("voice_chat", parsed.voice_chat) || !number("voice_volume", parsed.voice_volume) ||
         !text("voice_input", parsed.voice_input))
@@ -264,6 +194,7 @@ bool mag::parse_portable_settings(const std::string &json, PortableSettings &set
         !check_ticket_file(parsed.ticket_file, error) || !mag::portal::check_portal_url(parsed.portal_url, error) ||
         !check_display_mode(parsed.display_mode, error) || !check_output_size(parsed.output_width, parsed.output_height, error) ||
         !check_render_scale(parsed.render_scale, error) || !check_anti_aliasing(parsed.anti_aliasing, error) ||
+        !check_edge_smoothing(parsed.edge_smoothing, error) ||
         !check_vertical_fov(parsed.vertical_fov_degrees, error) ||
         !check_voice_chat(parsed.voice_chat, error) || !check_voice_volume(parsed.voice_volume, error) ||
         !check_voice_input(parsed.voice_input, error))
@@ -283,6 +214,7 @@ std::string mag::format_portable_settings(const PortableSettings &s) {
                 : ",\n  \"output_width\": " + std::to_string(s.output_width) + ",\n  \"output_height\": " + std::to_string(s.output_height)) +
            (s.render_scale == 100 ? std::string() : ",\n  \"render_scale\": " + std::to_string(s.render_scale)) +
            (s.anti_aliasing == "off" ? std::string() : ",\n  \"anti_aliasing\": " + quoted(s.anti_aliasing)) +
+           (s.edge_smoothing == "on" ? std::string() : ",\n  \"edge_smoothing\": " + quoted(s.edge_smoothing)) +
            (s.vertical_fov_degrees == MAG_FOV_DEFAULT ? std::string() : ",\n  \"vertical_fov_degrees\": " + std::to_string(s.vertical_fov_degrees)) +
            (s.send_reports ? std::string() : ",\n  \"send_reports\": false") +
            (s.check_updates ? std::string() : ",\n  \"check_updates\": false") +

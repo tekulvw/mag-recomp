@@ -603,6 +603,7 @@ if(MAG_IMAGE STREQUAL "mage_g" AND MAG_RETAIL_V212)
     file(READ "${RECOMP_DIR}/provenance.json" _mag_lift_record)
     target_sources(${PROJECT_NAME} PRIVATE src/v212_field_of_view.cpp)
     list(APPEND MAG_RECEIPT_EXTRA
+        "v212-edge-smoothing=${CMAKE_CURRENT_SOURCE_DIR}/src/mag_edge_smoothing.h"
         "v212-fov-tool=${CMAKE_CURRENT_SOURCE_DIR}/tools/v212_fov_hooks.py"
         "v212-fov-setting=${CMAKE_CURRENT_SOURCE_DIR}/src/mag_field_of_view.h"
         "v212-fov-map=${CMAKE_CURRENT_SOURCE_DIR}/src/v212_field_of_view.h"

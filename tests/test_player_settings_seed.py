@@ -183,7 +183,7 @@ class PlayerSettingsSeedTests(unittest.TestCase):
         settings = {'schema_version': 1, 'server_address': 'test.example.org', 'tcp_port': 10075, 'udp_port': 10076,
                     'player_name': 'Rook_7', 'ticket_file': '/synthetic/ticket.bin', 'portal_url': 'https://example.org',
                     'display_mode': 'borderless', 'output_width': 1920, 'output_height': 1080, 'render_scale': 200,
-                    'anti_aliasing': 'fxaa', 'vertical_fov_degrees': 65, 'send_reports': False, 'check_updates': False, 'voice_chat': 'ptt',
+                    'anti_aliasing': 'fxaa', 'edge_smoothing': 'off', 'vertical_fov_degrees': 65, 'send_reports': False, 'check_updates': False, 'voice_chat': 'ptt',
                     'voice_volume': 150, 'voice_input': 'Synthetic Mic'}
         self.write_v1(settings_json=json.dumps(settings).encode(), portal_link_json=link(),
                       controls_json=controls(), update_state_json=b'{"synthetic": "update state"}\n')
@@ -200,7 +200,7 @@ class PlayerSettingsSeedTests(unittest.TestCase):
         self.assertEqual((seeded['tcp_port'], seeded['udp_port']), (0, 0))
         # With no port of its own, the launch connects to the 2.12 world's MAPS port.
         self.assertEqual(self.run_driver('v212', 'launch-port', self.own / 'settings.json')['tcp_port'], '11073')
-        for dropped in ('ticket_file', 'portal_url', 'render_scale', 'anti_aliasing', 'vertical_fov_degrees'):
+        for dropped in ('ticket_file', 'portal_url', 'render_scale', 'anti_aliasing', 'edge_smoothing', 'vertical_fov_degrees'):
             self.assertNotIn(dropped, seeded)
         # The player's identity and own choices stay.
         self.assertEqual(seeded['player_name'], 'Rook_7')

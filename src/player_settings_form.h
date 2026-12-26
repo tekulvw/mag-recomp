@@ -30,6 +30,7 @@ struct SettingsForm {
     int output = 0;          // index into mag_settings_output_* (player_settings_text.h)
     int render_scale = 0;    // index into mag_settings_render_scales
     int anti_aliasing = 0;   // index into mag_settings_anti_aliasing_values
+    int edge_smoothing = 0;  // index into mag_settings_edge_smoothing_values
     int fov = 0;             // degrees above MAG_FOV_DEFAULT
     bool send_reports = true;  // the Reports checkbox (send_reports)
     bool check_updates = true; // the Updates checkbox (check_updates)

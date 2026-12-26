@@ -120,7 +120,7 @@ static NSStackView *row(NSString *title,NSString *hint,NSView *control) {
     NSView *_controlsHost;
     id<MAGControlsSettingsPane> _controlsPane;
     NSTextField *_server,*_name,*_tcp,*_udp,*_errorLabel,*_status,*_countdown;
-    NSPopUpButton *_mode,*_resolution,*_rendering,*_aa,*_fov,*_voice,*_voiceVolume;
+    NSPopUpButton *_mode,*_resolution,*_rendering,*_aa,*_edge,*_fov,*_voice,*_voiceVolume;
     NSButton *_applyButton,*_cancelButton,*_playButton,*_advancedButton,*_accountButton;
     NSStackView *_accountRow;
     NSBox *_accountSeparator;
@@ -253,12 +253,14 @@ static NSStackView *row(NSString *title,NSString *hint,NSView *control) {
     _resolution=[NSPopUpButton new];[_resolution addItemsWithTitles:titles(mag_settings_output_labels,MAG_SETTINGS_OUTPUT_SIZES)];_resolution.identifier=@"output_resolution";
     _rendering=[NSPopUpButton new];[_rendering addItemsWithTitles:titles(mag_settings_render_scale_labels,MAG_SETTINGS_RENDER_SCALES)];_rendering.identifier=@"render_scale";
     _aa=[NSPopUpButton new];[_aa addItemsWithTitles:titles(mag_settings_anti_aliasing_labels,MAG_SETTINGS_ANTI_ALIASING_MODES)];_aa.identifier=@"anti_aliasing";
+    _edge=[NSPopUpButton new];[_edge addItemsWithTitles:titles(mag_settings_edge_smoothing_labels,MAG_SETTINGS_EDGE_SMOOTHING_MODES)];_edge.identifier=@"edge_smoothing";
+    _edge.enabled=MAG_EDGE_SMOOTHING_SUPPORTED;
     _fov=[NSPopUpButton new];_fov.identifier=@"vertical_fov_degrees";_fov.enabled=MAG_FOV_SUPPORTED;
     for(int i=0;i<MAG_SETTINGS_FOV_CHOICES;++i){
         char title[32];mag_settings_fov_label(title,sizeof title,i);
         [_fov addItemWithTitle:[NSString stringWithUTF8String:title]];
     }
-    for(NSPopUpButton *control in @[_mode,_resolution,_rendering,_aa,_fov]){control.target=self;control.action=@selector(changed:);}
+    for(NSPopUpButton *control in @[_mode,_resolution,_rendering,_aa,_edge,_fov]){control.target=self;control.action=@selector(changed:);}
     NSStackView *graphics=stack(NSUserInterfaceLayoutOrientationVertical,5);
     add(graphics,row(@MAG_SETTINGS_DISPLAY_MODE,@"",_mode));add(graphics,separator());
     add(graphics,row(@MAG_SETTINGS_OUTPUT,@MAG_SETTINGS_OUTPUT_HINT,_resolution));add(graphics,separator());
@@ -268,7 +270,8 @@ static NSStackView *row(NSString *title,NSString *hint,NSView *control) {
     _rendering.enabled=NO;
     add(graphics,row(@MAG_SETTINGS_RENDERING,@MAG_SETTINGS_SCALE_V212_HINT,_rendering));add(graphics,separator());
 #endif
-    add(graphics,row(@MAG_SETTINGS_ANTI_ALIASING,@MAG_SETTINGS_NEXT_LAUNCH_HINT,_aa));add(graphics,separator());
+    add(graphics,row(@MAG_SETTINGS_ANTI_ALIASING,@MAG_SETTINGS_ANTI_ALIASING_HINT,_aa));add(graphics,separator());
+    add(graphics,row(@MAG_SETTINGS_EDGE_SMOOTHING,@MAG_SETTINGS_EDGE_SMOOTHING_HINT,_edge));add(graphics,separator());
     add(graphics,row(@MAG_SETTINGS_FOV,@MAG_SETTINGS_FOV_HINT,_fov));add(_general,group(graphics));
 #if MAG_PLAYER_RENDER_SCALE_SUPPORTED
     add(_general,label(@MAG_SETTINGS_GRAPHICS_NOTE,11,YES));
@@ -346,6 +349,7 @@ static NSStackView *row(NSString *title,NSString *hint,NSView *control) {
 #else
     add(_root,footer);_fields=@[_server,_name,_tcp,_udp,_mode,_resolution,_aa,_sendReports,_checkUpdates,_section];
 #endif
+    if(MAG_EDGE_SMOOTHING_SUPPORTED)_fields=[_fields arrayByAddingObject:_edge];
     if(MAG_FOV_SUPPORTED)_fields=[_fields arrayByAddingObject:_fov];
     if(MAG_PLAYER_VOICE_SUPPORTED)_fields=[_fields arrayByAddingObjectsFromArray:@[_voice,_voiceVolume]];
     [self fill:settings];[self changed:nil];
@@ -462,6 +466,7 @@ static NSStackView *row(NSString *title,NSString *hint,NSView *control) {
     index=[numbers(mag_settings_render_scales,MAG_SETTINGS_RENDER_SCALES) indexOfObject:settings[@"render_scale"]?:@100];
     [_rendering selectItemAtIndex:index==NSNotFound?0:index];
     [_aa selectItemAtIndex:[settings[@"anti_aliasing"] isEqual:@"fxaa"]?1:0];
+    [_edge selectItemAtIndex:[settings[@"edge_smoothing"] isEqual:@"off"]?1:0];
     NSInteger vertical=[settings[@"vertical_fov_degrees"] integerValue];
     [_fov selectItemAtIndex:MAG_FOV_SUPPORTED&&vertical?vertical-MAG_FOV_DEFAULT:0];
     _sendReports.state=[settings[@"send_reports"] isEqual:@NO]?NSControlStateValueOff:NSControlStateValueOn;
@@ -490,6 +495,8 @@ static NSStackView *row(NSString *title,NSString *hint,NSView *control) {
     if(_settings[@"render_scale"])draft[@"render_scale"]=_settings[@"render_scale"];  // no adapter here; keep it
 #endif
     draft[@"anti_aliasing"]=_aa.indexOfSelectedItem==1?@"fxaa":@"off";
+    if(MAG_EDGE_SMOOTHING_SUPPORTED)draft[@"edge_smoothing"]=_edge.indexOfSelectedItem==1?@"off":@"on";
+    else if(_settings[@"edge_smoothing"])draft[@"edge_smoothing"]=_settings[@"edge_smoothing"];
     if(MAG_FOV_SUPPORTED)draft[@"vertical_fov_degrees"]=@(MAG_FOV_DEFAULT+_fov.indexOfSelectedItem);
     else if(_settings[@"vertical_fov_degrees"])draft[@"vertical_fov_degrees"]=_settings[@"vertical_fov_degrees"];
     if(_sendReports.state==NSControlStateValueOff)draft[@"send_reports"]=@NO;  // no field: on
@@ -541,7 +548,9 @@ static NSStackView *row(NSString *title,NSString *hint,NSView *control) {
 - (BOOL)confirmRestore:(NSString *)version {
     NSAlert *alert=[NSAlert new];
     alert.messageText=[[@MAG_UPDATE_RESTORE stringByAppendingString:version] stringByAppendingString:@"?"];
-    alert.informativeText=@MAG_UPDATE_RESTORE_WARNING;
+    alert.informativeText=[NSString stringWithUTF8String:
+        mag_settings_restore_warning([_settings[@"edge_smoothing"] isEqual:@"off"],
+                                     [_settings[@"vertical_fov_degrees"] intValue])];
     [alert addButtonWithTitle:@"Cancel"];[alert addButtonWithTitle:@MAG_UPDATE_RESTORE_CONFIRM];
     return [alert runModal]==NSAlertSecondButtonReturn;
 }

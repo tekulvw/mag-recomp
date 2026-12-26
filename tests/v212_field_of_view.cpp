@@ -39,9 +39,9 @@ int mapping() {
     CHECK(MAG_SETTINGS_FOV_CHOICES == 21);
     char title[32];
     mag_settings_fov_label(title, sizeof title, 0);
-    CHECK(!std::strcmp(title, "55° V / 86° H"));
+    CHECK(!std::strcmp(title, "86° (game default)"));
     mag_settings_fov_label(title, sizeof title, 20);
-    CHECK(!std::strcmp(title, "75° V / 108° H"));
+    CHECK(!std::strcmp(title, "108°"));
     constexpr int labels[] = {86, 91, 97, 102, 108};
     constexpr double horizontal[] = {85.6, 91.5, 97.1, 102.4, 107.5};
     for (int s = 55; s <= 75; ++s) {
@@ -51,15 +51,22 @@ int mapping() {
             CHECK(mag_fov_horizontal_degrees(s) == labels[(s - 55) / 5]);
             CHECK(std::abs(h - horizontal[(s - 55) / 5]) < 0.051);
         }
+        mag_settings_fov_label(title, sizeof title, s - 55);
+        char expected[32];
+        std::snprintf(expected, sizeof expected, "%d°%s", int(h + 0.5), s == 55 ? " (game default)" : "");
+        CHECK(!std::strcmp(title, expected));
         double previous = -1;
         for (int i = 0; i <= 17900; ++i) {
             const double v = i / 100.0, mapped = map_vertical_fov(v, s);
-            if (s == 55 || v <= 40) CHECK(mapped == v);
-            if (s > 55) CHECK(mapped <= 100 && mapped >= std::fmin(v, 100.0));
-            if (previous < 100 || s == 55) CHECK(mapped > previous);
+            CHECK(mapped >= v);
+            if (s == 55 || v <= 40 || v >= 100) CHECK(mapped == v);
+            if (v < 100) CHECK(mapped <= 100);
+            if (previous < 100 || v > 100) CHECK(mapped > previous);
             else CHECK(mapped == 100);
             previous = mapped;
         }
+        for (double angle : {std::nextafter(40.0, 50.0), std::nextafter(100.0, 110.0), 120.0})
+            CHECK(map_vertical_fov(angle, s) >= angle);
         for (int edge : {40, 50}) {
             const double at = map_vertical_fov(edge, s);
             CHECK(std::abs(at - map_vertical_fov(edge - 1e-7, s)) < 1e-6);
@@ -92,7 +99,7 @@ int main(int argc, char** argv) {
     CHECK((mag_v212_fov_hook != nullptr) == (expected != 55));
     for (int ready : {0, 1, 2, 3, 2}) {
         memory[3] = uint8_t(ready);
-        for (double v : {7., 25., 35., 40., 45., 50., 55., 58., 97.}) {
+        for (double v : {7., 25., 35., 40., 45., 50., 55., 58., 97., 100., 100.25, 120.}) {
             reads = calls = drains = 0;
             ppu_context guest{};
             guest.gpr[3] = 123;

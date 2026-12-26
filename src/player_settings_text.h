@@ -9,7 +9,7 @@
  * Layout, top to bottom (docs/player-settings.md):
  *   [General | Controls]                       (Controls only when a catalog is registered)
  *   General:  Connection  { Game server, Player name, Account, > Advanced: TCP port, UDP port }
- *             note, Graphics { Display mode, Output resolution, Rendering resolution, Anti-aliasing, Field of view }, note,
+ *             note, Graphics { Display mode, Output resolution, Rendering resolution, Anti-aliasing, Edge smoothing, Field of view }, note,
  *             Voice { Voice chat, Voice volume }, note,
  *             Reports { [x] Send performance and error reports, Send report }
  *   Debug:    Diagnostics { one row per mag_settings_debug_items entry }, note
@@ -19,6 +19,7 @@
  * The segments and everything from the error line down stay in place; when the window would be
  * taller than its screen's work area, the page between them scrolls. */
 #include "player_servers.h"
+#include "mag_edge_smoothing.h"
 #include "mag_field_of_view.h"
 #include <stdio.h>
 
@@ -74,20 +75,30 @@
 #define MAG_SETTINGS_OUTPUT_HINT "Fullscreen uses the desktop size"
 #define MAG_SETTINGS_RENDERING "Rendering resolution"
 #define MAG_SETTINGS_ANTI_ALIASING "Anti-aliasing"
+#define MAG_SETTINGS_ANTI_ALIASING_HINT "Metal FXAA. Applies on the next launch."
+#define MAG_SETTINGS_EDGE_SMOOTHING "Edge smoothing"
+#if MAG_EDGE_SMOOTHING_SUPPORTED
+#define MAG_SETTINGS_EDGE_SMOOTHING_HINT "Off is faster but leaves harder edges. Applies on the next launch."
+#else
+#define MAG_SETTINGS_EDGE_SMOOTHING_HINT "Retail 2.12 only"
+#endif
 #define MAG_SETTINGS_FOV "Field of view"
-#define MAG_SETTINGS_FOV_RULE "Choose a whole number from 55 to 75 for field of view."
+#define MAG_SETTINGS_FOV_RULE "Use a whole number from 55 to 75 for vertical_fov_degrees."
 #if MAG_FOV_SUPPORTED
+#define MAG_SETTINGS_FOV_HINT_SHORT \
+    "See more to the sides. Your weapon and distant things shrink. FPS may drop. Aim and scopes unchanged. Next launch."
 #define MAG_SETTINGS_FOV_HINT \
-    "Vertical and horizontal angles at 16:9. A wider view shows more at the sides, makes distant things smaller " \
-    "and can lower the frame rate. Aiming and scopes stay the same. Applies next launch."
+    "How much you see from left to right. Wider makes distant things and your weapon look smaller " \
+    "and can lower the frame rate. Aiming and scopes don't change. Applies next launch."
 #else
 #define MAG_SETTINGS_FOV_HINT "Not available for retail v1.0 yet"
+#define MAG_SETTINGS_FOV_HINT_SHORT MAG_SETTINGS_FOV_HINT
 #endif
 #define MAG_SETTINGS_NEXT_LAUNCH_HINT "Applies on the next launch"
 /* Where the renderer has no such option the control stays visible, disabled, with its hint: FXAA is
  * the Metal renderer's; rendering scale is the Metal and Vulkan renderers' (a build without the
  * Vulkan adapter, MAG_PLAYER_RENDER_SCALE_SUPPORTED, has none). */
-#define MAG_SETTINGS_METAL_ONLY_HINT "macOS (Metal) only for now"
+#define MAG_SETTINGS_METAL_ONLY_HINT "FXAA is available on macOS (Metal) only"
 #define MAG_SETTINGS_SCALE_UNSUPPORTED_HINT "Needs the Metal or Vulkan renderer"
 /* A retail 2.12 build has no rendering-scale adapter on any renderer (the macOS window says so). */
 #define MAG_SETTINGS_SCALE_V212_HINT "Not available for retail 2.12 yet"
@@ -165,6 +176,22 @@
 #define MAG_UPDATE_RESTORE_CONFIRM "Go back"
 #define MAG_UPDATE_RESTORE_HINT "Returns to the kept previous app after closing this window."
 #define MAG_UPDATE_RESTORE_WARNING "Your settings stay as they are. The older version may ignore or reset newer options it does not know."
+/* Go back leaves the saved file untouched. Some older releases reject unknown keys. */
+#define MAG_UPDATE_RESTORE_RISK "The older version may not read your settings. Click Cancel. "
+static inline const char *mag_settings_restore_warning(int edge_off, int vertical_fov) {
+    const int wider = vertical_fov > MAG_FOV_DEFAULT;  /* zero for a missing key on macOS */
+    if (!edge_off && !wider) return MAG_UPDATE_RESTORE_WARNING;
+#if MAG_EDGE_SMOOTHING_SUPPORTED && MAG_FOV_SUPPORTED
+    if (edge_off && wider) return MAG_UPDATE_RESTORE_RISK "Set Edge smoothing to On and Field of view to 86°, then click Apply.";
+    if (edge_off) return MAG_UPDATE_RESTORE_RISK "Set Edge smoothing to On, then click Apply.";
+    return MAG_UPDATE_RESTORE_RISK "Set Field of view to 86°, then click Apply.";
+#else
+    /* A copied file can have these keys even when both controls are disabled. */
+    if (edge_off && wider) return MAG_UPDATE_RESTORE_RISK "Remove edge_smoothing and vertical_fov_degrees from settings.json first.";
+    if (edge_off) return MAG_UPDATE_RESTORE_RISK "Remove edge_smoothing from settings.json first.";
+    return MAG_UPDATE_RESTORE_RISK "Remove vertical_fov_degrees from settings.json first.";
+#endif
+}
 /* Update now downloads a verified installer; the supervisor checks it again before handoff. */
 #define MAG_UPDATE_NOW_HINT "Downloads the installer and updates MAG after closing this window."
 #define MAG_UPDATE_LATER_TITLE "Not now"
@@ -186,6 +213,9 @@ static const int mag_settings_render_scales[MAG_SETTINGS_RENDER_SCALES] = {100, 
 #define MAG_SETTINGS_ANTI_ALIASING_MODES 2
 static const char *const mag_settings_anti_aliasing_labels[MAG_SETTINGS_ANTI_ALIASING_MODES] = {"Off", "FXAA"};
 static const char *const mag_settings_anti_aliasing_values[MAG_SETTINGS_ANTI_ALIASING_MODES] = {"off", "fxaa"};
+#define MAG_SETTINGS_EDGE_SMOOTHING_MODES 2
+static const char *const mag_settings_edge_smoothing_labels[MAG_SETTINGS_EDGE_SMOOTHING_MODES] = {"On", "Off"};
+static const char *const mag_settings_edge_smoothing_values[MAG_SETTINGS_EDGE_SMOOTHING_MODES] = {"on", "off"};
 #define MAG_SETTINGS_FOV_CHOICES (MAG_FOV_SUPPORTED ? MAG_FOV_MAX - MAG_FOV_DEFAULT + 1 : 1)
 static inline void mag_settings_fov_label(char *label, size_t size, int index) {
     if (!MAG_FOV_SUPPORTED) {
@@ -193,7 +223,7 @@ static inline void mag_settings_fov_label(char *label, size_t size, int index) {
         return;
     }
     const int vertical = MAG_FOV_DEFAULT + index;
-    snprintf(label, size, "%d° V / %d° H", vertical, mag_fov_horizontal_degrees(vertical));
+    snprintf(label, size, "%d°%s", mag_fov_horizontal_degrees(vertical), index == 0 ? " (game default)" : "");
 }
 #define MAG_SETTINGS_VOICE_MODES 2
 static const char *const mag_settings_voice_labels[MAG_SETTINGS_VOICE_MODES] = {"Off", "Push to talk"};
@@ -232,14 +262,15 @@ static inline int mag_settings_voice_volume_step(int percent) {  /* the nearest 
 #define MAG_SETTINGS_STATUS_DIRTY "Unsaved changes"
 #define MAG_SETTINGS_STATUS_CLEAN "No unsaved changes"
 #if MAG_FOV_SUPPORTED
-#define MAG_SETTINGS_STATUS_SAVED "Saved · connection, AA and field of view apply next launch"
-#define MAG_SETTINGS_STATUS_SAVED_NO_SCALE "Saved · connection and graphics apply next launch"
+#define MAG_SETTINGS_STATUS_SAVED "Saved · connection and graphics apply next launch"
+#define MAG_SETTINGS_STATUS_SAVED_NO_SCALE MAG_SETTINGS_STATUS_SAVED
+#define MAG_SETTINGS_STATUS_SAVED_NO_AA MAG_SETTINGS_STATUS_SAVED
 #else
 #define MAG_SETTINGS_STATUS_SAVED "Saved · connection, rendering and AA apply next launch"
 #define MAG_SETTINGS_STATUS_SAVED_NO_SCALE "Saved · connection and display apply next launch"
-#endif
 /* Windows and Linux with rendering scale (the Vulkan renderer) but no FXAA. */
 #define MAG_SETTINGS_STATUS_SAVED_NO_AA "Saved · connection, display and rendering apply next launch"
+#endif
 
 /* Messages: validation, recovery and launch. */
 #define MAG_SETTINGS_PORT_DIGITS "Ports must contain digits, or be blank for the game default."

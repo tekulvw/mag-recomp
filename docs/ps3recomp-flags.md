@@ -480,9 +480,18 @@ see [player-settings.md](player-settings.md).
 | `PS3RECOMP_VK_FULLSCREEN` | env | `1` when the display mode is borderless | Windows, Linux | `src/player_settings_portable.cpp` | The Vulkan game window opens borderless at the desktop size: the settings window's Display mode, `display_mode` in the settings file. | choose Windowed (the default) |
 | `PS3_AA` | env | the anti-aliasing setting (`fxaa` or off) | macOS | `src/player_settings_runtime.mm` | FXAA on the display buffer; only the Metal backend reads it (#11). | the setting |
 
+MAG handles `MAG_EDGE_SMOOTHING=0` itself. Only a retail 2.12 engine launch with
+**Edge smoothing** set to **Off** in the launch snapshot sets it. After the image
+loads and before guest execution, the engine checks that the single byte at
+`0x01620300` is in range and equals 1. Only then does it write 0 so the game
+takes its own path without smoothing jobs. The game reads the byte five times
+per picture, including before waiting for jobs, so the engine never changes it
+during play. It logs success or the reason it left memory unchanged. With the switch unset (On), it never reads the byte.
+The launcher and retail v1.0 have no override. Metal's `PS3_AA` is independent.
+
 MAG reads `MAG_VERTICAL_FOV_DEGREES` in the retail 2.12 engine. On all three
 platforms, the launcher snapshot supplies 56 through 75 for a wider [field of
-view](field-of-view.md). Selecting 55° clears the variable and leaves the camera
+view](field-of-view.md). Selecting 86° (55° vertical) clears the variable and leaves the camera
 callback uninstalled. The launcher image and retail v1.0 never install it. An
 older engine lift without the call site logs an unavailable override.
 

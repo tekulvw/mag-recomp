@@ -118,6 +118,7 @@ mag::SettingsSeed mag::seed_settings_from_v1(const fs::path &settings_file, cons
             to.portal_url.clear();
             to.render_scale = PortableSettings{}.render_scale;
             to.anti_aliasing = PortableSettings{}.anti_aliasing;
+            to.edge_smoothing = PortableSettings{}.edge_smoothing;
             to.vertical_fov_degrees = MAG_FOV_DEFAULT;
             PortableSettings checked;
             const std::string formatted = format_portable_settings(to);
