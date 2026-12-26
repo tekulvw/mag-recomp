@@ -91,6 +91,7 @@ function(mag_enable_game_controls target)
 
     set(_sources
         "${_controls}/mag_game_controls_adapter.cpp" "${_controls}/mag_game_controls_catalog.cpp"
+        "${_controls}/mag_game_controls_aim_marker.cpp"
         "${_controls}/mag_game_controls_guest.cpp" "${_controls}/mag_game_controls_hooks.cpp"
         "${_controls}/mag_game_controls_mouse_aim.cpp" "${_controls}/mag_game_controls_runtime.cpp")
     if(NOT APPLE)
