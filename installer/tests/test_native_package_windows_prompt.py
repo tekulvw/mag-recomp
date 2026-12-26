@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 # As much of Windows as the supervisor's message functions use: message boxes and games are printed.
+# As on the real one after the settings window, MB_TOPMOST alone keeps no box above the others: only
+# an owner that is above them does.
 MADE_UP_WINDOWS = r"""
 #include <stdio.h>
 #include <string.h>
@@ -20,8 +22,14 @@ MADE_UP_WINDOWS = r"""
 typedef unsigned UINT; typedef unsigned DWORD; typedef void *HANDLE; typedef struct { int a; void *b; int c; } SECURITY_ATTRIBUTES;
 typedef struct { int cb; DWORD dwFlags; HANDLE hStdInput, hStdOutput, hStdError; } STARTUPINFOW;
 typedef struct { HANDLE hProcess, hThread; } PROCESS_INFORMATION;
+typedef struct { DWORD extended; int open; } *HWND;
 enum { MAX_PATH = 260, MB_OK = 0, MB_ICONERROR = 0x10, MB_ICONWARNING = 0x30, MB_ICONINFORMATION = 0x40, MB_SETFOREGROUND = 0x10000,
        MB_TOPMOST = 0x40000, MAG_PORTAL_NONE = 0, MAG_PORTAL_READY = 1, MAG_PORTAL_FALL_BACK = 2, MAG_PORTAL_STOP = 3 };
+#define WS_EX_TOPMOST 8
+#define WS_EX_TOOLWINDOW 0x80
+#define WS_POPUP 0x80000000u
+#define WS_VISIBLE 0x10000000u
+#define GWL_EXSTYLE (-20)
 #define INVALID_HANDLE_VALUE ((HANDLE)-1)
 #define TRUE 1
 #define INFINITE 0
@@ -50,8 +58,19 @@ enum { MAX_PATH = 260, MB_OK = 0, MB_ICONERROR = 0x10, MB_ICONWARNING = 0x30, MB
 #define fail(m, d) printf("fail\n")
 #undef swprintf
 #define swprintf(...) 0
-static void MessageBoxW(void *owner, const wchar_t *text, const wchar_t *title, UINT style) {
-    printf("%ls: %ls (%s%s)\n", title, text, style & MB_SETFOREGROUND ? "front" : "behind", style & MB_TOPMOST ? ", above" : "");
+static int g_refuse_topmost;  /* a Windows that keeps the owner itself down */
+static HWND CreateWindowExW(DWORD extended, const wchar_t *type, const wchar_t *text, DWORD style, int x, int y, int w, int h,
+                            HWND parent, void *menu, void *instance, void *data) {
+    static __typeof__(*(HWND)0) window;
+    if (window.open || style & WS_VISIBLE) printf("a window left over or shown\n");
+    window.extended = g_refuse_topmost ? extended & ~WS_EX_TOPMOST : extended; window.open = 1;
+    return &window;
+}
+static int GetWindowLongW(HWND window, int index) { return (int)window->extended; }
+static int DestroyWindow(HWND window) { window->open = 0; return 1; }
+static void MessageBoxW(HWND owner, const wchar_t *text, const wchar_t *title, UINT style) {
+    printf("%ls: %ls (%s%s%s)\n", title, text, style & MB_SETFOREGROUND ? "front" : "behind",
+           owner && owner->open && owner->extended & WS_EX_TOPMOST ? ", above" : "", owner ? "" : ", in the taskbar");
 }
 static int mag_portal_phase(const wchar_t *settings, const wchar_t *server, const wchar_t *ticket, int launcher, wchar_t *name, int n,
                             wchar_t *message, int m) {
@@ -68,6 +87,8 @@ int main(void) {
     notice(L"", L"after the engine", 1, MB_ICONWARNING);
     printf("without a prompt\n");
     portal_phase(L"", 0, L"", 1, L"", 0);
+    g_refuse_topmost = 1;
+    portal_phase(L"", 0, L"", 1, L"", 1);
 }
 """
 
@@ -274,11 +295,12 @@ class WindowsSetupTests(unittest.TestCase):
         self.assertEqual(said.splitlines(), [
             'MAG account: no ticket for the launcher (front, above)',
             'game',
-            'MAG account: after the launcher (front)',
+            'MAG account: after the launcher (front, in the taskbar)',
             'MAG account: no ticket for the engine (front, above)',
             'game',
-            'MAG account: after the engine (front)',
-            'without a prompt'])
+            'MAG account: after the engine (front, in the taskbar)',
+            'without a prompt',
+            'MAG account: no ticket for the launcher (front, in the taskbar)'])
 
     @unittest.skipUnless(shutil.which('x86_64-w64-mingw32-g++') and shutil.which('x86_64-w64-mingw32-gcc'), 'MinGW-w64 cross compiler')
     def test_supervisor_and_portal_sources_compile(self):

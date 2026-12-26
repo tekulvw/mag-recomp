@@ -76,10 +76,20 @@ static void write_standard(DWORD which, const wchar_t *text) {
 /* Every message window. Windows gives it the keyboard only when the process the player used last
  * allows that (src/player_sign_in_refusal.h, let_supervisor_come_to_front) or was this one. While
  * MAG is starting it waits for the answer, so the window also stays above the others: a player who
- * has clicked elsewhere since then sees it, and keeps the keyboard. */
+ * has clicked elsewhere since then sees it, and keeps the keyboard.
+ *
+ * MB_TOPMOST alone doesn't do that: after the settings window, another process, the box came without
+ * WS_EX_TOPMOST on Windows (others measured that for any process that isn't in front, and that
+ * SetWindowPos then changes nothing either). A window owned by a topmost one is topmost itself
+ * (SetWindowPos, Remarks), so a hidden one owns the box. An owned box has no taskbar button: without
+ * a topmost owner it keeps its button.
+ * The owner goes with the box: this thread answers no window messages while it waits for a process. */
 static UINT g_starting = MB_TOPMOST;  /* 0 once a game process has run, until the next phase begins */
 static void show_message(const wchar_t *title, const wchar_t *text, UINT icon) {
-    MessageBoxW(NULL, text, title, MB_OK | icon | MB_SETFOREGROUND | g_starting);
+    HWND owner = g_starting ? CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"STATIC", NULL, WS_POPUP, 0, 0, 0, 0, NULL, NULL, NULL, NULL) : NULL;
+    if (owner && !(GetWindowLongW(owner, GWL_EXSTYLE) & WS_EX_TOPMOST)) { DestroyWindow(owner); owner = NULL; }
+    MessageBoxW(owner, text, title, MB_OK | icon | MB_SETFOREGROUND | g_starting);
+    if (owner) DestroyWindow(owner);
 }
 
 static void fail(const wchar_t *message, const wchar_t *detail) {
