@@ -86,7 +86,7 @@ class V212PlayerSettingsTests(unittest.TestCase):
 
     def test_edge_smoothing_engine_snapshot(self):
         row = subprocess.check_output([str(self.binary), 'edge-row'], text=True, timeout=30)
-        self.assertEqual(row.strip(), '1 Off leaves harder edges. Applies on the next launch.')
+        self.assertEqual(row.strip(), '1 Off is faster but leaves harder edges. Applies on the next launch.')
         saved = subprocess.check_output([str(self.binary), 'saved-status'], text=True, timeout=30)
         self.assertIn('edge smoothing', saved)
         root = self.binary.parent

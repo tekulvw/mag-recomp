@@ -76,7 +76,7 @@
 #define MAG_SETTINGS_ANTI_ALIASING_HINT "Metal FXAA. Applies on the next launch."
 #define MAG_SETTINGS_EDGE_SMOOTHING "Edge smoothing"
 #if MAG_EDGE_SMOOTHING_SUPPORTED
-#define MAG_SETTINGS_EDGE_SMOOTHING_HINT "Off leaves harder edges. Applies on the next launch."
+#define MAG_SETTINGS_EDGE_SMOOTHING_HINT "Off is faster but leaves harder edges. Applies on the next launch."
 #else
 #define MAG_SETTINGS_EDGE_SMOOTHING_HINT "Retail 2.12 only"
 #endif
