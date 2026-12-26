@@ -109,6 +109,7 @@ int      ppu_run(uint32_t entry_opd, uint32_t stack_top);
  * into guest RAM and register their exports. stubs.cpp has the empty version
  * a game with no lifted PRX wants. */
 void     ps3_load_prx_modules(void);
+void     mag_register_cache_delete(void);      /* game_cache_delete.cpp */
 void     mag_queue_snapshot(void);
 void     mag_job_marker_snapshot(void);
 
@@ -137,6 +138,7 @@ uint64_t ppu_guest_call(uint32_t, uint64_t, uint64_t, uint64_t, uint64_t,
 /* The GCM half of the frame clock. */
 #include "gcm_flip_receipt.h"
 #include "frame_present_policy.h"
+#include "frame_pump_policy.h"
 void     cellGcmTickVBlank(void);
 void     cellGcmTickFlip(void);
 int      cellGcm_take_flip_pending(void);
@@ -282,6 +284,37 @@ static DWORD WINAPI frame_clock(LPVOID)
     ULONGLONG next_tick = mag_frame_clock_ms();
     ULONGLONG next_snapshot = next_tick + 1000;
     ULONGLONG next_fallback_present = next_tick + 4;
+    MagFramePumpState pump_state(next_tick);
+
+    const auto present_receipt = [&](const CellGcmFlipReceipt& receipt) {
+        present_guest_frame(receipt);
+        present_state.presented(receipt.flip_count);
+        pump_state.presented();
+    };
+    /* Window events, the input they carry and the settings that act on them. Always between
+     * ticks on this thread: never inside a present, a FIFO walk or another pump. */
+    const auto pump_window = [&] {
+        mag_session_walker(MAG_WALKER_PUMP);
+        int pump_result;
+        {MagRsxConsumerLease consumer_lease;pump_result=rsx_backend_pump();}
+#ifdef MAG_PLAYER_SETTINGS
+        if (!pump_result) mag_player_settings_poll();
+#endif
+        if (pump_result != 0) {
+            /* A blocked guest may never unwind. End the owned host
+             * session without running teardown against live workers.
+             * _Exit skips atexit, so the session summary is written first. */
+            if (pump_result == -2) {
+                mag_session_monitor_finish("window_error");
+                _Exit(7);
+            }
+            mag_session_monitor_finish("window_closed");
+            mag::let_supervisor_come_to_front();  /* it may have a note for the player */
+            _Exit(0);
+        }
+        pump_state.pumped(mag_frame_clock_ms());
+        mag_session_walker(MAG_WALKER_OTHER);
+    };
 
     for (;;) {
         mag_session_walker(MAG_WALKER_IDLE);
@@ -295,6 +328,12 @@ static DWORD WINAPI frame_clock(LPVOID)
         CellGcmFlipReceipt receipt = {};
         int fired = 0;
         while ((long long)(now - next_tick) >= 0 && fired < 240) {
+            /* A pass may owe many ticks, each held for a refresh by vsync: the window
+             * is pumped between them, not only after the last (frame_pump_policy.h). */
+            if (rsx_ok && pump_state.due(mag_frame_clock_ms())) {
+                pump_window();
+                if (auto poll = mag_extension()->frame_poll) poll();
+            }
             cellGcmTickVBlank();
             cellGcmTickFlip();
             /* Present a pending flip BEFORE draining any further. The flip
@@ -302,10 +341,7 @@ static DWORD WINAPI frame_clock(LPVOID)
              * batch held right now is exactly the completed frame; presenting
              * after the drain races the guest's next-frame writes and shows a
              * mixed one. */
-            if (rsx_ok && cellGcm_take_flip_receipt(&receipt)) {
-                present_guest_frame(receipt);
-                present_state.presented(receipt.flip_count);
-            }
+            if (rsx_ok && cellGcm_take_flip_receipt(&receipt)) present_receipt(receipt);
             /* Drain the FIFO every tick. This is what writes the RSX sync-fence
              * labels the game's per-frame logic blocks on, so it has to keep
              * advancing at 60 Hz even while present() throttles. */
@@ -321,40 +357,25 @@ static DWORD WINAPI frame_clock(LPVOID)
          * those at 16 ms apiece paces the guest into single-figure frame rates.
          * The real RSX writes them in microseconds. */
         if (rsx_ok) {
-            if (cellGcm_take_flip_receipt(&receipt)) {
-                present_guest_frame(receipt);
-                present_state.presented(receipt.flip_count);
-            }
+            if (pump_state.due(mag_frame_clock_ms())) pump_window();
+            if (cellGcm_take_flip_receipt(&receipt)) present_receipt(receipt);
             mag_session_walker(MAG_WALKER_FIFO);
             cellGcm_rsx_process_fifo();
 
-            mag_session_walker(MAG_WALKER_PUMP);
-            int pump_result;
-            {MagRsxConsumerLease consumer_lease;pump_result=rsx_backend_pump();}
-#ifdef MAG_PLAYER_SETTINGS
-            if (!pump_result) mag_player_settings_poll();
-#endif
-            if (pump_result != 0) {
-                /* A blocked guest may never unwind. End the owned host
-                 * session without running teardown against live workers.
-                 * _Exit skips atexit, so the session summary is written first. */
-                mag_session_monitor_finish("window_closed");
-                mag::let_supervisor_come_to_front();  /* it may have a note for the player */
-                _Exit(0);
-            }
+            pump_window();
             /* Present on a guest flip. A present on a fixed clock can catch the
              * drain mid-frame and flash a partial one. Before the first flip
              * present at the original idle cadence, so completion wakes cannot
              * create a self-sustaining stream of fallback submissions. */
             cellGcm_latest_flip_receipt(&receipt);
             if (present_state.latest_is_unpresented(receipt.flip_count)) {
-                present_guest_frame(receipt);
-                present_state.presented(receipt.flip_count);
+                present_receipt(receipt);
             } else if (receipt.flip_count == 0 &&
                        (!g_native_consumer || mag_frame_clock_ms() >= next_fallback_present)) {
                 mag_session_walker(MAG_WALKER_PRESENT);
                 MagRsxConsumerLease consumer_lease;
                 rsx_backend_present();
+                pump_state.presented();
                 /* Start from completion of this host call, as Sleep(4) did;
                  * never catch up missed fallback presents after a long drain. */
                 if (g_native_consumer) next_fallback_present = mag_frame_clock_ms() + 4;
@@ -595,6 +616,7 @@ int main(int argc, char** argv)
     ps3_load_prx_modules();  /* this game's lifted system PRX, if it has any */
     ppu_hle_init();          /* firmware import NID -> HLE handlers */
     ppu_sysprx_register();   /* boot-critical CRT */
+    mag_register_cache_delete();  /* before cellFs: the first handler of a name is the one called */
     ppu_fs_register();       /* cellFs over the game directory */
     lv2_init_syscalls();     /* the lv2 syscall table */
 #ifdef MAG_V212_WWS_FENCE_OBSERVER

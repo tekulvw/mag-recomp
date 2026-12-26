@@ -2,6 +2,7 @@
  * (docs/render-frontend/behavior/edge-geometry-job.md ET-1..ET-9, and vectors of the codec and
  * deformation specifications it cites). Every input is generated here; no title data. */
 #include "native_edgegeom_cases.h"
+#include "edgegeom_wait.h"
 
 #include <cmath>
 #include <cstdio>
@@ -124,6 +125,75 @@ static void et4_zero_area() {
     CHECK(run(w, p) == kHandled && p.surviving == 0);
 }
 
+static void ring_wait_policy() {
+    /* Fast timers must not run out of probes. A late wake must not restart
+     * the budget, even when the initial clock value was zero. */
+    RingWait wait;
+    uint64_t ns = 1;
+    CHECK(!wait.started());
+    for (unsigned i = 0; i < 4; ++i) CHECK(wait.next_pause(0, ns) && !ns);
+    CHECK(wait.started());
+    for (unsigned i = 0; i < 20; ++i) CHECK(wait.next_pause(i * 50000, ns) && ns == 50000);
+    for (unsigned i = 0; i < 195; ++i) CHECK(wait.next_pause(1000000 + i * 250000, ns) && ns == 250000);
+    CHECK(wait.next_pause(49'990'000, ns) && ns == 250000);
+    CHECK(wait.next_pause(50'000'000, ns) && ns == 1000000);
+    CHECK(wait.next_pause(1'999'990'000, ns) && ns == 1000000);
+    CHECK(wait.next_pause(2'000'000'000, ns));
+    CHECK(wait.next_pause(60'000'000'000, ns));
+    RingWait slow;
+    CHECK(slow.next_pause(500'000'000, ns));
+    CHECK(!slow.next_pause(2'500'000'000, ns, RingWait::budget("2s")));
+    CHECK(RingWait::budget("0") == 0 && RingWait::budget("300") == 300'000'000);
+    CHECK(RingWait::budget("50ms") == RingWait::previous_ns);
+    for (auto value : {"", "ms", "-1", "10ms!", "0s", "18446744073710ms", "18446744073709551616"})
+        CHECK(RingWait::budget(value) == RingWait::unlimited);
+    RingWait previous;
+    CHECK(previous.next_pause(0, ns, RingWait::previous_ns));
+    for (int i = 0; i < 3; ++i) CHECK(previous.next_pause(0, ns, RingWait::previous_ns));
+    CHECK(previous.next_pause(49'990'000, ns, RingWait::previous_ns) && ns == 10000);
+    CHECK(!previous.next_pause(50'000'000, ns, RingWait::previous_ns));
+
+    CHECK(ring_policy("") == RingPolicy::watch && ring_policy("watch") == RingPolicy::watch);
+    CHECK(ring_policy("poll ") == RingPolicy::watch && ring_policy("legacy") == RingPolicy::legacy);
+    CHECK(ring_policy("poll") == RingPolicy::poll);
+    RingWait watched;
+    CHECK(watched.next_pause(0, ns, RingWait::unlimited, RingPolicy::watch) && ns == 1'000'000);
+    for (unsigned i = 0; i < 8; ++i) CHECK(!watched.noisy(i * 1000));
+    CHECK(watched.noisy(8000));
+    for (unsigned i = 0; i < 10; ++i) CHECK(!watched.noisy(i * 100'000 + 9000));
+    CHECK(watched.next_pause(49'990'000, ns, RingWait::previous_ns, RingPolicy::watch) && ns == 10000);
+    CHECK(!watched.next_pause(50'000'000, ns, RingWait::previous_ns, RingPolicy::watch));
+    RingWait poll;
+    CHECK(poll.next_pause(10, ns, RingWait::unlimited, RingPolicy::poll) && !ns);
+    poll.probes = 100000;
+    CHECK(poll.next_pause(60'000'000'000, ns, RingWait::unlimited, RingPolicy::poll) && !ns);
+    CHECK(poll.warning_due(60'000'000'000) && !poll.warning_due(60'000'000'001));
+
+    LabelProgress cursor;
+    cursor.observe(1, 10);
+    CHECK(!std::strcmp(cursor.result(), "unknown"));
+    cursor.observe(1, 10);
+    CHECK(!std::strcmp(cursor.result(), "no"));
+    cursor.observe(1, 20);
+    cursor.observe(1, 10);
+    CHECK(!std::strcmp(cursor.result(), "yes"));
+    cursor.observe(2, 30);
+    CHECK(!std::strcmp(cursor.result(), "unknown"));
+
+    RingWaitTimes times;
+    for (unsigned edge : {100, 1000, 4000, 8000, 16000, 34000, 50000}) {
+        times.add((edge - 1) * 1000, 1);
+        times.add(edge * 1000, 2);
+    }
+    times.add(72'000'000, 3);
+    times.add(0, 0);
+    CHECK(times.max_us == 72000 && times.over_34ms == 3);
+    for (const auto& bin : times.bins) CHECK(bin == 2);
+    times.add(34'000'001, 4);
+    CHECK(times.probes == 28 && times.total_ns == 332'193'001);
+    CHECK(times.over_34ms == 4);
+}
+
 static void et5_ring() {
     RingRecord r{0xC1000000u, 0x01000000u, 0xC1010000u, 0xC100FF00u, 0, 0xB00005D0u, 0xC1008000u};
     uint32_t x = 0, u = 0;
@@ -132,9 +202,24 @@ static void et5_ring() {
     CHECK(allocate(r, 0x200, nullptr, &x, &u) == Allocation::kNeedsRefresh);
     const uint32_t fresh = 0xC100F000u;
     CHECK(allocate(r, 0x200, &fresh, &x, &u) == Allocation::kPlaced && x == 0xC1000000u && u == fresh);
-    /* Placed below U the allocation must end strictly before it (open question 4). */
+    /* A wrapped end exactly at U is blocked. */
     const uint32_t exact = 0xC1000200u;
     CHECK(allocate(r, 0x200, &exact, &x, &u) == Allocation::kFull);
+    /* Above half, spare only even when either end has room. */
+    for (unsigned kib : {0, 24, 28, 40, 41, 64}) {
+        r.top = r.start + kib * 1024;
+        CHECK(allocate(r, 40960, &r.top, &x, &u) == Allocation::kSpareOnly);
+    }
+    r.top = r.start + 32768;
+    CHECK(allocate(r, 32768, &r.top, &x, &u) == Allocation::kPlaced && x == r.top);
+    CHECK(allocate(r, 32768, &r.end, &x, &u) == Allocation::kFull);
+    r.top = r.end;
+    CHECK(allocate(r, 32768, &r.end, &x, &u) == Allocation::kPlaced && x == r.start);
+    r.consumed = 0;
+    r.top = r.start;
+    CHECK(allocate(r, 128, nullptr, &x, &u) == Allocation::kNeedsRefresh);
+    CHECK(allocate(r, 0x80000000u, nullptr, &x, &u) == Allocation::kSpareOnly);
+    CHECK(allocate({}, 128, nullptr, &x, &u) == Allocation::kSpareOnly);
     /* No wrap needed: X = T. */
     r = RingRecord{0xC1000000u, 0, 0xC1010000u, 0xC1001000u, 0, 0xB0000000u, 0xC1000000u};
     CHECK(allocate(r, 0x80, nullptr, &x, &u) == Allocation::kPlaced && x == 0xC1001000u);
@@ -271,24 +356,6 @@ static void ni1_wind() {
         CHECK(get32(v + 12) == pack_normal_cmp(0.5f, -1, 0.25f));
         CHECK(near(getf(v + 20), 0.1f) && near(getf(v + 40 + 4), 0.1f));
     }
-}
-
-static Case skinned_case(const std::vector<Vertex>& vs, std::initializer_list<uint16_t> idx,
-                         const std::vector<std::vector<float>>& matrices, const std::vector<uint8_t>& influences) {
-    Case c(0x08, 2, 7);
-    c.slot[19][0] = 0x83; c.slot[19][6] = 0x11;
-    c.attributes(vs);
-    c.layout({{0, 2, 3, 1, 0}, {12, 6, 1, 2, 2}, {16, 3, 4, 3, 14}}, 24);
-    c.hole(15);
-    c.counts(uint16_t(vs.size()), uint16_t(idx.size())); c.indices(idx);
-    c.slot[21].assign(8, 0);
-    c.slot[3].assign(matrices.size() * 48, 0);
-    for (size_t m = 0; m < matrices.size(); ++m) for (int e = 0; e < 12; ++e) putf(c.slot[3], 48 * m + 4 * e, matrices[m][e]);
-    c.slot[5].assign(((influences.size() + 15) / 16) * 16, 0);
-    std::memcpy(c.slot[5].data(), influences.data(), influences.size());
-    /* Bring the produced triangle into view: object scale 0.1, translation (-0.1, -0.3, 0). */
-    putf(c.userdata, 0x7C, 0.1f); putf(c.userdata, 0x70, -0.1f); putf(c.userdata, 0x74, -0.3f);
-    return c;
 }
 
 /* skinning-deformation.md SK-1, SK-2 and SK-7 (no object direction transform in this job). */
@@ -447,6 +514,7 @@ static void codecs() {
 
 int main() {
     codecs();
+    ring_wait_policy();
     et1_facing(); et2_frustum(); et3_small_primitive(); near_plane(); et10_behind_camera(); group3_mode8_wind(); ni3_ripple(); et4_zero_area(); et5_ring();
     et6_et7_et8_holes(); et9_instances();
     gz1_placement(); gz3_wind(); ni1_wind(); sk_skinning();

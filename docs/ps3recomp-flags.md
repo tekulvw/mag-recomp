@@ -11,7 +11,7 @@ it reads at run time and CMake options it reads at configure time. This page lis
 mag-recomp sets, with the value, the platforms, the file that sets it, the reason and how to turn
 it off for a comparison. It applies to the runtime pinned in
 [`profiles/framework.json`](../profiles/framework.json) (`mag-recomp/runtime-2026.11.27-depthsnap`, `e01945ed`);
-retail 2.12 builds use the `runtime-v212` source commit (`f4afd6b5`, [v212-reviewed-runtime.md](v212-reviewed-runtime.md)).
+retail 2.12 builds use the `runtime-v212` source commit (`4d0a5d50`, [v212-reviewed-runtime.md](v212-reviewed-runtime.md)).
 
 `tools/check_ps3recomp_flags.py` extracts the switches from the sources and fails when this page
 is missing one, lists one nothing sets any more, or gives a value or file the sources no longer
@@ -119,6 +119,42 @@ SPU pool busy −29%. Refusal census 0 of 27.7M invocations refused; visual chec
 ([native-edgegeom.md](native-edgegeom.md), "Retail 2.12 A/B"). `MAG_NATIVE_EDGEGEOM=0` restores
 the lifted job on either target.
 
+Native geometry waits for ring space by default on both targets. In the
+[Linux retail 2.12 comparison](native-edgegeom.md#waiting-for-ring-space), two 5.4-minute
+films of the same view showed 27 cyan leaf flashes with immediate fallback and zero
+with the initial 8 ms / 128-retry wait. Wind refusals during filming fell from 992 to 14.
+In Windows retail 2.12 play, first-time shader and pipeline builds of about 70–150 ms
+outlasted the subsequent 50 ms limit. Both builds leave the shared spare empty
+at setup. With no spare the original waits on the same worker and ring. The
+default keeps the native result without a total wait limit. In two cold-cache
+Windows runs per policy, unlimited waiting refused no ring job (longest wait
+357 ms), while 50 ms refused 19 and 21.
+
+Only the unlimited policy stops the engine if the consumed position stays
+unchanged for 30 active seconds on a full ring. Movement restarts the clock.
+Each probe gap contributes at most one second. Counting requires graphics
+polls and excludes known loads. A parked worker sees host stop on wake or
+when its requested 1 ms timeout expires, before retrying. A single
+`fatal=ring_stalled` line includes `still_us`, and the packaged supervisor
+receives the game notice and exit 86. See the [pause cases and limits](native-edgegeom.md#waiting-for-ring-space).
+Confirm the spare stays empty in play.
+An oversized draw with no spare space completes with an empty command hole.
+
+For comparison, set `MAG_NATIVE_EDGEGEOM_RING_WAIT` to positive integer
+milliseconds (bare or `ms`) or seconds (`s`), including `50ms`, `300` or `2s`.
+Only `0` requests immediate fallback after a blocked refresh. Invalid values
+select the unlimited default. `SPU_LOCKSTEP` forces the single-refresh policy
+to avoid holding its scheduling token. Comparisons and lockstep also restore
+the 64-loss limit. Independently, `MAG_NATIVE_EDGEGEOM_RING_POLICY` selects
+`watch` (default, wake on label writes), `legacy` (four yields then timed sleeps)
+or `poll` (busy polling for diagnosis). `MAG_NATIVE_EDGEGEOM_STATS=1` adds
+per-kind histograms, maxima, total wait time, probes and probes per wait,
+waits over 34 ms, spare and contention counts and long-wait counters.
+`MAG_NATIVE_EDGEGEOM_RING_LOG_LIMIT=N` changes the default cap of 200 events
+per refusal reason and 200 long recoveries. The first spare observation, an
+unexpected configured spare and ongoing waits at 2 s and every 10 s thereafter
+are visible even with stats or capped event logs disabled.
+
 ### macOS retail 2.12 A/B
 
 Retail 2.12 builds on macOS set `PS3RECOMP_SPU_CHANNEL_INLINE`, `PS3RECOMP_SPU_IB_FAST`,
@@ -199,7 +235,7 @@ and v1.0 builds are not measured and keep the runtime defaults. `LWMUTEX_FAST=0`
 
 ### Retail 2.12 A/B switches mag-recomp does not set
 
-The `runtime-v212` pin (`f4afd6b5`) adds opt-in runtime switches for pricing two retail 2.12
+The `runtime-v212` pin (`4d0a5d50`) adds opt-in runtime switches for pricing two retail 2.12
 costs: the semaphore wait `GCM_SEMA_ACQUIRE=1` adds, and the SPU Edge MLAA jobs it waits for
 (fork [#213](https://github.com/tekulvw/ps3recomp/pull/213) and
 [#214](https://github.com/tekulvw/ps3recomp/pull/214)), and two audio switches for the
@@ -217,6 +253,16 @@ Fork [#233](https://github.com/tekulvw/ps3recomp/pull/233) adds `PS3RECOMP_VK_OR
 version-2 queue-order API with arrival reservations. It is a safety bound for a host that holds the
 queue, not a performance switch; mag-recomp sets neither, and with neither the holds are untimed as
 before.
+
+Fork [#236](https://github.com/tekulvw/ps3recomp/pull/236) stops small texture writes, such as a new
+letter in a glyph cache, from showing up to seven presents late. A CPU write after the texture's first
+use in a frame still shows one frame late. It is on by default in the pin.
+`PS3RECOMP_ENG_TEXHASH_PARTIAL=0` restores the old check, and `PS3RECOMP_ENG_TEXHASH_FULL=1` reads every
+cached texture in full every frame. `RSX_TEXCACHE_STATS=1` prints what is read. mag-recomp sets none of
+them. On Linux at 60 Hz neither of two spawn countdowns had a gap, against two gaps in each without the
+fix; new pictures per second did not change (31.2 with it, 31.2 and 31.3 without), and bytes read in full
+rose from about 401 to 423 MB per second in a match and from 60-110 to 130-205 MB per second in the main
+menu. The v1.0 `runtime` pin does not include the fix.
 
 The same pin also takes the runtime hot-path fixes of fork
 [#215](https://github.com/tekulvw/ps3recomp/pull/215): the out-of-line PPU read of an SPU-reserved
@@ -446,7 +492,7 @@ see [player-settings.md](player-settings.md).
 | `PS3RECOMP_FFMPEG_SWSCALE_LIBRARY` | CMake | the FFmpeg library | all with FFmpeg | `installer/mag_installer/native_recipe.py` | As above. | with `PS3RECOMP_SAIL_FFMPEG` |
 | `PS3RECOMP_PAD_USE_SDL2` | CMake | `ON` (`OFF` from an installer build configuration without SDL2) | Windows | `cmake/MagRuntimeOptions.cmake`, `installer/mag_installer/native_recipe.py` | cellPad reads controllers through SDL2's GameController API, as on Linux and macOS, instead of XInput, which sees only Xbox-class pads: a DualSense or DualShock 4 was ignored unless Steam Input or DS4Windows wrapped it. SDL also reads XInput pads, gives PlayStation pads their rumble, and keeps each controller on one port across hot-plugs. The installer passes the pinned official SDL2 package (`SDL2_DIR`) and packages `SDL2.dll`. A controller counts only while the game window is in front; `SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1` lifts that. `src/mag_runtime_defaults.h` also sets SDL's own `SDL_JOYSTICK_THREAD=1` on Windows. SDL then watches for controllers on its own thread, which reads the message window its Raw Input controller driver registers. Left unread on a guest thread, that window stopped the game window's keyboard and mouse Raw Input whenever a controller such as a DualSense was attached (`SDL_JOYSTICK_THREAD=0` restores the old behaviour; docs/native-controls.md, 8.1). Not a performance switch, so no A/B. | `-DPS3RECOMP_PAD_USE_SDL2=OFF` (XInput) |
 | `PS3RECOMP_SPU_DECODE_CACHE_HEAP` | CMake | `ON` | Linux | `cmake/MagLinuxRuntime.cmake` | glibc carves static TLS out of each thread's stack. The 2 MiB thread-local SPU decode cache made SPURS workers with 1 MiB stacks fail to start, so the launcher could not decompress its archive; the cache is allocated per thread on first use instead (#134). | `-DPS3RECOMP_SPU_DECODE_CACHE_HEAP=OFF` |
-| `PS3RECOMP_VM_FAST_ACCESSORS` | CMake | `ON` | Windows, macOS | `cmake/MagRuntimeOptions.cmake` | PPU guest loads and stores that need no probe, coherence or MMIO work take a plain big-endian path; side-effect addresses and coherence-marked lines keep the full path. Training guest fps, three interleaved rounds each: Windows +3.6% (44.29 to 45.91; main PPU thread running time 6.15 to 4.70 ms per frame), macOS +5.2% (76.90 to 80.94). Off on Linux: it cut main-thread CPU about 30% there but guest fps fell 3.8% over six rounds. | `-DPS3RECOMP_VM_FAST_ACCESSORS=OFF` |
+| `PS3RECOMP_VM_FAST_ACCESSORS` | CMake | `ON` | Windows, macOS; Linux with retail 2.12 | `cmake/MagRuntimeOptions.cmake` | PPU guest loads and stores that need no probe, coherence or MMIO work take a plain big-endian path; side-effect addresses and coherence-marked lines keep the full path. Training guest fps, three interleaved rounds each: Windows +3.6% (44.29 to 45.91; main PPU thread running time 6.15 to 4.70 ms per frame), macOS +5.2% (76.90 to 80.94). Linux, retail 2.12, 256-bot Interdiction, two runs each way: +2.1% (33.51 and 33.64 off, 34.38 and 34.15 on; main thread about 2.5 ms less CPU per picture). Off for retail v1.0 on Linux: it cut main-thread CPU about 30% there but guest fps fell 3.8% over six rounds. | `-DPS3RECOMP_VM_FAST_ACCESSORS=OFF` |
 | `SPU_FLOAT_X86_RZ` | define | `1` | x86-64 (takes effect only on AVX-512 builds) | `cmake/MagRuntimeOptions.cmake` | SPU single-precision add, subtract, multiply and fused ops run as one native AVX-512 instruction with embedded round-toward-zero instead of the exact double-precision emulation; extended-range operands and possible overflows take the exact path, and results are bit-identical (447M-lane exhaustive test plus mutants on AVX-512 hardware). Builds without AVX-512 (x86-64-v3) keep the exact forms. Training guest fps: Windows +1.5% (45.75 to 46.44), Linux +0.8% (40.99 to 41.30), three interleaved rounds each; the float-heavy job image's CPU fell 21% on Windows. | remove the definition |
 | `SPU_USE_DISPATCH_MT` | define | defined | all | `CMakeLists.txt` | The lifted SPU sources and `spu_dispatch_mt.c` take the musttail indirect-branch path. It must be built by clang in this project, or the tail call becomes a plain call and a guest loop walks the thread stack off its guard page. | none |
 

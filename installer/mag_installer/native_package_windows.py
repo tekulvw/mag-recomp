@@ -602,8 +602,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
     mag_reports_engine_exit(code);
     mag_reports_end(NULL);
     if (mag_portal_take_notice(ticket, sign_in, 1024)) notice(logs, sign_in, prompt, MB_ICONWARNING);
-    /* A problem the game found with its own files while it ran (player_sign_in_refusal.h). */
-    if (mag_portal_take_game_notice(ticket, sign_in, 1024)) titled_notice(logs, L"MAG game files", sign_in, prompt, MB_ICONWARNING);
+    /* A fatal SPU exit (86) can leave a graphics notice through the same channel. */
+    if (mag_portal_take_game_notice(ticket, sign_in, 1024))
+        titled_notice(logs, code == 86 ? L"MAG stopped" : L"MAG game files", sign_in, prompt, MB_ICONWARNING);
     return (int)code;
 }
 '''

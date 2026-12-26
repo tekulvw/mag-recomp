@@ -19,6 +19,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 using namespace mag;
 using Hook = MagControlsHook;
@@ -3313,7 +3314,7 @@ struct PauseMenu {
     int device = 0;
     explicit PauseMenu(ControlsProfile profile = mag_game_controls_default_profile())
         : h(profile), menu(pause_menu(h.m)), start(watch(h.m, menu, 1, PadStart, 12)), up(watch(h.m, menu, 2, PadUp, 0)),
-          confirm(watch(h.m, menu, 3, PadCross, 10)), other(watch(h.m, menu, 4, 0x12345678, 8)),
+          confirm(watch(h.m, menu, 3, PadCross, 5)), other(watch(h.m, menu, 4, 0x12345678, 8)),
           seats(watch(h.m, menu, 5, SeatNext, 3)) {}
     static void key(uint32_t code, bool down) { mag_controls_push_event({{InputSource::Keyboard, code}, down, time_ns()}); }
     void connect() {
@@ -3403,9 +3404,9 @@ void pause_menu_contexts() {
     p.press("in the open menu");
 }
 // What a UI element gets from the adapter: system buttons alone. X, Space and the left button press nothing of
-// it, and 2.12 leaves a situational action (V) to the game too. With no menu up 2.12 gives it Start alone, as
-// mag_game_controls_element_button says: Tab, the arrows and the wheel stay the player's, whose scope zoom
-// reads the D-pad. In every menu it gets all six.
+// it, and 2.12 leaves a situational action (V) to the game too. With no menu up 2.12 gives it Start alone: it
+// watches Cross, so it is a menu's and not the HUD's (tactical_menu). In every menu it gets all six.
+// mag_game_controls_element_button is the rule for the HUD's element, so it also names the D-pad on foot.
 void pause_menu_other_controls() {
     PauseMenu p;
     auto& m = p.h.m;
@@ -3424,7 +3425,8 @@ void pause_menu_other_controls() {
             const bool wanted = menu || MAG_GAME_CONTROLS_UI_ROUTES || button.channel == 12;
             for (const auto& action : mag_game_controls_actions())
                 if (action.system_channel == int(button.channel))
-                    require(mag_game_controls_element_button(action.id, menu, MAG_GAME_CONTROLS_UI_ROUTES) == wanted,
+                    require(mag_game_controls_element_button(action.id, menu, MAG_GAME_CONTROLS_UI_ROUTES) ==
+                                (wanted || button.channel != 13),
                             say("the rule for prompts was wrong").c_str());
             for (const bool down : {true, false}) {
                 p.key(button.key, down);
@@ -3774,6 +3776,357 @@ void pause_menu_lock_drops() {
     require(p.downs == 1, "one held Return was not one press when the mouse lock changed");
 }
 
+// The HUD's tactical menu: holding a D-pad direction on foot opens it, letting go closes it. Its element
+// watches Start, Up, Down and Right (and Left for leaders), and L1, R1, L2 and R2 while the menu is up; it never
+// watches Cross. Its keys are the arrows, and those of Fire, Aim and the weapon buttons, as on v1.0.
+void tactical_menu_keys() {
+#if defined(MAG_RETAIL_V212)
+    auto profile = mag_game_controls_default_profile();
+    for (auto& binding : profile.bindings)
+        if (binding.action == mag_game_controls_token_action(0x3D898BBF) && binding.control.source == InputSource::Keyboard)
+            binding.control.code = 23;  // D-pad right on T
+    Harness h(profile);
+    auto& m = h.m;
+    const uint32_t hud = pause_menu(m);
+    const uint32_t start = watch(m, hud, 1, 0x2E8DE676, 12), down = watch(m, hud, 2, 0xE3A54D00, 1),
+                   up = watch(m, hud, 3, 0xF1F918C7, 0), right = watch(m, hud, 4, 0x053EC6ED, 3),
+                   left = watch(m, hud, 5, 0x853D3A53, 2);
+    const uint32_t zoom = watch(m, Handler, 14, 0xF280DD78, 0);
+    const auto key = [](uint32_t code, bool is_down) { mag_controls_push_event({{InputSource::Keyboard, code}, is_down, time_ns()}); };
+    const auto mouse = [](uint32_t code, bool is_down) { mag_controls_push_event({{InputSource::Mouse, code}, is_down, time_ns()}); };
+    struct Read { bool taken; float value; bool pressed; };
+    std::map<uint32_t, Read> read;
+    std::vector<uint32_t> hud_records{start, down, up, right, left};
+    float fired = 0, zoomed = 0;
+    const auto rest = [&](uint32_t record) {
+        const std::array<uint8_t, 16> idle{};
+        require(Memory::write(&m, record + 0x0C, idle.data(), idle.size()), "idle control");
+    };
+    const auto tick = [&](std::map<uint32_t, double> raw = {}) {
+        h.begin_tick();
+        h.enter_handler(hud);
+        for (const uint32_t record : hud_records) {
+            const bool taken = h.recognize_record(record, hud, raw[record]);
+            if (!taken) rest(record);  // as the game reads an idle pad
+            read[record] = {taken, taken ? mag_guest_tuple_value(h.tuple_at(record)) : float(raw[record]), taken && (h.cpu.gpr[3] & 2)};
+        }
+        h.fire(Hook::HandlerExit);
+        h.enter_handler();
+        fired = h.recognize(Fire) ? mag_guest_tuple_value(h.tuple(Fire)) : 0.0f;
+        zoomed = h.recognize_record(zoom, Handler) ? mag_guest_tuple_value(h.tuple_at(zoom)) : 0.0f;
+        h.end_poll();
+        h.enter_actor();
+        h.end_tick();
+    };
+    tick();
+    require(h.status() == Attached, "first tick did not attach on foot");
+    // Each direction follows its key for as long as it is held, and the rebound key stands for Right.
+    for (const auto& [code, record] : {std::pair{81u, down}, {82u, up}, {80u, left}, {23u, right}}) {
+        key(code, true);
+        for (int i = 0; i < 3; ++i) {
+            tick();
+            require(read[record].value == 1.0f && read[record].pressed == (i == 0), "an arrow did not hold the tactical menu open");
+            for (const uint32_t other : hud_records) require(other == record || read[other].value == 0.0f, "an arrow pressed another control");
+        }
+        key(code, false);
+        tick();
+        require(read[record].value == 0.0f, "letting go of an arrow did not close the tactical menu");
+        tick();
+    }
+    key(79, true);
+    tick();
+    require(read[right].value == 0.0f, "the arrow still pressed Right after rebinding it");
+    key(79, false);
+    // An arrow pressed just as the mouse lock drops counts too, once.
+    for (int n = 0; n < 2; ++n) {
+        mag_controls_set_window_capture(true, true);
+        tick();
+        key(82, true);
+        mag_controls_set_window_capture(true, false);
+        for (int i = 0; i < 3; ++i) {
+            tick();
+            require(read[up].value == 1.0f && read[up].pressed == (i == 0), "an arrow was lost as the mouse lock dropped");
+        }
+        key(82, false);
+        for (int i = 0; i < 3; ++i) tick();
+    }
+    // A wheel notch zooms the player's scope and opens nothing; an arrow held with it still counts.
+    mouse(MouseWheelUp, true);
+    tick();
+    require(!read[up].taken && zoomed == 1.0f, "a wheel notch reached the tactical menu");
+    mouse(MouseWheelUp, false);
+    tick();
+    tick();
+    mouse(MouseWheelDown, true);
+    tick();
+    require(!read[down].taken, "a wheel notch down reached the tactical menu");
+    mouse(MouseWheelDown, false);
+    tick();
+    tick();
+    // With the menu closed the element gets no other key, even one the game has it watch for a moment.
+    // (The harness's own layout puts Fire, Aim, Jump and Sprint on the four buttons' channels; the keys follow
+    // the layout, whichever it is.)
+    const uint32_t fire_button = watch(m, hud, 6, 0x6B22C0D9, 8);
+    hud_records.push_back(fire_button);
+    mouse(0, true);
+    tick();
+    require(!read[fire_button].taken && fired == 1.0f, "Fire pressed the HUD with no tactical menu up");
+    // The menu opens while Fire is held: that press chooses nothing.
+    const uint32_t aim_button = watch(m, hud, 7, 0xF22B9163, 9), jump_button = watch(m, hud, 8, 0xBF63FF06, 10),
+                   sprint_button = watch(m, hud, 9, 0x266AAEBC, 11);
+    hud_records.insert(hud_records.end(), {aim_button, jump_button, sprint_button});
+    key(23, true);
+    for (int i = 0; i < 3; ++i) {
+        tick();
+        require(read[right].value == 1.0f && read[fire_button].value == 0.0f, "a shot already being fired chose in the tactical menu");
+    }
+    mouse(0, false);
+    tick();
+    // Then each key presses its button once.
+    const auto press = [&](auto push, uint32_t code, uint32_t record) {
+        push(code, true);
+        tick();
+        require(read[record].value == 1.0f && read[record].pressed, "a key did not press its button in the tactical menu");
+        tick();
+        require(read[record].value == 1.0f && !read[record].pressed, "a key pressed its button twice in the tactical menu");
+        push(code, false);
+        tick();
+        require(read[record].value == 0.0f && read[right].value == 1.0f, "a key stayed pressed in the tactical menu");
+        tick();
+    };
+    press(mouse, 0, fire_button);
+    press(mouse, 1, aim_button);
+    press(key, 44, jump_button);
+    press(key, 225, sprint_button);
+    // A controller's own buttons stay the game's.
+    tick({{right, 1.0}, {fire_button, 1.0}});
+    require(read[fire_button].value == 1.0f, "a controller's button was taken away from the tactical menu");
+    tick();
+    // Once an action prompt was up, the open menu also watches Cross and Circle, to swallow them. It is
+    // the tactical menu all the same: the arrow stays held and the buttons still choose.
+    mouse(0, false);
+    tick();
+    tick();
+    const uint32_t enter = watch(m, hud, 10, 0x33E32A99, 5), cancel_button = watch(m, hud, 11, 0x75453127, 7);
+    for (int i = 0; i < 3; ++i) {
+        tick();
+        require(read[right].value == 1.0f && !read[right].pressed, "the tactical menu let go of a held arrow when it took Cross");
+    }
+    press(mouse, 0, fire_button);
+    press(key, 44, jump_button);
+    hud_records.insert(hud_records.end(), {enter, cancel_button});
+    tick();
+    require(!read[enter].taken && !read[cancel_button].taken, "the tactical menu's idle buttons were taken from the game");
+    hud_records.resize(hud_records.size() - 2);
+    // An element that also watches a stick is a menu's, which may be closed: neither the arrows nor Fire reach it.
+    watch(m, hud, 12, 0x10BAEE17, 4);
+    key(23, false);
+    tick();
+    key(23, true);
+    mouse(0, true);
+    tick();
+    require(!read[right].taken && !read[fire_button].taken, "a key pressed a menu's element on foot");
+    // Nor does an arrow reach one that watches Cross without the tactical menu's four buttons.
+    const uint32_t closed = pause_menu(m);
+    const uint32_t closed_right = watch(m, closed, 4, 0x053EC6ED, 3);
+    for (const auto& [index, token, channel] : {std::tuple{1u, 0x2E8DE676u, 12u}, {2u, 0xE3A54D00u, 1u}, {3u, 0xF1F918C7u, 0u}, {5u, 0x33E32A99u, 5u}})
+        watch(m, closed, index, token, channel);
+    h.begin_tick();
+    h.enter_handler(closed);
+    require(!h.recognize_record(closed_right, closed), "an arrow pressed a closed menu's element on foot");
+#endif
+}
+
+// The tactical menu stays up for half a second after its arrow is let go, and its buttons still work: each of
+// their keys presses its button there, and the player's own control on that channel, which the game marks as
+// taken by the menu, gets nothing, not even when the menu goes with the key still down. The order in which the
+// element watches its controls does not matter: every order the lab traces show, and its reverse.
+void tactical_menu_closing() {
+#if defined(MAG_RETAIL_V212)
+    using Watched = std::vector<std::pair<uint32_t, uint32_t>>;
+    const Watched controller{{0xF22B9163, 9}, {0x6B22C0D9, 8}, {0x266AAEBC, 11}, {0xBF63FF06, 10}, {0x75453127, 7},
+                             {0x33E32A99, 5}, {0x2E8DE676, 12}, {0xE3A54D00, 1}, {0xF1F918C7, 0}, {0x053EC6ED, 3}};
+    const Watched keyboard{{0xF22B9163, 9}, {0x6B22C0D9, 8}, {0x266AAEBC, 11}, {0xBF63FF06, 10}, {0x75453127, 7},
+                           {0x33E32A99, 5}, {0xE3A54D00, 1}, {0xF1F918C7, 0}, {0x053EC6ED, 3}, {0x2E8DE676, 12}};
+    const Watched backwards(controller.rbegin(), controller.rend());
+    for (const Watched& watched : {controller, keyboard, backwards}) {
+        mag_controls_set_window_capture(true, true);
+        Harness h;
+        auto& m = h.m;
+        const uint32_t hud = pause_menu(m);
+        std::map<uint32_t, uint32_t> records;  // by channel
+        for (const auto& [token, channel] : watched) records[channel] = watch(m, hud, uint32_t(records.size()) + 1, token, channel);
+        const auto push = [](InputSource source, uint32_t code, bool is_down) {
+            mag_controls_push_event({{source, code}, is_down, time_ns()});
+        };
+        bool open = true;
+        std::map<uint32_t, unsigned> downs, ups;
+        unsigned player_downs = 0;
+        const auto tick = [&] {
+            h.begin_tick();
+            if (open) {
+                h.enter_handler(hud);
+                for (const auto& [channel, record] : records) {
+                    const bool held = mag_guest_tuple_value(h.tuple_at(record)) > 0.0f;
+                    if (h.recognize_record(record, hud)) {
+                        downs[channel] += (h.cpu.gpr[3] & 2) != 0;
+                        ups[channel] += (h.cpu.gpr[3] & 4) != 0;
+                    } else {
+                        ups[channel] += held;
+                        const std::array<uint8_t, 16> idle{};
+                        require(Memory::write(&m, record + 0x0C, idle.data(), idle.size()), "idle control");
+                    }
+                }
+                h.fire(Hook::HandlerExit);
+            }
+            h.enter_handler();
+            for (const auto& control : OwnerControls)
+                if (control.channel >= 8 && control.channel <= 11) {
+                    h.fire(Hook::ControlLoop);
+                    const uint32_t record = record_of(control.token);
+                    h.cpu.gpr[23] = Handler;
+                    h.cpu.gpr[29] = record;
+                    h.cpu.gpr[3] = h.cpu.gpr[31] = record + 8;
+                    h.cpu.gpr[5] = open;  // taken by the handler before it
+                    h.cpu.fpr[1] = 0;
+                    if (h.fire(Hook::ControlRecognize)) player_downs += (h.cpu.gpr[3] & 2) != 0 || (open && mag_guest_tuple_value(h.tuple_at(record)) > 0);
+                }
+            h.end_poll();
+            h.enter_actor();
+            h.end_tick();
+        };
+        for (int i = 0; i < 3; ++i) tick();
+        push(InputSource::Keyboard, 79, true);
+        for (int i = 0; i < 4; ++i) tick();
+        push(InputSource::Keyboard, 79, false);
+        tick();
+        require(downs[3] == 1 && ups[3] == 1, "the arrow did not open and let go of the tactical menu");
+        const std::array<std::tuple<InputSource, uint32_t, uint32_t>, 4> keys{
+            {{InputSource::Mouse, 0, 8}, {InputSource::Mouse, 1, 9}, {InputSource::Keyboard, 44, 10}, {InputSource::Keyboard, 225, 11}}};
+        for (const auto& [source, code, channel] : keys) {
+            push(source, code, true);
+            tick();
+            tick();
+            require(downs[channel] == 1 && !ups[channel], "a key did not press its button once while the tactical menu closed");
+            push(source, code, false);
+            tick();
+            require(downs[channel] == 1 && ups[channel] == 1, "a button stayed pressed while the tactical menu closed");
+        }
+        require(!player_downs, "a key acted for the player while the tactical menu closed");
+        // Pressed in it and still down when it is gone: nothing for the player until it is pressed again.
+        for (const auto& [source, code, channel] : keys) push(source, code, true);
+        tick();
+        open = false;
+        for (int i = 0; i < 4; ++i) tick();
+        require(!player_downs, "a key pressed in the tactical menu acted for the player once it was gone");
+        for (const auto& [source, code, channel] : keys) push(source, code, false);
+        for (int i = 0; i < 3; ++i) tick();
+        require(!player_downs, "letting go of a key pressed in the tactical menu acted for the player");
+        push(InputSource::Mouse, 0, true);
+        tick();
+        require(player_downs == 1, "Fire did not work after the tactical menu was gone");
+        push(InputSource::Mouse, 0, false);
+        tick();
+    }
+#endif
+}
+
+// The mouse lock or the window's focus goes while an arrow holds the tactical menu open. Only a release closes
+// the menu, so the element gets one, and nothing else: no button in it is pressed, and the arrow still held
+// does not open it again.
+void tactical_menu_lets_go() {
+#if defined(MAG_RETAIL_V212)
+    enum class Loses { Lock, LockAndBack, Focus, FocusAndBack };
+    enum class At { BetweenPolls, BeforeRead, BeforeEvents };
+    for (const Loses loses : {Loses::Lock, Loses::LockAndBack, Loses::Focus, Loses::FocusAndBack})
+        for (const At at : {At::BetweenPolls, At::BeforeRead, At::BeforeEvents})
+            for (const int poll : {1, 4, 6}) {  // just opened, held, and the poll that reads the key's release
+                mag_controls_set_window_capture(true, true);
+                Harness h;
+                auto& m = h.m;
+                const uint32_t hud = pause_menu(m);
+                const uint32_t start = watch(m, hud, 1, 0x2E8DE676, 12), right = watch(m, hud, 2, 0x053EC6ED, 3),
+                               down = watch(m, hud, 3, 0xE3A54D00, 1), up = watch(m, hud, 4, 0xF1F918C7, 0),
+                               fire_button = watch(m, hud, 5, 0x6B22C0D9, 8), aim_button = watch(m, hud, 6, 0xF22B9163, 9),
+                               jump_button = watch(m, hud, 7, 0xBF63FF06, 10), sprint_button = watch(m, hud, 8, 0x266AAEBC, 11);
+                const auto key = [](uint32_t code, bool is_down) {
+                    mag_controls_push_event({{InputSource::Keyboard, code}, is_down, time_ns()});
+                };
+                const auto lose = [&] { mag_controls_set_window_capture(loses == Loses::Lock || loses == Loses::LockAndBack, false); };
+                std::map<uint32_t, unsigned> downs, ups;
+                double pad_right = 0;  // a controller's own D-pad
+                const auto tick = [&](std::optional<At> lost = {}) {
+                    if (lost == At::BetweenPolls) lose();
+                    h.begin_tick();
+                    h.enter_handler(hud);
+                    if (lost == At::BeforeRead) lose();
+                    for (const uint32_t record : {start, down, up, right, fire_button, aim_button, jump_button, sprint_button}) {
+                        const bool held = mag_guest_tuple_value(h.tuple_at(record)) > 0.0f;
+                        if (h.recognize_record(record, hud, record == right ? pad_right : 0.0)) {
+                            h.cpu.gpr[0] = h.cpu.gpr[3];
+                            if (lost == At::BeforeEvents && record == right) lose();
+                            h.fire(Hook::ControlCallback);
+                            downs[record] += (h.cpu.gpr[0] & 2) != 0;
+                            ups[record] += (h.cpu.gpr[0] & 4) != 0;
+                        } else {  // as the game reads an idle pad: what was held is released
+                            ups[record] += held;
+                            const std::array<uint8_t, 16> idle{};
+                            require(Memory::write(&m, record + 0x0C, idle.data(), idle.size()), "idle control");
+                        }
+                    }
+                    h.fire(Hook::HandlerExit);
+                    h.enter_handler();
+                    h.end_poll();
+                    h.enter_actor();
+                    h.end_tick();
+                };
+                for (int i = 0; i < 3; ++i) tick();
+                key(79, true);
+                for (int i = 0; i < poll; ++i) tick();
+                require(downs[right] == 1 && !ups[right], "an arrow did not hold the tactical menu open");
+                if (poll == 6) key(79, false);
+                tick(at);
+                if (loses == Loses::LockAndBack || loses == Loses::FocusAndBack) mag_controls_set_window_capture(true, true);
+                for (int i = 0; i < 6; ++i) tick();
+                require(downs[right] == 1 && ups[right] == 1, "the arrow was not released once when the mouse lock or focus went");
+                key(79, false);
+                mag_controls_set_window_capture(true, true);
+                for (int i = 0; i < 3; ++i) tick();
+                require(downs[right] == 1 && ups[right] == 1, "letting go of the key acted again after the mouse lock or focus went");
+                for (const uint32_t other : {start, down, up, fire_button, aim_button, jump_button, sprint_button})
+                    require(!downs[other], "a button was pressed as the mouse lock or focus went");
+                // The next press opens the menu again and closes it as ever.
+                key(79, true);
+                for (int i = 0; i < 3; ++i) tick();
+                require(downs[right] == 2 && ups[right] == 1, "the arrow did not work after the mouse lock or focus came back");
+                key(79, false);
+                for (int i = 0; i < 3; ++i) tick();
+                require(downs[right] == 2 && ups[right] == 2, "the tactical menu stayed open after the mouse lock or focus came back");
+                if (loses != Loses::Lock || at != At::BetweenPolls || poll != 4) continue;
+                // Let go and pressed again as the lock goes: the first press is released, the second still acts.
+                key(79, true);
+                for (int i = 0; i < 3; ++i) tick();
+                key(79, false);
+                key(79, true);
+                tick(at);
+                require(downs[right] == 3 && ups[right] == 3, "the first of two presses was not released as the mouse lock went");
+                for (int i = 0; i < 3; ++i) tick();
+                require(downs[right] == 4 && ups[right] == 3, "the second of two presses was lost as the mouse lock went");
+                // A controller that holds the same direction by then keeps the menu open.
+                mag_controls_set_window_capture(true, true);
+                tick();
+                pad_right = 1.0;
+                tick(at);
+                tick();
+                require(downs[right] == 4 && ups[right] == 3, "a controller's arrow was released as the mouse lock went");
+                pad_right = 0;
+                key(79, false);
+                for (int i = 0; i < 3; ++i) tick();
+                require(ups[right] == 4, "the controller's arrow was not released");
+            }
+#endif
+}
+
 int main(int argc, char** argv) {
     const std::map<std::string, void (*)()> scenarios = {
         {"owner", owner_resolution}, {"lists", malformed_lists}, {"routes", routes}, {"tick", full_tick},
@@ -3803,6 +4156,9 @@ int main(int argc, char** argv) {
         {"pause-menu-return-kbm", [] { pause_menu_keeps_return(InputMode::KBM); }}, {"pause-menu-controller", pause_menu_controller},
         {"pause-menu-idle-kbm", [] { pause_menu_idle_controller(false); }},
         {"pause-menu-idle-remap", [] { pause_menu_idle_controller(true); }}, {"pause-menu-lock", pause_menu_lock_drops},
+        {"tactical-menu", tactical_menu_keys},
+        {"tactical-menu-closing", tactical_menu_closing},
+        {"tactical-menu-lets-go", tactical_menu_lets_go},
         {"pause-menu-lock-first", pause_menu_lock_changes_first}};
     try {
         if (argc != 2 || !scenarios.count(argv[1])) throw std::runtime_error("usage: game_controls_adapter <scenario>");

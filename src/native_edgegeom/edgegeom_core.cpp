@@ -79,7 +79,7 @@ const char* reason_name(Reason r) {
     static const char* const names[kReasonCount] = {
         "handled", "identity", "mode", "blend_shapes", "configuration", "hole", "stream_short", "kind",
         "codec", "index_range", "non_finite", "joint", "budget", "output_format", "hole_overflow",
-        "ring_full", "inputs", "service", "forced"};
+        "ring_full", "inputs", "service", "forced", "ring_contention", "ring_stopped"};
     return r < kReasonCount ? names[r] : "unknown";
 }
 
@@ -159,11 +159,13 @@ void write_ring(uint8_t r[128], uint32_t top, uint32_t consumed) {
 Allocation allocate(const RingRecord& ring, uint32_t n, const uint32_t* refreshed, uint32_t* start, uint32_t* consumed) {
     const uint64_t S = ring.start, E = ring.end, T = ring.top, N = n;
     const uint64_t U = refreshed ? *refreshed : ring.consumed;
-    if (S > E || T < S || T > E || N == 0 || N > E - S) return refreshed ? Allocation::kFull : Allocation::kNeedsRefresh;
-    const uint64_t X = T + N <= E ? T : S;
-    bool free;
-    if (U > T) free = X == T && X + N < U;          /* free bytes [T, U); must end before U */
-    else free = X == T || X + N < U;                /* free bytes [T, E) and [S, U) */
+    if (S > E || !N) return Allocation::kInvalid;
+    if (2 * N > E - S) return Allocation::kSpareOnly;
+    if (T < S || T > E) return Allocation::kInvalid;
+    if (!refreshed && U == 0) return Allocation::kNeedsRefresh;
+    const bool wrap = T + N > E;
+    const uint64_t X = wrap ? S : T;
+    const bool free = wrap ? U <= T && X + N < U : U <= T || X + N < U;
     if (!free) return refreshed ? Allocation::kFull : Allocation::kNeedsRefresh;
     *start = uint32_t(X);
     *consumed = uint32_t(U);
@@ -382,12 +384,13 @@ unsigned layout_hole(const Prepared& p, uint32_t x, uint32_t x_offset, uint32_t 
         for (unsigned d = 0; d < p.declaration_count; ++d) {
             const OutputDeclaration& decl = p.declarations[d];
             const uint32_t format = p.stride * 256u + decl.count * 16u + decl.format;
-            const uint32_t offset = (x_offset + p.index_bytes + decl.offset) & 0x7FFFFFFFu;
+            const uint32_t offset = ((x_offset + p.index_bytes + decl.offset) & 0x7FFFFFFFu) |
+                                    (p.location << 31);
             packet(0x1740 + 4 * decl.attribute, &format, 1, true);
             packet(0x1680 + 4 * decl.attribute, &offset, 1, true);
         }
         packet(0x1714, &zero, 1, true);
-        const uint32_t index_array[2] = {x_offset, 0x10};
+        const uint32_t index_array[2] = {x_offset, 0x10u | p.location};
         packet(0x181C, index_array, 2, true);
         const uint32_t triangles = 5;
         packet(0x1808, &triangles, 1, true);
@@ -407,9 +410,11 @@ unsigned layout_hole(const Prepared& p, uint32_t x, uint32_t x_offset, uint32_t 
             done += chunk;
         }
         packet(0x1808, &zero, 1, true);
-        const uint32_t semaphore = label - 0xB0000000u, top = x + p.request;
-        packet(0x1D6C, &semaphore, 1, true);
-        packet(0x1D74, &top, 1, true);
+        if (label) {  /* spare placements never release space in the own ring */
+            const uint32_t semaphore = label - 0xB0000000u, top = x + p.request;
+            packet(0x1D6C, &semaphore, 1, true);
+            packet(0x1D74, &top, 1, true);
+        }
     }
     if (overflow) return capacity + 1;
     for (unsigned i = at; i < capacity; ++i) words[i] = 0;
@@ -452,6 +457,7 @@ Reason Engine::prepare(const Inputs& in, Prepared& out) {
         return kHole;
     out.hole_bytes = hole_units * 16u;
     out.ring_table = be32(u + kRingTable);
+    if (out.ring_table & 2u) return kInputs;  /* fixed destination, no table */
     const uint32_t V = be16(cfg + 8), K = be16(cfg + 10);
     out.vertex_count = V; out.index_count = K;
     const bool skinned = (cfg[6] & 0x0F) == 1;

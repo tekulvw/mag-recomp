@@ -245,6 +245,17 @@ API context, and the virtual SPU number the runtime keeps for the context.
 | `+0x18` | `u32` | cached consumed position `U` |
 | `+0x1C..+0x7F` | | zero |
 
+Record zero, at `R`, describes shared overflow storage. The first five words
+give start, RSX offset, exclusive end, next free address and location (0 local,
+1 main). Word `+0x14` counts refused bytes. There is no consumer label.
+The two tables have five rings each, of 950,272 and 98,304 bytes respectively.
+They use the entire 5 MiB block. Both retail builds leave record zero clear at
+setup. That it stays unconfigured in play is **inferred**. Test this on each
+blocked invocation using start, end and next, ignoring the byte counter.
+At startup the own ring has `T = S`, `U = 0` (unknown) and label value `E`.
+Bit 1 set in `R` denotes a fixed destination instead of a table. The native
+path refuses this unobserved form before any table access.
+
 ## Behaviour
 
 ### 1. Admission (decided before any guest-visible effect)
@@ -266,8 +277,9 @@ the invocation to the original job and makes no guest-visible change.
    Mode `0x2A` occurs in game: index-only, group 1, a few invocations per run on Windows and
    Linux.
 3. Blend-shape count 0.
-4. Configuration byte 6 is `0x10` or `0x11`, byte 7 is 0, byte 5 is `0xFF`, and bytes 12–15 are
-   `0xFFFFFFFF`.
+4. Configuration byte 0 must be one of the specified stream sets (`0x81`, `0x83` or
+   `0x84`). In particular, reject `0x82` in every pass. Configuration byte 6 is
+   `0x10` or `0x11`, byte 7 is 0, byte 5 is `0xFF`, and bytes 12–15 are `0xFFFFFFFF`.
 5. Hole size: configuration byte 1 is non-zero and equals userdata `+0x9C`. `H` is non-zero and
    16-byte aligned.
 6. **Stream lengths.** The listed lengths, counting slots 2 and 8 as continuations, must cover
@@ -292,11 +304,12 @@ the invocation to the original job and makes no guest-visible change.
    original still draws. It reads that vertex's position from the bytes after the vertex stream
    (2 recordings), so the invocation is refused.
 9. The hole content (section 7) fits in the hole.
-10. Ring allocation (section 6) succeeds.
+10. Output allocation (section 6) yields a placement or a specified empty draw.
 
 Checks 1–9 depend only on the invocation's inputs. So a given partition, mode and pass inputs
-always get the same decision. Check 10 depends on ring state; when it fails the original job runs,
-with the same output as a native success except for where the data is placed.
+always get the same decision given valid runtime state and sufficient staging space.
+Check 10 depends on ring state. On refusal the original job runs, subject to the
+producer differences under Tolerance.
 
 ### 2. Decoding
 
@@ -429,29 +442,59 @@ Otherwise:
 - vertex bytes `bv = roundup(stride·Vout, 16)`, or 0 when index only;
 - request `n = roundup(bi + bv, 128)`.
 
-The ring record is updated atomically on its 128-byte line. Its in-use region runs from `U` up to
-`T`, wrapping at `E` back to `S`:
+There is one request for the whole draw. The following rules apply to both
+retail targets and all passes.
 
-1. Candidate start `X = T` if `T + n ≤ E`, otherwise `X = S` (wrap).
-2. The candidate is free if `[X, X + n)` does not reach into the in-use region:
-   - if `U > T`, the free bytes are `[T, U)`;
-   - if `U ≤ T`, the free bytes are `[T, E)` and `[S, U)`.
+1. With no own ring (`S = E`) or `2n > E − S`, use only the spare rule below.
+   Even an empty own ring cannot accept such a request. Equality at half is eligible.
+2. If cached `U` is zero, initialize it from `L`. When `T + n ≤ E`, start at
+   `T` provided `U ≤ T` or `T + n < U`. Otherwise the only candidate is `S`,
+   and only when the tail is too short and `S + n < U ≤ T`. Ending at `E` is
+   allowed unless that is also `U`. Never end exactly at `U`.
+3. If blocked, refresh from `L` and retry. On success atomically publish the new
+   top and latest consumed position, preserving every other field. On a lost
+   reservation start placement over with a fresh record.
+4. If still blocked, the original tries the spare. A successful atomic claim
+   advances next by `n` without wrapping, ending at most at the spare end.
+   Data starts at the former next address. Use the spare offset plus the
+   displacement from its start. Do not change the own record. For local memory
+   only, read back a word after data publication. If the spare cannot fit the
+   request, the original increments its refused-byte counter once. The native
+   path leaves this counter untouched. No reader is known.
+5. A spare miss with no eligible own ring completes without a draw, data or label.
+   Use the ordinary empty hole. Otherwise the original retains its worker and
+   polls its own label with no deadline. The native path retains its private
+   result and retries placement until successful, host stop or the native safety
+   stop below.
 
-   The allocation must end strictly before `U` when it is placed below `U` (open question 4).
-3. If the candidate is not free, refresh `U` from the 4-byte value at `L` and try again. A
-   refresh writes the new `U` to `+0x18` when the record is updated.
-4. On success, `T` becomes `X + n` and the record is written back. All other fields are unchanged.
-5. If the candidate is still not free after one refresh, the native path refuses the invocation
-   (admission check 10) without touching the record. Waiting is not specified; the original's
-   behaviour in this case was not observed.
+**Native policy.** Inspect the spare once per blocked job and report sizes at
+the first blockage. Warn and count any configured spare. For an eligible request
+keep waiting on its own ring even if this assumption fails. For an ineligible
+request claim usable spare space atomically, retrying a lost reservation. Never
+wait for consumer progress on the spare. Report ongoing waits after two seconds
+and every ten seconds thereafter. Preserve prompt cancellation and ordinary
+refusal semantics before publication. The payload interface has no guest
+cancellation result. No refusal is possible after committing a placement.
 
-The record line is shared with the original job running on the same virtual SPU in other
-invocations. Native and original invocations must therefore follow exactly this protocol, so that
-either can run next.
+**Native safety stop.** In unlimited mode only, end the engine if a full
+own ring has shown the same fresh label address and consumed position for
+30 active seconds. Any observed change starts a new interval even if placement
+still fails. Contention alone is not evidence of a stationary consumer.
+Credit at most one second per worker probe interval. Require the graphics loop
+to keep polling and exclude known loading periods. Keep the warning cadence
+on elapsed time. Host cancellation takes precedence. Exactly one worker reports
+the stall and ends the process before publication, without switching producers.
+
+For comparisons, `MAG_NATIVE_EDGEGEOM_RING_WAIT` accepts a time limit covering
+the entire wait. Zero and SPU lockstep use one blocked refresh without sleeping.
+In these comparison modes 64 reservation losses still constitute a separate
+refusal. Default retries have no such limit. For diagnosis compare fresh samples
+of the same label. The record, view and hole addresses aid correlation but do
+not identify the pass.
 
 ### 7. Output data
 
-At `X`, written in this order:
+For a successful placement only, at `X`, written in this order:
 
 1. `K'` surviving indices as big-endian `u16`, then padding to `bi` bytes. The padding values are
    unspecified.
@@ -492,7 +535,7 @@ The invocation writes the whole hole. The *logical* method list, in order:
 
 1. `0x1710 ← 0`, then `0x1714 ← 0` three times. These are always present, also when nothing is
    drawn.
-2. If `K' > 0`:
+2. If `K' > 0` and placement succeeded:
    1. When vertices were produced: for each output-layout declaration in table order, set the
       attribute slot's array format (`0x1740 + 4·slot ← stride·256 + count·16 + format`), then
       the array offset (`0x1680 + 4·slot ← RSX offset of (X + bi + declaration offset)`, with
@@ -510,6 +553,10 @@ The invocation writes the whole hole. The *logical* method list, in order:
       `0xB0000000` in every recording), then `0x1D74 ← X + n` (the new top). The RSX writes the
       new top to the label once it has passed this point. That is the `U` a later allocation
       reads.
+
+For a spare placement, set vertex offset bit 31 and the low bit of the index
+format to the spare location. Leave out both label commands and zero the
+remaining space. An empty draw has only the four opening commands and padding.
 
 **Packing rule.** No packet may cross a 128-byte line of guest memory. At each packet, let `r` be
 the number of whole words left in the current line, minus one for the header.
@@ -570,7 +617,9 @@ descriptor or the input streams *(observed)*.
   non-finite input lane: refused before any effect.
 - Hole size 0, hole address 0 or misaligned, or content that does not fit: refused.
 - `Vout` above 65,536 (indices must fit in 16 bits): refused.
-- Ring allocation not satisfiable after one refresh: refused before any effect.
+- A host stop, comparison timeout or comparison reservation limit causes a
+  refusal before any effect. An oversized request without spare space completes
+  with an empty hole.
 - Unknown mode word, flavour, group or configuration byte: refused.
 - Group 6, and the stream set with a tangent (configuration byte 0 `0x84`) with any group but 4:
   refused. The original stops on both. The retail 2.12 build draws group 6 by a rule that is not
@@ -623,14 +672,16 @@ That reduces its own error, but it does not remove the original's, so the tolera
   borderline triangle choices can differ, and those triangles cover no sample. For produced kinds,
   Main and Depth must take their positions from the same producer. Admission must therefore be a
   pure function of the invocation's inputs (checks 1–9), and enabling the native path must be a
-  per-run setting, never toggled within a frame. Under these conditions only a ring-allocation
-  refusal can mix producers. When that happens, the next invocation on that SPU may instead run
-  the original. Implementations should avoid it by making native admission take the same
-  allocation decision the original would.
+  per-run setting, never toggled within a frame. Even for equal inputs a ring-allocation
+  refusal can mix producers between passes. In the Linux retail 2.12 comparison,
+  forcing alternate drawable group-3 wind jobs onto the original path made leaves
+  flash cyan in 98.6% of filmed pictures. Waiting for transient pressure reduced
+  27 flashes to zero in matched 5.4-minute samples, with some refusals remaining.
+  That experiment used the earlier 8 ms / 128-retry policy. See the
+  [measurements and limits](../../native-edgegeom.md#waiting-for-ring-space).
 - **Wind parity.** With the game's wind values, produced positions match the original to within
   the stated tolerance. A frame that mixes producers for one partition therefore differs only by
-  rounding, not by a visible sway difference. Depth EQUAL ties at that level are already
-  tolerated between hosts.
+  rounding. Even a subpixel difference can break a depth EQUAL test.
 - **Caches.** Any cache of decoded or produced vertices must key on source bytes, codec
   parameters and every userdata and view input it reads, never on output values.
 
@@ -1027,9 +1078,10 @@ and 3.07 on the right, and between 0.5 and 1.0 on the left, as the formula predi
    An implementation should locate buffer 1 with *get buffer*, as specified, and never by
    scanning local store. A recording's local store also holds input lists left behind by earlier
    jobs, and a scan can pick one of those up.
-4. **Ring boundary cases.** Whether an allocation may end exactly at `U`, and what the job does
-   when a refreshed `U` still leaves no room (wait or omit the draw), were not observed. The
-   native path refuses the second case.
+4. **Ring boundary cases (resolved, section 6).** Equality at the consumed
+   position is forbidden. The original waits indefinitely for an eligible request
+   when the spare is full. A larger one omits the draw in that case. Continued absence of spare
+   storage after setup remains an inference pending runtime measurements.
 5. **Depth pass.** Depth children were not recorded. Their descriptor format is the same, but
    their kinds and frequencies are not measured.
 6. **Userdata bytes without a verified meaning** (`+0x00..+0x1F`, `+0x58..+0x5F`, `+0xA6`,

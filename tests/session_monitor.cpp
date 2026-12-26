@@ -907,6 +907,7 @@ static void match_context() {
     m.set_default_phase(MAG_SESSION_PHASE_MENU);
     uint64_t t = 1;
     m.frame(t);
+    CHECK(m.loading(t));  // boot
     uint64_t written = 0;  // the summary writer's snapshots, every 10 s
     auto after = [&](uint64_t duration_ms) {
         t += duration_ms * ms;
@@ -920,13 +921,16 @@ static void match_context() {
     CHECK(!s.files_seen && s.maps.empty());
     MatchView view = m.match_view(t);
     CHECK(!view.on_foot && view.match == 0 && view.archive.empty() && view.level_open_s < 0 && view.on_foot_s < 0 && !view.level_loads);
+    CHECK(!m.loading(t));
     // A map load: its archive opened many times over 40 s, with sub-second stutter, all loading.
     for (int i = 0; i < 20; ++i) {
         m.file_opened(canal, t);
         after(i % 5 == 0 ? 700 : 16);
         steady(t / ms + 2000);
     }
+    CHECK(m.loading(t + 60000 * ms));  // still waiting for the first on-foot signal
     m.set_phase(MAG_SESSION_PHASE_MATCH, t);
+    CHECK(!m.loading(t));
     steady(200000);
     after(300);  // a hitch on foot, on the map
     // The match a level check sees, and what it records (src/v212_level_check.h).
@@ -944,6 +948,7 @@ static void match_context() {
     CHECK(summary_json(m.snapshot(t)).find("\"archive\": \"a__b_\", \"ready_s\": ") != std::string::npos);
     steady(260000);
     m.match_ended(t);
+    CHECK(m.loading(t) && !m.loading(t + 16000 * ms));
     steady(270000);
     m.file_opened(kennicott, t);  // the next match, on another map
     view = m.match_view(t);

@@ -178,9 +178,9 @@ static void show_sign_in_notice(const fs::path& ticket,const fs::path& logs,bool
  ticket_refill.reset();
  std::string text;if(mag::portal::take_sign_in_notice(ticket,text))show_notice("MAG account","sign-in-notice.txt",text,logs,interactive);
 }
-// A problem the game found with its own files while it ran (src/player_sign_in_refusal.h), once.
-static void show_game_notice(const fs::path& ticket,const fs::path& logs,bool interactive) {
- std::string text;if(mag::portal::take_game_notice(ticket,text))show_notice("MAG game files","game-notice.txt",text,logs,interactive);
+// A fatal SPU exit (86) can leave a graphics notice through the same channel.
+static void show_game_notice(const fs::path& ticket,const fs::path& logs,bool interactive,long long code) {
+ std::string text;if(mag::portal::take_game_notice(ticket,text))show_notice(code==86?"MAG stopped":"MAG game files","game-notice.txt",text,logs,interactive);
 }
 // MAG --link: an account link through the portal's device-code page; the token is stored owner-only.
 static int link_account(const fs::path& link_file,const std::string& portal,const fs::path& settings) {
@@ -472,7 +472,7 @@ int main(int argc,char** argv) {
  social.reset();
 #endif
  show_sign_in_notice(ticket,logs,interactive);
- show_game_notice(ticket,logs,interactive);
+ show_game_notice(ticket,logs,interactive,report.engine_exit);
  end_report();return int(report.engine_exit);
  }catch(const std::exception& e){if(reporting&&report.launch_error.empty())report.launch_error=e.what();end_report();std::string msg="MAG could not start: "+std::string(e.what())+"\n";std::cerr<<msg;if(!root.empty()&&!verifying){int fd=open((root/"launch-error.log").c_str(),O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW,0600);if(fd>=0){write(fd,msg.data(),msg.size());close(fd);}}
   if(dialogs){ticket_refill.reset();msg.pop_back();show_dialog(msg);}return 1;}
