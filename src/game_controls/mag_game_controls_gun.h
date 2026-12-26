@@ -108,4 +108,56 @@ struct Target {
         return {yaw.move(gun.yaw, right, now, true), pitch.move(gun.pitch, up, now, false)};
     }
 };
+
+// A zero reading just after a push can mean the sample is one tick behind.
+// In that case one push is still missing from each measured pose. Estimate
+// only that step, never integrating a prediction into the next measurement.
+struct AxisFeedback {
+    bool missed{}, delayed{};
+
+    void observe(const MagGunAxis& axis, double stick, Target::Axis& target) {
+        const bool idle = !axis.push && !axis.speed;
+        if (idle) {
+            if (stick && missed) target = {};
+            delayed = stick && !missed;
+        }
+        missed = idle && stick;
+    }
+
+    void predict(MagGunAxis& axis, double input, double dt) const {
+        if (!delayed) return;
+        const double p = std::abs(input);
+        const double base = 0.01 * axis.skill;
+        const double scaled = (p - 0.01) / 0.99;
+        const double ceiling = base * p + (axis.top - base) * scaled * scaled;
+        const double start = input * axis.push > 0 ? std::abs(axis.speed) : 0.01;
+        axis.speed = p ? std::min(ceiling, start + axis.ramp * p * dt) : 0;
+        axis.push = input;
+        const double distance = axis.speed * dt;
+        if (distance < MinStep) return;
+        const double step = reachable(axis, std::copysign(distance, input));
+        axis.world += step;
+        axis.relative += step;
+    }
+};
+
+struct PitchDirection {
+    std::optional<bool> observed;
+    bool contradicted{};
+
+    bool check(const MagGun& gun, double stick) {
+        // Positive stick is up, positive gun input is down unless inverted.
+        const double push = gun.pitch.push;
+        const bool inverted = stick * push > 0;
+        const bool mismatch = std::abs(stick) >= 0.05 && std::abs(push) >= 0.05 &&
+                              inverted != observed.value_or(gun.inverted);
+        if (mismatch && contradicted) {
+            observed = inverted;
+            contradicted = false;
+            return true;
+        }
+        contradicted = mismatch;
+        return false;
+    }
+};
 }  // namespace mag_gun

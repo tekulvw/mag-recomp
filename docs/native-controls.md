@@ -1243,9 +1243,12 @@ the controller's construction state, both class identities and the exact handler
 following the gun pointer. Check alignment, gun class, controller back-reference and a nonzero
 vehicle handle. Require initialized inversion settings, finite readings, plausible angles and
 limits, the known response curve, top speeds in [0.05, 10] rad/s and accelerations in [0.5, 100]
-rad/s². On any failure discard the target, use the ordinary speed stick for that poll and report
-the fallback once per session. A new gun, dismount, menu, capture reset or controller takeover
-also clears the old turn.
+rad/s². If only the settings or measurements fail, hold the last push for one poll and
+save that poll's mouse displacement for recovery. Require the same validated gun pointer,
+vehicle handle and player movement state. A second failure or an unverified identity discards
+the target and uses the ordinary speed stick. Report fallback once per session. A new gun,
+dismount, menu hold, skipped gun poll, capture reset or controller takeover clears the old turn
+and its feedback history. Repeated updates of the same gun in one poll spend no extra counts.
 
 - Start the target at the gun's world direction. Add each signed mouse displacement once, even
   on entry. A count back undoes one count. Take the short way around the yaw seam. Use relative
@@ -1253,7 +1256,11 @@ also clears the old turn.
   permits free rotation. Store the reachable target, dropping travel past a stop or more than
   a quarter second ahead at that axis's top speed. After 250 ms without movement on that axis,
   centre the stick and release its target. An input sample with counts still moves the target
-  after a hitch. If a requested turn produces neither input nor speed, drop its outstanding lead.
+  after a hitch. Drop the outstanding lead on an axis after two consecutive pushes produce
+  neither input nor speed. The first such reading may mean the measurements arrive one poll
+  late. In that case estimate the turn still in flight from the previous push, the speed ceiling
+  and the acceleration limit. Steer from that predicted pose until the axis comes to rest.
+  Keep the target in world space and use each fresh reading as the basis of the estimate.
 - Recompute the stick from the measured error every poll. The adapter eases the approach over
   a 32 ms time scale to bridge gaps between whole mouse counts. Near the cutoff it asks for
   enough speed to finish the remaining turn while slowing down. The gun itself limits speed
@@ -1264,7 +1271,10 @@ also clears the old turn.
 - A turn below 0.0001 rad in one tick can disappear. Ask for a large enough step to register,
   finish in one step when splitting would leave too little, and centre inside that tolerance.
   Finer mouse travel still accumulates in the target. Compute both axes independently and
-  compensate for game-side pitch inversion at the stick output.
+  compensate for game-side pitch inversion at the stick output. Start with the settings flag.
+  Compare clear vertical stick pushes with the gun's signed pitch input, matching the delay.
+  Equal signs mean inverted, opposite signs mean normal. Require two consecutive contradictions
+  before changing direction and report a correction once per session.
 
 The reader for retail 2.12 rejects motion-controller input and learns each axis's skill multiplier
 from moving samples, forgetting it when the gun changes. Only the synthetic tests use that
@@ -1740,8 +1750,10 @@ Automatic rule (7.6, `tests/assist_policy_rules.h`) runs against both policy imp
 turns on the 2.12 rule `SeatChangeOnStance` (2.3) in that table, so both settings of the rule are
 checked. The weapon seat scenarios use each build's own table (7.5). Synthetic sample times
 drive the v1.0 stick tuples through a simulated gun whose next angles and speeds feed back on
-the following poll. Both builds exercise the checked reader and pure steering. The 2.12
-adapter also checks lifted pushes at 0.1 s intervals. The round results scenario runs with
+the following poll or one poll later. Tests also interrupt a sweep with missing feedback,
+contradict the inversion flag and vary the number of handler updates per poll. Both builds
+exercise the checked reader and pure steering. The 2.12 adapter also checks lifted pushes at
+0.1 s intervals. The round results scenario runs with
 `MAG_GAME_CONTROLS_TEST_ROUND_RESULTS`, which gives the table a state machine at synthetic addresses
 (5.4), and without it, where the same words must change nothing.
 

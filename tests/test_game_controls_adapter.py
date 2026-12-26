@@ -250,6 +250,20 @@ class GameControlsAdapterTests(unittest.TestCase):
         self.assertEqual(result.stderr.count('mounted gun unavailable'), 1)
         self.assertNotIn('trace seat look', result.stderr)
 
+    def test_v1_gun_bridges_one_bad_read_only_on_the_same_seat(self):
+        self.run_scenario('gun-gap')
+
+    def test_v1_gun_checks_pitch_direction_and_warns_once(self):
+        result = subprocess.run([str(self.binary), 'gun-invert'], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr.count('mounted gun pitch inversion'), 1)
+
+    def test_v1_gun_handles_one_or_two_poll_feedback(self):
+        self.run_scenario('gun-delay')
+
+    def test_v1_gun_repeated_skipped_and_menu_polls(self):
+        self.run_scenario('gun-polls')
+
     def test_v1_gun_angles_and_stopping_time(self):
         self.run_scenario('gun-angles')
 

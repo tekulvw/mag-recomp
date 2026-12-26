@@ -391,7 +391,8 @@ std::optional<MagGuestOwner> MagGameControlsGuest::owner_of_actor(uint32_t actor
     return owner;
 }
 
-std::optional<MagGun> MagGameControlsGuest::gun(uint32_t handler, MagGunSkills& skills) const {
+std::optional<MagGun> MagGameControlsGuest::gun(uint32_t handler, MagGunSkills& skills, MagGunIdentity* identity) const {
+    if (identity) *identity = {};
     const auto previous = std::exchange(skills, MagGunSkills{});
     auto r = reads();
     if (handler != GunHandler || !equals(r.u32(GunControllerState), 2u) ||
@@ -400,9 +401,10 @@ std::optional<MagGun> MagGameControlsGuest::gun(uint32_t handler, MagGunSkills& 
     const auto pointer = r.u32(GunPointer);
     if (!pointer || !mag_guest_pointer_like(*pointer)) return {};
     const uint64_t g = *pointer;
-    if (!equals(r.u32(g), GunVtable) || !equals(r.u32(g + GunOwner), GunController) ||
-        !r.u16(g + GunVehicle).value_or(0))
-        return {};
+    if (!equals(r.u32(g), GunVtable) || !equals(r.u32(g + GunOwner), GunController)) return {};
+    const auto vehicle = r.u16(g + GunVehicle).value_or(0);
+    if (!vehicle) return {};
+    if (identity) *identity = {*pointer, vehicle};
     if constexpr (GunMotionController != 0)
         if (!equals(r.u32(GunMotionController), 0xFFFFFFFFu)) return {};
     if (!equals(r.u32(GunInvertState), 2u)) return {};

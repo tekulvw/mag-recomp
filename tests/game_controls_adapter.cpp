@@ -2984,12 +2984,16 @@ struct GunnerSeat {
     }
     // One poll as the game runs it: the seat handlers first (each consumes the look channels), then
     // the player's; the actor update prepares mouse look where the state allows it.
-    Read poll(uint64_t elapsed_ns = 100'000'000) {
+    Read poll(uint64_t elapsed_ns = 100'000'000, bool repeat = false, bool menu = false) {
         test_poll_ns += elapsed_ns;
         Read out{};
-        h.m.put32(Pad + 0x80, 0);
+        h.m.put32(Pad + 0x80, menu ? Look : 0);
         h.begin_tick();
         if (turret_on) {
+            if (repeat) {
+                h.enter_handler(turret.handler);
+                h.fire(Hook::HandlerExit);
+            }
             h.enter_handler(turret.handler);
             h.recognize_record(turret.fire, turret.handler);
             h.recognize_record(turret.rockets, turret.handler);
@@ -3245,6 +3249,8 @@ void gun_handoff() {
     stopped("a new gun at the same handler inherited the old turn");
     g.h.m.putf(guns::Object + 0x1000 + mag_guest::GunYaw.push, 0);
     start();
+    const auto pending = g.poll(20'000'000);
+    require(pending.turret_right && pending.turret_up, "one late update disabled the gun");
     stopped("disabled gun kept pushing");
     guns::install(g.h.m);
     start();
@@ -4220,7 +4226,8 @@ int main(int argc, char** argv) {
         {"vehicle-driver", vehicle_driver}, {"seat-context", seat_context}, {"gunner-seat", gunner_seat},
         {"gunner-seat-trace", gunner_seat_trace},
         {"gun-reader", guns::reader}, {"gun-steering", guns::steering}, {"gun-fallback", guns::fallback},
-        {"gun-angles", guns::angles}, {"gun-handoff", gun_handoff},
+        {"gun-gap", guns::gap}, {"gun-invert", guns::inversion}, {"gun-delay", guns::delay},
+        {"gun-polls", guns::polls}, {"gun-angles", guns::angles}, {"gun-handoff", gun_handoff},
         {"weapon-seat-travel", weapon_seat_travel},
         {"weapon-seat-capture-reset", weapon_seat_capture_reset},
         {"pause-menu", pause_menu_contexts}, {"pause-menu-controls", pause_menu_other_controls},

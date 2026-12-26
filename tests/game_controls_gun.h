@@ -142,6 +142,7 @@ void fallback() {
     for (auto address : {GunPointer, Object + GunPitch.ramp, Object + GunYaw.top, GunInvertState}) {
         const auto saved = g.h.m.get32(address);
         g.h.m.put32(address, 0);
+        if (address != GunPointer) g.poll(20'000'000);  // Exhaust the same-gun grace poll.
         mag_controls_push_relative_mouse(6, -3);
         auto read = g.poll(20'000'000);
         require(std::abs(read.turret_right - 0.1) < 1e-6 && std::abs(read.turret_up - 0.05) < 1e-6 &&
@@ -185,6 +186,142 @@ struct Axis {
         travel += step;
     }
 };
+
+constexpr uint64_t Tick = 20'000'000;
+
+void mount_gun(GunnerSeat& g) {
+    equip(g);
+    require(g.h.idle_tick() == Attached, "gun setup failed");
+    mag_controls_set_window_capture(true, true);
+    g.mount(true, true, "gun mount failed");
+}
+
+void polls() {
+    GunnerSeat g;
+    mount_gun(g);
+    auto& m = g.h.m;
+    m.putf(Object + GunYaw.push, -1);
+    const auto start = [&] {
+        mag_controls_push_relative_mouse(100, 0);
+        require(g.poll(Tick).turret_right == 1, "flick missing");
+    };
+    start();
+    require(g.poll(Tick, true).turret_right == 1, "second handler update lost the target");
+    test_poll_ns += Tick;
+    m.put32(Pad + 0x80, 0);
+    g.h.idle_tick();  // Gun remains registered but its handler never runs.
+    require(!g.poll(Tick).turret_right, "skipped poll retained the target");
+    start();
+    g.poll(Tick, false, true);  // Look already consumed before either seat handler.
+    require(!g.poll(Tick).turret_right, "menu hold retained the target before lock release");
+
+    // A missing reading breaks the streak needed to declare the gun disabled.
+    m.putf(Object + GunYaw.push, 0);
+    start();
+    require(g.poll(Tick).turret_right, "disabled on first zero");
+    m.put32(GunInvertState, 0);
+    require(g.poll(Tick).turret_right, "gap lost pending push");
+    m.put32(GunInvertState, 2);
+    require(g.poll(Tick).turret_right, "nonconsecutive zeros disabled the gun");
+    require(!g.poll(Tick).turret_right, "two consecutive zeros ignored");
+}
+
+void gap() {
+    GunnerSeat g;
+    mount_gun(g);
+    auto& m = g.h.m;
+    Axis yaw{1, 5, 0, 0}, pitch{0.6, 5, 0, 0};
+    float last = 0;
+    for (int i = 0; i < 50; ++i) {
+        yaw.write(m, GunYaw);
+        pitch.write(m, GunPitch);
+        if (i == 25) m.bytes.erase(Object + GunYaw.world);
+        if (i < 35) mag_controls_push_relative_mouse(8, i == 25 ? -12 : 0);
+        auto r = g.poll(Tick, i == 25);
+        if (i == 25) require(r.turret_right == last && !r.turret_up, "bad sample changed the stick");
+        last = r.turret_right;
+        yaw.advance(r.turret_left - r.turret_right, 0.02);
+        pitch.advance(r.turret_down - r.turret_up, 0.02);
+        if (i >= 24 && i < 35) require(std::abs(yaw.speed - 0.4) < 0.01, "sweep jerked across missing sample");
+    }
+    require(std::abs(yaw.travel + 0.28) < 0.000101 && std::abs(pitch.travel + 0.012) < 0.000101,
+            "motion during unreadable poll was lost or counted twice");
+
+    enum Change { None, Cleared, OtherGun, OtherVehicle, OtherState };
+    for (auto change : {None, Cleared, OtherGun, OtherVehicle, OtherState}) {
+        install(m);
+        mag_controls_push_relative_mouse(100, 0);
+        require(g.poll(Tick).turret_right == 1, "missing pre-gap turn");
+        if (change == Cleared) m.put32(GunPointer, 0);
+        if (change == OtherGun) install(m, Object + 0x1000);
+        if (change == OtherVehicle) m.put8(Object + GunVehicle + 1, 8);
+        if (change == OtherState) m.put8(State + StateId, 15);
+        m.put32(GunInvertState, 0);
+        mag_controls_push_relative_mouse(6, 0);
+        auto r = g.poll(Tick);
+        if (change == None) {
+            require(r.turret_right == 1, "same gun lost first missing poll");
+            mag_controls_push_relative_mouse(6, 0);
+            r = g.poll(Tick);
+        }
+        require(std::abs(r.turret_right - 0.1) < 1e-6, "held past grace or across gun identity change");
+        install(m);
+        seat_state(m);
+        require(!g.poll(Tick).turret_right, "fallback replayed stale counts");
+    }
+}
+
+void inversion() {
+    GunnerSeat g;
+    mount_gun(g);
+    for (bool actual : {false, true})
+        for (bool late : {false, true}) {
+            Axis pitch{0.6, 5, 0, 0};
+            auto& m = g.h.m;
+            pitch.write(m, GunPitch);
+            m.put8(GunInvert, !actual);
+            mag_controls_set_window_capture(true, false);
+            mag_controls_set_window_capture(true, true);
+            for (int n = 0; n < 45; ++n) {
+                if (n == 10) m.putf(Object + GunPitch.push, -m.getf(Object + GunPitch.push));
+                if (n < 30) mag_controls_push_relative_mouse(0, -4);
+                auto r = g.poll(Tick);
+                const double stick = r.turret_up - r.turret_down;
+                if (n >= 3 && n < 30) require(actual ? stick < 0 : stick > 0, "pitch sign failed to converge or flapped");
+                if (late) pitch.write(m, GunPitch);
+                pitch.advance(actual ? stick : -stick, 0.02);
+                if (!late) pitch.write(m, GunPitch);
+            }
+            require(std::abs(pitch.travel + 0.12) < 0.000101, "wrong flag ran away from the pitch target");
+        }
+}
+
+void delay() {
+    GunnerSeat g;
+    mount_gun(g);
+    // Publish before advancing for a two-poll delay, after advancing for one.
+    for (int hz : {20, 30, 60, 100, 144})
+        for (bool late : {false, true})
+            for (int counts : {5, 20, 50, 80, 100}) {
+                Axis yaw{1, 5, 0, 0};
+                yaw.write(g.h.m, GunYaw);
+                g.poll(300'000'000);
+                mag_controls_push_relative_mouse(counts, 0);
+                const double goal = counts * 0.001;
+                double peak = 0;
+                for (int n = 0; n < hz / 2; ++n) {
+                    auto r = g.poll(1'000'000'000 / hz);
+                    if (late) yaw.write(g.h.m, GunYaw);
+                    yaw.advance(r.turret_left - r.turret_right, 1.0 / hz);
+                    if (!late) yaw.write(g.h.m, GunYaw);
+                    peak = std::max(peak, -yaw.travel);
+                }
+                std::cout.precision(10);
+                std::cout << hz << " " << late << " " << goal << " " << -yaw.travel << " " << peak << "\n";
+                require(peak <= goal * 1.05 + 0.000101, "delayed flick overshot");
+                require(std::abs(-yaw.travel - goal) <= 0.000101, "delayed flick lost travel");
+            }
+}
 
 void steering() {
     Axis ref{1, 5, 0, 0};

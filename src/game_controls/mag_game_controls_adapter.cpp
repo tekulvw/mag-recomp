@@ -314,11 +314,49 @@ struct MagGameControlsAdapter::State {
     WeaponAxis weapon_x, weapon_y;
     float weapon_threshold{};
     // Retail v1.0. A target belongs to one gun across consecutive mouse-owned updates.
-    MagGunSkills gun_skills;
-    mag_gun::Target gun_target;
-    mag_gun::Stick gun_stick;
-    uint64_t gun_poll{};
-    bool gun_fallback_logged{};
+    struct GunAim {
+        MagGunIdentity identity;
+        uint32_t state{};
+        uint8_t state_id{};
+        uint64_t poll{}, gap_ns{};
+        MouseLookDelta pending{};
+        mag_gun::Target target;
+        mag_gun::Stick stick;
+        mag_gun::AxisFeedback yaw, pitch;
+        mag_gun::PitchDirection direction;
+        double older_y{}, interval{};
+
+        // Hold for just one missing sample. Neither a disabled axis nor a pitch
+        // contradiction can be confirmed by readings on opposite sides of a gap.
+        void hold(MouseLookDelta motion, uint64_t now, double dt) {
+            gap_ns = now;
+            pending = motion;
+            older_y = stick.y;
+            interval = dt;
+            yaw.missed = pitch.missed = direction.contradicted = false;
+            if (!motion.yaw && target.yaw.time_left(now) <= 0) stick.x = 0;
+            if (!motion.pitch && target.pitch.time_left(now) <= 0) stick.y = 0;
+        }
+
+        bool update(MagGun gun, MouseLookDelta motion, uint64_t now, double dt) {
+            yaw.observe(gun.yaw, stick.x, target.yaw);
+            pitch.observe(gun.pitch, stick.y, target.pitch);
+            const bool corrected = direction.check(gun, pitch.delayed ? older_y : stick.y);
+            gun.inverted = direction.observed.value_or(gun.inverted);
+            yaw.predict(gun.yaw, -stick.x, interval);
+            pitch.predict(gun.pitch, gun.inverted ? stick.y : -stick.y, interval);
+            older_y = stick.y;
+            interval = dt;
+            if (gap_ns) {
+                target.move(gun, pending.yaw, pending.pitch, gap_ns);
+                gap_ns = 0;
+            }
+            const auto wanted = target.move(gun, motion.yaw, motion.pitch, now);
+            stick = mag_gun::steer(gun, wanted, dt, target.time_left(now));
+            return corrected;
+        }
+    } aim;
+    bool gun_fallback_logged{}, gun_inversion_logged{};
     double gun_interval{};
     uint64_t seal_ns{}, previous_seal_ns{};
     std::optional<InputContext> last_context;
@@ -515,10 +553,7 @@ struct MagGameControlsAdapter::State {
     void reset_weapon_stick() {
         weapon_x = weapon_y = WeaponAxis{};
         weapon_threshold = 0;
-        gun_skills = {};
-        gun_target = {};
-        gun_stick = {};
-        gun_poll = 0;
+        aim = {};
     }
 
     // 6.2.
@@ -1098,9 +1133,19 @@ struct MagGameControlsAdapter::State {
     }
     // Only the weapon handler itself can establish that this poll belongs to the local gun.
     void update_gun_stick(uint32_t handler) {
-        const auto previous = gun_skills.pointer;
-        const auto gun = guest.gun(handler, gun_skills);
+        MagGunIdentity identity;
+        MagGunSkills skills;
+        const auto gun = guest.gun(handler, skills, &identity);
+        const bool same = identity.pointer && identity == aim.identity &&
+                          owner->state == aim.state && owner->state_id == aim.state_id;
+        if (same && aim.poll == poll_number) return;
+        if (!same || aim.poll + 1 != poll_number) aim = {};
         if (!gun) {
+            if (aim.poll && !aim.gap_ns) {
+                aim.poll = poll_number;
+                aim.hold(stick_motion, seal_ns, gun_interval);
+                return;
+            }
             reset_weapon_stick();
             if (!gun_fallback_logged) {
                 gun_fallback_logged = true;
@@ -1108,19 +1153,16 @@ struct MagGameControlsAdapter::State {
             }
             return;
         }
-        if (gun_poll == poll_number && previous == gun->pointer) return;
-        if (previous != gun->pointer || gun_poll + 1 != poll_number) {
-            gun_target = {};
-        } else {
-            // A disabled gun may have ignored the previous push altogether. Don't
-            // accumulate a turn for it to execute when steering becomes available.
-            if (gun_stick.x && !gun->yaw.push && !gun->yaw.speed) gun_target.yaw = {};
-            if (gun_stick.y && !gun->pitch.push && !gun->pitch.speed) gun_target.pitch = {};
-        }
-        gun_poll = poll_number;
-        const auto wanted = gun_target.move(*gun, stick_motion.yaw, stick_motion.pitch, seal_ns);
-        gun_stick = mag_gun::steer(*gun, wanted, gun_interval, gun_target.time_left(seal_ns));
         if (look_trace.on) look_trace.gun = gun;
+        aim.identity = identity;
+        aim.state = owner->state;
+        aim.state_id = owner->state_id;
+        aim.poll = poll_number;
+        const bool corrected = aim.update(*gun, stick_motion, seal_ns, gun_interval);
+        if (corrected && !gun_inversion_logged) {
+            gun_inversion_logged = true;
+            std::fprintf(stderr, "[game-controls] mounted gun pitch inversion disagrees with feedback, using observed sign\n");
+        }
     }
     // Inspect the final control tuples, including blocks and controller input. At this
     // point the gun angles are still the feedback from the preceding tick.
@@ -1198,8 +1240,8 @@ struct MagGameControlsAdapter::State {
     double seat_stick_value(uint32_t handler, uint32_t look, const Tuning& tune) {
         if (!weapon_handlers.count(handler)) return stick_value(look, stick_x, stick_y);
         if constexpr (SteerWeaponSeat) {
-            if (handler != GunHandler || gun_poll != poll_number) return stick_value(look, stick_x, stick_y);
-            return stick_value(look, gun_stick.x, gun_stick.y);
+            if (handler != GunHandler || aim.poll != poll_number) return stick_value(look, stick_x, stick_y);
+            return stick_value(look, aim.stick.x, aim.stick.y);
         }
         const double value = stick_value(look, weapon_x.deflection, weapon_y.deflection);
         weapon_threshold = tune.threshold;

@@ -62,6 +62,12 @@ struct MagGuestOwner {
 // Same actor, handle, controller, logic and handler; the movement state may differ.
 bool mag_guest_same_owner(const MagGuestOwner&, const MagGuestOwner&);
 
+struct MagGunIdentity {
+    uint32_t pointer{};
+    uint16_t vehicle{};
+    friend bool operator==(const MagGunIdentity&, const MagGunIdentity&) = default;
+};
+
 // Retail 2.12's speed multipliers can only be measured while that axis is moving.
 struct MagGunSkills {
     uint32_t pointer{};
@@ -99,7 +105,8 @@ public:
     // The owner whose controller belongs to `actor`, when that resolves back to `actor`.
     std::optional<MagGuestOwner> owner_of_actor(uint32_t actor) const;
     // 7.5: a fresh sample for the handler being updated. A failed read clears both multipliers.
-    std::optional<MagGun> gun(uint32_t handler, MagGunSkills& skills) const;
+    // Report a verified identity even if the subsequent settings or axis reads fail.
+    std::optional<MagGun> gun(uint32_t handler, MagGunSkills& skills, MagGunIdentity* identity = nullptr) const;
     // 5.2: mapped watched controls, in list order.
     std::optional<std::vector<MagGuestControl>> watched_controls(uint32_t handler) const;
     // 2.2: nodes naming the handler in the registered handler list.
