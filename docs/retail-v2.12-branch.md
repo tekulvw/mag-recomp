@@ -14,7 +14,7 @@ base and the official update PKG and four PSARCs
 unqualified and are not release targets. The combined main-integration candidate was
 PR429. The following historical foundation describes how the branch was isolated;
 current runtime authority is [the reviewed runtime record](v212-reviewed-runtime.md).
-The reviewed runtime is `de9b8737163540cceed72e2820bd38e964499d20` (SDK PRs 212–233, 236, 238 and 239).
+The reviewed runtime is `4bb72dcf3812d1d5051a922e48f91c44a1fd5ab8` (SDK PRs 212–233, 236, 238 and 239).
 On its disc-protection predecessor `13d8e43` (merged SDK PR212), installer-built Windows tests passed required-ticket protocol1793
 unlinked refusal → normal link with the same installation → native creation/login →
 separate saved-character relogin. All450 original base/additional-package files
@@ -246,7 +246,7 @@ seam below pins the same function.
 
 `byte-idioms`, `inline-machstat` and `lean-calls` are further opt-ins that the default does not
 select (for example `MAG_V212_SPU_LIFT=v1,const-indirect,byte-idioms`), for raw job modules only.
-The `runtime-v212` pin (`de9b8737`) has them (ps3recomp fork #229 for the first two, #230 for
+The `runtime-v212` pin (`4bb72dcf`) has them (ps3recomp fork #229 for the first two, #230 for
 `lean-calls`); a pin before those fails the lift. `inline-machstat` also needs `inline-channels`,
 and `lean-calls` needs `promote-regs`. Without them the pin's lifter gives the same output as
 before: a relift of the default `v1,const-indirect` at `0109e38b` matches the ones at `d0aef7cd`
