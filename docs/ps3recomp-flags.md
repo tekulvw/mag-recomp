@@ -29,7 +29,7 @@ the runtime's new opt-in switches for ones worth an A/B run.
 
 What counts: environment names the runtime owns (`PS3RECOMP_`, `PS3_`, `SPU_`, `SPURS_`, `RSX_`,
 `PPU_`, `GCM_`, `LWMUTEX_`, `USLEEP_`, and `MAG_NATIVE_CONSUMER`, which the runtime reads), and the runtime's CMake cache
-entries and compile definitions. `MAG_*` variables are mag-recomp's own and are not listed. The
+entries and compile definitions. `MAG_*` variables are mag-recomp's own and fall outside the switch inventory. The
 check scans `src/`, `tools/`, `installer/mag_installer/`, `CMakeLists.txt` and `cmake/`; tests
 and CI scripts are out of scope.
 
@@ -47,6 +47,12 @@ and CI scripts are out of scope.
 - **CMake options** set in mag-recomp's CMake files are cache entries: `-DNAME=OFF` on the first
   configure (or in an existing cache) wins. Options the installer recipe passes are arguments:
   drop them from the recipe, or override them with the recipe's `cmake_args`.
+
+The engine-only switch `MAG_GUN_AIM_MARKER=1` opts into the
+[picture marker](picture-marker.md) when Metal or Vulkan registers its backend,
+including on retail 2.12. It defaults to off. No provider is installed by default.
+The marker declines when `PS3RECOMP_RSX_NATIVE_OWNER=1` because native presentation
+requires the original surface handle.
 
 ## Compiled runtime defaults
 

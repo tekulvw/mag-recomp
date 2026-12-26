@@ -4,7 +4,7 @@ Set MAG_TEST_VULKAN_SDK_DIR to a runtime checkout (the pinned one, or newer). Ne
 SDL2 development files (pkg-config), glslang (GLSLANG_INCLUDE/GLSLANG_LIB, default the system
 paths) and a Vulkan device; Mesa's lavapipe (VK_ICD_FILENAMES=.../lvp_icd.json) is enough. It
 builds tests/player_render_scale_vulkan.c against the SDK's own Vulkan backend with the draw
-engine registration renamed to the adapter's, as cmake/MagRenderScale.cmake does, and runs it at
+engine registration renamed to the marker's, as cmake/MagRenderScale.cmake does, and runs it at
 every scale under the Khronos validation layer when that layer is installed. It opens no window
 and never loads or runs a game. A missing device is a failure when opted in.
 """
@@ -53,14 +53,18 @@ class PlayerRenderScaleVulkanTests(unittest.TestCase):
             commands.append([cxx, '-std=c++17', *common, '-DPS3RECOMP_HAVE_SPIRV_TRANSLATION=1',
                              *(['-I' + glslang_include] if glslang_include else []),
                              '-c', str(sdk / 'libs/video/rsx_shader_spirv.cpp'), '-o', str(objects[-1])])
-            # The backend under test, its engine registration renamed to the adapter's.
+            # The backend under test, its engine registration renamed to the marker's.
             objects.append(out / 'fixture.o')
-            commands.append([cc, '-std=gnu17', *common, '-Drsx_draw_engine_set_backend=mag_player_set_render_backend',
+            commands.append([cc, '-std=gnu17', *common, '-Drsx_draw_engine_set_backend=mag_picture_marker_set_backend',
                              '-c', str(ROOT / 'tests/player_render_scale_vulkan.c'), '-o', str(objects[-1])])
             objects.append(out / 'adapter.o')
             commands.append([cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', *common,
-                             '-DMAG_PLAYER_RENDER_SCALE_VULKAN=1',
+                             '-DMAG_PLAYER_RENDER_SCALE_VULKAN=1', '-Drsx_draw_engine_set_backend=marker_capture_backend',
                              '-c', str(ROOT / 'src/player_render_scale.cpp'), '-o', str(objects[-1])])
+            for source in ('src/mag_picture_marker.cpp', 'tests/picture_marker_gpu.cpp'):
+                objects.append(out / (pathlib.Path(source).stem + '.o'))
+                commands.append([cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', *common,
+                                 '-DMAG_PICTURE_MARKER_SCALE=1', '-c', str(ROOT / source), '-o', str(objects[-1])])
             for command in commands:
                 result = subprocess.run(command, capture_output=True, text=True, timeout=600)
                 self.assertEqual(result.returncode, 0, ' '.join(command) + '\n' + result.stderr)
@@ -72,8 +76,14 @@ class PlayerRenderScaleVulkanTests(unittest.TestCase):
                 # A static glslang (Ubuntu's glslang-dev) needs SPIRV-Tools spelled out after it.
                 retry = link[:-2] + ['-lSPIRV', '-lSPIRV-Tools-opt', '-lSPIRV-Tools'] + link[-2:]
                 result = subprocess.run(retry, capture_output=True, text=True, timeout=600)
+            if result.returncode and not glslang_lib and subprocess.run(
+                    ['pkg-config', '--exists', 'spirv', 'glslang']).returncode == 0:
+                # Some distributions split glslang across several static libraries.
+                retry = link[:-2] + pkg_config('--libs', '--static', 'spirv', 'glslang') + link[-2:]
+                result = subprocess.run(retry, capture_output=True, text=True, timeout=600)
             self.assertEqual(result.returncode, 0, result.stderr)
-            env = dict(os.environ)
+            env = dict(os.environ, PS3RECOMP_RSX_PRESENT_THREAD='0', PS3RECOMP_RSX_NATIVE_OWNER='0',
+                       PS3RECOMP_VK_PRESENT_READBACK='0', LP_NUM_THREADS='2')
             layers = pathlib.Path('/usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json')
             if layers.exists() or env.get('VK_LAYER_PATH'):
                 settings = out / 'vk_layer_settings.txt'
@@ -95,6 +105,20 @@ class PlayerRenderScaleVulkanTests(unittest.TestCase):
                     else:
                         self.assertIn(f'GPU render targets at {percent}%', result.stderr)
                         self.assertIn(f'present scale {percent}%: display image', result.stderr)
+
+            # Use the same validation settings for both paths, including
+            # the merged pass and asynchronous staging used on Linux.
+            for batched, merged, thread in [('0', '0', '0'), ('1', '0', '0'), ('1', '1', '1')]:
+                env.update(PS3RECOMP_VK_BATCHED_ENGINE=batched, PS3RECOMP_VK_MERGE_PASSES=merged,
+                           PS3RECOMP_RSX_PRESENT_THREAD=thread)
+                for percent in ('100', '150', '200', '300'):
+                    with self.subTest(marker=percent, batched=batched, merged=merged, thread=thread):
+                        result = subprocess.run([str(binary), percent, 'marker'], capture_output=True, text=True,
+                                                timeout=600, env=env)
+                        text = result.stdout + result.stderr
+                        self.assertEqual(result.returncode, 0, text)
+                        self.assertIn('0 failures', result.stdout)
+                        self.assertFalse(any(e in text for e in VALIDATION_ERRORS), text)
 
 
 if __name__ == '__main__':

@@ -4,8 +4,10 @@ typedef uint8_t u8; typedef uint32_t u32; typedef uint64_t u64;
 typedef enum { RSX_BE_FMT_NONE, RSX_BE_FMT_R8, RSX_BE_FMT_R8G8, RSX_BE_FMT_R8G8B8A8,
  RSX_BE_FMT_BC1, RSX_BE_FMT_BC2, RSX_BE_FMT_BC3, RSX_BE_FMT_R16, RSX_BE_FMT_R16G16,
  RSX_BE_FMT_R16G16F, RSX_BE_FMT_R16G16B16A16F, RSX_BE_FMT_R32F, RSX_BE_FMT_R32G32B32A32F } rsx_be_format;
-typedef struct rsx_be_render_state { int unused; } rsx_be_render_state;
-typedef struct rsx_vertex_layout_plan { int unused; } rsx_vertex_layout_plan;
+typedef struct rsx_be_render_state { u32 color_mask; } rsx_be_render_state;
+typedef struct rsx_vertex_layout_plan { u32 mask, stride; u8 count; } rsx_vertex_layout_plan;
+typedef struct rsx_be_sampler_desc { u8 wrap_s, wrap_t, wrap_r; } rsx_be_sampler_desc;
+typedef enum { RSX_TOPOLOGY_TRIANGLES = 4 } rsx_topology;
 typedef struct rsx_draw_backend {
  void *user;
  void (*shutdown)(void*);
@@ -20,6 +22,16 @@ typedef struct rsx_draw_backend {
  u32 (*depth_snapshot)(void*,u32,u32,u32);
  u32 (*depth_as_color)(void*,u32,u32,u32,u32);
  u32 (*pipeline_create)(void*,const char*,const char*,const rsx_be_render_state*,const rsx_vertex_layout_plan*,u32,rsx_be_format,u32);
+ void (*pipeline_release)(void*,u32);
+ void (*bind_pipeline)(void*,u32);
+ void (*bind_vs_constants)(void*,const void*,u32);
+ void (*bind_vs_constant_rows)(void*,const void*,u32,const u32*);
+ int (*rebind_vs_constants)(void*);
+ void (*bind_ps_constants)(void*,const void*,u32);
+ void (*bind_textures)(void*,const u32*,const rsx_be_sampler_desc*,u32);
+ void (*bind_vertex_textures)(void*,const u32*,const rsx_be_sampler_desc*,u32);
+ void (*draw)(void*,rsx_topology,const void*,u32,u32,const u32*,u32);
+ void (*present)(void*,u32);
  void (*bind_targets)(void*,const u32*,u32,u32);
  void (*set_viewport)(void*,float,float,float,float);
  void (*set_scissor)(void*,u32,u32,u32,u32);
