@@ -7,7 +7,8 @@
  *   while it is open and the game window does not have the focus, and is live again whenever the
  *   game window has it (the window's pump seams below report that every frame). Saved controls
  *   apply to the running game when the window saves them. Connection and display changes apply
- *   at the next launch.
+ *   at the next launch. On Linux the window closes when the game ends, unless something in it is
+ *   unsaved; on Windows MAG.exe's job ends it with the game.
  * - before the game starts, setup (with Play MAG): on Windows the packaged supervisor opens it at
  *   every launch (`MagEngine --mag-player-settings-setup`) and sets MAG_SKIP_SETUP for the
  *   launcher; elsewhere the launcher opens it on the first launch (mag_player_settings_setup).

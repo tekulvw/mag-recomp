@@ -267,9 +267,10 @@ static void general(const fs::path& folder) {
     send(ingame, key(SDL_SCANCODE_LEFT));
     click(ingame, "button:apply");
     CHECK(!ingame.pending() && ingame.error().find("does not fit") != std::string::npos);
+    CHECK(ingame.unsaved());  // so the window outlives its game until the player decides
     // Cancel (Escape) discards it; nothing was saved, so the window reports Cancelled.
     CHECK(send(ingame, key(SDL_SCANCODE_ESCAPE)) == SettingsPanel::State::Cancelled);
-    CHECK(again.borderless && read(settings) == saved);
+    CHECK(again.borderless && read(settings) == saved && !ingame.unsaved());
 
     // The Account row: link through a fake portal, then unlink.
     std::ofstream(settings) << "{\"server_address\": \"play.magtest.online\", \"player_name\": \"Rook_7\"}";
