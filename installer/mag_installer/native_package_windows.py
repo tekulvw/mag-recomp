@@ -73,6 +73,25 @@ static void write_standard(DWORD which, const wchar_t *text) {
     if (out && out != INVALID_HANDLE_VALUE && n > 1) WriteFile(out, utf8, (DWORD)(n - 1), &written, NULL);
 }
 
+/* Every message window. Windows gives it the keyboard only when the process the player used last
+ * allows that (src/player_sign_in_refusal.h, let_supervisor_come_to_front) or was this one. While
+ * MAG is starting it waits for the answer, so the window also stays above the others: a player who
+ * has clicked elsewhere since then sees it, and keeps the keyboard.
+ *
+ * MB_TOPMOST alone doesn't do that: after the settings window, another process, the box came without
+ * WS_EX_TOPMOST on Windows (others measured that for any process that isn't in front, and that
+ * SetWindowPos then changes nothing either). A window owned by a topmost one is topmost itself
+ * (SetWindowPos, Remarks), so a hidden one owns the box. An owned box has no taskbar button: without
+ * a topmost owner it keeps its button.
+ * The owner goes with the box: this thread answers no window messages while it waits for a process. */
+static UINT g_starting = MB_TOPMOST;  /* 0 once a game process has run, until the next phase begins */
+static void show_message(const wchar_t *title, const wchar_t *text, UINT icon) {
+    HWND owner = g_starting ? CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"STATIC", NULL, WS_POPUP, 0, 0, 0, 0, NULL, NULL, NULL, NULL) : NULL;
+    if (owner && !(GetWindowLongW(owner, GWL_EXSTYLE) & WS_EX_TOPMOST)) { DestroyWindow(owner); owner = NULL; }
+    MessageBoxW(owner, text, title, MB_OK | icon | MB_SETFOREGROUND | g_starting);
+    if (owner) DestroyWindow(owner);
+}
+
 static void fail(const wchar_t *message, const wchar_t *detail) {
     wchar_t text[4096];
     swprintf(text, 4096, L"MAG could not start: %ls%ls%ls\n", message, detail ? L": " : L"", detail ? detail : L"");
@@ -87,7 +106,7 @@ static void fail(const wchar_t *message, const wchar_t *detail) {
         char utf8[8192]; int n = WideCharToMultiByte(CP_UTF8, 0, text, -1, utf8, sizeof utf8, NULL, NULL);
         DWORD written; if (n > 1) WriteFile(file, utf8, (DWORD)(n - 1), &written, NULL); CloseHandle(file);
     }
-    MessageBoxW(NULL, text, L"MAG", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+    show_message(L"MAG", text, MB_ICONERROR);
     ExitProcess(1);
 }
 
@@ -196,6 +215,7 @@ static DWORD run(HANDLE job, const wchar_t *binary, const wchar_t *elf, const wc
     if (!CreateProcessW(binary, command, NULL, NULL, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED, NULL, cwd, &startup, &process))
         { CloseHandle(output); fail(L"Cannot start", binary); }
     AssignProcessToJobObject(job, process.hProcess);
+    g_starting = 0;
     ResumeThread(process.hThread); CloseHandle(process.hThread);
     WaitForSingleObject(process.hProcess, INFINITE);
     DWORD code = 1; GetExitCodeProcess(process.hProcess, &code);
@@ -238,7 +258,7 @@ static void titled_notice(const wchar_t *logs, const wchar_t *title, const wchar
         char utf8[4096]; int n = WideCharToMultiByte(CP_UTF8, 0, message, -1, utf8, sizeof utf8 - 1, NULL, NULL);
         DWORD written; if (n > 1) { utf8[n - 1] = '\n'; WriteFile(file, utf8, (DWORD)n, &written, NULL); } CloseHandle(file);
     }
-    if (prompt) MessageBoxW(NULL, message, title, MB_OK | icon | MB_SETFOREGROUND);
+    if (prompt) show_message(title, message, icon);
 }
 static void notice(const wchar_t *logs, const wchar_t *message, int prompt, UINT icon) {
     titled_notice(logs, L"MAG account", message, prompt, icon);
@@ -247,6 +267,7 @@ static void notice(const wchar_t *logs, const wchar_t *message, int prompt, UINT
  * name sign-in when there is none. The launcher phase also takes the account's player name. */
 static int portal_phase(const wchar_t *settings, const wchar_t *server, const wchar_t *ticket, int launcher, const wchar_t *logs, int prompt) {
     wchar_t name[32], message[1024];
+    g_starting = MB_TOPMOST;
     int state = mag_portal_phase(settings, server, ticket, launcher, name, 32, message, 1024);
     SetEnvironmentVariableW(L"MAG_PLAYER_PORTAL_TICKET", NULL);
     SetEnvironmentVariableW(L"PS3RECOMP_NP_TICKET_REFILL", NULL);
@@ -268,7 +289,7 @@ static void report(const wchar_t *message, int ok, int prompt) {
     char utf8[4096]; int n = WideCharToMultiByte(CP_UTF8, 0, message, -1, utf8, sizeof utf8 - 1, NULL, NULL);
     DWORD written;
     if (out && out != INVALID_HANDLE_VALUE && n > 0) { utf8[n - 1] = '\n'; WriteFile(out, utf8, (DWORD)n, &written, NULL); }
-    else if (prompt) MessageBoxW(NULL, message, L"MAG account", MB_OK | (ok ? MB_ICONINFORMATION : MB_ICONERROR));
+    else if (prompt) show_message(L"MAG account", message, ok ? MB_ICONINFORMATION : MB_ICONERROR);
 }
 
 /* The player's settings file, outside the installation: %APPDATA%\MAG\settings.json. A retail 2.12
@@ -352,7 +373,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
             return ok ? 0 : 1;
         }
         int ok = mag_portal_unlink(settings, message, 1024);
-        MessageBoxW(NULL, message, L"MAG account", MB_OK | (ok ? MB_ICONINFORMATION : MB_ICONERROR));
+        show_message(L"MAG account", message, ok ? MB_ICONINFORMATION : MB_ICONERROR);
         return ok ? 0 : 1;
     }
     wchar_t self[MAX_PATH], app[MAX_PATH];

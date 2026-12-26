@@ -19,6 +19,7 @@
 #include "player_settings_debug.h"
 #include "player_settings_text.h"
 #include "player_settings_window.h"
+#include "player_sign_in_refusal.h"
 #include "player_update.h"
 #include "player_update_ui.h"
 #include "player_input_win32_map.h"
@@ -1312,6 +1313,13 @@ void apply() {
     SetFocus(s->keep);
 }
 
+// Setup hands over to the supervisor, which may have a message before the game starts. While this
+// window is in front, it can let that message come to the front too.
+void close_window() {
+    if (s->options.setup) let_supervisor_come_to_front();
+    DestroyWindow(s->hwnd);
+}
+
 void play() {
     s->download.cancel();
     if (s->pending) return;
@@ -1327,7 +1335,7 @@ void play() {
         if (s->pending || settings_form_general_dirty(*s->form)) return;  // confirm the display first, then Play again
     }
     s->result = SettingsWindowResult::Saved;
-    DestroyWindow(s->hwnd);
+    close_window();
 }
 
 void cancel() {
@@ -1337,7 +1345,7 @@ void cancel() {
     if (s->pending) revert_display();
     settings_form_discard(*s->form);
     if (s->options.setup) s->result = SettingsWindowResult::Cancelled;
-    DestroyWindow(s->hwnd);
+    close_window();
 }
 
 // ---- Account ----
@@ -1455,7 +1463,7 @@ void command(int id, int code) {
         std::string error;
         if (s->restore->confirm(s->download, error)) {
             s->result = SettingsWindowResult::UpdateRequested;
-            DestroyWindow(s->hwnd);
+            close_window();
         } else { set_text(s->error, error); refresh_updates(); layout(); }
         return;
     }
@@ -1665,7 +1673,7 @@ LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
             if (fresh || s->download.current().phase != update::DownloadPhase::Idle) { refresh_updates(); layout(); }
             if (s->options.setup && s->download.current().phase == update::DownloadPhase::Ready) {
                 s->result = SettingsWindowResult::UpdateRequested;
-                DestroyWindow(s->hwnd);
+                close_window();
             }
         }
         return 0;
