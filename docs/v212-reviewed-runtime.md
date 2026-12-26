@@ -47,7 +47,7 @@ are unchanged
 adds runtime tests only. PR223 adds the opt-in SPU lifter option `--const-indirect` and its test and
 changes no runtime source; without the option the lift is unchanged. The 2.12 SPU programs are
 prepared with this commit's lifter (`tools/v212_spu_prepare.py`, `SDK_ROLE`), the same SDK the
-engine links against; its SPU lifter is the one the v1.0 `runtime` pin (`e01945ed`) has, apart from
+engine links against; its SPU lifter is the one the v1.0 `runtime` pin (`1ae24611`) has, apart from
 PR223's option. PRs 225–228 add the opt-in `LWMUTEX_FAST`, `LWMUTEX_SPIN`,
 `LWMUTEX_STATS`, `USLEEP_TSC`, `PAD_FILE_POLL_MS`, `OSK_NATIVE_CONTROL_IDLE_SKIP` and
 `PS3RECOMP_COH_QUIET_LINES` switches. Retail 2.12 Windows builds set `LWMUTEX_FAST=1` and
@@ -122,9 +122,10 @@ Select that checkout explicitly through the existing CMake
 2.12 build. This profile change adds validation authority and does not alter
 CMake defaults or the experimental target gate.
 
-The default `retail-v1.0` target retains the legacy `runtime` role at e01945e.
-Its three runtime revision lists are unchanged. Generation pins are independent:
-2.12 SPU generation still uses legacy runtime e01945e, PPU and PACE generation
+The default `retail-v1.0` target uses the `runtime` role at 1ae2461, which is
+e01945e with the texture check of fork PR237, and its three runtime revision lists
+name that commit. Generation pins are independent:
+2.12 SPU generation uses `runtime-v212` too, PPU and PACE generation
 use `lifter-ppu-v212` at e01945e, and firmware lifting uses dfa7073.
 
 Normal 2.12 build receipts bind the exact selected revision and `sdk_role` to the

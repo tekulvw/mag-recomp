@@ -10,7 +10,7 @@ The ps3recomp runtime keeps most of its behaviour behind opt-in switches: enviro
 it reads at run time and CMake options it reads at configure time. This page lists every one
 mag-recomp sets, with the value, the platforms, the file that sets it, the reason and how to turn
 it off for a comparison. It applies to the runtime pinned in
-[`profiles/framework.json`](../profiles/framework.json) (`mag-recomp/runtime-2026.11.27-depthsnap`, `e01945ed`);
+[`profiles/framework.json`](../profiles/framework.json) (`mag-recomp/runtime-2026.12.24-textwrites`, `1ae24611`);
 retail 2.12 builds use the `runtime-v212` source commit (`4d0a5d50`, [v212-reviewed-runtime.md](v212-reviewed-runtime.md)).
 
 `tools/check_ps3recomp_flags.py` extracts the switches from the sources and fails when this page
@@ -262,7 +262,10 @@ cached texture in full every frame. `RSX_TEXCACHE_STATS=1` prints what is read. 
 them. On Linux at 60 Hz neither of two spawn countdowns had a gap, against two gaps in each without the
 fix; new pictures per second did not change (31.2 with it, 31.2 and 31.3 without), and bytes read in full
 rose from about 401 to 423 MB per second in a match and from 60-110 to 130-205 MB per second in the main
-menu. The v1.0 `runtime` pin does not include the fix.
+menu. The v1.0 `runtime` pin has the same fix and switches (fork
+[#237](https://github.com/tekulvw/ps3recomp/pull/237)). On Windows three v1.0 spawn countdowns had no gap,
+against one gap in three with `PS3RECOMP_ENG_TEXHASH_PARTIAL=0`; new pictures per second at the same view
+did not change measurably (76.4 and 76.5 with it, 76.4 and 75.8 without).
 
 The same pin also takes the runtime hot-path fixes of fork
 [#215](https://github.com/tekulvw/ps3recomp/pull/215): the out-of-line PPU read of an SPU-reserved
