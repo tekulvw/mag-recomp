@@ -66,7 +66,10 @@ class DownloadTests(unittest.TestCase):
             def run(folder,*args,check=True):
                 return self.run_binary('live-download',self.config(server),state,self.root/folder,install,self.root/folder/'request.json',*args,check=check)
             cache=self.root/'resume';part=cache/tag/(server.archive_name()+'.part')
-            result=run('resume',65536,check=False);self.assertEqual(result.returncode,3,result.stderr)
+            server.mode='hold'
+            try:result=run('resume',65536,check=False)
+            finally:server.released.set();server.mode='range'
+            self.assertEqual(result.returncode,3,result.stderr)
             self.assertGreater(part.stat().st_size,0);self.assertLess(part.stat().st_size,len(archive));offset=part.stat().st_size
             run('resume')
             self.assertTrue(any(h.get('Range')==f'bytes={offset}-' for _,_,h in server.requests))

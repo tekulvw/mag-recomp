@@ -8,6 +8,7 @@ class DownloadServer(FakeReleaseServer):
     mode = 'range'
     def start(self):
         fake=self
+        self.released=threading.Event()  # ends the pause of mode 'hold'
         class Handler(http.server.BaseHTTPRequestHandler):
             protocol_version='HTTP/1.1'
             def log_message(self,*args): pass
@@ -50,6 +51,10 @@ class DownloadServer(FakeReleaseServer):
                         self.wfile.write(chunk)
                         if chunked:self.wfile.write(b'\r\n')
                         self.wfile.flush()
+                        # 'hold': half of the archive, then nothing more, so a client that cancels in the
+                        # meantime never has all of it, however late or in what pieces it reads.
+                        if fake.mode=='hold' and path.endswith(fake.archive_name()) and at+len(chunk)>=len(payload)//2:
+                            fake.released.wait(60);break
                     if chunked:self.wfile.write(b'0\r\n\r\n' if fake.mode!='bad-chunk' else b'xyz\r\n')
                 except (BrokenPipeError,ConnectionResetError):pass
                 self.close_connection=True
