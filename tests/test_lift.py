@@ -142,6 +142,8 @@ class LiftTests(unittest.TestCase):
         # with the same call, and everything else, must come out unchanged. The bodies are made up.
         call='        ctx->lr = 0x00D11368; func_00DFD2DC(ctx); DRAIN_TRAMPOLINE(ctx);\n'
         frame_end='void func_00D10EB8(ppu_context* ctx) {\n'+call+'}\n'
+        frame_end += ('void func_005FAA6C(ppu_context* ctx) {\n'
+                      '        ctx->lr = 0x005FAFDC; func_00E539D0(ctx); DRAIN_TRAMPOLINE(ctx);\n}\n')
         command='        vm_write32(ctx->gpr[11] + 0x4, ctx->gpr[10]);\n'
         graphics='void func_0023D7D0(ppu_context* ctx) {\n        made_up(ctx);\n}'
         lifted={'ppu_recomp_000.cpp':'void func_00010230(ppu_context* ctx) {\n        /* TODO: made up */\n}\n'+graphics+'\n',

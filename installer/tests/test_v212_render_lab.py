@@ -212,7 +212,13 @@ class StagingTests(unittest.TestCase):
         native_v212.validate_source_tree(ROOT, pins)
         native_v212.validate_source_tree(ROOT, pins, render_lab=True)
         real = native_v212.contained
-        for missing in ('crates/mag-render-adapter-link/Cargo.lock', 'tools/v212_render_hooks.py',
+        for missing in ('tools/anim_post_list_wait_hooks.py', 'src/mag_anim_post_list_wait.cpp',
+                        'tools/v212_render_hooks.py', 'tools/render_hooks/cohort.py'):
+            with self.subTest(missing=missing), patch.object(native_v212, 'contained',
+                    lambda root, name: real(root, name + '.absent' if name == missing else name)):
+                with self.assertRaisesRegex(InstallerError, 'native source tree is incomplete'):
+                    native_v212.validate_source_tree(ROOT, pins)
+        for missing in ('crates/mag-render-adapter-link/Cargo.lock',
                         'src/render_adapter/mag_render_cohort_bridge.cpp', 'shaders/render_frontend/scene_fragment.wgsl'):
             def contained(root, name, missing=missing):
                 return real(root, name + '.absent' if name == missing else name)

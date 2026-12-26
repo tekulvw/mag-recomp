@@ -3,7 +3,7 @@
 Native builds for the explicit `retail-v2.12` target select the optional
 `runtime-v212` role in `profiles/framework.json`:
 
-- Source commit: `4d0a5d503d382cffe966cb2e92e9ebc5da6aec9e`
+- Source commit: `de9b8737163540cceed72e2820bd38e964499d20`
 - Checkout: `local/ps3recomp-runtime-v212`
 - Fetch explicitly: `python3 tools/fetch_ps3recomp.py --role runtime-v212`
 
@@ -36,8 +36,9 @@ The source commit also carries fork PRs
 [231](https://github.com/tekulvw/ps3recomp/pull/231),
 [232](https://github.com/tekulvw/ps3recomp/pull/232),
 [233](https://github.com/tekulvw/ps3recomp/pull/233),
-[236](https://github.com/tekulvw/ps3recomp/pull/236) and
-[238](https://github.com/tekulvw/ps3recomp/pull/238). PR215's PPU hot-path fixes, PR221's
+[236](https://github.com/tekulvw/ps3recomp/pull/236),
+[238](https://github.com/tekulvw/ps3recomp/pull/238) and
+[239](https://github.com/tekulvw/ps3recomp/pull/239). PR215's PPU hot-path fixes, PR221's
 indirect-call fast path and PR224's library-free VMX conversion scaling (`vmx_ldexpf`, bit-identical
 to the C library's `ldexpf`) have no switch and are active in every 2.12 build at this pin. PRs 213,
 214, 216, 219, 220 and 222 add opt-in semaphore, MLAA-pricing, audio, PPU read snapshot, SPU job
@@ -104,6 +105,8 @@ PR238 changes only the Vulkan window. A window that has no area while it is mini
 of being dropped for good, and a lost swapchain or surface is recreated. After 30 seconds of visible time with
 failed attempts, or a lost device, the message pump returns `-2`, and MAG ends the session with exit code 7. It
 changes no SPU lifter source and none of the coherent-read SDK semantic sources.
+PR239 lets a SPURS worker report a finished job list before any diagnostics run, and writes the timeline
+trace on its own thread. It changes no SPU lifter source.
 
 This is a full source commit pin without a tag or release. Fetching it produces
 a clean detached checkout. The default fetch continues to fetch the original
