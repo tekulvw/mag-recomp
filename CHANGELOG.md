@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.22.0](https://github.com/tekulvw/mag-recomp/compare/v0.21.0...v0.22.0) (2026-12-26)
+
+
+### Features
+
+* **player:** reuse one sign-in ticket within a session ([#606](https://github.com/tekulvw/mag-recomp/issues/606)) ([9bf8413](https://github.com/tekulvw/mag-recomp/commit/9bf84135ecead3459ff3dd8b5d7bc02d3009b24f))
+* **settings:** keep a copy of the settings a save replaces ([#612](https://github.com/tekulvw/mag-recomp/issues/612)) ([1705f56](https://github.com/tekulvw/mag-recomp/commit/1705f5607e3f401eb78ac81c374e43d3d206274f))
+
+
+### Bug Fixes
+
+* **launcher:** let the game replace a damaged disk cache ([#608](https://github.com/tekulvw/mag-recomp/issues/608)) ([e0b5360](https://github.com/tekulvw/mag-recomp/commit/e0b5360470bb8c29eba5d62e5b06371c1d718721))
+* **launcher:** say when the game server could not be reached ([#601](https://github.com/tekulvw/mag-recomp/issues/601)) ([78f9429](https://github.com/tekulvw/mag-recomp/commit/78f9429c02be0eca1cbbaf0d941ac9a84ba78d7c))
+* **player:** delete the waiting sign-in ticket when MAG closes ([#605](https://github.com/tekulvw/mag-recomp/issues/605)) ([70ad6a8](https://github.com/tekulvw/mag-recomp/commit/70ad6a8bd07d36116f2b70eab40ea65b72f96764))
+* **sdk:** fix letters missing from retail 1.0 text for a few pictures ([#609](https://github.com/tekulvw/mag-recomp/issues/609)) ([fb47cf3](https://github.com/tekulvw/mag-recomp/commit/fb47cf3c6bf90b4f9da39890364895a5e42436c6))
+* **sdk:** keep retail 2.12 running while its window is covered on Linux ([#622](https://github.com/tekulvw/mag-recomp/issues/622)) ([105a8c3](https://github.com/tekulvw/mag-recomp/commit/105a8c37e1b510895ce62c45915b4a0457f15b91))
+* **sdk:** stop retail 2.12 from freezing while a match loads ([#619](https://github.com/tekulvw/mag-recomp/issues/619)) ([771a878](https://github.com/tekulvw/mag-recomp/commit/771a8789ca5d2967467ce58ec99f31ee08f4e395))
+* **settings:** close a leftover settings window on Linux when the game ends ([#596](https://github.com/tekulvw/mag-recomp/issues/596)) ([2fa5e33](https://github.com/tekulvw/mag-recomp/commit/2fa5e33faa3a2b527e42edbcdd193370bec9526e))
+
+
+### Performance
+
+* **cmake:** use the fast guest memory accessors for retail 2.12 on Linux ([#616](https://github.com/tekulvw/mag-recomp/issues/616)) ([06bc16d](https://github.com/tekulvw/mag-recomp/commit/06bc16de6da0069f2a91b01fa7c4ffcc6d0243c6))
+
 ## [0.21.0](https://github.com/tekulvw/mag-recomp/compare/v0.20.0...v0.21.0) (2026-12-25)
 
 
