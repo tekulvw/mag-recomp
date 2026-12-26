@@ -62,7 +62,7 @@ python3 -m venv .venv
 
 | Checkout | Tag | Commit | Role |
 | --- | --- | --- | --- |
-| `local/ps3recomp-runtime` | `mag-recomp/runtime-2026.11.27-depthsnap` | `e01945e` | Runtime SDK passed to CMake as `PS3RECOMP_DIR` |
+| `local/ps3recomp-runtime` | `mag-recomp/runtime-2026.12.24-textwrites` | `1ae2461` | Runtime SDK passed to CMake as `PS3RECOMP_DIR` |
 | `local/ps3recomp-lifter-5244db9` | `mag-recomp/lifter-spu-2026.10.07` | `5244db9` | Inventory and launcher/engine SPU lifting |
 | `local/ps3recomp-lifter-dfa7073` | `mag-recomp/lifter-ppu-2026.10.12` | `dfa7073` | PPU and firmware lifting |
 | `local/ps3recomp-lifter-v212` | `mag-recomp/runtime-2026.11.27-depthsnap` | `e01945e` | Explicit optional 2.12 PPU lifter; fetch with `--role lifter-ppu-v212` |
@@ -318,6 +318,12 @@ See [docs/native-edgegeom.md](docs/native-edgegeom.md).
 code; v1.0 does not have the fault and gets no hook. It is on by default; `MAG_FRAME_END_JOB_WAIT=0`
 restores the original call. A 2.12 engine lift made before the hook existed still builds, with a CMake warning. See
 [docs/frame-end-job-free.md](docs/frame-end-job-free.md).
+
+### AnimPostProcess list wait
+
+A fresh retail 2.12 engine lift also guards the free after Main resets.
+`MAG_ANIM_POST_LIST_WAIT=0` restores the original call in direct launches.
+See [the wait conditions and lab checks](docs/anim-post-list-wait.md).
 
 ## 7. Run
 

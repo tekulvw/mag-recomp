@@ -86,6 +86,7 @@ static void fail(const wchar_t *message, const wchar_t *detail) {
     wchar_t text[4096];
     swprintf(text, 4096, L"MAG could not start: %ls%ls%ls\n", message, detail ? L": " : L"", detail ? detail : L"");
     if (g_verify) { write_standard(STD_ERROR_HANDLE, text); ExitProcess(1); }
+    mag_portal_stop();  /* ExitProcess runs no destructors: remove the waiting ticket here */
     /* The session's report (player_reports_win32.h) is decided before the message waits for the player. */
     mag_reports_end(text);
     wchar_t path[MAX_PATH + 32];
@@ -252,7 +253,7 @@ static void titled_notice(const wchar_t *logs, const wchar_t *title, const wchar
 static void notice(const wchar_t *logs, const wchar_t *message, int prompt, UINT icon) {
     titled_notice(logs, L"MAG account", message, prompt, icon);
 }
-/* Before each phase: a fresh ticket from the linked account (src/player_portal_win32.cpp), or the
+/* Before each phase: a ticket from the linked account (src/player_portal_win32.cpp), or the
  * name sign-in when there is none. The launcher phase also takes the account's player name. */
 static int portal_phase(const wchar_t *settings, const wchar_t *server, const wchar_t *ticket, int launcher, const wchar_t *logs, int prompt) {
     wchar_t name[32], message[1024];
@@ -262,7 +263,7 @@ static int portal_phase(const wchar_t *settings, const wchar_t *server, const wc
     SetEnvironmentVariableW(L"PS3RECOMP_NP_TICKET_REFILL", NULL);
     if (state == MAG_PORTAL_READY) {
         set_env(L"MAG_PLAYER_PORTAL_TICKET", ticket);
-        /* Each sign-in takes a fresh ticket; the portal code keeps the file filled. */
+        /* Each sign-in takes the ticket; the portal code keeps the file filled. */
         set_env(L"PS3RECOMP_NP_TICKET_REFILL", L"1");
         if (launcher && name[0]) set_env(L"MAG_PLAYER_SET_NAME", name);
     }
@@ -463,6 +464,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
       join(stale, player_root, L"needs-player-name"); DeleteFileW(stale);
       join(stale, player_root, L"needs-account-link"); DeleteFileW(stale); }
     if (!settings_file(settings, 1)) fail(L"Cannot find your application data folder (APPDATA)", NULL);
+    wchar_t ticket[MAX_PATH]; join(ticket, player_root, L"portal-ticket.bin");
+    { wchar_t players[MAX_PATH]; join(players, home, L".players-lock");
+      mag_portal_clean_start(settings, ticket, players); }  /* a ticket that a crash left waiting */
 
 #ifdef MAG_UPDATE_CONFIG
     wchar_t update_cache[MAX_PATH], update_request[MAX_PATH], localdata[MAX_PATH];
@@ -540,7 +544,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
         if (chosen == 3) { mag_reports_end(NULL); return 0; }  /* Cancel: the player chose not to play */
         if (chosen) notice(logs, L"The settings window could not open; starting with the saved settings.", 0, MB_ICONWARNING);
     }
-    wchar_t ticket[MAX_PATH]; join(ticket, player_root, L"portal-ticket.bin");
     wchar_t sign_in[1024];
     mag_portal_take_notice(ticket, sign_in, 1024);  /* an earlier launch's note is done */
     mag_portal_take_game_notice(ticket, sign_in, 1024);
@@ -595,7 +598,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
         L"MAG_PLAYER_SETUP", L"MAG_PLAYER_SET_SERVER", L"MAG_PLAYER_SET_NAME", L"MAG_SKIP_SETUP"};
     for (size_t i = 0; i < sizeof cleared / sizeof cleared[0]; i++) SetEnvironmentVariableW(cleared[i], NULL);
     set_env(L"PS3_BOOT_PATH", MAG_TARGET_ENGINE_GUEST_WIDE);
-    /* The engine signs in again (MAS, statistics) with its own fresh ticket. */
+    /* The engine signs in again (MAS, statistics) with the same ticket while it can be reused. */
     /* Friends and presence while the engine runs: this supervisor holds the device token and runs
      * the portal worker; the game exchanges lines with it through a folder next to the ticket. */
     if (portal_phase(settings, NULL, ticket, 0, logs, prompt) == MAG_PORTAL_READY) {

@@ -467,6 +467,7 @@ static void launcher_event_trace(ppu_context* ctx) {
         mag::SignInTraffic traffic;
         traffic.known=mag_session_network_tcp(&traffic.connects,&traffic.received)!=0;
         if(attempts.result((unsigned)ctx->gpr[4],(unsigned)ctx->gpr[5],traffic)) stop_failed_sign_in(attempts);
+        if((unsigned)ctx->gpr[4]==1&&(unsigned)ctx->gpr[5]==12) mag::report_refused_try(mag::refilled_ticket_file());
     }
     func_00010EC8(ctx);
     fprintf(stderr,"[mag-net] launcher after event state=%u\n",vm_read32(obj+0x218));

@@ -117,6 +117,21 @@ bool write_file(const fs::path &path, const std::string &text, std::string &erro
     return true;
 }
 
+// The settings a save replaces, kept beside the file (one copy, with its access). Only a readable file
+// that changes: a damaged one, or saving the same again, leaves the copy as it was. Failing to keep it
+// never stops the save.
+void keep_previous(const fs::path &path, const std::string &next) {
+    std::string text, ignored;
+    bool exists = false;
+    mag::PortableSettings settings;
+    if (!read_file(path, text, exists, ignored) || !exists || text == next || !mag::parse_portable_settings(text, settings, ignored)) return;
+    const auto previous = path.parent_path() / "settings.previous.json", temporary = path.parent_path() / "settings.previous.json.new";
+    std::error_code code;
+    fs::copy_file(path, temporary, fs::copy_options::overwrite_existing, code);
+    if (!code) fs::rename(temporary, previous, code);
+    if (code) std::fprintf(stderr, "[mag settings] no copy of the previous settings: %s\n", code.message().c_str());
+}
+
 void say(const std::string &message) { std::fprintf(stderr, "[mag settings] %s\n", message.c_str()); }
 
 #ifdef _WIN32
@@ -146,7 +161,9 @@ bool mag::save_portable_settings(const fs::path &path, const PortableSettings &s
     // The same rules as reading: what this writes, the next launch accepts.
     PortableSettings checked;
     if (!parse_portable_settings(format_portable_settings(settings), checked, error)) return false;
-    return write_file(path, format_portable_settings(checked), error);
+    const std::string text = format_portable_settings(checked);
+    keep_previous(path, text);
+    return write_file(path, text, error);
 }
 
 extern "C" int mag_player_settings_prepare(void) {

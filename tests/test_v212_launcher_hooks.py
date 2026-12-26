@@ -40,6 +40,11 @@ void ppu_register_function(uint64_t,void(*)(ppu_context*));
             note=(owned/'sign-in-notice.txt').read_text()
             self.assertIn("refused MAG's sign-in 3 times (error 0000000C)",note)
             self.assertIn('link your magtest.online account in MAG Settings (Account)',note)
+            # A refusal the launcher retries after: the refill is told, so the next try has a new ticket.
+            result=subprocess.run([str(binary),'refused-try'],capture_output=True,text=True,env=env)
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertEqual((owned/'sign-in-refused').read_text(),'launcher sign-in refused\n\n2')
+            (owned/'sign-in-refused').unlink()
             # A server that never answers, and one that drops the connection: the same error code, but
             # only the second may be about the account. So may mixed causes, and failures in which no
             # connection was tried.

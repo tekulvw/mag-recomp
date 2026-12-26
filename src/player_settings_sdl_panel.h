@@ -86,6 +86,9 @@ public:
     std::string report_comment() const; // the comment box ("note:report"), sent with Send report
     bool pending() const { return pending_; }        // a display change waits for Keep or Revert
     bool asking() const { return question_ != Question::None; }
+    // Whether closing now would lose something: an edit, a question, a binding capture, a display to
+    // confirm or an account link in progress.
+    bool unsaved() const;
     std::string question() const { return question_title_; }
     bool capturing() const { return capture_.on; }
     bool choosing() const { return !open_choice_.empty(); }

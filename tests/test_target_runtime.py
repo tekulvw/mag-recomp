@@ -10,8 +10,9 @@ from unittest.mock import patch
 from tools import prepare_inputs as inputs, provenance, fetch_ps3recomp as fetcher
 
 ROOT = Path(__file__).resolve().parents[1]
-REVIEWED = '4d0a5d503d382cffe966cb2e92e9ebc5da6aec9e'
-LEGACY = 'e01945ed11bb63989066e0be9e711b4d33621013'
+REVIEWED = 'de9b8737163540cceed72e2820bd38e964499d20'
+LEGACY = '1ae24611f6f8c54075f7c43dc76cac616dafe663'
+PPU_LIFTER_V212 = 'e01945ed11bb63989066e0be9e711b4d33621013'
 
 
 class TargetRuntimeSelectionTests(unittest.TestCase):
@@ -28,7 +29,7 @@ class TargetRuntimeSelectionTests(unittest.TestCase):
         self.assertEqual(pin, dict(commit=REVIEWED, path='local/ps3recomp-runtime-v212', optional=True))
         for name in ('allowed_runtime_revisions', 'strict_runtime_revisions', 'strict_hle_runtime_revisions'):
             self.assertEqual(self.framework[name], [LEGACY])
-        self.assertEqual(self.framework['ps3recomp']['lifter-ppu-v212']['commit'], LEGACY)
+        self.assertEqual(self.framework['ps3recomp']['lifter-ppu-v212']['commit'], PPU_LIFTER_V212)
         self.assertEqual(self.framework['ps3recomp']['lifter-spu']['commit'],
                          '5244db92669b54831c6d3ebb7a96d58c4dbfa6df')
         self.assertEqual(self.framework['ps3recomp']['lifter-ppu']['commit'],

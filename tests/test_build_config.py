@@ -36,8 +36,18 @@ class HookIsolationTests(unittest.TestCase):
     std::string silent=marker();
     received=900;screen("UI_Error");
     assert(silent=="UI_Error\\nMAG couldn't reach the game server play.example.org. Check your internet connection, or the server may be down. "
-                   "Then start MAG again.");
-    assert(marker()=="UI_Error\\n");
+                   "Then start MAG again.\\n1");
+    assert(marker()=="UI_Error\\n\\n0");
+""")
+
+    def test_v1_launcher_reports_a_refused_try_before_the_next_one(self):
+        self.check_sign_in_seam('-DMAG_LAUNCHER_HOOKS', 'launcher', """
+    setenv("PS3_NET_ONLINE","1",1);ps3_load_prx_modules();assert(callbacks.count(0x10EC8));
+    auto event=[](unsigned event,unsigned error){ppu_context c{};c.gpr[3]=0x1000;c.gpr[4]=event;c.gpr[5]=error;callbacks.at(0x10EC8)(&c);};
+    event(1,12);assert(marker().empty());                       // no refill: nobody would read it
+    setenv("PS3RECOMP_NP_TICKET_REFILL","1",1);
+    event(2,0);event(1,4);assert(marker().empty());             // accepted; a lost connection
+    event(1,12);assert(marker()=="launcher sign-in refused\\n\\n2");
 """)
 
     def check_sign_in_seam(self, flag, name, body):

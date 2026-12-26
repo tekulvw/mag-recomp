@@ -229,6 +229,22 @@ int main(void) {
                 os.close(lock)
             started=subprocess.run([supervisor,'--no-prompt'],env=env,capture_output=True,text=True,timeout=15)
             self.assertNotIn('MAG is being updated',started.stderr);self.assertTrue((install/'logs').is_dir())
+            # A ticket that a crash left waiting goes at the next start; one that the settings name, or may
+            # name when they cannot be read, is the player's own and stays.
+            left=install/'home/player/portal-ticket.bin';saved=root/'config/MAG/settings.json'
+            for text,kept in (('{}',False),(json.dumps({'ticket_file':str(left)}),True),('damaged',True)):
+                saved.write_text(text);left.write_bytes(b'MAGT-left')
+                subprocess.run([supervisor,'--no-prompt'],env=env,capture_output=True,timeout=15)
+                self.assertEqual(left.exists(),kept,text)
+            # Another MAG from the same folder: the ticket may be waiting for that one, so it stays.
+            saved.unlink();left.write_bytes(b'MAGT-left');other=os.open(install/'home/.players-lock',os.O_RDWR)
+            try:
+                fcntl.flock(other,fcntl.LOCK_SH)
+                second=subprocess.run([supervisor,'--no-prompt'],env=env,capture_output=True,text=True,timeout=15)
+                self.assertNotIn('being updated',second.stderr);self.assertTrue(left.exists())
+            finally:
+                os.close(other)
+            subprocess.run([supervisor,'--no-prompt'],env=env,capture_output=True,timeout=15);self.assertFalse(left.exists())
             (install/'launch-error.log').unlink(missing_ok=True)
             (install/'MAG/bin/MagEngine').write_bytes(b'changed')
             check=subprocess.run([supervisor,'--mag-verify-install'],env=env,capture_output=True,text=True,timeout=15)
@@ -338,11 +354,13 @@ int main(void) {
     PHASE_RECORDER=r'''
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 int main(void) {
  const char* request=getenv("MAG_HANDOFF_REQUEST");const char* ticket=getenv("MAG_PLAYER_PORTAL_TICKET");const char* name=getenv("MAG_PLAYER_SET_NAME");
  FILE* out=fopen(request?"launcher.env":"engine.env","w");if(!out)return 40;
  fprintf(out,"ticket=%s\nname=%s\nbytes=",ticket?ticket:"",name?name:"");
- if(ticket){FILE* in=fopen(ticket,"rb");int c;if(!in)return 41;while((c=fgetc(in))!=EOF)fprintf(out,"%02x",c);fclose(in);}
+ if(ticket){FILE* in=fopen(ticket,"rb");int c;if(!in)return 41;while((c=fgetc(in))!=EOF)fprintf(out,"%02x",c);fclose(in);
+  struct stat st;if(stat(ticket,&st))return 42;fprintf(out,"\nmode=%o",(unsigned)(st.st_mode&0777));}
  fputs("\n",out);fclose(out);
  if(request){FILE* f=fopen(request,"wx");if(!f)return 46;
   fprintf(f,"{\"version\":1,\"token\":\"%s\",\"guest_path\":\"/dev_bdvd/PS3_GAME/USRDIR/bin/mage_g.self\",\"kind\":\"mage_g\"}\n",getenv("MAG_HANDOFF_TOKEN"));fclose(f);return 90;}
@@ -535,7 +553,7 @@ int main(void) {
     def test_native_supervisor_links_and_fetches_a_ticket_before_each_phase(self):
         import base64, http.server, threading
         TOKEN='mgd_'+'Fixture0123456789-_abcdefghijklmnopqrstuvw'
-        ticket=b'MAGT\x01\x01'+bytes(8)+(100).to_bytes(8,'big')+(42).to_bytes(4,'big')+b'n'*16+b'\x0bexample.org\x06Rook_7'+b's'*64
+        ticket=b'MAGT\x01\x01'+bytes(8)+(43200).to_bytes(8,'big')+(42).to_bytes(4,'big')+b'n'*16+b'\x0bexample.org\x06Rook_7'+b's'*64
         state={'polls':0,'revoked':False,'requests':[]}
         class Portal(http.server.BaseHTTPRequestHandler):
             def log_message(self,*args): pass
@@ -585,17 +603,23 @@ int main(void) {
             self.assertEqual(link.stat().st_mode&0o777,0o600);self.assertEqual(json.loads(link.read_text())['device_token'],TOKEN)
             self.assertEqual(state['requests'][0][3],{'client':'MAG launcher (Linux)'})
             self.assertTrue(all(r[2]=='application/json' for r in state['requests']))
-            # Each phase gets a fresh ticket; the launcher takes the account's name, which wins.
+            # Each phase gets the ticket; the launcher takes the account's name, which wins.
             del state['requests'][:]
             run=mag()
             self.assertEqual(run.returncode,23,run.stderr)
             launcher,engine=phases();ticket_file=str(install/'home/player/portal-ticket.bin')
             self.assertEqual((launcher['ticket'],launcher['name'],launcher['bytes']),(ticket_file,'Rook_7',ticket.hex()))
             self.assertEqual((engine['ticket'],engine['name'],engine['bytes']),(ticket_file,'',ticket.hex()))
-            # Each ticket is asked for the configured server's audience.
-            self.assertEqual([(r[0],r[1],r[3]) for r in state['requests']],[('/api/v1/ticket','Bearer '+TOKEN,{'audience':'example.org'})]*2)
+            # One ticket serves both phases, asked for the configured server's audience.
+            self.assertEqual([(r[0],r[1],r[3]) for r in state['requests']],[('/api/v1/ticket','Bearer '+TOKEN,{'audience':'example.org'})])
             self.assertIn('you play as Rook_7',run.stderr);self.assertIn('(MAG had Old_Name)',run.stderr)
-            self.assertEqual(Path(ticket_file).stat().st_mode&0o777,0o600);self.assertNotIn(TOKEN,run.stderr)
+            self.assertEqual((launcher['mode'],engine['mode']),('600','600'));self.assertNotIn(TOKEN,run.stderr)
+            # The waiting ticket is still valid: nothing of it stays behind when MAG ends, also when the launch fails.
+            tickets=lambda:sorted(p.name for p in (install/'home/player').glob('portal-ticket*'))
+            self.assertEqual(tickets(),[])
+            recorder=(install/'MAG/bin/MagEngine').read_bytes();(install/'MAG/bin/MagEngine').write_bytes(b'changed')
+            self.assertEqual(mag().returncode,1);self.assertEqual(tickets(),[])
+            (install/'MAG/bin/MagEngine').write_bytes(recorder)
             # Unlink here.
             run=mag('--unlink')
             self.assertEqual(run.returncode,0);self.assertIn('no longer linked on this computer',run.stdout);self.assertFalse(link.exists())
@@ -666,6 +690,7 @@ int main(void){
     FAKE_TIME=r"""
 #include <fcntl.h>
 #include <stdlib.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 time_t time(time_t* out){
@@ -674,11 +699,16 @@ time_t time(time_t* out){
  if(n<=0)abort();  /* never fall back to the real clock unnoticed */
  text[n]=0;time_t t=(time_t)strtoll(text,NULL,10);if(out)*out=t;return t;
 }
+/* The age of a ticket (ticket_clock) follows it too; every other clock is the real one. */
+int clock_gettime(clockid_t id,struct timespec* out){
+ if(id!=CLOCK_BOOTTIME)return (int)syscall(SYS_clock_gettime,id,out);
+ out->tv_sec=time(NULL);out->tv_nsec=0;return 0;
+}
 """
 
     @unittest.skipUnless(sys.platform=='linux','requires Linux ELF loader and OpenSSL development headers')
-    def test_native_supervisor_hands_each_sign_in_a_fresh_ticket(self):
-        """A reconnect never presents a used or expired ticket: the supervisor keeps the file filled."""
+    def test_native_supervisor_hands_each_sign_in_a_valid_ticket(self):
+        """A reconnect never presents an expired ticket: the supervisor keeps the file filled."""
         import base64, http.server, threading, time
         TOKEN='mgd_'+'Refill0123456789-_abcdefghijklmnopqrstuvwx'
         issued={}  # ticket bytes (hex) -> (issued at, expires at)
@@ -698,7 +728,7 @@ time_t time(time_t* out){
                 if state['revoke_after'] is not None and len(issued)>=state['revoke_after']:return self.reply(401,{'error':'invalid_token'})
                 with lock:
                     serial=len(issued)+1;now=clock['now']
-                    ticket=(b'MAGT\x01\x01'+bytes(8)+(100).to_bytes(8,'big')+(42).to_bytes(4,'big')+serial.to_bytes(16,'big')+
+                    ticket=(b'MAGT\x01\x01'+now.to_bytes(8,'big')+(now+3).to_bytes(8,'big')+(42).to_bytes(4,'big')+serial.to_bytes(16,'big')+
                             b'\x0bexample.org\x06Rook_7'+b's'*64)
                     issued[ticket.hex()]=(now,now+3)  # a 3 s lifetime
                 self.reply(200,dict(ticket=base64.b64encode(ticket).decode(),expires_at=now+3,account_id=42,player_name='Rook_7',audience='example.org'))
@@ -758,11 +788,13 @@ time_t time(time_t* out){
                     at,hexed=line.split();used.append((int(at),hexed))
             self.assertEqual(len(used),6)
             self.assertEqual(problems,[])
-            # Six sign-ins, six different tickets, each from the portal and inside its lifetime,
-            # including the ones after the 4 s pause that outlived every earlier ticket.
-            self.assertEqual(len({h for _,h in used}),6)
+            # Six sign-ins, each with a ticket from the portal inside its lifetime, including the ones
+            # after the 4 s pause that outlived every earlier ticket. A ticket that still has time
+            # serves more than one, also from the launcher to the engine.
+            self.assertTrue(3<=len({h for _,h in used})<6)
+            self.assertFalse(used[0][1]==used[1][1] or used[3][1]==used[4][1])
             for at,hexed in used:
-                self.assertIn(hexed,issued)
+                self.assertTrue(hexed in issued)
                 start,end=issued[hexed]
                 self.assertTrue(start<=at<end,(at,start,end))
             self.assertNotIn(TOKEN,run.stdout+run.stderr)
@@ -816,7 +848,7 @@ int main(void) {
         never sees the device token, and the player is marked offline after the game exits."""
         import base64, http.server, threading
         TOKEN='mgd_'+'Fixture0123456789-_abcdefghijklmnopqrstuvw'
-        ticket=b'MAGT\x01\x01'+bytes(8)+(100).to_bytes(8,'big')+(42).to_bytes(4,'big')+b'n'*16+b'\x0bexample.org\x06Rook_7'+b's'*64
+        ticket=b'MAGT\x01\x01'+bytes(8)+(43200).to_bytes(8,'big')+(42).to_bytes(4,'big')+b'n'*16+b'\x0bexample.org\x06Rook_7'+b's'*64
         seen=[]
         class Portal(http.server.BaseHTTPRequestHandler):
             def log_message(self,*args): pass
@@ -941,14 +973,14 @@ int main(void) {
             saved=json.loads(settings.read_text())
             self.assertEqual((saved['server_address'],saved['portal_url'],saved['player_name']),('test.example.org',portal,'Svc_Bot'))
             self.assertEqual(state['requests'],[('/api/v1/ticket','Bearer '+TOKEN,{'audience':'test.example.org'})])
-            # A launch then fetches a ticket for that server before each phase.
+            # A launch then fetches one ticket for that server, for the launcher and the engine.
             del state['requests'][:]
             run=mag()
             self.assertEqual(run.returncode,23,run.stderr)
             logs=max((install/'logs').glob('launch-*'),key=lambda p:p.stat().st_mtime)
             launcher=dict(line.split('=',1) for line in (logs/'launcher.env').read_text().splitlines())
             self.assertEqual(launcher['bytes'],ticket_bytes('test.example.org','Svc_Bot').hex())
-            self.assertEqual([r[2] for r in state['requests']],[{'audience':'test.example.org'}]*2)
+            self.assertEqual([r[2] for r in state['requests']],[{'audience':'test.example.org'}])
             # A portal that does not issue tickets for the server: said so, and the token is kept for the next try.
             state['audiences']=set()
             run=mag('--link-token',stdin=TOKEN)

@@ -1,7 +1,7 @@
 """Compile the pinned Linux runtime and MAG translation units using synthetic headers.
 
-MAG's own CMake project is configured for both retail 1.0 images as Build MAG configures it, over a
-synthetic lift, and every source of src/ in the result is compiled with its own command: the players'
+MAG's own CMake project is configured for both images of retail 1.0 and 2.12 as Build MAG configures
+it, over a synthetic lift, and every source of src/ in the result is compiled with its own command: the players'
 compiler, C++20 and each file's flags. So a source added to the game is compiled here with no list to
 update (player_social.cpp was missing from one, and stopped the engine build on Ubuntu 24.04).
 
@@ -35,7 +35,20 @@ def script(path, text):
     return path
 
 
-def game_commands(image, sdk, work, header):
+# What the 2.12 configuration reads from the game: its checks of the images pass, the PACE library
+# (lifted code) is left out, and each guard header comes from its tool's own profile in this repository.
+STAND_IN_212 = r"""
+import importlib, pathlib, sys
+def after(name): return pathlib.Path(sys.argv[sys.argv.index(name) + 1])
+if '--header' in sys.argv:
+    tool = importlib.import_module(after('-m').name)
+    after('--header').write_bytes(tool.guard_header(tool.load_profile()).encode('ascii'))
+elif '--sources-out' in sys.argv:
+    after('--sources-out').write_text('set(MAG_V212_PACE_SOURCES "")\nset(MAG_V212_PACE_INCLUDE_DIRS "%s")\n' % after('--check').as_posix())
+"""
+
+
+def game_commands(image, sdk, work, header, v212=False):
     """The compile commands of MAG's own sources in `image`, from its real CMake project."""
     lift, firmware = work / 'game-lift', work / 'game-firmware'
     for folder in (lift, firmware):
@@ -44,25 +57,47 @@ def game_commands(image, sdk, work, header):
     # The real header declares every lifted function; the synthetic one, those MAG's stubs name.
     called = sorted(set(re.findall(r'\bfunc_[0-9A-F]{8}\b', (ROOT / 'src/stubs.cpp').read_text(encoding='utf-8'))))
     (lift / 'ppu_recomp.h').write_text(header.read_text() + ''.join(f'void {name}(ppu_context*);\n' for name in called))
-    hooks = [path.relative_to(ROOT).as_posix() for path in sorted((ROOT / 'tools/render_hooks').glob('*.py'))]
-    (lift / 'provenance.json').write_text(json.dumps({'render_adapter_hooks': {
-        'schema_version': 1, 'stages': ['controls'], 'changed_outputs': [],
-        'tools': {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in hooks}}}))
+    hooks = ['tools/v212_controls_hooks.py',
+             *(path.relative_to(ROOT).as_posix() for path in sorted((ROOT / 'tools/render_hooks').glob('*.py')))]
+    record = {'schema_version': 1, 'target': 'retail-v2.12', 'stages': ['controls'], 'changed_outputs': [],
+              'tools': {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in hooks}}
+    (lift / 'provenance.json').write_text(json.dumps({'render_adapter_hooks': record, 'v212_controls_hooks': record}))
     spu = work / 'game-spu'
     spu.mkdir(exist_ok=True)
     (spu / 'provenance.json').write_text('{"payload_override_hooks": {}}')
     # Stand-ins for what compiling needs no real one of: the lift's identity check, and Rust (the
     # input library is only linked).
-    python = script(work / 'python3', 'case " $* " in *" --validate-image "*) exit 0;; esac\n'
+    stand_in = work / 'stand_in_212.py'
+    stand_in.write_text(STAND_IN_212)
+    python = script(work / 'python3', 'case " $* " in\n*" --validate-image "*|*" --validate-runtime "*) exit 0;;\n'
+                    '*/v212_pace_prepare.py*|*/v212_launcher_profile.py*|*" tools.v212_engine_profile "*|*" --header "*)\n'
+                    f'PYTHONPATH={shlex.quote(str(ROOT))} exec {shlex.quote(sys.executable)} {shlex.quote(str(stand_in))} "$@";;\nesac\n'
                     f'exec {shlex.quote(sys.executable)} "$@"\n')
+    options = []
+    if v212:
+        # The player's own profile names the images; here they are never opened.
+        profiles = work / 'workspace-212/profiles'
+        profiles.mkdir(parents=True, exist_ok=True)
+        (profiles / 'retail-v2.12.json').write_text(json.dumps({'images': {name: {'elf': 'synthetic.elf'} for name in ('EBOOT', 'mage_g')}}))
+        options = ['-DMAG_RETAIL_TARGET=retail-v2.12', '-DMAG_V212_EXPERIMENTAL_BUILD=ON', f'-DMAG_WORKSPACE={profiles.parent}',
+                   f'-DMAG_V212_PACE_DIR={lift}']
     rustc = script(work / 'rustc', 'echo "rustc $RUSTUP_TOOLCHAIN (synthetic)"\n')
-    build = work / ('game-' + image)
+    # Opus in a prefix of its own, as the installer gives it. Its folder must not be /usr/include:
+    # named on the command line, that hides the C library's headers from the C++ library's.
+    opus = work / 'opus'
+    for folder in ('include', 'lib'):
+        (opus / folder).mkdir(parents=True, exist_ok=True)
+    if not (opus / 'include/opus').exists():
+        (opus / 'include/opus').symlink_to('/usr/include/opus')
+    (opus / 'lib/libopus.a').touch()  # only linked
+    build = work / ('game-' + image + ('-212' if v212 else ''))
     run(['cmake', '-S', ROOT, '-B', build, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON',
          '-DCMAKE_C_COMPILER=' + LINUX_COMPILERS['cc'], '-DCMAKE_CXX_COMPILER=' + LINUX_COMPILERS['cxx'],
          '-DPS3RECOMP_RSX_VULKAN=ON', '-DPS3RECOMP_FFMPEG_RUNTIME=ON', f'-DPS3RECOMP_DIR={sdk}', f'-DRECOMP_DIR={lift}',
          f'-DMAG_FIRMWARE_DIR={firmware}', f'-DMAG_IMAGE={image}', '-DPORT_ENABLE_SPU=OFF', f'-DPython3_EXECUTABLE={python}',
          f'-DSPU_DIR={spu}', '-DMAG_NATIVE_EDGEGEOM=' + ('ON' if image == 'mage_g' else 'OFF'),
-         '-DMAG_GAME_CONTROLS=ON', '-DMAG_INPUT_RUST=ON', '-DMAG_INPUT_CARGO=/bin/false', f'-DMAG_INPUT_RUSTC={rustc}'], check=True)
+         '-DMAG_GAME_CONTROLS=ON', '-DMAG_INPUT_RUST=ON', '-DMAG_INPUT_CARGO=/bin/false', f'-DMAG_INPUT_RUSTC={rustc}',
+         '-DMAG_VOICE=ON', f'-DMAG_OPUS_ROOT={opus}', *options], check=True)
     wanted = {sdk / name for name in SCAFFOLD}
     commands = json.loads((build / 'compile_commands.json').read_text())
     return [entry for entry in commands
@@ -70,10 +105,12 @@ def game_commands(image, sdk, work, header):
             or Path(entry['file']) in wanted and 'CMakeFiles/MagRecomp.dir/' in entry['command']]
 
 
-def compile_game(sdk, work, header):
+def compile_game(sdk, sdk_212, work, header):
     """Compile every one of those sources; returns how many there were and the failures."""
     jobs = [(image, entry) for image in ('EBOOT', 'mage_g')
             for entry in game_commands(image, sdk, work, header)]
+    jobs += [('2.12 ' + image, entry) for image in ('EBOOT', 'mage_g')
+             for entry in game_commands(image, sdk_212, work, header, v212=True)]
     # The musttail SPU dispatch path MAG compiles itself beside an SPU lift (CMake: SPU_USE_DISPATCH_MT, -O2).
     dispatch = sdk / 'runtime/spu/spu_dispatch_mt.c'
     jobs.append(('mage_g', {'directory': str(work), 'file': str(dispatch), 'command': shlex.join(
@@ -106,6 +143,7 @@ def compile_game(sdk, work, header):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--runtime-sdk', type=Path, required=True)
+    parser.add_argument('--runtime-v212-sdk', type=Path, required=True)
     parser.add_argument('--ppu-sdk', type=Path, required=True)
     parser.add_argument('--work', type=Path, required=True)
     args = parser.parse_args()
@@ -129,7 +167,7 @@ def main():
          '-DCMAKE_C_COMPILER=clang', '-DCMAKE_CXX_COMPILER=clang++',
          '-DPS3RECOMP_RSX_VULKAN=ON', '-DPS3RECOMP_FFMPEG_RUNTIME=ON'], check=True)
     runtime = run(['cmake', '--build', build, '--target', 'ps3recomp_runtime', '--parallel', '2'])
-    count, failures = compile_game(sdk, work, header_dir / 'ppu_recomp.h')
+    count, failures = compile_game(sdk, args.runtime_v212_sdk.resolve(), work, header_dir / 'ppu_recomp.h')
 
     # Native synthetic supervisor execution is exercised by this platform-specific suite.
     supervisor = run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests',

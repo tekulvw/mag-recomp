@@ -3,7 +3,7 @@
 Native builds for the explicit `retail-v2.12` target select the optional
 `runtime-v212` role in `profiles/framework.json`:
 
-- Source commit: `4d0a5d503d382cffe966cb2e92e9ebc5da6aec9e`
+- Source commit: `de9b8737163540cceed72e2820bd38e964499d20`
 - Checkout: `local/ps3recomp-runtime-v212`
 - Fetch explicitly: `python3 tools/fetch_ps3recomp.py --role runtime-v212`
 
@@ -36,8 +36,9 @@ The source commit also carries fork PRs
 [231](https://github.com/tekulvw/ps3recomp/pull/231),
 [232](https://github.com/tekulvw/ps3recomp/pull/232),
 [233](https://github.com/tekulvw/ps3recomp/pull/233),
-[236](https://github.com/tekulvw/ps3recomp/pull/236) and
-[238](https://github.com/tekulvw/ps3recomp/pull/238). PR215's PPU hot-path fixes, PR221's
+[236](https://github.com/tekulvw/ps3recomp/pull/236),
+[238](https://github.com/tekulvw/ps3recomp/pull/238) and
+[239](https://github.com/tekulvw/ps3recomp/pull/239). PR215's PPU hot-path fixes, PR221's
 indirect-call fast path and PR224's library-free VMX conversion scaling (`vmx_ldexpf`, bit-identical
 to the C library's `ldexpf`) have no switch and are active in every 2.12 build at this pin. PRs 213,
 214, 216, 219, 220 and 222 add opt-in semaphore, MLAA-pricing, audio, PPU read snapshot, SPU job
@@ -47,7 +48,7 @@ are unchanged
 adds runtime tests only. PR223 adds the opt-in SPU lifter option `--const-indirect` and its test and
 changes no runtime source; without the option the lift is unchanged. The 2.12 SPU programs are
 prepared with this commit's lifter (`tools/v212_spu_prepare.py`, `SDK_ROLE`), the same SDK the
-engine links against; its SPU lifter is the one the v1.0 `runtime` pin (`e01945ed`) has, apart from
+engine links against; its SPU lifter is the one the v1.0 `runtime` pin (`1ae24611`) has, apart from
 PR223's option. PRs 225–228 add the opt-in `LWMUTEX_FAST`, `LWMUTEX_SPIN`,
 `LWMUTEX_STATS`, `USLEEP_TSC`, `PAD_FILE_POLL_MS`, `OSK_NATIVE_CONTROL_IDLE_SKIP` and
 `PS3RECOMP_COH_QUIET_LINES` switches. Retail 2.12 Windows builds set `LWMUTEX_FAST=1` and
@@ -104,6 +105,8 @@ PR238 changes only the Vulkan window. A window that has no area while it is mini
 of being dropped for good, and a lost swapchain or surface is recreated. After 30 seconds of visible time with
 failed attempts, or a lost device, the message pump returns `-2`, and MAG ends the session with exit code 7. It
 changes no SPU lifter source and none of the coherent-read SDK semantic sources.
+PR239 lets a SPURS worker report a finished job list before any diagnostics run, and writes the timeline
+trace on its own thread. It changes no SPU lifter source.
 
 This is a full source commit pin without a tag or release. Fetching it produces
 a clean detached checkout. The default fetch continues to fetch the original
@@ -122,9 +125,10 @@ Select that checkout explicitly through the existing CMake
 2.12 build. This profile change adds validation authority and does not alter
 CMake defaults or the experimental target gate.
 
-The default `retail-v1.0` target retains the legacy `runtime` role at e01945e.
-Its three runtime revision lists are unchanged. Generation pins are independent:
-2.12 SPU generation still uses legacy runtime e01945e, PPU and PACE generation
+The default `retail-v1.0` target uses the `runtime` role at 1ae2461, which is
+e01945e with the texture check of fork PR237, and its three runtime revision lists
+name that commit. Generation pins are independent:
+2.12 SPU generation uses `runtime-v212` too, PPU and PACE generation
 use `lifter-ppu-v212` at e01945e, and firmware lifting uses dfa7073.
 
 Normal 2.12 build receipts bind the exact selected revision and `sdk_role` to the
