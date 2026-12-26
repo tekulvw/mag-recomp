@@ -3,7 +3,7 @@
 Native builds for the explicit `retail-v2.12` target select the optional
 `runtime-v212` role in `profiles/framework.json`:
 
-- Source commit: `de9b8737163540cceed72e2820bd38e964499d20`
+- Source commit: `475577b27b928a0d7e1639ee56f70d1f484150b9`
 - Checkout: `local/ps3recomp-runtime-v212`
 - Fetch explicitly: `python3 tools/fetch_ps3recomp.py --role runtime-v212`
 
@@ -37,8 +37,9 @@ The source commit also carries fork PRs
 [232](https://github.com/tekulvw/ps3recomp/pull/232),
 [233](https://github.com/tekulvw/ps3recomp/pull/233),
 [236](https://github.com/tekulvw/ps3recomp/pull/236),
-[238](https://github.com/tekulvw/ps3recomp/pull/238) and
-[239](https://github.com/tekulvw/ps3recomp/pull/239). PR215's PPU hot-path fixes, PR221's
+[238](https://github.com/tekulvw/ps3recomp/pull/238),
+[239](https://github.com/tekulvw/ps3recomp/pull/239) and
+[240](https://github.com/tekulvw/ps3recomp/pull/240). PR215's PPU hot-path fixes, PR221's
 indirect-call fast path and PR224's library-free VMX conversion scaling (`vmx_ldexpf`, bit-identical
 to the C library's `ldexpf`) have no switch and are active in every 2.12 build at this pin. PRs 213,
 214, 216, 219, 220 and 222 add opt-in semaphore, MLAA-pricing, audio, PPU read snapshot, SPU job
@@ -107,6 +108,11 @@ failed attempts, or a lost device, the message pump returns `-2`, and MAG ends t
 changes no SPU lifter source and none of the coherent-read SDK semantic sources.
 PR239 lets a SPURS worker report a finished job list before any diagnostics run, and writes the timeline
 trace on its own thread. It changes no SPU lifter source.
+PR240 changes only the Vulkan window under Wayland. FIFO presents run on a queue and thread of their own, so
+a present that blocks while the window is covered no longer stops the game; without a spare queue the
+backend uses paced MAILBOX. `PS3RECOMP_VK_WAYLAND_GUARD=0` restores the old path
+([ps3recomp-flags.md](ps3recomp-flags.md#runtime-defaults-mag-recomp-relies-on)). It changes no SPU lifter
+source and none of the coherent-read SDK semantic sources.
 
 This is a full source commit pin without a tag or release. Fetching it produces
 a clean detached checkout. The default fetch continues to fetch the original
