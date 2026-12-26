@@ -11,6 +11,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     assert([defaults[@"output_width"] intValue] == 1280);
     assert([defaults[@"output_height"] intValue] == 720);
     assert([defaults[@"render_scale"] intValue] == 100);
+    assert(!defaults[@"vertical_fov_degrees"]);
     assert([defaults[@"player_name"] isEqual:@""]);
     BOOL exists = YES; NSError *error = nil;
     assert([MAGSettingsLoad(path, &exists, &error) isEqual:defaults] && !exists && !error);
@@ -27,14 +28,33 @@ int main(int argc, char **argv) { @autoreleasepool {
     NSDictionary *migrated = MAGSettingsLoad(path, &exists, &error);
     assert([migrated isEqual:normalized] && exists && !error);
     assert([[NSData dataWithContentsOfFile:path] isEqual:legacyData]); // Migration waits for Apply to write.
+    settings[@"vertical_fov_degrees"] = @55;
+    assert([MAGSettingsValidate(settings, &error) isEqual:normalized]);
+    assert(MAGSettingsSave(path, settings, &error));
+    NSData *defaultData = [NSData dataWithContentsOfFile:path];
+    assert(![NSJSONSerialization JSONObjectWithData:defaultData options:0 error:&error][@"vertical_fov_degrees"]);
+    for (int degrees = 56; degrees <= 75; ++degrees) {
+        settings[@"vertical_fov_degrees"] = @(degrees);
+        assert(MAGSettingsSave(path, settings, &error));
+        settings = MAGSettingsLoad(path, &exists, &error).mutableCopy;
+        assert([settings[@"vertical_fov_degrees"] isEqual:@(degrees)]);
+    }
     for (NSNumber *scale in @[@100, @150, @200, @300]) {
         settings[@"render_scale"] = scale;
         assert(MAGSettingsSave(path, settings, &error));
-        assert([MAGSettingsLoad(path, &exists, &error)[@"render_scale"] isEqual:scale]);
+        NSDictionary *saved = MAGSettingsLoad(path, &exists, &error);
+        assert([saved[@"render_scale"] isEqual:scale] && [saved[@"vertical_fov_degrees"] isEqual:@75]);
     }
     assert(MAGSettingsSave(path, normalized, &error));
     assert([MAGSettingsLoad(path, &exists, &error) isEqual:normalized] && exists);
     NSData *before = [NSData dataWithContentsOfFile:path];
+    assert([before isEqual:defaultData]);
+    for (id bad in @[@54, @76, @YES, @"65", @65.5, NSNull.null]) {
+        NSMutableDictionary *s = normalized.mutableCopy; s[@"vertical_fov_degrees"] = bad;
+        assert(!MAGSettingsValidate(s, &error) && error);
+        assert(!MAGSettingsSave(path, s, &error));
+        assert([[NSData dataWithContentsOfFile:path] isEqual:before]);
+    }
     for (id bad in @[@"https://bad.example", @"bad.example/path", @"bad host", @"::1", @"-bad.example", @"bad..example", @"999.999.1.1", @7]) {
         NSMutableDictionary *s = defaults.mutableCopy; s[@"server_address"] = bad; error = nil;
         assert(!MAGSettingsValidate(s, &error) && error);

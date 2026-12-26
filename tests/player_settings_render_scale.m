@@ -32,6 +32,16 @@ int main(int argc, char **argv) { @autoreleasepool {
     assert(!controller.window.visible);
     NSPopUpButton *rendering = (NSPopUpButton *)find(content, @"render_scale");
     NSPopUpButton *aa = (NSPopUpButton *)find(content, @"anti_aliasing");
+    NSPopUpButton *fov = (NSPopUpButton *)find(content, @"vertical_fov_degrees");
+    assert(fov && fov.enabled && fov.numberOfItems == 21 && shows(content, @MAG_SETTINGS_FOV_HINT));
+    assert([fov.titleOfSelectedItem isEqual:@"55° V / 86° H"]);
+    [fov selectItemAtIndex:20]; [fov sendAction:fov.action to:fov.target];
+    assert([fov.titleOfSelectedItem isEqual:@"75° V / 108° H"]);
+    [controller apply:nil];
+    assert([controller.settings[@"vertical_fov_degrees"] isEqual:@75] && find(content, @"display_confirmation").hidden);
+    [fov selectItemAtIndex:0]; [fov sendAction:fov.action to:fov.target];
+    [controller apply:nil];
+    assert(!controller.settings[@"vertical_fov_degrees"]);
     assert(rendering && aa && !rendering.enabled && aa.enabled);
     assert(shows(content, @MAG_SETTINGS_SCALE_V212_HINT) && shows(content, @MAG_SETTINGS_GRAPHICS_NOTE_NO_SCALE));
     assert(!shows(content, @MAG_SETTINGS_GRAPHICS_NOTE));

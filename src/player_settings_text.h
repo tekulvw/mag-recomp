@@ -9,7 +9,7 @@
  * Layout, top to bottom (docs/player-settings.md):
  *   [General | Controls]                       (Controls only when a catalog is registered)
  *   General:  Connection  { Game server, Player name, Account, > Advanced: TCP port, UDP port }
- *             note, Graphics { Display mode, Output resolution, Rendering resolution, Anti-aliasing }, note,
+ *             note, Graphics { Display mode, Output resolution, Rendering resolution, Anti-aliasing, Field of view }, note,
  *             Voice { Voice chat, Voice volume }, note,
  *             Reports { [x] Send performance and error reports, Send report }
  *   Debug:    Diagnostics { one row per mag_settings_debug_items entry }, note
@@ -19,6 +19,8 @@
  * The segments and everything from the error line down stay in place; when the window would be
  * taller than its screen's work area, the page between them scrolls. */
 #include "player_servers.h"
+#include "mag_field_of_view.h"
+#include <stdio.h>
 
 #define MAG_SETTINGS_TITLE "MAG Settings"
 #define MAG_SETTINGS_PREVIEW_TITLE "MAG Display Preview"
@@ -72,6 +74,15 @@
 #define MAG_SETTINGS_OUTPUT_HINT "Fullscreen uses the desktop size"
 #define MAG_SETTINGS_RENDERING "Rendering resolution"
 #define MAG_SETTINGS_ANTI_ALIASING "Anti-aliasing"
+#define MAG_SETTINGS_FOV "Field of view"
+#define MAG_SETTINGS_FOV_RULE "Choose a whole number from 55 to 75 for field of view."
+#if MAG_FOV_SUPPORTED
+#define MAG_SETTINGS_FOV_HINT \
+    "Vertical and horizontal angles at 16:9. A wider view shows more at the sides, makes distant things smaller " \
+    "and can lower the frame rate. Aiming and scopes stay the same. Applies next launch."
+#else
+#define MAG_SETTINGS_FOV_HINT "Not available for retail v1.0 yet"
+#endif
 #define MAG_SETTINGS_NEXT_LAUNCH_HINT "Applies on the next launch"
 /* Where the renderer has no such option the control stays visible, disabled, with its hint: FXAA is
  * the Metal renderer's; rendering scale is the Metal and Vulkan renderers' (a build without the
@@ -175,6 +186,15 @@ static const int mag_settings_render_scales[MAG_SETTINGS_RENDER_SCALES] = {100, 
 #define MAG_SETTINGS_ANTI_ALIASING_MODES 2
 static const char *const mag_settings_anti_aliasing_labels[MAG_SETTINGS_ANTI_ALIASING_MODES] = {"Off", "FXAA"};
 static const char *const mag_settings_anti_aliasing_values[MAG_SETTINGS_ANTI_ALIASING_MODES] = {"off", "fxaa"};
+#define MAG_SETTINGS_FOV_CHOICES (MAG_FOV_SUPPORTED ? MAG_FOV_MAX - MAG_FOV_DEFAULT + 1 : 1)
+static inline void mag_settings_fov_label(char *label, size_t size, int index) {
+    if (!MAG_FOV_SUPPORTED) {
+        snprintf(label, size, "Unavailable");
+        return;
+    }
+    const int vertical = MAG_FOV_DEFAULT + index;
+    snprintf(label, size, "%d° V / %d° H", vertical, mag_fov_horizontal_degrees(vertical));
+}
 #define MAG_SETTINGS_VOICE_MODES 2
 static const char *const mag_settings_voice_labels[MAG_SETTINGS_VOICE_MODES] = {"Off", "Push to talk"};
 static const char *const mag_settings_voice_values[MAG_SETTINGS_VOICE_MODES] = {"off", "ptt"};
@@ -211,8 +231,13 @@ static inline int mag_settings_voice_volume_step(int percent) {  /* the nearest 
 #define MAG_SETTINGS_PLAY "Play MAG"
 #define MAG_SETTINGS_STATUS_DIRTY "Unsaved changes"
 #define MAG_SETTINGS_STATUS_CLEAN "No unsaved changes"
+#if MAG_FOV_SUPPORTED
+#define MAG_SETTINGS_STATUS_SAVED "Saved · connection, AA and field of view apply next launch"
+#define MAG_SETTINGS_STATUS_SAVED_NO_SCALE "Saved · connection and graphics apply next launch"
+#else
 #define MAG_SETTINGS_STATUS_SAVED "Saved · connection, rendering and AA apply next launch"
 #define MAG_SETTINGS_STATUS_SAVED_NO_SCALE "Saved · connection and display apply next launch"
+#endif
 /* Windows and Linux with rendering scale (the Vulkan renderer) but no FXAA. */
 #define MAG_SETTINGS_STATUS_SAVED_NO_AA "Saved · connection, display and rendering apply next launch"
 

@@ -137,6 +137,7 @@ class PlayerReportsTests(unittest.TestCase):
             self.assertEqual(report['session']['user_comment'], 'Froze in ~/MAG\nafter [redacted]')  # the linked token itself
             self.assertNotIn('user_comment', report)
             self.assertEqual(report['client']['render']['output'], '1280x720')
+            self.assertNotIn('vertical_fov_degrees', report['client']['render'])
             self.assertEqual(report['client']['cpu_threads'], 8)  # counts are numbers
             self.assertEqual(report['metrics']['engine']['role'], 'engine')
             self.assertEqual(set(logs), {'engine.log', 'launcher.log', 'supervisor.log'})
@@ -147,6 +148,38 @@ class PlayerReportsTests(unittest.TestCase):
             self.assertIn('Bearer [redacted]', logs['launcher.log'])
             self.assertIn('~\\MAG\\game', logs['engine.log'])
             self.assertIn('C:\\Users\\Public\\ok', logs['engine.log'])
+
+    def test_vertical_fov_reports_the_running_session(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            log = root / 'engine.log'
+            start = '=== ps3recomp game runner ===\r\n'
+            boot = '[boot] VFS root: synthetic\r\n'
+            marker = '[mag] Vertical field of view: '
+
+            def render(saved, target='retail-v2.12'):
+                (root / 'settings.json').write_text(json.dumps({'vertical_fov_degrees': saved, 'anti_aliasing': 'fxaa'}))
+                result = self.run_binary('render', root, target)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                values = json.loads(result.stdout)['client']['render']
+                self.assertEqual(values['anti_aliasing'], 'fxaa')
+                return values
+
+            # A later settings edit must not affect the launch that produced this log.
+            log.write_bytes((start + marker + '68\r\n' + boot).encode())
+            self.assertEqual(render(55).get('vertical_fov_degrees'), 68)
+            self.assertNotIn('vertical_fov_degrees', render(68, 'retail-v1.0'))
+            with log.open('ab') as stream:
+                stream.truncate((256 << 20) + 1)  # larger than the full-log reader accepts
+            self.assertEqual(render(55).get('vertical_fov_degrees'), 68)
+            log.write_bytes((start + boot + marker + '75\n').encode())
+            self.assertEqual(render(75).get('vertical_fov_degrees'), 55)
+            for evidence in (start, boot, start + marker + 'unavailable\n' + boot,
+                             start + marker + '76\n' + boot, start + marker + '70x\n' + boot):
+                log.write_bytes(evidence.encode())
+                self.assertNotIn('vertical_fov_degrees', render(65))
+            log.unlink()
+            self.assertNotIn('vertical_fov_degrees', render(65))
 
     def serve(self, replies):
         seen = []

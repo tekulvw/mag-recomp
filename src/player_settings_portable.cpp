@@ -265,6 +265,10 @@ extern "C" int mag_player_settings_prepare(void) {
         // (player_settings_session.h).
         export_variable("MAG_PLAYER_OUTPUT_SIZE", std::to_string(settings.output_width) + "x" + std::to_string(settings.output_height));
     }
+    if (MAG_FOV_SUPPORTED && !launcher && settings.vertical_fov_degrees != MAG_FOV_DEFAULT)
+        export_variable("MAG_VERTICAL_FOV_DEGREES", std::to_string(settings.vertical_fov_degrees));
+    else
+        unset_variable("MAG_VERTICAL_FOV_DEGREES");
 #if MAG_PLAYER_RENDER_SCALE_SUPPORTED
     // The rendering-resolution adapter on the Vulkan backend (src/player_render_scale.cpp) reads the
     // integer percentage; at 100 it hands the engine the backend unchanged.

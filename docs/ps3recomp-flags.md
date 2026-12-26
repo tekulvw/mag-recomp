@@ -480,6 +480,12 @@ see [player-settings.md](player-settings.md).
 | `PS3RECOMP_VK_FULLSCREEN` | env | `1` when the display mode is borderless | Windows, Linux | `src/player_settings_portable.cpp` | The Vulkan game window opens borderless at the desktop size: the settings window's Display mode, `display_mode` in the settings file. | choose Windowed (the default) |
 | `PS3_AA` | env | the anti-aliasing setting (`fxaa` or off) | macOS | `src/player_settings_runtime.mm` | FXAA on the display buffer; only the Metal backend reads it (#11). | the setting |
 
+MAG reads `MAG_VERTICAL_FOV_DEGREES` in the retail 2.12 engine. On all three
+platforms, the launcher snapshot supplies 56 through 75 for a wider [field of
+view](field-of-view.md). Selecting 55° clears the variable and leaves the camera
+callback uninstalled. The launcher image and retail v1.0 never install it. An
+older engine lift without the call site logs an unavailable override.
+
 ## Build options
 
 | Switch | Kind | Value | Platforms | Set in | Why | Opt out |

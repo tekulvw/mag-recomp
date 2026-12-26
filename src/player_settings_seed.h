@@ -8,7 +8,7 @@
  *   portal issues tickets for either build's server, so the device token works for both).
  * - settings.json: the player's choices with this build's own server in place of the v1.0 one, and
  *   without the choices that belong to a v1.0 server or renderer (ports, ticket file, portal_url,
- *   rendering scale, anti-aliasing).
+ *   rendering scale, anti-aliasing, field of view).
  * - controls.json: when this build's controls catalog reads it (seed_controls_readable).
  *
  * update-state.json and anything else is never copied, nothing in the v1.0 folder is written, and a

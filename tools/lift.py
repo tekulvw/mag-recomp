@@ -152,6 +152,13 @@ def generate_lift(elf_path: Path, functions_path: Path, imports_path: Path, sdk_
     movie_census={name:0 for name in movie_review['generated_body_sha256']} if movie_review else {}
     frame_end = frame_end_free_hooks.site(image['elf_sha256']) is not None
     frame_end_bodies = 0
+    camera = False
+    if target != DEFAULT_TARGET and elf_path.stem == 'mage_g':
+        from tools import v212_fov_hooks as fov
+        camera = image['elf_sha256'] == fov.ELF
+    if camera:
+        result[fov.KEY] = fov.review_record(image['elf_sha256'], generator_revision)
+    camera_calls = 0
     anim = image['elf_sha256'] == anim_wait.ELF
     if anim:
         result[anim_wait.KEY] = anim_wait.review_record(image['elf_sha256'], generator_revision)
@@ -169,7 +176,12 @@ def generate_lift(elf_path: Path, functions_path: Path, imports_path: Path, sdk_
         if anim:
             source = anim_wait.instrument_source(source, image['elf_sha256'])
             anim_bodies += source.count(anim_wait.BEFORE)
+        if camera:
+            source = fov.instrument_source(source, image['elf_sha256'])
+            camera_calls += source.count(fov.BEFORE)
         path.write_text(apply_hooks(instrument_graphics(instrument_source(source)), extension_hooks) if target == DEFAULT_TARGET and image['elf_sha256']==RETAIL_ELF else source)
+    if camera and camera_calls != 1:
+        raise ValueError('Field of view requires exactly one camera call')
     if anim and anim_bodies != 1:
         raise ValueError('AnimPost list wait needs the reviewed call exactly once')
     if frame_end:

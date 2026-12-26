@@ -207,6 +207,8 @@ def validate_source_tree(workspace, pins, render_lab=False):
                  'tools/v212_spu_prepare.py', 'tools/v212_pace_prepare.py', 'tools/firmware_lift.py',
                  'tools/payload_override_hooks.py', 'tools/graphics_payload_hooks.py', 'cmake/MagNativeEdgeGeom.cmake',
                  'tools/v212_nonlocal_profile.py', MOVIE_TOOL.as_posix(), 'tools/frame_end_free_hooks.py',
+                 'tools/v212_fov_hooks.py', 'src/v212_field_of_view.cpp', 'src/v212_field_of_view.h',
+                 'src/mag_field_of_view.h',
                  'tools/anim_post_list_wait_hooks.py', 'src/mag_anim_post_list_wait.cpp',
                  # The base lift checks the render stages for a conflicting function pin.
                  RENDER_TOOL.as_posix(), *('tools/render_hooks/' + stage + '.py' for stage in

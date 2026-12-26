@@ -1,5 +1,6 @@
 // Performance and error reports (src/player_reports.h).
 #include "player_reports.h"
+#include "mag_field_of_view.h"
 #include "player_gzip.h"
 #include "player_report_request.h"
 #include <algorithm>
@@ -14,6 +15,7 @@
 #include <random>
 #include <regex>
 #include <sstream>
+#include <string_view>
 #include <system_error>
 #include <thread>
 
@@ -777,6 +779,35 @@ std::string gpu_from_log(const std::string &text) {
 }
 
 namespace {
+// The settings file can already describe the next launch. Read the engine's startup
+// result instead. The default is silent, so require proof that startup passed the hook.
+int session_vertical_fov(const fs::path &path, std::string_view log) {
+    constexpr size_t limit = 1u << 20;
+    std::string prefix;
+    if (log.empty()) {
+        // read_file skips very large logs. Only the beginning matters here.
+        std::error_code code;
+        if (!fs::is_regular_file(fs::symlink_status(path, code))) return 0;
+        std::ifstream in(path, std::ios::binary);
+        prefix.resize(limit);
+        in.read(prefix.data(), std::streamsize(prefix.size()));
+        prefix.resize(size_t(in.gcount()));
+        log = prefix;
+    }
+    log = log.substr(0, limit);
+    constexpr std::string_view marker = "[mag] Vertical field of view: ";
+    bool started = false;
+    for (size_t end; (end = log.find('\n')) != std::string_view::npos; log.remove_prefix(end + 1)) {
+        auto line = log.substr(0, end);
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        if (line == "=== ps3recomp game runner ===") started = true;
+        if (!started) continue;
+        if (line.find("[boot] VFS root:") == 0) return MAG_FOV_DEFAULT;
+        if (line.find(marker) == 0) return mag::parse_fov(line.substr(marker.size()));
+    }
+    return 0;
+}
+
 std::string receipt(const fs::path &path) {
     Json root;
     if (!parse_json(read_file(path, 65536), root) || root.kind != Json::Kind::Object) return "null";
@@ -859,6 +890,8 @@ std::string build_report(const Session &s, const Decision &d, const std::string 
     // client
     std::string engine_log = read_file(s.logs / "engine.log", 256u << 20);
     std::string gpu = gpu_from_log(engine_log);
+    const int fov = s.retail_target == "retail-v2.12" && s.engine_exit != -1
+                        ? session_vertical_fov(s.logs / "engine.log", engine_log) : 0;
     engine_log.clear();
     std::string client = "{\"version\":" + quote(clip(s.version.empty() ? "unknown" : s.version, 60)) + ",\"platform\":" + quote(s.platform) +
                          ",\"retail_target\":" + quote(s.retail_target);
@@ -872,7 +905,9 @@ std::string build_report(const Session &s, const Decision &d, const std::string 
     client += ",\"server_address\":" + quote(clip(settings.server, 253));
     client += ",\"render\":{\"display_mode\":" + quote(clip(settings.display_mode, 32)) + ",\"output\":" +
               quote(std::to_string(settings.width) + "x" + std::to_string(settings.height)) +
-              ",\"render_scale\":" + std::to_string(settings.render_scale) + ",\"anti_aliasing\":" + quote(clip(settings.anti_aliasing, 32)) + "}";
+              ",\"render_scale\":" + std::to_string(settings.render_scale) + ",\"anti_aliasing\":" + quote(clip(settings.anti_aliasing, 32));
+    if (fov) client += ",\"vertical_fov_degrees\":" + std::to_string(fov);
+    client += "}";
     // Whether the controls census was recording: the Debug page's switch, a file next to the
     // settings (MAG_CONTROLS_TRACE_FILE in player_settings_text.h; docs/native-controls.md, Census).
     std::error_code no_trace;

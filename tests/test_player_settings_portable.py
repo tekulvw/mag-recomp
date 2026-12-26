@@ -173,6 +173,38 @@ class PortablePlayerSettingsTests(unittest.TestCase):
                 self.assertIsNone(parse(bad)[0], bad)
             self.assertIn('true or false', parse({'send_reports': 'yes'})[1])
 
+    def test_vertical_fov_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'settings.json'
+            for fields in [{}] + [{'vertical_fov_degrees': i} for i in range(55, 76)]:
+                path.write_text(json.dumps(fields))
+                result = self.run_driver('parse', path)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                saved = json.loads(result.stdout)
+                degrees = fields.get('vertical_fov_degrees', 55)
+                if degrees == 55:
+                    self.assertNotIn('vertical_fov_degrees', saved)
+                else:
+                    self.assertEqual(saved['vertical_fov_degrees'], degrees)
+                path.write_bytes(result.stdout)
+                self.assertEqual(self.run_driver('parse', path).stdout, result.stdout)
+            for bad in (54, 76, 65.5, '65', True, None):
+                path.write_text(json.dumps({'vertical_fov_degrees': bad}))
+                self.assertNotEqual(self.run_driver('parse', path).returncode, 0, bad)
+
+    def test_vertical_fov_preserved_but_inactive_on_v1(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            path = root / 'settings.json'
+            path.write_text(json.dumps({'server_address': '', 'vertical_fov_degrees': 63}))
+            self.assertEqual(self.run_driver('form', path, 0, 2, '').returncode, 0)
+            self.assertEqual(json.loads(path.read_text())['vertical_fov_degrees'], 63)
+            common = dict(MAG_PLAYER_SETTINGS_PATH=str(path), MAG_PLAYER_OVERLAY_ROOT=str(root / 'owned'),
+                          MAG_VERTICAL_FOV_DEGREES='75')
+            for phase in ({'MAG_PLAYER_SETUP': '1'}, {}):
+                code, values, err = self.prepare(root, **common, **phase)
+                self.assertEqual((code, values['MAG_VERTICAL_FOV_DEGREES']), (0, ''), err)
+
     def test_voice_settings_file_rules(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / 'settings.json'

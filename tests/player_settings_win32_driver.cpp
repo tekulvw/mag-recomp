@@ -4,6 +4,7 @@
 #include "player_controls_settings.h"
 #include "player_portal.h"
 #include "player_settings_form.h"
+#include "player_settings_text.h"
 #include "player_settings_window.h"
 #include "player_update.h"
 #define WIN32_LEAN_AND_MEAN
@@ -44,7 +45,7 @@ std::unique_ptr<Transport> make_platform_transport() { return std::make_unique<F
 // Control identifiers of player_settings_win32.cpp.
 enum {
     IdGeneral = 100, IdControls, IdServer, IdName, IdAccount, IdAdvanced, IdTcp, IdUdp, IdDisplay, IdOutput, IdRendering, IdAntiAliasing,
-    IdSendReports, IdReportNow, IdReportComment, IdReportCounter,
+    IdFov, IdSendReports, IdReportNow, IdReportComment, IdReportCounter,
     IdUpdateNow = 140, IdUpdateLater, IdCheckUpdates, IdCheckNow, IdUpdateStatus, IdUpdateTitle, IdUpdateDetail, IdUpdateSkip, IdUpdateRow, IdRestorePrevious,
     IdDebugPage = 120, IdDebugNote, IdDebugItem = 400, IdDebugHint = 450, IdVoiceChat = 130, IdVoiceVolume,
     IdKeyboardMouse = 200, IdController, IdMode, IdScope, IdSensitivity, IdInvert, IdReset, IdRows, IdHint,
@@ -183,6 +184,9 @@ static void in_game(const fs::path& folder) {
 #else
         CHECK(!enabled(window, IdRendering) && !enabled(window, IdAntiAliasing));  // the Metal renderer's
 #endif
+        CHECK(visible(window, IdFov) && enabled(window, IdFov) == bool(MAG_FOV_SUPPORTED));
+        CHECK(SendMessageW(control(window, IdFov), CB_GETCOUNT, 0, 0) == MAG_SETTINGS_FOV_CHOICES);
+        CHECK(SendMessageW(control(window, IdFov), CB_GETCURSEL, 0, 0) == 0);
         // Voice: Off at 100% by default; disabled where the build has no voice service.
         CHECK(visible(window, IdVoiceChat) && SendMessageW(control(window, IdVoiceChat), CB_GETCURSEL, 0, 0) == 0);
         CHECK(SendMessageW(control(window, IdVoiceVolume), CB_GETCURSEL, 0, 0) == 4);
@@ -205,6 +209,12 @@ static void in_game(const fs::path& folder) {
         CHECK(!visible(window, IdError) && contains(window, IdStatus, "Saved"));
         CHECK(!enabled(window, IdApply));
         CHECK(read(settings).find("\"server_address\": \"example.org\"") != std::string::npos);
+#if MAG_FOV_SUPPORTED
+        choose(window, IdFov, 20);
+        CHECK(enabled(window, IdApply) && contains(window, IdFov, "108"));
+        choose(window, IdFov, 0);
+        CHECK(!enabled(window, IdApply) && contains(window, IdFov, "86"));
+#endif
         // Account: none for another server; the official server's portal links through the browser.
         CHECK(contains(window, IdAccountStatus, "Accounts are for play.magtest.online") && !enabled(window, IdAccount));
         type(window, IdServer, L"play.magtest.online");
@@ -280,6 +290,7 @@ static void in_game(const fs::path& folder) {
         CHECK(!enabled(window, IdOutput));  // borderless uses the desktop size
         click(window, IdApply);
         CHECK(visible(window, IdKeep) && visible(window, IdRevert) && !enabled(window, IdServer));
+        CHECK(!enabled(window, IdFov));
         CHECK(GetWindowLongPtrW(game, GWL_STYLE) & WS_POPUP);
         CHECK(read(settings).find("borderless") == std::string::npos);
         click(window, IdRevert);

@@ -30,6 +30,42 @@ class V212PlayerSettingsTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.temp.cleanup()
 
+    def test_vertical_fov_form(self):
+        path = self.binary.parent / 'fov-form.json'
+        path.write_text(json.dumps({'server_address': '', 'anti_aliasing': 'fxaa'}))
+        for before, after in ((0, 1), (1, 20), (20, 0)):
+            result = subprocess.run([str(self.binary), 'fov-form', str(path), str(after)],
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), [
+                f'{before} dirty=0', f'{after} dirty=1', f'{before} dirty=0', f'{after} dirty=0'])
+            saved = json.loads(path.read_text())
+            self.assertEqual(saved['anti_aliasing'], 'fxaa')
+            self.assertEqual(saved.get('vertical_fov_degrees'), 55 + after if after else None)
+
+    def test_vertical_fov_engine_snapshot(self):
+        root = self.binary.parent / self._testMethodName
+        root.mkdir()
+        settings = root / 'settings.json'
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('MAG_', 'PS3'))}
+        env.update(MAG_PLAYER_SETTINGS_PATH=str(settings), MAG_PLAYER_OVERLAY_ROOT=str(root / 'owned'))
+
+        def prepare(**phase):
+            result = subprocess.run([str(self.binary), 'prepare'], env={**env, **phase},
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return dict(line.split('=', 1) for line in result.stdout.splitlines())['MAG_VERTICAL_FOV_DEGREES']
+
+        for degrees in (None, 55, 56, 65, 75):
+            choice = {} if degrees is None else {'vertical_fov_degrees': degrees}
+            settings.write_text(json.dumps({'server_address': '', **choice}))
+            self.assertEqual(prepare(MAG_PLAYER_SETUP='1', MAG_VERTICAL_FOV_DEGREES='60'), '')
+            # Apply during play changes the saved file, leaving the engine's snapshot alone.
+            active = degrees is not None and degrees != 55
+            settings.write_text(json.dumps({'server_address': '', 'vertical_fov_degrees': 55 if active else 75}))
+            self.assertEqual(prepare(), str(degrees) if active else '')
+            self.assertEqual(prepare(MAG_VERTICAL_FOV_DEGREES='60'), str(degrees) if active else '')
+
     def test_server_name_without_an_address_ends_the_launch_with_a_note(self):
         root = self.binary.parent / self._testMethodName
         archive = root / 'hdd0' / ARCHIVE
