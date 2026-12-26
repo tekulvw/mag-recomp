@@ -12,6 +12,87 @@ MINGW = shutil.which('x86_64-w64-mingw32-g++')
 ROOT = Path(__file__).resolve().parents[2]
 
 
+# As much of Windows as the supervisor's message functions use: message boxes and games are printed.
+# As on the real one after the settings window, MB_TOPMOST alone keeps no box above the others: only
+# an owner that is above them does.
+MADE_UP_WINDOWS = r"""
+#include <stdio.h>
+#include <string.h>
+#include <wchar.h>
+typedef unsigned UINT; typedef unsigned DWORD; typedef void *HANDLE; typedef struct { int a; void *b; int c; } SECURITY_ATTRIBUTES;
+typedef struct { int cb; DWORD dwFlags; HANDLE hStdInput, hStdOutput, hStdError; } STARTUPINFOW;
+typedef struct { HANDLE hProcess, hThread; } PROCESS_INFORMATION;
+typedef struct { DWORD extended; int open; } *HWND;
+enum { MAX_PATH = 260, MB_OK = 0, MB_ICONERROR = 0x10, MB_ICONWARNING = 0x30, MB_ICONINFORMATION = 0x40, MB_SETFOREGROUND = 0x10000,
+       MB_TOPMOST = 0x40000, MAG_PORTAL_NONE = 0, MAG_PORTAL_READY = 1, MAG_PORTAL_FALL_BACK = 2, MAG_PORTAL_STOP = 3 };
+#define WS_EX_TOPMOST 8
+#define WS_EX_TOOLWINDOW 0x80
+#define WS_POPUP 0x80000000u
+#define WS_VISIBLE 0x10000000u
+#define GWL_EXSTYLE (-20)
+#define INVALID_HANDLE_VALUE ((HANDLE)-1)
+#define TRUE 1
+#define INFINITE 0
+#define STARTF_USESTDHANDLES 0
+#define FILE_APPEND_DATA 0
+#define GENERIC_WRITE 0
+#define FILE_SHARE_READ 0
+#define OPEN_ALWAYS 0
+#define CREATE_NEW 0
+#define FILE_ATTRIBUTE_NORMAL 0
+#define CREATE_NO_WINDOW 0
+#define CREATE_SUSPENDED 0
+#define CP_UTF8 0
+#define CreateFileW(...) ((HANDLE)1)
+#define WideCharToMultiByte(...) 0
+#define WriteFile(...) 0
+#define CloseHandle(h) 0
+#define SetEnvironmentVariableW(n, v) 1
+#define CreateProcessW(...) 1
+#define AssignProcessToJobObject(...) 1
+#define ResumeThread(h) printf("game\n")
+#define WaitForSingleObject(...) 0
+#define GetExitCodeProcess(...) 0
+#define join(out, a, b) ((out)[0] = 0)
+#define set_env(n, v) 0
+#define fail(m, d) printf("fail\n")
+#undef swprintf
+#define swprintf(...) 0
+static int g_refuse_topmost;  /* a Windows that keeps the owner itself down */
+static HWND CreateWindowExW(DWORD extended, const wchar_t *type, const wchar_t *text, DWORD style, int x, int y, int w, int h,
+                            HWND parent, void *menu, void *instance, void *data) {
+    static __typeof__(*(HWND)0) window;
+    if (window.open || style & WS_VISIBLE) printf("a window left over or shown\n");
+    window.extended = g_refuse_topmost ? extended & ~WS_EX_TOPMOST : extended; window.open = 1;
+    return &window;
+}
+static int GetWindowLongW(HWND window, int index) { return (int)window->extended; }
+static int DestroyWindow(HWND window) { window->open = 0; return 1; }
+static void MessageBoxW(HWND owner, const wchar_t *text, const wchar_t *title, UINT style) {
+    printf("%ls: %ls (%s%s%s)\n", title, text, style & MB_SETFOREGROUND ? "front" : "behind",
+           owner && owner->open && owner->extended & WS_EX_TOPMOST ? ", above" : "", owner ? "" : ", in the taskbar");
+}
+static int mag_portal_phase(const wchar_t *settings, const wchar_t *server, const wchar_t *ticket, int launcher, wchar_t *name, int n,
+                            wchar_t *message, int m) {
+    name[0] = 0; wcscpy(message, launcher ? L"no ticket for the launcher" : L"no ticket for the engine"); return MAG_PORTAL_FALL_BACK;
+}
+"""
+MESSAGES_MAIN = r"""
+int main(void) {
+    portal_phase(L"", 0, L"", 1, L"", 1);
+    run(0, L"", L"", L"", L"log");
+    notice(L"", L"after the launcher", 1, MB_ICONWARNING);
+    portal_phase(L"", 0, L"", 0, L"", 1);
+    run(0, L"", L"", L"", L"log");
+    notice(L"", L"after the engine", 1, MB_ICONWARNING);
+    printf("without a prompt\n");
+    portal_phase(L"", 0, L"", 1, L"", 0);
+    g_refuse_topmost = 1;
+    portal_phase(L"", 0, L"", 1, L"", 1);
+}
+"""
+
+
 class WindowsSetupTests(unittest.TestCase):
     def main(self):
         source = windows._SUPERVISOR
@@ -76,7 +157,7 @@ class WindowsSetupTests(unittest.TestCase):
         phase = source[source.index('static int portal_phase('):source.index('int WINAPI wWinMain(')]
         self.assertIn('SetEnvironmentVariableW(L"MAG_PLAYER_PORTAL_TICKET", NULL);', phase)  # never a stale ticket
         self.assertIn('if (launcher && name[0]) set_env(L"MAG_PLAYER_SET_NAME", name);', phase)
-        self.assertIn('if (prompt) MessageBoxW', source[source.index('static void notice('):])  # --no-prompt: logged only
+        self.assertIn('if (prompt) show_message(', source[source.index('static void titled_notice('):])  # --no-prompt: logged only
         self.assertTrue(all((ROOT / 'src' / name).is_file() for name in windows.SUPERVISOR_SOURCES))
 
     # Off Windows only: on Windows the installer job builds the real supervisor with clang-cl, and
@@ -153,7 +234,7 @@ class WindowsSetupTests(unittest.TestCase):
         # The result goes to redirected standard output or error; a message box only when interactive.
         report = source[source.index('static void report('):source.index('int WINAPI wWinMain(')]
         self.assertIn('GetStdHandle(ok ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE)', report)
-        self.assertIn('else if (prompt) MessageBoxW', report)
+        self.assertIn('else if (prompt) show_message(', report)
         # The token comes from standard input only, through the shared import (src/player_portal.cpp).
         root = windows.Path(__file__).resolve().parents[2] / 'src'
         portal = (root / 'player_portal_win32.cpp').read_text(encoding='utf-8')
@@ -173,7 +254,7 @@ class WindowsSetupTests(unittest.TestCase):
         # The waiting ticket goes when a launch fails (ExitProcess runs no destructors), and at each
         # start when a crash left one, unless the settings name it as the player's own file.
         failing = source[source.index('static void fail('):source.index('static void join(')]
-        self.assertLess(failing.index('mag_portal_stop();'), failing.index('MessageBoxW('))
+        self.assertLess(failing.index('mag_portal_stop();'), failing.index('show_message('))
         self.assertLess(source.index('mag_portal_clean_start(settings, ticket, players);'), source.index('DWORD chosen = run_settings('))
         self.assertIn('if (!launch_settings(settings_file, nullptr, settings)) return;', portal)
         self.assertLess(portal.index('if (!alone) return;'), portal.index('remove_waiting_ticket(fs::path(ticket_file)'))
@@ -182,9 +263,44 @@ class WindowsSetupTests(unittest.TestCase):
         self.assertIn('titled_notice(logs, code == 86 ? L"MAG stopped" : L"MAG game files", sign_in, prompt, MB_ICONWARNING);', source)
         self.assertIn('take_game_notice(fs::path(ticket_file), text)', portal)
         # The note takes the keyboard, which the game allows just before it ends.
-        self.assertIn('MessageBoxW(NULL, message, title, MB_OK | icon | MB_SETFOREGROUND);', source)
         main = (ROOT / 'src/main.cpp').read_text(encoding='utf-8')
         self.assertRegex(main, r'mag_session_monitor_finish\("window_closed"\);\s+mag::let_supervisor_come_to_front\(\);[^\n]*\s+_Exit\(0\);')
+
+    def test_every_message_comes_to_the_front(self):
+        # One function shows them all, and whichever process the player used last lets it.
+        self.assertEqual(windows._SUPERVISOR.count('MessageBoxW('), 1)
+        read = lambda name: (ROOT / 'src' / name).read_text(encoding='utf-8')
+        settings = read('player_settings_win32.cpp')
+        self.assertEqual(settings.count('DestroyWindow(s->hwnd);'), 1)
+        self.assertRegex(settings, r'if \(s->options\.setup\) let_supervisor_come_to_front\(\);\s+DestroyWindow\(s->hwnd\);')
+        self.assertRegex(read('retail_handoff.cpp'), r'mag::let_supervisor_come_to_front\(\);[^\n]*\s+std::_Exit\(90\);')
+        portal = read('player_portal_win32.cpp')
+        self.assertEqual(portal.count('MessageBoxW('), portal.count('MB_SETFOREGROUND | MB_TOPMOST);'))
+
+    @unittest.skipUnless(shutil.which('cc') and os.name != 'nt', 'C compiler, off Windows')
+    def test_messages_stay_above_only_while_mag_is_starting(self):
+        # The supervisor's own message, phase and run functions over a made-up Windows.
+        source = windows._SUPERVISOR
+        def function(start):
+            at = source.index(start)
+            return source[at:source.index('\n}\n', at) + 3]
+        flag = source[source.index('static UINT g_starting'):source.index('static void show_message(')]
+        parts = [flag, *(function(name) for name in ('static void show_message(', 'static void titled_notice(', 'static void notice(',
+                                                     'static int portal_phase(', 'static DWORD run('))]
+        with tempfile.TemporaryDirectory() as tmp:
+            program = Path(tmp) / 'messages.c'
+            program.write_text(MADE_UP_WINDOWS + '\n'.join(parts) + MESSAGES_MAIN, encoding='utf-8')
+            subprocess.run(['cc', '-w', '-o', str(program.with_suffix('')), str(program)], check=True, timeout=120)
+            said = subprocess.run([str(program.with_suffix(''))], check=True, capture_output=True, text=True, timeout=30).stdout
+        self.assertEqual(said.splitlines(), [
+            'MAG account: no ticket for the launcher (front, above)',
+            'game',
+            'MAG account: after the launcher (front, in the taskbar)',
+            'MAG account: no ticket for the engine (front, above)',
+            'game',
+            'MAG account: after the engine (front, in the taskbar)',
+            'without a prompt',
+            'MAG account: no ticket for the launcher (front, in the taskbar)'])
 
     @unittest.skipUnless(shutil.which('x86_64-w64-mingw32-g++') and shutil.which('x86_64-w64-mingw32-gcc'), 'MinGW-w64 cross compiler')
     def test_supervisor_and_portal_sources_compile(self):

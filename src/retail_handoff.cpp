@@ -1,4 +1,5 @@
 #include "retail_handoff.h"
+#include "player_sign_in_refusal.h"
 #include "ppu_recomp.h"
 #include <cstdio>
 #include <cstdlib>
@@ -245,6 +246,7 @@ std::string request_body() {
 [[noreturn]] void requested() {
     std::fprintf(stderr,"[mag-handoff] launcher requested mage_g process replacement\n");
     std::fflush(stdout);std::fflush(stderr);
+    mag::let_supervisor_come_to_front();  // it may have a message before it starts the engine
     std::_Exit(90);
 }
 
