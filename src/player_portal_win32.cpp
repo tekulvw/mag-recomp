@@ -277,7 +277,8 @@ extern "C" int mag_portal_unlink(const wchar_t *settings_file, wchar_t *message,
     return 1;
 }
 
-// The phase's single-use ticket file, kept filled while the game runs (player_portal.h).
+// The phase's ticket file, which each sign-in takes, kept filled while the game runs (player_portal.h).
+static SessionTicket session_ticket;  // reused for every sign-in of this run, in memory only
 static std::unique_ptr<TicketRefill> ticket_refill;
 
 extern "C" void mag_portal_clean_start(const wchar_t *settings_file, const wchar_t *ticket_file, const wchar_t *players_lock) {
@@ -319,7 +320,7 @@ extern "C" int mag_portal_take_game_notice(const wchar_t *ticket_file, wchar_t *
 
 extern "C" int mag_portal_phase(const wchar_t *settings_file, const wchar_t *server_choice, const wchar_t *ticket_file, int launcher,
                                 wchar_t *name, int name_capacity, wchar_t *message, int message_capacity) {
-    ticket_refill.reset();  // a new phase fetches its own ticket below
+    ticket_refill.reset();
     copy_out("", name, name_capacity);
     copy_out("", message, message_capacity);
     mag::PortableSettings settings;
@@ -328,15 +329,14 @@ extern "C" int mag_portal_phase(const wchar_t *settings_file, const wchar_t *ser
     if (portal.empty() || !settings.ticket_file.empty()) return MAG_PORTAL_NONE;  // a set ticket_file wins
     static const char *relink = "Link it again in MAG Settings (Account), or run MAG.exe --link.";
     auto transport = make_platform_transport();
-    auto result = prepare_launch_ticket(*transport, link_path(fs::path(settings_file)), fs::path(ticket_file), portal,
-                                        settings.server_address, relink);
+    auto result = prepare_phase_ticket(session_ticket, *transport, link_path(fs::path(settings_file)), fs::path(ticket_file), portal,
+                                       settings.server_address, relink);
     switch (result.state) {
     case LaunchTicket::State::Ready:
-        // Each sign-in takes a fresh ticket from the file, which the supervisor keeps filled from
-        // here; the device token never enters the game process.
+        // Each sign-in takes the ticket from the file, which the supervisor fills again from here; the device token never enters the game process.
         ticket_refill = start_ticket_refill(make_platform_transport, link_path(fs::path(settings_file)), fs::path(ticket_file),
                                             portal, settings.server_address, relink, result.expires_at,
-                                            [](const std::string &line) { std::fprintf(stderr, "MAG account: %s\n", line.c_str()); });
+                                            [](const std::string &line) { std::fprintf(stderr, "MAG account: %s\n", line.c_str()); }, &session_ticket);
         if (launcher && result.player_name != settings.player_name) {
             copy_out(result.player_name, name, name_capacity);
             copy_out("You play as " + result.player_name + ", the name on your linked account" +

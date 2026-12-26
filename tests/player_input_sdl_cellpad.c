@@ -50,6 +50,14 @@ static SDL_JoystickID attach(const char* name, Uint16 vendor, Uint16 product)
     return SDL_JoystickGetDeviceInstanceID(device);
 }
 
+/* cellPad's hot-plug step alone, so a virtual pad can be given a held button before its first reading. */
+static void pad_init_open_for_test(void)
+{
+    SDL_LockJoysticks();
+    pad_sdl_open_new();
+    SDL_UnlockJoysticks();
+}
+
 static uint64_t s_sequence;
 
 /* One native poll, as the controls adapter frames it; 0 when the capture layer discards it. */
@@ -108,6 +116,7 @@ int main(void)
     s = sample();
     CHECK(s.connected && s.buttons == 1u << SDL_CONTROLLER_BUTTON_A);
     CHECK(s.move_x == 1.0 && s.look_y == -1.0 && s.move_y == 0.0);
+    CHECK(s.rested);   /* it was read at rest before: Cross was pressed after it was connected */
 
     /* The settings input block masks the SDK's reading, not the capture layer's. */
     mag_player_set_input_blocked(1);
@@ -120,6 +129,19 @@ int main(void)
     CHECK(SDL_JoystickDetachVirtual(1) == 0);
     s = sample();
     CHECK(!s.connected && !s_host_state[0].connected);
+
+    /* The same pad comes back with Cross held: it takes the port at once, but Cross is no new press. */
+    const SDL_JoystickID again = attach("Synthetic DualSense", 0x054C, 0x0CE6);
+    pad_init_open_for_test();
+    pad = SDL_JoystickFromInstanceID(again);
+    CHECK(pad);
+    CHECK(SDL_JoystickSetVirtualButton(pad, SDL_CONTROLLER_BUTTON_A, 1) == 0);
+    (void)try_sample(&s);
+    CHECK(s_sdl_instance[0] == again);
+    s = sample();
+    CHECK(s.connected && s.buttons == 1u << SDL_CONTROLLER_BUTTON_A && !s.rested);
+    s = sample();
+    CHECK(s.connected && !s.rested);
 
     pad_shutdown_backend();
     printf("player_input_sdl_cellpad: ok\n");

@@ -1,5 +1,5 @@
 // The match stall reporter's decisions and report text (src/mag_stall_reporter.h), with synthetic
-// clocks and a synthetic probe. `stall_reporter live` also runs the real thread for a few seconds.
+// clocks and a synthetic probe. `stall_reporter live` and `off` also run the real thread for a few seconds.
 #include "mag_stall_reporter.h"
 
 #include <atomic>
@@ -114,31 +114,61 @@ static void text() {
     CHECK(std::string(syscall_name(12345)).empty());
 }
 
-// The real thread: a match whose frames stop. With thresholds 1 and 2 s it must write two reports
-// (each followed by the probe's lr listing) and then, once a frame arrives, the resumed line.
-static std::atomic<uint64_t> clock_ns{0}, frame_ns{0};
-static std::atomic<int> listings{0};
-static int live() {
-    clock_ns = 100 * S;
-    frame_ns = 100 * S;
+// The real thread, against a clock that moves only when the reporter has looked at its last value.
+// A busy computer then makes the test slower, but cannot carry the clock past a threshold unseen.
+static std::atomic<uint64_t> clock_ns{100 * S}, frame_ns{100 * S};
+static std::atomic<int> looks{0}, listings{0};
+static void start_reporter() {
     Probe p;
     p.threads = [] { GuestThread t; t.tid = 3; t.firmware = "sys_lwcond_wait"; return std::vector<GuestThread>{t}; };
     p.cpu_seconds = [] { return 0.0; };
     p.audio = [] { return std::string("periods 1"); };
     p.guest_link_registers = [] { ++listings; std::fprintf(stderr, "[WATCHDOG]   guest-tid 3 lr=0x00010000\n"); };
-    start(p, [] { return clock_ns.load(); }, [] { return frame_ns.load(); }, [] { return true; });
-    for (int i = 0; i < 70; ++i) {  // 7 s of the synthetic clock running, frames frozen
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        clock_ns += S / 10;
+    // The thread reads the last frame once, at the start of each look.
+    start(p, [] { return clock_ns.load(); }, [] { ++looks; return frame_ns.load(); }, [] { return true; });
+}
+
+// Waits until one whole look, with anything it writes, has happened since the call: the look after
+// the next one has begun. The limit is only for a reporter that has stopped looking.
+static bool looked() {
+    const int from = looks.load();
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (looks.load() < from + 2) {
+        if (std::chrono::steady_clock::now() > limit) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return true;
+}
+
+// A match whose frames stop. With thresholds 1 and 2 s: nothing before 1 s, a report past each
+// threshold (each followed by the probe's lr listing), nothing more, then the resumed line.
+static int live() {
+    static const struct { uint64_t stalled; int listings; } steps[] = {{S / 2, 0}, {S * 3 / 2, 1}, {S * 5 / 2, 2}, {7 * S, 2}};
+    start_reporter();
+    for (const auto &step : steps) {
+        clock_ns = 100 * S + step.stalled;
+        CHECK(looked());
+        CHECK(listings.load() == step.listings);
+        if (failures) return 1;
     }
     frame_ns = clock_ns.load();  // frames come back
+    CHECK(looked());
+    CHECK(listings.load() == 2);
+    return failures ? 1 : 0;
+}
+
+// Switched off, no thread looks at all, however long the frames have stopped.
+static int off() {
+    clock_ns = 200 * S;
+    start_reporter();
     std::this_thread::sleep_for(std::chrono::milliseconds(2500));
-    std::printf("listings=%d\n", listings.load());
-    return listings.load() == 2 ? 0 : 1;
+    std::printf("looks=%d listings=%d\n", looks.load(), listings.load());
+    return looks.load() || listings.load() ? 1 : 0;
 }
 
 int main(int argc, char **argv) {
     if (argc > 1 && !std::strcmp(argv[1], "live")) return live();
+    if (argc > 1 && !std::strcmp(argv[1], "off")) return off();
     thresholds();
     watch();
     text();

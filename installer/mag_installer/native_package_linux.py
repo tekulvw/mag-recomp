@@ -71,7 +71,8 @@ static volatile sig_atomic_t child=0;
 // Performance and error reports (src/player_reports.h): this launch's session, ended once.
 static mag::reports::Session report;static bool reporting=false;static fs::path self_path;
 static void end_report(){if(reporting){reporting=false;mag::reports::end_session(report,self_path);}}
-static void interrupted(int sig) { if(child>0) kill(child,sig); }
+static volatile sig_atomic_t stopping=0;
+static void interrupted(int sig) { stopping=1;if(child>0) kill(child,sig); }
 static void fail(const std::string& message) { throw std::runtime_error(message); }
 static std::string read_file(const fs::path& p,size_t limit=0) {
  int fd=open(p.c_str(),O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);struct stat st{};
@@ -142,27 +143,44 @@ static void open_browser(const std::string& url) {
  while(waitpid(pid,nullptr,0)<0&&errno==EINTR){}
 }
 static const char* relink="Link it again in MAG Settings (Account), or run ./MAG --link.";
-// Keeps the phase's single-use ticket file filled while the game runs (player_portal.h).
+// Keeps the phase's ticket file, which each sign-in takes, filled while the game runs (player_portal.h).
+static mag::portal::SessionTicket session_ticket;  // reused for every sign-in of this run, in memory only
 static std::unique_ptr<mag::portal::TicketRefill> ticket_refill;
+// A message window through zenity or kdialog, whichever is there; neither: nothing happens. It closes
+// after five minutes, when MAG ends, and on a signal that stops MAG; once stopping, none opens.
+static void show_dialog(const std::string& text) {
+ // The text can come from a server (a ban's reason) and is shown as it is: zenity reads markup, kdialog
+ // guesses whether it is any (<qt> settles that), and both read backslash escapes.
+ std::string plain,lines;
+ for(char c:text){std::string next(1,c);
+  if(c=='&')next="&amp;";else if(c=='<')next="&lt;";else if(c=='\\')next="&#92;";else if(c!='\n'&&(unsigned char)c<32)next=" ";
+  plain+=next;lines+=c=='\n'?"<br>":next;}
+ lines="<qt>"+lines+"</qt>";
+ if(stopping)return;
+ pid_t parent=getpid();pid_t pid=fork();if(pid<0)return;
+ if(!pid){for(int sig:{SIGINT,SIGTERM,SIGHUP})signal(sig,SIG_DFL);
+  prctl(PR_SET_PDEATHSIG,SIGTERM);if(stopping||getppid()!=parent)_exit(1);alarm(300);
+  int null=open("/dev/null",O_RDWR);if(null>=0){dup2(null,0);dup2(null,1);dup2(null,2);}
+  execlp("zenity","zenity","--warning","--title=MAG","--no-wrap","--text",plain.c_str(),(char*)nullptr);
+  execlp("kdialog","kdialog","--title","MAG","--sorry",lines.c_str(),(char*)nullptr);_exit(127);}
+ child=pid;if(stopping)kill(pid,SIGTERM);
+ while(waitpid(pid,nullptr,0)<0&&errno==EINTR){}
+ child=0;
+}
 // After the game exits: when a sign-in during the session was refused or expired and never
 // recovered, say so (stderr and the launch log, and a desktop dialog where one can open), once.
 static void show_notice(const char* subject,const char* file,const std::string& text,const fs::path& logs,bool interactive) {
  std::cerr<<subject<<": "<<text<<"\n";
  {std::ofstream note(logs/file);note<<text<<"\n";}
- if(!interactive)return;
- pid_t pid=fork();if(pid<0)return;
- if(!pid){int null=open("/dev/null",O_RDWR);if(null>=0){dup2(null,0);dup2(null,1);dup2(null,2);}
-  execlp("zenity","zenity","--warning","--title=MAG","--no-wrap","--text",text.c_str(),(char*)nullptr);
-  execlp("kdialog","kdialog","--title","MAG","--sorry",text.c_str(),(char*)nullptr);_exit(127);}
- while(waitpid(pid,nullptr,0)<0&&errno==EINTR){}
+ if(interactive)show_dialog(text);
 }
 static void show_sign_in_notice(const fs::path& ticket,const fs::path& logs,bool interactive) {
  ticket_refill.reset();
  std::string text;if(mag::portal::take_sign_in_notice(ticket,text))show_notice("MAG account","sign-in-notice.txt",text,logs,interactive);
 }
-// A problem the game found with its own files while it ran (src/player_sign_in_refusal.h), once.
-static void show_game_notice(const fs::path& ticket,const fs::path& logs,bool interactive) {
- std::string text;if(mag::portal::take_game_notice(ticket,text))show_notice("MAG game files","game-notice.txt",text,logs,interactive);
+// A fatal SPU exit (86) can leave a graphics notice through the same channel.
+static void show_game_notice(const fs::path& ticket,const fs::path& logs,bool interactive,long long code) {
+ std::string text;if(mag::portal::take_game_notice(ticket,text))show_notice(code==86?"MAG stopped":"MAG game files","game-notice.txt",text,logs,interactive);
 }
 // MAG --link: an account link through the portal's device-code page; the token is stored owner-only.
 static int link_account(const fs::path& link_file,const std::string& portal,const fs::path& settings) {
@@ -217,7 +235,7 @@ static int unlink_account(const fs::path& link_file) {
  std::cout<<"MAG is no longer linked on this computer."<<(link.portal.empty()?std::string():" To also remove it from your account, use "+link.portal+"/account.")<<"\n";
  return 0;
 }
-// Before each phase: a fresh ticket from the linked account, or the name sign-in when unlinked.
+// Before each phase: a ticket from the linked account, or the name sign-in when unlinked.
 // The launcher phase also takes the ticket's player name, which the game then saves.
 // The IBus address SDL would find in this session with the player's own HOME, which the game's
 // private HOME hides: SDL's IBus lookup reads IBUS_ADDRESS= from
@@ -243,15 +261,15 @@ static void portal_ticket(std::map<std::string,std::string>& env,const fs::path&
  if(portal.empty()||settings.server_address.empty())return;
  if(!settings.ticket_file.empty()){if(launcher)std::cerr<<"MAG account: the ticket_file setting is used instead of the account link.\n";return;}
  auto transport=mag::portal::make_platform_transport();
- auto result=mag::portal::prepare_launch_ticket(*transport,link_file,ticket,portal,settings.server_address,relink);
+ auto result=mag::portal::prepare_phase_ticket(session_ticket,*transport,link_file,ticket,portal,settings.server_address,relink);
  using State=mag::portal::LaunchTicket::State;
  if(result.state==State::Ready){
   env["MAG_PLAYER_PORTAL_TICKET"]=result.file.string();
-  // Each sign-in (a reconnect, a return to the lobby) takes a fresh ticket from the file, which
-  // this supervisor keeps filled; the device token never enters the game process.
+  // Each sign-in (a reconnect, a return to the lobby) takes the ticket from the file, which this
+  // supervisor fills again; the device token never enters the game process.
   env["PS3RECOMP_NP_TICKET_REFILL"]="1";
   ticket_refill=mag::portal::start_ticket_refill(mag::portal::make_platform_transport,link_file,ticket,portal,settings.server_address,
-                                                 relink,result.expires_at,[](const std::string& line){std::cerr<<"MAG account: "<<line<<"\n";});
+                                                 relink,result.expires_at,[](const std::string& line){std::cerr<<"MAG account: "<<line<<"\n";},&session_ticket);
   if(launcher&&result.player_name!=settings.player_name){
    env["MAG_PLAYER_SET_NAME"]=result.player_name;
    std::cerr<<"MAG account: you play as "<<result.player_name<<", the name on your linked account"
@@ -280,6 +298,7 @@ static void social_start(std::map<std::string,std::string>& env,const fs::path& 
 }
 int main(int argc,char** argv) {
  umask(0077);
+ bool dialogs=false;  // an error also opens a message window: a start from the desktop has no terminal
  try {
  // First-run choices; the game validates and saves them in the player's settings file.
  std::map<std::string,std::string> choices;std::string account;
@@ -297,6 +316,10 @@ int main(int argc,char** argv) {
   auto eq=a.find('=');if(eq!=std::string::npos)choices[key]=a.substr(eq+1);else if(i+1<argc&&(a=="--server"||a=="--name"||a=="--portal-url"))choices[key]=argv[++i];else fail(usage);}
  // --portal-url names the portal a token is for; --link-token takes the account's name.
  if((choices.count("portal_url")&&account!="--link-token")||(account=="--link-token"&&choices.count("MAG_PLAYER_SET_NAME")))fail(usage);
+ // The settings window and message windows: not with --no-prompt, MAG_SKIP_SETUP or without a desktop.
+ const char* skip=getenv("MAG_SKIP_SETUP");const auto has=[](const char* name){const char* v=getenv(name);return v&&*v;};
+ const bool interactive=prompt&&(has("DISPLAY")||has("WAYLAND_DISPLAY"))&&!(skip&&*skip&&std::string(skip)!="0");
+ dialogs=interactive&&account.empty();  // the account commands and the installer's check answer on the terminal
  const char* config=getenv("XDG_CONFIG_HOME");fs::path settings;
  if(config&&*config=='/')settings=fs::path(config)/"MAG";else if(const char* h=getenv("HOME");h&&*h=='/')settings=fs::path(h)/".config/MAG";
  else fail("Cannot find your configuration folder (set HOME or XDG_CONFIG_HOME)");
@@ -325,7 +348,8 @@ int main(int argc,char** argv) {
  char self[65536];auto n=readlink("/proc/self/exe",self,sizeof self-1);if(n<=0||n==(ssize_t)sizeof self-1)fail("Cannot locate MAG executable");self[n]=0;
  // The game files are in the MAG folder, beside the folder that holds this executable.
  fs::path app=fs::path(self).parent_path();root=app.parent_path();self_path=self;
- if(account=="--send-reports")return mag::reports::run_sender(root/"home/reports",settings,choices["send_reports_logs"]);auto data=(app/MAG_GAME_ROOT).lexically_normal();
+ if(account=="--send-reports")return mag::reports::run_sender(root/"home/reports",settings,choices["send_reports_logs"]);
+ auto data=(app/MAG_GAME_ROOT).lexically_normal();
 #ifdef MAG_TARGET_V212
  auto vfs=data/MAG_TARGET_DISC;
 #else
@@ -391,9 +415,6 @@ int main(int argc,char** argv) {
  // Setup at every launch: the settings window, filled with the saved settings, so Play MAG is one
  // click. Command-line choices, --no-prompt, MAG_SKIP_SETUP and a session without a desktop go
  // straight in.
- const char* skip=getenv("MAG_SKIP_SETUP");
- const bool desktop=env.count("DISPLAY")||env.count("WAYLAND_DISPLAY");
- const bool interactive=prompt&&desktop&&!(skip&&*skip&&std::string(skip)!="0");
  signal(SIGINT,interrupted);signal(SIGTERM,interrupted);signal(SIGHUP,interrupted);
  if(interactive&&choices.empty()){
 #ifdef MAG_UPDATE_CONFIG
@@ -445,7 +466,7 @@ int main(int argc,char** argv) {
  if(read_file(request,4096)!=expected)fail("Engine handoff request identity mismatch");
  check(engine,MAG_ENGINE_SHA256);check(ee,MAG_ENGINE_ELF_SHA256);check(es,MAG_ENGINE_SELF_SHA256);
  for(auto i=env.begin();i!=env.end();)if(i->first.find("MAG_HANDOFF_")==0||i->first.find("MAG_ENGINE_")==0||i->first=="MAG_PLAYER_SETUP"||i->first=="MAG_PLAYER_SET_SERVER"||i->first=="MAG_PLAYER_SET_NAME"||i->first=="MAG_SKIP_SETUP")i=env.erase(i);else ++i;
- // The engine signs in again (MAS, statistics) and gets its own fresh ticket; it reads the name the
+ // The engine signs in again (MAS, statistics) with the same ticket while it can be reused; it reads the name the
  // launcher saved, so the settings are read again here.
  {std::map<std::string,std::string> none;auto engine_settings=player_settings(settings,none,settings_usable);
   portal_ticket(env,link_file,ticket,engine_settings,false);
@@ -459,9 +480,10 @@ int main(int argc,char** argv) {
  social.reset();
 #endif
  show_sign_in_notice(ticket,logs,interactive);
- show_game_notice(ticket,logs,interactive);
+ show_game_notice(ticket,logs,interactive,report.engine_exit);
  end_report();return int(report.engine_exit);
- }catch(const std::exception& e){if(reporting&&report.launch_error.empty())report.launch_error=e.what();end_report();std::string msg="MAG could not start: "+std::string(e.what())+"\n";std::cerr<<msg;if(!root.empty()&&!verifying){int fd=open((root/"launch-error.log").c_str(),O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW,0600);if(fd>=0){write(fd,msg.data(),msg.size());close(fd);}}return 1;}
+ }catch(const std::exception& e){if(reporting&&report.launch_error.empty())report.launch_error=e.what();end_report();std::string msg="MAG could not start: "+std::string(e.what())+"\n";std::cerr<<msg;if(!root.empty()&&!verifying){int fd=open((root/"launch-error.log").c_str(),O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW,0600);if(fd>=0){write(fd,msg.data(),msg.size());close(fd);}}
+  if(dialogs){ticket_refill.reset();msg.pop_back();show_dialog(msg);}return 1;}
 }
 '''
 
@@ -581,10 +603,12 @@ def package(config, workspace, destination, token=None, events=None):
             shutil.copyfile(_ordinary(contained(workspace, 'src/' + name)), scratch / name)
         from .native_package import _run_tool, copy_update_sources, compile_update_crypto
         update_sources = copy_update_sources(workspace, scratch) if updates is not None else ()
-        crypto_objects = compile_update_crypto([config.get('linux_toolchain', {}).get('cc', 'cc')], scratch, token) if updates is not None else []
-        compiler = config.get('linux_toolchain', {}).get('cxx', 'c++')
+        # Without a toolchain in the config (tests), still the players' own compilers, never plain c++.
+        from .managed_tools import LINUX_COMPILERS
+        compilers = {**LINUX_COMPILERS, **config.get('linux_toolchain', {})}
+        crypto_objects = compile_update_crypto([compilers['cc']], scratch, token) if updates is not None else []
         from .native_package_target import supervisor_definitions
-        _run_tool([compiler, '-std=c++20', '-O2', *['-D' + d for d in supervisor_definitions(supervisor_config)],
+        _run_tool([compilers['cxx'], '-std=c++20', '-O2', *['-D' + d for d in supervisor_definitions(supervisor_config)],
                    '-I' + str(scratch), str(source),
                    *[str(scratch / name) for name in (*SUPERVISOR_SOURCES, *update_sources) if name.endswith('.cpp')], *crypto_objects,
                    '-o', str(destination / 'MAG'), '-pthread', '-lssl', '-lcrypto', '-Wl,-rpath,$ORIGIN/lib'], token)

@@ -87,7 +87,7 @@ static void fail(const wchar_t *message, const wchar_t *detail) {
         char utf8[8192]; int n = WideCharToMultiByte(CP_UTF8, 0, text, -1, utf8, sizeof utf8, NULL, NULL);
         DWORD written; if (n > 1) WriteFile(file, utf8, (DWORD)(n - 1), &written, NULL); CloseHandle(file);
     }
-    MessageBoxW(NULL, text, L"MAG", MB_OK | MB_ICONERROR);
+    MessageBoxW(NULL, text, L"MAG", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
     ExitProcess(1);
 }
 
@@ -238,12 +238,12 @@ static void titled_notice(const wchar_t *logs, const wchar_t *title, const wchar
         char utf8[4096]; int n = WideCharToMultiByte(CP_UTF8, 0, message, -1, utf8, sizeof utf8 - 1, NULL, NULL);
         DWORD written; if (n > 1) { utf8[n - 1] = '\n'; WriteFile(file, utf8, (DWORD)n, &written, NULL); } CloseHandle(file);
     }
-    if (prompt) MessageBoxW(NULL, message, title, MB_OK | icon);
+    if (prompt) MessageBoxW(NULL, message, title, MB_OK | icon | MB_SETFOREGROUND);
 }
 static void notice(const wchar_t *logs, const wchar_t *message, int prompt, UINT icon) {
     titled_notice(logs, L"MAG account", message, prompt, icon);
 }
-/* Before each phase: a fresh ticket from the linked account (src/player_portal_win32.cpp), or the
+/* Before each phase: a ticket from the linked account (src/player_portal_win32.cpp), or the
  * name sign-in when there is none. The launcher phase also takes the account's player name. */
 static int portal_phase(const wchar_t *settings, const wchar_t *server, const wchar_t *ticket, int launcher, const wchar_t *logs, int prompt) {
     wchar_t name[32], message[1024];
@@ -252,7 +252,7 @@ static int portal_phase(const wchar_t *settings, const wchar_t *server, const wc
     SetEnvironmentVariableW(L"PS3RECOMP_NP_TICKET_REFILL", NULL);
     if (state == MAG_PORTAL_READY) {
         set_env(L"MAG_PLAYER_PORTAL_TICKET", ticket);
-        /* Each sign-in takes a fresh ticket; the portal code keeps the file filled. */
+        /* Each sign-in takes the ticket; the portal code keeps the file filled. */
         set_env(L"PS3RECOMP_NP_TICKET_REFILL", L"1");
         if (launcher && name[0]) set_env(L"MAG_PLAYER_SET_NAME", name);
     }
@@ -587,7 +587,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
         L"MAG_PLAYER_SETUP", L"MAG_PLAYER_SET_SERVER", L"MAG_PLAYER_SET_NAME", L"MAG_SKIP_SETUP"};
     for (size_t i = 0; i < sizeof cleared / sizeof cleared[0]; i++) SetEnvironmentVariableW(cleared[i], NULL);
     set_env(L"PS3_BOOT_PATH", MAG_TARGET_ENGINE_GUEST_WIDE);
-    /* The engine signs in again (MAS, statistics) with its own fresh ticket. */
+    /* The engine signs in again (MAS, statistics) with the same ticket while it can be reused. */
     /* Friends and presence while the engine runs: this supervisor holds the device token and runs
      * the portal worker; the game exchanges lines with it through a folder next to the ticket. */
     if (portal_phase(settings, NULL, ticket, 0, logs, prompt) == MAG_PORTAL_READY) {
@@ -605,8 +605,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
     mag_reports_engine_exit(code);
     mag_reports_end(NULL);
     if (mag_portal_take_notice(ticket, sign_in, 1024)) notice(logs, sign_in, prompt, MB_ICONWARNING);
-    /* A problem the game found with its own files while it ran (player_sign_in_refusal.h). */
-    if (mag_portal_take_game_notice(ticket, sign_in, 1024)) titled_notice(logs, L"MAG game files", sign_in, prompt, MB_ICONWARNING);
+    /* A fatal SPU exit (86) can leave a graphics notice through the same channel. */
+    if (mag_portal_take_game_notice(ticket, sign_in, 1024))
+        titled_notice(logs, code == 86 ? L"MAG stopped" : L"MAG game files", sign_in, prompt, MB_ICONWARNING);
     return (int)code;
 }
 '''

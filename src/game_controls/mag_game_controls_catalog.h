@@ -65,6 +65,13 @@ mag::ActionId mag_game_controls_drive_alias(mag::ActionId action);
 // `action` still press its button on the menu's own handlers: Melee only, whose button is R3, the in-match
 // pause menu's Kill Self. Every other button of such a menu reads the keyboard pad alone.
 bool mag_game_controls_menu_button(mag::ActionId action);
+// Whether the adapter presses a system button (Start, Select, the D-pad) on the game's own UI elements during a
+// match (docs/native-controls.md, 2.4 and 7.3 step 3), for the adapter and for prompts that name its keys.
+// `menu`: a menu is up, so the keyboard pad is live (8.2; !mag_input_capture_keyboard_pad_muted()). `listed`: the
+// engine image lists its elements (MAG_GAME_CONTROLS_UI_ROUTES). Where it does not (retail 2.12) Select does not
+// reach them with no menu up: Start opens the pause menu, and the D-pad's keys (never the mouse wheel) hold the
+// HUD's tactical menu open. False for every action that is not a system button.
+bool mag_game_controls_element_button(mag::ActionId action, bool menu, bool listed);
 // Bit 0..3 for the four look-axis tokens, 0 for any other token.
 unsigned mag_game_controls_look_bit(uint32_t token);
 inline bool mag_game_controls_look_token(uint32_t token) { return mag_game_controls_look_bit(token) != 0; }

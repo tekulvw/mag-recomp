@@ -80,6 +80,7 @@ FILTERS = {
         'tools/__init__.py', 'tools/check_render_adapter_lab_link.py', 'tools/prepare_inputs.py',
         'tools/fetch_ps3recomp.py', 'tools/check_runtime_pin_gates.py',
         'tools/render_hooks/*', 'tools/v212_render_hooks.py', 'tools/v212_ppu_coherent_reads.py',
+        'tools/frame_end_free_hooks.py', 'src/mag_frame_end_free.cpp',
         'profiles/framework.json', 'profiles/retail-v2.12-ppu-coherent-reads.json',
         ACTIONS, '.github/workflows/render-frontend.yml',
     ),

@@ -360,7 +360,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Linux build and GUI dependencies
         run: |
-          pkgs="clang lld build-essential git pkg-config python3-tk libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libwayland-dev libxkbcommon-dev libasound2-dev libpulse-dev libudev-dev libgl1-mesa-dev libvulkan-dev libssl-dev zlib1g-dev libvulkan1 mesa-vulkan-drivers libsdl2-dev glslang-dev glslang-tools spirv-tools libspirv-cross-c-shared-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev xvfb minisign"
+          pkgs="clang lld build-essential git pkg-config python3-tk libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libwayland-dev libxkbcommon-dev libasound2-dev libpulse-dev libudev-dev libgl1-mesa-dev libvulkan-dev libssl-dev zlib1g-dev libvulkan1 mesa-vulkan-drivers libsdl2-dev glslang-dev glslang-tools spirv-tools libspirv-cross-c-shared-dev libopus-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev xvfb minisign"
           for attempt in 1 2 3; do
             sudo apt-get -o Acquire::Retries=5 update && sudo apt-get -o Acquire::Retries=5 install -y $pkgs && exit 0
             # The runner image's git-core PPA has returned 503s; after a failure use Ubuntu's own packages.
@@ -375,7 +375,7 @@ jobs:
           MAG_INSTALLER_WINDOW_TESTS: '1'
         run: xvfb-run -a python -m unittest discover -s tests
       - name: Pinned runtime and PPU lifter
-        run: python tools/fetch_ps3recomp.py --role runtime --role lifter-ppu
+        run: python tools/fetch_ps3recomp.py --role runtime --role runtime-v212 --role lifter-ppu
       - name: Managed Linux downloads, dependency builds and Vulkan runtime (no game data)
         # Reads the installer, pins and tools but no MAG source: skipped for src/-only pull requests.
         if: needs.changes.outputs.installer_toolchain == 'true'
@@ -386,7 +386,7 @@ jobs:
           access-key-id: ${{ secrets.SCCACHE_AWS_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.SCCACHE_AWS_SECRET_ACCESS_KEY }}
       - name: Compile Linux runtime, MAG sources and supervisor (synthetic inputs)
-        run: python .github/scripts/linux_native_check.py --runtime-sdk local/ps3recomp-runtime --ppu-sdk local/ps3recomp-lifter-dfa7073 --work "$RUNNER_TEMP/linux-native"
+        run: python .github/scripts/linux_native_check.py --runtime-sdk local/ps3recomp-runtime --runtime-v212-sdk local/ps3recomp-runtime-v212 --ppu-sdk local/ps3recomp-lifter-dfa7073 --work "$RUNNER_TEMP/linux-native"
       - name: Replace the source placeholder with the generated kit manifest
         run: rm installer/release/player-build.json
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0

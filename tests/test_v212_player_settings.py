@@ -30,6 +30,41 @@ class V212PlayerSettingsTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.temp.cleanup()
 
+    def test_server_name_without_an_address_ends_the_launch_with_a_note(self):
+        root = self.binary.parent / self._testMethodName
+        archive = root / 'hdd0' / ARCHIVE
+        archive.parent.mkdir(parents=True)
+        archive.write_bytes(portable.synthetic_archive(portable.RETAIL_LIKE))
+        settings = root / 'settings.json'
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('MAG_', 'PS3'))}
+        env.update(MAG_PLAYER_SETTINGS_PATH=str(settings), MAG_PLAYER_OVERLAY_ROOT=str(root / 'owned'),
+                   PS3_VFS_ROOT=str(root), PS3_HDD0_ROOT=str(root / 'hdd0'), MAG_SKIP_SETUP='1', MAG_PLAYER_SETUP='1')
+        note = root / 'owned/sign-in-notice.txt'
+        for server, code in (('nothing.invalid', 10), ('', 0)):  # 10: the hook ends the launch, exit code 0
+            settings.write_text(json.dumps(dict(server_address=server, player_name='Player212')))
+            result = subprocess.run([str(self.binary), 'prepare'], env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, code, result.stderr)
+            self.assertIn('PS3_NET_ONLINE=\n', result.stdout)
+            self.assertEqual(note.exists(), bool(server))
+            if server:
+                self.assertIn("MAG couldn't look up the game server nothing.invalid", note.read_text())
+                note.unlink()
+
+    def test_a_moved_server_is_found_at_the_next_launch(self):
+        root = self.binary.parent / self._testMethodName
+        archive, owned = root / 'hdd0' / ARCHIVE, root / 'owned'
+        archive.parent.mkdir(parents=True)
+        archive.write_bytes(portable.synthetic_archive(portable.RETAIL_LIKE))
+        marker = owned / 'server-overlay.txt'
+        for answer in ('192.0.2.1', '192.0.2.2', '192.0.2.3'):
+            if answer == '192.0.2.3':  # an installation from before the marker named the address
+                marker.write_text(''.join(line for line in marker.read_text().splitlines(True) if not line.startswith('server_ipv4=')))
+            subprocess.run([str(self.binary), 'overlay', str(root / 'hdd0'), str(owned), 'play212.example.org',
+                            hashlib.sha256(portable.RETAIL_LIKE).hexdigest()], env={**os.environ, 'MAG_TEST_LOOKUP': answer},
+                           check=True, capture_output=True, timeout=30)
+            payload = psarc.parse((owned / 'overlay' / ARCHIVE).read_bytes())[2](1)
+            self.assertIn(('MAPSServerAddr = "%s"' % answer).encode(), payload)
+
     def test_selected_server_rewrites_only_hdd_settings_and_reuses_them_for_engine(self):
         root = self.binary.parent / self._testMethodName
         hdd, disc, owned = root / 'hdd0', root / 'disc', root / 'owned'

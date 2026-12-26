@@ -178,9 +178,13 @@ class WindowsSetupTests(unittest.TestCase):
         self.assertIn('if (!launch_settings(settings_file, nullptr, settings)) return;', portal)
         self.assertLess(portal.index('if (!alone) return;'), portal.index('remove_waiting_ticket(fs::path(ticket_file)'))
         # A problem the game found with its own files is said the same way, under its own title.
-        self.assertIn('if (mag_portal_take_game_notice(ticket, sign_in, 1024)) titled_notice(logs, L"MAG game files", sign_in, prompt, '
-                      'MB_ICONWARNING);', source)
+        self.assertIn('if (mag_portal_take_game_notice(ticket, sign_in, 1024))', source)
+        self.assertIn('titled_notice(logs, code == 86 ? L"MAG stopped" : L"MAG game files", sign_in, prompt, MB_ICONWARNING);', source)
         self.assertIn('take_game_notice(fs::path(ticket_file), text)', portal)
+        # The note takes the keyboard, which the game allows just before it ends.
+        self.assertIn('MessageBoxW(NULL, message, title, MB_OK | icon | MB_SETFOREGROUND);', source)
+        main = (ROOT / 'src/main.cpp').read_text(encoding='utf-8')
+        self.assertRegex(main, r'mag_session_monitor_finish\("window_closed"\);\s+mag::let_supervisor_come_to_front\(\);[^\n]*\s+_Exit\(0\);')
 
     @unittest.skipUnless(shutil.which('x86_64-w64-mingw32-g++') and shutil.which('x86_64-w64-mingw32-gcc'), 'MinGW-w64 cross compiler')
     def test_supervisor_and_portal_sources_compile(self):

@@ -130,6 +130,10 @@ void Network::observe(const Event &e, uint64_t now_ns, int phase) {
     std::lock_guard<std::mutex> lock(mutex_);
     available_ = true;
     minute_.any = true;
+    if (e.transport == Transport::Stream) {
+        if (e.kind == Kind::Connect) ++tcp_connects_;
+        if (e.kind == Kind::Recv && e.bytes > 0) tcp_received_ += uint64_t(e.bytes);
+    }
     int none = 0;
     const bool in_table = e.socket > 0 && size_t(e.socket) < sockets_.size();
     int &slot = in_table ? sockets_[size_t(e.socket)] : none;
@@ -329,6 +333,13 @@ Snapshot Network::snapshot(uint64_t now_ns) {
     }
     if (s.gaps.size() > max_gaps) s.gaps.erase(s.gaps.begin(), s.gaps.end() - std::ptrdiff_t(max_gaps));
     return s;
+}
+
+bool Network::tcp_totals(uint64_t &connects, uint64_t &received) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    connects = tcp_connects_;
+    received = tcp_received_;
+    return available_;
 }
 
 std::string Network::status(uint64_t now_ns) {

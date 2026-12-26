@@ -487,7 +487,7 @@ int Minute::phase() const {
 void Monitor::extend_loading(uint64_t from_ns, uint64_t until_ns) {
     if (!loading_until_ns_ || from_ns > loading_until_ns_) loading_from_ns_ = from_ns;  // a new span
     else loading_from_ns_ = std::min(loading_from_ns_, from_ns);
-    loading_until_ns_ = std::max(loading_until_ns_, until_ns);
+    loading_until_ns_ = std::max(loading_until_ns_.load(std::memory_order_relaxed), until_ns);
 }
 
 void Monitor::match_ended(uint64_t now_ns) {
@@ -1861,6 +1861,15 @@ extern "C" double mag_session_seconds(void) {
     return m ? m->seconds(now_ns()) : 0.0;
 }
 
+extern "C" int mag_session_network_tcp(unsigned long long *connects, unsigned long long *received) {
+    uint64_t tried = 0, bytes = 0;
+    Monitor *m = g_monitor;
+    const bool known = m && m->network().tcp_totals(tried, bytes);
+    *connects = known ? tried : 0;
+    *received = known ? bytes : 0;
+    return known ? 1 : 0;
+}
+
 std::string mag::session::network_status() {
     Monitor *m = g_monitor;
     return m ? m->network().status(now_ns()) : std::string();
@@ -1869,6 +1878,11 @@ std::string mag::session::network_status() {
 extern "C" uint64_t mag_session_last_frame_ns(void) {
     const Monitor *m = g_monitor;
     return m ? m->last_frame_ns() : 0;
+}
+
+extern "C" int mag_session_loading(void) {
+    const Monitor *m = g_monitor;
+    return m && m->loading(now_ns());
 }
 
 extern "C" int mag_session_in_match(void) {

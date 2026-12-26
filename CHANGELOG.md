@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.21.0](https://github.com/tekulvw/mag-recomp/compare/v0.20.0...v0.21.0) (2026-12-25)
+
+
+### Features
+
+* **controls:** draw keys over the button pictures in menus and HUD movies ([#582](https://github.com/tekulvw/mag-recomp/issues/582)) ([9df84ae](https://github.com/tekulvw/mag-recomp/commit/9df84aeb11bc480450c2e967637362d47fa856c8))
+* **controls:** show keys in 2.12's localized prompt texts ([#584](https://github.com/tekulvw/mag-recomp/issues/584)) ([a6536da](https://github.com/tekulvw/mag-recomp/commit/a6536daf916c1d8ff3777e152b661d817da7b392))
+* **controls:** show keys on every textured button picture ([#583](https://github.com/tekulvw/mag-recomp/issues/583)) ([cd38800](https://github.com/tekulvw/mag-recomp/commit/cd38800a4350ce1c0fbe2c6059ce6432c783d045))
+
+
+### Bug Fixes
+
+* **controls:** let Escape open and close the 2.12 pause menu ([#590](https://github.com/tekulvw/mag-recomp/issues/590)) ([d029e19](https://github.com/tekulvw/mag-recomp/commit/d029e1951cfc09bbaee7e57b7ce45a5bbe7725a9))
+* **controls:** let the arrow keys work the 2.12 tactical menu ([#593](https://github.com/tekulvw/mag-recomp/issues/593)) ([cb8f51e](https://github.com/tekulvw/mag-recomp/commit/cb8f51ec4c06f349aeca79d1ad1e1340406ef332))
+* **edgegeom:** keep leaf positions consistent across passes during ring pressure ([#615](https://github.com/tekulvw/mag-recomp/issues/615)) ([e78e799](https://github.com/tekulvw/mag-recomp/commit/e78e799d08e8d5150301c7569251651b83db3199))
+* **edgegeom:** wait for room in the vertex ring and wake at once ([#618](https://github.com/tekulvw/mag-recomp/issues/618)) ([0e8580f](https://github.com/tekulvw/mag-recomp/commit/0e8580ffa3626b4dc9e1a5e88ffd3c3d50e65a6c))
+* **input:** pump the window for every displayed frame, also at 60 Hz ([#589](https://github.com/tekulvw/mag-recomp/issues/589)) ([733e260](https://github.com/tekulvw/mag-recomp/commit/733e26037451aa637251a436e600ee13a11dec69))
+* **installer:** accept MAG closing while the updater checks on it ([#597](https://github.com/tekulvw/mag-recomp/issues/597)) ([5d513c1](https://github.com/tekulvw/mag-recomp/commit/5d513c14f971610e2f41f299097fd566aeb32821))
+* **installer:** package MAG on Linux with Ubuntu 24.04's clang ([#586](https://github.com/tekulvw/mag-recomp/issues/586)) ([55efd00](https://github.com/tekulvw/mag-recomp/commit/55efd00f888f8f910448db74e0a77d8212b1c4ef))
+* **installer:** say how to replace a MAG too old to update ([#592](https://github.com/tekulvw/mag-recomp/issues/592)) ([2b326d0](https://github.com/tekulvw/mag-recomp/commit/2b326d036cea1daa84643a05943624131f6ea246))
+* **linux:** show launch errors in a window after a double-click ([#604](https://github.com/tekulvw/mag-recomp/issues/604)) ([c443650](https://github.com/tekulvw/mag-recomp/commit/c44365030319d4e8378dea032a365b32b6c2cc22))
+* **player:** look the game server's name up at every launch ([#603](https://github.com/tekulvw/mag-recomp/issues/603)) ([346e92a](https://github.com/tekulvw/mag-recomp/commit/346e92a6d49e273f5cd556be58b4da2f450a1cb3))
+* **sdk:** fix letters missing from retail 2.12 text for a few pictures ([#602](https://github.com/tekulvw/mag-recomp/issues/602)) ([46ecbd5](https://github.com/tekulvw/mag-recomp/commit/46ecbd57c34728b52258fac15c263d129c5900c8))
+* **sdk:** keep the game window after minimising on Windows ([#617](https://github.com/tekulvw/mag-recomp/issues/617)) ([b6406b8](https://github.com/tekulvw/mag-recomp/commit/b6406b80543d4a2949d5747b4c5a6960e7f3623e))
+* **settings:** keep the settings when Escape is pressed in the problem box on Windows ([#611](https://github.com/tekulvw/mag-recomp/issues/611)) ([aa9bc92](https://github.com/tekulvw/mag-recomp/commit/aa9bc92be69a72815aee3f08206832c8edcaa830))
+* wait for the frame-end job of retail 2.12 before its record is reused ([#598](https://github.com/tekulvw/mag-recomp/issues/598)) ([654d268](https://github.com/tekulvw/mag-recomp/commit/654d2682b4585ed3adc79a2d6b78568ff77092f4))
+
+
+### Performance
+
+* **controls:** read the prompt pictures' labels only when something changed ([#600](https://github.com/tekulvw/mag-recomp/issues/600)) ([8cb1129](https://github.com/tekulvw/mag-recomp/commit/8cb112916566aca95305cffec66f085f33996913))
+
 ## [0.20.0](https://github.com/tekulvw/mag-recomp/compare/v0.19.0...v0.20.0) (2026-12-24)
 
 

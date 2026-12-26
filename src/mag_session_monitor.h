@@ -81,14 +81,21 @@ void mag_session_set_phase(enum MagSessionPhase phase);
  * phase becomes MAG_SESSION_PHASE_MENU at once, without waiting for the menu's buttons, and the
  * transition that follows is loading (Monitor::match_ended). */
 void mag_session_match_ended(void);
-/* Writes the final summary. `ending` says how the session ended ("exit", "window_closed"). Called
- * at exit (an atexit handler does it when nothing else did) and before an abrupt _Exit. */
+/* Writes the final summary. `ending` is "exit", "window_closed", "window_error" or
+ * "sign_in_refused". Called at exit (an atexit handler does it when nothing else did)
+ * and before an abrupt _Exit. */
 void mag_session_monitor_finish(const char *ending);
 /* For the stall reporter (src/mag_stall_reporter.h): the monitor's clock, the time of the latest
  * presented frame on it (0 before the first), and whether the phase is MAG_SESSION_PHASE_MATCH. */
 uint64_t mag_session_now_ns(void);
 uint64_t mag_session_last_frame_ns(void);
 int mag_session_in_match(void);
+/* Lock-free for guest workers. Covers startup, observed map loads and the
+ * monitor's loading intervals outside a match. */
+int mag_session_loading(void);
+/* For the launcher's sign-in note (src/player_sign_in_refusal.h): the TCP connections the game tried
+ * and the TCP bytes it received so far. 0 (and zeros) while the monitor listens to no sockets. */
+int mag_session_network_tcp(unsigned long long *connects, unsigned long long *received);
 /* Seconds since the monitor started (0 before), for the engine log's frame markers. */
 double mag_session_seconds(void);
 
@@ -569,6 +576,12 @@ public:
     uint64_t last_frame_ns() const { return last_ns_.load(std::memory_order_relaxed); }
     double seconds(uint64_t now_ns) const { return now_ns > start_ns_ ? double(now_ns - start_ns_) / 1e9 : 0.0; }
     int phase() const { return phase_.load(std::memory_order_relaxed); }
+    bool loading(uint64_t now_ns) const {
+        const int p = phase();
+        if (p == MAG_SESSION_PHASE_MATCH) return false;
+        return p == MAG_SESSION_PHASE_STARTING || now_ns - start_ns_ < boot_seconds * 1000000000ull ||
+               load_open_.load(std::memory_order_relaxed) || now_ns <= loading_until_ns_.load(std::memory_order_relaxed);
+    }
     void set_drop_config(const DropConfig &);
     /* About once a second (the summary writer): closes the frame-rate window since the previous
      * tick and runs the drop detector on it. Off the frame clock's path. */
@@ -684,7 +697,8 @@ private:
     Histogram minute_base_{};
     uint64_t minute_frames_base_ = 0, minute_us_base_ = 0, minute_slow_base_ = 0, minute_slow100_base_ = 0;
     std::vector<FrameDip> dips_;
-    uint64_t loading_from_ns_ = 0, loading_until_ns_ = 0;  /* the latest loading span */
+    uint64_t loading_from_ns_ = 0;
+    std::atomic<uint64_t> loading_until_ns_{0};  /* the latest loading span */
     uint64_t loading_slow_[4] = {};
     double loading_seconds_ = 0;
     /* Off-match slow frames that were not loading, the latest load_lead_frames: a loading frame
@@ -750,7 +764,8 @@ private:
     uint64_t state_frames_ = 0, state_looked_ = 0;
     std::vector<FrameStates> states_;  /* kept: outside loading first, then longest first */
     /* Map loads: the one waiting for the local player on foot, and the build counters at its start. */
-    bool load_open_ = false, load_builds_known_ = false;
+    std::atomic<bool> load_open_{false};
+    bool load_builds_known_ = false;
     Builds load_builds_base_;
 };
 

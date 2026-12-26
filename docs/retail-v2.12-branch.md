@@ -14,7 +14,7 @@ base and the official update PKG and four PSARCs
 unqualified and are not release targets. The combined main-integration candidate was
 PR429. The following historical foundation describes how the branch was isolated;
 current runtime authority is [the reviewed runtime record](v212-reviewed-runtime.md).
-The reviewed runtime is `f4afd6b58df13fbe02e1f3c7df7f412642139f42` (SDK PRs 212–233).
+The reviewed runtime is `4d0a5d503d382cffe966cb2e92e9ebc5da6aec9e` (SDK PRs 212–233, 236 and 238).
 On its disc-protection predecessor `13d8e43` (merged SDK PR212), installer-built Windows tests passed required-ticket protocol1793
 unlinked refusal → normal link with the same installation → native creation/login →
 separate saved-character relogin. All450 original base/additional-package files
@@ -246,13 +246,14 @@ seam below pins the same function.
 
 `byte-idioms`, `inline-machstat` and `lean-calls` are further opt-ins that the default does not
 select (for example `MAG_V212_SPU_LIFT=v1,const-indirect,byte-idioms`), for raw job modules only.
-The `runtime-v212` pin (`f4afd6b5`) has them (ps3recomp fork #229 for the first two, #230 for
+The `runtime-v212` pin (`4d0a5d50`) has them (ps3recomp fork #229 for the first two, #230 for
 `lean-calls`); a pin before those fails the lift. `inline-machstat` also needs `inline-channels`,
 and `lean-calls` needs `promote-regs`. Without them the pin's lifter gives the same output as
 before: a relift of the default `v1,const-indirect` at `0109e38b` matches the ones at `d0aef7cd`
 and `0a4e6044` byte for byte in all 92 generated sources, and neither `a9a3c96e` (fork #231, a Windows
-audio fix), `3242c9a8` (fork #232, NP DRM licence-file answers) nor `f4afd6b5` (fork #233, an opt-in
-Vulkan queue-order deadline and arrival reservations) changes a lifter source after
+audio fix), `3242c9a8` (fork #232, NP DRM licence-file answers), `f4afd6b5` (fork #233, an opt-in
+Vulkan queue-order deadline and arrival reservations) nor `0a370b67` (fork #236, small texture writes)
+changes a lifter source after
 `0109e38b`. With `v1,const-indirect,byte-idioms`
 the same inputs prepare and pass `--check`; 13,934 shufbs in the 33 raw job modules lift as
 insertions. Adding `lean-calls`, 2,645 calls store and re-read only their callees' registers; the
@@ -1344,7 +1345,7 @@ before a player build may select it.
 | Extension | 2.12 status |
 | --- | --- |
 | Voice (`MAG_VOICE`, [voice-chat.md](voice-chat.md)) | Accepted. It is the same HLE cellVoice service, and 2.12 imports the same thirteen voice functions. Push to talk needs the controls adapter: with `MAG_GAME_CONTROLS` it is on K as on v1.0, otherwise a 2.12 voice build is receive-only (and the lab modes). Off by default. The installer offers it for 2.12 on Windows and macOS (the v1.0 macOS voice path, unchanged); Linux 2.12 builds refuse it. 2.12 changed the relay group numbers and the talk-channel message number, so the server's relay needs its 2.12 numbering ([voice-chat-v212.md](voice-chat-v212.md)). A two-client 2.12 game run is still to come. |
-| Game controls, Rust input (`MAG_GAME_CONTROLS`, `MAG_INPUT_RUST`) | The explicit experimental installer target enables the adapter with managed Rust and a separate `mage_g-controls` lift prepared by `tools/v212_controls_hooks.py`, on Windows, Linux and macOS (whose desktop capture comes with MAG Settings, as on v1.0). `MAG_GAME_CONTROLS=0` at installer build time omits the adapter and Rust toolchain. macOS 2.12 controls are built from the same seams and table; they still need a live Mac game run. The [2.12 controls table and seams](native-controls.md) retain their documented platform/gameplay limits; aim assist is off while the keyboard or mouse is in use, as on v1.0; HUD routes and button prompts stay native. CMake's option remains off by default. Offline recipe checks do not establish live gameplay, authentication or performance acceptance. |
+| Game controls, Rust input (`MAG_GAME_CONTROLS`, `MAG_INPUT_RUST`) | The explicit experimental installer target enables the adapter with managed Rust and a separate `mage_g-controls` lift prepared by `tools/v212_controls_hooks.py`, on Windows, Linux and macOS (whose desktop capture comes with MAG Settings, as on v1.0). `MAG_GAME_CONTROLS=0` at installer build time omits the adapter and Rust toolchain. macOS 2.12 controls are built from the same seams and table; they still need a live Mac game run. The [2.12 controls table and seams](native-controls.md) retain their documented platform/gameplay limits; aim assist is off while the keyboard or mouse is in use, as on v1.0; HUD routes stay native, and button prompts show the bound keys for keyboard and mouse. CMake's option remains off by default. Offline recipe checks do not establish live gameplay, authentication or performance acceptance. |
 | Native Edge geometry (`MAG_NATIVE_EDGEGEOM`, [native-edgegeom.md](native-edgegeom.md)) | Linked into installer engines with the payload-override seam in the prepared policy; on by default since the Windows A/B (+3.9% fps in 256-bot Domination, MAG CPU −11%), `MAG_NATIVE_EDGEGEOM=0` restores the lifted job. 2.12's Edge geometry job is its own build (module `0x013C1880`, entry `0x15370`); it was qualified black-box against the v1.0 specification ([edge-geometry-job-v212.md](render-frontend/behavior/edge-geometry-job-v212.md)). |
 | Render adapter and frontend | Rejected for player builds: address-bound. The 2.12 observer hook seams are pinned (`tools/v212_render_hooks.py`), and the bridges have per-target tables. A lab-only option (`MAG_V212_RENDER_ADAPTER_LAB`) builds the observer adapter to qualify them ([render-frontend/retail-v2.12.md](render-frontend/retail-v2.12.md)). |
 | `MAG_EXTENSIONS`, v1 lift hooks | Rejected. |

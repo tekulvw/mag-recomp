@@ -1,11 +1,18 @@
 #include "player_server_overlay_portable.h"
+#include "player_server_lookup.h"
 #include "player_archive.h"
 #include "player_sha256.h"
 #include "sdata_decrypt.h"
+#include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <future>
+#include <memory>
 #include <random>
+#include <sstream>
+#include <thread>
 #include <stdexcept>
 #include <system_error>
 #include <vector>
@@ -72,24 +79,41 @@ std::vector<uint8_t> decoded_archive(std::vector<uint8_t> raw) {
     return decoded;
 }
 
-std::string ipv4(const std::string &host) {
-#ifdef _WIN32
-    WSADATA wsa;
-    require(WSAStartup(MAKEWORD(2, 2), &wsa) == 0, "Networking is unavailable.");
-    struct Cleanup { ~Cleanup() { WSACleanup(); } } cleanup;
-#endif
-    in_addr address{};
-    if (inet_pton(AF_INET, host.c_str(), &address) == 1) return host;
-    addrinfo hints{}, *found = nullptr;
-    hints.ai_family = AF_INET; hints.ai_socktype = SOCK_STREAM;
-    require(getaddrinfo(host.c_str(), nullptr, &hints, &found) == 0 && found,
-            "The server hostname could not be resolved to IPv4: " + host);
-    address = reinterpret_cast<sockaddr_in *>(found->ai_addr)->sin_addr;
-    char text[INET_ADDRSTRLEN] = {};
-    const char *converted = inet_ntop(AF_INET, &address, text, sizeof text);
-    freeaddrinfo(found);
-    require(converted != nullptr, "The server address could not be converted to IPv4.");
-    return text;
+bool is_ipv4(const std::string &text) { in_addr address{}; return inet_pton(AF_INET, text.c_str(), &address) == 1; }
+
+// Whether a name's address can be a server: a blocking or broken DNS answers with 0.0.0.0, this
+// computer, or a multicast, reserved or broadcast address. Private network addresses are fine.
+bool can_be_server(const std::string &host, const std::string &address) {
+    in_addr parsed{};
+    if (inet_pton(AF_INET, address.c_str(), &parsed) != 1) return false;
+    const unsigned first = ntohl(parsed.s_addr) >> 24;
+    std::string name = host;
+    for (char &c : name) if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+    return first != 0 && first < 224 && (first != 127 || name == "localhost");
+}
+
+// The name's usable addresses; none when the lookup fails. With an address to go on with, one try
+// must answer within five seconds (a lookup cannot be stopped, so a late one ends by itself,
+// unheard). Without one, a failed lookup is tried again (player_server_lookup.h).
+std::vector<std::string> usable_addresses(const mag::ServerLookup &lookup, const std::string &host, bool can_go_on) {
+    std::vector<std::string> found;
+    const auto usable = [&host](std::vector<std::string> answer) {
+        std::erase_if(answer, [&](const std::string &address) { return !can_be_server(host, address); });
+        return answer;
+    };
+    if (can_go_on) {
+        auto answer = std::make_shared<std::promise<std::vector<std::string>>>();
+        auto ready = answer->get_future();
+        std::thread([answer, lookup, host] {
+            try { answer->set_value(lookup(host)); } catch (...) { answer->set_value({}); }
+        }).detach();
+        if (ready.wait_for(std::chrono::seconds(5)) == std::future_status::ready) found = usable(ready.get());
+    } else {
+        try {
+            mag::look_up_server(host, [&] { found = usable(lookup(host)); return found.empty() ? std::string() : found.front(); });
+        } catch (const mag::ServerLookupFailed &) {}  // the caller says so, once the game files are known to be good
+    }
+    return found;
 }
 
 std::string identity(const fs::path &source, const mag::ServerChoice &choice, const std::string &member) {
@@ -109,6 +133,25 @@ std::string read_text(const fs::path &path) {
     if (!fs::is_regular_file(fs::symlink_status(path, error))) return {};
     auto bytes = read_all(path, 65536);
     return std::string(bytes.begin(), bytes.end());
+}
+
+// The address the last launch gave the game for this server, from its overlay; "" when there is none.
+std::string last_address(const std::string &marker, const fs::path &archive, const std::string &server) {
+    std::string address, line; bool same_server = false;
+    std::istringstream lines(marker);
+    while (std::getline(lines, line)) {
+        if (line == "server_address=" + server) same_server = true;
+        if (line.rfind("server_ipv4=", 0) == 0) address = line.substr(12);
+    }
+    if (!same_server) return {};
+    if (address.empty()) try {
+        // An overlay from before the marker named the address: the override in its archive does.
+        const auto member = mag::read_psarc_member(decoded_archive(read_all(archive, archive_limit)), settings_member);
+        const std::string text(member.begin(), member.end()), key = "MAPSServerAddr = \"";
+        if (const auto at = text.rfind(key); at != std::string::npos)
+            address = text.substr(at + key.size(), text.find('"', at + key.size()) - at - key.size());
+    } catch (const std::exception &) {}
+    return can_be_server(server, address) ? address : std::string();
 }
 
 // Why a tree from an earlier version cannot be shown to hold only links to the game files and
@@ -185,8 +228,27 @@ std::string mag::server_override_text(const std::string &host, int tcp_port, int
     return text;
 }
 
+std::vector<std::string> mag::look_up_ipv4(const std::string &host) {
+    std::vector<std::string> addresses;
+#ifdef _WIN32
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return addresses;
+    struct Cleanup { ~Cleanup() { WSACleanup(); } } cleanup;
+#endif
+    addrinfo hints{}, *found = nullptr;
+    hints.ai_family = AF_INET; hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host.c_str(), nullptr, &hints, &found) != 0) return addresses;
+    for (const addrinfo *each = found; each; each = each->ai_next) {
+        char text[INET_ADDRSTRLEN] = {};
+        if (inet_ntop(AF_INET, &reinterpret_cast<sockaddr_in *>(each->ai_addr)->sin_addr, text, sizeof text)) addresses.push_back(text);
+    }
+    if (found) freeaddrinfo(found);
+    return addresses;
+}
+
 mag::OverlayResult mag::create_server_overlay(const fs::path &source_root, const fs::path &owned_root,
-                                              const ServerChoice &choice, const std::string &expected_member_sha256) {
+                                              const ServerChoice &choice, const std::string &expected_member_sha256,
+                                              const ServerLookup &lookup) {
     if (choice.server_address.empty()) return {OverlayStatus::NotNeeded, {}, {}};
     fs::path stage;
     try {
@@ -215,18 +277,30 @@ mag::OverlayResult mag::create_server_overlay(const fs::path &source_root, const
             if (it->path().filename().string().rfind(".overlay-", 0) == 0) { std::error_code ignored; fs::remove_all(it->path(), ignored); }
         error.clear();
         const auto existing = fs::symlink_status(destination, error);
+        const auto text = fs::exists(existing) ? read_text(marker) : std::string();
+        const auto last = is_ipv4(choice.server_address) ? choice.server_address
+                                                         : last_address(text, destination / relative_archive, choice.server_address);
+        std::string address = is_ipv4(choice.server_address) || choice.engine_phase ? last : std::string(), note;
+        if (address.empty()) {
+            const auto found = usable_addresses(lookup, choice.server_address, !last.empty());
+            // An address the name still has stays, so a name with several does not rebuild each time.
+            address = found.empty() || std::find(found.begin(), found.end(), last) != found.end() ? last : found.front();
+            if (found.empty() && !last.empty())
+                note = "The name of server " + choice.server_address + " could not be looked up; using its last known address " + last + ".";
+            else if (address != last && !last.empty())
+                note = "Server " + choice.server_address + " has a new address: " + address + " (was " + last + ").";
+        }
         if (fs::exists(existing)) {
             require(fs::is_directory(existing), "The private server overlay is not an ordinary folder.");
-            const auto text = read_text(marker);
             const auto target = destination / relative_archive;
-            if (text.rfind(wanted, 0) == 0 && fs::is_regular_file(fs::symlink_status(target, error))) {
+            if (!address.empty() && text.rfind(wanted + "server_ipv4=" + address + "\n", 0) == 0 && fs::is_regular_file(fs::symlink_status(target, error))) {
                 std::string manifest = "archive_sha256=" + sha(read_all(target, archive_limit)) + "\n";
                 const auto installed_target = destination / installed_relative;
                 const bool installed_ready = !installed || fs::is_regular_file(fs::symlink_status(installed_target, error));
                 if (installed && installed_ready)
                     manifest += "installed_archive_sha256=" + sha(read_all(installed_target, archive_limit)) + "\n";
-                if (installed_ready && text.substr(wanted.size()) == manifest)
-                    return {OverlayStatus::Ready, destination, {}};
+                if (installed_ready && text == wanted + "server_ipv4=" + address + "\n" + manifest)
+                    return {OverlayStatus::Ready, destination, note};
             }
             // An overlay for other settings, or a changed one: it holds only its own archive, so drop it.
             fs::remove(marker, error);
@@ -243,9 +317,10 @@ mag::OverlayResult mag::create_server_overlay(const fs::path &source_root, const
         catch (const std::exception &failure) { throw ArchiveProblem(failure.what()); }
         require_archive(sha(original) == expected_member_sha256,
                         "The settings archive does not match the supported retail version. The original was kept.");
-        const auto text = server_override_text(ipv4(choice.server_address), choice.tcp_port, choice.udp_port, choice.np_ticket);
+        if (address.empty()) throw ServerLookupFailed(choice.server_address);
+        const auto override_text = server_override_text(address, choice.tcp_port, choice.udp_port, choice.np_ticket);
         auto replacement = original;
-        replacement.insert(replacement.end(), text.begin(), text.end());
+        replacement.insert(replacement.end(), override_text.begin(), override_text.end());
         auto changed = mag::rewrite_psarc_member(archive, settings_member, replacement);
         std::vector<uint8_t> installed_changed;
         if (installed) {
@@ -265,13 +340,15 @@ mag::OverlayResult mag::create_server_overlay(const fs::path &source_root, const
             write_new(stage / installed_relative, std::string(installed_changed.begin(), installed_changed.end()));
             manifest += "installed_archive_sha256=" + sha(installed_changed) + "\n";
         }
-        write_new(marker, wanted + manifest);
+        write_new(marker, wanted + "server_ipv4=" + address + "\n" + manifest);
         fs::rename(stage, destination);
         stage.clear();
-        return {OverlayStatus::Ready, destination, {}};
+        return {OverlayStatus::Ready, destination, note};
     } catch (const ArchiveProblem &failure) {
         if (!stage.empty()) { std::error_code ignored; fs::remove_all(stage, ignored); }
         return {OverlayStatus::ArchiveError, {}, failure.what()};
+    } catch (const mag::ServerLookupFailed &failure) {
+        return {OverlayStatus::LookupFailed, {}, failure.what()};  // before anything was staged
     } catch (const std::exception &failure) {
         if (!stage.empty()) { std::error_code ignored; fs::remove_all(stage, ignored); }
         return {OverlayStatus::Error, {}, failure.what()};

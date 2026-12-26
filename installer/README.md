@@ -492,11 +492,13 @@ files of its own; if the launch log says it was left in place, delete that folde
 zipping.
 
 Installers before this layout kept the build files inside the `MAG` folder, whose app read its game
-files from there. Such a `MAG` folder keeps working as it is. Selecting the same location and
-clicking **Build MAG** moves it to the layout above without rebuilding: its finished launcher and
-engine are packaged again with `MAG/game`, its saves and launch logs stay in `MAG`, and everything
-else becomes `MAG-build`. Files the installer does not know in that folder, or an existing
-`MAG-build`, stop the move with nothing changed. An earlier failed build in the `MAG` folder becomes
+files from there (v0.5.6 and earlier). Such a `MAG` folder keeps working as it is, but it is too old
+to update: the installer changes nothing and says how to build a new MAG in a new folder next to it.
+Its saves do not come along by themselves. After the build and before the first start, make a folder
+named `home` in the new `MAG` folder and copy `home/gamedata` from the old one into it. MAG 0.1 to 0.3
+kept separate saves for every launch instead, in `MAG/logs/launch-*/gamedata`: copy the one you want
+the same way. Settings, controls and a linked account are outside the `MAG` folder, and the new MAG
+picks them up by itself. An earlier failed build in the `MAG` folder becomes
 `MAG-build` when you click **Retry build**; its managed tools are then rebuilt, because they record
 their old location.
 
@@ -593,8 +595,7 @@ Opus project's GitHub release) and builds it once into `MAG-build/managed-tools/
 is linked into the game engine, so nothing more is packaged beside MAG, and the
 [build cache](#build-cache) reuses it in later builds. The game's other generated sources and
 compiled objects are reused as usual; the parts voice chat changes are compiled again. A `MAG`
-folder an earlier installer built with its build files inside it cannot gain voice chat by being
-moved to the new layout: move it aside (keep `home/gamedata`) and build again. Without voice chat
+folder made by v0.5.6 or earlier cannot be updated to gain it; build a new one. Without voice chat
 the Voice rows in MAG Settings say "Not in this build yet". With `MAG_GAME_CONTROLS=0` there is no
 push to talk, so voice chat only plays other players.
 

@@ -907,6 +907,7 @@ static void match_context() {
     m.set_default_phase(MAG_SESSION_PHASE_MENU);
     uint64_t t = 1;
     m.frame(t);
+    CHECK(m.loading(t));  // boot
     uint64_t written = 0;  // the summary writer's snapshots, every 10 s
     auto after = [&](uint64_t duration_ms) {
         t += duration_ms * ms;
@@ -920,13 +921,16 @@ static void match_context() {
     CHECK(!s.files_seen && s.maps.empty());
     MatchView view = m.match_view(t);
     CHECK(!view.on_foot && view.match == 0 && view.archive.empty() && view.level_open_s < 0 && view.on_foot_s < 0 && !view.level_loads);
+    CHECK(!m.loading(t));
     // A map load: its archive opened many times over 40 s, with sub-second stutter, all loading.
     for (int i = 0; i < 20; ++i) {
         m.file_opened(canal, t);
         after(i % 5 == 0 ? 700 : 16);
         steady(t / ms + 2000);
     }
+    CHECK(m.loading(t + 60000 * ms));  // still waiting for the first on-foot signal
     m.set_phase(MAG_SESSION_PHASE_MATCH, t);
+    CHECK(!m.loading(t));
     steady(200000);
     after(300);  // a hitch on foot, on the map
     // The match a level check sees, and what it records (src/v212_level_check.h).
@@ -944,6 +948,7 @@ static void match_context() {
     CHECK(summary_json(m.snapshot(t)).find("\"archive\": \"a__b_\", \"ready_s\": ") != std::string::npos);
     steady(260000);
     m.match_ended(t);
+    CHECK(m.loading(t) && !m.loading(t + 16000 * ms));
     steady(270000);
     m.file_opened(kennicott, t);  // the next match, on another map
     view = m.match_view(t);
@@ -1340,7 +1345,28 @@ static void round_trip() {
 extern "C" void stub_fs_open(const char *path, int fd);
 #endif
 
+// What tells a server that never answered from one that did (player_sign_in_refusal.h): TCP
+// connections tried and bytes received, over every socket and peer.
+static void tcp_totals() {
+    Monitor m(0);
+    uint64_t connects = 9, received = 9;
+    CHECK(!m.network().tcp_totals(connects, received) && connects == 0 && received == 0);  // no socket reports
+    m.network().set_available();
+    CHECK(m.network().tcp_totals(connects, received) && connects == 0 && received == 0);
+    m.net_event(socket_call(net::Kind::Connect, 4, net::Transport::Stream, server, 10073, -1, 61), 1000);  // ECONNREFUSED
+    m.net_event(socket_call(net::Kind::Connect, 4, net::Transport::Stream, server, 10073, 0), 2000);
+    m.net_event(socket_call(net::Kind::Send, 4, net::Transport::Stream, none, 0, 80), 3000);
+    m.net_event(socket_call(net::Kind::Recv, 4, net::Transport::Stream, none, 0, 0), 4000);  // closed at once
+    m.net_event(socket_call(net::Kind::Recv, 4, net::Transport::Stream, none, 0, -1, 54), 5000);  // ECONNRESET
+    m.net_event(socket_call(net::Kind::Recv, 5, net::Transport::Datagram, server, 10074, 48), 6000);  // not TCP
+    CHECK(m.network().tcp_totals(connects, received) && connects == 2 && received == 0);
+    m.net_event(socket_call(net::Kind::Recv, 4, net::Transport::Stream, none, 0, 120), 7000);
+    CHECK(m.network().tcp_totals(connects, received) && connects == 2 && received == 120);
+}
+
 static void process_monitor(const char *scratch) {
+    unsigned long long connects = 9, received = 9;
+    CHECK(mag_session_network_tcp(&connects, &received) == 0 && connects == 0 && received == 0);  // not started
 #ifdef _WIN32
     _putenv_s("MAG_SESSION_DIR", scratch);
 #else
@@ -1456,6 +1482,7 @@ int main(int argc, char **argv) {
     slow_frame_states(argv[1]);
     match_context();
     round_trip();
+    tcp_totals();
     process_monitor(argv[1]);
     benchmark();
     if (failures) { std::fprintf(stderr, "%d failures\n", failures); return 1; }

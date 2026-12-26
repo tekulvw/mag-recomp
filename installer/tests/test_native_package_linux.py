@@ -8,9 +8,10 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
-from mag_installer.native_package import package
+from mag_installer.native_package import copy_update_sources, package
 from mag_installer.model import InstallerError
 import test_native_package as fixtures
 
@@ -19,6 +20,8 @@ REPOSITORY = Path(__file__).resolve().parents[2]
 
 
 class LinuxPackageTests(unittest.TestCase):
+    UPDATES = {'repository': 'tekulvw/mag-recomp', 'api': 'https://api.github.com', 'keys': ['RWQ' + 'A' * 53]}
+
     def test_logs_folder_for_the_debug_page(self):
         # MAG Settings' Debug page opens this MAG folder's logs, which the supervisor names.
         from mag_installer.native_package_linux import _SUPERVISOR
@@ -57,6 +60,41 @@ class LinuxPackageTests(unittest.TestCase):
             self.assertFalse((app/'.supervisor-build').exists())
             with self.assertRaises(InstallerError):
                 package({'host':'linux-x86_64'},workspace,app)
+
+    def test_supervisor_command_is_the_players(self):
+        # The compiler Build MAG gives a player's configuration, also when a config names none.
+        from mag_installer.managed_tools import LINUX_COMPILERS
+        for config in ({}, {'linux_toolchain': LINUX_COMPILERS}):
+            with self.subTest(config=config), tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp).resolve(); workspace=self.fixture(root/'build'); folder=root/'MAG'; folder.mkdir()
+                commands=[]
+                def tool(argv, token):
+                    if '-o' in argv:
+                        commands.append(argv); Path(argv[argv.index('-o')+1]).write_bytes(b'built')
+                    return ''
+                with patch('mag_installer.native_package._run_tool',side_effect=tool):
+                    package({'host':'linux-x86_64','updates':self.UPDATES,**config},workspace,folder/'MAG')
+                self.assertEqual({argv[0] for argv in commands[:-1]},{'/usr/bin/clang'})
+                self.assertEqual(commands[-1][:3],['/usr/bin/clang++','-std=c++20','-O2'])
+
+    @unittest.skipUnless(sys.platform=='linux','requires Linux and OpenSSL development headers')
+    def test_supervisor_compiles_with_the_players_compiler(self):
+        # clang with libstdc++ is stricter than g++ and than C++17 (2026-12: a std::pair of an incomplete
+        # type), so this compiles for real what a player's Build MAG does. Without clang it fails, not skips.
+        from mag_installer import native_package_linux
+        import test_native_package_v212 as v212
+        for target in ('retail-v1.0', v212.TARGET):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp).resolve(); folder=root/'MAG'; folder.mkdir()
+                config={'host':'linux-x86_64','updates':self.UPDATES}
+                if target==v212.TARGET:
+                    workspace=v212.fixture(root)[0]; config['retail_target']=target
+                    copy_update_sources(REPOSITORY,workspace/'src')
+                else:
+                    workspace=self.fixture(root/'build')
+                with patch.object(native_package_linux,'_copy_dependencies',return_value=[]):
+                    app=package(config,workspace,folder/'MAG')
+                self.assertEqual((app/'MAG').read_bytes()[:4],b'\x7fELF')
 
     def test_dynamic_ffmpeg_roots_use_sonames_and_copy_transitive_dependencies(self):
         from mag_installer.native_package_linux import _copy_dependencies
@@ -212,6 +250,81 @@ int main(void) {
             check=subprocess.run([supervisor,'--mag-verify-install'],env=env,capture_output=True,text=True,timeout=15)
             self.assertEqual(check.returncode,1);self.assertIn('identity changed',check.stderr)
             self.assertFalse((install/'launch-error.log').exists())
+
+    @unittest.skipUnless(sys.platform=='linux','requires Linux ELF loader and OpenSSL development headers')
+    def test_native_supervisor_shows_a_launch_error_on_the_desktop(self):
+        """A start by double-click has no terminal: a launch error opens a message window through the
+        desktop's own zenity or kdialog (stand-ins here), and stays on standard error and in the log."""
+        import socket
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            install=self.install_fixture(root,'int main(void){return 23;}\n')
+            config=root/'config/MAG';config.mkdir(parents=True,mode=0o700);shown=root/'shown'
+            both,kde,none=root/'both',root/'kde',root/'none'
+            for folder,names in ((both,('zenity','kdialog')),(kde,('kdialog',)),(none,())):
+                folder.mkdir()
+                for name in names:
+                    # The text is the last argument. With a "hold" file the window stays open, and its process is noted.
+                    (folder/name).write_text(f'#!{sys.executable}\nimport os,signal,sys,time\nlimit=signal.alarm(0)\n'
+                        f'hold=os.path.exists({str(root/"hold")!r})\n'
+                        f'open({str(shown)!r}+".part","w").write(str(os.getpid()) if hold else "{name} "+sys.argv[-1] if 0<limit<=300 else "no limit")\n'
+                        f'os.rename({str(shown)!r}+".part",{str(shown)!r})\nif hold: time.sleep(60)\n')
+                    (folder/name).chmod(0o755)
+            def environment(path=both,**extra):
+                shown.unlink(missing_ok=True);(install/'launch-error.log').unlink(missing_ok=True)
+                env={k:v for k,v in os.environ.items() if k not in ('DISPLAY','WAYLAND_DISPLAY') and not k.startswith('MAG_')}
+                return {**env,'PATH':str(path),'XDG_CONFIG_HOME':str(root/'config'),**extra}
+            def running(pid):
+                try:return Path(f'/proc/{pid}/stat').read_text().rsplit(')',1)[1].split()[0]!='Z'
+                except (FileNotFoundError,ProcessLookupError):return False
+            def until(condition):
+                deadline=time.monotonic()+20
+                while not condition():
+                    self.assertLess(time.monotonic(),deadline);time.sleep(0.05)
+            def stopped_by_sigterm():
+                """MAG's exit code when SIGTERM comes while its window is open; the window must close too."""
+                (root/'hold').touch()
+                run=subprocess.Popen([str(install/'MAG/MAG')],env=environment(DISPLAY=':fixture'),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                try:
+                    until(shown.exists);window=int(shown.read_text());self.assertTrue(running(window))
+                    run.terminate();code=run.wait(timeout=20);until(lambda:not running(window));return code
+                finally:
+                    (root/'hold').unlink();run.kill();run.wait()
+            def launch(*args,**extra):
+                env=environment(**extra)
+                run=subprocess.run([str(install/'MAG/MAG'),*args],env=env,capture_output=True,text=True,timeout=60)
+                self.assertEqual(run.returncode,1,run.stderr)
+                return run.stderr,shown.read_text() if shown.exists() else ''
+            # Linked, on the server that takes only tickets, and offline: the portal does not answer.
+            with socket.socket() as closed:
+                closed.bind(('127.0.0.1',0));portal=f'http://127.0.0.1:{closed.getsockname()[1]}'  # bound, never listening
+                (config/'settings.json').write_text(json.dumps({'server_address':'play.magtest.online','player_name':'Rook_7','portal_url':portal}))
+                (config/'portal-link.json').write_text(json.dumps({'schema_version':1,'portal':portal,'device_token':'mgd_'+'Fixture0123456789-_abcdefghijklmnopqrstuvw'}))
+                (config/'portal-link.json').chmod(0o600)
+                error,window=launch(DISPLAY=':fixture')
+                self.assertTrue(window.startswith('zenity MAG could not start: '),(window,error))
+                message=window[len('zenity '):]
+                self.assertIn(message,error);self.assertEqual((install/'launch-error.log').read_text(),message+'\n')
+                self.assertFalse(list((install/'logs').glob('launch-*/launcher.log')))  # the ticket came first
+                self.assertEqual(launch(WAYLAND_DISPLAY='wayland-fixture',path=kde)[1],'kdialog <qt>'+message+'</qt>')
+                self.assertEqual(stopped_by_sigterm(),1)
+                # No way to show a window, or none wanted: standard error and the log, as before.
+                for args,extra in (((),{'DISPLAY':':fixture','path':none}),((),{}),(('--no-prompt',),{'DISPLAY':':fixture'}),
+                                   ((),{'DISPLAY':':fixture','MAG_SKIP_SETUP':'1'})):
+                    error,window=launch(*args,**extra)
+                    self.assertEqual(window,'');self.assertIn(message,error)
+                    self.assertEqual((install/'launch-error.log').read_text(),message+'\n')
+            # A launcher that stops before the game starts.
+            (config/'settings.json').write_text(json.dumps({'server_address':''}))
+            self.assertIn('The game stopped before it started (exit 23)',launch(DISPLAY=':fixture')[1])
+            # Before the launch: missing game files, in a folder whose name would be read as markup and an escape.
+            install=install.rename(root/'a & <b>\\n');(install/'game').rename(root/'elsewhere')
+            for path in (both,kde):self.assertIn('/a &amp; &lt;b>&#92;n/game',launch(DISPLAY=':fixture',path=path)[1])
+            self.assertNotEqual(stopped_by_sigterm(),0)
+            # Before the MAG folder is known: a settings folder that cannot be made.
+            (root/'file').write_text('');self.assertTrue(launch(DISPLAY=':fixture',XDG_CONFIG_HOME=str(root/'file'))[1])
+            # The installer's own check stays quiet.
+            self.assertEqual(launch('--mag-verify-install',DISPLAY=':fixture')[1],'')
 
     def install_fixture(self, root, game_source, config=None):
         """A packaged MAG whose launcher and engine are this synthetic C program."""
@@ -440,7 +553,7 @@ int main(void) {
     def test_native_supervisor_links_and_fetches_a_ticket_before_each_phase(self):
         import base64, http.server, threading
         TOKEN='mgd_'+'Fixture0123456789-_abcdefghijklmnopqrstuvw'
-        ticket=b'MAGT\x01\x01'+bytes(8)+(100).to_bytes(8,'big')+(42).to_bytes(4,'big')+b'n'*16+b'\x0bexample.org\x06Rook_7'+b's'*64
+        ticket=b'MAGT\x01\x01'+bytes(8)+(43200).to_bytes(8,'big')+(42).to_bytes(4,'big')+b'n'*16+b'\x0bexample.org\x06Rook_7'+b's'*64
         state={'polls':0,'revoked':False,'requests':[]}
         class Portal(http.server.BaseHTTPRequestHandler):
             def log_message(self,*args): pass
@@ -490,15 +603,15 @@ int main(void) {
             self.assertEqual(link.stat().st_mode&0o777,0o600);self.assertEqual(json.loads(link.read_text())['device_token'],TOKEN)
             self.assertEqual(state['requests'][0][3],{'client':'MAG launcher (Linux)'})
             self.assertTrue(all(r[2]=='application/json' for r in state['requests']))
-            # Each phase gets a fresh ticket; the launcher takes the account's name, which wins.
+            # Each phase gets the ticket; the launcher takes the account's name, which wins.
             del state['requests'][:]
             run=mag()
             self.assertEqual(run.returncode,23,run.stderr)
             launcher,engine=phases();ticket_file=str(install/'home/player/portal-ticket.bin')
             self.assertEqual((launcher['ticket'],launcher['name'],launcher['bytes']),(ticket_file,'Rook_7',ticket.hex()))
             self.assertEqual((engine['ticket'],engine['name'],engine['bytes']),(ticket_file,'',ticket.hex()))
-            # Each ticket is asked for the configured server's audience.
-            self.assertEqual([(r[0],r[1],r[3]) for r in state['requests']],[('/api/v1/ticket','Bearer '+TOKEN,{'audience':'example.org'})]*2)
+            # One ticket serves both phases, asked for the configured server's audience.
+            self.assertEqual([(r[0],r[1],r[3]) for r in state['requests']],[('/api/v1/ticket','Bearer '+TOKEN,{'audience':'example.org'})])
             self.assertIn('you play as Rook_7',run.stderr);self.assertIn('(MAG had Old_Name)',run.stderr)
             self.assertEqual((launcher['mode'],engine['mode']),('600','600'));self.assertNotIn(TOKEN,run.stderr)
             # The waiting ticket is still valid: nothing of it stays behind when MAG ends, also when the launch fails.
@@ -577,6 +690,7 @@ int main(void){
     FAKE_TIME=r"""
 #include <fcntl.h>
 #include <stdlib.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 time_t time(time_t* out){
@@ -585,11 +699,16 @@ time_t time(time_t* out){
  if(n<=0)abort();  /* never fall back to the real clock unnoticed */
  text[n]=0;time_t t=(time_t)strtoll(text,NULL,10);if(out)*out=t;return t;
 }
+/* The age of a ticket (ticket_clock) follows it too; every other clock is the real one. */
+int clock_gettime(clockid_t id,struct timespec* out){
+ if(id!=CLOCK_BOOTTIME)return (int)syscall(SYS_clock_gettime,id,out);
+ out->tv_sec=time(NULL);out->tv_nsec=0;return 0;
+}
 """
 
     @unittest.skipUnless(sys.platform=='linux','requires Linux ELF loader and OpenSSL development headers')
-    def test_native_supervisor_hands_each_sign_in_a_fresh_ticket(self):
-        """A reconnect never presents a used or expired ticket: the supervisor keeps the file filled."""
+    def test_native_supervisor_hands_each_sign_in_a_valid_ticket(self):
+        """A reconnect never presents an expired ticket: the supervisor keeps the file filled."""
         import base64, http.server, threading, time
         TOKEN='mgd_'+'Refill0123456789-_abcdefghijklmnopqrstuvwx'
         issued={}  # ticket bytes (hex) -> (issued at, expires at)
@@ -609,7 +728,7 @@ time_t time(time_t* out){
                 if state['revoke_after'] is not None and len(issued)>=state['revoke_after']:return self.reply(401,{'error':'invalid_token'})
                 with lock:
                     serial=len(issued)+1;now=clock['now']
-                    ticket=(b'MAGT\x01\x01'+bytes(8)+(100).to_bytes(8,'big')+(42).to_bytes(4,'big')+serial.to_bytes(16,'big')+
+                    ticket=(b'MAGT\x01\x01'+now.to_bytes(8,'big')+(now+3).to_bytes(8,'big')+(42).to_bytes(4,'big')+serial.to_bytes(16,'big')+
                             b'\x0bexample.org\x06Rook_7'+b's'*64)
                     issued[ticket.hex()]=(now,now+3)  # a 3 s lifetime
                 self.reply(200,dict(ticket=base64.b64encode(ticket).decode(),expires_at=now+3,account_id=42,player_name='Rook_7',audience='example.org'))
@@ -669,11 +788,13 @@ time_t time(time_t* out){
                     at,hexed=line.split();used.append((int(at),hexed))
             self.assertEqual(len(used),6)
             self.assertEqual(problems,[])
-            # Six sign-ins, six different tickets, each from the portal and inside its lifetime,
-            # including the ones after the 4 s pause that outlived every earlier ticket.
-            self.assertEqual(len({h for _,h in used}),6)
+            # Six sign-ins, each with a ticket from the portal inside its lifetime, including the ones
+            # after the 4 s pause that outlived every earlier ticket. A ticket that still has time
+            # serves more than one, also from the launcher to the engine.
+            self.assertTrue(3<=len({h for _,h in used})<6)
+            self.assertFalse(used[0][1]==used[1][1] or used[3][1]==used[4][1])
             for at,hexed in used:
-                self.assertIn(hexed,issued)
+                self.assertTrue(hexed in issued)
                 start,end=issued[hexed]
                 self.assertTrue(start<=at<end,(at,start,end))
             self.assertNotIn(TOKEN,run.stdout+run.stderr)
@@ -727,7 +848,7 @@ int main(void) {
         never sees the device token, and the player is marked offline after the game exits."""
         import base64, http.server, threading
         TOKEN='mgd_'+'Fixture0123456789-_abcdefghijklmnopqrstuvw'
-        ticket=b'MAGT\x01\x01'+bytes(8)+(100).to_bytes(8,'big')+(42).to_bytes(4,'big')+b'n'*16+b'\x0bexample.org\x06Rook_7'+b's'*64
+        ticket=b'MAGT\x01\x01'+bytes(8)+(43200).to_bytes(8,'big')+(42).to_bytes(4,'big')+b'n'*16+b'\x0bexample.org\x06Rook_7'+b's'*64
         seen=[]
         class Portal(http.server.BaseHTTPRequestHandler):
             def log_message(self,*args): pass
@@ -852,14 +973,14 @@ int main(void) {
             saved=json.loads(settings.read_text())
             self.assertEqual((saved['server_address'],saved['portal_url'],saved['player_name']),('test.example.org',portal,'Svc_Bot'))
             self.assertEqual(state['requests'],[('/api/v1/ticket','Bearer '+TOKEN,{'audience':'test.example.org'})])
-            # A launch then fetches a ticket for that server before each phase.
+            # A launch then fetches one ticket for that server, for the launcher and the engine.
             del state['requests'][:]
             run=mag()
             self.assertEqual(run.returncode,23,run.stderr)
             logs=max((install/'logs').glob('launch-*'),key=lambda p:p.stat().st_mtime)
             launcher=dict(line.split('=',1) for line in (logs/'launcher.env').read_text().splitlines())
             self.assertEqual(launcher['bytes'],ticket_bytes('test.example.org','Svc_Bot').hex())
-            self.assertEqual([r[2] for r in state['requests']],[{'audience':'test.example.org'}]*2)
+            self.assertEqual([r[2] for r in state['requests']],[{'audience':'test.example.org'}])
             # A portal that does not issue tickets for the server: said so, and the token is kept for the next try.
             state['audiences']=set()
             run=mag('--link-token',stdin=TOKEN)
