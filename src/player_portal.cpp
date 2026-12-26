@@ -550,7 +550,7 @@ bool write_private_file(const fs::path &path, const std::string &bytes, std::str
     }
     return true;
 #else
-    std::string name = (path.parent_path() / (path.filename().string() + ".XXXXXX")).string();
+    std::string name = (path.parent_path() / (path.filename().string() + ".new-XXXXXX")).string();
     int fd = mkstemp(name.data());  // created 0600
     if (fd < 0) { error = "Cannot write " + path.filename().string() + ": " + std::strerror(errno) + "."; return false; }
     bool ok = fchmod(fd, 0600) == 0;
@@ -726,6 +726,31 @@ bool take_sign_in_notice(const fs::path &ticket_file, std::string &text) { retur
 bool take_game_notice(const fs::path &ticket_file, std::string &text) {
     return take_note(game_notice_path(ticket_file.parent_path()), text);
 }
+
+void remove_waiting_ticket(const fs::path &ticket_file, const fs::path &own_ticket_file) try {
+    std::error_code code;
+    std::vector<fs::path> found;
+    const auto name = ticket_file.filename().native();  // native: a stranger's file name need not convert
+    for (auto it = fs::directory_iterator(ticket_file.parent_path(), code); !code && it != fs::directory_iterator(); it.increment(code)) {
+        const auto other = it->path().filename().native();
+        if (other.rfind(name, 0) != 0) continue;
+        // The runtime's claimed copy, and write_private_file's temporary names.
+        const auto rest = other.substr(name.size());
+        const auto prefix = fs::path(".new-").native();
+        const bool temporary = rest.size() == prefix.size() + 6 && rest.rfind(prefix, 0) == 0 &&
+                               std::all_of(rest.begin() + ptrdiff_t(prefix.size()), rest.end(), [](auto c) {
+            return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+        });
+        if (rest.empty() || temporary || rest == fs::path(".claimed").native() || rest == fs::path(".new").native())
+            found.push_back(it->path());
+    }
+    for (const fs::path &path : found) {
+        std::error_code ignored;
+        if (!own_ticket_file.empty() && (path.lexically_normal() == own_ticket_file.lexically_normal() ||
+                                         fs::equivalent(path, own_ticket_file, ignored))) continue;
+        if (!fs::is_directory(fs::symlink_status(path, ignored))) fs::remove(path, ignored);
+    }
+} catch (const std::exception &) {}  // best effort: the next start tries again
 
 struct TicketRefill::State {
     fs::path file;
@@ -928,6 +953,7 @@ TicketRefill::~TicketRefill() {
     // Before anything removes the waiting ticket: a file removed here is not one the game took.
     std::error_code code;
     if (state_->held && state_->policy.taken && !fs::exists(fs::symlink_status(state_->file, code))) state_->policy.taken();
+    remove_waiting_ticket(state_->file);
 }
 
 unsigned TicketRefill::fetches() const { return state_->fetched; }

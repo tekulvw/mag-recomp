@@ -229,6 +229,22 @@ int main(void) {
                 os.close(lock)
             started=subprocess.run([supervisor,'--no-prompt'],env=env,capture_output=True,text=True,timeout=15)
             self.assertNotIn('MAG is being updated',started.stderr);self.assertTrue((install/'logs').is_dir())
+            # A ticket that a crash left waiting goes at the next start; one that the settings name, or may
+            # name when they cannot be read, is the player's own and stays.
+            left=install/'home/player/portal-ticket.bin';saved=root/'config/MAG/settings.json'
+            for text,kept in (('{}',False),(json.dumps({'ticket_file':str(left)}),True),('damaged',True)):
+                saved.write_text(text);left.write_bytes(b'MAGT-left')
+                subprocess.run([supervisor,'--no-prompt'],env=env,capture_output=True,timeout=15)
+                self.assertEqual(left.exists(),kept,text)
+            # Another MAG from the same folder: the ticket may be waiting for that one, so it stays.
+            saved.unlink();left.write_bytes(b'MAGT-left');other=os.open(install/'home/.players-lock',os.O_RDWR)
+            try:
+                fcntl.flock(other,fcntl.LOCK_SH)
+                second=subprocess.run([supervisor,'--no-prompt'],env=env,capture_output=True,text=True,timeout=15)
+                self.assertNotIn('being updated',second.stderr);self.assertTrue(left.exists())
+            finally:
+                os.close(other)
+            subprocess.run([supervisor,'--no-prompt'],env=env,capture_output=True,timeout=15);self.assertFalse(left.exists())
             (install/'launch-error.log').unlink(missing_ok=True)
             (install/'MAG/bin/MagEngine').write_bytes(b'changed')
             check=subprocess.run([supervisor,'--mag-verify-install'],env=env,capture_output=True,text=True,timeout=15)
@@ -338,11 +354,13 @@ int main(void) {
     PHASE_RECORDER=r'''
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 int main(void) {
  const char* request=getenv("MAG_HANDOFF_REQUEST");const char* ticket=getenv("MAG_PLAYER_PORTAL_TICKET");const char* name=getenv("MAG_PLAYER_SET_NAME");
  FILE* out=fopen(request?"launcher.env":"engine.env","w");if(!out)return 40;
  fprintf(out,"ticket=%s\nname=%s\nbytes=",ticket?ticket:"",name?name:"");
- if(ticket){FILE* in=fopen(ticket,"rb");int c;if(!in)return 41;while((c=fgetc(in))!=EOF)fprintf(out,"%02x",c);fclose(in);}
+ if(ticket){FILE* in=fopen(ticket,"rb");int c;if(!in)return 41;while((c=fgetc(in))!=EOF)fprintf(out,"%02x",c);fclose(in);
+  struct stat st;if(stat(ticket,&st))return 42;fprintf(out,"\nmode=%o",(unsigned)(st.st_mode&0777));}
  fputs("\n",out);fclose(out);
  if(request){FILE* f=fopen(request,"wx");if(!f)return 46;
   fprintf(f,"{\"version\":1,\"token\":\"%s\",\"guest_path\":\"/dev_bdvd/PS3_GAME/USRDIR/bin/mage_g.self\",\"kind\":\"mage_g\"}\n",getenv("MAG_HANDOFF_TOKEN"));fclose(f);return 90;}
@@ -595,7 +613,13 @@ int main(void) {
             # One ticket serves both phases, asked for the configured server's audience.
             self.assertEqual([(r[0],r[1],r[3]) for r in state['requests']],[('/api/v1/ticket','Bearer '+TOKEN,{'audience':'example.org'})])
             self.assertIn('you play as Rook_7',run.stderr);self.assertIn('(MAG had Old_Name)',run.stderr)
-            self.assertEqual(Path(ticket_file).stat().st_mode&0o777,0o600);self.assertNotIn(TOKEN,run.stderr)
+            self.assertEqual((launcher['mode'],engine['mode']),('600','600'));self.assertNotIn(TOKEN,run.stderr)
+            # The waiting ticket is still valid: nothing of it stays behind when MAG ends, also when the launch fails.
+            tickets=lambda:sorted(p.name for p in (install/'home/player').glob('portal-ticket*'))
+            self.assertEqual(tickets(),[])
+            recorder=(install/'MAG/bin/MagEngine').read_bytes();(install/'MAG/bin/MagEngine').write_bytes(b'changed')
+            self.assertEqual(mag().returncode,1);self.assertEqual(tickets(),[])
+            (install/'MAG/bin/MagEngine').write_bytes(recorder)
             # Unlink here.
             run=mag('--unlink')
             self.assertEqual(run.returncode,0);self.assertIn('no longer linked on this computer',run.stdout);self.assertFalse(link.exists())
