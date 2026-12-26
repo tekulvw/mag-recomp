@@ -8,8 +8,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-CONTROLS = ('mag_game_controls_adapter', 'mag_game_controls_catalog', 'mag_game_controls_guest',
-            'mag_game_controls_hooks', 'mag_game_controls_mouse_aim')
+CONTROLS = ('mag_game_controls_adapter', 'mag_game_controls_aim_marker', 'mag_game_controls_catalog',
+            'mag_game_controls_guest', 'mag_game_controls_hooks', 'mag_game_controls_mouse_aim')
 
 
 @unittest.skipIf(os.name == 'nt', 'POSIX C++ linker fixture; Rust core matrix separately covers Windows')

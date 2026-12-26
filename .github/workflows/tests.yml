@@ -133,6 +133,8 @@ jobs:
       - uses: ./.github/actions/windows-llvm
       - name: Pinned Rust toolchain
         run: rustup toolchain install 1.99.0 --profile minimal
+      - name: Mounted gun marker math (CPU only)
+        run: python -m unittest tests.test_game_controls_aim_marker -v
       - name: Settings window and update check tests
         env:
           # The driver's pictures of the synthetic window on stand-in screens (1280x720, 1080p at 150%).
