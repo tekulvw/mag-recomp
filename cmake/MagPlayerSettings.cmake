@@ -66,10 +66,8 @@ function(mag_enable_player_settings target sdk)
         # the row disabled and the game renders at 100%.
         set_property(SOURCE "${player_src}/player_settings_macos.m" "${player_src}/player_settings_runtime.mm"
             TARGET_DIRECTORY ${target} APPEND PROPERTY COMPILE_DEFINITIONS MAG_PLAYER_RENDER_SCALE_SUPPORTED=0)
-        return()
     endif()
-    # Intercept only Metal's backend registration. The SDK draw engine and its
-    # original backend remain intact, and native scale returns that exact backend.
+    # Both retail targets support the opt-in marker. Only v1.0 also scales.
     include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MagRenderScale.cmake")
     mag_enable_player_render_scale(${target} "${sdk}" metal)
 endfunction()
