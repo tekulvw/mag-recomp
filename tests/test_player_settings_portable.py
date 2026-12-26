@@ -219,6 +219,30 @@ class PortablePlayerSettingsTests(unittest.TestCase):
             self.assertEqual(environment({'voice_chat': 'ptt', 'voice_volume': 0, 'voice_input': 'Desk Mic'}),
                              'MAG_VOICE_MODE=ptt\nMAG_VOICE_VOLUME=0\nMAG_VOICE_INPUT=Desk Mic\n')
 
+    def test_a_save_keeps_the_settings_it_replaces(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'settings.json'; previous = path.with_name('settings.previous.json')
+            def save(volume_step):
+                result = self.run_driver('form', path, '0', volume_step, '')
+                self.assertEqual(result.returncode, 0, result.stderr)
+            save('2')
+            self.assertFalse(previous.exists())  # nothing to keep the first time
+            first = path.read_bytes(); path.chmod(0o600)
+            save('0')
+            self.assertNotEqual(path.read_bytes(), first)
+            self.assertEqual(previous.read_bytes(), first)
+            self.assertEqual(previous.stat().st_mode & 0o777, 0o600)
+            save('0')  # the same settings again
+            self.assertEqual(previous.read_bytes(), first)
+            path.write_text('{broken')
+            save('4')  # a damaged file is replaced, not kept
+            self.assertEqual(previous.read_bytes(), first)
+            previous.unlink(); previous.mkdir(); (previous / 'x').touch()
+            save('0')  # no copy possible: the save still works
+            self.assertEqual(json.loads(path.read_text())['voice_volume'], 0)
+            self.assertEqual(sorted(p.name for p in path.parent.iterdir() if p.name.endswith('.json')),
+                             ['settings.json', 'settings.previous.json'])
+
     def test_voice_form_round_trip(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / 'settings.json'
@@ -469,6 +493,7 @@ class PortablePlayerSettingsTests(unittest.TestCase):
             overlay = owned / 'server/overlay'
             self.assertEqual((values['PS3_VFS_ROOT'], values['PS3_VFS_OVERLAY'], values['PS3_NET_ONLINE']),
                              (str(vfs), str(overlay), '1'))
+            self.assertEqual(values['MAG_SERVER_ADDRESS'], '127.0.0.1')  # named in a failed sign-in's note
             self.assertEqual(files_under(overlay), [str(ARCHIVE)])
             self.assertIn(b'"127.0.0.1"', psarc.parse((overlay / ARCHIVE).read_bytes())[2](1))
             # The upgrade removed the old whole-folder view, and only it.
@@ -607,6 +632,47 @@ class PortablePlayerSettingsTests(unittest.TestCase):
             code, values, err = self.prepare(root, **common, MAG_PLAYER_SETUP='1', MAG_SKIP_SETUP='1')
             self.assertEqual((code, values['MAG_LOCAL_NO_TICKET'], values['MAG_LOCAL_ACCOUNT_NAME']), (0, '1', 'Rook_7'), err)
 
+    def test_server_lookup_is_retried(self):
+        text = ('MAG couldn\'t look up the game server play.example.org. Check your internet connection and the server '
+                'address in MAG Settings.\n')
+        for failures, each_ms, expected in (
+                (0, 5, '192.0.2.7 after 1\n'),
+                (1, 5, 'wait 1000\n192.0.2.7 after 2\n'),            # as just after the computer woke up
+                (2, 5, 'wait 1000\nwait 2000\n192.0.2.7 after 3\n'),
+                (9, 5, 'wait 1000\nwait 2000\n' + text + 'failed after 3\n'),
+                (9, 5000, 'wait 1000\n' + text + 'failed after 2\n'),  # a slow resolver waited by itself
+                (9, 20000, text + 'failed after 1\n')):
+            result = self.run_driver('lookup', str(failures), str(each_ms))
+            self.assertEqual((result.returncode, result.stdout.decode()), (0, expected))
+
+    def test_server_name_without_an_address_ends_the_launch_with_a_note(self):
+        # The launcher would otherwise start without the server and show only its background.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp); vfs = self.vfs(root, RETAIL_LIKE)
+            settings = root / 'config/MAG/settings.json'; settings.parent.mkdir(parents=True); owned = root / 'owned'
+            common = {'MAG_PLAYER_SETTINGS_PATH': str(settings), 'MAG_PLAYER_OVERLAY_ROOT': str(owned), 'PS3_VFS_ROOT': str(vfs)}
+            launcher = {'MAG_PLAYER_SETUP': '1', 'MAG_SKIP_SETUP': '1'}; note = owned / 'sign-in-notice.txt'
+            # A name reserved to never have an address (RFC 6761).
+            settings.write_text(json.dumps({'server_address': 'nothing.invalid', 'player_name': 'Rook_7'}))
+            for phase in (launcher, {}):  # the launcher, then the engine
+                code, values, err = self.prepare(root, **common, **phase)
+                self.assertEqual(code, 10, err)  # the hook's 0: the process ends with exit code 0
+                text = note.read_text(); note.unlink()  # what every supervisor shows once the game is gone
+                self.assertTrue(text.startswith("MAG couldn't look up the game server nothing.invalid. Check your internet connection"), text)
+                self.assertIn('start MAG again', text); self.assertIn(text.strip(), err); self.assertNotIn('Playing offline', err)
+                self.assertEqual((values['PS3_NET_ONLINE'], values['PS3_VFS_OVERLAY']), ('', ''))
+                self.assertFalse((owned / 'launch-message.txt').exists())  # one note, not two
+                self.assertFalse((owned / 'server/overlay').exists())
+            # No server chosen: nothing is looked up and nothing stops the launch.
+            settings.write_text(json.dumps({'server_address': '', 'player_name': 'Rook_7'}))
+            for phase in (launcher, {}):
+                code, values, err = self.prepare(root, **common, **phase)
+                self.assertEqual((code, values['PS3_NET_ONLINE']), (0, ''), err); self.assertFalse(note.exists())
+            # An address needs no lookup.
+            settings.write_text(json.dumps({'server_address': '127.0.0.1', 'player_name': 'Rook_7'}))
+            code, values, err = self.prepare(root, **common, **launcher)
+            self.assertEqual((code, values['PS3_NET_ONLINE']), (0, '1'), err); self.assertFalse(note.exists())
+
     def test_server_name_is_looked_up_at_every_launch(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp); vfs = self.vfs(root, RETAIL_LIKE); owned = root / 'owned/server'
@@ -648,7 +714,7 @@ class PortablePlayerSettingsTests(unittest.TestCase):
             for useless in ('0.0.0.0', '0.1.2.3', '127.0.0.1', '127.0.1.1', '224.0.0.1', '239.255.255.250', '240.0.0.1', '255.255.255.255'):
                 self.assertIn('last known address 192.0.2.4', launch(useless)[1], useless); self.assertEqual(address(), '192.0.2.4')
             launch('0.0.0.0 192.0.2.5'); self.assertEqual(address(), '192.0.2.5')
-            self.assertIn('could not be resolved', launch('0.0.0.0', host='other.example.org', code=1)[1])
+            self.assertIn("couldn't look up the game server other.example.org", launch('0.0.0.0', host='other.example.org', code=1)[1])
             for lan in ('10.0.0.5', '172.16.0.5', '192.168.1.5', '169.254.1.5', '100.64.0.5'):
                 launch(lan, host='gamebox.lan'); self.assertEqual(address(), lan)
             launch('127.0.0.1', host='LocalHost'); self.assertEqual(address(), '127.0.0.1')
@@ -659,7 +725,7 @@ class PortablePlayerSettingsTests(unittest.TestCase):
             self.assertIn('last known address 192.0.2.4', said); self.assertEqual(address(), '192.0.2.4')
             launch('192.0.2.4', seconds=1); launch('192.0.2.6', seconds=1); self.assertEqual(address(), '192.0.2.6')
             # Another server never gets this one's address, and a numeric address needs no lookup.
-            self.assertIn('could not be resolved', launch('', host='other.example.org', code=1)[1])
+            self.assertIn("couldn't look up the game server other.example.org", launch('', host='other.example.org', code=1)[1])
             self.assertEqual(launch('', host='192.0.2.8'), (0, '')); self.assertEqual(address(), '192.0.2.8')
             self.assertEqual(launch('', host=''), (0, ''))  # no server: nothing to look up
 
@@ -736,7 +802,8 @@ class PortablePlayerSettingsTests(unittest.TestCase):
             self.assertFalse((owned / 'needs-player-name').exists())  # cleared once a name is set
             # A non-retail archive never hangs or fails the launch: it is reported, and play is offline.
             self.assertIn('Playing offline', err)
-            self.assertEqual((values['PS3_VFS_ROOT'], values['PS3_NET_ONLINE'], values['MAG_LOCAL_ACCOUNT_NAME']), (str(vfs), '', ''))
+            self.assertEqual((values['PS3_VFS_ROOT'], values['PS3_NET_ONLINE'], values['MAG_LOCAL_ACCOUNT_NAME'], values['MAG_SERVER_ADDRESS']),
+                             (str(vfs), '', '', ''))
             self.assertEqual((values['PS3RECOMP_NP_LOCAL_TICKET'], values['PS3RECOMP_NP_TICKET_FILE']), ('', ''))
             # A ticket file is kept in the file and the engine's snapshot; with no server it does nothing.
             ticketed = json.loads(saved); ticketed.update(server_address='', ticket_file=str(root / 'ticket.bin'))

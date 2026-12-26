@@ -93,6 +93,9 @@ int mag_session_in_match(void);
 /* Lock-free for guest workers. Covers startup, observed map loads and the
  * monitor's loading intervals outside a match. */
 int mag_session_loading(void);
+/* For the launcher's sign-in note (src/player_sign_in_refusal.h): the TCP connections the game tried
+ * and the TCP bytes it received so far. 0 (and zeros) while the monitor listens to no sockets. */
+int mag_session_network_tcp(unsigned long long *connects, unsigned long long *received);
 /* Seconds since the monitor started (0 before), for the engine log's frame markers. */
 double mag_session_seconds(void);
 

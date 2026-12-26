@@ -12,7 +12,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-// When a portal applies to these settings and this Mac is linked to it, fetch a fresh ticket into
+// When a portal applies to these settings and this Mac is linked to it, fetch a ticket into
 // <ownedFolder>/portal-ticket.bin and return its path, with the name it signs in with. Otherwise
 // nil; `message` says why when the player should know, and `failed` marks a linked account whose
 // ticket could not be fetched.

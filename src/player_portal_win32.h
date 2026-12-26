@@ -21,7 +21,7 @@ int mag_portal_link_token(const wchar_t *settings_file, const wchar_t *server_ch
 int mag_portal_unlink(const wchar_t *settings_file, wchar_t *message, int capacity);
 
 enum { MAG_PORTAL_NONE = 0, MAG_PORTAL_READY = 1, MAG_PORTAL_FALL_BACK = 2, MAG_PORTAL_STOP = 3 };
-/* Before a phase: fetch a fresh ticket into `ticket_file` when linked. READY: the ticket is there,
+/* Before a phase: put a ticket into `ticket_file` when linked (this run's, or a new one). READY: the ticket is there,
  * and a background refill keeps the file filled with a fresh one for every later sign-in of the
  * phase (the game runs with PS3RECOMP_NP_TICKET_REFILL=1);
  * in the launcher phase `name` is set to the account's player name when it differs from the
@@ -35,6 +35,12 @@ int mag_portal_phase(const wchar_t *settings_file, const wchar_t *server_choice,
 int mag_portal_take_notice(const wchar_t *ticket_file, wchar_t *message, int capacity);
 /* The same for a problem the game found with its own files (game-notice.txt beside the ticket). */
 int mag_portal_take_game_notice(const wchar_t *ticket_file, wchar_t *message, int capacity);
+/* At each start: remove a ticket that an earlier session left waiting because it ended without its
+ * cleanup (player_portal.h, remove_waiting_ticket). Never a file the ticket_file setting names.
+ * `players_lock` is held (shared) for the process's life; another MAG holding it keeps the ticket. */
+void mag_portal_clean_start(const wchar_t *settings_file, const wchar_t *ticket_file, const wchar_t *players_lock);
+/* Before a failed launch ends: stop the refill and remove the waiting ticket. */
+void mag_portal_stop(void);
 
 /* Friends and presence while the engine runs (docs/player-social.md): when this computer is linked
  * to the portal that applies to the settings, prepare the spool folder `spool_dir`, run the portal

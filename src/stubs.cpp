@@ -173,6 +173,7 @@ static void frontend_command_trace(ppu_context* ctx,const char* label,void(*orig
 // (player_sign_in_refusal.h): an error screen before the sign-in completed, within 60 s of a
 // ticket sign-in, leaves a marker for the ticket refill, which asks the portal why and keeps the
 // note the supervisor shows after the game exits; one after it completed is a lost connection.
+extern "C" int mag_session_network_tcp(unsigned long long*,unsigned long long*);
 static const char* sign_in_watch_file() {
     static const char* file=[]() -> const char* {
         const char* refill=getenv("PS3RECOMP_NP_TICKET_REFILL");const char* path=getenv("PS3RECOMP_NP_TICKET_FILE");
@@ -192,9 +193,13 @@ static void frontend_start_observe(ppu_context* ctx) {
         static std::mutex progress_lock;
         static mag::SignInProgress progress{file};
         mag::ErrorScreen error;
-        { std::lock_guard<std::mutex> hold(progress_lock); error=progress.screen_started(screen); }
+        mag::SignInTraffic traffic;
+        traffic.known=mag_session_network_tcp(&traffic.connects,&traffic.received)!=0;
+        { std::lock_guard<std::mutex> hold(progress_lock); error=progress.screen_started(screen,60,traffic); }
         if(error==mag::ErrorScreen::SignInRefused)
-            fprintf(stderr,"[mag-net] error screen before the ticket sign-in completed: the game server refused it or never answered\n");
+            fprintf(stderr,"[mag-net] error screen before the ticket sign-in completed: the game server refused it or dropped the connection\n");
+        else if(error==mag::ErrorScreen::SignInUnanswered)
+            fprintf(stderr,"[mag-net] error screen before the ticket sign-in completed: the game server never answered\n");
         else if(error==mag::ErrorScreen::ConnectionLost)
             fprintf(stderr,"[mag-net] game server connection lost after sign-in (error screen after the sign-in completed; not a sign-in refusal)\n");
     }
@@ -435,16 +440,19 @@ static void ticket_use_trace(ppu_context* ctx) {
     if(n++<12)fprintf(stderr,"[mag-net] ticket check client=%08X enabled=%u\n",obj,(unsigned)ctx->gpr[3]);
 }
 extern "C" void mag_session_monitor_finish(const char*);
-// A sign-in the game server keeps refusing: stop the launch with a note for the player instead of
+extern "C" int mag_session_network_tcp(unsigned long long*,unsigned long long*);
+// A sign-in that keeps failing: stop the launch with a note for the player instead of
 // the launcher's endless retry (player_sign_in_refusal.h). The session summary records the ending.
-[[noreturn]] static void stop_refused_sign_in(const mag::SignInAttempts& attempts) {
+[[noreturn]] static void stop_failed_sign_in(const mag::SignInAttempts& attempts) {
     const char* ticket=getenv("PS3RECOMP_NP_TICKET_FILE");
     const char* refill=getenv("PS3RECOMP_NP_TICKET_REFILL");
     const char* owned=getenv("MAG_PLAYER_OVERLAY_ROOT");
-    const std::string text=mag::sign_in_stopped_notice(ticket&&*ticket,attempts.refused(),attempts.last_error());
+    const char* server=getenv("MAG_SERVER_ADDRESS");
+    const std::string text=mag::sign_in_stopped_notice(attempts,server?server:"",ticket&&*ticket);
     fprintf(stderr,"[mag-net] %s\n",text.c_str());
     if(owned&&*owned)
-        mag::leave_sign_in_stopped_notice(owned,refill&&!strcmp(refill,"1")&&ticket&&*ticket?ticket:"",text);
+        mag::leave_sign_in_stopped_notice(owned,refill&&!strcmp(refill,"1")&&ticket&&*ticket?ticket:"",text,
+                                          attempts.why()==mag::SignInFailure::Refused);
     mag_session_monitor_finish("sign_in_refused");
     fflush(nullptr);
     _Exit(0);
@@ -456,7 +464,10 @@ static void launcher_event_trace(ppu_context* ctx) {
         static std::mutex lock;
         static mag::SignInAttempts attempts{mag::sign_in_attempt_limit(getenv("MAG_SIGN_IN_ATTEMPTS"))};
         std::lock_guard<std::mutex> hold(lock);
-        if(attempts.result((unsigned)ctx->gpr[4],(unsigned)ctx->gpr[5])) stop_refused_sign_in(attempts);
+        mag::SignInTraffic traffic;
+        traffic.known=mag_session_network_tcp(&traffic.connects,&traffic.received)!=0;
+        if(attempts.result((unsigned)ctx->gpr[4],(unsigned)ctx->gpr[5],traffic)) stop_failed_sign_in(attempts);
+        if((unsigned)ctx->gpr[4]==1&&(unsigned)ctx->gpr[5]==12) mag::report_refused_try(mag::refilled_ticket_file());
     }
     func_00010EC8(ctx);
     fprintf(stderr,"[mag-net] launcher after event state=%u\n",vm_read32(obj+0x218));

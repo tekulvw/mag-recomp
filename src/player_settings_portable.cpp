@@ -8,6 +8,7 @@
 #include "player_settings_runtime.h"
 #include "player_server_overlay_portable.h"
 #include "player_sign_in.h"
+#include "player_sign_in_refusal.h"
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -116,6 +117,21 @@ bool write_file(const fs::path &path, const std::string &text, std::string &erro
     return true;
 }
 
+// The settings a save replaces, kept beside the file (one copy, with its access). Only a readable file
+// that changes: a damaged one, or saving the same again, leaves the copy as it was. Failing to keep it
+// never stops the save.
+void keep_previous(const fs::path &path, const std::string &next) {
+    std::string text, ignored;
+    bool exists = false;
+    mag::PortableSettings settings;
+    if (!read_file(path, text, exists, ignored) || !exists || text == next || !mag::parse_portable_settings(text, settings, ignored)) return;
+    const auto previous = path.parent_path() / "settings.previous.json", temporary = path.parent_path() / "settings.previous.json.new";
+    std::error_code code;
+    fs::copy_file(path, temporary, fs::copy_options::overwrite_existing, code);
+    if (!code) fs::rename(temporary, previous, code);
+    if (code) std::fprintf(stderr, "[mag settings] no copy of the previous settings: %s\n", code.message().c_str());
+}
+
 void say(const std::string &message) { std::fprintf(stderr, "[mag settings] %s\n", message.c_str()); }
 
 #ifdef _WIN32
@@ -145,7 +161,9 @@ bool mag::save_portable_settings(const fs::path &path, const PortableSettings &s
     // The same rules as reading: what this writes, the next launch accepts.
     PortableSettings checked;
     if (!parse_portable_settings(format_portable_settings(settings), checked, error)) return false;
-    return write_file(path, format_portable_settings(checked), error);
+    const std::string text = format_portable_settings(checked);
+    keep_previous(path, text);
+    return write_file(path, text, error);
 }
 
 extern "C" int mag_player_settings_prepare(void) {
@@ -284,11 +302,23 @@ extern "C" int mag_player_settings_prepare(void) {
 #else
             export_utf8_variable("PS3_VFS_OVERLAY", std::string(encoded.begin(), encoded.end()));
 #endif
+            // For the note when the sign-in keeps failing (player_sign_in_refusal.h).
+            export_variable("MAG_SERVER_ADDRESS", settings.server_address);
             // No ticket file: the no-ticket profile signs in with the player's name. A ticket file
             // selects the portal ticket profile instead (player_sign_in.h).
             for (const auto &[name, value] : mag::server_sign_in_environment(settings.player_name, settings.ticket_file))
                 if (name == "PS3RECOMP_NP_TICKET_FILE") export_utf8_variable(name.c_str(), value);
                 else export_variable(name.c_str(), value);
+        } else if (result.status == mag::OverlayStatus::LookupFailed) {
+            // Without the server the launcher would only show its background and say nothing. The
+            // player chose a server, so end the launch as a sign-in that keeps failing does: the
+            // supervisor shows this note. Playing without a server takes a blank server address.
+            const std::string text = result.message + " Then start MAG again.";
+            say(text);
+            const char *refill = variable("PS3RECOMP_NP_TICKET_REFILL");
+            mag::leave_sign_in_stopped_notice(owned, refill && !std::strcmp(refill, "1") ? path_variable("MAG_PLAYER_PORTAL_TICKET") : fs::path(),
+                                              text, false);
+            return 0;
         } else {
             // Visible, and never a hang: the game starts offline instead.
             say("Cannot use server " + settings.server_address + ": " + result.message + " Playing offline.");

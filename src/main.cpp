@@ -62,6 +62,7 @@
 #include "mag_session_monitor.h"
 #include "mag_shader_cache.h"
 #include "mag_stall_reporter.h"
+#include "player_sign_in_refusal.h"
 #if defined(MAG_SOCIAL_BRIDGE)
 #include "mag_social_bridge.h"
 #endif
@@ -108,6 +109,7 @@ int      ppu_run(uint32_t entry_opd, uint32_t stack_top);
  * into guest RAM and register their exports. stubs.cpp has the empty version
  * a game with no lifted PRX wants. */
 void     ps3_load_prx_modules(void);
+void     mag_register_cache_delete(void);      /* game_cache_delete.cpp */
 void     mag_queue_snapshot(void);
 void     mag_job_marker_snapshot(void);
 
@@ -307,6 +309,7 @@ static DWORD WINAPI frame_clock(LPVOID)
                 _Exit(7);
             }
             mag_session_monitor_finish("window_closed");
+            mag::let_supervisor_come_to_front();  /* it may have a note for the player */
             _Exit(0);
         }
         pump_state.pumped(mag_frame_clock_ms());
@@ -613,6 +616,7 @@ int main(int argc, char** argv)
     ps3_load_prx_modules();  /* this game's lifted system PRX, if it has any */
     ppu_hle_init();          /* firmware import NID -> HLE handlers */
     ppu_sysprx_register();   /* boot-critical CRT */
+    mag_register_cache_delete();  /* before cellFs: the first handler of a name is the one called */
     ppu_fs_register();       /* cellFs over the game directory */
     lv2_init_syscalls();     /* the lv2 syscall table */
 #ifdef MAG_V212_WWS_FENCE_OBSERVER

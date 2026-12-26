@@ -61,5 +61,6 @@ std::vector<std::pair<std::string, std::string>> voice_environment(const Portabl
 // The settings file itself: a missing file gives the defaults with `exists` false. Saving is
 // atomic (a temporary file renamed over the old one).
 bool load_portable_settings(const std::filesystem::path &path, PortableSettings &settings, bool &exists, std::string &error);
+// The settings it replaces stay in settings.previous.json beside it.
 bool save_portable_settings(const std::filesystem::path &path, const PortableSettings &settings, std::string &error);
 }

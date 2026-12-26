@@ -23,6 +23,7 @@
 // a masked type of 4 prints as arg<i>.type=4 with its value.
 
 extern "C" {
+int mag_session_network_tcp(unsigned long long*, unsigned long long*);
 extern uint8_t* vm_base;
 extern uint32_t ppu_vm_size;
 void ppu_register_function(uint64_t, void (*)(ppu_context*));
@@ -184,9 +185,13 @@ void watch_sign_in(ppu_context* ctx, const char* file) {
     static std::mutex lock;
     static mag::SignInProgress progress{file};
     mag::ErrorScreen error;
-    { std::lock_guard<std::mutex> hold(lock); error = progress.screen_started(screen); }
+    mag::SignInTraffic traffic;
+    traffic.known = mag_session_network_tcp(&traffic.connects, &traffic.received) != 0;
+    { std::lock_guard<std::mutex> hold(lock); error = progress.screen_started(screen, 60, traffic); }
     if (error == mag::ErrorScreen::SignInRefused)
-        std::fprintf(stderr, "[mag-net] error screen before the ticket sign-in completed: the game server refused it or never answered\n");
+        std::fprintf(stderr, "[mag-net] error screen before the ticket sign-in completed: the game server refused it or dropped the connection\n");
+    else if (error == mag::ErrorScreen::SignInUnanswered)
+        std::fprintf(stderr, "[mag-net] error screen before the ticket sign-in completed: the game server never answered\n");
     else if (error == mag::ErrorScreen::ConnectionLost)
         std::fprintf(stderr, "[mag-net] game server connection lost after sign-in (error screen after the sign-in completed; not a sign-in refusal)\n");
 }

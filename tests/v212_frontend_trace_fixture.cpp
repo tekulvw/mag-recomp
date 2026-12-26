@@ -22,6 +22,8 @@ void ppu_register_function(uint64_t a,void(*f)(ppu_context*)){callbacks[a]=f;}
 static std::map<std::string,unsigned> originals;
 static uint64_t call_lr=0x00ABCDEF, now_ms=0;
 extern "C" uint64_t mag_v212_frontend_test_clock_ms(){return now_ms;}
+static int counters=0;  // whether the process counts its TCP traffic
+extern "C" int mag_session_network_tcp(unsigned long long* connects,unsigned long long* received){*connects=1;*received=500;return counters;}
 static void original(const char* kind,ppu_context* c){
     ++originals[kind];
     assert(c->gpr[1]==0x7000 && c->lr==call_lr);
@@ -92,6 +94,10 @@ int main(int argc,char** argv){
         if(mode=="watch-refused"){
             // No ticket file: the game took it and it was not refilled yet.
             value(0x800000,0x44,0x900500);call(0x348570,0x800000,1);
+        } else if(mode=="watch-unanswered"){
+            counters=1;write_string(0x900600,"UI_Splash");
+            value(0x800000,4,0x900600);call(0x348570,0x800000,1);
+            value(0x800100,4,0x900400);call(0x348570,0x800100,1);
         } else if(mode=="watch-lost"){
             value(0x800000,4,0x900000);call(0x348570,0x800000,1);
             value(0x800100,4,0x900400);call(0x348570,0x800100,1);

@@ -146,6 +146,9 @@ public:
     /* The counters of the minute since the previous call (or the start), and starts the next. */
     Minute close_minute(uint64_t now_ns);
     Snapshot snapshot(uint64_t now_ns);
+    /* Every TCP connection tried and TCP byte received, whichever the peer. False while the runtime
+     * reports no socket calls. */
+    bool tcp_totals(uint64_t &connects, uint64_t &received);
     /* One line for the stall reporter: each open server endpoint and how long ago its last packet
      * arrived ("tcp 192.0.2.1:10473 last received 12.3 s ago (was streaming)"). Never waits: "busy"
      * when a socket call holds the counters; empty when the runtime reports no socket calls. */
@@ -181,6 +184,7 @@ private:
     std::array<int, 256> sockets_{};  /* guest socket -> endpoint + 1 (0: none; -1: the others) */
     std::vector<std::pair<std::array<uint8_t, 4>, uint32_t>> others_;  /* distinct other peers (address, transport << 16 | port) */
     OtherStats other_;
+    uint64_t tcp_connects_ = 0, tcp_received_ = 0;
     std::vector<Gap> gaps_;
     Minute minute_;
 };
