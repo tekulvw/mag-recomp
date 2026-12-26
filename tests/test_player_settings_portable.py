@@ -219,6 +219,30 @@ class PortablePlayerSettingsTests(unittest.TestCase):
             self.assertEqual(environment({'voice_chat': 'ptt', 'voice_volume': 0, 'voice_input': 'Desk Mic'}),
                              'MAG_VOICE_MODE=ptt\nMAG_VOICE_VOLUME=0\nMAG_VOICE_INPUT=Desk Mic\n')
 
+    def test_a_save_keeps_the_settings_it_replaces(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'settings.json'; previous = path.with_name('settings.previous.json')
+            def save(volume_step):
+                result = self.run_driver('form', path, '0', volume_step, '')
+                self.assertEqual(result.returncode, 0, result.stderr)
+            save('2')
+            self.assertFalse(previous.exists())  # nothing to keep the first time
+            first = path.read_bytes(); path.chmod(0o600)
+            save('0')
+            self.assertNotEqual(path.read_bytes(), first)
+            self.assertEqual(previous.read_bytes(), first)
+            self.assertEqual(previous.stat().st_mode & 0o777, 0o600)
+            save('0')  # the same settings again
+            self.assertEqual(previous.read_bytes(), first)
+            path.write_text('{broken')
+            save('4')  # a damaged file is replaced, not kept
+            self.assertEqual(previous.read_bytes(), first)
+            previous.unlink(); previous.mkdir(); (previous / 'x').touch()
+            save('0')  # no copy possible: the save still works
+            self.assertEqual(json.loads(path.read_text())['voice_volume'], 0)
+            self.assertEqual(sorted(p.name for p in path.parent.iterdir() if p.name.endswith('.json')),
+                             ['settings.json', 'settings.previous.json'])
+
     def test_voice_form_round_trip(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / 'settings.json'
