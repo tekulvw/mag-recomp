@@ -334,6 +334,7 @@ add_executable(${PROJECT_NAME}
     src/main.cpp
     src/mag_runtime_defaults_early.cpp
     src/mag_extension.cpp
+    src/game_cache_delete.cpp
     src/mag_session_monitor.cpp
     src/mag_session_network.cpp
     src/mag_session_host.cpp
