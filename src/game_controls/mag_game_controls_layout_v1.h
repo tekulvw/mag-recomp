@@ -77,10 +77,21 @@ constexpr bool SeatChangeOnStance = true;
 #else
 constexpr bool SeatChangeOnStance = false;
 #endif
-// Armoured vehicle gun (2.3, 7.5). The turn rate grows as the square of the push, even
-// below the press threshold. The rise time is fitted to short full-stick turns.
-constexpr WeaponSeatTuning WeaponSeatMouseTravel{
-    .max_carry = 0.25, .yaw_degrees_per_second = 57, .pitch_degrees_per_second = 36, .rise_seconds = 0.11};
+
+// ---- Mounted gun (2.3, 7.5). The yaw stops and steering step await a live check. ----
+constexpr bool SteerWeaponSeat = true, GunHasSkills = false;
+constexpr uint32_t GunControllerState = 0x01FD4230, GunController = 0x01FD4244, GunControllerVtable = 0x01A70478;
+constexpr uint32_t GunPointer = 0x01FD4248, GunHandler = 0x01FD424C, GunHandlerVtable = 0x01A704A0;
+constexpr uint32_t GunVtable = 0x01A70300, GunOwner = 0xBC, GunVehicle = 0xA8;
+constexpr uint32_t GunInvertState = 0x01FAFD40, GunInvert = 0x01FAFD59, GunMotionController = 0;
+constexpr GunAxisLayout GunYaw{
+    .world = 0x330, .relative = 0x314, .low = 0x31C, .high = 0x320, .speed = 0x354, .top = 0x2A8, .ramp = 0x2A0,
+    .push = 0x30C, .step = 0x324, .correction = 0x328,
+    .plain_speed = 0x26C, .exponent = 0x2A4, .start_push = 0x280, .base_speed = 0x288};
+constexpr GunAxisLayout GunPitch{
+    .world = 0x350, .relative = 0x334, .low = 0x33C, .high = 0x340, .speed = 0x358, .top = 0x2FC, .ramp = 0x2F4,
+    .push = 0x310, .step = 0x344, .correction = 0x348,
+    .plain_speed = 0x2C0, .exponent = 0x2F8, .start_push = 0x2D4, .base_speed = 0x2DC};
 
 // ---- Record fields (2.2) ----
 // Actor fields.

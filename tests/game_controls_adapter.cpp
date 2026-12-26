@@ -2624,7 +2624,7 @@ void mounted_weapon() {
             "fast mouse motion to the right did not push the turret's stick right");
     mag_controls_push_relative_mouse(0, -5);  // counts are down-positive
     read = poll();
-    require(read.up > 0.0f && read.up < 1.0f && read.down == 0.0f && read.right == 1.0f,
+    require(read.up > 0.0f && read.up < 1.0f && read.down == 0.0f && read.right == 0.0f,
             "slow upward motion did not push the turret's stick part way up");
     for (int i = 0; i < 2; ++i) read = poll();
     require(read.up == 0.0f && read.right == 0.0f, "a mouse at rest did not centre the stick");
@@ -3026,6 +3026,8 @@ struct GunnerSeat {
     }
 };
 
+#include "game_controls_gun.h"
+
 void gunner_seat() {
     GunnerSeat g;
     auto& h = g.h;
@@ -3059,7 +3061,7 @@ void gunner_seat() {
         if (with_free_look) require(read.look_right == 1.0f, "the free look beside the turret lost the mouse");
         mag_controls_push_relative_mouse(0, -5);  // counts are down-positive
         read = g.poll();
-        require(read.turret_up > 0.0f && read.turret_up < 1.0f && read.turret_right == 1.0f,
+        require(read.turret_up > 0.0f && read.turret_up < 1.0f && read.turret_right == 0.0f,
                 "slow upward motion did not push the turret's stick part way up");
         for (int i = 0; i < 2; ++i) read = g.poll();
         require(read.turret_up == 0.0f && read.turret_right == 0.0f, "a mouse at rest did not centre the turret");
@@ -3102,11 +3104,14 @@ void gunner_seat() {
 // test) says what the turret's own look controls were given.
 void gunner_seat_trace() {
     GunnerSeat g;
+    guns::equip(g);
     require(g.h.idle_tick() == Attached, "first tick did not attach on foot");
     mag_controls_set_window_capture(true, true);
     g.mount(false, true, "the gunner's seat did not attach");
     mag_controls_push_relative_mouse(1000, 0);
     g.poll();
+    g.h.m.putf(guns::Object + mag_guest::GunYaw.push, -1);
+    g.h.m.putf(guns::Object + mag_guest::GunYaw.speed, 0.5f);
     mag_controls_push_relative_mouse(0, -5);
     g.poll();
     std::this_thread::sleep_for(std::chrono::milliseconds(1100));
@@ -3115,8 +3120,7 @@ void gunner_seat_trace() {
 
 // Mouse travel in a weapon seat (7.5). On retail 2.12 a field hospital's turret turns about 40
 // degrees per second at full stick, and a slow mouse sweep pushed its stick only below its press
-// threshold (0.30 there): 400 counts turned it 1 or 2 degrees, 800 counts 3 or 4. Where the layout
-// sets WeaponSeatMouseTravel, the mouse's look is owed to a weapon seat (a seat handler that also
+// threshold (0.30 there): 400 counts turned it 1 or 2 degrees, 800 counts 3 or 4. On that build, the mouse's look is owed to a weapon seat (a seat handler that also
 // watches Fire's button) as stick-seconds and paid at up to full stick, each push lifted just above
 // the control's press threshold (0.5 in this world, so 0.52):
 // - a slow sweep pays in lifted pushes, never one below the threshold, and in total what it owed;
@@ -3127,10 +3131,11 @@ void gunner_seat_trace() {
 // Synthetic polls use the maximum interval of 0.1 s.
 void weapon_seat_travel() {
     GunnerSeat g;
+    guns::equip(g);
     require(g.h.idle_tick() == Attached, "first tick did not attach on foot");
     mag_controls_set_window_capture(true, true);
     constexpr double Interval = 0.1, Lift = 0.52, PerRadian = 0.9, MaxCarry = 0.25;
-    const auto paced = [&](double dx) {
+    const auto paced = [&](int dx) {
         if (dx) mag_controls_push_relative_mouse(dx, 0);
         return g.poll();
     };
@@ -3204,85 +3209,12 @@ void weapon_seat_travel() {
     require(read.turret_right == 0.0f, "a sweep in the passenger seat was paid to the turret");
 }
 
-// Independent forward model of the v1.0 gun (2.3). Sample speed at 1 ms midpoints during
-// one continuous push. The fitted rise time is an estimate, not a measured game parameter.
-double gun_turn(double push, double top, int start_ms, int duration_ms) {
-    double degrees = 0;
-    for (int i = 0; i < duration_ms; ++i)
-        degrees += top * push * push * (1 - std::exp(-(start_ms + i + 0.5) / 110)) / 1000;
-    return degrees;
-}
-
-void gun_angles() {
-    for (auto [ms, degrees] : {std::pair{80, 1.2}, {120, 2.6}, {280, 10.0}, {530, 24.0}})
-        require(std::abs(gun_turn(1, 57, 0, ms) - degrees) < 0.2, "model missed a timed full push");
-
-    GunnerSeat g;
-    require(g.h.idle_tick() == Attached, "first tick did not attach on foot");
-    mag_controls_set_window_capture(true, true);
-    g.mount(true, true, "the gunner's seat did not attach");
-    g.h.m.putf(Tuning + 8, 0.10f);
-    g.h.m.putf(Tuning + 0x0C, 0.90f);
-    g.h.m.putf(Tuning + 0x14, 0.30f);
-
-    // Feed real adapter tuples to the model. The only limits on a sweep from rest are
-    // travel at hip sensitivity and how far a full push can turn before the deadline.
-    const auto sweep = [&](int dx, int dy, int ms, double target, int step = 10) {
-        const double top = dx ? 57 : 36;
-        const double expected = std::min(std::abs(target), gun_turn(1, top, 0, ms + 250));
-        double degrees = 0;
-        int pushed = 0;
-        for (int t = 0; t < ms + 300; t += step) {
-            if (t < ms) mag_controls_push_relative_mouse(double(dx * step) / ms, double(dy * step) / ms);
-            const auto read = g.poll(step * 1'000'000);
-            const double x = read.turret_right - read.turret_left, y = read.turret_up - read.turret_down;
-            const double push = (dx ? x : y) * (target < 0 ? -1 : 1);
-            require(read.turret_taken && (dx ? y : x) == 0 && push >= 0 && push <= 1, "wrong axis or sign");
-            require(t >= ms || push > 0, "a continuous sweep was broken into separate pushes");
-            if (push > 0) {
-                require(t == pushed && t + step <= ms + 250, "gun restarted or pushed past the stop deadline");
-                degrees += gun_turn(push, top, t, step);
-                pushed += step;
-            }
-            require(degrees <= std::abs(target) * std::min(1.0, double(t + step) / ms) + 0.01, "gun overshot");
-            if (dx == 80 && t >= 500 && t < ms)
-                require(push > 0.28 && push < 0.30, "slow sweep did not hold an even sub-threshold push");
-        }
-        std::cout << dx << "," << dy << " in " << ms << " ms: " << degrees << " deg, tail " << pushed - ms << " ms\n";
-        require(std::abs(degrees - expected) < 0.01, "gun missed the attainable angle");
-        return degrees;
-    };
-    constexpr double PerCount = 0.001 * 180 / std::numbers::pi;
-    const double slow = sweep(400, 0, 1000, 400 * PerCount);
-    sweep(800, 0, 130, 800 * PerCount);
-    const double longer = sweep(800, 0, 2000, 800 * PerCount);
-    sweep(1600, 0, 2000, 1600 * PerCount);
-    sweep(2400, 0, 2000, 2400 * PerCount);
-    sweep(0, -4000, 1000, 4000 * PerCount);
-    require(std::abs(slow - sweep(400, 0, 300, 400 * PerCount)) < 0.01, "400 counts changed with speed");
-    require(std::abs(longer - sweep(800, 0, 800, 800 * PerCount)) < 0.01, "800 counts changed with speed");
-    sweep(80, 0, 1000, 80 * PerCount, 50);
-    sweep(400, 0, 1000, 400 * PerCount, 25);
-    sweep(0, -400, 1000, 400 * PerCount);
-    sweep(0, 400, 1000, -400 * PerCount);
-
-    auto profile = mag_game_controls_default_profile();
-    profile.mouse.radians_per_count = 0.002;
-    profile.mouse.x_gain = 0.75;
-    profile.mouse.y_gain = 0.625;
-    profile.mouse.invert_y = true;
-    g.h.adapter->request_profile(profile);
-    g.poll();
-    mag_controls_set_window_capture(true, true);
-    g.poll();
-    sweep(-200, 0, 1000, -300 * PerCount);
-    sweep(0, -200, 1000, -250 * PerCount);
-}
-
 void gun_handoff() {
     GunnerSeat g;
+    guns::equip(g);
     require(g.h.idle_tick() == Attached, "first tick did not attach on foot");
     mag_controls_set_window_capture(true, true);
+    g.h.m.putf(guns::Object + mag_guest::GunYaw.push, -1);
     const auto start = [&] {
         g.seat(true, true);
         mag_controls_push_relative_mouse(1000, -1000);
@@ -3308,26 +3240,38 @@ void gun_handoff() {
     mag_controls_set_window_capture(true, true);
     stopped("losing mouse lock kept the gun moving");
     start();
+    guns::install(g.h.m, guns::Object + 0x1000);
+    g.h.m.putf(guns::Object + 0x1000 + mag_guest::GunYaw.push, -1);
+    stopped("a new gun at the same handler inherited the old turn");
+    g.h.m.putf(guns::Object + 0x1000 + mag_guest::GunYaw.push, 0);
+    start();
+    stopped("disabled gun kept pushing");
+    guns::install(g.h.m);
+    start();
+    g.h.m.putf(guns::Object + mag_guest::GunYaw.push, -1);
+    g.h.m.putf(guns::Object + mag_guest::GunPitch.push, -1);
+    mag_controls_push_relative_mouse(-1, 0);
+    const auto reversed = g.poll(20'000'000);
+    require(reversed.turret_right == 1 && !reversed.turret_left && reversed.turret_up == 1,
+            "one count erased the remaining turn or interrupted the other axis");
+    const auto expired = g.poll(300'000'000);
+    require(!expired.turret_right && !expired.turret_up, "a long poll paid expired travel");
+    start();
     g.turret = add_seat(g.h.m, 0x100D8000);
     stopped("a different weapon handler inherited the old turn");
-    start();
-    mag_controls_push_relative_mouse(-10, 0);
-    const auto reversed = g.poll(20'000'000);
-    require(reversed.turret_left > 0 && !reversed.turret_right && reversed.turret_up == 1,
-            "reversal fought the mouse or interrupted the other axis");
-    const auto expired = g.poll(300'000'000);
-    require(!expired.turret_left && !expired.turret_up, "a long poll paid expired travel");
 }
 
 // A focus loss can be followed by recapture before the next game poll. A weapon's bounded
 // mouse travel belongs to the old capture and must not turn the turret after that reset.
 void weapon_seat_capture_reset() {
     GunnerSeat g;
+    guns::equip(g);
     require(g.h.idle_tick() == Attached, "first tick did not attach on foot");
     mag_controls_set_window_capture(true, true);
     g.mount(false, true, "the gunner's seat did not attach");
     g.poll();
     g.poll();
+    g.h.m.putf(guns::Object + mag_guest::GunYaw.push, -1);
     mag_controls_push_relative_mouse(1000, 0);
     auto read = g.poll();
     require(read.turret_right == 1.0f, "a fast sweep did not start turning the turret");
@@ -3346,7 +3290,9 @@ void weapon_seat_capture_reset() {
 void aim_assist_seat() {
     test_poll_ns = 1;
     AssistPlayer p;
-    const Seat seat = add_seat(p.h.m);
+    const Seat seat = add_seat(p.h.m, mag_guest::GunHandler);
+    guns::install(p.h.m);
+    p.h.m.put32(mag_guest::GunHandlerVtable + UpdateSlot, BaseDescriptor);
     seat_state(p.h.m);
     float right = 0;
     const auto tick = [&] {
@@ -3377,6 +3323,7 @@ void aim_assist_seat() {
         require(!on && !AssistPlayer::allowed(), "a stick pushed by the mouse restored assist");
     }
     AssistPlayer::settle();
+    p.h.m.putf(guns::Object + mag_guest::GunYaw.push, -1);
     p.stick = 0.7;
     require(tick(), "the controller's own stick did not restore assist in a seat");
     require(std::abs(right - 0.7) < 1e-5, "mouse travel overrode or rescaled a controller push");
@@ -3384,7 +3331,7 @@ void aim_assist_seat() {
     // together. A takeover must discard even travel which has not reached its deadline yet.
     mag_controls_push_relative_mouse(0, -1000);
     require(!tick(), "the mouse did not revoke assist in a seat");
-    if constexpr (mag_guest::WeaponSeatMouseTravel.square_law())
+    if constexpr (mag_guest::SteerWeaponSeat)
         require(right == 0 && mag_guest_tuple_value(p.h.tuple_at(seat.up)) == 1,
                 "returning to the mouse replayed old yaw or ignored fresh pitch");
 }
@@ -4272,7 +4219,8 @@ int main(int argc, char** argv) {
         {"registered-on-foot", registered_handler_on_foot}, {"mounted-controller-mode", mounted_weapon_controller_mode},
         {"vehicle-driver", vehicle_driver}, {"seat-context", seat_context}, {"gunner-seat", gunner_seat},
         {"gunner-seat-trace", gunner_seat_trace},
-        {"gun-angles", gun_angles}, {"gun-handoff", gun_handoff},
+        {"gun-reader", guns::reader}, {"gun-steering", guns::steering}, {"gun-fallback", guns::fallback},
+        {"gun-angles", guns::angles}, {"gun-handoff", gun_handoff},
         {"weapon-seat-travel", weapon_seat_travel},
         {"weapon-seat-capture-reset", weapon_seat_capture_reset},
         {"pause-menu", pause_menu_contexts}, {"pause-menu-controls", pause_menu_other_controls},
