@@ -465,6 +465,74 @@ static void setup(const fs::path& folder) {
     std::printf("setup: play, name rule, cancel, recovery\n");
 }
 
+// ---- Escape in the comment box, and a page that is gone ----
+// A multi-line edit control answers Escape by sending its parent WM_CLOSE. In the box it closes the
+// window, as in any other field, and never the page alone; and whatever destroys the page, Apply and
+// Play MAG refuse to save what its missing controls read as.
+static WNDPROC page_before = nullptr;
+static LRESULT CALLBACK destroying_page(HWND page, UINT message, WPARAM w, LPARAM l) {
+    if (message == WM_APP + 99) { DestroyWindow(page); return 0; }
+    return CallWindowProcW(page_before, page, message, w, l);
+}
+static void missing_page(const fs::path& folder, bool setup) {
+    fs::create_directories(folder);
+    const fs::path settings = folder / "settings.json";
+    std::ofstream(settings) << "{\"server_address\": \"example.org\", \"tcp_port\": 12345, \"player_name\": \"Rook_7\", \"voice_volume\": 50}";
+    const std::string before = read(settings);
+    SettingsWindowOptions options;
+    options.setup = setup;
+    std::string error;
+    for (const int field : {int(IdReportComment), int(IdServer), int(IdRows)}) {
+        SettingsForm form;
+        CHECK(settings_form_load(settings, form, error));
+        std::thread player([&] {
+            HWND window = wait_window(L"MAGSettingsWindow", L"MAG Settings");
+            CHECK(window != nullptr);
+            if (!window) return;
+            settle(window);
+            type(window, IdName, L"Rook_8");
+            HWND page = GetDlgItem(window, IdPage);
+            if (field == IdRows) PostMessageW(control(window, IdRows), WM_CLOSE, 0, 0);
+            else PostMessageW(control(window, field), WM_KEYDOWN, VK_ESCAPE, LPARAM(1 | (0x01 << 16)));
+            CHECK(wait_until([&] { return !IsWindow(window); }));
+            if (!IsWindow(window)) return;
+            std::printf("[driver] still open after Escape in %d; the page is %s\n", field, IsWindow(page) ? "there" : "gone");
+            click(window, IdApply);
+            PostMessageW(window, WM_CLOSE, 0, 0);
+        });
+        CHECK(settings_window_run(form, settings, options) == SettingsWindowResult::Cancelled);
+        player.join();
+        CHECK(read(settings) == before);
+    }
+    SettingsForm form;
+    CHECK(settings_form_load(settings, form, error));
+    std::thread player([&] {
+        HWND window = wait_window(L"MAGSettingsWindow", L"MAG Settings");
+        CHECK(window != nullptr);
+        if (!window) return;
+        settle(window);
+        type(window, IdName, L"Rook_8");
+        CHECK(enabled(window, IdApply));
+        HWND page = GetDlgItem(window, IdPage);
+        page_before = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(page, GWLP_WNDPROC, LONG_PTR(destroying_page)));
+        SendMessageW(page, WM_APP + 99, 0, 0);
+        CHECK(!IsWindow(page) && IsWindow(window));
+        if (setup) PostMessageW(window, WM_COMMAND, MAKEWPARAM(IdPlay, BN_CLICKED), 0);
+        else PostMessageW(window, WM_COMMAND, MAKEWPARAM(IdApply, BN_CLICKED), 0);
+        CHECK(wait_text(window, IdError, "nothing was saved") && visible(window, IdError));
+        CHECK(IsWindow(window) && read(settings) == before);
+        click(window, IdApply);
+        CHECK(read(settings) == before);
+        click(window, IdGeneral);  // the tabs: still refused, not saved
+        CHECK(visible(window, IdError) && !enabled(window, IdApply) && read(settings) == before);
+        PostMessageW(window, WM_CLOSE, 0, 0);
+    });
+    CHECK(settings_window_run(form, settings, options) == SettingsWindowResult::Cancelled);
+    player.join();
+    CHECK(read(settings) == before);
+    std::printf("escape and a missing page (%s): checked\n", setup ? "setup" : "in game");
+}
+
 // ---- Smaller screens: the window fits the work area and its page scrolls ----
 static std::atomic<long> area[4] = {0, 0, 0, 0};  // the stand-in work area: left, top, right, bottom
 static void set_area(long right, long bottom) { area[2] = right; area[3] = bottom; }
@@ -703,6 +771,8 @@ int main(int argc, char** argv) {
     in_game(folder);
     updates(fs::path(argv[1]) / "updates");
     setup(folder / "setup");
+    missing_page(folder / "escape", false);
+    missing_page(folder / "escape-setup", true);
     small_screens(folder / "screens");
     if (failures) { std::printf("%d failure(s)\n", failures.load()); return 1; }
     std::printf("win32 settings window checks passed\n");

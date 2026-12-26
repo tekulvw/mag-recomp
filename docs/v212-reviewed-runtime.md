@@ -3,7 +3,7 @@
 Native builds for the explicit `retail-v2.12` target select the optional
 `runtime-v212` role in `profiles/framework.json`:
 
-- Source commit: `0a370b678aecf999962ac659bee8f4a403323c7e`
+- Source commit: `4d0a5d503d382cffe966cb2e92e9ebc5da6aec9e`
 - Checkout: `local/ps3recomp-runtime-v212`
 - Fetch explicitly: `python3 tools/fetch_ps3recomp.py --role runtime-v212`
 
@@ -35,8 +35,9 @@ The source commit also carries fork PRs
 [230](https://github.com/tekulvw/ps3recomp/pull/230),
 [231](https://github.com/tekulvw/ps3recomp/pull/231),
 [232](https://github.com/tekulvw/ps3recomp/pull/232),
-[233](https://github.com/tekulvw/ps3recomp/pull/233) and
-[236](https://github.com/tekulvw/ps3recomp/pull/236). PR215's PPU hot-path fixes, PR221's
+[233](https://github.com/tekulvw/ps3recomp/pull/233),
+[236](https://github.com/tekulvw/ps3recomp/pull/236) and
+[238](https://github.com/tekulvw/ps3recomp/pull/238). PR215's PPU hot-path fixes, PR221's
 indirect-call fast path and PR224's library-free VMX conversion scaling (`vmx_ldexpf`, bit-identical
 to the C library's `ldexpf`) have no switch and are active in every 2.12 build at this pin. PRs 213,
 214, 216, 219, 220 and 222 add opt-in semaphore, MLAA-pricing, audio, PPU read snapshot, SPU job
@@ -98,6 +99,10 @@ use in a frame still shows one frame late.
 Textures with one uncompressed level of at most 4 MiB, and those that recently had a small write the
 sampled check missed, are read in full every frame. `PS3RECOMP_ENG_TEXHASH_PARTIAL=0` restores the old
 check ([ps3recomp-flags.md](ps3recomp-flags.md#retail-212-ab-switches-mag-recomp-does-not-set)). It
+changes no SPU lifter source and none of the coherent-read SDK semantic sources.
+PR238 changes only the Vulkan window. A window that has no area while it is minimised is suspended instead
+of being dropped for good, and a lost swapchain or surface is recreated. After 30 seconds of visible time with
+failed attempts, or a lost device, the message pump returns `-2`, and MAG ends the session with exit code 7. It
 changes no SPU lifter source and none of the coherent-read SDK semantic sources.
 
 This is a full source commit pin without a tag or release. Fetching it produces

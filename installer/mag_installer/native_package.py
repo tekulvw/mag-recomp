@@ -152,8 +152,10 @@ static void showNotice(NSString *owned,NSString *logs,BOOL quiet,NSString *file,
 // The note the game's ticket refill left when a sign-in was refused or expired and never recovered
 // (src/player_portal.h).
 static void signInNotice(NSString *owned,NSString *logs,BOOL quiet) { showNotice(owned,logs,quiet,@"sign-in-notice.txt",@"MAG account"); }
-// A problem the game found with its own files while it ran (src/player_sign_in_refusal.h).
-static void gameNotice(NSString *owned,NSString *logs,BOOL quiet) { showNotice(owned,logs,quiet,@"game-notice.txt",@"MAG game files"); }
+// A fatal SPU exit (86) can leave a graphics notice through the same channel.
+static void gameNotice(NSString *owned,NSString *logs,BOOL quiet,long long code) {
+ showNotice(owned,logs,quiet,@"game-notice.txt",code==86?@"MAG stopped":@"MAG game files");
+}
 static int run(NSString *binary,NSString *elf,NSString *cwd,NSDictionary *env,NSString *log) {
  NSFileManager *fm=NSFileManager.defaultManager;[fm createFileAtPath:log contents:nil attributes:@{NSFilePosixPermissions:@0600}];
  NSFileHandle *f=[NSFileHandle fileHandleForWritingAtPath:log];NSTask *t=[NSTask new];t.executableURL=[NSURL fileURLWithPath:binary];t.arguments=@[elf];t.currentDirectoryURL=[NSURL fileURLWithPath:cwd];t.environment=env;t.standardOutput=f;t.standardError=f;
@@ -343,7 +345,7 @@ int main(int argc,char **argv) { @autoreleasepool {
  env[@"PS3_BOOT_PATH"]=@MAG_TARGET_ENGINE_GUEST;
  report.session.engine_exit=run(engine,engineElf,logs,env,[logs stringByAppendingPathComponent:@"engine.log"]);
  signInNotice(ownedOverlay,logs,skipSetup);
- gameNotice(ownedOverlay,logs,skipSetup);
+ gameNotice(ownedOverlay,logs,skipSetup,report.session.engine_exit);
  return (int)report.session.engine_exit;
  } @catch(NSException *e) {
  if(e.reason)report.session.launch_error=e.reason.UTF8String;
