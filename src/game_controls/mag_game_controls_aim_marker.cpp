@@ -90,11 +90,33 @@ struct SafePicture {
     }
 };
 
+enum class Axis { Yaw, Pitch };
+
 struct Limits {
     std::optional<double> low, high;
+    bool unrestricted{};
 
-    bool valid() const {
-        return (!low || std::isfinite(*low)) && (!high || std::isfinite(*high)) && (!low || !high || *low <= *high);
+    bool normalize(Axis axis) {
+        if ((low && !std::isfinite(*low)) || (high && !std::isfinite(*high))) return false;
+        if (low && high) {
+            // Decode the live pair before unwrapping yaw or clipping pitch.
+            // Allow for float rounding at both ends of a turn centred up to +/- 2 pi.
+            constexpr double turn_tolerance = 2e-6;
+            const double span = *high - *low;
+            if (std::abs(span) < 0.0005 || (axis == Axis::Yaw && span >= 2 * pi - turn_tolerance)) {
+                unrestricted = true;
+                low.reset();
+                high.reset();
+                return true;
+            }
+            if (axis == Axis::Yaw && span < 0) *high += 2 * pi;
+            if (*low > *high) return false;
+        }
+        if (axis == Axis::Pitch) {
+            if (low) *low = std::clamp(*low, -pi / 2, pi / 2);
+            if (high) *high = std::clamp(*high, -pi / 2, pi / 2);
+        }
+        return true;
     }
 
     double clamp(double a) const {
@@ -104,6 +126,7 @@ struct Limits {
     }
 
     bool stopped(double target, double error, MagGunAimPush push) const {
+        if (unrestricted) return false;
         if ((low && target <= *low + epsilon) || (high && target >= *high - epsilon)) return true;
         const bool unknown = (push.direction == 1 && !high) || (push.direction == -1 && !low);
         return unknown && push.direction * error > 0 && push.duration_ns >= 300'000'000 &&
@@ -111,10 +134,9 @@ struct Limits {
     }
 };
 
-void classify(MagGunAimState& s, const Limits& yaw, const Limits& pitch, bool full_circle) {
+void classify(MagGunAimState& s, const Limits& yaw, const Limits& pitch) {
     const double a = wrap(s.target_yaw - s.gun_yaw), p = s.target_pitch - s.gun_pitch;
-    if ((!full_circle && yaw.stopped(s.target_yaw, a, s.yaw_push)) ||
-        pitch.stopped(s.target_pitch, p, s.pitch_push)) {
+    if (yaw.stopped(s.target_yaw, a, s.yaw_push) || pitch.stopped(s.target_pitch, p, s.pitch_push)) {
         s.state = MagGunAimState::AtStop;
         return;
     }
@@ -147,11 +169,7 @@ std::optional<MagGunAimMarker> mag_gun_aim_marker(MagGunAimState s, MagGunAimSam
     if (!(w > 0 && h > 0)) return {};
 
     Limits yaw{s.yaw_min, s.yaw_max}, pitch{s.pitch_min, s.pitch_max};
-    if (yaw.low && yaw.high && *yaw.high < *yaw.low) *yaw.high += 2 * pi;
-    if (!yaw.valid() || !pitch.valid() || pitch.low.value_or(0) < -pi / 2 || pitch.high.value_or(0) > pi / 2)
-        return {};
-    const bool full_circle = yaw.low && yaw.high && *yaw.high - *yaw.low >= 2 * pi;
-    if (full_circle) yaw = {};
+    if (!yaw.normalize(Axis::Yaw) || !pitch.normalize(Axis::Pitch)) return {};
     // Keep a limited arc continuous even if its ends straddle +/- pi.
     auto bounded = [&](MagGunAimDirection d) {
         if (yaw.low && yaw.high) {
@@ -202,7 +220,7 @@ std::optional<MagGunAimMarker> mag_gun_aim_marker(MagGunAimState s, MagGunAimSam
     s.target_pitch = target.pitch;
     s.total_dx = now.total_dx;
     s.total_dy = now.total_dy;
-    classify(s, yaw, pitch, full_circle);
+    classify(s, yaw, pitch);
     // Keep the tolerance used for angular round trips out of the final margins.
     const double x = 0.5 + 0.5 * std::clamp(r.right / r.forward, -w, w);
     const double y = 0.5 - 0.5 * std::clamp(r.up / r.forward, -h, h);

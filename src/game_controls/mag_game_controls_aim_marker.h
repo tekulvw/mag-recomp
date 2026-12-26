@@ -10,9 +10,22 @@ struct MagGunAimPush {
     double travel{};
 };
 
-// One completed poll. Angles are radians, right and up positive. Positive roll
-// raises the camera's right axis. Visibility includes seat, ownership, lock,
-// focus and UI eligibility. The caller clears it immediately on losing any.
+// One poll in the vehicle/emplacement frame. Zero is the gun's rest direction.
+// Target, gun, camera and limits all use radians, right and up positive. Convert
+// the whole camera basis into the mount frame before extracting its angles.
+// Positive roll raises camera right relative to that frame. Negate left/down
+// positive readings and corrections, exchanging low and high when negating.
+//
+// On acquisition seed the target from the gun, baseline the count totals and
+// reset push history. Read the last completed gun update and matching camera
+// and limits each poll. Before new counts, add the game's vehicle-motion
+// correction to the target once per new gun update, excluding steering. Use
+// the shortest yaw delta. Never repeat it at present. For an offset target
+// under pitch or roll this gun delta is approximate. For exact world hold,
+// transform the old target ray through the old mount to world and into the new
+// mount instead.
+// Drop the state on a gun change, invalid sample or loss of seat, ownership,
+// lock, focus or UI eligibility.
 struct MagGunAimState {
     bool visible{};
     double target_yaw{}, target_pitch{};
@@ -20,8 +33,10 @@ struct MagGunAimState {
     double tan_half_h{}, tan_half_v{};
     double yaw_per_count{}, pitch_per_count{}; // includes sensitivity and inversion
     double total_dx{}, total_dy{};
-    // Empty sides are unknown. A yaw span of a full turn is unrestricted.
-    // A smaller arc can cross the seam (e.g. +170 to -170 degrees).
+    // Pass both live ends even when equal. A gap < 0.0005 rad on either axis
+    // or a full yaw turn means unrestricted. Empty sides mean unknown stops.
+    // Yaw arcs can cross the seam (+170 to -170 degrees). Pitch bounds
+    // saturate at +/- pi/2.
     std::optional<double> pitch_min, pitch_max, yaw_min, yaw_max;
     enum { Turning, Arrived, AtStop } state{Turning};
     uint64_t capture_generation{}, time_ns{};
@@ -45,6 +60,7 @@ struct MagGunAimMarker {
     MagGunAimState aim;
 };
 
+// Inverse projection from picture fractions to mount-relative angles.
 std::optional<MagGunAimDirection> mag_gun_aim_direction(const MagGunAimState&, double x, double y) noexcept;
 
 // Same operation for poll and present. Keep the returned aim at poll, discard
