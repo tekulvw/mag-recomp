@@ -137,6 +137,7 @@ class PlayerReportsTests(unittest.TestCase):
             self.assertEqual(report['session']['user_comment'], 'Froze in ~/MAG\nafter [redacted]')  # the linked token itself
             self.assertNotIn('user_comment', report)
             self.assertEqual(report['client']['render']['output'], '1280x720')
+            self.assertEqual(report['client']['render']['edge_smoothing'], 'off')
             self.assertEqual(report['client']['cpu_threads'], 8)  # counts are numbers
             self.assertEqual(report['metrics']['engine']['role'], 'engine')
             self.assertEqual(set(logs), {'engine.log', 'launcher.log', 'supervisor.log'})

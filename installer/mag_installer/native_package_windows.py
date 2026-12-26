@@ -651,7 +651,7 @@ def _c_hex(value):
 # the settings rules, from the workspace's own source.
 SUPERVISOR_SOURCES = ('player_portal.h', 'player_portal.cpp', 'player_portal_winhttp.cpp', 'player_portal_win32.h',
                       'player_social.h', 'player_social.cpp', 'player_servers.h', 'player_settings_seed.h', 'player_settings_seed.cpp',
-                      'player_portal_win32.cpp', 'player_settings_portable.h', 'player_settings_file.cpp', 'player_settings_text.h', 'player_sign_in.h',
+                      'player_portal_win32.cpp', 'player_settings_portable.h', 'player_settings_file.cpp', 'player_settings_text.h', 'mag_edge_smoothing.h', 'player_sign_in.h',
                       'player_reports.h', 'player_reports.cpp', 'player_reports_win32.h', 'player_reports_win32.cpp',
                       'player_gzip.h', 'player_gzip.cpp', 'player_sign_in_refusal.h', 'player_report_request.h', 'player_report_request.cpp')
 

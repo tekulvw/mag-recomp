@@ -20,7 +20,7 @@ static id invalid(NSError **error, NSString *message) {
 NSDictionary *MAGSettingsDefaults(void) {
     return @{@"schema_version":@1, @"server_address":@MAG_DEFAULT_SERVER_HOST, @"tcp_port":@0, @"udp_port":@0,
              @"display_mode":@"windowed", @"output_width":@1280, @"output_height":@720,
-             @"render_scale":@100, @"anti_aliasing":@"off", @"player_name":@""};
+             @"render_scale":@100, @"anti_aliasing":@"off", @"edge_smoothing":@"on", @"player_name":@""};
 }
 
 static BOOL integer(id value, NSInteger low, NSInteger high) {
@@ -58,10 +58,10 @@ NSDictionary *MAGSettingsValidate(id value, NSError **error) {
     NSDictionary *d = value;
     if (!integer(d[@"schema_version"],1,1)) return invalid(error, @"This settings version is not supported.");
     NSMutableDictionary *normalized = d.mutableCopy;
-    // Schema 1 predates rendering-resolution selection. Migrate only the new
-    // optional field, leaving saved preferences and the on-disk file intact.
+    // Fill in graphics options added after schema 1 without rewriting the file.
     if (!normalized[@"render_scale"]) normalized[@"render_scale"] = @100;
-    // The player name came later still; empty keeps the runtime's default name.
+    if (!normalized[@"edge_smoothing"]) normalized[@"edge_smoothing"] = @"on";
+    // An empty player name keeps the runtime's default name.
     if (!normalized[@"player_name"]) normalized[@"player_name"] = @"";
     // Optional, and never written unless set: sign in with this file's ticket.
     id ticket = normalized[@"ticket_file"];
@@ -151,6 +151,8 @@ NSDictionary *MAGSettingsValidate(id value, NSError **error) {
         return invalid(error, @"Choose a supported output size.");
     if (![@[@"off",@"fxaa"] containsObject:d[@"anti_aliasing"]])
         return invalid(error, @"Choose Off or FXAA for anti-aliasing.");
+    if (![@[@"on",@"off"] containsObject:d[@"edge_smoothing"]])
+        return invalid(error, @"Choose On or Off for edge smoothing.");
     if (!integer(d[@"render_scale"],100,300) || ![@[@100,@150,@200,@300] containsObject:d[@"render_scale"]])
         return invalid(error, @"Choose a supported rendering resolution.");
     if (![d[@"player_name"] isKindOfClass:NSString.class]) return invalid(error, @"Enter a player name, or leave it blank.");

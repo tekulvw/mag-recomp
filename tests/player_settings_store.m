@@ -11,6 +11,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     assert([defaults[@"output_width"] intValue] == 1280);
     assert([defaults[@"output_height"] intValue] == 720);
     assert([defaults[@"render_scale"] intValue] == 100);
+    assert([defaults[@"edge_smoothing"] isEqual:@"on"]);
     assert([defaults[@"player_name"] isEqual:@""]);
     BOOL exists = YES; NSError *error = nil;
     assert([MAGSettingsLoad(path, &exists, &error) isEqual:defaults] && !exists && !error);
@@ -22,19 +23,30 @@ int main(int argc, char **argv) { @autoreleasepool {
     assert([normalized[@"server_address"] isEqual:@"community.example.net"]);
     NSMutableDictionary *legacy = normalized.mutableCopy;
     [legacy removeObjectForKey:@"render_scale"];
+    [legacy removeObjectForKey:@"edge_smoothing"];
     NSData *legacyData = [NSJSONSerialization dataWithJSONObject:legacy options:0 error:&error];
     assert([legacyData writeToFile:path atomically:YES]);
     NSDictionary *migrated = MAGSettingsLoad(path, &exists, &error);
     assert([migrated isEqual:normalized] && exists && !error);
     assert([[NSData dataWithContentsOfFile:path] isEqual:legacyData]); // Migration waits for Apply to write.
+    settings[@"edge_smoothing"] = @"off";
     for (NSNumber *scale in @[@100, @150, @200, @300]) {
         settings[@"render_scale"] = scale;
         assert(MAGSettingsSave(path, settings, &error));
-        assert([MAGSettingsLoad(path, &exists, &error)[@"render_scale"] isEqual:scale]);
+        NSDictionary *saved = MAGSettingsLoad(path, &exists, &error);
+        assert([saved[@"render_scale"] isEqual:scale] && [saved[@"edge_smoothing"] isEqual:@"off"]);
+        settings = saved.mutableCopy;
     }
     assert(MAGSettingsSave(path, normalized, &error));
     assert([MAGSettingsLoad(path, &exists, &error) isEqual:normalized] && exists);
     NSData *before = [NSData dataWithContentsOfFile:path];
+    assert([[NSJSONSerialization JSONObjectWithData:before options:0 error:&error][@"edge_smoothing"] isEqual:@"on"]);
+    for (id bad in @[@"fxaa", @"OFF", @0, NSNull.null]) {
+        NSMutableDictionary *s = normalized.mutableCopy; s[@"edge_smoothing"] = bad;
+        assert(!MAGSettingsValidate(s, &error) && error);
+        assert(!MAGSettingsSave(path, s, &error));
+        assert([[NSData dataWithContentsOfFile:path] isEqual:before]);
+    }
     for (id bad in @[@"https://bad.example", @"bad.example/path", @"bad host", @"::1", @"-bad.example", @"bad..example", @"999.999.1.1", @7]) {
         NSMutableDictionary *s = defaults.mutableCopy; s[@"server_address"] = bad; error = nil;
         assert(!MAGSettingsValidate(s, &error) && error);

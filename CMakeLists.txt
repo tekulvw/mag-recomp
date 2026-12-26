@@ -553,7 +553,7 @@ if(MAG_RETAIL_V212)
                 "v212-pool-census-tool=${CMAKE_CURRENT_SOURCE_DIR}/tools/v212_pool_census_profile.py"
                 "v212-pool-census-guard=${MAG_V212_POOL_CENSUS_PROFILE_HEADER}")
         endif()
-        set_property(SOURCE src/v212_stubs.cpp APPEND PROPERTY COMPILE_DEFINITIONS MAG_V212_ENGINE=1)
+        set_property(SOURCE src/v212_stubs.cpp src/main.cpp APPEND PROPERTY COMPILE_DEFINITIONS MAG_V212_ENGINE=1)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
             "${CMAKE_CURRENT_SOURCE_DIR}/profiles/retail-v2.12-engine-network.json"
             "${CMAKE_CURRENT_SOURCE_DIR}/tools/v212_engine_profile.py")

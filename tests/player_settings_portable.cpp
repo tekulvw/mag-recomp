@@ -1,4 +1,5 @@
 // Synthetic driver for the portable player settings, overlay, decoder and digest.
+#include "player_settings_text.h"
 #include "player_inflate.h"
 #include "player_settings_form.h"
 #include "player_settings_portable.h"
@@ -113,11 +114,41 @@ int main(int argc, char **argv) {
                   << " dirty=" << mag::settings_form_general_dirty(form) << '\n';
         return 0;
     }
+    if (mode == "edge-form" && (argc == 3 || argc == 4)) {
+        mag::SettingsForm form; std::string error;
+        const bool loaded = mag::settings_form_load(argv[2], form, error);
+        auto show = [&] { std::cout << form.edge_smoothing << " dirty=" << mag::settings_form_general_dirty(form) << '\n'; };
+        show();
+        if (!loaded || argc == 3) return loaded ? 0 : 1;
+        form.edge_smoothing = std::atoi(argv[3]);
+        show();
+        mag::settings_form_discard(form);
+        show();
+        form.edge_smoothing = std::atoi(argv[3]);
+        if (!mag::settings_form_save(argv[2], form, error)) { std::cerr << error << '\n'; return 2; }
+        show();
+        return 0;
+    }
+    if (mode == "edge-row") {
+        std::cout << MAG_EDGE_SMOOTHING_SUPPORTED << ' ' << MAG_SETTINGS_EDGE_SMOOTHING_HINT << '\n';
+        return 0;
+    }
+    if (mode == "edge-byte" && argc == 4) {
+        // Synthetic flat VM. Leave a sentinel on either side of the verified retail 2.12 address.
+        constexpr uint32_t address = 0x01620300u;
+        std::vector<uint8_t> vm(address + 2, 42);
+        vm[address] = uint8_t(std::atoi(argv[2]));
+        const std::string bounds = argv[3];
+        uint32_t size = bounds == "full" ? 0 : bounds == "short" ? address : address + 1;
+        mag::apply_edge_smoothing(std::getenv("MAG_EDGE_SMOOTHING"), bounds == "null" ? nullptr : vm.data(), size);
+        std::cout << int(vm[address]) << '\n';
+        return vm[address - 1] == 42 && vm[address + 1] == 42 ? 0 : 1;
+    }
     if (mode == "prepare") {
         int result = mag_player_settings_prepare();
         for (const char *name : {"PS3_VFS_ROOT", "PS3_VFS_OVERLAY", "PS3_HDD0_ROOT", "PS3_HDD0_OVERLAY", "PS3_NET_ONLINE", "MAG_SERVER_ADDRESS", "MAG_LOCAL_NO_TICKET", "PS3_NP_ONLINE_ID", "PS3RECOMP_OSK_INITIAL_TEXT", "MAG_LOCAL_ACCOUNT_NAME",
                                  "PS3RECOMP_NP_LOCAL_TICKET", "PS3RECOMP_NP_TICKET_FILE", "PS3RECOMP_VK_FULLSCREEN",
-                                 "MAG_PLAYER_OUTPUT_SIZE", "MAG_PLAYER_RENDER_SCALE", "MAG_VOICE_MODE", "MAG_VOICE_VOLUME",
+                                 "MAG_PLAYER_OUTPUT_SIZE", "MAG_PLAYER_RENDER_SCALE", "MAG_EDGE_SMOOTHING", "MAG_VOICE_MODE", "MAG_VOICE_VOLUME",
                                  "MAG_VOICE_INPUT", "MAG_VOICE_TEST_TONE", "MAG_VOICE_TRACE"}) {
             const char *value = std::getenv(name);
             std::cout << name << '=' << (value ? value : "") << '\n';

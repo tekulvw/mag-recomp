@@ -30,6 +30,51 @@ class V212PlayerSettingsTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.temp.cleanup()
 
+    def test_edge_smoothing_engine_snapshot(self):
+        row = subprocess.check_output([str(self.binary), 'edge-row'], text=True, timeout=30)
+        self.assertEqual(row.strip(), '1 Off leaves harder edges. Applies on the next launch.')
+        root = self.binary.parent
+        settings = root / 'settings.json'
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('MAG_', 'PS3'))}
+        env.update(MAG_PLAYER_SETTINGS_PATH=str(settings), MAG_PLAYER_OVERLAY_ROOT=str(root / 'owned'))
+
+        def prepare(**phase):
+            result = subprocess.run([str(self.binary), 'prepare'], env={**env, **phase},
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return dict(line.split('=', 1) for line in result.stdout.splitlines())['MAG_EDGE_SMOOTHING']
+
+        for choice in ({}, {'edge_smoothing': 'on'}, {'edge_smoothing': 'off'}):
+            settings.write_text(json.dumps({'server_address': '', **choice}))
+            self.assertEqual(prepare(MAG_PLAYER_SETUP='1', MAG_EDGE_SMOOTHING='0'), '')
+            # Mid-launch edits wait until next time. Only the launcher's snapshot counts.
+            off = choice.get('edge_smoothing') == 'off'
+            settings.write_text(json.dumps({'server_address': '', 'edge_smoothing': 'on' if off else 'off'}))
+            self.assertEqual(prepare(), '0' if off else '')
+            self.assertEqual(prepare(MAG_EDGE_SMOOTHING='0'), '0' if off else '')
+
+    def test_edge_smoothing_guest_byte(self):
+        env = dict(os.environ)
+        env.pop('MAG_EDGE_SMOOTHING', None)
+
+        def check(initial, bounds, switch, expected, message):
+            with self.subTest(initial=initial, bounds=bounds, switch=switch):
+                extra = {} if switch is None else {'MAG_EDGE_SMOOTHING': switch}
+                result = subprocess.run([str(self.binary), 'edge-byte', str(initial), bounds], env={**env, **extra},
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual((result.returncode, result.stdout.strip()), (0, str(expected)), result.stderr)
+                self.assertEqual(result.stderr.splitlines(), ['[mag] Edge smoothing ' + message] if message else [])
+
+        for bounds in ('last', 'full'):
+            check(1, bounds, '0', 0, 'disabled')
+        for value in (0, 2, 255):
+            check(value, 'last', '0', value, f'unchanged: expected 1, found {value}')
+        for bounds in ('short', 'null'):
+            check(1, bounds, '0', 1, 'unchanged: address outside guest memory')
+        for switch in (None, '1', '00', ''):
+            check(1, 'last', switch, 1, '')
+            check(1, 'null', switch, 1, '')  # even the range check must be skipped
+
     def test_server_name_without_an_address_ends_the_launch_with_a_note(self):
         root = self.binary.parent / self._testMethodName
         archive = root / 'hdd0' / ARCHIVE

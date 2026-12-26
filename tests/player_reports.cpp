@@ -833,7 +833,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc == 3 && std::string(argv[1]) == "build") {
-        Session s = launch(argv[2]);
+        Session s = launch(argv[2], R"({"schema_version":1,"server_address":"play.magtest.online","player_name":"Synthetic","edge_smoothing":"off"})");
         s.launcher_exit = 90; s.engine_exit = 139;
         // The player also pressed Send report, with a comment that names a home folder and the token.
         std::string error;

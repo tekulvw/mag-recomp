@@ -196,6 +196,7 @@ int SettingsPanel::choice_value(const std::string& name) const {
     if (name == "choice:output") return form_.output;
     if (name == "choice:rendering") return form_.render_scale;
     if (name == "choice:aa") return form_.anti_aliasing;
+    if (name == "choice:edge_smoothing") return form_.edge_smoothing;
     if (name == "choice:voice") return form_.voice_chat;
     if (name == "choice:voice_volume") return settings_form_voice_volume_step(form_);
     if (name == "choice:scope") return scope_;
@@ -206,6 +207,7 @@ int SettingsPanel::choice_count(const std::string& name) const {
     if (name == "choice:output") return MAG_SETTINGS_OUTPUT_SIZES;
     if (name == "choice:rendering") return MAG_SETTINGS_RENDER_SCALES;
     if (name == "choice:aa") return MAG_SETTINGS_ANTI_ALIASING_MODES;
+    if (name == "choice:edge_smoothing") return MAG_SETTINGS_EDGE_SMOOTHING_MODES;
     if (name == "choice:voice") return MAG_SETTINGS_VOICE_MODES;
     if (name == "choice:voice_volume") return MAG_SETTINGS_VOICE_VOLUMES;
     if (name == "choice:scope") return MAG_CONTROLS_SCOPES;
@@ -217,6 +219,7 @@ const char* SettingsPanel::choice_label(const std::string& name, int value) cons
     if (name == "choice:output") return mag_settings_output_labels[value];
     if (name == "choice:rendering") return mag_settings_render_scale_labels[value];
     if (name == "choice:aa") return mag_settings_anti_aliasing_labels[value];
+    if (name == "choice:edge_smoothing") return mag_settings_edge_smoothing_labels[value];
     if (name == "choice:voice") return mag_settings_voice_labels[value];
     if (name == "choice:voice_volume") return mag_settings_voice_volume_labels[value];
     if (name == "choice:scope") return mag_controls_scope_labels[value];
@@ -227,6 +230,7 @@ void SettingsPanel::set_choice(const std::string& name, int value) {
     if (name == "choice:display") form_.borderless = value == 1;
     else if (name == "choice:output") form_.output = value;
     else if (name == "choice:rendering") form_.render_scale = value;
+    else if (name == "choice:edge_smoothing") form_.edge_smoothing = value;
     else if (name == "choice:voice") form_.voice_chat = value;
     else if (name == "choice:voice_volume") settings_form_set_voice_volume_step(form_, value);
     else if (name == "choice:scope") { end_capture(nullptr); scope_ = value; scroll_ = 0; refresh_rows(); }
@@ -325,7 +329,9 @@ SettingsPanel::Layout SettingsPanel::layout() const {
 #else
                {MAG_SETTINGS_RENDERING, MAG_SETTINGS_SCALE_UNSUPPORTED_HINT, "choice:rendering", Kind::Choice, "", false},
 #endif
-               {MAG_SETTINGS_ANTI_ALIASING, MAG_SETTINGS_METAL_ONLY_HINT, "choice:aa", Kind::Choice, "", false}},
+               {MAG_SETTINGS_ANTI_ALIASING, MAG_SETTINGS_METAL_ONLY_HINT, "choice:aa", Kind::Choice, "", false},
+               {MAG_SETTINGS_EDGE_SMOOTHING, MAG_SETTINGS_EDGE_SMOOTHING_HINT, "choice:edge_smoothing", Kind::Choice, "",
+                bool(MAG_EDGE_SMOOTHING_SUPPORTED)}},
               false);
         y += 6;
 #if MAG_PLAYER_RENDER_SCALE_SUPPORTED

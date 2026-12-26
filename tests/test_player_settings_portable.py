@@ -173,6 +173,59 @@ class PortablePlayerSettingsTests(unittest.TestCase):
                 self.assertIsNone(parse(bad)[0], bad)
             self.assertIn('true or false', parse({'send_reports': 'yes'})[1])
 
+    def test_edge_smoothing_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'settings.json'
+            for fields in ({}, {'edge_smoothing': 'on'}, {'edge_smoothing': 'off'}):
+                path.write_text(json.dumps(fields))
+                result = self.run_driver('parse', path)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                saved = json.loads(result.stdout)
+                self.assertEqual(saved.get('edge_smoothing', 'on'), fields.get('edge_smoothing', 'on'))
+                if fields.get('edge_smoothing') != 'off':
+                    self.assertNotIn('edge_smoothing', saved)
+                path.write_bytes(result.stdout)
+                self.assertEqual(self.run_driver('parse', path).stdout, result.stdout)
+            for bad in ('fxaa', 'OFF', False, 0, None):
+                path.write_text(json.dumps({'edge_smoothing': bad}))
+                self.assertNotEqual(self.run_driver('parse', path).returncode, 0, bad)
+
+    def test_edge_smoothing_form(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'settings.json'
+            missing = self.run_driver('edge-form', path)
+            self.assertEqual((missing.returncode, missing.stdout), (0, b'0 dirty=1\n'))
+            self.assertFalse(path.exists())
+            path.write_text(json.dumps({'server_address': '', 'anti_aliasing': 'fxaa'}))
+            for before, after in ((0, 1), (1, 0)):
+                result = self.run_driver('edge-form', path, after)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.decode().splitlines(), [
+                    f'{before} dirty=0', f'{after} dirty=1', f'{before} dirty=0', f'{after} dirty=0'])
+                # An unrelated voice edit keeps both graphics choices.
+                self.assertEqual(self.run_driver('form', path, 0, 2, '').returncode, 0)
+                saved = json.loads(path.read_text())
+                self.assertEqual(saved.get('edge_smoothing', 'on'), 'off' if after else 'on')
+                self.assertEqual(saved['anti_aliasing'], 'fxaa')
+            path.write_text('{"edge_smoothing":"broken"}')
+            damaged = self.run_driver('edge-form', path, 1)
+            self.assertEqual((damaged.returncode, damaged.stdout), (1, b'0 dirty=1\n'))
+            self.assertEqual(path.read_text(), '{"edge_smoothing":"broken"}')
+
+    def test_edge_smoothing_unsupported_build(self):
+        self.assertEqual(self.run_driver('edge-row').stdout.strip(), b'0 Retail 2.12 only')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            path = root / 'settings.json'
+            path.write_text(json.dumps({'server_address': '', 'edge_smoothing': 'off'}))
+            common = dict(MAG_PLAYER_SETTINGS_PATH=str(path), MAG_PLAYER_OVERLAY_ROOT=str(root / 'owned'),
+                          MAG_EDGE_SMOOTHING='0')
+            for phase in ({'MAG_PLAYER_SETUP': '1'}, {}):
+                code, values, err = self.prepare(root, **common, **phase)
+                self.assertEqual((code, values['MAG_EDGE_SMOOTHING']), (0, ''), err)
+            result = self.run_driver('edge-byte', 1, 'full', env={**os.environ, 'MAG_EDGE_SMOOTHING': '0'})
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b'1\n', b''))
+
     def test_voice_settings_file_rules(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / 'settings.json'
