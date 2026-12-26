@@ -255,9 +255,10 @@ inline std::string sign_in_stopped_notice(const SignInAttempts &attempts, const 
     return head + "This server may accept only players signed in with an account: link your magtest.online account in MAG "
                   "Settings (Account), then start MAG again.";
 }
-// Windows gives a new window the keyboard only when the process in front allows it. The game calls
-// this just before it ends, so the supervisor's message comes to the front and Enter closes it. It
-// changes nothing when the player is in another program.
+// Windows gives a new window the keyboard only when the process in front allows it. MAG's setup
+// window, the launcher and the engine call this just before they end, so the supervisor's next
+// message comes to the front and Enter closes it. It changes nothing when the player is in another
+// program.
 inline void let_supervisor_come_to_front() {
 #ifdef _WIN32
     AllowSetForegroundWindow(static_cast<unsigned long>(-1));  // ASFW_ANY

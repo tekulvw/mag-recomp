@@ -168,13 +168,14 @@ extern "C" int mag_portal_applies(const wchar_t *settings_file, const wchar_t *s
 extern "C" int mag_portal_link_dialog(const wchar_t *settings_file, const wchar_t *server_choice) {
     mag::PortableSettings settings;
     if (!launch_settings(settings_file, server_choice, settings)) {
-        MessageBoxW(nullptr, L"Your MAG settings file is damaged. Fix or delete it, then link again.", L"MAG", MB_OK | MB_ICONERROR);
+        MessageBoxW(nullptr, L"Your MAG settings file is damaged. Fix or delete it, then link again.", L"MAG",
+                    MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST);
         return 0;
     }
     const std::string portal = portal_of(settings);
     if (portal.empty()) {
         MessageBoxW(nullptr, L"No account portal applies to this server. Linking works with " MAG_DEFAULT_SERVER_HOST L", or with portal_url in the settings file.",
-                    L"MAG", MB_OK | MB_ICONINFORMATION);
+                    L"MAG", MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST);
         return 0;
     }
     WNDCLASSW type = {};
