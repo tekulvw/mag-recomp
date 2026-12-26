@@ -388,8 +388,7 @@ counts in 8 steps pushed fully 6 times but owed more than a full push could give
 stick-seconds, 3 or 4 degrees. So on retail 2.12 a weapon seat reads the mouse's travel rather than
 its speed, each push lifted above the press threshold (7.5, `WeaponSeatMouseTravel`). A *weapon
 seat handler* is a seat handler that also watches the button the player's contract gives Fire: the
-turret's does (R1), and a passenger seat's free look does not, so it keeps the speed stick. v1.0
-keeps the speed stick everywhere: its turrets were not measured.
+turret's does (R1), and a passenger seat's free look does not, so it keeps the speed stick on both builds.
 
 The first tuning of that rule took the key measurement for the turret's rate, and it was wrong
 (the server returning the turret's aim probably held it back). With it, a slow 400-count sweep
@@ -398,6 +397,24 @@ by the time the mouse stopped and another 35 to 45 over the next 2 s. A fast swe
 8 steps gave about 5.3 stick-seconds and turned it 150 degrees or more, the last of it about 4 s
 after the mouse stopped. That puts its rate at about 40 degrees per second at full stick. The rule was retuned to that rate (7.5), and its carry now
 ends at most 0.25 s after the mouse stops.
+
+**A gunner's seat (retail v1.0).** A Windows lab measured the angle on film with a simulated
+controller at an armoured vehicle's gun. State 14 (`0x01A6C938`) and handler `0x01FD424C` matched
+the turret above, including the watch on Fire's channel. At full stick the gun traversed freely at
+57 degrees/s and pitched at about 36 degrees/s. Half stick up gave 9.6 degrees/s. The horizontal
+rates follow roughly the square of the deflection, even below the 0.30 press threshold (low 0.10,
+high 0.90, curve 0). No turn was visible at 0.03.
+
+| Deflection | 0.10 | 0.18 | 0.28 | 0.34 | 0.42 | 0.50 | 0.63 | 0.74 | 1.00 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Degrees/s | 0.4 | 2.1 | 4.4 | 6.7 | 10 | 13.6 | 21.6 | 29 | 57 |
+
+From rest, full horizontal pushes lasting 0.08, 0.12, 0.28 and 0.53 s turned the gun only 1.2,
+2.6, 10 and 24 degrees. With the speed stick, 400 counts in 1 s gave 1.4 degrees. Moving 800
+counts in 0.13 s gave 2.4 degrees and in 2 s gave 3.3. Over 2 s, 1600 and 2400 counts gave
+10 and 21 degrees. Vertically, 4000 counts in 1 s gave 26 degrees. Motion ceased about 0.2 s
+after the mouse stopped. Other vehicles and bunker guns (which have end stops) have no rate
+measurements yet. Section 7.5 uses the same estimate for all v1.0 weapon seats.
 
 **Catalog revision 3** retires the command screen action (`0xC6DCD89F`, commandscreen): the game
 watches it on the Select button, so its token is an alias of Select and Tab presses it, as the
@@ -690,8 +707,9 @@ nonzero displacements consumed, and the mouse-lock requests made (on and off). A
 given: the handler, the channels it watches (as a mask), the records left to the game (`native`),
 the records the adapter recognized (`reads`), and the recognitions with a deflection from the mouse
 (`mouse`) and from keys or a controller (`other`). Each count is followed by its stick-seconds, the
-deflection summed over the poll intervals, so a seat turns that many seconds at its own full-stick
-rate. The line also gives the largest deflection (`peak`), how many deflected recognitions were held
+deflection summed over the poll intervals. This measures input. For the v1.0 gun, estimating
+angle also needs the square of each deflection and the time since the push began (7.5). The line
+also gives the largest deflection (`peak`), how many deflected recognitions were held
 down or stayed below the control's press threshold (`down`, `below_threshold`), and the last look
 control's tuning record (curve, low, high, threshold). `trace assist` tells whether aim assist (7.6) was
 off for the local player: the policy's answer and what decides it (the input mode; `device`, the one
@@ -1216,8 +1234,28 @@ The deflection goes to the recognizer (7.3 step 9) as the control's value, so th
 stick pushed that far. The mouse lock stays on in a seat (7.2 step 5), and the mouse is accepted as
 the look device, so a controller's stick takes over again when it moves.
 
-**Mouse travel in a weapon seat.** Where the layout table sets `WeaponSeatMouseTravel` (retail
-2.12, 2.3), a weapon seat handler's own look controls read the mouse's travel instead:
+**Mouse travel in a weapon seat.** Only the weapon handler's own look controls (2.3) use the
+layout's `WeaponSeatMouseTravel` tuning. A passenger handler registered alongside it still gets
+the speed stick. Both rules start from the same hip yaw and pitch as on foot.
+
+**Retail v1.0.** Each axis tracks how much turn is still due, in seconds at its steady full rate
+(57 degrees/s yaw, 36 pitch). Use the current poll's weapon handler and only while the mouse owns
+stick look. Dismount, loss of the weapon handler, capture reset, cancellation or controller takeover
+discard both axes. Reversing an axis cancels its old turn immediately.
+
+- Add this poll's travel divided by the axis rate. Estimate the fraction of full speed available
+  after a continuous push of duration `t` as `1 - exp(-t / 0.11)`. This fits the short horizontal
+  pushes in 2.3. The same rise time for pitch and partial pushes is an assumption. Restart the
+  rise after a centred poll or a reversal.
+- The integral of that fraction over the poll is the turn available at full stick, in full-rate
+  seconds. Give the square root of the fraction of that turn needed, up to full stick, and
+  deduct just the turn paid. Send even small deflections directly, including below the press
+  threshold. This avoids breaking a slow turn into isolated pushes.
+- Keep at most 0.25 full-rate seconds unpaid per axis after the poll. Stop issuing pushes on
+  that axis once more than 0.25 s has passed since its last motion, even during startup or
+  after a long poll. This bounds adapter input. The gun's own stopping delay is separate.
+
+**Retail 2.12.** The field hospital turret uses lifted pushes:
 
 - Each poll, the frame's motion converted as above is owed to the seat. Each radian of yaw or pitch
   adds 0.9 stick-seconds to that axis. Each axis's debt is kept within ±0.25 stick-seconds, and
@@ -1685,9 +1723,9 @@ writes and engine calls. No test uses game files or lifted code. The synthetic w
 table; the aim-assist scenarios also run with the retail 2.12 table and world, and one script of the
 Automatic rule (7.6, `tests/assist_policy_rules.h`) runs against both policy implementations; the seat scenario also runs in a second build with `MAG_GAME_CONTROLS_TEST_SEAT_STANCE`, which
 turns on the 2.12 rule `SeatChangeOnStance` (2.3) in that table, so both settings of the rule are
-checked. The weapon seat scenario does the same with `MAG_GAME_CONTROLS_TEST_WEAPON_SEAT`, which
-turns on `WeaponSeatMouseTravel` (7.5); it paces its polls 0.1 s apart, the longest interval the
-conversion assumes, so each push is exact. The round results scenario runs with
+checked. The weapon seat scenarios use each build's own table (7.5). Synthetic sample times
+let the tests integrate the v1.0 stick tuples through a model of the measured gun and check
+2.12's lifted pushes at 0.1 s intervals. The round results scenario runs with
 `MAG_GAME_CONTROLS_TEST_ROUND_RESULTS`, which gives the table a state machine at synthetic addresses
 (5.4), and without it, where the same words must change nothing.
 

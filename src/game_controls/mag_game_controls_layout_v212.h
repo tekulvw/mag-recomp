@@ -65,7 +65,8 @@ constexpr bool SeatChangeOnStance = true;
 // The mouse drives a weapon seat's stick by its travel, lifted above the press threshold (7.5): a
 // field hospital turret's press threshold dropped every push of a slow mouse sweep, and a fast sweep
 // was clipped at full stick (2.3).
-constexpr bool WeaponSeatMouseTravel = true;
+constexpr WeaponSeatTuning WeaponSeatMouseTravel{
+    .max_carry = 0.25, .stick_seconds_per_radian = 0.9, .lift_margin = 0.02};
 
 // ---- Record fields (2.2) ----
 constexpr uint32_t ActorYawInput = 0x184, ActorYawRequest = 0x188, ActorPitchInput = 0x18C;

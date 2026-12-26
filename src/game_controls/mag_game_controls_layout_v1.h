@@ -77,14 +77,10 @@ constexpr bool SeatChangeOnStance = true;
 #else
 constexpr bool SeatChangeOnStance = false;
 #endif
-// Whether the mouse drives a weapon seat's stick by its travel, lifted above the press threshold
-// (7.5). Not on this image: its turrets were not measured. The synthetic tests build once more with
-// MAG_GAME_CONTROLS_TEST_WEAPON_SEAT to cover the rule (docs/native-controls.md, 11).
-#if defined(MAG_GAME_CONTROLS_TEST_WEAPON_SEAT)
-constexpr bool WeaponSeatMouseTravel = true;
-#else
-constexpr bool WeaponSeatMouseTravel = false;
-#endif
+// Armoured vehicle gun (2.3, 7.5). The turn rate grows as the square of the push, even
+// below the press threshold. The rise time is fitted to short full-stick turns.
+constexpr WeaponSeatTuning WeaponSeatMouseTravel{
+    .max_carry = 0.25, .yaw_degrees_per_second = 57, .pitch_degrees_per_second = 36, .rise_seconds = 0.11};
 
 // ---- Record fields (2.2) ----
 // Actor fields.
