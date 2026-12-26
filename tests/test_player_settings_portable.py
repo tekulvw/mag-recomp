@@ -214,6 +214,7 @@ class PortablePlayerSettingsTests(unittest.TestCase):
 
     def test_edge_smoothing_unsupported_build(self):
         self.assertEqual(self.run_driver('edge-row').stdout.strip(), b'0 Retail 2.12 only')
+        self.assertNotIn(b'edge smoothing', self.run_driver('saved-status').stdout)
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             path = root / 'settings.json'

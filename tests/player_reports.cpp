@@ -832,8 +832,17 @@ int main(int argc, char **argv) {
         std::printf("%s\n", (s.queue / (f.report_id + ".json")).string().c_str());
         return 0;
     }
+    if (argc == 4 && std::string(argv[1]) == "edge") {
+        Session s;
+        s.logs = s.receipts = argv[2];
+        s.settings = s.logs / "settings.json";
+        s.retail_target = argv[3];
+        s.engine_exit = 0;
+        std::cout << build_report(s, Decision{}, new_report_id());
+        return 0;
+    }
     if (argc == 3 && std::string(argv[1]) == "build") {
-        Session s = launch(argv[2], R"({"schema_version":1,"server_address":"play.magtest.online","player_name":"Synthetic","edge_smoothing":"off"})");
+        Session s = launch(argv[2]);
         s.launcher_exit = 90; s.engine_exit = 139;
         // The player also pressed Send report, with a comment that names a home folder and the token.
         std::string error;

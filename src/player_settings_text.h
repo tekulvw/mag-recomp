@@ -222,7 +222,11 @@ static inline int mag_settings_voice_volume_step(int percent) {  /* the nearest 
 #define MAG_SETTINGS_PLAY "Play MAG"
 #define MAG_SETTINGS_STATUS_DIRTY "Unsaved changes"
 #define MAG_SETTINGS_STATUS_CLEAN "No unsaved changes"
+#if MAG_EDGE_SMOOTHING_SUPPORTED
+#define MAG_SETTINGS_STATUS_SAVED "Saved · connection, FXAA and edge smoothing apply next launch"
+#else
 #define MAG_SETTINGS_STATUS_SAVED "Saved · connection, rendering and AA apply next launch"
+#endif
 #define MAG_SETTINGS_STATUS_SAVED_NO_SCALE "Saved · connection and graphics apply next launch"
 /* Windows and Linux with rendering scale (the Vulkan renderer) but no FXAA. */
 #define MAG_SETTINGS_STATUS_SAVED_NO_AA "Saved · connection, display and rendering apply next launch"

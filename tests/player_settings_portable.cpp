@@ -129,6 +129,10 @@ int main(int argc, char **argv) {
         show();
         return 0;
     }
+    if (mode == "saved-status") {
+        std::cout << MAG_SETTINGS_STATUS_SAVED;
+        return 0;
+    }
     if (mode == "edge-row") {
         std::cout << MAG_EDGE_SMOOTHING_SUPPORTED << ' ' << MAG_SETTINGS_EDGE_SMOOTHING_HINT << '\n';
         return 0;

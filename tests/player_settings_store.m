@@ -11,7 +11,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     assert([defaults[@"output_width"] intValue] == 1280);
     assert([defaults[@"output_height"] intValue] == 720);
     assert([defaults[@"render_scale"] intValue] == 100);
-    assert([defaults[@"edge_smoothing"] isEqual:@"on"]);
+    assert(!defaults[@"edge_smoothing"]);
     assert([defaults[@"player_name"] isEqual:@""]);
     BOOL exists = YES; NSError *error = nil;
     assert([MAGSettingsLoad(path, &exists, &error) isEqual:defaults] && !exists && !error);
@@ -23,12 +23,18 @@ int main(int argc, char **argv) { @autoreleasepool {
     assert([normalized[@"server_address"] isEqual:@"community.example.net"]);
     NSMutableDictionary *legacy = normalized.mutableCopy;
     [legacy removeObjectForKey:@"render_scale"];
-    [legacy removeObjectForKey:@"edge_smoothing"];
     NSData *legacyData = [NSJSONSerialization dataWithJSONObject:legacy options:0 error:&error];
     assert([legacyData writeToFile:path atomically:YES]);
     NSDictionary *migrated = MAGSettingsLoad(path, &exists, &error);
     assert([migrated isEqual:normalized] && exists && !error);
     assert([[NSData dataWithContentsOfFile:path] isEqual:legacyData]); // Migration waits for Apply to write.
+    // Missing and explicit On must have the same draft and leave older readers no new key.
+    settings[@"edge_smoothing"] = @"on";
+    assert([MAGSettingsValidate(settings, &error) isEqual:normalized]);
+    assert(MAGSettingsSave(path, settings, &error));
+    NSData *onData = [NSData dataWithContentsOfFile:path];
+    assert(![NSJSONSerialization JSONObjectWithData:onData options:0 error:&error][@"edge_smoothing"]);
+    assert([MAGSettingsLoad(path, &exists, &error) isEqual:normalized]);
     settings[@"edge_smoothing"] = @"off";
     for (NSNumber *scale in @[@100, @150, @200, @300]) {
         settings[@"render_scale"] = scale;
@@ -37,10 +43,12 @@ int main(int argc, char **argv) { @autoreleasepool {
         assert([saved[@"render_scale"] isEqual:scale] && [saved[@"edge_smoothing"] isEqual:@"off"]);
         settings = saved.mutableCopy;
     }
+    NSData *offData = [NSData dataWithContentsOfFile:path];
+    assert([[NSJSONSerialization JSONObjectWithData:offData options:0 error:&error][@"edge_smoothing"] isEqual:@"off"]);
     assert(MAGSettingsSave(path, normalized, &error));
     assert([MAGSettingsLoad(path, &exists, &error) isEqual:normalized] && exists);
     NSData *before = [NSData dataWithContentsOfFile:path];
-    assert([[NSJSONSerialization JSONObjectWithData:before options:0 error:&error][@"edge_smoothing"] isEqual:@"on"]);
+    assert([before isEqual:onData]);
     for (id bad in @[@"fxaa", @"OFF", @0, NSNull.null]) {
         NSMutableDictionary *s = normalized.mutableCopy; s[@"edge_smoothing"] = bad;
         assert(!MAGSettingsValidate(s, &error) && error);
