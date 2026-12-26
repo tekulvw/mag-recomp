@@ -8,6 +8,7 @@
 #include "player_settings_runtime.h"
 #include "player_server_overlay_portable.h"
 #include "player_sign_in.h"
+#include "player_sign_in_refusal.h"
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -301,11 +302,23 @@ extern "C" int mag_player_settings_prepare(void) {
 #else
             export_utf8_variable("PS3_VFS_OVERLAY", std::string(encoded.begin(), encoded.end()));
 #endif
+            // For the note when the sign-in keeps failing (player_sign_in_refusal.h).
+            export_variable("MAG_SERVER_ADDRESS", settings.server_address);
             // No ticket file: the no-ticket profile signs in with the player's name. A ticket file
             // selects the portal ticket profile instead (player_sign_in.h).
             for (const auto &[name, value] : mag::server_sign_in_environment(settings.player_name, settings.ticket_file))
                 if (name == "PS3RECOMP_NP_TICKET_FILE") export_utf8_variable(name.c_str(), value);
                 else export_variable(name.c_str(), value);
+        } else if (result.status == mag::OverlayStatus::LookupFailed) {
+            // Without the server the launcher would only show its background and say nothing. The
+            // player chose a server, so end the launch as a sign-in that keeps failing does: the
+            // supervisor shows this note. Playing without a server takes a blank server address.
+            const std::string text = result.message + " Then start MAG again.";
+            say(text);
+            const char *refill = variable("PS3RECOMP_NP_TICKET_REFILL");
+            mag::leave_sign_in_stopped_notice(owned, refill && !std::strcmp(refill, "1") ? path_variable("MAG_PLAYER_PORTAL_TICKET") : fs::path(),
+                                              text, false);
+            return 0;
         } else {
             // Visible, and never a hang: the game starts offline instead.
             say("Cannot use server " + settings.server_address + ": " + result.message + " Playing offline.");

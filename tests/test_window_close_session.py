@@ -7,6 +7,7 @@ prefix=r'''#include "macos_runloop.h"
 #include "frame_pump_policy.h"
 #include "mag_frame_clock.h"
 #include "mag_session_monitor.h"
+#include "player_sign_in_refusal.h"
 #include <dispatch/dispatch.h>
 #include <atomic>
 #include <thread>

@@ -242,4 +242,5 @@ enum { MAG_WALKER_IDLE, MAG_WALKER_OTHER, MAG_WALKER_FIFO, MAG_WALKER_PRESENT, M
 static void mag_session_walker(int) {}
 static void mag_session_register_thread(int) {}
 static void mag_session_monitor_finish(const char*) {}
+namespace mag { static void let_supervisor_come_to_front() {} }
 #define _Exit(code) throw Stop{}

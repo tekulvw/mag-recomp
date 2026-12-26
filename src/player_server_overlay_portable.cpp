@@ -1,4 +1,5 @@
 #include "player_server_overlay_portable.h"
+#include "player_server_lookup.h"
 #include "player_archive.h"
 #include "player_sha256.h"
 #include "sdata_decrypt.h"
@@ -91,21 +92,27 @@ bool can_be_server(const std::string &host, const std::string &address) {
     return first != 0 && first < 224 && (first != 127 || name == "localhost");
 }
 
-// The name's usable addresses; none when the lookup fails or, with an address to go on with, takes
-// more than five seconds. A lookup cannot be stopped, so a late one ends by itself, unheard.
+// The name's usable addresses; none when the lookup fails. With an address to go on with, one try
+// must answer within five seconds (a lookup cannot be stopped, so a late one ends by itself,
+// unheard). Without one, a failed lookup is tried again (player_server_lookup.h).
 std::vector<std::string> usable_addresses(const mag::ServerLookup &lookup, const std::string &host, bool can_go_on) {
     std::vector<std::string> found;
+    const auto usable = [&host](std::vector<std::string> answer) {
+        std::erase_if(answer, [&](const std::string &address) { return !can_be_server(host, address); });
+        return answer;
+    };
     if (can_go_on) {
         auto answer = std::make_shared<std::promise<std::vector<std::string>>>();
         auto ready = answer->get_future();
         std::thread([answer, lookup, host] {
             try { answer->set_value(lookup(host)); } catch (...) { answer->set_value({}); }
         }).detach();
-        if (ready.wait_for(std::chrono::seconds(5)) == std::future_status::ready) found = ready.get();
+        if (ready.wait_for(std::chrono::seconds(5)) == std::future_status::ready) found = usable(ready.get());
     } else {
-        found = lookup(host);
+        try {
+            mag::look_up_server(host, [&] { found = usable(lookup(host)); return found.empty() ? std::string() : found.front(); });
+        } catch (const mag::ServerLookupFailed &) {}  // the caller says so, once the game files are known to be good
     }
-    std::erase_if(found, [&](const std::string &address) { return !can_be_server(host, address); });
     return found;
 }
 
@@ -310,7 +317,7 @@ mag::OverlayResult mag::create_server_overlay(const fs::path &source_root, const
         catch (const std::exception &failure) { throw ArchiveProblem(failure.what()); }
         require_archive(sha(original) == expected_member_sha256,
                         "The settings archive does not match the supported retail version. The original was kept.");
-        require(!address.empty(), "The server hostname could not be resolved to IPv4: " + choice.server_address);
+        if (address.empty()) throw ServerLookupFailed(choice.server_address);
         const auto override_text = server_override_text(address, choice.tcp_port, choice.udp_port, choice.np_ticket);
         auto replacement = original;
         replacement.insert(replacement.end(), override_text.begin(), override_text.end());
@@ -340,6 +347,8 @@ mag::OverlayResult mag::create_server_overlay(const fs::path &source_root, const
     } catch (const ArchiveProblem &failure) {
         if (!stage.empty()) { std::error_code ignored; fs::remove_all(stage, ignored); }
         return {OverlayStatus::ArchiveError, {}, failure.what()};
+    } catch (const mag::ServerLookupFailed &failure) {
+        return {OverlayStatus::LookupFailed, {}, failure.what()};  // before anything was staged
     } catch (const std::exception &failure) {
         if (!stage.empty()) { std::error_code ignored; fs::remove_all(stage, ignored); }
         return {OverlayStatus::Error, {}, failure.what()};

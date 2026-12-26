@@ -1861,6 +1861,15 @@ extern "C" double mag_session_seconds(void) {
     return m ? m->seconds(now_ns()) : 0.0;
 }
 
+extern "C" int mag_session_network_tcp(unsigned long long *connects, unsigned long long *received) {
+    uint64_t tried = 0, bytes = 0;
+    Monitor *m = g_monitor;
+    const bool known = m && m->network().tcp_totals(tried, bytes);
+    *connects = known ? tried : 0;
+    *received = known ? bytes : 0;
+    return known ? 1 : 0;
+}
+
 std::string mag::session::network_status() {
     Monitor *m = g_monitor;
     return m ? m->network().status(now_ns()) : std::string();
