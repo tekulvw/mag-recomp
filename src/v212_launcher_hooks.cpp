@@ -119,6 +119,7 @@ void event(ppu_context* ctx) {
         mag::SignInTraffic traffic;
         traffic.known=mag_session_network_tcp(&traffic.connects,&traffic.received)!=0;
         if (attempts.result(static_cast<unsigned>(ctx->gpr[4]),static_cast<unsigned>(ctx->gpr[5]),traffic)) stop_failed_sign_in(attempts);
+        if (static_cast<unsigned>(ctx->gpr[4])==1 && static_cast<unsigned>(ctx->gpr[5])==12) mag::report_refused_try(mag::refilled_ticket_file());
     }
     func_00011088(ctx);
     std::fprintf(stderr,"[mag-v212-net] launcher after event state=%u\n",vm_read32(object+0x218));

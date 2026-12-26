@@ -459,6 +459,31 @@ bool check_ticket(const Ticket &t, std::string &error) {
 
 std::string ticket_audience(const std::string &server) { return lower(server); }
 
+long long ticket_lifetime(const std::string &bytes) {
+    if (bytes.size() < 22) return 0;
+    const auto field = [&](size_t at) {
+        unsigned long long value = 0;
+        for (size_t i = 0; i < 8; i++) value = value << 8 | static_cast<unsigned char>(bytes[at + i]);
+        return value;
+    };
+    const unsigned long long issued = field(6), expires = field(14);
+    return expires > issued ? static_cast<long long>(std::min<unsigned long long>(expires - issued, 43200)) : 0;
+}
+
+long long ticket_clock() {
+#ifdef _WIN32
+    return static_cast<long long>(GetTickCount64() / 1000);  // sleep and hibernation included
+#else
+    timespec now{};
+#ifdef __linux__
+    clock_gettime(CLOCK_BOOTTIME, &now);  // CLOCK_MONOTONIC stops while a Linux computer sleeps
+#else
+    clock_gettime(CLOCK_MONOTONIC, &now);
+#endif
+    return static_cast<long long>(now.tv_sec);
+#endif
+}
+
 Outcome fetch_ticket(Transport &transport, const std::string &portal, const std::string &device_token,
                      const std::string &server, Ticket &out) {
     if (!valid_device_token(device_token)) return fail(Status::Unlinked, "The saved account link is not valid.");
@@ -585,7 +610,8 @@ bool forget_link(const fs::path &path, std::string &error) {
 // ---- Before each launch phase ----
 
 LaunchTicket prepare_launch_ticket(Transport &transport, const fs::path &link_file, const fs::path &ticket_file,
-                                   const std::string &portal, const std::string &server, const std::string &relink) {
+                                   const std::string &portal, const std::string &server, const std::string &relink,
+                                   SessionTicket *session) {
     LaunchTicket result;
     if (portal.empty()) return result;
     result.state = LaunchTicket::State::NotLinked;
@@ -601,9 +627,12 @@ LaunchTicket prepare_launch_ticket(Transport &transport, const fs::path &link_fi
         return result;
     }
     Ticket ticket;
+    const long long asked_at = session ? session->clock() : ticket_clock();  // before the portal issues it: never counts it as younger
     Outcome outcome = fetch_ticket(transport, portal, link.device_token, server, ticket);
     result.status = outcome.status;
     if (!outcome.ok()) {
+        if (session && (outcome.status == Status::Unlinked || outcome.status == Status::Banned ||
+                        outcome.status == Status::NoPlayerName || outcome.status == Status::UnknownAudience)) session->clear();
         result.state = LaunchTicket::State::Failed;
         result.message = outcome.message;
         if (outcome.status == Status::Unlinked) {
@@ -624,8 +653,45 @@ LaunchTicket prepare_launch_ticket(Transport &transport, const fs::path &link_fi
     result.state = LaunchTicket::State::Ready;
     result.file = ticket_file;
     result.player_name = ticket.player_name;
-    result.expires_at = ticket.expires_at;
+    long long lifetime = ticket_lifetime(ticket.bytes);
+    if (!lifetime) lifetime = std::max(1LL, ticket.expires_at - static_cast<long long>(std::time(nullptr)));
+    result.expires_at = asked_at + lifetime;
+    result.lifetime = lifetime;
+    if (session) {
+        session->portal = portal; session->audience = ticket_audience(server); session->device_token = link.device_token;
+        session->bytes = ticket.bytes; session->player_name = ticket.player_name;
+        session->expires_at = result.expires_at; session->lifetime = lifetime; session->taken = 0;
+    }
     return result;
+}
+
+LaunchTicket reuse_session_ticket(const SessionTicket &session, const fs::path &link_file, const fs::path &ticket_file,
+                                  const std::string &portal, const std::string &server, bool last_resort) {
+    LaunchTicket result;
+    const long long left = session.expires_at - session.clock();
+    if (session.bytes.empty() || session.portal != portal || session.audience != ticket_audience(server) || left <= 0) return result;
+    if (!last_resort && (session.taken >= session_ticket_sign_ins ||
+                         left < std::min(session_ticket_renew_seconds, session.lifetime / 2))) return result;
+    Link link; bool exists = false; std::string error;  // unlinked, or linked to another account, meanwhile
+    if (!load_link(link_file, link, exists, error) || !exists || link.portal != portal || link.device_token != session.device_token)
+        return result;
+    if (!write_private_file(ticket_file, session.bytes, error)) return result;
+    result.state = LaunchTicket::State::Ready;
+    result.file = ticket_file;
+    result.player_name = session.player_name;
+    result.expires_at = session.expires_at;
+    result.lifetime = session.lifetime;
+    return result;
+}
+
+LaunchTicket prepare_phase_ticket(SessionTicket &session, Transport &transport, const fs::path &link_file, const fs::path &ticket_file,
+                                  const std::string &portal, const std::string &server, const std::string &relink) {
+    LaunchTicket ticket = reuse_session_ticket(session, link_file, ticket_file, portal, server, false);
+    if (ticket.state == LaunchTicket::State::Ready) return ticket;
+    ticket = prepare_launch_ticket(transport, link_file, ticket_file, portal, server, relink, &session);
+    if (ticket.state != LaunchTicket::State::Failed) return ticket;
+    LaunchTicket held = reuse_session_ticket(session, link_file, ticket_file, portal, server, true);
+    return held.state == LaunchTicket::State::Ready ? held : ticket;
 }
 
 // ---- Keeping a single-use ticket file filled ----
@@ -699,9 +765,9 @@ struct TicketRefill::State {
         last_said = line;
         if (report) report(line);
     }
-    void track(long long expires, long long now) {
+    void track(long long expires, long long now, long long lifetime) {
         expires_at = expires;
-        const long long lifetime = expires > now ? expires - now : 0;
+        if (!lifetime) lifetime = expires > now ? expires - now : 0;
         renew_at = expires > 0 ? expires - std::min(policy.renew_before_seconds, lifetime / 2) : 0;
     }
     // The game took the ticket for a sign-in: a new stamp value (player_sign_in_refusal.h), written
@@ -711,9 +777,22 @@ struct TicketRefill::State {
         std::string error;
         write_private_file(mag::sign_in_taken_stamp(file), std::to_string(at) + "-" + std::to_string(++taken) + "\n", error);
     }
+    // Take what `reuse` put into the file as the waiting ticket.
+    bool put_back(bool last_resort, long long now) {
+        const LaunchTicket ticket = policy.reuse(last_resort);
+        if (ticket.state != LaunchTicket::State::Ready) return false;
+        track(ticket.expires_at, now, ticket.lifetime);
+        held = true;
+        return true;
+    }
     void run() {
         long long retry_at = 0;
-        track(expires_at, clock());
+        // The refusals (RefillPolicy::reuse): how many tickets in a row the server refused, whether the
+        // held one is one of them, when the next is fetched, and the latest sign-in since.
+        size_t refusals = 0;
+        bool refused = false, taken_since = false;
+        long long replace_at = 0, taken_at = 0;
+        track(expires_at, clock(), policy.ticket_lifetime);
         std::unique_lock<std::mutex> lock(mutex);
         while (!stopping) {
             wake.wait_for(lock, std::chrono::milliseconds(policy.poll_milliseconds), [this] { return stopping; });
@@ -722,32 +801,60 @@ struct TicketRefill::State {
             const long long now = clock();
             std::error_code code;
             bool present = fs::exists(fs::symlink_status(file, code));
-            if (!present && held) stamp_taken();
+            if (!present && held) {
+                stamp_taken();
+                if (policy.taken) policy.taken();
+                taken_at = now;
+                taken_since = true;
+            }
             held = present;
+            if (refusals && taken_since && now - taken_at >= policy.refusal_reset_seconds) { refusals = 0; refused = false; }
             if (fs::exists(fs::symlink_status(mag::refused_sign_in_marker(file), code))) {
                 // The game's error screen followed a ticket sign-in: ask the portal why. A token
                 // it no longer accepts means link again; otherwise the server refused this sign-in,
                 // or the marker says what else is known (the server could not be reached).
                 const std::string known = mag::refused_sign_in_note(file);
-                fs::remove(mag::refused_sign_in_marker(file), code);
-                LaunchTicket check = fetch();
-                if (check.state == LaunchTicket::State::Ready) {
-                    track(check.expires_at, now);
-                    held = true;
-                    portal_refusal.clear();
+                const mag::FailedSignIn kind = mag::failed_sign_in_kind(file);
+                bool ask = true, withdrawn = false;
+                if (policy.reuse && kind == mag::FailedSignIn::Unanswered) ask = false;
+                else if (policy.reuse && kind != mag::FailedSignIn::Stopped) {
+                    taken_since = false;
+                    if (refused) ask = false;  // the held ticket again: its replacement is already due
+                    else {
+                        refused = true;
+                        ask = refusals == 0;
+                        if (!ask) replace_at = now + policy.refusal_waits[std::min(refusals, policy.refusal_waits.size()) - 1];
+                        else replace_at = now;
+                        ++refusals;
+                    }
                 }
+                // The launcher tries again at once: with the new ticket, not the waiting copy of the old one.
+                if (ask && kind == mag::FailedSignIn::Retry) { withdrawn = fs::remove(file, code); held = false; }
+                fs::remove(mag::refused_sign_in_marker(file), code);
+                LaunchTicket check;
+                if (ask) check = fetch();
+                if (check.state == LaunchTicket::State::Ready) {
+                    track(check.expires_at, now, check.lifetime);
+                    held = true;
+                    refused = false;
+                    portal_refusal.clear();
+                } else if (withdrawn) put_back(true, now);
                 if (check.status == Status::Unlinked || check.status == Status::Banned) portal_refusal = sign_in_notice(check.status, check.message);
-                server_refusal = !known.empty() ? known : "Your MAG sign-in was refused by the game server. Restart MAG to sign in again.";
                 // What the portal said about the account stays the better advice, also at later failures.
-                note("");
-                say((known.empty() ? "The game server refused a sign-in: " : "A sign-in failed: ") +
-                    (portal_refusal.empty() ? server_refusal : portal_refusal));
+                if (kind != mag::FailedSignIn::Retry) {
+                    server_refusal = !known.empty() ? known : "Your MAG sign-in was refused by the game server. Restart MAG to sign in again.";
+                    note("");
+                    say((known.empty() ? "The game server refused a sign-in: " : "A sign-in failed: ") +
+                        (portal_refusal.empty() ? server_refusal : portal_refusal));
+                } else if (!portal_refusal.empty()) note("");
                 present = fs::exists(fs::symlink_status(file, code));
             }
             if (fs::exists(fs::symlink_status(mag::completed_sign_in_marker(file), code))) {
                 fs::remove(mag::completed_sign_in_marker(file), code);
                 server_refusal.clear();
                 note("");
+                refusals = 0;  // the server took a ticket: a later refusal is a first one again
+                refused = false;
             }
             if (present && expires_at > 0 && now >= expires_at) {
                 // Expired while waiting and not replaced in time: never let the game present it.
@@ -756,13 +863,19 @@ struct TicketRefill::State {
                 say("The waiting sign-in ticket expired before a fresh one arrived; it was removed.");
                 note(sign_in_notice(Status::Expired, last_failure), true);
             }
-            const bool renew = present && renew_at > 0 && now >= renew_at;
+            const bool replace = refused && now >= replace_at;
+            // A refused sign-in spends none of the ticket's uses, so while it waits for its replacement
+            // their number does not matter.
+            if (!present && policy.reuse && ((!replace && put_back(refused, now)) || (now < retry_at && put_back(true, now))))
+                present = true;
+            const bool renew = present && ((renew_at > 0 && now >= renew_at) || replace);
             if ((!present || renew) && now >= retry_at) {
                 LaunchTicket ticket = fetch();
                 if (ticket.state == LaunchTicket::State::Ready) {
-                    track(ticket.expires_at, now);
+                    track(ticket.expires_at, now, ticket.lifetime);
                     held = true;  // even if the game takes it before the next poll
                     retry_at = 0;
+                    refused = false;
                     ++fetched;
                     last_failure.clear();
                     portal_refusal.clear();
@@ -770,7 +883,8 @@ struct TicketRefill::State {
                     say(present ? "Replaced the waiting sign-in ticket before it expired."
                                 : "A fresh sign-in ticket is ready for the next sign-in.");
                 } else {
-                    retry_at = now + policy.retry_seconds;
+                    if (!present && policy.reuse && put_back(true, now)) present = true;
+                    retry_at = now + (present ? policy.renew_retry_seconds : policy.retry_seconds);
                     if (!ticket.message.empty()) last_failure = ticket.message;
                     // A refusal stands until a ticket arrives again; an unreachable or busy portal
                     // only matters once the waiting ticket expires (above).
@@ -797,7 +911,7 @@ TicketRefill::TicketRefill(fs::path file, long long expires_at, Fetch fetch, Rep
     state_->fetch = std::move(fetch);
     state_->report = std::move(report);
     state_->policy = policy;
-    state_->clock = clock ? std::move(clock) : Clock([] { return static_cast<long long>(std::time(nullptr)); });
+    state_->clock = clock ? std::move(clock) : Clock(ticket_clock);
     std::error_code code;
     state_->held = fs::exists(fs::symlink_status(state_->file, code));  // before the game can take it
     state_->worker = std::thread([s = state_.get()] { s->run(); });
@@ -810,6 +924,10 @@ TicketRefill::~TicketRefill() {
     }
     state_->wake.notify_all();
     if (state_->worker.joinable()) state_->worker.join();
+    // A sign-in since the last look counts too: the session's ticket lives on into the next phase.
+    // Before anything removes the waiting ticket: a file removed here is not one the game took.
+    std::error_code code;
+    if (state_->held && state_->policy.taken && !fs::exists(fs::symlink_status(state_->file, code))) state_->policy.taken();
 }
 
 unsigned TicketRefill::fetches() const { return state_->fetched; }
@@ -817,8 +935,8 @@ unsigned TicketRefill::fetches() const { return state_->fetched; }
 std::unique_ptr<TicketRefill> start_ticket_refill(TransportFactory make_transport, const fs::path &link_file,
                                                   const fs::path &ticket_file, const std::string &portal,
                                                   const std::string &server, const std::string &relink, long long expires_at,
-                                                  TicketRefill::Report report) {
-    auto fetch = [make_transport, link_file, ticket_file, portal, server, relink]() {
+                                                  TicketRefill::Report report, SessionTicket *session) {
+    auto fetch = [make_transport, link_file, ticket_file, portal, server, relink, session]() {
         auto transport = make_transport ? make_transport() : nullptr;
         if (!transport) {
             LaunchTicket none;
@@ -826,11 +944,19 @@ std::unique_ptr<TicketRefill> start_ticket_refill(TransportFactory make_transpor
             none.message = "This build has no HTTPS transport for the account portal.";
             return none;
         }
-        return prepare_launch_ticket(*transport, link_file, ticket_file, portal, server, relink);
+        return prepare_launch_ticket(*transport, link_file, ticket_file, portal, server, relink, session);
     };
     RefillPolicy policy;
+    if (session) {
+        policy.renew_before_seconds = session_ticket_renew_seconds;
+        policy.renew_retry_seconds = 60;
+        policy.ticket_lifetime = session->lifetime;
+        policy.reuse = [=](bool last_resort) { return reuse_session_ticket(*session, link_file, ticket_file, portal, server, last_resort); };
+        policy.taken = [session] { ++session->taken; };
+    }
     policy.notice_file = sign_in_notice_path(ticket_file);
-    return std::unique_ptr<TicketRefill>(new TicketRefill(ticket_file, expires_at, fetch, std::move(report), policy));
+    return std::unique_ptr<TicketRefill>(new TicketRefill(ticket_file, expires_at, fetch, std::move(report), policy,
+                                                          session ? session->clock : TicketRefill::Clock()));
 }
 
 // ---- A link without the device-code page ----

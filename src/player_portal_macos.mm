@@ -225,23 +225,26 @@ NSString *MAGPortalLaunchTicket(NSString *settingsPath, NSString *ownedFolder, N
     if (!server.length || [settings[@"ticket_file"] length] || !ownedFolder.length) return nil;
     const std::string portal = mag::portal::portal_for(server.UTF8String, [settings[@"portal_url"] UTF8String] ?: "");
     if (portal.empty()) return nil;
+    // Reused for every sign-in of this phase, in memory only. The launcher and the engine are separate
+    // processes here, and each asks for its own.
+    static mag::portal::SessionTicket session;
+    static std::unique_ptr<mag::portal::TicketRefill> refill;
+    refill.reset();
     auto transport = mag::portal::make_platform_transport();
     const std::filesystem::path ticket = std::filesystem::path(ownedFolder.fileSystemRepresentation) / "portal-ticket.bin";
-    auto result = mag::portal::prepare_launch_ticket(*transport, mag::portal::link_path(settingsPath.fileSystemRepresentation), ticket, portal,
-                                                     server.UTF8String,
+    auto result = mag::portal::prepare_phase_ticket(session, *transport, mag::portal::link_path(settingsPath.fileSystemRepresentation), ticket, portal,
+                                                    server.UTF8String,
                                                      "Link it again in MAG Settings (MAG > Settings…, Account).");
     using State = mag::portal::LaunchTicket::State;
     if (!result.message.empty()) *message = string(result.message);
     *failed = result.state == State::Failed;
-    static std::unique_ptr<mag::portal::TicketRefill> refill;
-    refill.reset();
     if (result.state != State::Ready) return nil;
-    // Each later sign-in of this phase (a reconnect, a return to the lobby) takes a fresh ticket
-    // from the file (PS3RECOMP_NP_TICKET_REFILL), which this refill keeps filled.
+    // Each later sign-in of this phase (a reconnect, a return to the lobby) takes the ticket
+    // from the file (PS3RECOMP_NP_TICKET_REFILL), which this refill fills again.
     refill = mag::portal::start_ticket_refill(mag::portal::make_platform_transport, mag::portal::link_path(settingsPath.fileSystemRepresentation),
                                               ticket, portal, server.UTF8String,
                                               "Link it again in MAG Settings (MAG > Settings…, Account).", result.expires_at,
-                                              [](const std::string &line) { std::fprintf(stderr, "[mag account] %s\n", line.c_str()); });
+                                              [](const std::string &line) { std::fprintf(stderr, "[mag account] %s\n", line.c_str()); }, &session);
     *playerName = string(result.player_name);
     return [NSString stringWithUTF8String:result.file.c_str()];
 }

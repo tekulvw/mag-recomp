@@ -918,12 +918,202 @@ static void sign_in_attempts(const fs::path &scratch) {
     CHECK(read(owned / "sign-in-notice.txt") == "stopped note\n");
 }
 
+// Tickets as the portal issues them, for one MAG session with a clock the test moves. Tickets are told
+// apart by a serial number in their nonce; their bytes are never printed.
+struct FakePortal {
+    std::atomic<int> issued{0}, status{200};
+    std::atomic<long long> lifetime{43200};
+    std::string audience = "play.magtest.online";
+};
+struct PortalTransport : Transport {
+    explicit PortalTransport(FakePortal &p) : fake(p) {}
+    FakePortal &fake;
+    Response post(const std::string &, const std::string &body, const Headers &) override {
+        switch (fake.status.load()) {
+        case 0: return {0, "", "no network"};
+        case 401: return {401, "{\"error\":\"invalid_token\"}", ""};
+        case 403: return {403, "{\"error\":\"banned\",\"reason\":\"griefing\"}", ""};
+        }
+        const std::string audience = body.find("other.example.org") != std::string::npos ? "other.example.org" : fake.audience;
+        std::string bytes = make_ticket(audience, "Rook_7");
+        const long long issued_at = 1700000000, expires_at = issued_at + fake.lifetime;  // the portal's clock is its own
+        for (int i = 0; i < 8; i++) { bytes[6 + i] = char(issued_at >> (56 - 8 * i)); bytes[14 + i] = char(expires_at >> (56 - 8 * i)); }
+        bytes[26] = char(++fake.issued);
+        return {200, ticket_reply(bytes, "Rook_7", audience), ""};
+    }
+};
+static int serial(const std::string &bytes) { return bytes.size() > 26 ? static_cast<unsigned char>(bytes[26]) : 0; }
+
+static void ticket_times() {
+    std::string bytes = make_ticket("play.magtest.online", "Rook_7");
+    CHECK(ticket_lifetime(bytes) == 100);
+    bytes[12] = 1; CHECK(ticket_lifetime(bytes) == 0);           // over before it began
+    bytes[12] = 0; bytes[16] = 1; CHECK(ticket_lifetime(bytes) == 43200);  // never more than the format allows
+    CHECK(ticket_lifetime("MAGT") == 0);
+    const long long a = ticket_clock(); std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+    CHECK(ticket_clock() > a && ticket_clock() - a < 60);
+}
+
+static void reuse(const fs::path &scratch) {
+    const fs::path folder = scratch / "reuse", file = folder / "portal-ticket.bin", link_file = link_path(folder / "settings.json");
+    const fs::path notice = sign_in_notice_path(file);
+    std::string error;
+    CHECK(save_link(link_file, {portal, token, "Rook_7"}, error));
+    FakePortal fake;
+    std::atomic<long long> now{5000};
+    SessionTicket session; session.clock = [&] { return now.load(); };
+    std::unique_ptr<TicketRefill> running;
+    std::string log; std::mutex log_lock;
+    const auto phase = [&](const std::string &to = server) {
+        running.reset();
+        PortalTransport transport(fake);
+        const LaunchTicket ticket = prepare_phase_ticket(session, transport, link_file, file, portal, to, "Link it again.");
+        if (ticket.state == LaunchTicket::State::Ready)
+            running = start_ticket_refill([&] { return std::make_unique<PortalTransport>(fake); }, link_file, file, portal, to, "Link it again.",
+                                          ticket.expires_at, [&](const std::string &line) { std::lock_guard<std::mutex> hold(log_lock); log += line + "\n"; }, &session);
+        return ticket;
+    };
+    // The refill looks at the file ten times a second: long enough for it to have acted, or not.
+    const auto settle = [] { std::this_thread::sleep_for(std::chrono::milliseconds(350)); };
+    // A sign-in: which ticket the game got. Returns once the refill has put the next one there.
+    const auto sign_in = [&] { std::string got; CHECK(take_within(file, got, kWait)); CHECK(present_within(file, kWait)); return serial(got); };
+    const auto failed = [&](mag::FailedSignIn kind) {
+        std::error_code code;
+        mag::mark_refused_sign_in(file, "UI_Error", "", kind);
+        for (int waited = 0; fs::exists(mag::refused_sign_in_marker(file), code) && waited < kWait; waited += 5)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        settle();
+    };
+    const auto start_over = [&] { running.reset(); session.clear(); fake.issued = 0; fake.status = 200; fake.lifetime = 43200; std::error_code c; fs::remove(notice, c); };
+    using Kind = mag::FailedSignIn;
+
+    {   // launcher to engine: one ticket, eight sign-ins, counted across the phases
+        CHECK(phase().state == LaunchTicket::State::Ready);
+        CHECK(sign_in() == 1 && sign_in() == 1);
+        std::string got; CHECK(take_within(file, got, kWait) && serial(got) == 1);  // the launcher's last act: counted at the end
+        const LaunchTicket engine = phase();
+        CHECK(engine.state == LaunchTicket::State::Ready && engine.player_name == "Rook_7" && fake.issued == 1);
+#ifndef _WIN32
+        struct stat st{}; CHECK(stat(file.c_str(), &st) == 0 && (st.st_mode & 0777) == 0600);
+#endif
+        for (int i = 0; i < 5; i++) CHECK(sign_in() == 1);
+        CHECK(sign_in() == 2 && fake.issued == 2);  // the ninth
+        CHECK(session.taken == 1);
+        for (int i = 0; i < 12; i++) phase();       // a phase that ends with its ticket untouched uses nothing
+        CHECK(session.taken == 1 && sign_in() == 2 && fake.issued == 2);
+    }
+    {   // less than 30 minutes left: replaced while it waits; and in a phase start
+        start_over(); phase(); CHECK(sign_in() == 1);
+        now += 43200 - 1801; settle(); CHECK(fake.issued == 1 && sign_in() == 1);
+        now += 2; settle(); CHECK(fake.issued == 2 && sign_in() == 2);
+        running.reset(); now += 43200 - 1799; phase(); CHECK(fake.issued == 3 && sign_in() == 3);
+        fake.lifetime = 600; start_over(); fake.lifetime = 600; phase();  // a portal with short tickets: at half
+        now += 299; settle(); CHECK(fake.issued == 1); now += 2; settle(); CHECK(fake.issued == 2);
+    }
+    {   // sleep, for longer than the ticket lives and with no network after it: never the expired one
+        start_over(); phase(); CHECK(sign_in() == 1);
+        fake.status = 0; now += 43201; settle();
+        std::error_code code; CHECK(!fs::exists(file, code));
+        CHECK(read(notice).find("Your MAG sign-in expired") == 0);
+        fake.status = 200; now += 5; CHECK(sign_in() == 2); CHECK(!fs::exists(notice, code));
+    }
+    {   // another account, another server, unlinked: never the old ticket
+        start_over(); phase(); CHECK(sign_in() == 1);
+        std::string other = token; other.back() = 'X';
+        CHECK(save_link(link_file, {portal, other, "Rook_7"}, error));  // linked again in MAG Settings while playing
+        std::string got; CHECK(take_within(file, got, kWait));           // the one that already waited
+        CHECK(present_within(file, kWait) && sign_in() == 2);
+        phase("other.example.org"); CHECK(fake.issued == 3 && session.audience == "other.example.org");
+        phase(); CHECK(fake.issued == 4 && session.audience == "play.magtest.online");
+        std::error_code code; running.reset(); fs::remove(link_file, code);
+        CHECK(phase().state == LaunchTicket::State::NotLinked && fake.issued == 4);
+        CHECK(save_link(link_file, {portal, token, "Rook_7"}, error));
+    }
+    {   // one refusal: a new ticket at once
+        start_over(); phase(); CHECK(sign_in() == 1);
+        failed(Kind::Refused); CHECK(fake.issued == 2 && sign_in() == 2);
+        CHECK(read(notice) == "Your MAG sign-in was refused by the game server. Restart MAG to sign in again.\n");
+        now += 121; settle(); failed(Kind::Refused); CHECK(fake.issued == 3);  // that one worked: a first refusal again
+        CHECK(sign_in() == 3);  // the game shows its menu after a refusal: worked too, without any wait
+        { std::ofstream(mag::completed_sign_in_marker(file)) << "UI_MainMenu\n"; }
+        CHECK(gone_within(notice, kWait)); settle();
+        CHECK(sign_in() == 3); failed(Kind::Refused); CHECK(fake.issued == 4);
+        // The launcher's own retry: the refused ticket is gone before it can take it again, and no note.
+        start_over(); phase(); CHECK(sign_in() == 1);
+        mag::report_refused_try(file, kWait);
+        std::string got; CHECK(take_within(file, got, kWait) && serial(got) == 2);
+        std::error_code code; CHECK(!fs::exists(notice, code));
+        fake.status = 0; start_over(); phase(); CHECK(sign_in() == 1); fake.status = 0;  // with the portal down: the old one again
+        mag::report_refused_try(file, kWait); CHECK(sign_in() == 1);
+    }
+    {   // refused again and again: each new ticket waits longer, the game never does
+        start_over(); phase(); CHECK(sign_in() == 1);
+        failed(Kind::Refused); CHECK(fake.issued == 2);
+        int have = 2;
+        for (long long wait : {60, 120, 300, 600, 600}) {
+            for (int i = 0; i < 3; i++) { CHECK(sign_in() == have); failed(Kind::Refused); }  // more refusals add nothing
+            now += wait - 1; settle(); CHECK(fake.issued == have);
+            now += 1; settle(); CHECK(fake.issued == ++have);
+        }
+        for (int i = 0; i < 12; i++) { CHECK(sign_in() == have); if (!i) failed(Kind::Refused); }  // past eight: still no new one
+        // The launcher giving up asks the portal at once, whatever the wait: its answer is the note.
+        fake.status = 403;
+        mag::leave_sign_in_stopped_notice(folder, file, "stopped", true, kWait); running.reset();
+        CHECK(read(notice).find("griefing") != std::string::npos && session.bytes.empty());
+    }
+    {   // the server restarts and answers nothing: no refusal, nothing fetched, nothing to wait for later
+        start_over(); phase(); CHECK(sign_in() == 1);
+        for (int i = 0; i < 5; i++) { failed(Kind::Unanswered); CHECK(sign_in() == 1); now += 20; }
+        CHECK(fake.issued == 1);
+        failed(Kind::Refused); CHECK(fake.issued == 2);  // the first refusal still counts as the first
+        CHECK(sign_in() == 2); failed(Kind::Unanswered); CHECK(fake.issued == 2 && sign_in() == 2);
+    }
+    {   // the portal is down: a ticket that still works is used on, also past eight sign-ins
+        start_over(); phase(); fake.status = 0;
+        for (int i = 0; i < 10; i++) CHECK(sign_in() == 1);
+        CHECK(phase().state == LaunchTicket::State::Ready && sign_in() == 1);
+        fake.status = 200; now += 61; settle(); CHECK(sign_in() == 1 && sign_in() == 2);
+    }
+    {   // unlinked on the website: found at the next fetch, with today's text, and the ticket is forgotten
+        start_over(); phase(); fake.status = 401; CHECK(sign_in() == 1);
+        failed(Kind::Refused); running.reset();
+        CHECK(read(notice).find("Link your account again in MAG Settings") != std::string::npos && session.bytes.empty());
+    }
+    CHECK(log.find("MAGT") == std::string::npos && log.find(std::string(16, 'n')) == std::string::npos && log.find(token) == std::string::npos);
+}
+
+// The engine's own evidence: an error screen with nothing received since the ticket was taken.
+static void unanswered(const fs::path &scratch) {
+    const fs::path file = scratch / "unanswered" / "portal-ticket.bin";
+    std::string error; std::error_code code;
+    using mag::ErrorScreen;
+    const auto taken = [&](const char *value) {
+        CHECK(write_private_file(mag::sign_in_taken_stamp(file), value, error)); fs::remove(file, code);
+    };
+    taken("one");
+    mag::SignInProgress game(file);
+    CHECK(game.screen_started("UI_Splash", 60, {true, 1, 500}) == ErrorScreen::None);
+    taken("two");
+    CHECK(game.screen_started("UI_Character_Master", 60, {true, 2, 500}) == ErrorScreen::None);
+    CHECK(game.screen_started("UI_Error", 60, {true, 3, 500}) == ErrorScreen::SignInUnanswered);
+    CHECK(mag::failed_sign_in_kind(file) == mag::FailedSignIn::Unanswered);
+    taken("three");  // the server is back: it answers, and refuses
+    CHECK(game.screen_started("UI_Splash", 60, {true, 4, 900}) == ErrorScreen::None);
+    CHECK(game.screen_started("UI_Error", 60, {true, 4, 900}) == ErrorScreen::SignInRefused);
+    CHECK(mag::failed_sign_in_kind(file) == mag::FailedSignIn::Refused);
+    taken("four");   // no counters: as before
+    CHECK(game.screen_started("UI_Error") == ErrorScreen::SignInRefused);
+    mag::mark_refused_sign_in(file, "x", "note", mag::FailedSignIn::Stopped);
+    CHECK(mag::failed_sign_in_kind(file) == mag::FailedSignIn::Stopped && mag::refused_sign_in_note(file) == "note");
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
     ticket_required_servers();
     sign_in_attempts(argv[1]);
     urls();
     json();
+    ticket_times();
     base64_decoding();
     linking();
     tickets();
@@ -931,6 +1121,8 @@ int main(int argc, char **argv) {
     token_import(argv[1]);
     handwritten_link(argv[1]);
     refill(argv[1]);
+    reuse(argv[1]);
+    unanswered(argv[1]);
     if (failures) { std::fprintf(stderr, "%d portal checks failed\n", failures); return 1; }
     std::puts("portal link and ticket checks passed");
     return 0;
