@@ -24,14 +24,19 @@ static void setting(const char* name, const char* value) {
 }
 
 static std::string calls;
-static u32 next_id, source, target, shown, width, height, constants, result;
+static u32 next_id, source, target, shown, width, height, vs, ps, result;
 static bool fail_pipeline, fail_target, fail_depth, visible;
+enum class ProviderFault { none, invalid, exception };
+static ProviderFault provider_fault;
 static int queries;
+static constexpr u32 vertex_value = 42, pixel_value = 13;
 
 static bool provide(void* user, MagPictureMarker* out) {
     assert(user == &queries);
     ++queries;
     *out = {.25f, .75f, .1f, 1, {1, 1, 0, 1}};
+    if (provider_fault == ProviderFault::exception) throw 1;
+    if (provider_fault == ProviderFault::invalid) out->radius = -1;
     return visible;
 }
 
@@ -39,7 +44,7 @@ static rsx_draw_backend recording() {
     rsx_draw_backend b{};
     b.user = &calls;
     b.color_target_create = [](void* u, rsx_be_format f, u32 w, u32 h, const void*, u32) {
-        assert(u == &calls && f == RSX_BE_FMT_R8G8B8A8);
+        assert(u == &calls && (f == RSX_BE_FMT_R8G8B8A8 || f == RSX_BE_FMT_R16G16B16A16F));
         calls += "create ";
         width = w;
         height = h;
@@ -69,13 +74,17 @@ static rsx_draw_backend recording() {
         calls += "untextured ";
     };
     b.bind_vs_constants = [](void*, const void* v, u32 n) {
-        assert(n == sizeof(u32));
-        constants = *static_cast<const u32*>(v);
-        calls += "constants ";
+        assert((v && n == sizeof(u32)) || (!v && !n));
+        vs = v ? *static_cast<const u32*>(v) : 0;
+        calls += v ? "vs " : "no-vs ";
     };
-    b.bind_ps_constants = b.bind_vs_constants;
+    b.bind_ps_constants = [](void*, const void* v, u32 n) {
+        assert((v && n == sizeof(u32)) || (!v && !n));
+        ps = v ? *static_cast<const u32*>(v) : 0;
+        calls += v ? "ps " : "no-ps ";
+    };
     b.bind_vs_constant_rows = [](void*, const void*, u32, const u32*) { assert(false); };
-    b.rebind_vs_constants = [](void*) { calls += "rebind "; return 1; };
+    b.rebind_vs_constants = [](void*) { calls += "rebind "; return vs ? 1 : 0; };
     b.set_viewport = [](void*, float x, float y, float w, float h) {
         assert(!x && !y && w == width && h == height);
         calls += "viewport ";
@@ -87,10 +96,10 @@ static rsx_draw_backend recording() {
     b.draw = [](void*, rsx_topology t, const void* data, u32 n, u32 stride, const u32* idx, u32 count) {
         assert(t == RSX_TOPOLOGY_TRIANGLES && n == 3 && !idx && !count);
         if (stride == sizeof(u32)) {
-            result = constants + *static_cast<const u32*>(data);
+            result = vs + ps + *static_cast<const u32*>(data);
             return;
         }
-        assert(stride == 48);
+        assert(stride == 48 && !vs && !ps);
         float v[12];
         std::memcpy(v, data, sizeof v);
         assert(v[2] == .25f * width && v[3] == .75f * height && v[4] == .1f * height && v[5] == 1);
@@ -123,7 +132,11 @@ static void flip(const std::string& expected) {
 
 static u32 draw_using_previous_constants() {
     const u32 vertices[] = {7, 8, 9};
-    assert(engine->rebind_vs_constants(engine->user));
+    // As in the engine, unchanged vertex data can still need a new upload.
+    calls.clear();
+    if (!engine->rebind_vs_constants(engine->user))
+        engine->bind_vs_constants(engine->user, &vertex_value, sizeof vertex_value);
+    engine->bind_ps_constants(engine->user, &pixel_value, sizeof pixel_value);
     result = 0;
     engine->draw(engine->user, RSX_TOPOLOGY_TRIANGLES, vertices, 3, sizeof(u32), nullptr, 0);
     return result;
@@ -160,17 +173,17 @@ int main() {
     flip("present ");
     assert(queries == 1 && shown == source);
     visible = true;
-    const u32 value = 42;
-    engine->bind_vs_constants(engine->user, &value, sizeof value);
+    engine->bind_vs_constants(engine->user, &vertex_value, sizeof vertex_value);
     const u32 reference = draw_using_previous_constants();
-    assert(reference == 49);
-    const std::string draw = "bind pipe texture untextured viewport scissor draw present ";
+    assert(reference == 62 && calls == "rebind ps ");
+    const std::string draw = "bind pipe texture untextured viewport scissor no-vs no-ps draw present ";
     flip("create depth " + draw);
     const u32 first = target;
     assert(shown == first && first != source && width == 160 * scale && height == 80 * scale);
     flip(draw);
-    assert(queries == 3 && shown == first && constants == value);
-    assert(draw_using_previous_constants() == reference);
+    assert(queries == 3 && shown == first && !vs && !ps);
+    assert(draw_using_previous_constants() == reference && calls == "rebind vs ps ");
+    assert(draw_using_previous_constants() == reference && calls == "rebind ps ");
     engine->color_target_release(engine->user, source);
     source = picture(320, 180);
     flip("release depth-free create depth " + draw);
@@ -185,13 +198,12 @@ int main() {
     setting("MAG_GUN_AIM_MARKER", "1");
     setting("MAG_PLAYER_RENDER_SCALE", "100");
     mag_picture_marker_set_provider(provide, &queries);
-    for (int fault = 0; fault < 4; ++fault) {
+    for (int fault = 0; fault < 3; ++fault) {
         fixture_register(&sdk);
         source = picture(320, 180);
         fail_pipeline = fault == 0;
         fail_target = fault == 1;
-        fail_depth = fault == 3;
-        if (fault == 2) engine->color_target_release(engine->user, source);
+        fail_depth = fault == 2;
         flip(fail_depth ? "pipeline create depth release present " : fail_target ? "pipeline create present " : "pipeline present ");
         assert(shown == source && !mag_picture_marker_available());
         fail_pipeline = fail_target = fail_depth = false;
@@ -199,24 +211,39 @@ int main() {
         assert(shown == source && !mag_picture_marker_available());
         engine->shutdown(engine->user);
     }
-    for (bool throws : {false, true}) {
-        fixture_register(&sdk);
-        source = picture(320, 180);
-        mag_picture_marker_set_provider([](void* user, MagPictureMarker* out) {
-            if (*static_cast<bool*>(user)) throw 1;
-            out->radius = -1;
-            return true;
-        }, &throws);
-        flip("pipeline present ");
-        assert(shown == source && !mag_picture_marker_available());
+    // One bad flip must not poison the registration or discard a good target.
+    fixture_register(&sdk);
+    source = picture(320, 180);
+    const u32 good = source;
+    flip("pipeline create depth " + draw);
+    const u32 saved_target = target;
+    const auto recover = [&] {
         flip("present ");
-        mag_picture_marker_set_provider(nullptr, nullptr);
-        engine->shutdown(engine->user);
+        assert(shown == source && mag_picture_marker_available());
+        source = good;
+        provider_fault = ProviderFault::none;
+        flip(draw);
+        assert(shown == saved_target && mag_picture_marker_available());
+    };
+    source = picture(320, 180);
+    engine->color_target_release(engine->user, source);
+    recover();
+    source = engine->color_target_create(engine->user, RSX_BE_FMT_R16G16B16A16F, 320, 180, nullptr, 0);
+    recover();
+    provider_fault = ProviderFault::invalid;
+    recover();
+    provider_fault = ProviderFault::exception;
+    recover();
+    mag_picture_marker_set_provider(nullptr, nullptr);
+    engine->shutdown(engine->user);
+    for (int fault = 0; fault < 3; ++fault) {
+        auto incomplete = sdk;
+        if (fault == 0) incomplete.draw = nullptr;
+        if (fault == 1) incomplete.bind_vs_constants = nullptr;
+        if (fault == 2) incomplete.bind_ps_constants = nullptr;
+        fixture_register(&incomplete);
+        assert(engine == &incomplete && !mag_picture_marker_available());
     }
-    auto incomplete = sdk;
-    incomplete.draw = nullptr;
-    fixture_register(&incomplete);
-    assert(engine == &incomplete && !mag_picture_marker_available());
     fixture_register(nullptr);
     assert(!engine && !mag_picture_marker_available());
 }

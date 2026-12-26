@@ -28,7 +28,7 @@ struct MarkerBackend {
     rsx_draw_backend sdk, wrapped;
     std::unordered_map<u32, Surface> surfaces;
     u32 pipeline, target, depth, width, height;
-    bool failed;
+    bool failed, warned_skip;
 };
 MarkerBackend marker{};
 
@@ -37,6 +37,13 @@ void decline(const char* reason) {
     if (!marker.failed)
         std::fprintf(stderr, "[MAG picture marker] not available: %s\n", reason);
     marker.failed = true;
+}
+
+u32 skip(u32 surface, const char* reason) {
+    if (!marker.warned_skip)
+        std::fprintf(stderr, "[MAG picture marker] skipping picture: %s\n", reason);
+    marker.warned_skip = true;
+    return surface;
 }
 
 u32 create(void* user, rsx_be_format format, u32 w, u32 h, const void* seed, u32 pitch) {
@@ -56,8 +63,7 @@ void release(void* user, u32 handle) {
     marker.sdk.color_target_release(user, handle);
 }
 
-// The engine may reuse its last vertex constant upload after a flip. Carry
-// everything in the triangle, including the marker's physical pixel coordinates.
+// All marker data, including physical pixel coordinates, travels in the triangle.
 struct Vertex {
     float x, y, cx, cy;
     float radius, style, width, outline;
@@ -130,7 +136,8 @@ void release_targets(void* user) {
 }
 
 u32 composite(void* user, u32 surface) {
-    // Warm up on the first flip, even when no provider is installed yet.
+    // Request the SDK handle on the first flip. Vulkan translates shaders
+    // here but creates the driver pipeline on the first visible draw.
     if (!marker.pipeline) {
         marker.pipeline = make_pipeline(user);
         if (!marker.pipeline) {
@@ -146,18 +153,13 @@ u32 composite(void* user, u32 surface) {
         if (!provider || !provider(provider_user, &m)) return surface;
     } catch (...) {
         // Do not unwind through the SDK's C callback on a bad provider.
-        decline("provider failed");
-        return surface;
+        return skip(surface, "provider failed");
     }
-    if (!valid(m)) {
-        decline("invalid marker");
-        return surface;
-    }
+    if (!valid(m)) return skip(surface, "invalid marker");
     const auto it = marker.surfaces.find(surface);
     if (it == marker.surfaces.end() || it->second.format != RSX_BE_FMT_R8G8B8A8 ||
         !it->second.width || !it->second.height) {
-        decline("unknown or unsupported picture");
-        return surface;
+        return skip(surface, "unknown or unsupported picture");
     }
     const auto [format, w, h] = it->second;
     const auto& sdk = marker.sdk;
@@ -192,6 +194,11 @@ u32 composite(void* user, u32 surface) {
     sdk.bind_vertex_textures(user, nullptr, nullptr, 0);
     sdk.set_viewport(user, 0, 0, float(w), float(h));
     sdk.set_scissor(user, 0, 0, w, h);
+    // A flush can leave offsets into the previous Metal staging buffer.
+    // Empty binds also make rebind_vs_constants return false on both SDKs,
+    // so the next engine draw uploads its own constants again.
+    sdk.bind_vs_constants(user, nullptr, 0);
+    sdk.bind_ps_constants(user, nullptr, 0);
     sdk.draw(user, RSX_TOPOLOGY_TRIANGLES, triangle, 3, sizeof(Vertex), nullptr, 0);
     return marker.target;
 }
@@ -237,6 +244,7 @@ const rsx_draw_backend* mag_picture_marker_backend(const rsx_draw_backend* backe
         !backend->depth_target_create || !backend->depth_target_release ||
         !backend->pipeline_create || !backend->pipeline_release || !backend->bind_targets ||
         !backend->bind_pipeline || !backend->bind_textures || !backend->bind_vertex_textures ||
+        !backend->bind_vs_constants || !backend->bind_ps_constants ||
         !backend->set_viewport || !backend->set_scissor || !backend->draw) {
         decline("incomplete backend");
         return backend;

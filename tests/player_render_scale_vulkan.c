@@ -166,9 +166,12 @@ int main(int argc, char** argv)
         assert(!!s_vpt.pt == rsx_present_thread_requested());
         const char* batch = getenv("PS3RECOMP_VK_BATCHED_ENGINE");
         const char* merge = getenv("PS3RECOMP_VK_MERGE_PASSES");
+        const char* reuse = getenv("PS3RECOMP_VK_DESCRIPTOR_REUSE");
+        assert(!!s_bat.desc_reuse == (reuse && !strcmp(reuse, "1")));
         assert(!!s_bat_on == (batch && !strcmp(batch, "1")));
         assert(!!s_bat.merge == (merge && !strcmp(merge, "1")));
-        test_picture_marker(&s_vk_engine_backend, percent, marker_display);
+        test_picture_marker(&s_vk_engine_backend, percent, marker_display, false);
+        if (s_bat.desc_reuse) assert(s_bat.sets_reused);
         if (s_bat.merge) assert(s_bat.merged_draws);
         assert(!atomic_load(&s_vk_eng_failed));
         rsx_vulkan_backend_shutdown();
@@ -217,7 +220,7 @@ int main(int argc, char** argv)
     /* The present: the enlarged target reaches the display image as it is. */
     b->present(b->user, color);
     u8 shown[12 * 12 * 4];
-    display_rgba(shown);
+    marker_display(shown);
     CHECK(!memcmp(shown, pixels, (size_t)extent * extent * 4u), "the present carries every physical pixel to the display image");
 
     /* Fragment window positions stay in guest units at each added sample. */

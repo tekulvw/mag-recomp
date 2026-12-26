@@ -48,7 +48,8 @@ file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/binary-$<CONFIG>.txt" CONTENT "$<TAR
                 binary = (build / 'binary-Debug.txt').read_text()
                 result = subprocess.run([binary], capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stderr.count('not available'), 8, result.stderr)
+                self.assertEqual(result.stderr.count('not available'), 7, result.stderr)
+                self.assertEqual(result.stderr.count('skipping picture'), 1, result.stderr)
 
 
 @unittest.skipUnless(platform.system() == 'Darwin' and os.getenv('MAG_TEST_METAL_SDK_DIR')
@@ -74,12 +75,12 @@ class PictureMarkerMetalTests(unittest.TestCase):
                               '-Wl,-dead_strip', '-framework', 'Metal', '-framework', 'Cocoa',
                               '-framework', 'QuartzCore', *shlex.split(os.getenv('MAG_TEST_METAL_LINK_FLAGS', '')),
                               '-o', binary])
-            for encode, present in [('0', '0'), ('1', '0'), ('0', '1')]:
+            for encode, present, aa in [('0', '0', ''), ('1', '0', ''), ('0', '1', ''), ('0', '0', 'fxaa')]:
                 env = dict(os.environ, MTL_DEBUG_LAYER='1', PS3RECOMP_RSX_NATIVE_OWNER='0',
                            PS3RECOMP_RSX_ENCODE_THREAD=encode, PS3RECOMP_RSX_PRESENT_THREAD=present,
-                           PS3_AA='', PS3_SHARPEN='0')
+                           PS3_AA=aa, PS3_SHARPEN='0')
                 for scale in ('100', '150', '200', '300'):
-                    with self.subTest(scale=scale, encode=encode, present=present):
+                    with self.subTest(scale=scale, encode=encode, present=present, aa=aa):
                         self.assertIn('0 failures', self.run_checked([binary, scale], env))
 
     def run_checked(self, command, env=None):

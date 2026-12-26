@@ -108,9 +108,10 @@ class PlayerRenderScaleVulkanTests(unittest.TestCase):
 
             # Use the same validation settings for both paths, including
             # the merged pass and asynchronous staging used on Linux.
-            for batched, merged, thread in [('0', '0', '0'), ('1', '0', '0'), ('1', '1', '1')]:
+            for batched, merged, thread, reuse in [('0', '0', '0', '0'), ('1', '0', '0', '0'),
+                                                   ('1', '1', '1', '1')]:
                 env.update(PS3RECOMP_VK_BATCHED_ENGINE=batched, PS3RECOMP_VK_MERGE_PASSES=merged,
-                           PS3RECOMP_RSX_PRESENT_THREAD=thread)
+                           PS3RECOMP_RSX_PRESENT_THREAD=thread, PS3RECOMP_VK_DESCRIPTOR_REUSE=reuse)
                 for percent in ('100', '150', '200', '300'):
                     with self.subTest(marker=percent, batched=batched, merged=merged, thread=thread):
                         result = subprocess.run([str(binary), percent, 'marker'], capture_output=True, text=True,

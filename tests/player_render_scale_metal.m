@@ -30,7 +30,7 @@ static const char* position_fragment_shader =
     "float4 main(PSInput input) : SV_Target0 {"
     "return float4(input.position.x/4.0,input.position.y/4.0,0,1); }";
 
-static int render_triangle(const rsx_draw_backend* backend, u32 color, u32 depth)
+static u32 depth_pipeline(const rsx_draw_backend* backend, const char* fragment)
 {
     rsx_vertex_layout_plan layout = {0};
     layout.mask = 1; layout.count = 1; layout.stride = 16;
@@ -38,8 +38,14 @@ static int render_triangle(const rsx_draw_backend* backend, u32 color, u32 depth
     state.color_mask = 0xffffffffu;
     state.depth_test = 1; state.depth_write = 1; state.depth_func = 0x207;
     u32 pipeline = backend->pipeline_create(backend->user, vertex_shader,
-        fragment_shader, &state, &layout, 16, RSX_BE_FMT_R8G8B8A8, 1);
+        fragment, &state, &layout, 16, RSX_BE_FMT_R8G8B8A8, 1);
     CHECK(pipeline != 0, "real translated synthetic triangle pipeline");
+    return pipeline;
+}
+
+static int render_triangle(const rsx_draw_backend* backend, u32 color, u32 depth)
+{
+    const u32 pipeline = depth_pipeline(backend, fragment_shader);
     if (!pipeline) return 0;
     const float black[4] = {0, 0, 0, 1};
     /* The sloping edge crosses subpixels hidden by a nearest-scaled 4x4. */
@@ -102,13 +108,22 @@ static void fragment_coordinates(const rsx_draw_backend* backend, u32 color,
 
 static void logical_readback(const rsx_draw_backend* backend, u32 color, u32 depth)
 {
-    const float blue[4] = {0, 0, 1, 1}, red[4] = {1, 0, 0, 1};
+    /* Both pins lack rectangle clears. As on Vulkan, draw the logical
+     * rectangle with a scissor and write colour and depth together. */
+    const u32 pipeline = depth_pipeline(backend,
+        "float4 main() : SV_Target0 { return float4(1,0,0,1); }");
+    if (!pipeline) return;
+    const float blue[4] = {0, 0, 1, 1};
+    const float fullscreen[3][4] = {{-1,-1,.25f,1}, {3,-1,.25f,1}, {-1,3,.25f,1}};
     backend->clear_color(backend->user, color, blue);
-    backend->clear_color_rect(backend->user, color, red, 1, 1, 1, 2);
     backend->clear_depth_stencil(backend->user, depth, 3, .75f, 0);
-    backend->clear_depth_stencil_rect(backend->user, depth, RSX_BE_CLEAR_DEPTH,
-                                     .25f, 0, 1, 1, 1, 2);
+    backend->bind_targets(backend->user, &color, 1, depth);
+    backend->bind_pipeline(backend->user, pipeline);
+    backend->set_viewport(backend->user, 0, 0, 4, 4);
+    backend->set_scissor(backend->user, 1, 1, 1, 2);
+    backend->draw(backend->user, RSX_TOPOLOGY_TRIANGLES, fullscreen, 3, 16, NULL, 0);
     backend->submit_and_wait(backend->user, RSX_BE_FLUSH_GUEST_REFERENCE);
+    backend->pipeline_release(backend->user, pipeline);
     /* Two active RGBA pixels and one untouched padding pixel per row. */
     u8 rows[24]; memset(rows, 0x39, sizeof rows);
     backend->readback(backend->user, color, 1, 1, 2, 2, rows, 12);

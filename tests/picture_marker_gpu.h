@@ -1,11 +1,12 @@
 // Shared by the two opt-in headless SDK fixtures.
 #pragma once
 #include "libs/video/rsx_draw_engine.h"
+#include <stdbool.h>
 enum { marker_width = 160, marker_height = 96 };
 #ifdef __cplusplus
 extern "C" {
 #endif
-const rsx_draw_backend* test_picture_marker(const rsx_draw_backend* native, u32 percent, void (*read_display)(u8*));
+const rsx_draw_backend* test_picture_marker(const rsx_draw_backend* native, u32 percent, void (*read_display)(u8*), bool fxaa);
 #ifdef __cplusplus
 }
 #else

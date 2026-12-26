@@ -43,8 +43,9 @@ int main(int argc, char** argv) {
         if (s_engine_backend.init(NULL, s_width, s_height)) return 1;
         if (!!s_pt != rsx_present_thread_requested() ||
             !!s_encq.running != !!atoi(getenv("PS3RECOMP_RSX_ENCODE_THREAD") ?: "0")) return 1;
-        const rsx_draw_backend* b = test_picture_marker(&s_engine_backend, percent, display_rgba);
-        const int failed = atomic_load(&s_eng_checked_failed);
+        const bool fxaa = !strcmp(getenv("PS3_AA") ?: "", "fxaa");
+        const rsx_draw_backend* b = test_picture_marker(&s_engine_backend, percent, display_rgba, fxaa);
+        const int failed = atomic_load(&s_eng_checked_failed) || (fxaa && !s_eng_fxaa_tex);
         b->shutdown(b->user);
         return failed;
     }
