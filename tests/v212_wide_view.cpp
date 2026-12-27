@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 
 #define CHECK(c) do { if (!(c)) { std::fprintf(stderr, "line %d: %s\n", __LINE__, #c); std::exit(1); } } while (0)
 extern void (*mag_v212_fov_hook)(double&);
@@ -22,7 +23,7 @@ uint32_t bits(float f) {
 constexpr uint32_t camera = 0x017856E0, alternate = 0x01230000;
 constexpr double ordinary = 16.0/9, wide = 64.0/27, super = 32.0/9;
 uint32_t ready = 2, screen = bits(ordinary), shadow = bits(1.1f), bound = camera;
-uint32_t effective = bits(wide), other = 0x7fc12345;
+uint32_t effective = bits(wide);
 unsigned reads, screens, refits, corrections, calls, drains, presents;
 double shown = ordinary, expected_angle = 55;
 bool reject, resize_in_setter;
@@ -33,7 +34,6 @@ uint32_t vm_read32(uint32_t address) {
     case 0x01785470: return ready;
     case 0x0168B980: return bound;
     case 0x01786104: return effective;
-    case alternate + 0xA24: return other;
     default: std::abort();
     }
 }
@@ -42,7 +42,6 @@ void vm_write32(uint32_t address, uint32_t value) {
     case 0x01786018: ++screens; screen = value; break;
     case 0x017915D8: ++refits; shadow = value; break;
     case 0x01786104: ++corrections; effective = value; break;
-    case alternate + 0xA24: ++corrections; other = value; break;
     default: std::abort();
     }
 }
@@ -93,14 +92,14 @@ void func_00465A04(ppu_context*);
 void func_00C6FE48(ppu_context*);
 void consumer_body(ppu_context* ctx) {
     if (!ctx->gpr[0]) return;
-    CHECK((bound == camera ? effective : other) == bits(ordinary));
+    CHECK(effective == bits(ordinary));
     if (ctx->gpr[0] == 3) {
         ctx->gpr[0] = 2;
         func_00462E54(ctx);
         CHECK(effective == bits(ordinary));
         bound = alternate;
         func_00465A04(ctx);
-        CHECK(other == 0x7fc12345);
+        CHECK(effective == bits(ordinary));
         // The outer exit must restore the original camera even after rebinding.
     }
 }
@@ -111,8 +110,20 @@ void consumers() {
             bound = camera;
             ctx.gpr[0] = path;
             try { fn(&ctx); CHECK(path != 4); } catch (int error) { CHECK(path == 4 && error == 7); }
-            CHECK(effective == bits(wide) && other == 0x7fc12345);
+            CHECK(effective == bits(wide));
         }
+        effective = 0x7fc12345; // Preserve even a NaN payload across an early return.
+        ctx.gpr[0] = 1;
+        fn(&ctx);
+        CHECK(effective == 0x7fc12345);
+        effective = bits(wide);
+        // An aligned, in-range camera is still foreign. Any attempt to access
+        // its aspect aborts in the VM, and the scene field must also stay idle.
+        const auto writes = corrections;
+        bound = alternate;
+        ctx.gpr[0] = 0;
+        fn(&ctx);
+        CHECK(corrections == writes);
     }
     const unsigned writes = corrections;
     ctx.gpr[0] = 0;
@@ -127,6 +138,19 @@ void consumers() {
     func_00474954(&ctx);
     ready = 2;
     CHECK(corrections == writes);
+}
+
+void foreign_entries() {
+    const auto before = reads, writes = corrections;
+    std::thread worker([] {
+        ppu_context ctx{};
+        func_00C6FE48(&ctx);
+        for (int i = 0; i < 2; ++i) func_00474954(&ctx);
+        for (int i = 0; i < 3; ++i) func_00462E54(&ctx);
+        for (int i = 0; i < 4; ++i) func_00465A04(&ctx);
+    });
+    worker.join();
+    CHECK(reads == before && corrections == writes && effective == bits(wide));
 }
 
 void angles(double ratio, const double (&horizontal)[5]) {
@@ -152,13 +176,16 @@ int main(int argc, char** argv) {
     CHECK((mag_v212_fov_hook != nullptr) == (enabled || fov));
     CHECK((MagWideScope::enter != nullptr) == enabled && mag_wide_enabled() == enabled);
     expected_angle = fov ? mag::map_vertical_fov(55, 65) : 55;
+    foreign_entries(); // No projection thread yet, so no warning.
     picture(ordinary, false, false); // no window
     CHECK(mag_wide_drawable(5120, 1440) == ordinary);
     if (!enabled) {
         picture(ordinary, false, false);
         ppu_context ctx{};
-        func_00474954(&ctx);
-        CHECK(!corrections && reads == (fov ? 2u : 0u));
+        for (auto fn : {func_00474954, func_00462E54, func_00465A04, func_00C6FE48}) fn(&ctx);
+        foreign_entries();
+        CHECK(mag_wide_drawable(3440, 1440) == ordinary);
+        CHECK(!corrections && !presents && reads == (fov ? 2u : 0u));
         return 0;
     }
     ready = 1;
@@ -184,6 +211,9 @@ int main(int argc, char** argv) {
     CHECK(mag_wide_drawable(128000, 54000) == wide);
     picture(wide, true, false);
     consumers();
+    foreign_entries();
+    CHECK(mag_wide_drawable(2560, 1080) == wide);
+    foreign_entries(); // Later polls must not repeat the warning.
 
     // Two changes while this picture is in flight. No new aspect before
     // the next final camera call. A queued old blit can then see the new one.

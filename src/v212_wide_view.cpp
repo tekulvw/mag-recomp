@@ -17,7 +17,8 @@ namespace {
 constexpr uint32_t screen = 0x01786018;
 constexpr uint32_t shadow_fit = 0x017915D8;
 constexpr uint32_t bound_camera = 0x0168B980;
-constexpr uint32_t effective_offset = 0xA24;
+constexpr uint32_t scene_camera = 0x017856E0;
+constexpr uint32_t scene_aspect = scene_camera + 0xA24;
 constexpr uint32_t renderer = 0x01785470;
 
 // Both sides of the Vulkan contract fit in 16 bits. Keep the fraction
@@ -34,7 +35,41 @@ std::atomic<uint32_t> accepted{normal};
 // logging and AppKit off the PPU thread without losing transitions or
 // making the camera wait for a stalled window pump.
 std::atomic<uint64_t> offer{0};
-thread_local bool wide_camera;
+thread_local bool projection_thread;
+std::atomic<uint32_t> projection_started{0};
+
+struct Consumer {
+    uint32_t function;
+    std::atomic<uint64_t> mismatches{0};
+};
+Consumer consumers[] = {{0x00474954}, {0x00462E54}, {0x00465A04}, {0x00C6FE48}};
+std::atomic<uint32_t> first_mismatch{0};
+
+void count_mismatch(uint32_t function) {
+    for (auto& consumer : consumers) {
+        if (consumer.function != function) continue;
+        if (consumer.mismatches.fetch_add(1, std::memory_order_relaxed) == 0) {
+            uint32_t none = 0;
+            first_mismatch.compare_exchange_strong(none, function);
+        }
+        return;
+    }
+}
+
+void report_mismatches() {
+    static bool reported = false;  // Window owner only.
+    if (reported) return;
+    const auto first = first_mismatch.load();
+    if (!first) return;
+    reported = true;
+    auto count = [](const Consumer& c) {
+        return static_cast<unsigned long long>(c.mismatches.load(std::memory_order_relaxed));
+    };
+    std::fprintf(stderr, "[mag] Wide view off projection thread, first %08X, counts"
+                 " %08X=%llu %08X=%llu %08X=%llu %08X=%llu\n", first,
+                 consumers[0].function, count(consumers[0]), consumers[1].function, count(consumers[1]),
+                 consumers[2].function, count(consumers[2]), consumers[3].function, count(consumers[3]));
+}
 
 uint32_t bits(float value) {
     uint32_t word;
@@ -42,23 +77,23 @@ uint32_t bits(float value) {
     return word;
 }
 
-uint32_t enter_consumer(uint32_t& saved) {
-    if (!wide_camera || vm_read32(renderer) != 2) return 0;
-    const uint32_t base = vm_read32(bound_camera);
-    const uint64_t field = uint64_t(base) + effective_offset;
-    if (base < 0x10000 || base % 4 || field + 4 > (uint64_t{1} << 32) ||
-        (ppu_vm_size && field + 4 > ppu_vm_size)) return 0;
-    const auto address = uint32_t(field);
-    saved = vm_read32(address);
-    vm_write32(address, bits(aspect(normal)));
-    return address;
+bool enter_consumer(uint32_t function, uint32_t& saved) {
+    if (!projection_thread) {
+        if (projection_started.load(std::memory_order_relaxed)) count_mismatch(function);
+        return false;
+    }
+    if (accepted.load(std::memory_order_relaxed) == normal || vm_read32(renderer) != 2 ||
+        vm_read32(bound_camera) != scene_camera) return false;
+    saved = vm_read32(scene_aspect);
+    vm_write32(scene_aspect, bits(aspect(normal)));
+    return true;
 }
 }  // namespace
 
-uint32_t (*MagWideScope::enter)(uint32_t&) = nullptr;
+bool (*MagWideScope::enter)(uint32_t, uint32_t&) = nullptr;
 
-void MagWideScope::restore(uint32_t address, uint32_t saved) {
-    vm_write32(address, saved);
+void MagWideScope::restore(uint32_t saved) {
+    vm_write32(scene_aspect, saved);
 }
 
 bool mag::enable_wide_view(const char* value) {
@@ -81,6 +116,7 @@ extern "C" int mag_wide_enabled() { return limit != 0; }
 
 extern "C" double mag_wide_drawable(int w, int h) {
     if (!limit) return aspect(normal);
+    report_mismatches();
     static uint32_t shown = normal;
     const uint32_t current = accepted.load();
     if (shown != current) {
@@ -101,6 +137,8 @@ extern "C" double mag_wide_drawable(int w, int h) {
 }
 
 void mag::project_wide_view() {
+    // Pin the first ready projection even if no window has attached yet.
+    if (!projection_thread && !projection_started.exchange(1)) projection_thread = true;
     const uint64_t sample = offer.load();
     const uint32_t next = uint32_t(sample);
     if (!next) return;
@@ -111,7 +149,6 @@ void mag::project_wide_view() {
 #endif
         vm_write32(screen, bits(aspect(next)));
         vm_write32(shadow_fit, bits(-1.0f));
-        wide_camera = next != normal;
         accepted.store(next);
     } else {
         vm_write32(screen, bits(aspect(last)));
