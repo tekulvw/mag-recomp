@@ -312,6 +312,13 @@ it by default on every host; set `MAG_NATIVE_EDGEGEOM=0` for the lifted path. Re
 accept it too (apply the tool to `generated/retail-v2.12/spu-original`) and take the same default.
 See [docs/native-edgegeom.md](docs/native-edgegeom.md).
 
+### Field of view
+
+To enable [Field of view](docs/field-of-view.md) on retail 2.12, regenerate the
+engine lift with `tools/lift.py` and rebuild any controls or render stages from
+that lift. The lift checks for exactly one matching camera call. Older lifts
+still build with a warning and retain the original view at every setting.
+
 ### Frame-end job free
 
 `tools/lift.py` adds a hook to the retail 2.12 engine lift that fixes a freeze in that version's own

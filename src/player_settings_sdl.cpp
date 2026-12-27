@@ -62,6 +62,7 @@ std::string ascii(const std::string& s) {
         else if (rest == "\xE2\x96\xB8") { out += '>'; i += 2; }
         else if (rest == "\xE2\x96\xBE") { out += 'v'; i += 2; }
         else if (s.compare(i, 2, "\xC3\x97") == 0) { out += 'x'; i += 1; }
+        else if (s.compare(i, 2, "\xC2\xB0") == 0) { out += '\x7F'; i += 1; }
         else if (s.compare(i, 2, "\xC2\xB7") == 0) { out += '-'; i += 1; }
         else { out += '?'; while (i + 1 < s.size() && ((unsigned char)s[i + 1] & 0xC0) == 0x80) ++i; }
     }
@@ -72,7 +73,7 @@ void text(SDL_Renderer* r, SDL_Texture* font, int x, int y, const std::string& u
     SDL_SetTextureColorMod(font, c.r, c.g, c.b);
     for (size_t i = 0; i < s.size() && i < max; ++i) {
         unsigned char ch = (unsigned char)s[i];
-        if (ch < 0x20 || ch > 0x7E) ch = '?';
+        if (ch < 0x20 || ch > 0x7F) ch = '?';
         SDL_Rect src{(ch - 0x20) * 8, 0, 8, 8}, dst{x + int(i) * Glyph, y, Glyph, Glyph};
         SDL_RenderCopy(r, font, &src, &dst);
         if (bold) { dst.x += 1; SDL_RenderCopy(r, font, &src, &dst); }
@@ -120,8 +121,10 @@ SDL_Rect question_cancel(int height) { const SDL_Rect b = question_box(height); 
 SDL_Rect question_confirm(int height) { const SDL_Rect b = question_box(height); return {b.x + b.w - 108, b.y + b.h - 34, 96, 22}; }
 // Below its box, or above it where the window ends first (a scrolled page puts boxes low).
 SDL_Rect choice_list(SDL_Rect box, int count, int height) {
-    SDL_Rect list{box.x, box.y + box.h, box.w, count * 16 + 4};
-    if (list.y + list.h > height && box.y - list.h >= 0) list.y = box.y - list.h;
+    // The 21 field-of-view choices can span the box on a short screen.
+    const int step = std::min(16, (height - 4) / count);
+    SDL_Rect list{box.x, box.y + box.h, box.w, count * step + 4};
+    if (list.y + list.h > height) list.y = box.y >= list.h ? box.y - list.h : height - list.h;
     return list;
 }
 // The page's scrollbar, in the margin right of the page: the track, where a click reaches it (the
@@ -196,6 +199,8 @@ int SettingsPanel::choice_value(const std::string& name) const {
     if (name == "choice:output") return form_.output;
     if (name == "choice:rendering") return form_.render_scale;
     if (name == "choice:aa") return form_.anti_aliasing;
+    if (name == "choice:edge_smoothing") return form_.edge_smoothing;
+    if (name == "choice:fov") return MAG_FOV_SUPPORTED ? form_.fov : 0;
     if (name == "choice:voice") return form_.voice_chat;
     if (name == "choice:voice_volume") return settings_form_voice_volume_step(form_);
     if (name == "choice:scope") return scope_;
@@ -206,17 +211,25 @@ int SettingsPanel::choice_count(const std::string& name) const {
     if (name == "choice:output") return MAG_SETTINGS_OUTPUT_SIZES;
     if (name == "choice:rendering") return MAG_SETTINGS_RENDER_SCALES;
     if (name == "choice:aa") return MAG_SETTINGS_ANTI_ALIASING_MODES;
+    if (name == "choice:edge_smoothing") return MAG_SETTINGS_EDGE_SMOOTHING_MODES;
+    if (name == "choice:fov") return MAG_SETTINGS_FOV_CHOICES;
     if (name == "choice:voice") return MAG_SETTINGS_VOICE_MODES;
     if (name == "choice:voice_volume") return MAG_SETTINGS_VOICE_VOLUMES;
     if (name == "choice:scope") return MAG_CONTROLS_SCOPES;
     return MAG_CONTROLS_MODES;
 }
-const char* SettingsPanel::choice_label(const std::string& name, int value) const {
+std::string SettingsPanel::choice_label(const std::string& name, int value) const {
     value = std::clamp(value, 0, choice_count(name) - 1);
     if (name == "choice:display") return mag_settings_display_mode_labels[value];
     if (name == "choice:output") return mag_settings_output_labels[value];
     if (name == "choice:rendering") return mag_settings_render_scale_labels[value];
     if (name == "choice:aa") return mag_settings_anti_aliasing_labels[value];
+    if (name == "choice:edge_smoothing") return mag_settings_edge_smoothing_labels[value];
+    if (name == "choice:fov") {
+        char title[32];
+        mag_settings_fov_label(title, sizeof title, value);
+        return title;
+    }
     if (name == "choice:voice") return mag_settings_voice_labels[value];
     if (name == "choice:voice_volume") return mag_settings_voice_volume_labels[value];
     if (name == "choice:scope") return mag_controls_scope_labels[value];
@@ -227,6 +240,8 @@ void SettingsPanel::set_choice(const std::string& name, int value) {
     if (name == "choice:display") form_.borderless = value == 1;
     else if (name == "choice:output") form_.output = value;
     else if (name == "choice:rendering") form_.render_scale = value;
+    else if (name == "choice:edge_smoothing") form_.edge_smoothing = value;
+    else if (name == "choice:fov") form_.fov = value;
     else if (name == "choice:voice") form_.voice_chat = value;
     else if (name == "choice:voice_volume") settings_form_set_voice_volume_step(form_, value);
     else if (name == "choice:scope") { end_capture(nullptr); scope_ = value; scroll_ = 0; refresh_rows(); }
@@ -325,7 +340,10 @@ SettingsPanel::Layout SettingsPanel::layout() const {
 #else
                {MAG_SETTINGS_RENDERING, MAG_SETTINGS_SCALE_UNSUPPORTED_HINT, "choice:rendering", Kind::Choice, "", false},
 #endif
-               {MAG_SETTINGS_ANTI_ALIASING, MAG_SETTINGS_METAL_ONLY_HINT, "choice:aa", Kind::Choice, "", false}},
+               {MAG_SETTINGS_ANTI_ALIASING, MAG_SETTINGS_METAL_ONLY_HINT, "choice:aa", Kind::Choice, "", false},
+               {MAG_SETTINGS_EDGE_SMOOTHING, MAG_SETTINGS_EDGE_SMOOTHING_HINT, "choice:edge_smoothing", Kind::Choice, "",
+                bool(MAG_EDGE_SMOOTHING_SUPPORTED)},
+               {MAG_SETTINGS_FOV, MAG_SETTINGS_FOV_HINT_SHORT, "choice:fov", Kind::Choice, "", bool(MAG_FOV_SUPPORTED)}},
               false);
         y += 6;
 #if MAG_PLAYER_RENDER_SCALE_SUPPORTED
@@ -910,7 +928,8 @@ void SettingsPanel::activate(const Item& item, uint64_t now_ms, int x) {
         else if (n == "button:restore_previous") {
             if (options_.setup && restore_ && restore_->offer().available && !download_.current().active)
                 ask(Question::Restore, std::string(MAG_UPDATE_RESTORE) + restore_->offer().version + "?",
-                    MAG_UPDATE_RESTORE_WARNING, MAG_UPDATE_RESTORE_CONFIRM);
+                    MAG_UPDATE_RESTORE_WARNING,
+                    MAG_UPDATE_RESTORE_CONFIRM);
         }
         else if (n == "button:update_skip") { download_.cancel(); if (updates_) updates_->skip_version(update_view_.offer_tag); refresh_updates(); }
         else if (n == "button:update_later") { download_.cancel(); if (updates_) updates_->later(); refresh_updates(); }
@@ -1018,7 +1037,8 @@ SettingsPanel::State SettingsPanel::handle(const SDL_Event& event, uint64_t now_
             const SDL_Rect list = choice_list(box->rect, count, l.height);
             const std::string name = open_choice_;
             open_choice_.clear();
-            if (inside(list, event.button.x, event.button.y)) set_choice(name, (event.button.y - list.y - 2) / 16);
+            const int step = (list.h - 4) / count;
+            if (inside(list, event.button.x, event.button.y)) set_choice(name, (event.button.y - list.y - 2) / step);
         }
         return state_;
     }
@@ -1211,14 +1231,19 @@ SettingsPanel::State SettingsPanel::handle(const SDL_Event& event, uint64_t now_
 
 // ---- Drawing ----
 SDL_Texture* SettingsPanel::make_font(SDL_Renderer* renderer) {
-    SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(0, 95 * 8, 8, 32, SDL_PIXELFORMAT_RGBA32);
+    SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(0, 96 * 8, 8, 32, SDL_PIXELFORMAT_RGBA32);
     if (!surface) return nullptr;
     auto* pixels = static_cast<Uint32*>(surface->pixels);
     const Uint32 on = SDL_MapRGBA(surface->format, 255, 255, 255, 255), off = SDL_MapRGBA(surface->format, 0, 0, 0, 0);
-    for (int g = 0; g < 95; ++g)
-        for (int y = 0; y < 8; ++y)
+    // Add a degree sign after the 95 printable ASCII glyphs.
+    constexpr Uint8 degree[8] = {0x0c, 0x12, 0x12, 0x0c, 0, 0, 0, 0};
+    for (int g = 0; g < 96; ++g) {
+        for (int y = 0; y < 8; ++y) {
+            const Uint8 row = g == 95 ? degree[y] : osk_font8x8[g][y];
             for (int x = 0; x < 8; ++x)
-                pixels[y * (surface->pitch / 4) + g * 8 + x] = (osk_font8x8[g][y] >> x) & 1 ? on : off;
+                pixels[y * (surface->pitch / 4) + g * 8 + x] = (row >> x) & 1 ? on : off;
+        }
+    }
     SDL_Texture* texture = SDL_CreateTextureFromSurface(renderer, surface);
     SDL_FreeSurface(surface);
     if (texture) SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
@@ -1364,9 +1389,11 @@ void SettingsPanel::draw(SDL_Renderer* r, SDL_Texture* font) const {
         const SDL_Rect list = choice_list(box->rect, count, l.height);
         fill(r, list, GroupFill);
         outline(r, list, Accent);
+        const int step = (list.h - 4) / count;
         for (int i = 0; i < count; ++i) {
-            if (i == choice_cursor_) fill(r, {list.x + 1, list.y + 2 + i * 16, list.w - 2, 16}, AccentSoft);
-            text(r, font, list.x + 6, list.y + 6 + i * 16, choice_label(open_choice_, i), Ink);
+            const int y = list.y + 2 + i * step;
+            if (i == choice_cursor_) fill(r, {list.x + 1, y, list.w - 2, step}, AccentSoft);
+            text(r, font, list.x + 6, y + (step - Glyph) / 2, choice_label(open_choice_, i), Ink);
         }
     }
     if (question_ != Question::None) {

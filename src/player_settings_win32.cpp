@@ -58,7 +58,7 @@ void (*settings_window_work_area)(void* window, long area[4]) = nullptr;
 namespace {
 enum : int {
     IdGeneral = 100, IdControls, IdServer, IdName, IdAccount, IdAdvanced, IdTcp, IdUdp,
-    IdDisplay, IdOutput, IdRendering, IdAntiAliasing, IdSendReports, IdReportNow, IdReportComment, IdReportCounter,
+    IdDisplay, IdOutput, IdRendering, IdAntiAliasing, IdEdgeSmoothing, IdFov, IdSendReports, IdReportNow, IdReportComment, IdReportCounter,
     IdKeyboardMouse = 200, IdController, IdMode, IdScope, IdSensitivity, IdInvert, IdReset, IdRows, IdHint,
     IdError = 300, IdRevert, IdKeep, IdCancel, IdApply, IdPlay, IdStatus, IdAccountStatus, IdReportStatus,
     IdPage = 320,  // the scrolling page: every control of General, Controls and Debug
@@ -219,7 +219,7 @@ struct Window {
     HWND segment[3]{}, heading_connection = nullptr, heading_graphics = nullptr, server = nullptr, name = nullptr;
     HWND account_button = nullptr, account_status = nullptr, advanced_link = nullptr;
     HWND tcp = nullptr, udp = nullptr, tcp_label = nullptr, udp_label = nullptr, connection_note = nullptr, graphics_note = nullptr;
-    HWND display = nullptr, output = nullptr, rendering = nullptr, anti_aliasing = nullptr;
+    HWND display = nullptr, output = nullptr, rendering = nullptr, anti_aliasing = nullptr, edge_smoothing = nullptr, fov = nullptr;
     HWND heading_voice = nullptr, voice_chat = nullptr, voice_volume = nullptr, voice_note = nullptr;
     HWND heading_reports = nullptr, send_reports = nullptr, report_button = nullptr, report_status = nullptr;
     std::string report_requested;  // after Send report: requested, or why it failed
@@ -373,10 +373,10 @@ void set_hint(const std::string& text) {
 // The General fields, to and from the form. A control that is gone reads as empty, unchecked or no
 // choice, which must never reach the settings file: false then, with the form as it was.
 bool read_general() {
-    for (HWND h : {s->server, s->name, s->tcp, s->udp, s->display, s->output, s->rendering, s->anti_aliasing, s->send_reports,
-                   s->check_updates, s->voice_chat, s->voice_volume})
+    for (HWND h : {s->server, s->name, s->tcp, s->udp, s->display, s->output, s->rendering, s->anti_aliasing, s->edge_smoothing, s->fov,
+                   s->send_reports, s->check_updates, s->voice_chat, s->voice_volume})
         if (!IsChild(s->page, h)) return false;
-    for (HWND h : {s->display, s->output, s->rendering, s->anti_aliasing, s->voice_chat, s->voice_volume})
+    for (HWND h : {s->display, s->output, s->rendering, s->anti_aliasing, s->edge_smoothing, s->fov, s->voice_chat, s->voice_volume})
         if (SendMessageW(h, CB_GETCURSEL, 0, 0) < 0) return false;
     SettingsForm& f = *s->form;
     f.server = narrow(text_of(s->server));
@@ -387,6 +387,8 @@ bool read_general() {
     f.output = int(SendMessageW(s->output, CB_GETCURSEL, 0, 0));
     f.render_scale = int(SendMessageW(s->rendering, CB_GETCURSEL, 0, 0));
     f.anti_aliasing = int(SendMessageW(s->anti_aliasing, CB_GETCURSEL, 0, 0));
+    f.edge_smoothing = int(SendMessageW(s->edge_smoothing, CB_GETCURSEL, 0, 0));
+    if (MAG_FOV_SUPPORTED) f.fov = int(SendMessageW(s->fov, CB_GETCURSEL, 0, 0));
     f.send_reports = SendMessageW(s->send_reports, BM_GETCHECK, 0, 0) == BST_CHECKED;
     f.check_updates = SendMessageW(s->check_updates, BM_GETCHECK, 0, 0) == BST_CHECKED;
     f.voice_chat = int(SendMessageW(s->voice_chat, CB_GETCURSEL, 0, 0));
@@ -407,6 +409,8 @@ void fill_general() {
     SendMessageW(s->output, CB_SETCURSEL, f.output, 0);
     SendMessageW(s->rendering, CB_SETCURSEL, f.render_scale, 0);
     SendMessageW(s->anti_aliasing, CB_SETCURSEL, f.anti_aliasing, 0);
+    SendMessageW(s->edge_smoothing, CB_SETCURSEL, f.edge_smoothing, 0);
+    SendMessageW(s->fov, CB_SETCURSEL, MAG_FOV_SUPPORTED ? f.fov : 0, 0);
     SendMessageW(s->send_reports, BM_SETCHECK, f.send_reports ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(s->check_updates, BM_SETCHECK, f.check_updates ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(s->voice_chat, CB_SETCURSEL, f.voice_chat, 0);
@@ -511,7 +515,7 @@ void layout_group(int& y, const std::vector<Row>& list, bool advanced_part) {
         place(row.title, inner, y + (height - text) / 2, labels, title);
         if (row.hint) place(row.hint, inner, y + (height - text) / 2 + title + 2, labels, hint);
         const int id = GetDlgCtrlID(row.control);
-        const bool list_box = (id >= IdDisplay && id <= IdAntiAliasing) || id == IdVoiceChat || id == IdVoiceVolume;
+        const bool list_box = (id >= IdDisplay && id <= IdFov) || id == IdVoiceChat || id == IdVoiceVolume;
         place(row.control, inner + inner_width - MAG_SETTINGS_CONTROL_WIDTH, y + (height - 24) / 2, MAG_SETTINGS_CONTROL_WIDTH,
               list_box ? 200 : 24);
         y += height;
@@ -1205,6 +1209,8 @@ void set_editing_enabled(bool enabled) {
     for (HWND h : {s->segment[0], s->segment[1], s->segment[2], s->server, s->name, s->tcp, s->udp, s->display, s->output, s->advanced_link,
                    s->account_button, s->send_reports, s->report_button, s->cancel, s->play})
         EnableWindow(h, enabled);
+    EnableWindow(s->edge_smoothing, enabled && MAG_EDGE_SMOOTHING_SUPPORTED);
+    EnableWindow(s->fov, enabled && MAG_FOV_SUPPORTED);
     for (HWND h : {s->voice_chat, s->voice_volume}) EnableWindow(h, enabled && voice_supported());
     EnableWindow(s->apply, false);
     if (enabled) {
@@ -1439,7 +1445,7 @@ void command(int id, int code) {
     case IdServer: case IdName: case IdTcp: case IdUdp:
         if (code == EN_CHANGE && !filling) changed();
         return;
-    case IdDisplay: case IdOutput: case IdRendering: case IdAntiAliasing: case IdVoiceChat: case IdVoiceVolume:
+    case IdDisplay: case IdOutput: case IdRendering: case IdAntiAliasing: case IdEdgeSmoothing: case IdFov: case IdVoiceChat: case IdVoiceVolume:
         if (code == CBN_SELCHANGE) changed();
         return;
     case IdSendReports: changed(); return;
@@ -1803,8 +1809,19 @@ void build() {
         w.rendering);
     w.anti_aliasing = combo(IdAntiAliasing, mag_settings_anti_aliasing_labels, MAG_SETTINGS_ANTI_ALIASING_MODES);
     row(w.graphics_rows, MAG_SETTINGS_ANTI_ALIASING, MAG_SETTINGS_METAL_ONLY_HINT, w.anti_aliasing);
+    w.edge_smoothing = combo(IdEdgeSmoothing, mag_settings_edge_smoothing_labels, MAG_SETTINGS_EDGE_SMOOTHING_MODES);
+    row(w.graphics_rows, MAG_SETTINGS_EDGE_SMOOTHING, MAG_SETTINGS_EDGE_SMOOTHING_HINT, w.edge_smoothing);
+    w.fov = combo(IdFov, nullptr, 0);
+    for (int i = 0; i < MAG_SETTINGS_FOV_CHOICES; ++i) {
+        char title[32];
+        mag_settings_fov_label(title, sizeof title, i);
+        SendMessageW(w.fov, CB_ADDSTRING, 0, LPARAM(wide(title).c_str()));
+    }
+    row(w.graphics_rows, MAG_SETTINGS_FOV, MAG_SETTINGS_FOV_HINT, w.fov);
+    EnableWindow(w.fov, MAG_FOV_SUPPORTED);
     EnableWindow(w.rendering, scale_supported());
     EnableWindow(w.anti_aliasing, false);
+    EnableWindow(w.edge_smoothing, MAG_EDGE_SMOOTHING_SUPPORTED);
     w.graphics_note = small_label(scale_supported() ? MAG_SETTINGS_GRAPHICS_NOTE : MAG_SETTINGS_GRAPHICS_NOTE_NO_SCALE);
     // General: Voice.
     w.heading_voice = label(MAG_SETTINGS_HEADING_VOICE, s->heading);
