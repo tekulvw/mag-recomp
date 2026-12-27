@@ -1,5 +1,8 @@
 #import "player_settings_runtime.h"
 #import "player_settings_macos.h"
+#ifdef MAG_V212_WIDE_VIEW
+#include "v212_wide_view.h"
+#endif
 #import "player_server_overlay.h"
 #import "player_portal_macos.h"
 #include "player_portal.h"
@@ -27,6 +30,11 @@ static MAGControlsSettingsController *controlsController;
 
 static MAGSettingsController *controller;
 static BOOL attached;
+#ifdef MAG_V212_WIDE_VIEW
+// Direct engine launches have no settings panel. Reuse just the layer
+// attachment and fitting, without creating a menu or changing the window.
+static MAGSettingsController *displayOnly;
+#endif
 #ifndef MAG_RETAIL_V212
 // Retail v1.0 identity, not game content. Preserve the original script and
 // append the selected community-server profile; account settings are unchanged.
@@ -263,6 +271,12 @@ void mag_player_settings_attach(void) {
     void (^attach)(void)=^{
         for(NSWindow *window in NSApp.windows)if(window!=controller.window&&[window.contentView.layer isKindOfClass:CAMetalLayer.class]){
             if(controller){[controller attachGameWindow:window];installMenu(window);}
+#ifdef MAG_V212_WIDE_VIEW
+            else if(mag_wide_enabled()){
+                displayOnly=[[MAGSettingsController alloc] initWithWindow:nil];
+                [displayOnly attachGameWindow:window];
+            }
+#endif
             mag_input_desktop_attach_window((__bridge void*)window);attached=YES;break;
         }
     };
@@ -272,10 +286,17 @@ void mag_player_settings_attach(void) {
 void mag_player_settings_poll(void) {
     if(!attached)return;
     mag_input_desktop_refresh();
+#ifdef MAG_V212_WIDE_VIEW
+    if(!controller&&!displayOnly)return;
+#else
     if(!controller)return;
+#endif
     // The backend can reset the drawable when the guest changes display buffers.
     // Keep output dimensions separate from those guest render targets.
     void (^refresh)(void)=^{
+#ifdef MAG_V212_WIDE_VIEW
+        if(displayOnly){[displayOnly refreshOutput];return;}
+#endif
 #ifdef MAG_INPUT_RUST
         if(!controlsController && mag::mag_controls_settings_available()) {
             controlsController=[MAGControlsSettingsController new];

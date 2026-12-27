@@ -1,4 +1,7 @@
 #import "player_settings_macos.h"
+#ifdef MAG_V212_WIDE_VIEW
+#include "v212_wide_view.h"
+#endif
 #include "player_settings_text.h"
 #include "player_settings_debug.h"
 #import <QuartzCore/CAMetalLayer.h>
@@ -672,8 +675,15 @@ static NSStackView *row(NSString *title,NSString *hint,NSView *control) {
     if(!_metal||!_gameWindow)return;
     NSRect bounds=_gameWindow.contentView.bounds;CGFloat scale=_gameWindow.backingScaleFactor;
     CGFloat width=bounds.size.width,height=bounds.size.height;
+    CGFloat ratio=16.0/9.0;
+#ifdef MAG_V212_WIDE_VIEW
+    if(mag_wide_enabled()){
+        // Use the parent in backing pixels, before fitting the child.
+        ratio=(_gameWindow.miniaturized||!_gameWindow.visible) ? mag_wide_drawable(0,0) :
+            mag_wide_drawable((int)round(width*scale),(int)round(height*scale));
+    }
+#endif
     if(width<=0||height<=0)return;
-    const CGFloat ratio=16.0/9.0;
     if(width/height>ratio)width=height*ratio;else height=width/ratio;
     CGRect frame=CGRectMake((bounds.size.width-width)/2,(bounds.size.height-height)/2,width,height);
     CGSize size=CGSizeMake(MAX(1,round(width*scale)),MAX(1,round(height*scale)));
@@ -697,6 +707,9 @@ static NSStackView *row(NSString *title,NSString *hint,NSView *control) {
     if(_resizeObserver)[NSNotificationCenter.defaultCenter removeObserver:_resizeObserver];
     __weak MAGSettingsController *weak=self;
     _resizeObserver=[NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidResizeNotification object:window queue:nil usingBlock:^(NSNotification *note){[weak resizeLayer];}];
+#ifdef MAG_V212_WIDE_VIEW
+    if(!self.settings){[self resizeLayer];return;} // Direct launch keeps the SDK window.
+#endif
     _firstDisplay=YES;[self setDisplay:self.settings];_firstDisplay=NO;
 }
 - (void)setDisplay:(NSDictionary *)settings {
@@ -796,7 +809,11 @@ static NSStackView *row(NSString *title,NSString *hint,NSView *control) {
 - (void)restoreDisplay {
     [self setDisplay:self.settings];
     _gameWindow.styleMask=_oldStyle;[_gameWindow setFrame:_oldFrame display:YES];NSApp.presentationOptions=_oldPresentation;
-    [self resizeLayer];if(_metal)_metal.drawableSize=_oldDrawable;
+    [self resizeLayer];
+#ifdef MAG_V212_WIDE_VIEW
+    if(mag_wide_enabled())return;
+#endif
+    if(_metal)_metal.drawableSize=_oldDrawable;
 }
 - (void)keepDisplay:(id)sender {
     if(!_pending)return;NSDictionary *draft=_pending;

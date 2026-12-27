@@ -5,14 +5,15 @@ the choice saved at launch for the entire session. Changing it live would requir
 coordinating a settings update with the camera and shadow calculations mid-frame.
 The menu shows the rounded horizontal angle at 16:9, from 86° (game default)
 to 108°. The file and the camera use vertical degrees, from 55° to 75° in 1°
-steps. At 55° there is no callback, no read of renderer state and no angle conversion.
+steps. At 55° with [wide view](wide-view.md) off there is no callback, renderer
+read or angle conversion.
 
 The lift identifies one direct call to the camera setter (`0x001E60C4`) by its
-return address (`0x001DC0E4`). The runtime can change only the angle argument
-there, after camera blending. This includes scripted views. The original setter
+return address (`0x001DC0E4`). The setting changes only the angle argument there,
+after camera blending. This includes scripted views. The original setter
 still runs once. The game retains responsibility for projection, clipping and
-shadow updates. Camera tuning, controls, aspect ratio and HUD coordinates stay
-untouched. A renderer state other than 2 at `0x01785470` leaves the input intact.
+shadow updates. The angle setting alone leaves camera tuning, controls, aspect
+ratio and HUD coordinates untouched. A renderer state other than 2 at `0x01785470` leaves the input intact.
 
 For an ordinary view, scale the tangent of half the incoming angle by the ratio
 of that quantity at the selected angle to its value at 55°. This sends a walking

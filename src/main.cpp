@@ -3,6 +3,9 @@
 #ifdef MAG_V212_ENGINE
 #include "mag_edge_smoothing.h"
 #include "v212_field_of_view.h"
+#ifdef MAG_WIDE_VULKAN
+#include "v212_wide_view.h"
+#endif
 #endif
 #ifdef MAG_RETAIL_V212
 #include "v212_boot.h"
@@ -280,6 +283,8 @@ static DWORD WINAPI frame_clock(LPVOID)
     {MagRsxConsumerLease consumer_lease;rsx_ok=(rsx_backend_init(WINDOW_WIDTH,WINDOW_HEIGHT,title)==0);}
 #ifdef MAG_PLAYER_SETTINGS
     if (rsx_ok) mag_player_settings_attach();
+#elif defined(MAG_WIDE_VULKAN)
+    if (rsx_ok) mag::poll_wide_window();
 #endif
     fprintf(stderr, "[rsx] %s backend init %s\n", RSX_BACKEND_NAME,
             rsx_ok ? "OK -- window open" : "FAILED");
@@ -303,6 +308,8 @@ static DWORD WINAPI frame_clock(LPVOID)
         {MagRsxConsumerLease consumer_lease;pump_result=rsx_backend_pump();}
 #ifdef MAG_PLAYER_SETTINGS
         if (!pump_result) mag_player_settings_poll();
+#elif defined(MAG_WIDE_VULKAN)
+        if (!pump_result) mag::poll_wide_window();
 #endif
         if (pump_result != 0) {
             /* A blocked guest may never unwind. End the owned host
@@ -578,6 +585,17 @@ int main(int argc, char** argv)
     // The ELF is in guest RAM, before extension startup, guest callbacks or PPU dispatch.
     mag::apply_edge_smoothing(getenv("MAG_EDGE_SMOOTHING"), vm_base, ppu_vm_size);
     mag::install_v212_fov(getenv("MAG_VERTICAL_FOV_DEGREES"));
+#endif
+#ifdef MAG_V212_WIDE_VIEW
+    mag::install_v212_wide(getenv("MAG_WIDE_VIEW"));
+#elif defined(MAG_V212_ENGINE) || defined(MAG_V1_ENGINE)
+    if (const char* wide = getenv("MAG_WIDE_VIEW"); wide && *wide && strcmp(wide, "0")) {
+#ifdef MAG_V1_ENGINE
+        fprintf(stderr, "[mag] Wide view ignored on retail v1.0\n");
+#else
+        fprintf(stderr, "[mag] Wide view unavailable with this lift or presenter\n");
+#endif
+    }
 #endif
     if (auto start = mag_extension()->start) start(argv[1]);
     /* The session performance monitor: the launcher image (EBOOT) is the front end, mage_g the

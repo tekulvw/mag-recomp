@@ -614,6 +614,40 @@ if(MAG_IMAGE STREQUAL "mage_g" AND MAG_RETAIL_V212)
     else()
         set_property(SOURCE src/v212_field_of_view.cpp APPEND PROPERTY COMPILE_DEFINITIONS MAG_V212_FOV_SITE=1)
     endif()
+    set(_mag_wide_host "")
+    string(JSON _mag_wide_hooks ERROR_VARIABLE _mag_wide_missing GET "${_mag_lift_record}" v212_wide_hooks)
+    if(NOT _mag_wide_missing AND NOT _mag_fov_missing)
+        if(APPLE)
+            set(_mag_wide_host metal)
+        elseif(PS3RECOMP_RSX_VULKAN)
+            if(WIN32 AND PS3RECOMP_NATIVE_OSK_WINDOWS)
+                set(_mag_wide_host win32)
+            elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND PS3RECOMP_NATIVE_OSK_SDL)
+                set(_mag_wide_host sdl)
+            endif()
+        endif()
+    endif()
+    if(_mag_wide_host)
+        target_sources(${PROJECT_NAME} PRIVATE src/v212_wide_view.cpp)
+        target_compile_definitions(${PROJECT_NAME} PRIVATE MAG_V212_WIDE_VIEW=1)
+        list(APPEND MAG_RECEIPT_EXTRA
+            "v212-wide-tool=${CMAKE_CURRENT_SOURCE_DIR}/tools/v212_wide_hooks.py"
+            "v212-wide-header=${CMAKE_CURRENT_SOURCE_DIR}/src/v212_wide_view.h"
+            "v212-wide-adapter=${CMAKE_CURRENT_SOURCE_DIR}/src/v212_wide_view.cpp")
+        if(APPLE)
+            list(APPEND MAG_RECEIPT_EXTRA
+                "v212-wide-metal=${CMAKE_CURRENT_SOURCE_DIR}/src/player_settings_macos.m"
+                "v212-wide-attach=${CMAKE_CURRENT_SOURCE_DIR}/src/player_settings_runtime.mm")
+        else()
+            # Forward the native keyboard's window registration, including
+            # when the controls adapter also forwards it on Windows.
+            set_property(SOURCE "${PS3RECOMP_DIR}/libs/misc/osk_${_mag_wide_host}.c" DIRECTORY "${PS3RECOMP_DIR}"
+                APPEND PROPERTY COMPILE_DEFINITIONS osk_native_${_mag_wide_host}_set_window=mag_sdk_set_game_window)
+            target_sources(${PROJECT_NAME} PRIVATE src/v212_wide_window.cpp)
+            target_compile_definitions(${PROJECT_NAME} PRIVATE MAG_WIDE_VULKAN=1)
+            list(APPEND MAG_RECEIPT_EXTRA "v212-wide-window=${CMAKE_CURRENT_SOURCE_DIR}/src/v212_wide_window.cpp")
+        endif()
+    endif()
     string(JSON _mag_anim_hooks ERROR_VARIABLE _mag_anim_missing GET "${_mag_lift_record}" anim_post_list_wait_hooks)
     if(_mag_anim_missing)
         message(WARNING "This engine lift lacks the AnimPost list wait hook. Lift again to protect the free after reset.")
@@ -739,6 +773,7 @@ endif()
 # fed from the portal. Installed at start only for a linked account (MAG_SOCIAL_SPOOL from the
 # Linux and Windows supervisors, the account link on macOS); MAG_SOCIAL=0 leaves it out.
 if(MAG_IMAGE STREQUAL "mage_g" AND NOT MAG_RETAIL_V212)
+    set_property(SOURCE src/main.cpp APPEND PROPERTY COMPILE_DEFINITIONS MAG_V1_ENGINE=1)
     target_sources(${PROJECT_NAME} PRIVATE src/mag_social_bridge.cpp src/player_social.cpp)
     set_property(SOURCE src/main.cpp TARGET_DIRECTORY ${PROJECT_NAME}
         APPEND PROPERTY COMPILE_DEFINITIONS MAG_SOCIAL_BRIDGE=1)

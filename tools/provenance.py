@@ -19,15 +19,18 @@ def validate_v212_lift_extensions(record: dict, elf_hash: str, *, require_nonloc
     """Accept only the independently reviewed exact-engine extensions."""
     from tools.v212_ppu_coherent_reads import KEY as coherent_key, validate_record as validate_coherent_record
     if coherent_key in record:validate_coherent_record(record[coherent_key],elf_hash)
-    from tools import v212_fov_hooks as fov
+    from tools import v212_fov_hooks as fov, v212_wide_hooks as wide
     movie_key='v212_movie_picture_hooks'
     from tools.v212_controls_hooks import KEY as controls_key, validate_record as validate_controls_record
     render_key='v212_render_adapter_hooks'
-    reviewed = (movie_key, controls_key, render_key, frame_end_free_hooks.KEY, anim_wait.KEY, fov.KEY)
+    reviewed = (movie_key, controls_key, render_key, frame_end_free_hooks.KEY, anim_wait.KEY, fov.KEY, wide.KEY)
     if any(value for key,value in record.items() if 'hooks' in key and key not in reviewed):
         raise ValueError('2.12 cannot use stale v1 lift hooks')
     if fov.KEY in record:
         fov.validate_record(record, elf_hash)
+    if wide.KEY in record:
+        if fov.KEY not in record or record[wide.KEY] != wide.review_record(elf_hash, record.get('sdk_revision')):
+            raise ValueError('Wide view needs the camera call and reviewed scopes')
     if anim_wait.KEY in record:
         anim_wait.validate_record(record, elf_hash)
     if frame_end_free_hooks.KEY in record:
@@ -67,7 +70,7 @@ def validate_lift(directory: Path, elf_hash: str, target: str = DEFAULT_TARGET) 
         validate_v212_lift_extensions(record,elf_hash)
     elif record.get('target', target) != target:
         raise ValueError('Lift belongs to a different retail target')
-    if target == DEFAULT_TARGET and 'v212_fov_hooks' in record:
+    if target == DEFAULT_TARGET and ('v212_fov_hooks' in record or 'v212_wide_hooks' in record):
         raise ValueError('2.12 field of view cannot apply to v1')
     if target == DEFAULT_TARGET and 'v212_ppu_coherent_reads' in record:
         raise ValueError('2.12 coherent-read review cannot apply to v1')
@@ -88,9 +91,10 @@ def validate_lift(directory: Path, elf_hash: str, target: str = DEFAULT_TARGET) 
                                           for path in directory.glob('ppu_recomp_*.cpp')):
         raise ValueError('AnimPost list wait lines without provenance')
     if target != DEFAULT_TARGET:
-        from tools import v212_fov_hooks as fov
+        from tools import v212_fov_hooks as fov, v212_wide_hooks as wide
         if elf_hash == fov.ELF:
             fov.validate_lift(directory, record, elf_hash)
+            wide.validate_lift(directory, record, elf_hash)
     if frame_end_free_hooks.KEY in record:
         frame_end_free_hooks.validate_lift(directory, record, elf_hash)
     if target != DEFAULT_TARGET and 'v212_ppu_coherent_reads' in record:
