@@ -185,8 +185,8 @@ static inline int mag_restore_reads_new_keys(const char *version) {
 static inline const char *mag_controls_restore_warning(const char *version, int has_key, int can_switch_to_direct) {
     if (!has_key || mag_restore_reads_new_keys(version)) return NULL;
     return can_switch_to_direct ?
-        "The older version cannot read your controls. Click Cancel. Set Mounted gun aiming to Direct, then click Apply controls." :
-        "The older version cannot read your controls. Click Cancel. Remove gun_aim_marker from controls.json first.";
+        "The game may not start with these controls. Click Cancel. Set Mounted gun aiming to Direct. Click Apply controls." :
+        "The game may not start with these controls. Click Cancel. Remove gun_aim_marker from controls.json first.";
 }
 #define MAG_UPDATE_RESTORE_RISK "The older version may not read your settings. Click Cancel. "
 static inline const char *mag_settings_restore_warning(const char *version, int edge_off, int vertical_fov) {

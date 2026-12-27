@@ -14,7 +14,7 @@ namespace mag {
 namespace {
 [[noreturn]] void invalid() { throw std::runtime_error("Controls preferences contain damaged or unsupported data."); }
 struct Json {
-    enum Kind { Object, Array, String, Number, Boolean } kind=Object;
+    enum Kind { Object, Array, String, Number, Boolean, Null } kind=Object;
     std::map<std::string,Json> object;
     std::vector<Json> array;
     std::string text;
@@ -70,6 +70,7 @@ struct Parser {
         if(input[at]=='"') return text(string());
         if(input.substr(at,4)=="true") { at+=4; return boolean(true); }
         if(input.substr(at,5)=="false") { at+=5; return boolean(false); }
+        if(input.substr(at,4)=="null") { at+=4; Json j; j.kind=Json::Null; return j; }
         const size_t begin=at;
         if(input[at]=='-') ++at;
         auto digits=[&] { const size_t start=at; while(at<input.size() && input[at]>='0' && input[at]<='9') ++at; if(at==start) invalid(); };
@@ -82,9 +83,8 @@ struct Parser {
         auto result=number(value); result.text=std::string(input.substr(begin,at-begin)); return result;
     }
 };
-void fields(const Json& j,std::initializer_list<const char*> names,const char* optional=nullptr) {
-    const bool present=optional && j.object.contains(optional);
-    if(j.kind!=Json::Object || j.object.size()!=names.size()+present) invalid();
+void exact_fields(const Json& j,std::initializer_list<const char*> names) {
+    if(j.kind!=Json::Object || j.object.size()!=names.size()) invalid();
     for(auto name:names) if(!j.object.contains(name)) invalid();
 }
 const Json& get(const Json& j,const char* name) { auto it=j.object.find(name); if(j.kind!=Json::Object || it==j.object.end()) invalid(); return it->second; }
@@ -112,6 +112,7 @@ void encode(std::ostream& out,const Json& j) {
     case Json::String: out<<quote(j.text); break;
     case Json::Number: out<<std::setprecision(std::numeric_limits<double>::max_digits10)<<j.number; break;
     case Json::Boolean: out<<(j.boolean ? "true" : "false"); break;
+    case Json::Null: out<<"null"; break;
     }
 }
 Json payload(const ControlsProfile& p) {
@@ -133,27 +134,29 @@ Json payload(const ControlsProfile& p) {
 ControlsProfile decode(const std::string& bytes,bool* gun_marker_key) {
     Parser parser{bytes}; const auto root=parser.parse(); parser.space(); if(parser.at!=bytes.size()) invalid();
     const auto schema=integer(get(root,"schema_version"));
-    if(schema==1) fields(root,{"schema_version","mode","mouse","controller","bindings"});
-    else if(schema==2) fields(root,{"schema_version","mode","mouse","controller","bindings","controller_remap"});
-    else if(schema==3) fields(root,{"schema_version","mode","mouse","controller","bindings","controller_remap","catalog_revision"});
-    else invalid();
+    // get() requires each known field. Leave newer preferences at the root and in
+    // mouse/controller alone, but don't accept known fields under the wrong schema.
+    if(schema<1 || schema>3) invalid();
+    if(schema<2 && root.object.contains("controller_remap")) invalid();
+    if(schema<3 && root.object.contains("catalog_revision")) invalid();
     ControlsProfile p; if(schema>=2)p.controller_remap=flag(get(root,"controller_remap"));
     if(schema==3)p.catalog_revision=integer(get(root,"catalog_revision"));
     const auto& mode=str(get(root,"mode"));
     if(mode=="auto") p.mode=InputMode::Auto; else if(mode=="controller") p.mode=InputMode::Controller; else if(mode=="kbm") p.mode=InputMode::KBM; else invalid();
-    const auto& m=get(root,"mouse"); fields(m,{"radians_per_count","x_gain","y_gain","hip_gain","ads_gain","scoped_gain","invert_y"},"gun_aim_marker");
+    const auto& m=get(root,"mouse");
     p.mouse={num(get(m,"radians_per_count")),num(get(m,"x_gain")),num(get(m,"y_gain")),num(get(m,"hip_gain")),num(get(m,"ads_gain")),num(get(m,"scoped_gain")),flag(get(m,"invert_y"))};
     const bool has_marker=m.object.contains("gun_aim_marker");
     if(has_marker) p.mouse.gun_aim_marker=flag(get(m,"gun_aim_marker"));
     if(gun_marker_key) *gun_marker_key=has_marker;
-    const auto& c=get(root,"controller"); fields(c,{"response","inner_x","inner_y","outer_x","outer_y","x_gain","y_gain","hip_gain","ads_gain","scoped_gain","invert_x","invert_y"});
+    const auto& c=get(root,"controller");
     const auto& response=str(get(c,"response")); if(response=="native") p.controller.response=ControllerResponse::Native; else if(response=="linear") p.controller.response=ControllerResponse::Linear; else invalid();
     p.controller.inner_x=num(get(c,"inner_x")); p.controller.inner_y=num(get(c,"inner_y")); p.controller.outer_x=num(get(c,"outer_x")); p.controller.outer_y=num(get(c,"outer_y"));
     p.controller.x_gain=num(get(c,"x_gain")); p.controller.y_gain=num(get(c,"y_gain")); p.controller.hip_gain=num(get(c,"hip_gain")); p.controller.ads_gain=num(get(c,"ads_gain")); p.controller.scoped_gain=num(get(c,"scoped_gain"));
     p.controller.invert_x=flag(get(c,"invert_x")); p.controller.invert_y=flag(get(c,"invert_y"));
     const auto& bindings=get(root,"bindings"); if(bindings.kind!=Json::Array || bindings.array.size()>1024) invalid();
     for(const auto& item:bindings.array) {
-        fields(item,{"source","code","action","contexts","behavior"}); ControlBinding b;
+        // Ignoring a new binding field (such as a modifier) could change what a key does.
+        exact_fields(item,{"source","code","action","contexts","behavior"}); ControlBinding b;
         const auto& source=str(get(item,"source")); if(source=="keyboard") b.control.source=InputSource::Keyboard; else if(source=="mouse") b.control.source=InputSource::Mouse; else if(source=="controller") b.control.source=InputSource::Controller; else invalid();
         b.control.code=integer(get(item,"code")); b.action=integer(get(item,"action")); b.contexts=integer(get(item,"contexts"));
         const auto& behavior=str(get(item,"behavior")); if(behavior=="hold") b.behavior=BindingBehavior::Hold; else if(behavior=="toggle") b.behavior=BindingBehavior::Toggle; else invalid();

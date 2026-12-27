@@ -670,6 +670,10 @@ Caller return addresses on 2.12: basic yaw `0x00575684`, sprint yaw `0x0059CD44`
   keyboard ownership and desktop capture.
 - The preferences path is `MAG_GAME_CONTROLS_PATH`, else `controls.json` next to
   `MAG_PLAYER_SETTINGS_PATH`, else none (defaults only, nothing saved).
+- If an existing profile cannot be read, upgraded or validated, `start` logs one warning and uses
+  the game defaults for this session. The startup mode override still applies. The file stays
+  untouched and Settings still reports the error. See [Controls settings](player-controls-settings.md)
+  for the rules on fields added by newer builds.
 
 **Thread ownership.** The first thread that delivers `OuterEnter` after start owns the adapter for
 the session; events from every other thread are ignored entirely.
@@ -1704,14 +1708,18 @@ cmake -S . -B build-engine -G Ninja -DMAG_IMAGE=mage_g \
 ```
 
 The stage combines with the render adapter's stages on one lift (list every `--stage`). CMake refuses
-a lift without the stage or prepared by different hook tools. On macOS, the launcher
-also uses these two options to build the controls editor and catalog for setup. It saves the
-same profile the engine loads at handoff. Gameplay hooks are confined to the engine.
+an engine lift without the stage or prepared by different hook tools.
 
 An installer recipe builds it when its local configuration names the toolchain:
 `"game_controls": {"cargo": "<path>", "rustc": "<path>"}` (the toolchain's own executables, not
-rustup proxies). The recipe then prepares `mage_g-controls` from the last spliced lift (`mage_g-ctr64`) and
-configures only the engine with the adapter.
+rustup proxies). The v1.0 recipe prepares `mage_g-controls` from the last spliced lift (`mage_g-ctr64`).
+Only the engine gets gameplay hooks.
+
+On macOS, both retail v1.0 and 2.12 recipes also pass `-DMAG_GAME_CONTROLS=ON -DMAG_INPUT_RUST=ON`
+to the launcher. Its build compiles a separate copy of the Rust input library and the controls
+catalog for the setup editor. The launcher receipt records `rust-input-*` entries for the library
+and its build inputs, plus `controls-catalog` and `controls-setup-build`. Setup saves the profile
+the engine loads at handoff. Windows and Linux run setup in the engine.
 
 **Player builds include it by default** on macOS, Windows and Linux. The installer downloads the
 Rust release of `rust-toolchain.toml` as the Rust project's official standalone `rustc`, `cargo`

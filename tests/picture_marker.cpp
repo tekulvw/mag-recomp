@@ -228,6 +228,7 @@ int main() {
     assert(queries == 2 && shown == target && mag_picture_marker_aspect() > 0);
     mag_picture_marker_set_provider(nullptr, nullptr);
     engine->shutdown(engine->user);
+    assert(!mag_picture_marker_supported());
     queries = 0;
     visible = false;
 #else
@@ -294,7 +295,9 @@ int main() {
     flip("present ");
     assert(shown == source);
     calls.clear();
+    assert(mag_picture_marker_supported());
     engine->shutdown(engine->user);
+    assert(!mag_picture_marker_supported());
     assert(calls == "release depth-free free shutdown " && !mag_picture_marker_available());
 
     setting("MAG_GUN_AIM_MARKER", "1");
