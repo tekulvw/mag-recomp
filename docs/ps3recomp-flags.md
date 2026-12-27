@@ -497,6 +497,12 @@ per picture, including before waiting for jobs, so the engine never changes it
 during play. It logs success or the reason it left memory unchanged. With the switch unset (On), it never reads the byte.
 The launcher and retail v1.0 have no override. Metal's `PS3_AA` is independent.
 
+MAG reads `MAG_VERTICAL_FOV_DEGREES` in the retail 2.12 engine. On all three
+platforms, the launcher snapshot supplies 56 through 75 for a wider [field of
+view](field-of-view.md). Selecting 86° (55° vertical) clears the variable and leaves the camera
+callback uninstalled. The launcher image and retail v1.0 never install it. An
+older engine lift without the call site logs an unavailable override.
+
 ## Build options
 
 | Switch | Kind | Value | Platforms | Set in | Why | Opt out |

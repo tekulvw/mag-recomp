@@ -599,7 +599,21 @@ if(MAG_IMAGE STREQUAL "mage_g" AND MAG_RETAIL_V212)
     list(APPEND MAG_RECEIPT_EXTRA "frame-end-job-free=${CMAKE_CURRENT_SOURCE_DIR}/src/mag_frame_end_free.cpp")
     target_sources(${PROJECT_NAME} PRIVATE src/mag_anim_post_list_wait.cpp)
     list(APPEND MAG_RECEIPT_EXTRA "anim-post-list-wait=${CMAKE_CURRENT_SOURCE_DIR}/src/mag_anim_post_list_wait.cpp")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${RECOMP_DIR}/provenance.json")
     file(READ "${RECOMP_DIR}/provenance.json" _mag_lift_record)
+    target_sources(${PROJECT_NAME} PRIVATE src/v212_field_of_view.cpp)
+    list(APPEND MAG_RECEIPT_EXTRA
+        "v212-edge-smoothing=${CMAKE_CURRENT_SOURCE_DIR}/src/mag_edge_smoothing.h"
+        "v212-fov-tool=${CMAKE_CURRENT_SOURCE_DIR}/tools/v212_fov_hooks.py"
+        "v212-fov-setting=${CMAKE_CURRENT_SOURCE_DIR}/src/mag_field_of_view.h"
+        "v212-fov-map=${CMAKE_CURRENT_SOURCE_DIR}/src/v212_field_of_view.h"
+        "v212-fov-adapter=${CMAKE_CURRENT_SOURCE_DIR}/src/v212_field_of_view.cpp")
+    string(JSON _mag_fov_hooks ERROR_VARIABLE _mag_fov_missing GET "${_mag_lift_record}" v212_fov_hooks)
+    if(_mag_fov_missing)
+        message(WARNING "This engine lift lacks the field of view hook. Lift again to enable wider views.")
+    else()
+        set_property(SOURCE src/v212_field_of_view.cpp APPEND PROPERTY COMPILE_DEFINITIONS MAG_V212_FOV_SITE=1)
+    endif()
     string(JSON _mag_anim_hooks ERROR_VARIABLE _mag_anim_missing GET "${_mag_lift_record}" anim_post_list_wait_hooks)
     if(_mag_anim_missing)
         message(WARNING "This engine lift lacks the AnimPost list wait hook. Lift again to protect the free after reset.")

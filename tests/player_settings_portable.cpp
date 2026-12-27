@@ -130,7 +130,14 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (mode == "saved-status") {
-        std::cout << MAG_SETTINGS_STATUS_SAVED;
+        std::cout << MAG_SETTINGS_STATUS_SAVED << '\n' << MAG_SETTINGS_STATUS_SAVED_NO_AA << '\n'
+                  << MAG_SETTINGS_STATUS_SAVED_NO_SCALE << '\n';
+        return 0;
+    }
+    if (mode == "fov-hints") {
+        // SDL uses 8px glyphs, 12px group padding on each side and a 16px gap.
+        std::cout << MAG_SETTINGS_FOV_HINT << '\n' << MAG_SETTINGS_FOV_HINT_SHORT << '\n'
+                  << (MAG_SETTINGS_WIDTH - 2 * MAG_SETTINGS_MARGIN - 24 - MAG_SETTINGS_CONTROL_WIDTH - 16) / 8 << '\n';
         return 0;
     }
     if (mode == "edge-row") {
@@ -148,11 +155,28 @@ int main(int argc, char **argv) {
         std::cout << int(vm[address]) << '\n';
         return vm[address - 1] == 42 && vm[address + 1] == 42 ? 0 : 1;
     }
+    if (mode == "fov-form" && argc == 4) {
+        mag::SettingsForm form; std::string error;
+        if (!mag::settings_form_load(argv[2], form, error)) { std::cerr << error << '\n'; return 1; }
+        auto show = [&] { std::cout << form.fov << " dirty=" << mag::settings_form_general_dirty(form) << '\n'; };
+        show();
+        form.fov = std::atoi(argv[3]);
+        show();
+        mag::settings_form_discard(form);
+        show();
+        form.fov = std::atoi(argv[3]);
+        mag::PortableSettings draft;
+        if (!mag::settings_form_general_draft(form, draft, error) || mag::settings_form_display_changed(form.saved, draft))
+            return 2;
+        if (!mag::settings_form_save(argv[2], form, error)) { std::cerr << error << '\n'; return 3; }
+        show();
+        return 0;
+    }
     if (mode == "prepare") {
         int result = mag_player_settings_prepare();
         for (const char *name : {"PS3_VFS_ROOT", "PS3_VFS_OVERLAY", "PS3_HDD0_ROOT", "PS3_HDD0_OVERLAY", "PS3_NET_ONLINE", "MAG_SERVER_ADDRESS", "MAG_LOCAL_NO_TICKET", "PS3_NP_ONLINE_ID", "PS3RECOMP_OSK_INITIAL_TEXT", "MAG_LOCAL_ACCOUNT_NAME",
                                  "PS3RECOMP_NP_LOCAL_TICKET", "PS3RECOMP_NP_TICKET_FILE", "PS3RECOMP_VK_FULLSCREEN",
-                                 "MAG_PLAYER_OUTPUT_SIZE", "MAG_PLAYER_RENDER_SCALE", "MAG_EDGE_SMOOTHING", "MAG_VOICE_MODE", "MAG_VOICE_VOLUME",
+                                 "MAG_PLAYER_OUTPUT_SIZE", "MAG_PLAYER_RENDER_SCALE", "MAG_EDGE_SMOOTHING", "MAG_VERTICAL_FOV_DEGREES", "MAG_VOICE_MODE", "MAG_VOICE_VOLUME",
                                  "MAG_VOICE_INPUT", "MAG_VOICE_TEST_TONE", "MAG_VOICE_TRACE"}) {
             const char *value = std::getenv(name);
             std::cout << name << '=' << (value ? value : "") << '\n';

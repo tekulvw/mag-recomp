@@ -1,5 +1,6 @@
 #import "player_settings_store.h"
 #include "player_settings_text.h"
+#include "mag_field_of_view.h"
 #import <CoreFoundation/CoreFoundation.h>
 #include <arpa/inet.h>
 #include <errno.h>
@@ -57,16 +58,26 @@ NSDictionary *MAGSettingsValidate(id value, NSError **error) {
     if (![value isKindOfClass:NSDictionary.class]) return invalid(error, @"Settings must contain an object.");
     NSDictionary *d = value;
     if (!integer(d[@"schema_version"],1,1)) return invalid(error, @"This settings version is not supported.");
-    NSMutableDictionary *normalized = d.mutableCopy;
-    // Older schema 1 files have no rendering scale.
+    // Keep newer options out of drafts and snapshots, as the portable reader does.
+    // Copy only fields present in the file so missing required fields still fail validation.
+    NSMutableDictionary *normalized = [NSMutableDictionary dictionary];
+    for (NSString *key in MAGSettingsDefaults())
+        if (d[key]) normalized[key] = d[key];
+    for (NSString *key in @[@"ticket_file", @"portal_url", @"send_reports", @"check_updates",
+                            @"voice_chat", @"voice_volume", @"voice_input", @"edge_smoothing", @"vertical_fov_degrees"])
+        if (d[key]) normalized[key] = d[key];
+    // Some schema 1 files predate rendering resolution and player names.
     if (!normalized[@"render_scale"]) normalized[@"render_scale"] = @100;
-    // Omit the default so older versions that reject unknown fields can still load the file.
+    if (!normalized[@"player_name"]) normalized[@"player_name"] = @"";
+    // Older readers reject unknown keys, so omit both graphics options at their defaults.
     id smoothing = normalized[@"edge_smoothing"];
     if (smoothing && ![@[@"on",@"off"] containsObject:smoothing])
         return invalid(error, @"Choose On or Off for edge smoothing.");
     if ([smoothing isEqual:@"on"]) [normalized removeObjectForKey:@"edge_smoothing"];
-    // An empty player name keeps the runtime's default name.
-    if (!normalized[@"player_name"]) normalized[@"player_name"] = @"";
+    id fov = normalized[@"vertical_fov_degrees"];
+    if (fov && !integer(fov, MAG_FOV_DEFAULT, MAG_FOV_MAX)) return invalid(error, @MAG_SETTINGS_FOV_RULE);
+    if ([fov intValue] == MAG_FOV_DEFAULT) [normalized removeObjectForKey:@"vertical_fov_degrees"];
+    else if (fov) normalized[@"vertical_fov_degrees"] = @([fov intValue]);
     // Optional, and never written unless set: sign in with this file's ticket.
     id ticket = normalized[@"ticket_file"];
     if (ticket && (![ticket isKindOfClass:NSString.class] || ([ticket length] && (![ticket hasPrefix:@"/"] ||
@@ -125,9 +136,6 @@ NSDictionary *MAGSettingsValidate(id value, NSError **error) {
     if (input && !MAGSettingsVoiceInputValid(input)) return invalid(error, @MAG_SETTINGS_VOICE_INPUT_RULE);
     if (input && ![input length]) [normalized removeObjectForKey:@"voice_input"];
     d = normalized;
-    if (d.count != MAGSettingsDefaults().count + (d[@"ticket_file"] ? 1 : 0) + (d[@"portal_url"] ? 1 : 0) + (d[@"send_reports"] ? 1 : 0) + (d[@"check_updates"] ? 1 : 0) +
-                   (d[@"edge_smoothing"] ? 1 : 0) + (d[@"voice_chat"] ? 1 : 0) + (d[@"voice_volume"] ? 1 : 0) + (d[@"voice_input"] ? 1 : 0))
-        return invalid(error, @"Settings contain missing or unsupported fields.");
     if (![d[@"server_address"] isKindOfClass:NSString.class]) return invalid(error, @"Enter a server hostname or IPv4 address.");
     NSString *host = [d[@"server_address"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].lowercaseString;
     if (host.length > 253) return invalid(error, @"The server address is too long.");

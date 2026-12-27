@@ -24,6 +24,9 @@ int main(int argc,char**argv){@autoreleasepool{
     assert([controller.settings[@"server_address"] isEqual:@"community.example.net"]);
     server.stringValue=@"discard.example.net";[controller cancel:nil];
     assert([server.stringValue isEqual:@"community.example.net"]);
+    NSPopUpButton *fov=(NSPopUpButton *)find(content,@"vertical_fov_degrees");
+    assert(fov&&!fov.enabled&&[fov.titleOfSelectedItem isEqual:@"Unavailable"]);
+    assert(!controller.settings[@"vertical_fov_degrees"]);
     NSPopUpButton *rendering=(NSPopUpButton *)find(content,@"render_scale");
     assert(rendering && rendering.indexOfSelectedItem==0);
     [rendering selectItemAtIndex:2];[controller cancel:nil];

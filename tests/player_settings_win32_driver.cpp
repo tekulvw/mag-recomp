@@ -45,7 +45,7 @@ std::unique_ptr<Transport> make_platform_transport() { return std::make_unique<F
 // Control identifiers of player_settings_win32.cpp.
 enum {
     IdGeneral = 100, IdControls, IdServer, IdName, IdAccount, IdAdvanced, IdTcp, IdUdp, IdDisplay, IdOutput, IdRendering, IdAntiAliasing,
-    IdEdgeSmoothing, IdSendReports, IdReportNow, IdReportComment, IdReportCounter,
+    IdEdgeSmoothing, IdFov, IdSendReports, IdReportNow, IdReportComment, IdReportCounter,
     IdUpdateNow = 140, IdUpdateLater, IdCheckUpdates, IdCheckNow, IdUpdateStatus, IdUpdateTitle, IdUpdateDetail, IdUpdateSkip, IdUpdateRow, IdRestorePrevious,
     IdDebugPage = 120, IdDebugNote, IdDebugItem = 400, IdDebugHint = 450, IdVoiceChat = 130, IdVoiceVolume,
     IdKeyboardMouse = 200, IdController, IdMode, IdScope, IdSensitivity, IdInvert, IdReset, IdRows, IdHint,
@@ -186,6 +186,9 @@ static void in_game(const fs::path& folder) {
 #endif
         CHECK(visible(window, IdEdgeSmoothing) && SendMessageW(control(window, IdEdgeSmoothing), CB_GETCURSEL, 0, 0) == 0);
         CHECK(enabled(window, IdEdgeSmoothing) == bool(MAG_EDGE_SMOOTHING_SUPPORTED));
+        CHECK(visible(window, IdFov) && enabled(window, IdFov) == bool(MAG_FOV_SUPPORTED));
+        CHECK(SendMessageW(control(window, IdFov), CB_GETCOUNT, 0, 0) == MAG_SETTINGS_FOV_CHOICES);
+        CHECK(SendMessageW(control(window, IdFov), CB_GETCURSEL, 0, 0) == 0);
         // Voice: Off at 100% by default; disabled where the build has no voice service.
         CHECK(visible(window, IdVoiceChat) && SendMessageW(control(window, IdVoiceChat), CB_GETCURSEL, 0, 0) == 0);
         CHECK(SendMessageW(control(window, IdVoiceVolume), CB_GETCURSEL, 0, 0) == 4);
@@ -213,6 +216,12 @@ static void in_game(const fs::path& folder) {
         CHECK(enabled(window, IdApply));
         choose(window, IdEdgeSmoothing, 0);
         CHECK(!enabled(window, IdApply));
+#endif
+#if MAG_FOV_SUPPORTED
+        choose(window, IdFov, 20);
+        CHECK(enabled(window, IdApply) && contains(window, IdFov, "108"));
+        choose(window, IdFov, 0);
+        CHECK(!enabled(window, IdApply) && contains(window, IdFov, "86"));
 #endif
         // Account: none for another server; the official server's portal links through the browser.
         CHECK(contains(window, IdAccountStatus, "Accounts are for play.magtest.online") && !enabled(window, IdAccount));
@@ -290,6 +299,7 @@ static void in_game(const fs::path& folder) {
         click(window, IdApply);
         CHECK(visible(window, IdKeep) && visible(window, IdRevert) && !enabled(window, IdServer));
         CHECK(!enabled(window, IdEdgeSmoothing));
+        CHECK(!enabled(window, IdFov));
         CHECK(GetWindowLongPtrW(game, GWL_STYLE) & WS_POPUP);
         CHECK(read(settings).find("borderless") == std::string::npos);
         click(window, IdRevert);
@@ -672,6 +682,7 @@ static void small_screens(const fs::path& folder) {
         CHECK(scroll_info(page).nPos == 0);
         // Tab: each control the focus reaches on the page is scrolled into view, down to Reports.
         bool reached = false, scrolled = false;
+        bool passed_edge = false, passed_fov = false;
         for (int i = 0; i < 40 && !reached; ++i) {
             HWND focus = focused(window);
             if (!focus) { std::printf("[driver] no keyboard focus\n"); break; }
@@ -681,10 +692,16 @@ static void small_screens(const fs::path& folder) {
             if (HWND child = on_page(page, now)) {
                 CHECK(wait_until([&] { return in_view(page, child); }, 2000));
                 scrolled = scrolled || scroll_info(page).nPos > 0;
+                if (child == control(window, IdEdgeSmoothing)) passed_edge = true;
+                if (child == control(window, IdFov)) {
+                    CHECK(passed_edge);
+                    passed_fov = true;
+                }
             }
             reached = now == reports;
         }
         CHECK(reached && scrolled);
+        CHECK(passed_edge == bool(MAG_EDGE_SMOOTHING_SUPPORTED) && passed_fov == bool(MAG_FOV_SUPPORTED));
         // 1920x1080 at 150% (less the taskbar): the monitor's DPI change makes everything larger.
         set_area(1920, 1040);
         RECT before;

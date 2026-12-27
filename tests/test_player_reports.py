@@ -137,6 +137,7 @@ class PlayerReportsTests(unittest.TestCase):
             self.assertEqual(report['session']['user_comment'], 'Froze in ~/MAG\nafter [redacted]')  # the linked token itself
             self.assertNotIn('user_comment', report)
             self.assertEqual(report['client']['render']['output'], '1280x720')
+            self.assertNotIn('vertical_fov_degrees', report['client']['render'])
             self.assertNotIn('edge_smoothing', report['client']['render'])
             self.assertEqual(report['client']['cpu_threads'], 8)  # counts are numbers
             self.assertEqual(report['metrics']['engine']['role'], 'engine')
@@ -149,6 +150,57 @@ class PlayerReportsTests(unittest.TestCase):
             self.assertIn('~\\MAG\\game', logs['engine.log'])
             self.assertIn('C:\\Users\\Public\\ok', logs['engine.log'])
 
+    def test_graphics_results_are_independent(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            (root / 'settings.json').write_text('{}')
+            start = '=== ps3recomp game runner ===\n'
+            boot = '[boot] VFS root: synthetic\n'
+            off = '[mag] Edge smoothing disabled\n'
+            refused = '[mag] Edge smoothing unchanged: address outside guest memory\n'
+            wide = '[mag] Vertical field of view: 68\n'
+            unavailable = '[mag] Vertical field of view: unavailable\n'
+            for text, edge, fov in [(boot, 'on', 55), (off + wide + boot, 'off', 68), (wide + off, 'off', 68),
+                                    (refused + wide + boot, None, 68), (off + unavailable + boot, 'off', None),
+                                    (refused + unavailable + boot, None, None)]:
+                (root / 'engine.log').write_text(start + text)
+                result = self.run_binary('render', root, 'retail-v2.12')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                render = json.loads(result.stdout)['client']['render']
+                self.assertEqual((render.get('edge_smoothing'), render.get('vertical_fov_degrees')), (edge, fov))
+
+    def test_vertical_fov_reports_the_running_session(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            log = root / 'engine.log'
+            start = '=== ps3recomp game runner ===\r\n'
+            boot = '[boot] VFS root: synthetic\r\n'
+            marker = '[mag] Vertical field of view: '
+
+            def render(saved, target='retail-v2.12'):
+                (root / 'settings.json').write_text(json.dumps({'vertical_fov_degrees': saved, 'anti_aliasing': 'fxaa'}))
+                result = self.run_binary('render', root, target)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                values = json.loads(result.stdout)['client']['render']
+                self.assertEqual(values['anti_aliasing'], 'fxaa')
+                return values
+
+            # A later settings edit must not affect the launch that produced this log.
+            log.write_bytes((start + marker + '68\r\n' + boot).encode())
+            self.assertEqual(render(55).get('vertical_fov_degrees'), 68)
+            self.assertNotIn('vertical_fov_degrees', render(68, 'retail-v1.0'))
+            with log.open('ab') as stream:
+                stream.truncate((256 << 20) + 1)  # larger than the full-log reader accepts
+            self.assertEqual(render(55).get('vertical_fov_degrees'), 68)
+            log.write_bytes((start + boot + marker + '75\n').encode())
+            self.assertEqual(render(75).get('vertical_fov_degrees'), 55)
+            for evidence in (start, boot, start + marker + 'unavailable\n' + boot,
+                             start + marker + '76\n' + boot, start + marker + '70x\n' + boot):
+                log.write_bytes(evidence.encode())
+                self.assertNotIn('vertical_fov_degrees', render(65))
+            log.unlink()
+            self.assertNotIn('vertical_fov_degrees', render(65))
+
     def test_edge_smoothing_reports_the_running_session(self):
         with tempfile.TemporaryDirectory() as folder:
             root = pathlib.Path(folder)
@@ -159,7 +211,7 @@ class PlayerReportsTests(unittest.TestCase):
 
             def render(saved, target='retail-v2.12'):
                 (root / 'settings.json').write_text(json.dumps({'edge_smoothing': saved, 'anti_aliasing': 'fxaa'}))
-                result = self.run_binary('edge', root, target)
+                result = self.run_binary('render', root, target)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 values = json.loads(result.stdout)['client']['render']
                 self.assertEqual(values['anti_aliasing'], 'fxaa')

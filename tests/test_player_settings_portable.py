@@ -173,6 +173,59 @@ class PortablePlayerSettingsTests(unittest.TestCase):
                 self.assertIsNone(parse(bad)[0], bad)
             self.assertIn('true or false', parse({'send_reports': 'yes'})[1])
 
+    def test_future_settings_do_not_trigger_recovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'settings.json'
+            known = dict(schema_version=1, player_name='Rook_7', tcp_port=8001, udp_port=8002,
+                         server_address='', send_reports=False, edge_smoothing='off', vertical_fov_degrees=64)
+            original = json.dumps(dict(known, future={'send_reports': True, 'levels': [None, 1.25]},
+                                       extra=None, threshold=0.5, option='new', enabled=True))
+            path.write_text(original)
+            loaded = self.run_driver('form', path)
+            self.assertEqual(loaded.returncode, 0, loaded.stderr)
+            self.assertIn(b'dirty=0', loaded.stdout)
+            self.assertEqual(path.read_text(), original)
+            self.assertEqual(self.run_driver('form', path, 0, 2, '').returncode, 0)
+            self.assertEqual(json.loads(path.read_text()), dict(known, voice_volume=50))
+            for broken in ('{"future":-}', '{"future":01}', '{"future":[1,]}', '{"future":{"x":}}',
+                           '{"future":null,"udp_port":null}', '{"unknown":[],"send_reports":0}',
+                           '{"unknown":{},"schema_version":2}', '{"future":0,"tcp_port":{}}'):
+                path.write_text(broken)
+                self.assertEqual(self.run_driver('parse', path).returncode, 1, broken)
+                self.assertEqual(path.read_text(), broken)
+
+    def test_vertical_fov_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'settings.json'
+            for fields in [{}] + [{'vertical_fov_degrees': i} for i in range(55, 76)]:
+                path.write_text(json.dumps(fields))
+                result = self.run_driver('parse', path)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                saved = json.loads(result.stdout)
+                degrees = fields.get('vertical_fov_degrees', 55)
+                if degrees == 55:
+                    self.assertNotIn('vertical_fov_degrees', saved)
+                else:
+                    self.assertEqual(saved['vertical_fov_degrees'], degrees)
+                path.write_bytes(result.stdout)
+                self.assertEqual(self.run_driver('parse', path).stdout, result.stdout)
+            for bad in (54, 76, 65.5, '65', True, None):
+                path.write_text(json.dumps({'vertical_fov_degrees': bad}))
+                self.assertNotEqual(self.run_driver('parse', path).returncode, 0, bad)
+
+    def test_vertical_fov_preserved_but_inactive_on_v1(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            path = root / 'settings.json'
+            path.write_text(json.dumps({'server_address': '', 'vertical_fov_degrees': 63}))
+            self.assertEqual(self.run_driver('form', path, 0, 2, '').returncode, 0)
+            self.assertEqual(json.loads(path.read_text())['vertical_fov_degrees'], 63)
+            common = dict(MAG_PLAYER_SETTINGS_PATH=str(path), MAG_PLAYER_OVERLAY_ROOT=str(root / 'owned'),
+                          MAG_VERTICAL_FOV_DEGREES='75')
+            for phase in ({'MAG_PLAYER_SETUP': '1'}, {}):
+                code, values, err = self.prepare(root, **common, **phase)
+                self.assertEqual((code, values['MAG_VERTICAL_FOV_DEGREES']), (0, ''), err)
+
     def test_edge_smoothing_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / 'settings.json'

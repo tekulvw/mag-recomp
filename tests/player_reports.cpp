@@ -832,7 +832,7 @@ int main(int argc, char **argv) {
         std::printf("%s\n", (s.queue / (f.report_id + ".json")).string().c_str());
         return 0;
     }
-    if (argc == 4 && std::string(argv[1]) == "edge") {
+    if (argc == 4 && std::string(argv[1]) == "render") {
         Session s;
         s.logs = s.receipts = argv[2];
         s.settings = s.logs / "settings.json";

@@ -193,6 +193,21 @@ static void general(const fs::path& folder) {
     CHECK(form.edge_smoothing == 1 && panel.label("choice:edge_smoothing") == "Off" && form.anti_aliasing == 0);
     send(panel, key(SDL_SCANCODE_LEFT));
     CHECK(form.edge_smoothing == 0);
+    send(panel, key(SDL_SCANCODE_TAB));
+    CHECK(panel.focused() == "choice:fov");
+#endif
+    CHECK(panel.shown("choice:fov") && panel.enabled("choice:fov") == bool(MAG_FOV_SUPPORTED));
+#if MAG_FOV_SUPPORTED
+    CHECK(panel.label("choice:fov") == "86° (game default)");
+    click(panel, "choice:fov");
+    for (int i = 0; i < 20; ++i) send(panel, key(SDL_SCANCODE_DOWN));
+    send(panel, key(SDL_SCANCODE_RETURN));
+    CHECK(form.fov == 20 && panel.label("choice:fov") == "108°");
+    CHECK(panel.focus("choice:fov"));
+    for (int i = 0; i < 20; ++i) send(panel, key(SDL_SCANCODE_LEFT));
+    CHECK(form.fov == 0);
+#else
+    CHECK(panel.label("choice:fov") == "Unavailable");
 #endif
     // Voice: Off at 100% by default; the rows are disabled where the build has no voice service.
     CHECK(panel.label("choice:voice") == "Off" && panel.label("choice:voice_volume") == "100%");
