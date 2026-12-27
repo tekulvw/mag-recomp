@@ -1,3 +1,4 @@
+#include "player_controls_motion.h"
 #include "assist_policy_rules.h"
 #include "player_controls_rust.h"
 #include "input_ffi.h"
@@ -114,4 +115,4 @@ static void host_release(){
     mag_controls_release_input(InputResetReason::Context);require(!mag_controls_host_action(Talk).held,"an input release ends push to talk");
     mag_controls_push_event({k,false,time_ns()});require(!mag_controls_host_action(Talk).held,"released");
 }
-int main(int argc,char** argv){try{if(argc!=2)return 2;std::string which=argv[1];if(which=="held")held_frames();else if(which=="host-release")host_release();else if(which=="interaction")interaction();else if(which=="policy")policy_acceptance();else if(which=="assist-rule")assist_rule();else if(which=="abi")abi_handles();else if(which=="focus")focus_retirement();else if(which=="jump-key")independent_jump_key();else return 2;return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{if(argc!=2)return 2;std::string which=argv[1];if(which=="motion-total")motion_total_tests();else if(which=="held")held_frames();else if(which=="host-release")host_release();else if(which=="interaction")interaction();else if(which=="policy")policy_acceptance();else if(which=="assist-rule")assist_rule();else if(which=="abi")abi_handles();else if(which=="focus")focus_retirement();else if(which=="jump-key")independent_jump_key();else return 2;return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

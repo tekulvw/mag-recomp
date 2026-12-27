@@ -254,8 +254,9 @@ mag_enable_player_settings(runtime-test "${{CMAKE_CURRENT_SOURCE_DIR}}/sdk")
             self.assertIn('player_server_overlay_portable.cpp.o', names)
             self.assertNotIn('player_server_overlay.mm.o', names)
             self.assertNotIn('player_render_scale.cpp.o', names)
-            # The Metal backend keeps its own registration: no adapter renames it.
+            self.assertIn('mag_picture_marker.cpp.o', names)
             flags = (root / 'build/sdk/CMakeFiles/ps3recomp_runtime.dir/flags.make').read_text()
+            self.assertIn('rsx_draw_engine_set_backend=mag_picture_marker_set_backend', flags)
             self.assertNotIn('mag_player_set_render_backend', flags)
 
     def test_v212_runtime_snapshot_and_hdd_overlay(self):

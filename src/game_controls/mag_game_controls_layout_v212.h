@@ -64,11 +64,16 @@ constexpr bool UiHandlerRegistered = false;
 constexpr bool SeatChangeOnStance = true;
 
 // ---- Mounted gun (2.3, 7.5). Keep this image's threshold lift and travel accounting. ----
+constexpr uint32_t GunSeatVtable = 0x01562890;
 constexpr bool SteerWeaponSeat = false, GunHasSkills = true;
 constexpr uint32_t GunControllerState = 0x017A5A78, GunController = 0x017A5A94, GunControllerVtable = 0x015665B0;
 constexpr uint32_t GunPointer = 0x017A5A98, GunHandler = 0x017A5A9C, GunHandlerVtable = 0x015665D8;
 constexpr uint32_t GunVtable = 0x01566440, GunOwner = 0xBC, GunVehicle = 0xAA;
 constexpr uint32_t GunInvertState = 0x01782F70, GunInvert = 0x01782F89, GunMotionController = 0x016208D0;
+constexpr uint32_t GunCameraState = 0x01783F80, GunCameraPointer = 0x01783FDC, GunCameraVtable = 0x015584B8;
+constexpr uint32_t GunCameraRight = 0x01784050, GunCameraUp = 0x01784060, GunCameraBack = 0x01784070;
+constexpr uint32_t SceneCameraState = 0x01785470, SceneCameraDegrees = 0x01785734;
+constexpr uint32_t SceneCameraTanHalfV = 0x01785740, SceneCameraAspect = 0x01786104;
 constexpr GunAxisLayout GunYaw{
     .world = 0x340, .relative = 0x324, .low = 0x32C, .high = 0x330, .speed = 0x364, .top = 0x2B8, .ramp = 0x2B0,
     .push = 0x31C, .step = 0x334, .correction = 0x338,

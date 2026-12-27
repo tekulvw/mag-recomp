@@ -2,7 +2,7 @@
  * the Vulkan backend. No game programs, assets or window. Build it as
  * tests/test_player_render_scale_vulkan.py does: this file includes the SDK's
  * rsx_vulkan_backend.c with its draw engine registration renamed to the
- * adapter's (as cmake/MagRenderScale.cmake renames it), and links
+ * marker's (as cmake/MagRenderScale.cmake renames it), and links
  * player_render_scale.cpp built with MAG_PLAYER_RENDER_SCALE_VULKAN=1.
  * Run once per supported percentage: 100, 150, 200 and 300.
  *
@@ -19,6 +19,7 @@
 #include <vulkan/vulkan.h>
 #include "rsx_vulkan_backend.c"
 #include "player_render_scale.h"
+#include "picture_marker_gpu.h"
 #include <assert.h>
 #include <math.h>
 
@@ -140,9 +141,16 @@ static int render_triangle(const rsx_draw_backend* b, u32 color, u32 depth, u8* 
     return 1;
 }
 
+static void marker_display(u8* out)
+{
+    marker_wait_for_show(s_vpt.pt);
+    display_rgba(out);
+}
+
 int main(int argc, char** argv)
 {
-    if (argc != 2) { fprintf(stderr, "usage: test percentage\n"); return 2; }
+    const int marker = argc == 3 && !strcmp(argv[2], "marker");
+    if (!marker && argc != 2) { fprintf(stderr, "usage: test percentage\n"); return 2; }
     const unsigned percent = (unsigned)strtoul(argv[1], NULL, 10);
     const u32 extent = percent == 100 ? 4 : percent == 150 ? 6 : percent == 200 ? 8 : percent == 300 ? 12 : 0;
     if (!extent) return 2;
@@ -150,6 +158,25 @@ int main(int argc, char** argv)
     setenv("PS3RECOMP_VK_WINDOW", "0", 1);
     setenv("PS3RECOMP_VK_GUEST_PROGRAMS", "1", 1);
     setenv("PS3RECOMP_RSX_ENGINE", "dispatch", 1);
+    setenv("MAG_GUN_AIM_MARKER", marker ? "1" : "0", 1);
+    if (marker) {
+        if (rsx_vulkan_backend_init(marker_width, marker_height, "marker synthetic")) return 1;
+        assert(s_vk.eng_active && s_g.on);
+        assert(s_vk.out_w == marker_width * percent / 100 && s_vk.out_h == marker_height * percent / 100);
+        assert(!!s_vpt.pt == rsx_present_thread_requested());
+        const char* batch = getenv("PS3RECOMP_VK_BATCHED_ENGINE");
+        const char* merge = getenv("PS3RECOMP_VK_MERGE_PASSES");
+        const char* reuse = getenv("PS3RECOMP_VK_DESCRIPTOR_REUSE");
+        assert(!!s_bat.desc_reuse == (reuse && !strcmp(reuse, "1")));
+        assert(!!s_bat_on == (batch && !strcmp(batch, "1")));
+        assert(!!s_bat.merge == (merge && !strcmp(merge, "1")));
+        test_picture_marker(&s_vk_engine_backend, percent, marker_display, false);
+        if (s_bat.desc_reuse) assert(s_bat.sets_reused);
+        if (s_bat.merge) assert(s_bat.merged_draws);
+        assert(!atomic_load(&s_vk_eng_failed));
+        rsx_vulkan_backend_shutdown();
+        return 0;
+    }
     /* A 4x4 display: the backend registers its engine table through the
      * adapter during this init, which also asks for the enlarged present. */
     if (rsx_vulkan_backend_init(4, 4, "render scale synthetic")) { fprintf(stderr, "no Vulkan device\n"); return 1; }
@@ -193,7 +220,7 @@ int main(int argc, char** argv)
     /* The present: the enlarged target reaches the display image as it is. */
     b->present(b->user, color);
     u8 shown[12 * 12 * 4];
-    display_rgba(shown);
+    marker_display(shown);
     CHECK(!memcmp(shown, pixels, (size_t)extent * extent * 4u), "the present carries every physical pixel to the display image");
 
     /* Fragment window positions stay in guest units at each added sample. */

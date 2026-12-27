@@ -94,6 +94,7 @@ class GameControlsBuild(unittest.TestCase):
         report = self.report()
         sources = report['sources'].split(';')
         self.assertIn(str(ROOT / 'src/game_controls/mag_game_controls_adapter.cpp'), sources)
+        self.assertIn(str(ROOT / 'src/game_controls/mag_game_controls_aim_marker.cpp'), sources)
         self.assertIn(str(ROOT / 'src/game_controls/mag_game_controls_runtime.cpp'), sources)
         self.assertEqual(report['lifted'], 'ppu_recomp_000.cpp:NOTFOUND;ppu_recomp_001.cpp:MAG_GAME_CONTROLS_HOOKS=1')
         names = {entry.split('=', 1)[0] for entry in report['receipt'].split(';')}
@@ -137,6 +138,7 @@ class GameControlsBuild(unittest.TestCase):
             self.configure('-DMAG_GAME_CONTROLS=ON', '-DMAG_INPUT_RUST=ON', '-DMAG_RETAIL_V212=TRUE',
                            f'-DMAG_GAME_CONTROLS_DESKTOP={desktop}')
             names = {Path(entry).name for entry in self.report()['sources'].split(';')}
+            self.assertIn('mag_game_controls_aim_marker.cpp', names, desktop)
             self.assertTrue({'player_sha256.cpp', 'mag_game_controls_settings_none.cpp'} <= names, desktop)
         self.record()
         self.configure('-DMAG_GAME_CONTROLS=ON', '-DMAG_INPUT_RUST=ON', '-DMAG_GAME_CONTROLS_DESKTOP=win32')
@@ -152,6 +154,7 @@ class GameControlsBuild(unittest.TestCase):
         report = self.report()
         names = {Path(entry).name for entry in report['sources'].split(';')}
         self.assertIn('mag_game_controls_adapter.cpp', names)
+        self.assertIn('mag_game_controls_aim_marker.cpp', names)
         self.assertIn('player_prompt_labels_macos.mm', names)
         self.assertFalse(names & (self.DESKTOP_BACKENDS | {'mag_game_controls_settings_none.cpp'}))
         self.assert_sdk_untouched(report)
