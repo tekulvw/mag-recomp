@@ -4,6 +4,8 @@
 #import "player_portal_macos.h"
 #include "player_portal.h"
 #include "player_settings_text.h"
+#include "mag_edge_smoothing.h"
+#include "mag_field_of_view.h"
 #include "player_input_desktop.h"
 #ifdef MAG_INPUT_RUST
 #import "player_controls_macos.h"
@@ -202,6 +204,13 @@ int mag_player_settings_prepare(void) { @autoreleasepool {
             }
         }
         setenv("PS3_AA",[settings[@"anti_aliasing"] UTF8String],1);
+        if(mag::edge_smoothing_disabled([settings[@"edge_smoothing"] UTF8String],launcherPhase))
+            setenv("MAG_EDGE_SMOOTHING","0",1);
+        else unsetenv("MAG_EDGE_SMOOTHING");
+        NSNumber *fov=settings[@"vertical_fov_degrees"];
+        if(MAG_FOV_SUPPORTED&&!launcherPhase&&fov.intValue>MAG_FOV_DEFAULT)
+            setenv("MAG_VERTICAL_FOV_DEGREES",fov.stringValue.UTF8String,1);
+        else unsetenv("MAG_VERTICAL_FOV_DEGREES");
         // In the community no-ticket profile the launcher signs in to the server with this name.
         if(environment("MAG_LOCAL_NO_TICKET")&&[settings[@"player_name"] length])
             setenv("MAG_LOCAL_ACCOUNT_NAME",[settings[@"player_name"] UTF8String],1);

@@ -1,15 +1,106 @@
 """Retail 2.12 player settings use the installed HDD archive, over synthetic inputs."""
+import ast
 import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
+import tempfile
+import textwrap
 import unittest
 
 from tests import test_player_settings_portable as portable
 from tools import psarc
 
 ARCHIVE = Path('game/BCUS98110/USRDIR/tpps.psarc.sdat')
+
+
+class EdgeSmoothingWiringTests(unittest.TestCase):
+    def test_engine_definition(self):
+        cmake = (portable.ROOT / 'CMakeLists.txt').read_text()
+        engine = cmake[cmake.index('target_sources(${PROJECT_NAME} PRIVATE src/v212_engine_hooks.cpp'):]
+        self.assertRegex(engine, r'set_property\(SOURCE [^)]*\bsrc/main\.cpp\s+APPEND PROPERTY '
+                                 r'COMPILE_DEFINITIONS MAG_V212_ENGINE=1\)')
+        self.assertEqual(cmake.count('MAG_V212_ENGINE=1'), 1)
+
+    def test_graphics_row_order_and_ids(self):
+        # Tab order follows control creation on Win32 and row order in the SDL panel.
+        win = (portable.ROOT / 'src/player_settings_win32.cpp').read_text()
+        driver = (portable.ROOT / 'tests/player_settings_win32_driver.cpp').read_text()
+        ids = 'IdAntiAliasing, IdEdgeSmoothing, IdFov, IdSendReports'
+        for source in (win, driver):
+            self.assertIn(ids, ' '.join(source.split()))
+        self.assertIn('id >= IdDisplay && id <= IdFov', win)
+        for host in ('macos.m', 'sdl.cpp', 'win32.cpp'):
+            panel = (portable.ROOT / 'src' / ('player_settings_' + host)).read_text()
+            edge = panel.index('MAG_SETTINGS_EDGE_SMOOTHING_HINT')
+            fov = panel.index('MAG_SETTINGS_FOV_HINT')
+            self.assertLess(edge, fov)
+            self.assertLess(fov, panel.index('MAG_SETTINGS_VOICE_CHAT_HINT'))
+            self.assertIn('mag_settings_fov_label(', panel)
+            if host == 'sdl.cpp':
+                self.assertIn('MAG_SETTINGS_FOV_HINT_SHORT', panel)
+
+    def test_graphics_headers_packaged_together(self):
+        for suffix in ('', '_windows', '_linux'):
+            source = portable.ROOT / 'installer/mag_installer' / f'native_package{suffix}.py'
+            module = ast.parse(source.read_text())
+            sources = next(ast.literal_eval(node.value) for node in module.body
+                           if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+                           and node.targets[0].id == 'SUPERVISOR_SOURCES')
+            for header in ('mag_edge_smoothing.h', 'mag_field_of_view.h'):
+                self.assertEqual(sources.count(header), 1, source)
+
+    @unittest.skipUnless(portable.COMPILER, 'C++ compiler')
+    def test_engine_startup(self):
+        # Compile the host startup block with a synthetic loader, without the guest SDK or a window.
+        main = (portable.ROOT / 'src/main.cpp').read_text()
+        block = main[main.index('uint32_t entry = ppu_load_elf(argv[1]);'):main.index('if (auto start = mag_extension()->start)')]
+        source = r"""
+#include "mag_edge_smoothing.h"
+#include <cstdlib>
+int installs = 0;
+namespace mag {
+void install_v212_fov(const char *value) {
+    if (!value || strcmp(value, "68")) std::abort();
+    ++installs;
+}
+}
+constexpr uint32_t address = 0x01620300u, ppu_vm_size = address + 1;
+uint8_t vm_base[ppu_vm_size];
+uint32_t ppu_load_elf(const char *name) { vm_base[address] = 1; return *name != 0; }
+int start(const char **argv) {
+""" + block + r"""
+    return 0;
+}
+int main() {
+    const char *args[] = {"fixture", ""};
+    if (!start(args) || vm_base[address] != 1 || installs) return 1;
+    args[1] = "image";
+    if (start(args)) return 2;
+    printf("%u %d", unsigned(vm_base[address]), installs);
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / 'startup'
+            for engine in (False, True):
+                flags = ['-DMAG_V212_ENGINE=1'] if engine else []
+                subprocess.run([portable.COMPILER, '-std=c++20', '-DMAG_RETAIL_V212=1', *flags,
+                                '-I' + str(portable.ROOT / 'src'), '-x', 'c++', '-', '-o', str(binary)],
+                               input=source, text=True, check=True, timeout=60)
+                env = dict(os.environ, MAG_EDGE_SMOOTHING='0', MAG_VERTICAL_FOV_DEGREES='68')
+                result = subprocess.run([str(binary)], env=env, capture_output=True, text=True, timeout=10)
+                self.assertEqual((result.returncode, result.stdout), (0, '0 1' if engine else '1 0'), result.stderr)
+        self.assertEqual(main.count('mag::apply_edge_smoothing('), 1)
+
+    def test_macos_snapshot_export(self):
+        # Also guard the AppKit wiring on non-Apple hosts. The macOS fixture exercises both phases.
+        runtime = (portable.ROOT / 'src/player_settings_runtime.mm').read_text()
+        start = runtime.index('settings=MAGSettingsLoad(snapshot,')
+        launch = runtime[start:runtime.index('return 1;', start)]
+        self.assertIn('mag::edge_smoothing_disabled([settings[@"edge_smoothing"] UTF8String],launcherPhase)', launch)
+        self.assertIn('setenv("MAG_EDGE_SMOOTHING","0",1)', launch)
+        self.assertIn('unsetenv("MAG_EDGE_SMOOTHING")', launch)
 
 
 @unittest.skipUnless(portable.COMPILER, 'C++ compiler')
@@ -29,6 +120,97 @@ class V212PlayerSettingsTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.temp.cleanup()
+
+    def test_vertical_fov_form(self):
+        path = self.binary.parent / 'fov-form.json'
+        path.write_text(json.dumps({'server_address': '', 'anti_aliasing': 'fxaa', 'edge_smoothing': 'off'}))
+        for before, after in ((0, 1), (1, 20), (20, 0)):
+            result = subprocess.run([str(self.binary), 'fov-form', str(path), str(after)],
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), [
+                f'{before} dirty=0', f'{after} dirty=1', f'{before} dirty=0', f'{after} dirty=0'])
+            saved = json.loads(path.read_text())
+            self.assertEqual(saved['anti_aliasing'], 'fxaa')
+            self.assertEqual(saved['edge_smoothing'], 'off')
+            self.assertEqual(saved.get('vertical_fov_degrees'), 55 + after if after else None)
+
+    def test_restore_both_defaults_keeps_player_choices(self):
+        path = self.binary.parent / 'restore.json'
+        known = dict(schema_version=1, player_name='Rook_7', tcp_port=10471, udp_port=10472,
+                     server_address='', send_reports=False, anti_aliasing='fxaa')
+        path.write_text(json.dumps(dict(known, edge_smoothing='off', vertical_fov_degrees=70)))
+        for option, expected in [('edge-form', dict(known, vertical_fov_degrees=70)), ('fov-form', known)]:
+            subprocess.run([str(self.binary), option, str(path), '0'], check=True, capture_output=True, timeout=30)
+            self.assertEqual(json.loads(path.read_text()), expected)
+
+    def test_graphics_text(self):
+        row = subprocess.check_output([str(self.binary), 'edge-row'], text=True, timeout=30)
+        self.assertEqual(row.strip(), '1 Off is faster but leaves harder edges. Applies on the next launch.')
+        saved = subprocess.check_output([str(self.binary), 'saved-status'], encoding='utf-8', timeout=30)
+        self.assertEqual(saved.splitlines(), ['Saved · connection and graphics apply next launch'] * 3)
+        hints = subprocess.check_output([str(self.binary), 'fov-hints'], encoding='utf-8', timeout=30)
+        full, short, columns = hints.splitlines()
+        self.assertEqual(full, "How much you see from left to right. Wider makes distant things and your weapon "
+                               "look smaller and can lower the frame rate. Aiming and scopes don't change. Applies next launch.")
+        self.assertLessEqual(len(textwrap.wrap(short, int(columns))), 3)
+        for word in ('sides', 'weapon', 'distant', 'FPS', 'scopes', 'launch'):
+            self.assertIn(word, short)
+
+    def test_graphics_engine_snapshot(self):
+        root = self.binary.parent / self._testMethodName
+        root.mkdir()
+        settings = root / 'settings.json'
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('MAG_', 'PS3'))}
+        env.update(MAG_PLAYER_SETTINGS_PATH=str(settings), MAG_PLAYER_OVERLAY_ROOT=str(root / 'owned'))
+
+        def prepare(**phase):
+            result = subprocess.run([str(self.binary), 'prepare'], env={**env, **phase},
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            values = dict(line.split('=', 1) for line in result.stdout.splitlines())
+            return values['MAG_EDGE_SMOOTHING'], values['MAG_VERTICAL_FOV_DEGREES']
+
+        stale = dict(MAG_EDGE_SMOOTHING='0', MAG_VERTICAL_FOV_DEGREES='60')
+        for degrees in (None, 55, 56, 65, 75):
+            for smoothing in (None, 'on', 'off'):
+                choice = {'server_address': ''}
+                if degrees is not None:
+                    choice['vertical_fov_degrees'] = degrees
+                if smoothing is not None:
+                    choice['edge_smoothing'] = smoothing
+                settings.write_text(json.dumps(choice))
+                self.assertEqual(prepare(MAG_PLAYER_SETUP='1', **stale), ('', ''))
+                # Edits after setup must not affect either choice for this session.
+                active = degrees is not None and degrees != 55
+                off = smoothing == 'off'
+                settings.write_text(json.dumps(dict(server_address='', vertical_fov_degrees=55 if active else 75,
+                                                    edge_smoothing='on' if off else 'off')))
+                expected = ('0' if off else '', str(degrees) if active else '')
+                self.assertEqual(prepare(), expected)
+                self.assertEqual(prepare(**stale), expected)
+
+    def test_edge_smoothing_guest_byte(self):
+        env = dict(os.environ)
+        env.pop('MAG_EDGE_SMOOTHING', None)
+
+        def check(initial, bounds, switch, expected, message):
+            with self.subTest(initial=initial, bounds=bounds, switch=switch):
+                extra = {} if switch is None else {'MAG_EDGE_SMOOTHING': switch}
+                result = subprocess.run([str(self.binary), 'edge-byte', str(initial), bounds], env={**env, **extra},
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual((result.returncode, result.stdout.strip()), (0, str(expected)), result.stderr)
+                self.assertEqual(result.stderr.splitlines(), ['[mag] Edge smoothing ' + message] if message else [])
+
+        for bounds in ('last', 'full'):
+            check(1, bounds, '0', 0, 'disabled')
+        for value in (0, 2, 255):
+            check(value, 'last', '0', value, f'unchanged: expected 1, found {value}')
+        for bounds in ('short', 'null'):
+            check(1, bounds, '0', 1, 'unchanged: address outside guest memory')
+        for switch in (None, '1', '00', ''):
+            check(1, 'last', switch, 1, '')
+            check(1, 'null', switch, 1, '')  # even the range check must be skipped
 
     def test_server_name_without_an_address_ends_the_launch_with_a_note(self):
         root = self.binary.parent / self._testMethodName

@@ -1,5 +1,9 @@
 #include "mag_runtime_defaults.h"
 #include "mag_window_title.h"
+#ifdef MAG_V212_ENGINE
+#include "mag_edge_smoothing.h"
+#include "v212_field_of_view.h"
+#endif
 #ifdef MAG_RETAIL_V212
 #include "v212_boot.h"
 #include "v212_addon_packs.h"
@@ -570,6 +574,11 @@ int main(int argc, char** argv)
         return 1;
     }
 
+#ifdef MAG_V212_ENGINE
+    // The ELF is in guest RAM, before extension startup, guest callbacks or PPU dispatch.
+    mag::apply_edge_smoothing(getenv("MAG_EDGE_SMOOTHING"), vm_base, ppu_vm_size);
+    mag::install_v212_fov(getenv("MAG_VERTICAL_FOV_DEGREES"));
+#endif
     if (auto start = mag_extension()->start) start(argv[1]);
     /* The session performance monitor: the launcher image (EBOOT) is the front end, mage_g the
      * engine. It writes its summary only where the supervisor's MAG_SESSION_DIR says. */

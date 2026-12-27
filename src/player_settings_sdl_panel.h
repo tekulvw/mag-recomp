@@ -151,7 +151,7 @@ private:
     std::string* field(const std::string& name);
     int choice_value(const std::string& name) const;
     int choice_count(const std::string& name) const;
-    const char* choice_label(const std::string& name, int value) const;
+    std::string choice_label(const std::string& name, int value) const;
     void set_choice(const std::string& name, int value);
     void activate(const Item& item, uint64_t now_ms, int x = -1);
     void changed();
