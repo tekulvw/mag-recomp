@@ -32,7 +32,7 @@ class GameControlsAdapterTests(unittest.TestCase):
                         '--release', '--locked', '--offline'], cwd=ROOT, env=env, check=True)
         cls.compiler, cls.work = compiler, work
         cls.binary = cls.build('game_controls_adapter')
-        cls.seat_stance_binary = cls.weapon_seat_binary = cls.v212_binary = None
+        cls.seat_stance_binary = cls.v212_binary = None
 
     @classmethod
     def build(cls, name, *defines):
@@ -40,7 +40,8 @@ class GameControlsAdapterTests(unittest.TestCase):
         sources = [ROOT / 'tests/game_controls_adapter.cpp', src / 'player_controls_rust.cpp',
                    src / 'player_input_capture.cpp', src / 'player_desktop_capture_core.cpp'] + [src / 'game_controls' / f'{name}.cpp' for name in CONTROLS]
         binary = cls.work / name
-        args = [cls.compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-pthread', *defines, f'-I{src}',
+        args = [cls.compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-pthread',
+                '-DMAG_GAME_CONTROLS_TEST_POLL_TIME', *defines, f'-I{src}',
                 f'-I{src / "game_controls"}', *map(str, sources), str(cls.work / 'cargo/release/libmag_input.a'),
                 '-o', str(binary)]
         if sys.platform == 'darwin':
@@ -239,23 +240,41 @@ class GameControlsAdapterTests(unittest.TestCase):
     def test_the_mouse_turns_a_gunners_seat_and_the_passenger_seat_around_it(self):
         self.run_scenario('gunner-seat')
 
-    def test_v1_weapon_seats_keep_the_speed_stick(self):
-        # v1.0 layout: no mouse travel in a weapon seat.
-        self.run_scenario('weapon-seat-travel')
+    def test_gun_readers_and_steering(self):
+        self.on_both_images('gun-reader')
+        self.on_both_images('gun-steering')
+
+    def test_unreadable_gun_falls_back_to_speed_once(self):
+        result = subprocess.run([str(self.binary), 'gun-fallback'], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr.count('mounted gun unavailable'), 1)
+        self.assertNotIn('trace seat look', result.stderr)
+
+    def test_v1_gun_bridges_one_bad_read_only_on_the_same_seat(self):
+        self.run_scenario('gun-gap')
+
+    def test_v1_gun_checks_pitch_direction_and_warns_once(self):
+        result = subprocess.run([str(self.binary), 'gun-invert'], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr.count('mounted gun pitch inversion'), 1)
+
+    def test_v1_gun_handles_one_or_two_poll_feedback(self):
+        self.run_scenario('gun-delay')
+
+    def test_v1_gun_repeated_skipped_and_menu_polls(self):
+        self.run_scenario('gun-polls')
+
+    def test_v1_gun_angles_and_stopping_time(self):
+        self.run_scenario('gun-angles')
+
+    def test_v1_gun_drops_unpaid_travel_on_handoff(self):
+        self.run_scenario('gun-handoff')
 
     def test_the_mouse_travel_turns_a_weapon_seat_above_its_press_threshold(self):
-        # The retail 2.12 rule (WeaponSeatMouseTravel), on the same synthetic world.
-        cls = type(self)
-        if cls.weapon_seat_binary is None:
-            cls.weapon_seat_binary = cls.build('game_controls_adapter_weapon_seat', '-DMAG_GAME_CONTROLS_TEST_WEAPON_SEAT')
-        self.run_scenario('weapon-seat-travel', cls.weapon_seat_binary)
+        self.run_scenario('weapon-seat-travel', self.v212())
 
     def test_recapturing_between_polls_discards_old_weapon_mouse_travel(self):
-        self.run_scenario('weapon-seat-capture-reset')
-        cls = type(self)
-        if cls.weapon_seat_binary is None:
-            cls.weapon_seat_binary = cls.build('game_controls_adapter_weapon_seat', '-DMAG_GAME_CONTROLS_TEST_WEAPON_SEAT')
-        self.run_scenario('weapon-seat-capture-reset', cls.weapon_seat_binary)
+        self.on_both_images('weapon-seat-capture-reset')
 
     def on_both_images(self, scenario):
         for binary in (self.binary, self.v212()):
@@ -304,13 +323,18 @@ class GameControlsAdapterTests(unittest.TestCase):
         result = subprocess.run([str(self.binary), 'gunner-seat-trace'], capture_output=True, text=True,
                                 env={**os.environ, 'MAG_GAME_CONTROLS_TRACE': '1'})
         self.assertEqual(result.returncode, 0, result.stderr)
-        lines = [line for line in result.stderr.splitlines() if 'trace seat look: handler=100D0000' in line]
+        lines = [line for line in result.stderr.splitlines() if 'trace seat look: handler=01FD424C' in line]
         self.assertTrue(lines, result.stderr)
         # The turret watches the look channels (20..23), R1 (8) and R2 (17) in this world; the mouse gave
-        # its look controls two polls of stick, one of them part way.
+        # its look controls two pushes right and a partial push up.
         self.assertIn('channels=00F20100', lines[-1])
-        self.assertRegex(lines[-1], r' mouse=2 \(0\.\d+ stick-s\)')
+        self.assertRegex(lines[-1], r' mouse=3 \(0\.\d+ stick-s\)')
         self.assertIn('peak=1.00', lines[-1])
+        polls = [line for line in result.stderr.splitlines() if 'trace seat look: gun poll=' in line]
+        self.assertEqual(len(polls), 3, result.stderr)
+        self.assertIn('push=1.0000000,0.0000000 yaw=0.0000000 pitch=0.0000000', polls[0])
+        self.assertRegex(polls[1], r'speed=0.5000000,0.0000000 M=1.0000000,0.6000000 A=5.0000000,5.0000000')
+        self.assertIn('dt=1.100000000', polls[2])
 
 
 if __name__ == '__main__':
