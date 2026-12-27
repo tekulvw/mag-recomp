@@ -43,6 +43,7 @@ int main() {
                 lines, controls = lines[:-12], lines[-12:]
                 self.assertEqual(controls[:2] + controls[4:], [''] * 10)
                 for warning in controls[2:4]:
+                    self.assertIn('The game may not start with these controls.', warning)
                     self.assertIn('Cancel', warning)
                     self.assertLessEqual(len(textwrap.wrap(warning, width=59)), 3)
                 self.assertIn('Remove gun_aim_marker from controls.json', controls[2])

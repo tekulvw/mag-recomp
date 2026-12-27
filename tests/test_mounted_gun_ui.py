@@ -118,8 +118,13 @@ int main() {
         runtime = (SRC / 'player_settings_runtime.mm').read_text()
         setup = runtime[runtime.index('int mag_player_settings_prepare('):runtime.index('[controller setControlsPane:')]
         self.assertIn('#ifdef MAG_CONTROLS_SETUP', setup)
-        self.assertIn('mag_game_controls_settings(controlsPath.fileSystemRepresentation)', setup)
-        self.assertIn('mag::mag_controls_settings_register(', setup)
+        # MAG_GAME_CONTROLS=0 must guard the registration itself, before the pane checks availability.
+        guard = 'if(![environment("MAG_GAME_CONTROLS") isEqual:@"0"]){'
+        self.assertIn(guard, setup)
+        guarded = setup.split(guard, 1)[1].split('}', 1)[0]
+        self.assertIn('mag_game_controls_settings(controlsPath.fileSystemRepresentation)', guarded)
+        self.assertIn('mag::mag_controls_settings_register(', guarded)
+        self.assertEqual(setup.count('mag::mag_controls_settings_register('), 1)
         engine = (SRC / 'game_controls/mag_game_controls_runtime.cpp').read_text()
         self.assertIn('mag_game_controls_settings(path)', engine)
         for source in (engine, setup):

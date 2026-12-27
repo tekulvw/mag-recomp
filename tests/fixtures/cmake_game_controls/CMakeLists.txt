@@ -2,6 +2,10 @@
 # without compiling anything.
 cmake_minimum_required(VERSION 3.20)
 project(mag_game_controls_fixture C CXX)
+# Override the host detected by project() for launcher configuration tests.
+if(DEFINED FIXTURE_APPLE)
+    set(APPLE "${FIXTURE_APPLE}")
+endif()
 include("${MAG_REPO}/cmake/MagControls.cmake")
 # A synthetic SDK directory (written by the test) stands in for the ps3recomp runtime.
 if(EXISTS "${PS3RECOMP_DIR}/CMakeLists.txt")

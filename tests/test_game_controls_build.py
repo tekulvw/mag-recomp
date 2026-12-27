@@ -79,10 +79,20 @@ class GameControlsBuild(unittest.TestCase):
         self.configure('-DMAG_GAME_CONTROLS=ON', image='EBOOT')
         self.assertEqual(self.report()['receipt'], '')
 
+    def test_non_macos_launcher_excludes_catalog_even_with_rust_input(self):
+        for retail in ('FALSE', 'TRUE'):
+            with self.subTest(v212=retail):
+                self.configure('-DFIXTURE_APPLE=FALSE', '-DMAG_GAME_CONTROLS=ON', '-DMAG_INPUT_RUST=ON',
+                               '-DMAG_RETAIL_V212=' + retail, image='EBOOT')
+                report = self.report()
+                self.assertEqual(report['sources'], str(self.tmp / 'build/fixture.cpp'))
+                self.assertEqual(report['setup'], 'NOTFOUND')
+                self.assertEqual(report['receipt'], '')
+
     def test_macos_launcher_offers_controls_without_gameplay_hooks(self):
         for retail in ('FALSE', 'TRUE'):
             with self.subTest(v212=retail):
-                self.configure('-DAPPLE=TRUE', '-DMAG_GAME_CONTROLS=ON', '-DMAG_INPUT_RUST=ON',
+                self.configure('-DFIXTURE_APPLE=TRUE', '-DMAG_GAME_CONTROLS=ON', '-DMAG_INPUT_RUST=ON',
                                '-DMAG_RETAIL_V212=' + retail, image='EBOOT')
                 report = self.report()
                 self.assertEqual(report['setup'], 'MAG_CONTROLS_SETUP=1')
