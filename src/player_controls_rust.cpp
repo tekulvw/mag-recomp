@@ -201,7 +201,7 @@ void mag_controls_note_controller(const ControllerAxes& axes,bool pressed){auto 
 void mag_controls_note_keyboard_mouse(){auto& s=state();std::lock_guard lock(s.mutex);s.last_device=InputDevice::KeyboardMouse;}
 const PhysicalInputSample& mag_controls_seal_sample(InputFrameKey k){auto& s=state();std::lock_guard lock(s.mutex);return seal(s,k);}
 const HostInputFrame& mag_controls_attach_sample(InputFrameKey k,InputContext context){auto& s=state();std::lock_guard lock(s.mutex);return attach(s,k,{context,{}});}
-const HostInputFrame& mag_controls_attach_sample(InputFrameKey k,const InputInterpretation& interpretation){auto& s=state();std::lock_guard lock(s.mutex);return attach(s,k,interpretation);}
+HostInputFrame mag_controls_attach_sample(InputFrameKey k,const InputInterpretation& interpretation){auto& s=state();std::lock_guard lock(s.mutex);return attach(s,k,interpretation);}
 const HostInputFrame& mag_controls_acquire_frame(InputFrameKey k,InputContext context){auto& s=state();std::lock_guard lock(s.mutex);seal(s,k);return attach(s,k,{context,{}});}
 ActionFrameView mag_controls_actions(const HostInputFrame& frame,InputContext context,ConsumptionLedger& ledger){auto& s=state();std::lock_guard lock(s.mutex);(void)ledger;if(!s.frame||s.frame->key!=frame.key||frame.context!=context||frame.capture_generation!=s.generation)return {};return {frame.values,{}};}
 void mag_controls_retire_frame(InputFrameKey k){auto& s=state();std::lock_guard lock(s.mutex);if(s.sample&&s.sample->key==k){check(mag_input_retire(s.handle,key(k)));s.frame.reset();s.sample.reset();s.sync_capture();}}
