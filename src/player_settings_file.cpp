@@ -164,6 +164,12 @@ bool mag::check_anti_aliasing(const std::string &mode, std::string &error) {
     return false;
 }
 
+bool mag::check_edge_smoothing(const std::string &mode, std::string &error) {
+    if (mode == "on" || mode == "off") return true;
+    error = "Choose On or Off for edge smoothing.";
+    return false;
+}
+
 bool mag::check_voice_chat(const std::string &mode, std::string &error) {
     for (int i = 0; i < MAG_SETTINGS_VOICE_MODES; ++i)
         if (mode == mag_settings_voice_values[i]) return true;
@@ -249,8 +255,8 @@ bool mag::parse_portable_settings(const std::string &json, PortableSettings &set
         !text("ticket_file", parsed.ticket_file) || !text("portal_url", parsed.portal_url) ||
         !text("display_mode", parsed.display_mode) || !number("output_width", parsed.output_width) ||
         !number("output_height", parsed.output_height) || !number("render_scale", parsed.render_scale) ||
-        !text("anti_aliasing", parsed.anti_aliasing) || !flag("send_reports", parsed.send_reports) ||
-        !flag("check_updates", parsed.check_updates) ||
+        !text("anti_aliasing", parsed.anti_aliasing) || !text("edge_smoothing", parsed.edge_smoothing) ||
+        !flag("send_reports", parsed.send_reports) || !flag("check_updates", parsed.check_updates) ||
         !text("voice_chat", parsed.voice_chat) || !number("voice_volume", parsed.voice_volume) ||
         !text("voice_input", parsed.voice_input))
         return false;
@@ -258,6 +264,7 @@ bool mag::parse_portable_settings(const std::string &json, PortableSettings &set
         !check_ticket_file(parsed.ticket_file, error) || !mag::portal::check_portal_url(parsed.portal_url, error) ||
         !check_display_mode(parsed.display_mode, error) || !check_output_size(parsed.output_width, parsed.output_height, error) ||
         !check_render_scale(parsed.render_scale, error) || !check_anti_aliasing(parsed.anti_aliasing, error) ||
+        !check_edge_smoothing(parsed.edge_smoothing, error) ||
         !check_voice_chat(parsed.voice_chat, error) || !check_voice_volume(parsed.voice_volume, error) ||
         !check_voice_input(parsed.voice_input, error))
         return false;
@@ -276,6 +283,7 @@ std::string mag::format_portable_settings(const PortableSettings &s) {
                 : ",\n  \"output_width\": " + std::to_string(s.output_width) + ",\n  \"output_height\": " + std::to_string(s.output_height)) +
            (s.render_scale == 100 ? std::string() : ",\n  \"render_scale\": " + std::to_string(s.render_scale)) +
            (s.anti_aliasing == "off" ? std::string() : ",\n  \"anti_aliasing\": " + quoted(s.anti_aliasing)) +
+           (s.edge_smoothing == "on" ? std::string() : ",\n  \"edge_smoothing\": " + quoted(s.edge_smoothing)) +
            (s.send_reports ? std::string() : ",\n  \"send_reports\": false") +
            (s.check_updates ? std::string() : ",\n  \"check_updates\": false") +
            (s.voice_chat == "off" ? std::string() : ",\n  \"voice_chat\": " + quoted(s.voice_chat)) +

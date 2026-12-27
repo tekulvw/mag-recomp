@@ -33,12 +33,15 @@ int main(int argc,char**argv){@autoreleasepool{
     // A 2.12 build names the 2.12 world (src/player_servers.h).
     assert([settings[@"server_address"] isEqual:@"play212.magtest.online"]);
     settings[@"server_address"]=@"127.0.0.1";settings[@"player_name"]=@"Rook_212";settings[@"render_scale"]=@200;
+    settings[@"edge_smoothing"]=@"off";
+    setenv("MAG_EDGE_SMOOTHING","0",1);
     assert(MAGSettingsSave(path,settings,&error));
     setenv("MAG_PLAYER_SETTINGS_PATH",path.fileSystemRepresentation,1);setenv("MAG_PLAYER_OVERLAY_ROOT",owned.fileSystemRepresentation,1);
     setenv("PS3_HDD0_ROOT",hdd.fileSystemRepresentation,1);setenv("PS3_VFS_ROOT",disc.fileSystemRepresentation,1);
     setenv("PS3_HDD0_OVERLAY","/stale/overlay",1);unsetenv("MAG_LOCAL_NO_TICKET");unsetenv("PS3_NET_ONLINE");
     setenv("MAG_PLAYER_SETUP","1",1);setenv("MAG_SKIP_SETUP","1",1);
     assert(mag_player_settings_prepare()==1);
+    assert(!getenv("MAG_EDGE_SMOOTHING"));  // launcher
     NSString *overlay=[owned stringByAppendingPathComponent:@"server-v212/overlay"];
     assert(same("PS3_HDD0_OVERLAY",overlay));
     assert(same("PS3_HDD0_ROOT",hdd)&&same("PS3_VFS_ROOT",disc));  // the game roots never move
@@ -56,16 +59,19 @@ int main(int argc,char**argv){@autoreleasepool{
     assert([bytes([hdd stringByAppendingPathComponent:archive]) isEqual:original]);
     // The engine phase takes the launcher's snapshot and reuses the same overlay.
     NSDictionary *attributes=[NSFileManager.defaultManager attributesOfItemAtPath:[overlay stringByAppendingPathComponent:archive] error:nil];
+    settings[@"edge_smoothing"]=@"on";
     settings[@"server_address"]=@"";assert(MAGSettingsSave(path,settings,&error));  // a later edit is not this launch's
     unsetenv("MAG_PLAYER_SETUP");unsetenv("MAG_SKIP_SETUP");unsetenv("PS3_HDD0_OVERLAY");
     assert(mag_player_settings_prepare()==1);
     assert(same("PS3_HDD0_OVERLAY",overlay));
+    assert(same("MAG_EDGE_SMOOTHING",@"0"));  // engine uses the snapshot
     assert([[NSFileManager.defaultManager attributesOfItemAtPath:[overlay stringByAppendingPathComponent:archive] error:nil][NSFileSystemFileNumber]
             isEqual:attributes[NSFileSystemFileNumber]]);
     // No server: no overlay, and an inherited one is dropped.
     settings[@"server_address"]=@"";assert(MAGSettingsSave(path,settings,&error));
     setenv("MAG_PLAYER_SETUP","1",1);setenv("MAG_SKIP_SETUP","1",1);setenv("PS3_HDD0_OVERLAY","/stale/overlay",1);
     assert(mag_player_settings_prepare()==1);assert(!getenv("PS3_HDD0_OVERLAY"));
+    assert(!getenv("MAG_EDGE_SMOOTHING"));
     puts("2.12 runtime snapshot and HDD settings overlay passed");
     fflush(stdout);
     return 0;

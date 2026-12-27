@@ -23,6 +23,7 @@ struct PortableSettings {
     int output_width = 1280, output_height = 720;
     int render_scale = 100;
     std::string anti_aliasing = "off";
+    std::string edge_smoothing = "on";  // The game's own pass, independent of Metal FXAA.
     // Send performance and error reports (docs/player-settings.md, "Reports"). The file holds
     // "send_reports": false only when the player turned them off; no field means on.
     bool send_reports = true;
@@ -46,6 +47,7 @@ bool check_display_mode(const std::string &mode, std::string &error);
 bool check_output_size(int width, int height, std::string &error);
 bool check_render_scale(int percent, std::string &error);
 bool check_anti_aliasing(const std::string &mode, std::string &error);
+bool check_edge_smoothing(const std::string &mode, std::string &error);
 bool check_voice_chat(const std::string &mode, std::string &error);
 bool check_voice_volume(int percent, std::string &error);
 bool check_voice_input(const std::string &name, std::string &error);

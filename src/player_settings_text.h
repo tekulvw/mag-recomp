@@ -9,7 +9,7 @@
  * Layout, top to bottom (docs/player-settings.md):
  *   [General | Controls]                       (Controls only when a catalog is registered)
  *   General:  Connection  { Game server, Player name, Account, > Advanced: TCP port, UDP port }
- *             note, Graphics { Display mode, Output resolution, Rendering resolution, Anti-aliasing }, note,
+ *             note, Graphics { Display mode, Output resolution, Rendering resolution, Anti-aliasing, Edge smoothing }, note,
  *             Voice { Voice chat, Voice volume }, note,
  *             Reports { [x] Send performance and error reports, Send report }
  *   Debug:    Diagnostics { one row per mag_settings_debug_items entry }, note
@@ -19,6 +19,7 @@
  * The segments and everything from the error line down stay in place; when the window would be
  * taller than its screen's work area, the page between them scrolls. */
 #include "player_servers.h"
+#include "mag_edge_smoothing.h"
 
 #define MAG_SETTINGS_TITLE "MAG Settings"
 #define MAG_SETTINGS_PREVIEW_TITLE "MAG Display Preview"
@@ -72,11 +73,18 @@
 #define MAG_SETTINGS_OUTPUT_HINT "Fullscreen uses the desktop size"
 #define MAG_SETTINGS_RENDERING "Rendering resolution"
 #define MAG_SETTINGS_ANTI_ALIASING "Anti-aliasing"
+#define MAG_SETTINGS_ANTI_ALIASING_HINT "Metal FXAA. Applies on the next launch."
+#define MAG_SETTINGS_EDGE_SMOOTHING "Edge smoothing"
+#if MAG_EDGE_SMOOTHING_SUPPORTED
+#define MAG_SETTINGS_EDGE_SMOOTHING_HINT "Off is faster but leaves harder edges. Applies on the next launch."
+#else
+#define MAG_SETTINGS_EDGE_SMOOTHING_HINT "Retail 2.12 only"
+#endif
 #define MAG_SETTINGS_NEXT_LAUNCH_HINT "Applies on the next launch"
 /* Where the renderer has no such option the control stays visible, disabled, with its hint: FXAA is
  * the Metal renderer's; rendering scale is the Metal and Vulkan renderers' (a build without the
  * Vulkan adapter, MAG_PLAYER_RENDER_SCALE_SUPPORTED, has none). */
-#define MAG_SETTINGS_METAL_ONLY_HINT "macOS (Metal) only for now"
+#define MAG_SETTINGS_METAL_ONLY_HINT "FXAA is available on macOS (Metal) only"
 #define MAG_SETTINGS_SCALE_UNSUPPORTED_HINT "Needs the Metal or Vulkan renderer"
 /* A retail 2.12 build has no rendering-scale adapter on any renderer (the macOS window says so). */
 #define MAG_SETTINGS_SCALE_V212_HINT "Not available for retail 2.12 yet"
@@ -175,6 +183,9 @@ static const int mag_settings_render_scales[MAG_SETTINGS_RENDER_SCALES] = {100, 
 #define MAG_SETTINGS_ANTI_ALIASING_MODES 2
 static const char *const mag_settings_anti_aliasing_labels[MAG_SETTINGS_ANTI_ALIASING_MODES] = {"Off", "FXAA"};
 static const char *const mag_settings_anti_aliasing_values[MAG_SETTINGS_ANTI_ALIASING_MODES] = {"off", "fxaa"};
+#define MAG_SETTINGS_EDGE_SMOOTHING_MODES 2
+static const char *const mag_settings_edge_smoothing_labels[MAG_SETTINGS_EDGE_SMOOTHING_MODES] = {"On", "Off"};
+static const char *const mag_settings_edge_smoothing_values[MAG_SETTINGS_EDGE_SMOOTHING_MODES] = {"on", "off"};
 #define MAG_SETTINGS_VOICE_MODES 2
 static const char *const mag_settings_voice_labels[MAG_SETTINGS_VOICE_MODES] = {"Off", "Push to talk"};
 static const char *const mag_settings_voice_values[MAG_SETTINGS_VOICE_MODES] = {"off", "ptt"};
@@ -211,8 +222,12 @@ static inline int mag_settings_voice_volume_step(int percent) {  /* the nearest 
 #define MAG_SETTINGS_PLAY "Play MAG"
 #define MAG_SETTINGS_STATUS_DIRTY "Unsaved changes"
 #define MAG_SETTINGS_STATUS_CLEAN "No unsaved changes"
+#if MAG_EDGE_SMOOTHING_SUPPORTED
+#define MAG_SETTINGS_STATUS_SAVED "Saved · connection, FXAA and edge smoothing apply next launch"
+#else
 #define MAG_SETTINGS_STATUS_SAVED "Saved · connection, rendering and AA apply next launch"
-#define MAG_SETTINGS_STATUS_SAVED_NO_SCALE "Saved · connection and display apply next launch"
+#endif
+#define MAG_SETTINGS_STATUS_SAVED_NO_SCALE "Saved · connection and graphics apply next launch"
 /* Windows and Linux with rendering scale (the Vulkan renderer) but no FXAA. */
 #define MAG_SETTINGS_STATUS_SAVED_NO_AA "Saved · connection, display and rendering apply next launch"
 

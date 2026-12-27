@@ -5,6 +5,7 @@
 #include "player_settings_debug.h"
 #include "player_settings_form.h"
 #include "player_settings_sdl_panel.h"
+#include "player_settings_text.h"
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -183,6 +184,15 @@ static void general(const fs::path& folder) {
     CHECK(panel.enabled("choice:rendering") && !panel.enabled("choice:aa"));
 #else
     CHECK(!panel.enabled("choice:rendering") && !panel.enabled("choice:aa"));
+#endif
+    CHECK(panel.label("choice:edge_smoothing") == "On");
+    CHECK(panel.enabled("choice:edge_smoothing") == bool(MAG_EDGE_SMOOTHING_SUPPORTED));
+#if MAG_EDGE_SMOOTHING_SUPPORTED
+    CHECK(panel.focus("choice:edge_smoothing"));
+    send(panel, key(SDL_SCANCODE_RIGHT));
+    CHECK(form.edge_smoothing == 1 && panel.label("choice:edge_smoothing") == "Off" && form.anti_aliasing == 0);
+    send(panel, key(SDL_SCANCODE_LEFT));
+    CHECK(form.edge_smoothing == 0);
 #endif
     // Voice: Off at 100% by default; the rows are disabled where the build has no voice service.
     CHECK(panel.label("choice:voice") == "Off" && panel.label("choice:voice_volume") == "100%");

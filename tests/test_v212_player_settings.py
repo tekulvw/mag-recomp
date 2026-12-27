@@ -4,12 +4,66 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 
 from tests import test_player_settings_portable as portable
 from tools import psarc
 
 ARCHIVE = Path('game/BCUS98110/USRDIR/tpps.psarc.sdat')
+
+
+class EdgeSmoothingWiringTests(unittest.TestCase):
+    def test_engine_definition(self):
+        cmake = (portable.ROOT / 'CMakeLists.txt').read_text()
+        engine = cmake[cmake.index('target_sources(${PROJECT_NAME} PRIVATE src/v212_engine_hooks.cpp'):]
+        self.assertRegex(engine, r'set_property\(SOURCE [^)]*\bsrc/main\.cpp\s+APPEND PROPERTY '
+                                 r'COMPILE_DEFINITIONS MAG_V212_ENGINE=1\)')
+        self.assertEqual(cmake.count('MAG_V212_ENGINE=1'), 1)
+
+    @unittest.skipUnless(portable.COMPILER, 'C++ compiler')
+    def test_engine_startup(self):
+        # Compile the host startup block with a synthetic loader, without the guest SDK or a window.
+        main = (portable.ROOT / 'src/main.cpp').read_text()
+        block = main[main.index('uint32_t entry = ppu_load_elf(argv[1]);'):main.index('if (auto start = mag_extension()->start)')]
+        source = r"""
+#include "mag_edge_smoothing.h"
+#include <cstdlib>
+constexpr uint32_t address = 0x01620300u, ppu_vm_size = address + 1;
+uint8_t vm_base[ppu_vm_size];
+uint32_t ppu_load_elf(const char *name) { vm_base[address] = 1; return *name != 0; }
+int start(const char **argv) {
+""" + block + r"""
+    return 0;
+}
+int main() {
+    const char *args[] = {"fixture", ""};
+    if (!start(args) || vm_base[address] != 1) return 1;
+    args[1] = "image";
+    if (start(args)) return 2;
+    printf("%u", unsigned(vm_base[address]));
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / 'startup'
+            for engine in (False, True):
+                flags = ['-DMAG_V212_ENGINE=1'] if engine else []
+                subprocess.run([portable.COMPILER, '-std=c++20', '-DMAG_RETAIL_V212=1', *flags,
+                                '-I' + str(portable.ROOT / 'src'), '-x', 'c++', '-', '-o', str(binary)],
+                               input=source, text=True, check=True, timeout=60)
+                result = subprocess.run([str(binary)], env={**os.environ, 'MAG_EDGE_SMOOTHING': '0'},
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual((result.returncode, result.stdout), (0, '0' if engine else '1'), result.stderr)
+        self.assertEqual(main.count('mag::apply_edge_smoothing('), 1)
+
+    def test_macos_snapshot_export(self):
+        # Also guard the AppKit wiring on non-Apple hosts. The macOS fixture exercises both phases.
+        runtime = (portable.ROOT / 'src/player_settings_runtime.mm').read_text()
+        start = runtime.index('settings=MAGSettingsLoad(snapshot,')
+        launch = runtime[start:runtime.index('return 1;', start)]
+        self.assertIn('mag::edge_smoothing_disabled([settings[@"edge_smoothing"] UTF8String],launcherPhase)', launch)
+        self.assertIn('setenv("MAG_EDGE_SMOOTHING","0",1)', launch)
+        self.assertIn('unsetenv("MAG_EDGE_SMOOTHING")', launch)
 
 
 @unittest.skipUnless(portable.COMPILER, 'C++ compiler')
@@ -29,6 +83,53 @@ class V212PlayerSettingsTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.temp.cleanup()
+
+    def test_edge_smoothing_engine_snapshot(self):
+        row = subprocess.check_output([str(self.binary), 'edge-row'], text=True, timeout=30)
+        self.assertEqual(row.strip(), '1 Off is faster but leaves harder edges. Applies on the next launch.')
+        saved = subprocess.check_output([str(self.binary), 'saved-status'], text=True, timeout=30)
+        self.assertIn('edge smoothing', saved)
+        root = self.binary.parent
+        settings = root / 'settings.json'
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('MAG_', 'PS3'))}
+        env.update(MAG_PLAYER_SETTINGS_PATH=str(settings), MAG_PLAYER_OVERLAY_ROOT=str(root / 'owned'))
+
+        def prepare(**phase):
+            result = subprocess.run([str(self.binary), 'prepare'], env={**env, **phase},
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return dict(line.split('=', 1) for line in result.stdout.splitlines())['MAG_EDGE_SMOOTHING']
+
+        for choice in ({}, {'edge_smoothing': 'on'}, {'edge_smoothing': 'off'}):
+            settings.write_text(json.dumps({'server_address': '', **choice}))
+            self.assertEqual(prepare(MAG_PLAYER_SETUP='1', MAG_EDGE_SMOOTHING='0'), '')
+            # Mid-launch edits wait until next time. Only the launcher's snapshot counts.
+            off = choice.get('edge_smoothing') == 'off'
+            settings.write_text(json.dumps({'server_address': '', 'edge_smoothing': 'on' if off else 'off'}))
+            self.assertEqual(prepare(), '0' if off else '')
+            self.assertEqual(prepare(MAG_EDGE_SMOOTHING='0'), '0' if off else '')
+
+    def test_edge_smoothing_guest_byte(self):
+        env = dict(os.environ)
+        env.pop('MAG_EDGE_SMOOTHING', None)
+
+        def check(initial, bounds, switch, expected, message):
+            with self.subTest(initial=initial, bounds=bounds, switch=switch):
+                extra = {} if switch is None else {'MAG_EDGE_SMOOTHING': switch}
+                result = subprocess.run([str(self.binary), 'edge-byte', str(initial), bounds], env={**env, **extra},
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual((result.returncode, result.stdout.strip()), (0, str(expected)), result.stderr)
+                self.assertEqual(result.stderr.splitlines(), ['[mag] Edge smoothing ' + message] if message else [])
+
+        for bounds in ('last', 'full'):
+            check(1, bounds, '0', 0, 'disabled')
+        for value in (0, 2, 255):
+            check(value, 'last', '0', value, f'unchanged: expected 1, found {value}')
+        for bounds in ('short', 'null'):
+            check(1, bounds, '0', 1, 'unchanged: address outside guest memory')
+        for switch in (None, '1', '00', ''):
+            check(1, 'last', switch, 1, '')
+            check(1, 'null', switch, 1, '')  # even the range check must be skipped
 
     def test_server_name_without_an_address_ends_the_launch_with_a_note(self):
         root = self.binary.parent / self._testMethodName

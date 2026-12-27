@@ -137,6 +137,7 @@ class PlayerReportsTests(unittest.TestCase):
             self.assertEqual(report['session']['user_comment'], 'Froze in ~/MAG\nafter [redacted]')  # the linked token itself
             self.assertNotIn('user_comment', report)
             self.assertEqual(report['client']['render']['output'], '1280x720')
+            self.assertNotIn('edge_smoothing', report['client']['render'])
             self.assertEqual(report['client']['cpu_threads'], 8)  # counts are numbers
             self.assertEqual(report['metrics']['engine']['role'], 'engine')
             self.assertEqual(set(logs), {'engine.log', 'launcher.log', 'supervisor.log'})
@@ -147,6 +148,42 @@ class PlayerReportsTests(unittest.TestCase):
             self.assertIn('Bearer [redacted]', logs['launcher.log'])
             self.assertIn('~\\MAG\\game', logs['engine.log'])
             self.assertIn('C:\\Users\\Public\\ok', logs['engine.log'])
+
+    def test_edge_smoothing_reports_the_running_session(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            log = root / 'engine.log'
+            start = '=== ps3recomp game runner ===\r\n'
+            boot = '[boot] VFS root: synthetic\r\n'
+            disabled = '[mag] Edge smoothing disabled\r\n'
+
+            def render(saved, target='retail-v2.12'):
+                (root / 'settings.json').write_text(json.dumps({'edge_smoothing': saved, 'anti_aliasing': 'fxaa'}))
+                result = self.run_binary('edge', root, target)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                values = json.loads(result.stdout)['client']['render']
+                self.assertEqual(values['anti_aliasing'], 'fxaa')
+                return values
+
+            # The player has already changed the next launch in both directions.
+            log.write_bytes((start + disabled + boot).encode())
+            self.assertEqual(render('on').get('edge_smoothing'), 'off')
+            self.assertNotIn('edge_smoothing', render('off', 'retail-v1.0'))
+            # Even when the full-log reader refuses the size, startup is still in the prefix.
+            with log.open('ab') as stream:
+                stream.truncate((256 << 20) + 1)
+            self.assertEqual(render('on').get('edge_smoothing'), 'off')
+            log.write_bytes((start + boot + disabled).encode())  # later text isn't a startup result
+            self.assertEqual(render('off').get('edge_smoothing'), 'on')
+            refused = '[mag] Edge smoothing unchanged: '
+            log.write_bytes((start + refused + 'expected 1, found 0\n' + boot).encode())
+            self.assertEqual(render('on').get('edge_smoothing'), 'off')
+            for evidence in (start, boot, start + refused + 'address outside guest memory\n' + boot,
+                             start + refused + 'expected 1, found 2\n' + boot):
+                log.write_bytes(evidence.encode())
+                self.assertNotIn('edge_smoothing', render('off'))
+            log.unlink()
+            self.assertNotIn('edge_smoothing', render('on'))
 
     def serve(self, replies):
         seen = []

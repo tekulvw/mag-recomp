@@ -14,6 +14,7 @@
 #include <random>
 #include <regex>
 #include <sstream>
+#include <string_view>
 #include <system_error>
 #include <thread>
 
@@ -777,6 +778,34 @@ std::string gpu_from_log(const std::string &text) {
 }
 
 namespace {
+// All three supervisors capture stdout and stderr together from process start. F10 can
+// change the file mid-session, so use the engine's result before it starts the guest.
+const char *session_edge_smoothing(const fs::path &path, std::string_view log) {
+    std::string prefix;
+    if (log.empty()) {
+        // read_file skips logs over 256 MiB. Only the beginning matters here.
+        std::error_code code;
+        if (!fs::is_regular_file(fs::symlink_status(path, code))) return nullptr;
+        std::ifstream in(path, std::ios::binary);
+        prefix.resize(1u << 20);
+        in.read(prefix.data(), std::streamsize(prefix.size()));
+        prefix.resize(size_t(in.gcount()));
+        log = prefix;
+    }
+    bool started = false;
+    for (size_t end; (end = log.find('\n')) != std::string_view::npos; log.remove_prefix(end + 1)) {
+        auto line = log.substr(0, end);
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        if (line == "=== ps3recomp game runner ===") started = true;
+        if (line == "[mag] Edge smoothing disabled" ||
+            line == "[mag] Edge smoothing unchanged: expected 1, found 0") return "off";
+        if (line.find("[mag] Edge smoothing unchanged:") == 0) return nullptr;
+        // The default is silent. Require evidence that startup passed the override.
+        if (line.find("[boot] VFS root:") == 0) return started ? "on" : nullptr;
+    }
+    return nullptr;
+}
+
 std::string receipt(const fs::path &path) {
     Json root;
     if (!parse_json(read_file(path, 65536), root) || root.kind != Json::Kind::Object) return "null";
@@ -859,6 +888,8 @@ std::string build_report(const Session &s, const Decision &d, const std::string 
     // client
     std::string engine_log = read_file(s.logs / "engine.log", 256u << 20);
     std::string gpu = gpu_from_log(engine_log);
+    const char *smoothing = s.retail_target == "retail-v2.12" && s.engine_exit != -1
+                                ? session_edge_smoothing(s.logs / "engine.log", engine_log) : nullptr;
     engine_log.clear();
     std::string client = "{\"version\":" + quote(clip(s.version.empty() ? "unknown" : s.version, 60)) + ",\"platform\":" + quote(s.platform) +
                          ",\"retail_target\":" + quote(s.retail_target);
@@ -872,7 +903,9 @@ std::string build_report(const Session &s, const Decision &d, const std::string 
     client += ",\"server_address\":" + quote(clip(settings.server, 253));
     client += ",\"render\":{\"display_mode\":" + quote(clip(settings.display_mode, 32)) + ",\"output\":" +
               quote(std::to_string(settings.width) + "x" + std::to_string(settings.height)) +
-              ",\"render_scale\":" + std::to_string(settings.render_scale) + ",\"anti_aliasing\":" + quote(clip(settings.anti_aliasing, 32)) + "}";
+              ",\"render_scale\":" + std::to_string(settings.render_scale) + ",\"anti_aliasing\":" + quote(clip(settings.anti_aliasing, 32));
+    if (smoothing) client += ",\"edge_smoothing\":" + quote(smoothing);
+    client += "}";
     // Whether the controls census was recording: the Debug page's switch, a file next to the
     // settings (MAG_CONTROLS_TRACE_FILE in player_settings_text.h; docs/native-controls.md, Census).
     std::error_code no_trace;

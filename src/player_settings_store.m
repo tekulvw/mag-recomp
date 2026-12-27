@@ -58,10 +58,14 @@ NSDictionary *MAGSettingsValidate(id value, NSError **error) {
     NSDictionary *d = value;
     if (!integer(d[@"schema_version"],1,1)) return invalid(error, @"This settings version is not supported.");
     NSMutableDictionary *normalized = d.mutableCopy;
-    // Schema 1 predates rendering-resolution selection. Migrate only the new
-    // optional field, leaving saved preferences and the on-disk file intact.
+    // Older schema 1 files have no rendering scale.
     if (!normalized[@"render_scale"]) normalized[@"render_scale"] = @100;
-    // The player name came later still; empty keeps the runtime's default name.
+    // Omit the default so older versions that reject unknown fields can still load the file.
+    id smoothing = normalized[@"edge_smoothing"];
+    if (smoothing && ![@[@"on",@"off"] containsObject:smoothing])
+        return invalid(error, @"Choose On or Off for edge smoothing.");
+    if ([smoothing isEqual:@"on"]) [normalized removeObjectForKey:@"edge_smoothing"];
+    // An empty player name keeps the runtime's default name.
     if (!normalized[@"player_name"]) normalized[@"player_name"] = @"";
     // Optional, and never written unless set: sign in with this file's ticket.
     id ticket = normalized[@"ticket_file"];
@@ -122,7 +126,7 @@ NSDictionary *MAGSettingsValidate(id value, NSError **error) {
     if (input && ![input length]) [normalized removeObjectForKey:@"voice_input"];
     d = normalized;
     if (d.count != MAGSettingsDefaults().count + (d[@"ticket_file"] ? 1 : 0) + (d[@"portal_url"] ? 1 : 0) + (d[@"send_reports"] ? 1 : 0) + (d[@"check_updates"] ? 1 : 0) +
-                   (d[@"voice_chat"] ? 1 : 0) + (d[@"voice_volume"] ? 1 : 0) + (d[@"voice_input"] ? 1 : 0))
+                   (d[@"edge_smoothing"] ? 1 : 0) + (d[@"voice_chat"] ? 1 : 0) + (d[@"voice_volume"] ? 1 : 0) + (d[@"voice_input"] ? 1 : 0))
         return invalid(error, @"Settings contain missing or unsupported fields.");
     if (![d[@"server_address"] isKindOfClass:NSString.class]) return invalid(error, @"Enter a server hostname or IPv4 address.");
     NSString *host = [d[@"server_address"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].lowercaseString;
