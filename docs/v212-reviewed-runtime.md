@@ -3,7 +3,7 @@
 Native builds for the explicit `retail-v2.12` target select the optional
 `runtime-v212` role in `profiles/framework.json`:
 
-- Source commit: `475577b27b928a0d7e1639ee56f70d1f484150b9`
+- Source commit: `0b68a8ac137378e0e35921664862278adfe57397`
 - Checkout: `local/ps3recomp-runtime-v212`
 - Fetch explicitly: `python3 tools/fetch_ps3recomp.py --role runtime-v212`
 
@@ -113,6 +113,8 @@ a present that blocks while the window is covered no longer stops the game; with
 backend uses paced MAILBOX. `PS3RECOMP_VK_WAYLAND_GUARD=0` restores the old path
 ([ps3recomp-flags.md](ps3recomp-flags.md#runtime-defaults-mag-recomp-relies-on)). It changes no SPU lifter
 source and none of the coherent-read SDK semantic sources.
+[PR241](https://github.com/tekulvw/ps3recomp/pull/241) is a draft, pinned on this lab branch only. With the
+Vulkan backend it shows the picture undistorted, with black bars, in windows of another shape. It has no switch.
 
 This is a full source commit pin without a tag or release. Fetching it produces
 a clean detached checkout. The default fetch continues to fetch the original
