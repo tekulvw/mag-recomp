@@ -171,7 +171,8 @@ void edges() {
     auto zoom = right.aim;
     zoom.tan_half_h = 0.3;
     const auto narrower = marker(zoom, motion(900, 0));
-    CHECK(close(narrower.x, 0.94) && close(narrower.aim.target_yaw, std::atan(0.88 * 0.3)));
+    CHECK(close(narrower.x, 0.94) && close(narrower.aim.target_yaw, right.aim.target_yaw));
+    CHECK(close(marker(narrower.aim, motion(899, 0)).aim.target_yaw, std::atan(0.88 * 0.3) - 0.01));
     zoom = narrower.aim;
     zoom.camera_yaw = zoom.target_yaw;
     CHECK(close(marker(zoom, motion(900, 0)).x, 0.5));

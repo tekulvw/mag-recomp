@@ -2,6 +2,7 @@
 import os
 import pathlib
 import platform
+import re
 import shlex
 import shutil
 import subprocess
@@ -17,6 +18,13 @@ class PictureMarkerTests(unittest.TestCase):
         for retail in ('OFF', 'ON'):
             with self.subTest(v212=retail), tempfile.TemporaryDirectory() as tmp:
                 root = pathlib.Path(tmp)
+                # Compile the shader's coverage function against the fixture's
+                # vector types so the pixel checks also run on hosts without a GPU.
+                shader = (ROOT / 'src/mag_picture_marker.cpp').read_text()
+                coverage = re.search(r'float2 coverage\(.*?\n}', shader, re.S)
+                self.assertIsNotNone(coverage)
+                (root / 'sdk').mkdir()
+                (root / 'sdk/marker_coverage.h').write_text(coverage.group() + '\n')
                 video = root / 'sdk/libs/video'
                 video.mkdir(parents=True)
                 shutil.copyfile(ROOT / 'tests/player_render_backend_fixture.h', video / 'rsx_draw_engine.h')

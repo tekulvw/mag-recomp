@@ -70,15 +70,22 @@ struct Vertex {
     float x, y, cx, cy;
     float radius, style, width, outline;
     float rgba[4];
+    float stretch[4];
 };
 
 constexpr char vertex_shader[] = R"(
-struct Input { float4 pointAndCentre : ATTR0; float4 shape : ATTR1; float4 colour : ATTR2; };
+struct Input {
+    float4 pointAndCentre : ATTR0;
+    float4 shape : ATTR1;
+    float4 colour : ATTR2;
+    float4 stretch : ATTR3;
+};
 struct Output {
     float4 position : SV_Position;
     float2 centre : TEXCOORD0;
     float4 shape : TEXCOORD1;
     float4 colour : TEXCOORD2;
+    float xScale : TEXCOORD3;
 };
 Output main(Input v) {
     Output o;
@@ -86,6 +93,7 @@ Output main(Input v) {
     o.centre = v.pointAndCentre.zw;
     o.shape = v.shape;
     o.colour = v.colour;
+    o.xScale = v.stretch.x;
     return o;
 })";
 
@@ -96,27 +104,34 @@ struct Input {
     float2 centre : TEXCOORD0;
     float4 shape : TEXCOORD1;
     float4 colour : TEXCOORD2;
+    float xScale : TEXCOORD3;
 };
+// Measure all features in displayed pixels, including the gaps and centre dot.
+float2 coverage(float2 delta, float4 shape, float xScale) {
+    delta.x *= xScale;
+    float r = shape.x, style = shape.y;
+    float distanceToCentre = length(delta);
+    float edge = abs(distanceToCentre - r) - shape.z;
+    if (style > 1.5)
+        edge = max(edge, 0.32f * r - min(delta.x, delta.y));
+    else if (style > 0.5)
+        edge = min(edge, distanceToCentre - 0.25f * r);
+    float ink = saturate(0.5f - edge);
+    float cover = saturate(0.5f + shape.w - edge);
+    return float2(ink, cover);
+}
 float4 main(Input v) : SV_Target0 {
     float4 pixel = picture.Load(int3(v.position.xy, 0));
-    float2 delta = abs(v.position.xy - v.centre);
-    float r = v.shape.x, style = v.shape.y;
-    float distanceToCentre = length(delta);
-    float edge = abs(distanceToCentre - r) - v.shape.z;
-    if (style > 1.5)
-        edge = max(edge, 0.32 * r - min(delta.x, delta.y));
-    else if (style > 0.5)
-        edge = min(edge, distanceToCentre - 0.25 * r);
-    float ink = saturate(0.5 - edge);
-    float cover = saturate(0.5 + v.shape.w - edge);
+    float2 mask = coverage(abs(v.position.xy - v.centre), v.shape, v.xScale);
+    float ink = mask.x, cover = mask.y;
     float3 overlay = ink * v.colour.rgb + (cover - ink) * 0.025;
     return float4(pixel.rgb * (1 - cover * v.colour.a) + overlay * v.colour.a, pixel.a);
 })";
 
 u32 make_pipeline(void* user) {
     rsx_vertex_layout_plan layout{};
-    layout.mask = 7;
-    layout.count = 3;
+    layout.mask = 15;
+    layout.count = 4;
     layout.stride = sizeof(Vertex);
     rsx_be_render_state state{};
     state.color_mask = 0xffffffffu;
@@ -166,6 +181,8 @@ u32 composite(void* user, u32 surface) {
         return skip(surface, "unknown or unsupported picture");
     }
     const auto [format, w, h] = it->second;
+    const float x_scale = m.aspect == 0 ? 1.f : m.aspect / (float(w) / h);
+    if (!(x_scale > 0 && std::isfinite(x_scale))) return skip(surface, "invalid marker aspect");
     const auto& sdk = marker.sdk;
     if (!marker.target || w != marker.width || h != marker.height) {
         release_targets(user);
@@ -184,7 +201,7 @@ u32 composite(void* user, u32 surface) {
 
     const float r = m.radius * h;
     Vertex v{-1, -1, m.x * w, m.y * h, r, float(m.style),
-             std::fmax(1.f, r * .1f), std::fmax(1.f, r * .08f), {}};
+             std::fmax(1.f, r * .1f), std::fmax(1.f, r * .08f), {}, {x_scale}};
     std::memcpy(v.rgba, m.rgba, sizeof v.rgba);
     Vertex triangle[] = {v, v, v};
     triangle[1].x = 3;

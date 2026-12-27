@@ -15,10 +15,15 @@ static void check(bool ok, const char* label) {
     }
 }
 
+struct Marker {
+    int style;
+    float aspect;
+};
+
 static bool provide(void* user, MagPictureMarker* out) {
-    int style = *static_cast<int*>(user);
-    if (style < 0) return false;
-    *out = {.25f, .625f, 1.f / 6, u32(style), {1, 0, 0, 1}};
+    const auto& m = *static_cast<Marker*>(user);
+    if (m.style < 0) return false;
+    *out = {.25f, .625f, 1.f / 6, u32(m.style), {1, 0, 0, 1}, m.aspect};
     return true;
 }
 
@@ -85,8 +90,9 @@ const rsx_draw_backend* test_picture_marker(const rsx_draw_backend* native, u32 
         return rebound;
     };
     Pixels display(original.size()), baseline, reference;
-    int style;
-    mag_picture_marker_set_provider(provide, &style);
+    Marker marker{};
+    auto& style = marker.style;
+    mag_picture_marker_set_provider(provide, &marker);
     for (style = -1; style <= 2; ++style) {
         // Put both Metal constant offsets past the initial 4 MiB arena.
         // After the flush the marker is the first draw in a fresh arena.
@@ -141,6 +147,28 @@ const rsx_draw_backend* test_picture_marker(const rsx_draw_backend* native, u32 
                 ++dark;
         }
         check(dark > 10, "dark outline");
+    }
+    // Measure the actual ring pixels before the display stretches the image.
+    // Allow one source pixel of rounding at either edge.
+    style = 0;
+    for (float aspect : {16.f / 9, 64.f / 27, 32.f / 9}) {
+        marker.aspect = aspect;
+        b->present(u, source);
+        b->submit_and_wait(u, RSX_BE_FLUSH_GUEST_REFERENCE);
+        read_display(display.data());
+        u32 left = pw, top = ph, right = 0, bottom = 0;
+        for (u32 y = 0; y < ph; ++y) for (u32 x = 0; x < pw; ++x) {
+            const u8* p = &display[4 * (y * pw + x)];
+            if (p[0] <= 220 || p[1] >= 40 || p[2] >= 40) continue;
+            if (x < left) left = x;
+            if (y < top) top = y;
+            if (x > right) right = x;
+            if (y > bottom) bottom = y;
+        }
+        check(left < right && top < bottom, "visible ring");
+        const float stretch = aspect * ph / pw;
+        const float ratio = (right - left + 1) * stretch / (bottom - top + 1);
+        check(std::abs(ratio - 1) <= 2 * stretch / (bottom - top + 1), "round after stretch");
     }
     mag_picture_marker_set_provider(nullptr, nullptr);
     b->pipeline_release(u, pipe);

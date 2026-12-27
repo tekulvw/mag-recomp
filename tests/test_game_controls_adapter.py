@@ -250,7 +250,7 @@ class GameControlsAdapterTests(unittest.TestCase):
                               '-DMAG_TEST_PORTABLE_INPUT')
         for binary in (self.v212(), portable):
             self.run_scenario('capture-snapshot', binary)
-            for case in ('shake', 'picture', 'regressions', 'motion', 'hold', 'split',
+            for case in ('scene', 'invalid', 'shake', 'picture', 'regressions', 'motion', 'hold', 'split',
                          'lifetime', 'threads', 'direct', 'off'):
                 with self.subTest(engine=binary.name, case=case):
                     scenario = 'direct' if case == 'off' else case

@@ -180,10 +180,12 @@ std::optional<MagGunAimMarker> mag_gun_aim_marker(MagGunAimState s, MagGunAimSam
     };
     const SafePicture picture{*view, w, h};
 
-    // Rebase before adding counts: zoom or a camera change may have moved
-    // the previous target outside the safe picture. Never divide by negative depth.
-    auto start = bounded({s.target_yaw, s.target_pitch});
+    // A narrower view can put a pending aim beyond the margin. Draw at
+    // the edge but keep steering to the original direction until new input.
+    const auto held = bounded({s.target_yaw, s.target_pitch});
+    auto start = held;
     Ray r = view->project(start);
+    const bool keep_direction = dx == 0 && dy == 0 && r.forward > 0.05;
     if (!picture.inside(r)) {
         double scale = std::max(std::abs(r.right) / w, std::abs(r.up) / h);
         if (r.forward <= 0.05 && scale < epsilon) {
@@ -216,6 +218,7 @@ std::optional<MagGunAimMarker> mag_gun_aim_marker(MagGunAimState s, MagGunAimSam
         target = picture.clip(bend, finish);
     r = view->project(target);
     if (!picture.inside(r)) return {};
+    if (keep_direction) target = held;
     s.target_yaw = yaw.low || yaw.high ? target.yaw : wrap(target.yaw);
     s.target_pitch = target.pitch;
     s.total_dx = now.total_dx;

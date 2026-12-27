@@ -5,13 +5,13 @@
 static MagPictureMarkerProvider provider;
 static void* provider_user;
 static bool available = true;
-static double aspect = 16.0 / 9;
+static double storage_aspect = 16.0 / 9;
 void mag_picture_marker_set_provider(MagPictureMarkerProvider fn, void* data) {
     provider = fn;
     provider_user = data;
 }
 bool mag_picture_marker_available() { return available; }
-double mag_picture_marker_aspect() { return aspect; }
+double mag_picture_marker_aspect() { return storage_aspect; }
 
 #ifdef MAG_TEST_PORTABLE_INPUT
 // Only the Rust engine has the game's gesture recognizer. For the C++ engine

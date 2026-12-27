@@ -16,13 +16,21 @@ picture height. Styles 0, 1 and 2 select a ring, a ring with a centre dot and a
 broken ring. Each has a dark outline. Unregister with `nullptr` before freeing
 provider data. Keep the callback short and follow the restrictions in the header.
 
-Before asking the provider, the wrapper publishes the physical picture width divided
-by height through `mag_picture_marker_aspect()`. This excludes window bars. A zero
-aspect indicates a missing or unsupported picture. The gun provider uses the current
-aspect even if the window changed between polls. The poll supplies the last valid
-vertical field of view from the gun camera, starting at 50 degrees. Presentation
-tries to copy the target and read the current motion total without waiting. If
-either is busy, that picture passes through. No guest reads occur at presentation.
+`mag_picture_marker_aspect()` gives the storage width divided by height, or zero for
+a missing or unsupported picture. For an unstretched picture leave the provider's
+`MagPictureMarker::aspect` at zero. If presentation stretches the picture, supply its
+displayed width divided by height, excluding bars. The centre stays in picture
+coordinates. The shader multiplies horizontal pixel distances by the displayed
+aspect divided by the storage aspect before measuring the ring, stroke, outline,
+gaps and dot. For example, on a 1280 × 720 surface destined for a 32:9 display,
+the ring is half as wide as it is tall until presentation stretches it to a circle.
+
+The mounted gun provider takes both the displayed aspect and the vertical tangent
+from the scene camera at the input poll. The target, camera and projection travel
+together. The presenting thread tries to copy that snapshot and read the current
+mouse total without waiting. It applies late motion and checks the edge margin
+with the same projection, even if the next camera update has already run. If
+either read is busy, the picture passes through. Presentation reads no guest memory.
 
 The first present requests a pipeline handle from the SDK. Vulkan translates
 the shaders then, but the driver builds its graphics pipeline on the first
@@ -57,7 +65,9 @@ alone cannot detect a draw omitted before submission.
 ## Synthetic checks
 
 Run `python3 -m unittest tests.test_picture_marker` for both registration
-configurations. The same command adds a headless Metal test with
+configurations. The recording backend supplies the draw parameters to the shader's
+coverage function compiled for the CPU. The test measures pixel ratios after
+stretching to 16:9, 64:27 and 32:9. The same command adds a headless Metal test with
 `MAG_TEST_METAL_SDK_DIR`, `MAG_TEST_METAL_RUNTIME_ARCHIVE` and
 `MAG_TEST_METAL_LINK_FLAGS` set as in
 [`test_player_render_scale_metal.py`](../tests/test_player_render_scale_metal.py).
