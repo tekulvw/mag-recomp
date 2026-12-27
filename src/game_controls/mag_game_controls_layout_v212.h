@@ -62,10 +62,21 @@ constexpr bool UiHandlerRegistered = false;
 // Change seats also reads Crouch/prone's keys while seated (2.3, 7.3 step 4): the seat HUD's Change
 // seats prompt is the Triangle picture, which names Crouch's key (12.5).
 constexpr bool SeatChangeOnStance = true;
-// The mouse drives a weapon seat's stick by its travel, lifted above the press threshold (7.5): a
-// field hospital turret's press threshold dropped every push of a slow mouse sweep, and a fast sweep
-// was clipped at full stick (2.3).
-constexpr bool WeaponSeatMouseTravel = true;
+
+// ---- Mounted gun (2.3, 7.5). Keep this image's threshold lift and travel accounting. ----
+constexpr bool SteerWeaponSeat = false, GunHasSkills = true;
+constexpr uint32_t GunControllerState = 0x017A5A78, GunController = 0x017A5A94, GunControllerVtable = 0x015665B0;
+constexpr uint32_t GunPointer = 0x017A5A98, GunHandler = 0x017A5A9C, GunHandlerVtable = 0x015665D8;
+constexpr uint32_t GunVtable = 0x01566440, GunOwner = 0xBC, GunVehicle = 0xAA;
+constexpr uint32_t GunInvertState = 0x01782F70, GunInvert = 0x01782F89, GunMotionController = 0x016208D0;
+constexpr GunAxisLayout GunYaw{
+    .world = 0x340, .relative = 0x324, .low = 0x32C, .high = 0x330, .speed = 0x364, .top = 0x2B8, .ramp = 0x2B0,
+    .push = 0x31C, .step = 0x334, .correction = 0x338,
+    .plain_speed = 0x27C, .exponent = 0x2B4, .start_push = 0x290, .base_speed = 0x298};
+constexpr GunAxisLayout GunPitch{
+    .world = 0x360, .relative = 0x344, .low = 0x34C, .high = 0x350, .speed = 0x368, .top = 0x30C, .ramp = 0x304,
+    .push = 0x320, .step = 0x354, .correction = 0x358,
+    .plain_speed = 0x2D0, .exponent = 0x308, .start_push = 0x2E4, .base_speed = 0x2EC};
 
 // ---- Record fields (2.2) ----
 constexpr uint32_t ActorYawInput = 0x184, ActorYawRequest = 0x188, ActorPitchInput = 0x18C;

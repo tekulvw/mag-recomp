@@ -3,6 +3,7 @@
  * read goes through the adapter's checked memory callbacks. A failed read, a malformed list or an
  * exhausted read budget makes the whole answer unavailable; it never becomes a value. */
 #include "mag_game_controls_adapter.h"
+#include "mag_game_controls_gun.h"
 #include "mag_game_controls_mouse_aim.h"
 #include <array>
 #include <cstddef>
@@ -61,6 +62,18 @@ struct MagGuestOwner {
 // Same actor, handle, controller, logic and handler; the movement state may differ.
 bool mag_guest_same_owner(const MagGuestOwner&, const MagGuestOwner&);
 
+struct MagGunIdentity {
+    uint32_t pointer{};
+    uint16_t vehicle{};
+    friend bool operator==(const MagGunIdentity&, const MagGunIdentity&) = default;
+};
+
+// Retail 2.12's speed multipliers can only be measured while that axis is moving.
+struct MagGunSkills {
+    uint32_t pointer{};
+    double yaw{1}, pitch{1};
+};
+
 // A watched control with a mapped binding (5.2).
 struct MagGuestControl {
     uint32_t token{}, channel{}, binding{}, record{};
@@ -91,6 +104,9 @@ public:
     bool owner_matches(const MagGuestOwner&) const;
     // The owner whose controller belongs to `actor`, when that resolves back to `actor`.
     std::optional<MagGuestOwner> owner_of_actor(uint32_t actor) const;
+    // 7.5: a fresh sample for the handler being updated. A failed read clears both multipliers.
+    // Report a verified identity even if the subsequent settings or axis reads fail.
+    std::optional<MagGun> gun(uint32_t handler, MagGunSkills& skills, MagGunIdentity* identity = nullptr) const;
     // 5.2: mapped watched controls, in list order.
     std::optional<std::vector<MagGuestControl>> watched_controls(uint32_t handler) const;
     // 2.2: nodes naming the handler in the registered handler list.

@@ -2,7 +2,10 @@
 #include "mag_game_controls_catalog.h"
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstring>
+#include <numbers>
+#include <utility>
 // The readers' vtable sets, mouse look states and element kinds, from the selected layout table.
 #define MAG_GAME_CONTROLS_LAYOUT_TABLES
 #include "mag_game_controls_layout.h"
@@ -101,6 +104,43 @@ std::optional<LocalActor> local_actor(MagGuestReads& r) {
 template <class T>
 bool equals(const std::optional<T>& value, T expected) {
     return value && *value == expected;
+}
+
+// Check each field before going on. Use the bounds rounded to guest precision so that
+// e.g. a gun at exactly half a turn still passes after conversion to a float.
+bool gun_axis(MagGuestReads& r, uint64_t gun, const GunAxisLayout& field, bool yaw, double skill, MagGunAxis& axis) {
+    const auto read = [&](uint32_t offset, double& out) {
+        const auto value = r.f32(gun + offset);
+        if (!value || !std::isfinite(*value)) return false;
+        out = *value;
+        return true;
+    };
+    constexpr float Pi = std::numbers::pi_v<float>;
+    const double range = yaw ? 2 * Pi : Pi / 2;
+    if (!read(field.world, axis.world) || std::abs(axis.world) > (yaw ? Pi : Pi / 2) ||
+        !read(field.relative, axis.relative) || std::abs(axis.relative) > range ||
+        !read(field.low, axis.low) || std::abs(axis.low) > range ||
+        !read(field.high, axis.high) || std::abs(axis.high) > range || axis.low - axis.high >= 0.0005 ||
+        !read(field.push, axis.push) || std::abs(axis.push) > 1 ||
+        !read(field.step, axis.step) || !read(field.correction, axis.correction))
+        return false;
+
+    // Only invert a response with the known curve. Bound the original and effective rates.
+    const auto valid_top = [](double top) { return top >= 0.05 && top <= 10; };
+    const auto valid_ramp = [](double ramp) { return ramp >= 0.5 && ramp <= 100; };
+    if (!equals(r.f32(gun + field.exponent), 2.0f) || !equals(r.f32(gun + field.start_push), 0.01f) ||
+        !equals(r.f32(gun + field.base_speed), 0.01f) || !read(field.top, axis.top) || !valid_top(axis.top) ||
+        !read(field.ramp, axis.ramp) || !valid_ramp(axis.ramp) || !read(field.speed, axis.speed))
+        return false;
+    if constexpr (GunHasSkills) {
+        double plain;
+        if (!read(field.plain_speed, plain) || std::abs(plain) > axis.top + 1e-6) return false;
+        axis.skill = std::abs(plain) > 0.01 ? axis.speed / plain : skill;
+        axis.top *= axis.skill;
+        axis.ramp *= axis.skill;
+        if (!valid_top(axis.top) || !valid_ramp(axis.ramp)) return false;
+    }
+    return std::abs(axis.speed) <= axis.top + 1e-6;
 }
 
 // Whether a state's id matches; a table without qualified state ids names each movement state by
@@ -349,6 +389,37 @@ std::optional<MagGuestOwner> MagGameControlsGuest::owner_of_actor(uint32_t actor
     auto owner = ::resolve_owner(r, *controller + ControllerHandler, true);
     if (!owner || owner->actor != actor) return {};
     return owner;
+}
+
+std::optional<MagGun> MagGameControlsGuest::gun(uint32_t handler, MagGunSkills& skills, MagGunIdentity* identity) const {
+    if (identity) *identity = {};
+    const auto previous = std::exchange(skills, MagGunSkills{});
+    auto r = reads();
+    if (handler != GunHandler || !equals(r.u32(GunControllerState), 2u) ||
+        !equals(r.u32(GunController), GunControllerVtable) || !equals(r.u32(handler), GunHandlerVtable))
+        return {};
+    const auto pointer = r.u32(GunPointer);
+    if (!pointer || !mag_guest_pointer_like(*pointer)) return {};
+    const uint64_t g = *pointer;
+    if (!equals(r.u32(g), GunVtable) || !equals(r.u32(g + GunOwner), GunController)) return {};
+    const auto vehicle = r.u16(g + GunVehicle).value_or(0);
+    if (!vehicle) return {};
+    if (identity) *identity = {*pointer, vehicle};
+    if constexpr (GunMotionController != 0)
+        if (!equals(r.u32(GunMotionController), 0xFFFFFFFFu)) return {};
+    if (!equals(r.u32(GunInvertState), 2u)) return {};
+    const auto inverted = r.u8(GunInvert);
+    if (!inverted) return {};
+
+    MagGun result{};
+    result.pointer = *pointer;
+    result.inverted = *inverted != 0;
+    const bool same = result.pointer == previous.pointer;
+    if (!gun_axis(r, g, GunYaw, true, same ? previous.yaw : 1, result.yaw) ||
+        !gun_axis(r, g, GunPitch, false, same ? previous.pitch : 1, result.pitch))
+        return {};
+    skills = {result.pointer, result.yaw.skill, result.pitch.skill};
+    return result;
 }
 
 std::optional<std::vector<MagGuestControl>> MagGameControlsGuest::watched_controls(uint32_t handler) const {
