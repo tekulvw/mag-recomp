@@ -385,6 +385,29 @@ static bool gone_within(const fs::path &file, int milliseconds) {
     }
     return false;
 }
+
+// TicketRefill reads its clock once to set up expiry, then at the start of each poll.
+// A later poll proves the previous one finished, including its file and notice writes.
+struct RefillClock {
+    std::atomic<long long> &now;
+    std::atomic<int> &reads;
+    const SessionTicket *session = nullptr;
+
+    long long operator()() const {
+        // start_ticket_refill copies the session clock. Ignore reads of the original
+        // during fetch and reuse: those happen before the ticket is published.
+        if (!session || this != session->clock.target<RefillClock>()) ++reads;
+        return now.load();
+    }
+    void wait_for_poll() const {
+        // Wait for a whole poll that started after the test's last change.
+        const int target = std::max(1, reads.load()) + 2;
+        for (int waited = 0; reads < target && waited < kWait; waited += 5)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(reads >= target);
+    }
+};
+
 static void refill(const fs::path &scratch) {
     const fs::path file = scratch / "refill" / "portal-ticket.bin";
     std::string error;
@@ -419,20 +442,20 @@ static void refill(const fs::path &scratch) {
             for (auto &earlier : seen) CHECK(got != earlier);
             seen.push_back(got);
         }
-        CHECK(refill.fetches() >= 4 && refill.fetches() <= 5);  // the fifth may already be under way
         // Never move the fake clock while a fetch is in flight: wait until the refill has taken
         // in every ticket it fetched and one is waiting in the file.
         auto settle = [&] {
             for (int waited = 0; waited < kWait; waited += 5) {
                 std::error_code code;
-                if (int(refill.fetches()) == issued && fs::exists(file, code)) return true;
+                if (fs::exists(file, code) && int(refill.fetches()) == issued) return true;
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }
             return false;
         };
         // A reconnect long after the lifetime (the server dropped the players, then recovered):
         // the waiting ticket was replaced before it expired, so what the game gets is still valid.
-        CHECK(settle());  // a fresh ticket waits in the file
+        CHECK(settle());  // publishing a file precedes incrementing fetches()
+        CHECK(refill.fetches() == 5);  // four taken, one waiting
         const int before = issued;
         now += 55;  // within renew_before_seconds of the waiting ticket's expiry
         for (int waited = 0; int(refill.fetches()) == before && waited < kWait; waited += 5)
@@ -553,6 +576,8 @@ static void refill(const fs::path &scratch) {
               "Your MAG sign-in was refused (Your account is banned from online play: griefing). Restart MAG to sign in again.");
         CHECK(sign_in_notice(Status::Expired, "") == "Your MAG sign-in expired. Restart MAG to sign in again.");
     }
+    std::atomic<int> reads{0};
+    const RefillClock clock{now, reads};
     {   // the game server refused a sign-in (the engine left its marker): the refill asks the portal
         std::error_code ignored; fs::remove(file, ignored); fs::remove(policy.notice_file, ignored);
         CHECK(mag::error_follows_sign_in(file));  // taken and not refilled: a sign-in just happened
@@ -560,7 +585,7 @@ static void refill(const fs::path &scratch) {
         CHECK(mag::error_follows_sign_in(file));  // refilled just now
         CHECK(!mag::error_follows_sign_in(file, -1));  // a ticket older than the window: unrelated
         {
-            TicketRefill refill(file, now + 3600, fetch, {}, policy, [&] { return now.load(); });
+            TicketRefill refill(file, now + 3600, fetch, {}, policy, clock);
             // The game took the ticket at its sign-in screen and showed its error screen before the
             // main menu: a refused sign-in.
             mag::SignInProgress game(file);
@@ -573,7 +598,8 @@ static void refill(const fs::path &scratch) {
             CHECK(!fs::exists(mag::refused_sign_in_marker(file), ignored));
             // A later successful refill keeps the refusal: the session still ended on it.
             std::string got; CHECK(take_within(file, got, kWait));
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            clock.wait_for_poll();
+            CHECK(fs::exists(file, ignored));
             CHECK(read(policy.notice_file) == expected);
             // A later sign-in that goes through removes it; a server that then says nothing has its own text.
             CHECK(game.screen_started("UI_MainMenu", 60, {true, 1, 500}) == mag::ErrorScreen::None);
@@ -607,8 +633,7 @@ static void refill(const fs::path &scratch) {
             forgotten = true;
             mag::mark_refused_sign_in(file, "UI_Error", "another reason");
             CHECK(gone_within(mag::refused_sign_in_marker(file), kWait));
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        }
+        }  // joining the refill finishes the second refusal
         forgotten = false;
         CHECK(take_sign_in_notice(file, text) && text.find("Link your account again in MAG Settings") != std::string::npos);
         // The launcher could not reach the game server: its own note stands, also once the ticket the
@@ -616,11 +641,13 @@ static void refill(const fs::path &scratch) {
         const std::string down = "MAG couldn't reach the game server.";
         {
             fs::remove(file, ignored);  // the last attempt took it
-            TicketRefill refill(file, now + 3600, fetch, {}, policy, [&] { return now.load(); });
+            TicketRefill refill(file, now + 3600, fetch, {}, policy, clock);
             mag::leave_sign_in_stopped_notice(file.parent_path(), file, down, false, kWait);
+            clock.wait_for_poll();
             CHECK(read(policy.notice_file) == down + "\n");
             std::string got; CHECK(take_within(file, got, kWait));
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            clock.wait_for_poll();
+            CHECK(fs::exists(file, ignored));
             CHECK(read(policy.notice_file) == down + "\n");
         }
         CHECK(take_sign_in_notice(file, text) && text == down);
@@ -643,7 +670,7 @@ static void refill(const fs::path &scratch) {
             return false;
         };
         {
-            TicketRefill refill(file, now + 3600, fetch, {}, policy, [&] { return now.load(); });
+            TicketRefill refill(file, now + 3600, fetch, {}, policy, clock);
             mag::SignInProgress game(file);
             using mag::ErrorScreen;
             for (const char *screen : {"UI_Legal", "UI_Splash", "UI_Frontend_Background_Animation", "UI_Character_Master"})
@@ -658,7 +685,7 @@ static void refill(const fs::path &scratch) {
             CHECK(mag::error_follows_sign_in(file));  // a ticket written just now: the old rule called this a refusal
             CHECK(game.screen_started("UI_Error") == ErrorScreen::ConnectionLost);
             CHECK(!fs::exists(mag::refused_sign_in_marker(file), ignored));
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            clock.wait_for_poll();
             CHECK(!fs::exists(policy.notice_file, ignored));
             // Back to the front end and a sign-in again (a return to the lobby): refused before the
             // main menu, so the marker and the note follow.
@@ -708,13 +735,13 @@ static void refill(const fs::path &scratch) {
         RefillPolicy eager; eager.poll_milliseconds = 5;  // renew_before (300 s) far exceeds the lifetime
         const int before = issued;
         CHECK(write_private_file(file, "MAGT-short", error));
-        TicketRefill refill(file, now + 4, [&] { LaunchTicket t = fetch(); t.expires_at = now + 4; return t; }, {}, eager,
-                            [&] { return now.load(); });
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        reads = 0;
+        TicketRefill refill(file, now + 4, [&] { LaunchTicket t = fetch(); t.expires_at = now + 4; return t; }, {}, eager, clock);
+        clock.wait_for_poll();
         CHECK(issued == before);       // fresh: nothing fetched
         now += 2;                       // half-way through its 4 s
-        for (int waited = 0; issued == before && waited < kWait; waited += 5) std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        clock.wait_for_poll();
+        clock.wait_for_poll();          // another poll must not renew it again
         CHECK(issued == before + 1);   // exactly one renewal for this half-life
     }
     const int final_count = issued;
@@ -989,11 +1016,15 @@ static void reuse(const fs::path &scratch) {
     CHECK(save_link(link_file, {portal, token, "Rook_7"}, error));
     FakePortal fake;
     std::atomic<long long> now{5000};
-    SessionTicket session; session.clock = [&] { return now.load(); };
+    SessionTicket session;
+    std::atomic<int> reads{0};
+    const RefillClock clock{now, reads, &session};
+    session.clock = clock;
     std::unique_ptr<TicketRefill> running;
     std::string log; std::mutex log_lock;
     const auto phase = [&](const std::string &to = server) {
         running.reset();
+        reads = 0;
         PortalTransport transport(fake);
         const LaunchTicket ticket = prepare_phase_ticket(session, transport, link_file, file, portal, to, "Link it again.");
         if (ticket.state == LaunchTicket::State::Ready)
@@ -1001,16 +1032,13 @@ static void reuse(const fs::path &scratch) {
                                           ticket.expires_at, [&](const std::string &line) { std::lock_guard<std::mutex> hold(log_lock); log += line + "\n"; }, &session);
         return ticket;
     };
-    // The refill looks at the file ten times a second: long enough for it to have acted, or not.
-    const auto settle = [] { std::this_thread::sleep_for(std::chrono::milliseconds(350)); };
     // A sign-in: which ticket the game got. Returns once the refill has put the next one there.
     const auto sign_in = [&] { std::string got; CHECK(take_within(file, got, kWait)); CHECK(present_within(file, kWait)); return serial(got); };
     const auto failed = [&](mag::FailedSignIn kind) {
-        std::error_code code;
         mag::mark_refused_sign_in(file, "UI_Error", "", kind);
-        for (int waited = 0; fs::exists(mag::refused_sign_in_marker(file), code) && waited < kWait; waited += 5)
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        settle();
+        CHECK(gone_within(mag::refused_sign_in_marker(file), kWait));
+        // The marker goes before fetch(), and fake.issued advances before the rename.
+        clock.wait_for_poll();
     };
     const auto start_over = [&] { running.reset(); session.clear(); fake.issued = 0; fake.status = 200; fake.lifetime = 43200; std::error_code c; fs::remove(notice, c); };
     using Kind = mag::FailedSignIn;
@@ -1032,15 +1060,16 @@ static void reuse(const fs::path &scratch) {
     }
     {   // less than 30 minutes left: replaced while it waits; and in a phase start
         start_over(); phase(); CHECK(sign_in() == 1);
-        now += 43200 - 1801; settle(); CHECK(fake.issued == 1 && sign_in() == 1);
-        now += 2; settle(); CHECK(fake.issued == 2 && sign_in() == 2);
+        now += 43200 - 1801; clock.wait_for_poll(); CHECK(fake.issued == 1 && sign_in() == 1);
+        now += 2; clock.wait_for_poll(); CHECK(fake.issued == 2 && sign_in() == 2);
         running.reset(); now += 43200 - 1799; phase(); CHECK(fake.issued == 3 && sign_in() == 3);
         fake.lifetime = 600; start_over(); fake.lifetime = 600; phase();  // a portal with short tickets: at half
-        now += 299; settle(); CHECK(fake.issued == 1); now += 2; settle(); CHECK(fake.issued == 2);
+        now += 299; clock.wait_for_poll(); CHECK(fake.issued == 1 && serial(read(file)) == 1);
+        now += 2; clock.wait_for_poll(); CHECK(fake.issued == 2 && serial(read(file)) == 2);
     }
     {   // sleep, for longer than the ticket lives and with no network after it: never the expired one
         start_over(); phase(); CHECK(sign_in() == 1);
-        fake.status = 0; now += 43201; settle();
+        fake.status = 0; now += 43201; clock.wait_for_poll();
         std::error_code code; CHECK(!fs::exists(file, code));
         CHECK(read(notice).find("Your MAG sign-in expired") == 0);
         fake.status = 200; now += 5; CHECK(sign_in() == 2); CHECK(!fs::exists(notice, code));
@@ -1061,11 +1090,11 @@ static void reuse(const fs::path &scratch) {
         start_over(); phase(); CHECK(sign_in() == 1);
         failed(Kind::Refused); CHECK(fake.issued == 2 && sign_in() == 2);
         CHECK(read(notice) == "Your MAG sign-in was refused by the game server. Restart MAG to sign in again.\n");
-        now += 121; settle(); failed(Kind::Refused); CHECK(fake.issued == 3);  // that one worked: a first refusal again
+        now += 121; clock.wait_for_poll(); failed(Kind::Refused); CHECK(fake.issued == 3);  // that one worked: a first refusal again
         CHECK(sign_in() == 3);  // the game shows its menu after a refusal: worked too, without any wait
         { std::ofstream(mag::completed_sign_in_marker(file)) << "UI_MainMenu\n"; }
-        CHECK(gone_within(notice, kWait)); settle();
-        CHECK(sign_in() == 3); failed(Kind::Refused); CHECK(fake.issued == 4);
+        CHECK(gone_within(notice, kWait)); clock.wait_for_poll();
+        CHECK(sign_in() == 3); failed(Kind::Refused); CHECK(fake.issued == 4 && serial(read(file)) == 4);
         // The launcher's own retry: the refused ticket is gone before it can take it again, and no note.
         start_over(); phase(); CHECK(sign_in() == 1);
         mag::report_refused_try(file, kWait);
@@ -1080,8 +1109,8 @@ static void reuse(const fs::path &scratch) {
         int have = 2;
         for (long long wait : {60, 120, 300, 600, 600}) {
             for (int i = 0; i < 3; i++) { CHECK(sign_in() == have); failed(Kind::Refused); }  // more refusals add nothing
-            now += wait - 1; settle(); CHECK(fake.issued == have);
-            now += 1; settle(); CHECK(fake.issued == ++have);
+            now += wait - 1; clock.wait_for_poll(); CHECK(fake.issued == have);
+            now += 1; clock.wait_for_poll(); CHECK(fake.issued == ++have && serial(read(file)) == have);
         }
         for (int i = 0; i < 12; i++) { CHECK(sign_in() == have); if (!i) failed(Kind::Refused); }  // past eight: still no new one
         // The launcher giving up asks the portal at once, whatever the wait: its answer is the note.
@@ -1100,7 +1129,7 @@ static void reuse(const fs::path &scratch) {
         start_over(); phase(); fake.status = 0;
         for (int i = 0; i < 10; i++) CHECK(sign_in() == 1);
         CHECK(phase().state == LaunchTicket::State::Ready && sign_in() == 1);
-        fake.status = 200; now += 61; settle(); CHECK(sign_in() == 1 && sign_in() == 2);
+        fake.status = 200; now += 61; clock.wait_for_poll(); CHECK(sign_in() == 1 && sign_in() == 2);
     }
     {   // unlinked on the website: found at the next fetch, with today's text, and the ticket is forgotten
         start_over(); phase(); fake.status = 401; CHECK(sign_in() == 1);
