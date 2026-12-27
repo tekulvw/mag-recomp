@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.23.0](https://github.com/tekulvw/mag-recomp/compare/v0.22.1...v0.23.0) (2026-12-27)
+
+
+### Features
+
+* **controls:** aim mounted guns with a free marker on retail 2.12 ([#630](https://github.com/tekulvw/mag-recomp/issues/630)) ([ef5a1b4](https://github.com/tekulvw/mag-recomp/commit/ef5a1b49bfbba935486dddb2b3485ac08a20a260))
+* **display:** show more of the scene in wide windows on retail 2.12 ([#631](https://github.com/tekulvw/mag-recomp/issues/631)) ([46abacf](https://github.com/tekulvw/mag-recomp/commit/46abacfb5ca4fde4654ab4021c65f1a26b1ad51f))
+* **settings:** add a field of view setting for retail 2.12 ([#629](https://github.com/tekulvw/mag-recomp/issues/629)) ([eb9bc2a](https://github.com/tekulvw/mag-recomp/commit/eb9bc2a29226b8b8db2306a80455f83c6fd2bff8))
+* **settings:** add an edge smoothing switch for retail 2.12 ([#625](https://github.com/tekulvw/mag-recomp/issues/625)) ([a4b3f9b](https://github.com/tekulvw/mag-recomp/commit/a4b3f9b27af3c8ec2a09f697d6530faba55ab976))
+* **settings:** choose how the mouse aims mounted guns on retail 2.12 ([#632](https://github.com/tekulvw/mag-recomp/issues/632)) ([4681088](https://github.com/tekulvw/mag-recomp/commit/46810889f84e4161017b3a5ee314749fd477c58c))
+
 ## [0.22.1](https://github.com/tekulvw/mag-recomp/compare/v0.22.0...v0.22.1) (2026-12-27)
 
 
