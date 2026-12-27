@@ -8,6 +8,7 @@
 #include "player_input_capture.h"
 #include "player_desktop_capture_core.h"
 #include <array>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -26,7 +27,11 @@ using namespace mag;
 using Hook = MagControlsHook;
 
 // Nonzero only for scenarios that pace sample seals independently of the host clock.
-uint64_t test_poll_ns{};
+std::atomic<uint64_t> test_poll_ns{};
+
+#ifdef MAG_GUN_MARKER_PROVIDER
+#include "game_controls_marker_fixture.h"
+#endif
 
 namespace {
 void require(bool ok, const char* why) {
@@ -2367,7 +2372,8 @@ void device_in_menus() {
 struct FrontEndWindow final : DesktopCapturePlatform {
     bool window_attached() override { return true; }
     bool window_focused() override { return true; }
-    bool input_blocked() override { return false; }
+    bool blocked{};
+    bool input_blocked() override { return blocked; }
     bool raw_mouse_available() override { return true; }
     bool set_relative(bool) override { return true; }
     DesktopPressedState pressed() override { return {}; }
@@ -2477,6 +2483,30 @@ void update_snapshot() {
     require(h.status() == std::string("native control map changed; waiting for fresh input"),
             "the actor update used a handler update's gameplay snapshot");
     h.end_tick();
+}
+
+void capture_snapshot() {
+    ControlsProfile profile;
+    profile.bindings = {{{InputSource::Keyboard, 26}, 1}};
+    mag_controls_configure(profile);
+    mag_controls_set_window_capture(true, true);
+    mag_controls_push_event({{InputSource::Keyboard, 26}, true, time_ns()});
+    mag_controls_push_mouse(7, -3);
+    const InputFrameKey key{1, 1, 0};
+    mag_controls_seal_sample(key);
+    // Split the adapter's assignment at the return from attach. The window
+    // can revoke the engine's cached action vector before the caller reads it.
+    const auto& attached = mag_controls_attach_sample(key, InputInterpretation{InputContext::OnFoot, true});
+    const bool independent = attached.values.data() != mag_controls_attach_sample(key, InputContext::OnFoot).values.data();
+    std::thread window([] { mag_controls_set_window_capture(true, false); });
+    const HostInputFrame copy = attached;
+    window.join();
+    require(independent, "adapter borrowed the engine's cached action vector");
+    require(copy.mouse_captured && copy.mouse_dx == 7 && copy.mouse_dy == -3 &&
+            copy.values.size() == 1 && copy.values[0].action == 1 && copy.values[0].value == 1,
+            "capture change damaged the adapter's snapshot");
+    require(!mag_controls_frame_valid(key, copy.capture_generation), "revoked snapshot still usable");
+    mag_controls_retire_frame(key);
 }
 
 // Another thread (the window's) may withdraw the attached frame at any moment: a focus or mouse
@@ -3022,7 +3052,7 @@ struct GunnerSeat {
         h.m.putf(Actor + 0x184, 0.7f);
         h.m.putf(Actor + 0x18C, -0.4f);
         h.cpu.gpr[30] = Logic;
-        h.cpu.gpr[31] = State;
+        h.cpu.gpr[31] = h.m.get32(Actor + mag_guest::ActorState);
         h.cpu.fpr[31] = 1.0 / 30;
         h.fire(Hook::Prepare);
         h.end_tick();
@@ -3031,6 +3061,9 @@ struct GunnerSeat {
 };
 
 #include "game_controls_gun.h"
+#ifdef MAG_GUN_MARKER_PROVIDER
+#include "game_controls_marker.h"
+#endif
 
 void gunner_seat() {
     GunnerSeat g;
@@ -4219,12 +4252,20 @@ int main(int argc, char** argv) {
         {"rejoin", rejoin}, {"rejoin-refresh-after-add", rejoin_refresh_after_add},
         {"assist-prompt-device", aim_assist_ignores_prompt_device}, {"menu-device", device_in_menus}, {"front-end-devices", front_end_devices},
         {"threads", threads_and_errors}, {"snapshot", update_snapshot}, {"menu", menu_holds_look},
-        {"withdrawn", withdrawn_frame},
+        {"withdrawn", withdrawn_frame}, {"capture-snapshot", capture_snapshot},
         {"menu-pad", menu_keyboard_pad}, {"system-keys", system_keys_told}, {"element-buttons", element_buttons_told}, {"round-results", round_results_screen}, {"menu-look-pad", menu_holding_look_gets_the_pad}, {"menu-r3", menu_r3_kill_self}, {"situational", situational_actions}, {"gear-tokens", gear_tokens}, {"closed-menu-confirm", closed_menu_never_sees_confirm}, {"downed-x", downed_x_bleeds_out}, {"unread-presses", unread_presses_are_spent}, {"menu-unread-presses", menu_unread_presses_are_spent}, {"census", census}, {"layout-report", layout_report}, {"seat-layout-report", seat_layout_report},
         {"prompt-queries", prompt_queries}, {"mounted", mounted_weapon},
         {"registered-on-foot", registered_handler_on_foot}, {"mounted-controller-mode", mounted_weapon_controller_mode},
         {"vehicle-driver", vehicle_driver}, {"seat-context", seat_context}, {"gunner-seat", gunner_seat},
         {"gunner-seat-trace", gunner_seat_trace},
+#ifdef MAG_GUN_MARKER_PROVIDER
+        {"marker-scene", markers::scene_projection}, {"marker-invalid", markers::invalid_projection},
+        {"marker-shake", markers::shake}, {"marker-picture", markers::missing_picture},
+        {"marker-regressions", markers::marker_regressions},
+        {"marker-motion", markers::motion}, {"marker-hold", markers::hold},
+        {"marker-split", markers::split}, {"marker-lifetime", markers::lifetime},
+        {"marker-threads", markers::threads}, {"marker-direct", markers::direct},
+#endif
         {"gun-reader", guns::reader}, {"gun-steering", guns::steering}, {"gun-fallback", guns::fallback},
         {"gun-gap", guns::gap}, {"gun-invert", guns::inversion}, {"gun-delay", guns::delay},
         {"gun-polls", guns::polls}, {"gun-angles", guns::angles}, {"gun-handoff", gun_handoff},

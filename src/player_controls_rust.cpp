@@ -21,6 +21,7 @@ InputPolicy policy(MagInputPolicy value){return {InputMode(value.mode),value.mou
 struct State {
     std::mutex mutex;
     uint64_t handle{},generation{},sample_time{};
+    MouseMotionTotal mouse_total;
     ControlsProfile profile;
     InputCaptureState capture;
     std::optional<ControllerAxes> axes;
@@ -34,9 +35,23 @@ struct State {
     StickPush stick;
     State(){check(mag_input_create(1,nullptr,0,&handle));sync_capture();}
     ~State(){mag_input_destroy(handle);}
-    void sync_capture(){host.focus(capture.focused);if(!capture.controller_connected)stick.disconnected();const auto previous=generation;check(mag_input_capture(handle,uint32_t(capture.focused)|(uint32_t(capture.supported_context)<<1)|(uint32_t(capture.mouse_captured)<<2)|(uint32_t(capture.controller_connected)<<3),&generation));if(previous!=generation)frame.reset();}
+    bool captured() const {return capture.focused && capture.supported_context && capture.mouse_captured;}
+    void sync_capture(){
+        host.focus(capture.focused);
+        if(!capture.controller_connected)stick.disconnected();
+        check(mag_input_capture(handle,uint32_t(capture.focused)|(uint32_t(capture.supported_context)<<1)|
+            (uint32_t(capture.mouse_captured)<<2)|(uint32_t(capture.controller_connected)<<3),&generation));
+        if(mouse_total.capture_generation!=generation){frame.reset();mouse_total={0,0,generation};}
+    }
     InputPolicy read_policy(){MagInputPolicy result{};check(mag_input_policy_read(handle,&result));return policy(result);}
-    void reset(uint32_t source){check(mag_input_reset(handle,source,&generation));if(source==3){frame.reset();sample.reset();diagnostics.clear();}else std::erase_if(diagnostics,[source](auto event){return uint32_t(event.control.source)==source;});if(source==1 || source==3)mouse_motion_seen=false;if(source==2 || source==3)axes.reset();}
+    void reset(uint32_t source){
+        check(mag_input_reset(handle,source,&generation));
+        mouse_total={0,0,generation};
+        if(source==3){frame.reset();sample.reset();diagnostics.clear();}
+        else std::erase_if(diagnostics,[source](auto event){return uint32_t(event.control.source)==source;});
+        if(source==1 || source==3)mouse_motion_seen=false;
+        if(source==2 || source==3)axes.reset();
+    }
 };
 State& state(){static State value;return value;}
 void positive(double value) {
@@ -128,7 +143,19 @@ void mag_controls_set_window_capture(bool focused,bool mouse){auto& s=state();st
 void mag_controls_set_supported_context(bool supported){auto& s=state();std::lock_guard lock(s.mutex);s.capture.supported_context=supported;s.sync_capture();}
 void mag_controls_set_controller_connection(bool connected){auto& s=state();std::lock_guard lock(s.mutex);s.capture.controller_connected=connected;s.sync_capture();if(!connected)s.axes.reset();}
 void mag_controls_push_event(const PhysicalInputEvent& event){auto& s=state();std::lock_guard lock(s.mutex);if(event.down)s.last_device=event.control.source==InputSource::Controller?InputDevice::Controller:InputDevice::KeyboardMouse;s.host.event(event.control,event.down);check(mag_input_event(s.handle,event.device,uint32_t(event.control.source),event.control.code,uint32_t(event.down),event.time_ns,s.generation));if(s.diagnostics.size()>=8192){s.reset(3);throw std::runtime_error("physical diagnostic queue capacity exceeded");}s.diagnostics.push_back(event);}
-void mag_controls_push_relative_mouse(double dx,double dy){auto& s=state();std::lock_guard lock(s.mutex);check(mag_input_mouse(s.handle,s.generation,dx,dy));if(s.capture.focused&&s.capture.supported_context&&s.capture.mouse_captured)s.mouse_motion_seen|=dx!=0||dy!=0;}
+void mag_controls_push_relative_mouse(double dx,double dy){
+    auto& s=state();std::lock_guard lock(s.mutex);
+    check(mag_input_mouse(s.handle,s.generation,dx,dy));
+    if(!s.captured())return;
+    s.mouse_motion_seen|=dx!=0||dy!=0;
+    s.mouse_total.total_dx+=dx;
+    s.mouse_total.total_dy+=dy;
+}
+std::optional<MouseMotionTotal> mag_controls_try_mouse_total() noexcept {
+    auto& s=state();std::unique_lock lock(s.mutex,std::try_to_lock);
+    if(!lock || !s.captured())return {};
+    return s.mouse_total;
+}
 void mag_controls_push_mouse(int64_t dx,int64_t dy){mag_controls_push_relative_mouse(double(dx),double(dy));}
 namespace {
 ControllerAxes normalize_axes(ControllerAxes axes){
@@ -138,18 +165,28 @@ ControllerAxes normalize_axes(ControllerAxes axes){
 const PhysicalInputSample& seal(State& s,InputFrameKey k){
     if(!k.process_session||!k.sample_sequence||k.player_slot)throw std::invalid_argument("invalid input identity");
     if(s.sample&&s.sample->key==k)return *s.sample;
-    check(mag_input_sample(s.handle,key(k)));s.frame.reset();s.sample_time=now();
-    PhysicalInputSample sample;sample.key=k;sample.capture_generation=s.generation;sample.capture=s.capture;sample.controller_axes=s.axes;sample.mouse_motion_seen=s.mouse_motion_seen;sample.events=std::move(s.diagnostics);s.diagnostics.clear();s.mouse_motion_seen=false;s.sample=std::move(sample);return *s.sample;
+    check(mag_input_sample(s.handle,key(k)));
+    // Replacing an unattached poll implicitly cancels it in the engine.
+    if(s.sample && !s.frame)s.sync_capture();
+    s.frame.reset();s.sample_time=now();
+    PhysicalInputSample sample;sample.key=k;sample.capture_generation=s.generation;sample.capture=s.capture;
+    sample.mouse_total=s.mouse_total;
+    sample.controller_axes=s.axes;sample.mouse_motion_seen=s.mouse_motion_seen;sample.events=std::move(s.diagnostics);s.diagnostics.clear();s.mouse_motion_seen=false;s.sample=std::move(sample);return *s.sample;
 }
 const HostInputFrame& attach(State& s,InputFrameKey k,const InputInterpretation& interpretation){
     if(s.frame&&s.frame->key==k){if(s.frame->context!=interpretation.context)throw std::invalid_argument("context already frozen");return *s.frame;}
     if(!s.sample||s.sample->key!=k)throw std::invalid_argument("physical sample not sealed");
-    MagInputFrame raw{};check(mag_input_seal(s.handle,key(k),s.sample_time,k.process_session,uint32_t(interpretation.context),&raw));s.generation=raw.generation;
+    const bool same_capture=s.sample->capture_generation==s.generation;
+    MagInputFrame raw{};check(mag_input_seal(s.handle,key(k),s.sample_time,k.process_session,uint32_t(interpretation.context),&raw));
+    if(s.generation!=raw.generation){s.generation=raw.generation;s.mouse_total={0,0,s.generation};}
     const bool neutral=interpretation.controller_neutral.value_or(s.sample->capture.stick_neutral);
     const bool fresh=s.last_neutral&&!neutral;s.last_neutral=neutral;
     const bool gameplay=interpretation.context!=InputContext::Menu && interpretation.context!=InputContext::Settings && interpretation.context!=InputContext::Rebinding;
     MagInputPolicy resolved{};check(mag_input_policy(s.handle,uint32_t(s.profile.mode),uint32_t(gameplay&&s.capture.focused&&s.capture.supported_context)|(uint32_t(s.capture.controller_connected)<<1)|(uint32_t(neutral)<<2)|(uint32_t(fresh)<<3),&resolved));
     HostInputFrame result;result.key=k;result.context=interpretation.context;result.capture_generation=raw.generation;result.policy=policy(resolved);
+    result.mouse_total=s.sample->capture_generation==s.generation ? s.sample->mouse_total : MouseMotionTotal{0,0,s.generation};
+    const auto& captured=s.sample->capture;
+    result.mouse_captured=same_capture && captured.focused && captured.supported_context && captured.mouse_captured && s.captured();
     if(gameplay && result.policy.mode!=InputMode::Controller){result.mouse_dx=raw.dx;result.mouse_dy=raw.dy;if(raw.dx!=0||raw.dy!=0)result.policy.look_owner=LookOwner::Mouse;}
     if(gameplay && result.policy.mode!=InputMode::KBM && result.policy.stick_rearmed)result.controller_axes=s.sample->controller_axes;
     std::set<ActionId> actions;for(auto binding:s.profile.bindings)actions.insert(binding.action);
@@ -164,7 +201,7 @@ void mag_controls_note_controller(const ControllerAxes& axes,bool pressed){auto 
 void mag_controls_note_keyboard_mouse(){auto& s=state();std::lock_guard lock(s.mutex);s.last_device=InputDevice::KeyboardMouse;}
 const PhysicalInputSample& mag_controls_seal_sample(InputFrameKey k){auto& s=state();std::lock_guard lock(s.mutex);return seal(s,k);}
 const HostInputFrame& mag_controls_attach_sample(InputFrameKey k,InputContext context){auto& s=state();std::lock_guard lock(s.mutex);return attach(s,k,{context,{}});}
-const HostInputFrame& mag_controls_attach_sample(InputFrameKey k,const InputInterpretation& interpretation){auto& s=state();std::lock_guard lock(s.mutex);return attach(s,k,interpretation);}
+HostInputFrame mag_controls_attach_sample(InputFrameKey k,const InputInterpretation& interpretation){auto& s=state();std::lock_guard lock(s.mutex);return attach(s,k,interpretation);}
 const HostInputFrame& mag_controls_acquire_frame(InputFrameKey k,InputContext context){auto& s=state();std::lock_guard lock(s.mutex);seal(s,k);return attach(s,k,{context,{}});}
 ActionFrameView mag_controls_actions(const HostInputFrame& frame,InputContext context,ConsumptionLedger& ledger){auto& s=state();std::lock_guard lock(s.mutex);(void)ledger;if(!s.frame||s.frame->key!=frame.key||frame.context!=context||frame.capture_generation!=s.generation)return {};return {frame.values,{}};}
 void mag_controls_retire_frame(InputFrameKey k){auto& s=state();std::lock_guard lock(s.mutex);if(s.sample&&s.sample->key==k){check(mag_input_retire(s.handle,key(k)));s.frame.reset();s.sample.reset();s.sync_capture();}}

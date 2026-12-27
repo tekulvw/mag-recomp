@@ -1,3 +1,4 @@
+#include "player_controls_motion.h"
 #include "assist_policy_rules.h"
 #include "player_controls.h"
 #include <chrono>
@@ -652,7 +653,7 @@ int main(int argc, char** argv) {
     try {
         if (argc!=2) return 2;
         std::string name=argv[1];
-        if(name=="policy") policy_tests(); else if(name=="assist-rule") assist_rule_tests(); else if(name=="assist-handback") assist_handback_tests(); else if(name=="mouse") mouse_tests(); else if(name=="controller") controller_tests();
+        if(name=="motion-total") motion_total_tests(); else if(name=="policy") policy_tests(); else if(name=="assist-rule") assist_rule_tests(); else if(name=="assist-handback") assist_handback_tests(); else if(name=="mouse") mouse_tests(); else if(name=="controller") controller_tests();
         else if(name=="frames") frame_tests(); else if(name=="bindings") binding_tests(); else if(name=="focus") focus_tests();
         else if(name=="validation") profile_validation_tests(); else if(name=="toggle") toggle_tests(); else if(name=="motion") motion_detection_tests(); else if(name=="axes") axes_tests();
         else if(name=="device") device_tests(); else if(name=="device-order") device_order_tests(); else if(name=="sample-phases") sample_phase_tests();

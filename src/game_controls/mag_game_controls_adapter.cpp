@@ -5,6 +5,9 @@
 #include "mag_game_controls_catalog.h"
 #include "mag_game_controls_guest.h"
 #include "mag_game_controls_mouse_aim.h"
+#if defined(MAG_RETAIL_V212) && defined(MAG_GUN_MARKER_PROVIDER)
+#include "mag_game_controls_gun_marker.h"
+#endif
 #include "player_controls_rust.h"
 #include "player_input_capture.h"
 #include <algorithm>
@@ -26,6 +29,10 @@
 using namespace mag;
 using namespace mag_guest;
 using Hook = MagControlsHook;
+
+#ifdef MAG_GAME_CONTROLS_TEST_POLL_TIME
+extern std::atomic<uint64_t> test_poll_ns;
+#endif
 
 namespace {
 // Poll numbers are unique in the process so that a new session never reuses an engine sample key.
@@ -356,6 +363,42 @@ struct MagGameControlsAdapter::State {
             return corrected;
         }
     } aim;
+#if defined(MAG_RETAIL_V212) && defined(MAG_GUN_MARKER_PROVIDER)
+    std::unique_ptr<mag_gun::GunMarker> marker;
+
+    static bool present_marker(void* user, MagPictureMarker* out) noexcept {
+        uint64_t now = now_ns();
+#ifdef MAG_GAME_CONTROLS_TEST_POLL_TIME
+        if (test_poll_ns) now = test_poll_ns;
+#endif
+        return static_cast<mag_gun::GunMarker*>(user)->present(*out, now);
+    }
+
+    void update_marker(uint32_t handler, uint32_t pad) {
+        if (!stick_look || !frame->mouse_captured || frame->policy.look_owner != LookOwner::Mouse ||
+            !weapon_handlers.count(GunHandler) || !contains(registered_routes, GunHandler)) {
+            marker->clear();
+            return;
+        }
+        if (handler != GunHandler) return;
+        const auto consumed = guest.reads().u32(uint64_t(pad) + PadConsumed);
+        if (!consumed || (*consumed & contract->look_mask & ~seat_consumed) ||
+            guest.reads().u32(owner->state) != GunSeatVtable) {
+            marker->clear();
+            return;
+        }
+        if (marker->update(guest, *owner, *frame, profile.mouse, poll_number, seal_ns, gun_interval, look_trace.on))
+            report_inversion();
+        // Never pay a marker move a second time if the next flip fails.
+        if (marker->poll() == poll_number) weapon_x = weapon_y = WeaponAxis{};
+    }
+#endif
+    void clear_marker() {
+#if defined(MAG_RETAIL_V212) && defined(MAG_GUN_MARKER_PROVIDER)
+        if (marker) marker->clear();
+#endif
+    }
+
     bool gun_fallback_logged{}, gun_inversion_logged{};
     double gun_interval{};
     uint64_t seal_ns{}, previous_seal_ns{};
@@ -551,6 +594,7 @@ struct MagGameControlsAdapter::State {
     }
 
     void reset_weapon_stick() {
+        clear_marker();
         weapon_x = weapon_y = WeaponAxis{};
         weapon_threshold = 0;
         aim = {};
@@ -618,6 +662,7 @@ struct MagGameControlsAdapter::State {
     bool tracked(uint32_t handler) const { return owner_handler(handler) || lifecycle.is_tombstoned(handler); }
 
     void revoke(uint32_t handler, bool reconstruction) {
+        if (handler == GunHandler) clear_marker();
         reset_system_caches(handler, reconstruction);
         mag_controls_forget_consumer(handler);
         std::erase_if(entries, [&](const auto& entry) { return entry.second.handler == handler; });
@@ -812,7 +857,6 @@ struct MagGameControlsAdapter::State {
         previous_seal_ns = seal_ns;
         seal_ns = now_ns();
 #ifdef MAG_GAME_CONTROLS_TEST_POLL_TIME
-        extern uint64_t test_poll_ns;
         if (test_poll_ns) seal_ns = test_poll_ns;
 #endif
         const InputFrameKey key{session, poll_number, 0};
@@ -866,6 +910,9 @@ struct MagGameControlsAdapter::State {
             spend_unread_presses();
         }
         if (--poll) return;
+#if defined(MAG_RETAIL_V212) && defined(MAG_GUN_MARKER_PROVIDER)
+        if (marker && marker->poll() != poll_number) marker->clear();
+#endif
         abort_capture_poll();
         if (sealed && !frame) cancel("no supported local gameplay handler");
     }
@@ -970,6 +1017,9 @@ struct MagGameControlsAdapter::State {
                 update_gun_stick(handler);
             }
         }
+#if defined(MAG_RETAIL_V212) && defined(MAG_GUN_MARKER_PROVIDER)
+        if (marker) update_marker(handler, pad);
+#endif
         // 7.2 step 5: remember what a seat handler's own update consumes.
         if (seat_handlers.count(handler))
             if (const auto before = guest.reads().u32(uint64_t(pad) + PadConsumed)) seat_scope = SeatScope{pad, *before};
@@ -1159,7 +1209,10 @@ struct MagGameControlsAdapter::State {
         aim.state_id = owner->state_id;
         aim.poll = poll_number;
         const bool corrected = aim.update(*gun, stick_motion, seal_ns, gun_interval);
-        if (corrected && !gun_inversion_logged) {
+        if (corrected) report_inversion();
+    }
+    void report_inversion() {
+        if (!gun_inversion_logged) {
             gun_inversion_logged = true;
             std::fprintf(stderr, "[game-controls] mounted gun pitch inversion disagrees with feedback, using observed sign\n");
         }
@@ -1243,8 +1296,14 @@ struct MagGameControlsAdapter::State {
             if (handler != GunHandler || aim.poll != poll_number) return stick_value(look, stick_x, stick_y);
             return stick_value(look, aim.stick.x, aim.stick.y);
         }
-        const double value = stick_value(look, weapon_x.deflection, weapon_y.deflection);
         weapon_threshold = tune.threshold;
+#if defined(MAG_RETAIL_V212) && defined(MAG_GUN_MARKER_PROVIDER)
+        if (marker && handler == GunHandler && marker->poll() == poll_number) {
+            const auto push = marker->stick();
+            return stick_value(look, push.x, push.y);
+        }
+#endif
+        const double value = stick_value(look, weapon_x.deflection, weapon_y.deflection);
         return value > 0 && value < tune.threshold
                    ? std::min(1.0, double(tune.threshold) + WeaponSeatLiftMargin)
                    : value;
@@ -1352,6 +1411,7 @@ struct MagGameControlsAdapter::State {
         if (look_held) {
             stick_look = false;
             if constexpr (SteerWeaponSeat) reset_weapon_stick();
+            else clear_marker();
         }
         // Mouse look stops at once, but the lock follows the menu only once its hold on look has been
         // stable for a few handler updates: menus flicker the look channels while they animate, and
@@ -2011,10 +2071,20 @@ MagGameControlsAdapter::MagGameControlsAdapter(MagGameControlsMemory memory, uin
     // there can tell.
     for (const int in_menu : {0, 1}) mag_input_capture_set_system_keys(in_menu, MAG_GAME_CONTROLS_UI_ROUTES ? ~0u : 0);
     mag_input_capture_set_element_buttons(0);
+#if defined(MAG_RETAIL_V212) && defined(MAG_GUN_MARKER_PROVIDER)
+    const char* enabled = std::getenv("MAG_GUN_AIM_MARKER");
+    if (enabled && !std::strcmp(enabled, "1")) {
+        state_->marker = std::make_unique<mag_gun::GunMarker>();
+        mag_picture_marker_set_provider(State::present_marker, state_->marker.get());
+    }
+#endif
 }
 
 MagGameControlsAdapter::~MagGameControlsAdapter() {
     auto& s = *state_;
+#if defined(MAG_RETAIL_V212) && defined(MAG_GUN_MARKER_PROVIDER)
+    if (s.marker) mag_picture_marker_set_provider(nullptr, nullptr);
+#endif
     try {
         mag_input_capture_set_keyboard_owner(0);
     } catch (...) {
