@@ -139,6 +139,79 @@ void split() {
             "profile changed between poll and present");
 }
 
+void marker_regressions() {
+    GunnerSeat g;
+    mount_gun(g);
+    auto& m = g.h.m;
+
+    // A full-circle gun can reach the ring across either end of the yaw scale.
+    for (int sign : {-1, 1}) {
+        mag_controls_set_window_capture(true, false);
+        mag_controls_set_window_capture(true, true);
+        m.putf(Object + GunYaw.low, -std::numbers::pi_v<float>);
+        m.putf(Object + GunYaw.high, std::numbers::pi_v<float>);
+        m.putf(Object + GunYaw.relative, -sign * 3.13);
+        m.putf(Object + GunYaw.world, -sign * 3.13);
+        mag_controls_push_mouse(sign * 30, 0);
+        const auto r = g.poll(Tick);
+        require(sign * (r.turret_right - r.turret_left) > 0 &&
+                std::abs(yaw_at_centre() - sign * .03) < 1e-6, "took the long way across the yaw seam");
+    }
+
+    // Leave the gun and handler registered. Only the movement state changes.
+    m.put32(State, SeatState + 0x100); // another state that uses stick look
+    g.poll(Tick);
+    require(!present(), "non-weapon state kept the ring");
+    seat_state(m);
+    install(m);
+    const auto start = [&] {
+        mag_controls_push_mouse(150, 0);
+        require(g.poll(Tick).turret_right == 1 && picture().x > .58, "missing turn before seat change");
+    };
+    start();
+    m.put8(State + StateId, 15);
+    require(!g.poll(Tick).turret_right && picture().x == .5, "new state id inherited the target");
+    start();
+    constexpr uint32_t other = State + 0x100;
+    m.put32(other, SeatState);
+    m.put32(other + 4, Actor);
+    m.put8(other + StateId, 15);
+    m.put32(Actor + ActorState, other);
+    require(!g.poll(Tick).turret_right && picture().x == .5, "new seat object inherited the target");
+
+    // Learn distinct speed multipliers while moving. From rest a 12-count
+    // step in 20 ms caps the push at the stick value for 0.6 rad/s.
+    m.putf(Object + GunYaw.plain_speed, .25);
+    m.putf(Object + GunYaw.speed, .5);
+    m.putf(Object + GunPitch.plain_speed, .25);
+    m.putf(Object + GunPitch.speed, .375);
+    g.poll(Tick);
+    install(m); // same gun at rest
+    mag_controls_push_mouse(12, -12);
+    const auto idle = g.poll(Tick);
+    require(idle.turret_right > .54 && idle.turret_right < .56 &&
+            idle.turret_up > .81 && idle.turret_up < .83, "idle gun forgot its per-axis skills");
+
+    // Interrupt both a nearly complete stall interval and a single pitch
+    // contradiction. Neither piece of evidence survives a bridged reading.
+    mag_controls_push_mouse(150, -100);
+    for (int i = 0; i < 45; ++i) g.poll(Tick);
+    m.putf(Object + GunPitch.push, .5);
+    require(g.poll(Tick).turret_up > 0, "first contradiction inverted pitch");
+    m.put32(GunInvertState, 0);
+    require(g.poll(Tick).turret_up > 0 && present(), "missing gap bridge");
+    m.put32(GunInvertState, 2);
+    const auto resumed = g.poll(Tick);
+    require(!resumed.turret_down && resumed.turret_up > 0, "contradictions counted across a gap");
+    m.putf(Object + GunPitch.push, 0);
+    for (int i = 1; i < 49; ++i) {
+        const auto r = g.poll(Tick);
+        require(r.turret_right > 0 && r.turret_up > 0, "stall interval crossed a gap");
+    }
+    const auto stalled = g.poll(Tick);
+    require(!stalled.turret_right && !stalled.turret_up && picture().style == 1, "stall timer did not restart");
+}
+
 void lifetime() {
     GunnerSeat g;
     mount_gun(g);
@@ -331,6 +404,137 @@ struct Point {
     double yaw() const { return std::atan2(x, z); }
     double pitch() const { return std::atan2(-y, std::hypot(x, z)); }
 };
+void missing_picture() {
+    GunnerSeat g;
+    mount_gun(g);
+    auto& m = g.h.m;
+    for (int missing : {1, 5, 12, 13}) {
+        mag_controls_set_window_capture(true, false);
+        mag_controls_set_window_capture(true, true);
+        Axis yaw{1, 5, 0, 0};
+        mag_controls_push_mouse(500, 0);
+        for (int i = 0; i < 65; ++i) {
+            const bool gap = i >= 8 && i < 8 + missing;
+            aspect = gap ? 0 : 16.0 / 9;
+            yaw.write(m, GunYaw);
+            m.putf(Object + GunYaw.plain_speed, yaw.speed);
+            const auto r = g.poll(Tick);
+            if (gap) require(!present(), "drew on an unusable picture");
+            if (i == 8 + missing) {
+                const double goal = yaw_at_centre() - yaw.relative;
+                require(std::abs(goal - (missing == 13 ? -yaw.relative : .5)) < 1e-6,
+                        "wrong target after picture gap");
+            }
+            yaw.advance(r.turret_left - r.turret_right, .02);
+        }
+        require(picture().style == 1, "gun did not settle after picture gap");
+        if (missing == 13) require(-yaw.travel < .35, "kept steering without a picture");
+        else require(std::abs(yaw.travel + .5) < .000101, "short picture gap cut the turn short");
+    }
+
+    // A resize can coincide with the one bridged gun reading. The next
+    // missing flip must still clip new motion to that narrower picture.
+    install(m);
+    mag_controls_set_window_capture(true, false);
+    mag_controls_set_window_capture(true, true);
+    g.poll(Tick);
+    aspect = 4.0 / 3;
+    m.put32(GunInvertState, 0);
+    g.poll(Tick);
+    m.put32(GunInvertState, 2);
+    aspect = 0;
+    mag_controls_push_mouse(1000, 0);
+    g.poll(Tick);
+    aspect = 16.0 / 9;
+    const double edge = std::atan((.9 * 4 / 3 - .044) * std::tan(25 * std::numbers::pi / 180));
+    require(std::abs(yaw_at_centre() - edge) < 1e-6, "lost the last usable picture aspect");
+}
+
+void shake() {
+    GunnerSeat g;
+    mount_gun(g);
+    auto& m = g.h.m;
+    m.put32(GunCameraState, 2);
+    m.put32(GunCameraPointer, Object + 0x2000);
+    m.put32(Object + 0x2000, GunCameraVtable);
+    m.putf(GunCameraFov, 50);
+    constexpr Point forward{0, 0, 1};
+    constexpr double degree = std::numbers::pi / 180;
+    const double v = std::tan(25 * degree);
+    const auto goal = forward.turn(-.524, 0);
+    auto run = [&](double roll, int recovery, std::optional<int> adjust = {}) {
+        mag_controls_set_window_capture(true, false);
+        mag_controls_set_window_capture(true, true);
+        Axis yaw{.5, 5, 0, 0}, pitch{.4, 5, 0, 0};
+        const bool parked = roll == 0;
+        double last_yaw = 0, last_pitch = 0, peak = 0, step = 0;
+        for (int i = -3; i < 110; ++i) {
+            if (i == 0) mag_controls_push_mouse(524, 0);
+            const double r = roll * std::clamp((i - 2) / 48., 0., 1.);
+            const auto local = forward.turn(yaw.world, pitch.world).local(0, 0, r);
+            yaw.correction = local.yaw() - yaw.relative;
+            pitch.correction = local.pitch() - pitch.relative;
+            yaw.relative = local.yaw();
+            pitch.relative = local.pitch();
+            yaw.write(m, GunYaw);
+            pitch.write(m, GunPitch);
+            m.putf(Object + GunYaw.plain_speed, yaw.speed);
+            m.putf(Object + GunPitch.plain_speed, pitch.speed);
+            // Aim back at the original spot using the actual ring on the
+            // picture. The roll has stopped, but the camera is still shaking.
+            if (i == adjust) {
+                const auto wanted = goal.local(0, 0, r);
+                mag_controls_push_mouse(std::round((last_yaw - wanted.yaw()) * 1000),
+                                        std::round((wanted.pitch() - last_pitch) * 1000));
+            }
+            const auto input = g.poll(Tick);
+            const auto ring = picture();
+            const Point screen{(1 - 2 * ring.x) * aspect * v, (1 - 2 * ring.y) * v, 1};
+            const auto target = screen.turn(yaw.relative, pitch.relative);
+            if (i >= recovery && i != adjust) {
+                const double error = std::hypot(target.yaw() - last_yaw, target.pitch() - last_pitch);
+                step = std::max(step, error / degree);
+            }
+            if (i >= 0 && parked) {
+                peak = std::max(peak, std::abs(target.pitch()) / degree);
+                require(!input.turret_up && !input.turret_down, "parked camera shake drove the gun");
+            }
+            last_yaw = target.yaw();
+            last_pitch = target.pitch();
+            // The camera that arrives next poll shakes around its sight on
+            // the parked vehicle and across the sight on the rolling one.
+            auto camera = [&](Point p) {
+                const bool shaking = i >= 1 && i + 1 < recovery;
+                const double twist = parked && shaking ? .9 * degree * std::sin(i * 1.2) : 0;
+                return p.turn(yaw.relative, pitch.relative, twist).turn(!parked && shaking ? .04 : 0, 0, r);
+            };
+            camera({-1, 0, 0}).write(m, GunCameraRight);
+            camera({0, 1, 0}).write(m, GunCameraUp);
+            camera({0, 0, -1}).write(m, GunCameraBack);
+            yaw.advance(input.turret_left - input.turret_right, .02);
+            pitch.advance(input.turret_down - input.turret_up, .02);
+            const auto next = forward.turn(yaw.relative, pitch.relative).turn(0, 0, r);
+            yaw.world = next.yaw();
+            pitch.world = next.pitch();
+        }
+        const double miss = std::hypot(yaw.world - goal.yaw(), pitch.world - goal.pitch()) / degree;
+        std::cout << "roll " << roll << " recovery " << recovery << " adjust " << adjust.value_or(-1)
+                  << " max step " << step << " final error " << miss << " parked peak " << peak << "\n";
+        require(step < .1 && picture().style == 1, "camera recovery jumped or failed to settle");
+        if (adjust || parked) require(miss < .05, "camera undid the player's aim");
+        if (recovery == 75 || adjust) require(step < .001, "camera moved an arrived or adjusted target");
+        if (parked) require(peak < .05, "roll-only shake moved the ring");
+    };
+    for (double roll : {.1, .2, .3}) {
+        run(roll, 75);      // shake lasts past arrival
+        run(roll, 75, 68);  // correct by hand after arrival
+        run(roll, 52, 51);  // correct while the gun is still turning
+        run(roll, 52, 52);  // correct on the first clean poll
+        run(roll, 52);
+    }
+    run(0, 50);
+}
+
 void hold() {
     static_assert(GunCameraState == 0x01783F80 && GunCameraPointer == 0x01783FDC && GunCameraVtable == 0x015584B8);
     static_assert(GunCameraFov == 0x01784028 && GunCameraRight == 0x01784050 &&
@@ -422,8 +626,14 @@ void hold() {
         m.put32(GunCameraState, 2);
         camera(0, 0);
         m.putf(Object + GunYaw.correction, 0);
-        g.poll(Tick);
-        require(std::abs(yaw_at_centre(68) - .2) < 1e-6, "camera recovery accumulated shake");
+        double last = .188;
+        for (int i = 0; i < 9; ++i) {
+            g.poll(Tick);
+            const double yaw = yaw_at_centre(68);
+            require(yaw >= last - 1e-6 && yaw < last + .00151, "abrupt or reversed recovery");
+            last = yaw;
+        }
+        require(std::abs(last - .2) < 1e-6, "camera recovery accumulated shake");
     }
 }
 } // namespace markers

@@ -28,7 +28,7 @@ class GunMarker {
         MagGunSkills skills;
         uint32_t state{};
         uint8_t state_id{};
-        uint64_t poll{};
+        uint64_t poll{}, last_picture_ns{};
         bool gap{};
         WorldHold hold;
         MagGunAimState aim;
@@ -81,8 +81,7 @@ public:
     bool update(const MagGameControlsGuest& guest, const MagGuestOwner& owner,
                 const mag::HostInputFrame& frame, const mag::MouseLookSettings& mouse,
                 uint64_t poll, uint64_t now, double dt, bool trace) {
-        const double aspect = mag_picture_marker_aspect();
-        if (!mag_picture_marker_available() || !(aspect > 0)) {
+        if (!mag_picture_marker_available()) {
             clear();
             return false;
         }
@@ -99,6 +98,16 @@ public:
         }
 
         auto& a = turn.aim;
+        // A missing flip hides the ring at present. Only an existing turn
+        // may use the last good picture, for at most one publication lifetime.
+        const double aspect = mag_picture_marker_aspect();
+        if (aspect > 0 && std::isfinite(aspect)) {
+            turn.last_picture_ns = now;
+            a.projection_aspect = aspect;
+        } else if (!turn.poll || now - turn.last_picture_ns > 250'000'000) {
+            clear();
+            return false;
+        }
         const auto& counts = frame.mouse_total;
         if (!turn.poll) {
             // Include this poll's motion, never that of an earlier owner.
@@ -117,6 +126,8 @@ public:
         turn.gap = !gun;
         const auto previous = a.time_ns;
         a.time_ns = now;
+        const bool moved = counts.total_dx != a.total_dx || counts.total_dy != a.total_dy;
+        if (moved) turn.hold.reanchor();
         const char* source = "bridge";
         bool corrected = false;
         if (gun) {
@@ -124,24 +135,34 @@ public:
             corrected = turn.direction.check(*gun, turn.push.y);
             const double yaw_motion = std::remainder(gun->yaw.relative + a.gun_yaw - gun->yaw.correction, Circle);
             const double pitch_motion = gun->pitch.relative + a.gun_pitch - gun->pitch.correction;
-            source = turn.hold.update(guest.reads(), *gun, a, aspect);
+            source = turn.hold.update(guest.reads(), *gun, a, dt);
             a.yaw_min = -gun->yaw.high;
             a.yaw_max = -gun->yaw.low;
             a.pitch_min = -gun->pitch.high;
             a.pitch_max = -gun->pitch.low;
-            if (turn.yaw.stuck(turn.push.x, yaw_motion, previous, now)) a.target_yaw = a.gun_yaw;
-            if (turn.pitch.stuck(turn.push.y, pitch_motion, previous, now)) a.target_pitch = a.gun_pitch;
+            const bool yaw_stalled = turn.yaw.stuck(turn.push.x, yaw_motion, previous, now);
+            const bool pitch_stalled = turn.pitch.stuck(turn.push.y, pitch_motion, previous, now);
+            if (yaw_stalled) a.target_yaw = a.gun_yaw;
+            if (pitch_stalled) a.target_pitch = a.gun_pitch;
+            if (yaw_stalled || pitch_stalled) turn.hold.reanchor();
         } else {
-            turn.hold.gap();
+            turn.hold.gap(a);
             turn.direction.contradicted = false;
             turn.yaw = turn.pitch = {};
         }
+        a.tan_half_h = a.tan_half_v * a.projection_aspect;
         const auto marker = mag_gun_aim_marker(a, {counts.total_dx, counts.total_dy, counts.capture_generation, now},
-                                                Ring.radius, aspect);
+                                               Ring.radius, a.projection_aspect);
         if (!marker) {
             clear();
             return false;
         }
+        // Never replay an old world direction over new input, arrival or a
+        // clipped target. The first clean camera will use this visible aim.
+        if (moved || marker->aim.state != MagGunAimState::Turning ||
+            std::abs(std::remainder(marker->aim.target_yaw - a.target_yaw, Circle)) > 1e-9 ||
+            std::abs(marker->aim.target_pitch - a.target_pitch) > 1e-9)
+            turn.hold.reanchor();
         a = marker->aim;
         if (gun) {
             // The marker already applied the live stops. Both errors are in

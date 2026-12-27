@@ -10,6 +10,7 @@ class WorldHold {
     struct Vec {
         double x, y, z;
         Vec operator+(Vec v) const { return {x + v.x, y + v.y, z + v.z}; }
+        Vec operator-(Vec v) const { return {x - v.x, y - v.y, z - v.z}; }
         Vec operator*(double s) const { return {x * s, y * s, z * s}; }
         double dot(Vec v) const { return x * v.x + y * v.y + z * v.z; }
         Vec cross(Vec v) const { return {y * v.z - z * v.y, z * v.x - x * v.z, x * v.y - y * v.x}; }
@@ -36,6 +37,7 @@ class WorldHold {
     };
     std::optional<Pose> previous;
     std::optional<Frame> measured, estimated;
+    std::optional<Vec> recovery;
     bool acquired{};
     double fov = 50;
 
@@ -71,7 +73,14 @@ class WorldHold {
         return Frame{left, forward.cross(left), forward} * previous->relative.inverse();
     }
 
-    bool transport(const Frame& mount, const Pose& now, MagGunAimState& s) {
+    bool transport(Frame mount, const Pose& now, MagGunAimState& s, double dt) {
+        // Two distinct sight lines fix a stationary mount. If the last
+        // measured mount still fits both gun readings to float precision,
+        // ignore apparent roll in the picture during the sweep.
+        if (measured && previous->world.dot(now.world) < 1 - 1e-9 &&
+            measured->apply(previous->relative.forward).dot(previous->world) > 1 - 1e-12 &&
+            measured->apply(now.relative.forward).dot(now.world) > 1 - 1e-12)
+            mount = *measured;
         // Only twist around the current sight is still unobserved. Predict
         // one step of base motion, then align its sight to the measured gun
         // by the shortest rotation. Never extrapolate a previous prediction.
@@ -86,7 +95,20 @@ class WorldHold {
         // Undo exactly the transform used last poll, including its prediction.
         // This preserves a fixed world ray even when the roll estimate changes.
         const Vec ray = Frame::sight(-s.target_yaw, -s.target_pitch).forward;
-        const auto world = estimated.value_or(mount).apply(ray);
+        auto world = estimated.value_or(mount).apply(ray);
+        if (recovery) {
+            // Ease back towards an uninterrupted flick. Bound both the rate
+            // and the individual step, even on the first frame after a hitch.
+            const auto delta = *recovery - world;
+            const double distance = std::sqrt(delta.dot(delta));
+            const double step = std::min(0.08 * dt, 0.0015);
+            if (distance <= step) {
+                world = *recovery;
+                recovery.reset();
+            } else {
+                world = (world + delta * (step / distance)).unit();
+            }
+        }
         const auto target = current.inverse().apply(world);
         s.target_yaw = std::atan2(-target.x, target.z);
         s.target_pitch = std::atan2(target.y, std::hypot(target.x, target.z));
@@ -96,16 +118,19 @@ class WorldHold {
     }
 
 public:
-    void gap() {
+    void gap(const MagGunAimState& s) {
+        if (estimated && !recovery)
+            recovery = estimated->apply(Frame::sight(-s.target_yaw, -s.target_pitch).forward);
         previous.reset();
         measured.reset();
+        estimated.reset();
     }
 
-    const char* update(MagGuestReads r, const MagGun& gun, MagGunAimState& s, double aspect) {
+    void reanchor() { recovery.reset(); }
+
+    const char* update(MagGuestReads r, const MagGun& gun, MagGunAimState& s, double dt) {
         const auto mount = read_mount(r);
         s.tan_half_v = std::tan(fov * Circle / 720);
-        s.tan_half_h = s.tan_half_v * aspect;
-        s.projection_aspect = aspect;
         s.gun_yaw = s.camera_yaw = -gun.yaw.relative;
         s.gun_pitch = s.camera_pitch = std::clamp(-gun.pitch.relative, -Circle / 4, Circle / 4);
         s.camera_roll = 0;
@@ -117,18 +142,12 @@ public:
             s.target_pitch = s.gun_pitch;
             acquired = true;
             source = "seed";
-        } else if (mount && transport(*mount, now, s)) {
+        } else if (mount && transport(*mount, now, s, dt)) {
             source = "camera";
         } else {
-            // Retain the last world anchor across shake or a missed poll.
-            // Treat the correction as a change of frame so reacquiring
-            // the camera removes its approximation, even for a distant lead.
-            const auto before = Frame::sight(-s.target_yaw, -s.target_pitch);
+            gap(s);
             s.target_yaw -= std::remainder(gun.yaw.correction, Circle);
             s.target_pitch -= gun.pitch.correction;
-            if (estimated)
-                estimated = *estimated * before * Frame::sight(-s.target_yaw, -s.target_pitch).inverse();
-            gap();
             source = "correction";
         }
         previous = now;
