@@ -251,11 +251,15 @@ class GameControlsAdapterTests(unittest.TestCase):
         for binary in (self.v212(), portable):
             self.run_scenario('capture-snapshot', binary)
             for case in ('scene', 'invalid', 'shake', 'picture', 'regressions', 'motion', 'hold', 'split',
-                         'lifetime', 'threads', 'direct', 'off'):
+                         'lifetime', 'threads', 'direct', 'off', 'default', 'change', 'force-on', 'force-off'):
                 with self.subTest(engine=binary.name, case=case):
-                    scenario = 'direct' if case == 'off' else case
-                    env = dict(os.environ, MAG_GUN_AIM_MARKER='0' if case == 'off' else '1',
-                               MAG_GAME_CONTROLS_TRACE='1' if case == 'hold' else '0')
+                    scenario = {'off': 'direct', 'default': 'direct',
+                                'force-on': 'change', 'force-off': 'change'}.get(case, case)
+                    env = dict(os.environ, MAG_GAME_CONTROLS_TRACE='1' if case == 'hold' else '0')
+                    if case in ('default', 'change'):
+                        env.pop('MAG_GUN_AIM_MARKER', None)
+                    else:
+                        env['MAG_GUN_AIM_MARKER'] = '0' if case in ('off', 'force-off') else '1'
                     run = subprocess.run([binary, 'marker-' + scenario], capture_output=True,
                                          env=env, timeout=30)
                     self.assertEqual(run.returncode, 0, run.stdout + run.stderr)

@@ -9,6 +9,9 @@
 #include "mag_game_controls_memory.h"
 #include "mag_game_controls_push_to_talk.h"
 #include "player_controls_settings.h"
+#if defined(MAG_RETAIL_V212) && defined(MAG_GUN_MARKER_PROVIDER)
+#include "mag_picture_marker.h"
+#endif
 #include "player_controls_store.h"
 #include "player_input_capture.h"
 #include "player_input_desktop.h"
@@ -70,15 +73,11 @@ std::optional<mag::InputMode> startup_mode() {
 }
 void register_settings(const std::filesystem::path& path, uint64_t session) {
     if (path.empty()) return;
-    mag::ControlsSettingsRegistration registration;
-    registration.defaults = mag_game_controls_default_profile();
-    registration.path = path;
-    registration.validate = mag_game_controls_validate_profile;
-    registration.upgrade = mag_game_controls_upgrade_profile;
+    auto registration = mag_game_controls_settings(path);
+#if defined(MAG_RETAIL_V212) && defined(MAG_GUN_MARKER_PROVIDER)
+    registration.gun_marker_available = mag_picture_marker_supported;
+#endif
     registration.mode_override = startup_mode();
-    registration.actions = mag_game_controls_descriptors();
-    const auto retired = mag_game_controls_retired_actions();
-    registration.retired.assign(retired.begin(), retired.end());
     if (session) {
         {
             std::lock_guard lock(settings_lifetime);

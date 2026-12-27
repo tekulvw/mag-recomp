@@ -364,7 +364,21 @@ struct MagGameControlsAdapter::State {
         }
     } aim;
 #if defined(MAG_RETAIL_V212) && defined(MAG_GUN_MARKER_PROVIDER)
+    const std::optional<bool> marker_override = mag_gun_marker_override();
     std::unique_ptr<mag_gun::GunMarker> marker;
+
+    void configure_marker() {
+        const bool wanted = marker_override.value_or(profile.mouse.gun_aim_marker);
+        if (wanted == bool(marker)) return;
+        if (wanted) {
+            marker = std::make_unique<mag_gun::GunMarker>();
+            mag_picture_marker_set_provider(present_marker, marker.get());
+        } else {
+            // Unregister waits out the presenting thread before freeing its snapshot.
+            mag_picture_marker_set_provider(nullptr, nullptr);
+            marker.reset();
+        }
+    }
 
     static bool present_marker(void* user, MagPictureMarker* out) noexcept {
         uint64_t now = now_ns();
@@ -768,6 +782,9 @@ struct MagGameControlsAdapter::State {
         forget_recognition_consumers();
         entries.clear();
         profile = std::move(*next);
+#if defined(MAG_RETAIL_V212) && defined(MAG_GUN_MARKER_PROVIDER)
+        configure_marker();
+#endif
         mag_controls_configure(profile);
         register_shared_native_actions();
         controller = {};
@@ -2072,11 +2089,7 @@ MagGameControlsAdapter::MagGameControlsAdapter(MagGameControlsMemory memory, uin
     for (const int in_menu : {0, 1}) mag_input_capture_set_system_keys(in_menu, MAG_GAME_CONTROLS_UI_ROUTES ? ~0u : 0);
     mag_input_capture_set_element_buttons(0);
 #if defined(MAG_RETAIL_V212) && defined(MAG_GUN_MARKER_PROVIDER)
-    const char* enabled = std::getenv("MAG_GUN_AIM_MARKER");
-    if (enabled && !std::strcmp(enabled, "1")) {
-        state_->marker = std::make_unique<mag_gun::GunMarker>();
-        mag_picture_marker_set_provider(State::present_marker, state_->marker.get());
-    }
+    state_->configure_marker();
 #endif
 }
 

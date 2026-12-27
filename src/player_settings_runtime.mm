@@ -10,6 +10,10 @@
 #ifdef MAG_INPUT_RUST
 #import "player_controls_macos.h"
 #include "player_controls_settings.h"
+#ifdef MAG_CONTROLS_SETUP
+#include "game_controls/mag_game_controls_catalog.h"
+#include "mag_picture_marker.h"
+#endif
 static MAGControlsSettingsController *controlsController;
 #endif
 #ifdef MAG_RETAIL_V212
@@ -92,6 +96,18 @@ int mag_player_settings_prepare(void) { @autoreleasepool {
     NSDictionary *settings=MAGSettingsLoad(path,&exists,&error);
     controller=[[MAGSettingsController alloc] initWithPath:path settings:settings?:MAGSettingsDefaults() error:error];
 #ifdef MAG_INPUT_RUST
+#ifdef MAG_CONTROLS_SETUP
+    // Setup runs in the launcher. Apply saves controls for the engine to load at handoff.
+    NSString *controlsPath=environment("MAG_GAME_CONTROLS_PATH")?:
+        [path.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"controls.json"];
+    if(![environment("MAG_GAME_CONTROLS") isEqual:@"0"]){
+        auto registration=mag_game_controls_settings(controlsPath.fileSystemRepresentation);
+#if MAG_CONTROLS_GUN_MARKER_SUPPORTED
+        registration.gun_marker_available=mag_picture_marker_supported;
+#endif
+        mag::mag_controls_settings_register(std::move(registration));
+    }
+#endif
     if(mag::mag_controls_settings_available()){
         controlsController=[MAGControlsSettingsController new];
         [controller setControlsPane:controlsController view:controlsController.view];

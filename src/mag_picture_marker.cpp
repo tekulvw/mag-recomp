@@ -18,7 +18,7 @@ namespace {
 std::mutex provider_mutex;
 MagPictureMarkerProvider provider;
 void* provider_user;
-std::atomic<bool> available;
+std::atomic<bool> has_provider, available, declined;
 std::atomic<double> aspect;
 
 struct Surface {
@@ -29,16 +29,15 @@ struct MarkerBackend {
     rsx_draw_backend sdk, wrapped;
     std::unordered_map<u32, Surface> surfaces;
     u32 pipeline, target, depth, width, height;
-    bool failed, warned_skip;
+    bool warned_skip, wait_for_provider;
 };
 MarkerBackend marker{};
 
 void decline(const char* reason) {
     available = false;
     aspect = 0;
-    if (!marker.failed)
+    if (!declined.exchange(true))
         std::fprintf(stderr, "[MAG picture marker] not available: %s\n", reason);
-    marker.failed = true;
 }
 
 u32 skip(u32 surface, const char* reason) {
@@ -50,7 +49,7 @@ u32 skip(u32 surface, const char* reason) {
 
 u32 create(void* user, rsx_be_format format, u32 w, u32 h, const void* seed, u32 pitch) {
     const u32 handle = marker.sdk.color_target_create(user, format, w, h, seed, pitch);
-    if (handle && !marker.failed) {
+    if (handle && !declined) {
         try {
             marker.surfaces[handle] = {format, w, h};
         } catch (...) {
@@ -225,10 +224,15 @@ u32 composite(void* user, u32 surface) {
 }
 
 void present(void* user, u32 surface) {
-    marker.sdk.present(user, marker.failed ? surface : composite(user, surface));
+    // Direct forwards the original surface and never asks the SDK for a pipeline.
+    const bool active = !declined && (!marker.wait_for_provider || has_provider.load());
+    // After a switch back to Direct the old flip must not authorize a new turn.
+    if (!active && marker.pipeline) aspect = 0;
+    marker.sdk.present(user, active ? composite(user, surface) : surface);
 }
 
 void shutdown(void* user) {
+    declined = true;
     available = false;
     aspect = 0;
     release_targets(user);
@@ -248,10 +252,15 @@ void mag_picture_marker_set_provider(MagPictureMarkerProvider fn, void* user) {
     std::lock_guard lock(provider_mutex);
     provider = fn;
     provider_user = user;
+    has_provider = fn != nullptr;
 }
 
 double mag_picture_marker_aspect() {
     return aspect.load();
+}
+
+bool mag_picture_marker_supported() {
+    return !declined && !enabled("PS3RECOMP_RSX_NATIVE_OWNER");
 }
 
 bool mag_picture_marker_available() {
@@ -262,7 +271,18 @@ const rsx_draw_backend* mag_picture_marker_backend(const rsx_draw_backend* backe
     available = false;
     aspect = 0;
     marker = {};
-    if (!backend || !enabled("MAG_GUN_AIM_MARKER")) return backend;
+    declined = !backend;
+    if (!backend) return backend;
+    const auto forced = mag_gun_marker_override();
+#ifdef MAG_PICTURE_MARKER_LIVE
+    // F10 can request the marker long after colour targets were allocated.
+    // Track their dimensions from registration, even when starting in Direct.
+    marker.wait_for_provider = !forced.has_value();
+    const char* controls = std::getenv("MAG_GAME_CONTROLS");
+    if (forced == false || (!forced && controls && !std::strcmp(controls, "0"))) return backend;
+#else
+    if (!forced.value_or(false)) return backend;
+#endif
     if (enabled("PS3RECOMP_RSX_NATIVE_OWNER")) {
         decline("native owner enabled");
         return backend;

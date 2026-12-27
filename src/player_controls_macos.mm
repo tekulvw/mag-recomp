@@ -23,13 +23,13 @@ NSError* error(const std::exception& e){return [NSError errorWithDomain:@"MAGCon
 @implementation MAGControlsSettingsController {
     ControlsProfile _saved,_draft;
     std::vector<ActionDescriptor> _actions;
-    NSStackView *_root,*_rows,*_mouseRow;
+    NSStackView *_root,*_rows,*_mouseRow,*_gunRow;
     NSSegmentedControl *_device;
-    NSPopUpButton *_mode,*_context;
+    NSPopUpButton *_mode,*_context,*_gunAiming;
     NSSlider *_sensitivity;
     NSButton *_invert;
-    NSTextField *_hint,*_assist,*_gain,*_contextLabel;
-    bool _dirty,_loaded,_capturing,_captureController,_recovery;
+    NSTextField *_hint,*_assist,*_gain,*_contextLabel,*_gunHint;
+    bool _dirty,_loaded,_capturing,_captureController,_recovery,_savedGunMarkerKey;
     ActionId _captureAction;
     uint32_t _captureContexts;
     unsigned _captureSlot;
@@ -54,6 +54,12 @@ NSError* error(const std::exception& e){return [NSError errorWithDomain:@"MAGCon
     _sensitivity=[NSSlider sliderWithValue:1 minValue:.1 maxValue:5 target:self action:@selector(preferencesChanged:)];_sensitivity.identifier=@"mouse_sensitivity";[_sensitivity.widthAnchor constraintEqualToConstant:155].active=YES;[_mouseRow addArrangedSubview:_sensitivity];
     _gain=text([NSString stringWithFormat:@MAG_CONTROLS_SENSITIVITY_FORMAT,1.0]);[_gain.widthAnchor constraintEqualToConstant:48].active=YES;[_mouseRow addArrangedSubview:_gain];
     _invert=[NSButton checkboxWithTitle:@MAG_CONTROLS_INVERT_Y target:self action:@selector(preferencesChanged:)];_invert.identifier=@"mouse_invert_y";[_mouseRow addArrangedSubview:_invert];addFullWidth(_root,_mouseRow);
+    _gunRow=line();[_gunRow addArrangedSubview:text(@MAG_CONTROLS_GUN_AIMING)];
+    _gunAiming=[NSPopUpButton new];_gunAiming.identifier=@"mouse_gun_aiming";
+    [_gunAiming addItemsWithTitles:titles(mag_controls_gun_aiming_labels,MAG_CONTROLS_GUN_AIMING_MODES)];
+    _gunAiming.target=self;_gunAiming.action=@selector(preferencesChanged:);
+    [_gunRow addArrangedSubview:_gunAiming];addFullWidth(_root,_gunRow);
+    _gunHint=text(@"",true);addFullWidth(_root,_gunHint);
     auto headings=line();auto actionLabel=text(@MAG_CONTROLS_COLUMN_ACTION);[actionLabel.widthAnchor constraintEqualToConstant:160].active=YES;[headings addArrangedSubview:actionLabel];
     for(NSString* name in @[@MAG_CONTROLS_COLUMN_PRIMARY,@MAG_CONTROLS_COLUMN_SECONDARY]){auto label=text(name,true);[label.widthAnchor constraintEqualToConstant:176].active=YES;[headings addArrangedSubview:label];}addFullWidth(_root,headings);
     _rows=[MAGControlsRows new];_rows.orientation=NSUserInterfaceLayoutOrientationVertical;_rows.alignment=NSLayoutAttributeLeading;_rows.spacing=5;_rows.translatesAutoresizingMaskIntoConstraints=NO;
@@ -65,12 +71,17 @@ NSError* error(const std::exception& e){return [NSError errorWithDomain:@"MAGCon
     [self reloadControls];
 }
 - (BOOL)controlsDirty{return _dirty;}
+- (NSString *)controlsRestoreWarning:(NSString *)version {
+    const char* warning=mag_controls_restore_warning(version.UTF8String,_savedGunMarkerKey,
+                                                     _gunAiming.enabled && _saved.mouse.gun_aim_marker);
+    return warning ? @(warning) : nil;
+}
 - (void)notify {if(self.controlsChanged)self.controlsChanged();}
 - (void)reloadControls {
     [self cancelBindingCapture];
     if(!_root)return;
     _hint.stringValue=@MAG_CONTROLS_HINT;
-    try{_actions=mag_controls_settings_registration().actions;_saved=mag_controls_settings_load();_draft=_saved;_recovery=false;_mode.enabled=YES;_sensitivity.enabled=YES;_invert.enabled=YES;if(auto overrideMode=mag_controls_settings_registration().mode_override){NSString* name=@(mag_controls_mode_labels[*overrideMode==InputMode::Auto?0:*overrideMode==InputMode::KBM?1:2]);_hint.stringValue=fill(MAG_CONTROLS_HINT_OVERRIDE,@[name]);}_loaded=true;_dirty=false;[self fill];}
+    try{_actions=mag_controls_settings_registration().actions;_saved=mag_controls_settings_load(&_savedGunMarkerKey);_draft=_saved;_recovery=false;_mode.enabled=YES;_sensitivity.enabled=YES;_invert.enabled=YES;if(auto overrideMode=mag_controls_settings_registration().mode_override){NSString* name=@(mag_controls_mode_labels[*overrideMode==InputMode::Auto?0:*overrideMode==InputMode::KBM?1:2]);_hint.stringValue=fill(MAG_CONTROLS_HINT_OVERRIDE,@[name]);}_loaded=true;_dirty=false;[self fill];}
     catch(const std::exception& e){_loaded=false;_dirty=false;_recovery=true;[self rebuildRows];_hint.stringValue=[ns(e.what()) stringByAppendingString:@MAG_CONTROLS_HINT_RECOVERY];_mode.enabled=NO;_sensitivity.enabled=NO;_invert.enabled=NO;}
     [self notify];
 }
@@ -78,7 +89,7 @@ NSError* error(const std::exception& e){return [NSError errorWithDomain:@"MAGCon
 - (BOOL)applyControls:(NSError**)outError {
     [self cancelBindingCapture];if(!_loaded){if(outError)*outError=[NSError errorWithDomain:@"MAGControls" code:1 userInfo:@{NSLocalizedDescriptionKey:_hint.stringValue}];return NO;}
     if(!_dirty)return YES;
-    try{mag_controls_settings_save(_draft);_saved=_draft;_dirty=false;_recovery=false;_hint.stringValue=@MAG_CONTROLS_SAVED;[self notify];return YES;}
+    try{mag_controls_settings_save(_draft);_saved=_draft;_savedGunMarkerKey=_saved.mouse.gun_aim_marker;_dirty=false;_recovery=false;_hint.stringValue=@MAG_CONTROLS_SAVED;[self notify];return YES;}
     catch(const std::exception& e){if(outError)*outError=error(e);return NO;}
 }
 - (void)fill {
@@ -86,18 +97,24 @@ NSError* error(const std::exception& e){return [NSError errorWithDomain:@"MAGCon
     _context.hidden=!menus;_contextLabel.hidden=!menus;if(!menus)[_context selectItemAtIndex:0];
     [_mode selectItemAtIndex:_draft.mode==InputMode::Auto?0:_draft.mode==InputMode::KBM?1:2];
     _sensitivity.doubleValue=_draft.mouse.radians_per_count/.001;_invert.state=_draft.mouse.invert_y?NSControlStateValueOn:NSControlStateValueOff;
+    [_gunAiming selectItemAtIndex:_draft.mouse.gun_aim_marker?1:0];
     _gain.stringValue=[NSString stringWithFormat:@MAG_CONTROLS_SENSITIVITY_FORMAT,_draft.mouse.radians_per_count/.001];[self rebuildRows];
 }
 - (void)preferencesChanged:(id)sender {
     if(sender==_mode)_draft.mode=_mode.indexOfSelectedItem==0?InputMode::Auto:_mode.indexOfSelectedItem==1?InputMode::KBM:InputMode::Controller;
     if(sender==_sensitivity)_draft.mouse.radians_per_count=_sensitivity.doubleValue*.001;
     if(sender==_invert)_draft.mouse.invert_y=_invert.state==NSControlStateValueOn;
+    if(sender==_gunAiming&&_gunAiming.enabled)_draft.mouse.gun_aim_marker=_gunAiming.indexOfSelectedItem==1;
     _gain.stringValue=[NSString stringWithFormat:@MAG_CONTROLS_SENSITIVITY_FORMAT,_sensitivity.doubleValue];_dirty=true;[self notify];
 }
 - (void)deviceChanged:(id)sender {[self cancelBindingCapture];[self rebuildRows];}
 - (void)rebuildRows {
     for(NSView* v in _rows.arrangedSubviews.copy){[_rows removeArrangedSubview:v];[v removeFromSuperview];}
     const bool controller=_device.selectedSegment==1;const uint32_t selectedContext=_context.indexOfSelectedItem==1?16u:1u;_mouseRow.hidden=controller || selectedContext==16;
+    _gunRow.hidden=_gunHint.hidden=_mouseRow.hidden;
+    const bool available=MAG_CONTROLS_GUN_MARKER_SUPPORTED && mag_controls_gun_marker_available();
+    _gunAiming.enabled=_loaded && available;
+    _gunHint.stringValue=available?@MAG_CONTROLS_GUN_AIMING_HINT:@MAG_CONTROLS_GUN_AIMING_UNAVAILABLE;
     _assist.stringValue=controller?@MAG_CONTROLS_AIM_ASSIST_CONTROLLER:@MAG_CONTROLS_AIM_ASSIST_KBM;
     for(NSView* v in _root.arrangedSubviews)if([v.identifier isEqual:@"controls_reset"])((NSButton*)v).title=controller?@MAG_CONTROLS_RESET_CONTROLLER:@MAG_CONTROLS_RESET_KBM;
     std::string previousGroup;

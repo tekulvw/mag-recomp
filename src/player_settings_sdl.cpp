@@ -204,6 +204,7 @@ int SettingsPanel::choice_value(const std::string& name) const {
     if (name == "choice:voice") return form_.voice_chat;
     if (name == "choice:voice_volume") return settings_form_voice_volume_step(form_);
     if (name == "choice:scope") return scope_;
+    if (name == "choice:gun_aiming") return form_.profile.mouse.gun_aim_marker ? 1 : 0;
     return form_.profile.mode == InputMode::KBM ? 1 : form_.profile.mode == InputMode::Controller ? 2 : 0;
 }
 int SettingsPanel::choice_count(const std::string& name) const {
@@ -216,6 +217,7 @@ int SettingsPanel::choice_count(const std::string& name) const {
     if (name == "choice:voice") return MAG_SETTINGS_VOICE_MODES;
     if (name == "choice:voice_volume") return MAG_SETTINGS_VOICE_VOLUMES;
     if (name == "choice:scope") return MAG_CONTROLS_SCOPES;
+    if (name == "choice:gun_aiming") return MAG_CONTROLS_GUN_AIMING_MODES;
     return MAG_CONTROLS_MODES;
 }
 std::string SettingsPanel::choice_label(const std::string& name, int value) const {
@@ -233,6 +235,7 @@ std::string SettingsPanel::choice_label(const std::string& name, int value) cons
     if (name == "choice:voice") return mag_settings_voice_labels[value];
     if (name == "choice:voice_volume") return mag_settings_voice_volume_labels[value];
     if (name == "choice:scope") return mag_controls_scope_labels[value];
+    if (name == "choice:gun_aiming") return mag_controls_gun_aiming_labels[value];
     return mag_controls_mode_labels[value];
 }
 void SettingsPanel::set_choice(const std::string& name, int value) {
@@ -245,6 +248,7 @@ void SettingsPanel::set_choice(const std::string& name, int value) {
     else if (name == "choice:voice") form_.voice_chat = value;
     else if (name == "choice:voice_volume") settings_form_set_voice_volume_step(form_, value);
     else if (name == "choice:scope") { end_capture(nullptr); scope_ = value; scroll_ = 0; refresh_rows(); }
+    else if (name == "choice:gun_aiming") settings_form_set_gun_marker(form_, value == 1);
     else if (name == "choice:mode")
         settings_form_set_mode(form_, value == 1 ? InputMode::KBM : value == 2 ? InputMode::Controller : InputMode::Auto);
     changed();
@@ -425,6 +429,11 @@ SettingsPanel::Layout SettingsPanel::layout() const {
             words(Margin + 313, y + 6, gain_text(settings_form_mouse_sensitivity(form_)), 0, 56);
             item("check:invert", Kind::Check, {Margin + 380, y + 2, 120, 16}, MAG_CONTROLS_INVERT_Y, usable);
             y += ControlHeight + 9;
+            const bool available = form_.gun_marker_available;
+            words(Margin, y + 6, MAG_CONTROLS_GUN_AIMING, 0, 152);
+            item("choice:gun_aiming", Kind::Choice, {Margin + 160, y, 110, ControlHeight}, "", usable && available);
+            y += ControlHeight + 4;
+            y += words(Margin, y, available ? MAG_CONTROLS_GUN_AIMING_HINT : MAG_CONTROLS_GUN_AIMING_UNAVAILABLE, 1, Content) + 9;
         }
         words(Margin + 8, y, MAG_CONTROLS_COLUMN_ACTION, 0, 160);
         words(Margin + 168, y, MAG_CONTROLS_COLUMN_PRIMARY, 1, 170);
@@ -926,10 +935,13 @@ void SettingsPanel::activate(const Item& item, uint64_t now_ms, int x) {
             refresh_updates();
         }
         else if (n == "button:restore_previous") {
-            if (options_.setup && restore_ && restore_->offer().available && !download_.current().active)
-                ask(Question::Restore, std::string(MAG_UPDATE_RESTORE) + restore_->offer().version + "?",
-                    MAG_UPDATE_RESTORE_WARNING,
-                    MAG_UPDATE_RESTORE_CONFIRM);
+            if (options_.setup && restore_ && restore_->offer().available && !download_.current().active) {
+                const auto& version = restore_->offer().version;
+                const char* warning = mag_controls_restore_warning(version.c_str(), form_.saved_gun_marker_key,
+                    form_.gun_marker_available && form_.saved_profile.mouse.gun_aim_marker);
+                ask(Question::Restore, std::string(MAG_UPDATE_RESTORE) + version + "?",
+                    warning ? warning : MAG_UPDATE_RESTORE_WARNING, MAG_UPDATE_RESTORE_CONFIRM);
+            }
         }
         else if (n == "button:update_skip") { download_.cancel(); if (updates_) updates_->skip_version(update_view_.offer_tag); refresh_updates(); }
         else if (n == "button:update_later") { download_.cancel(); if (updates_) updates_->later(); refresh_updates(); }

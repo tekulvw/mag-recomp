@@ -12,6 +12,7 @@ file(WRITE "${CMAKE_BINARY_DIR}/fixture.cpp" "int fixture() { return 0; }\n")
 add_library(fixture OBJECT EXCLUDE_FROM_ALL "${CMAKE_BINARY_DIR}/fixture.cpp")
 mag_enable_game_controls(fixture)
 get_target_property(_sources fixture SOURCES)
+get_source_file_property(_setup "${MAG_REPO}/src/player_settings_runtime.mm" COMPILE_DEFINITIONS)
 set(_lifted "")
 foreach(_source IN LISTS RECOMP_SOURCES)
     get_source_file_property(_definitions "${_source}" COMPILE_DEFINITIONS)
@@ -38,5 +39,5 @@ if(TARGET ps3recomp_runtime)
     endforeach()
 endif()
 file(WRITE "${CMAKE_BINARY_DIR}/controls.txt"
-    "receipt=${MAG_GAME_CONTROLS_RECEIPT_EXTRA}\nsources=${_sources}\nlifted=${_lifted}\n"
+    "setup=${_setup}\nreceipt=${MAG_GAME_CONTROLS_RECEIPT_EXTRA}\nsources=${_sources}\nlifted=${_lifted}\n"
     "runtime=${_runtime}\n${_sdk}")

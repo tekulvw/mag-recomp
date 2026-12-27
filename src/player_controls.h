@@ -35,6 +35,7 @@ struct MouseLookSettings {
     double radians_per_count=.001, x_gain=1, y_gain=1;
     double hip_gain=1, ads_gain=1, scoped_gain=1;
     bool invert_y=false;
+    bool gun_aim_marker=false;
 };
 struct MouseLookDelta { double yaw=0, pitch=0; };
 struct ControllerLookSettings {

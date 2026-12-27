@@ -354,6 +354,16 @@ def validate_source_tree(workspace, retail_target=native_v212.DEFAULT_TARGET, re
     return framework_pins(workspace, retail_target)
 
 
+def controls_cmake_options(config, name, cmake_path):
+    # The macOS launcher hosts the controls editor during setup. Only the engine
+    # attaches gameplay hooks. Windows and Linux run setup in the engine binary.
+    controls = config.get('game_controls')
+    if not controls or (name == 'launcher' and config_host(config) != 'macos-arm64'):
+        return []
+    return ['-DMAG_GAME_CONTROLS=ON', '-DMAG_INPUT_RUST=ON',
+            '-DMAG_INPUT_CARGO=' + cmake_path(controls['cargo']), '-DMAG_INPUT_RUSTC=' + cmake_path(controls['rustc'])]
+
+
 def build_plan(config, workspace):
     """Return explicit argv only; the caller runs it in the owned source workspace.
 
@@ -433,9 +443,7 @@ def build_plan(config, workspace):
         extra = ['-DMAG_SPU_PROGRAMS_DIR=' + cmake_path(paths['spu-programs'])] if name == 'engine' else []
         if name == 'engine':
             extra += ['-DMAG_NATIVE_EDGEGEOM=ON']
-        if name == 'engine' and controls:
-            extra += ['-DMAG_GAME_CONTROLS=ON', '-DMAG_INPUT_RUST=ON',
-                      '-DMAG_INPUT_CARGO=' + cmake_path(controls['cargo']), '-DMAG_INPUT_RUSTC=' + cmake_path(controls['rustc'])]
+        extra += controls_cmake_options(config, name, cmake_path)
         command('configure-' + name, cmake, '-S', workspace, '-B', workspace / build, *common,
                 '-DMAG_IMAGE=' + image, '-DRECOMP_DIR=' + cmake_path(paths[name]), '-DSPU_DIR=' + cmake_path(paths[spu]), *extra)
         command('build-' + name, cmake, '--build', workspace / build, '--target', 'MagRecomp', '--parallel', config.get('jobs', 2))

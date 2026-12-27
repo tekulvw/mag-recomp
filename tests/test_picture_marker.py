@@ -37,6 +37,8 @@ void fixture_register(const rsx_draw_backend* b) { rsx_draw_engine_set_backend(b
 project(Marker LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(MAG_RETAIL_V212 {retail})
+set(MAG_GAME_CONTROLS ON)
+set(MAG_IMAGE mage_g)
 add_subdirectory(sdk)
 add_executable(marker "{ROOT.as_posix()}/tests/picture_marker.cpp")
 target_include_directories(marker PRIVATE "{ROOT.as_posix()}/src" sdk)

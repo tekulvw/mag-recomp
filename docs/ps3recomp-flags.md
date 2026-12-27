@@ -48,11 +48,13 @@ and CI scripts are out of scope.
   configure (or in an existing cache) wins. Options the installer recipe passes are arguments:
   drop them from the recipe, or override them with the recipe's `cmake_args`.
 
-The engine-only switch `MAG_GUN_AIM_MARKER=1` opts into the
-[picture marker](picture-marker.md) when Metal or Vulkan registers its backend,
-and defaults to off. On retail 2.12 with game controls, it also enables mouse
-target steering for mounted weapons while the marker is available. Otherwise
-the usual seat controls apply. Retail v1.0 keeps its own gun steering.
+On retail 2.12 with game controls, **Mounted gun aiming** defaults to **Direct**.
+**Marker** enables the [picture marker](picture-marker.md) and mouse target steering
+on Metal and Vulkan. For lab runs, launch the engine with `MAG_GUN_AIM_MARKER=1`
+to force Marker or `MAG_GUN_AIM_MARKER=0` to force Direct. The override takes
+priority over the saved choice and later F10 changes. Leave the variable unset
+to follow the player setting. If the backend declines, the usual seat controls
+apply. Retail v1.0 keeps its own gun steering.
 The marker declines when `PS3RECOMP_RSX_NATIVE_OWNER=1` because native presentation
 requires the original surface handle.
 

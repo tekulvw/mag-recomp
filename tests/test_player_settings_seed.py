@@ -261,7 +261,10 @@ class PlayerSettingsSeedTests(unittest.TestCase):
         self.assertEqual((self.own / 'controls.json').read_bytes(), b'{"own": "controls"}\n')
 
     def test_controls_only_when_this_build_reads_them(self):
+        marked = json.loads(controls())
+        marked['mouse']['gun_aim_marker'] = True
         cases = {'schema 1': (controls(schema=1), True), 'schema 2': (controls(schema=2), True),
+                 'mounted gun marker': (json.dumps(marked).encode(), True),
                  'current revision': (controls(revision=5), True), 'older revision': (controls(revision=2), True),
                  'newer revision': (controls(revision=6), False), 'newer schema': (controls(schema=4), False),
                  'not a controls file': (b'{"synthetic": "v1 controls"}\n', False), 'not JSON': (b'\x00\x01', False)}
@@ -272,7 +275,9 @@ class PlayerSettingsSeedTests(unittest.TestCase):
                 result = self.seed()
                 self.assertEqual(result['controls'], '1' if copied else '0')
                 self.assertEqual((self.own / 'controls.json').exists(), copied)
-                if not copied:
+                if copied:
+                    self.assertEqual((self.own / 'controls.json').read_bytes(), data)
+                else:
                     self.assertIn('controls', result['note'])
                 self.assertEqual(result['settings'], '1')
 

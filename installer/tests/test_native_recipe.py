@@ -304,7 +304,8 @@ class NativeRecipeTests(unittest.TestCase):
             for flag in ('-DMAG_GAME_CONTROLS=ON', '-DMAG_INPUT_RUST=ON', '-DMAG_INPUT_CARGO=' + str((root / 'cargo').resolve()),
                          '-DMAG_INPUT_RUSTC=' + str((root / 'rustc').resolve())):
                 self.assertIn(flag, engine)
-            self.assertFalse(any('GAME_CONTROLS' in a or 'MAG_INPUT' in a for a in commands['configure-launcher']))
+                self.assertIn(flag, commands['configure-launcher'])  # macOS setup
+            self.assertIn('-DRECOMP_DIR=' + str(generated / 'EBOOT'), commands['configure-launcher'])
 
 
     def test_x86_level_passes_nothing_by_default_and_allows_an_override(self):

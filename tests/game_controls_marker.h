@@ -370,6 +370,42 @@ void threads() {
     require(seen && !bad && picture().x == .5, "inconsistent concurrent presentation");
 }
 
+// Apply queues a copy. Only the next outer update may change provider lifetime,
+// and no motion (including counts after the last seal) may cross that boundary.
+void change_aiming() {
+    auto profile = mag_game_controls_default_profile();
+    profile.mouse.gun_aim_marker = true;
+    GunnerSeat g(profile);
+    mount_camera(g);
+    const char* lab = std::getenv("MAG_GUN_AIM_MARKER");
+    auto expected = [&] { return lab ? std::string(lab) == "1" : profile.mouse.gun_aim_marker; };
+    auto neutral = [](GunnerSeat::Read r) {
+        return !(r.turret_left || r.turret_right || r.turret_up || r.turret_down || r.look_right);
+    };
+    require(bool(provider) == expected(), "saved aiming choice ignored at startup");
+    for (int i = 0; i < 4; ++i) {
+        const bool was_marker = expected();
+        mag_controls_push_mouse(450, -180);
+        auto turn = g.poll(Tick);
+        require(turn.turret_right && turn.turret_up, "turn did not start");
+        require(present().has_value() == was_marker, "wrong ring at start of turn");
+        if (was_marker) require(picture().x > .6 && picture().y < .45, "ring did not move");
+        mag_controls_push_mouse(32, 25);
+        profile.mouse.gun_aim_marker = !profile.mouse.gun_aim_marker;
+        g.h.adapter->request_profile(profile);
+        require(bool(provider) == was_marker, "settings thread changed the provider");
+        require(neutral(g.poll(Tick)), "old push at update boundary");
+        require(bool(provider) == expected(), "aiming change ignored at update boundary");
+        if (!expected()) require(!provider_user && !present(), "old ring remained after Direct");
+        mag_controls_set_window_capture(true, true);
+        for (int n = 0; n < 3; ++n) {
+            require(neutral(g.poll(Tick)), "old turn still pushing after Apply");
+            if (expected()) require(picture().x == .5 && picture().y == .5, "old ring returned after Apply");
+            else require(!present(), "Direct drew a ring after Apply");
+        }
+    }
+}
+
 // Compare the output of this stream update by update with the unmodified
 // direct rule. Print float bits so no decimal rounding can mask a change.
 void direct() {

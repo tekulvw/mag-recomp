@@ -10,17 +10,26 @@ function(mag_enable_game_controls target)
     if(NOT MAG_GAME_CONTROLS)
         return()
     endif()
+    get_filename_component(_root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
+    set(_src "${_root}/src")
+    set(_controls "${_src}/game_controls")
     if(NOT MAG_IMAGE STREQUAL "mage_g")
-        # The launcher image has no player input; the same configure flags build both images.
-        message(STATUS "MAG_GAME_CONTROLS: not used by the ${MAG_IMAGE} image")
+        # Only macOS runs setup in the launcher. Give its existing Rust-backed editor
+        # the engine's catalog, without attaching gameplay hooks or reading a lift.
+        if(APPLE AND MAG_INPUT_RUST)
+            target_sources(${target} PRIVATE "${_controls}/mag_game_controls_catalog.cpp")
+            set_property(SOURCE "${_src}/player_settings_runtime.mm" TARGET_DIRECTORY ${target}
+                APPEND PROPERTY COMPILE_DEFINITIONS MAG_CONTROLS_SETUP=1)
+            set(MAG_GAME_CONTROLS_RECEIPT_EXTRA
+                "controls-catalog=${_controls}/mag_game_controls_catalog.cpp"
+                "controls-setup-build=${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MagControls.cmake"
+                PARENT_SCOPE)
+        endif()
         return()
     endif()
     if(NOT MAG_INPUT_RUST)
         message(FATAL_ERROR "MAG_GAME_CONTROLS requires MAG_INPUT_RUST=ON (the portable input engine)")
     endif()
-    get_filename_component(_root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
-    set(_src "${_root}/src")
-    set(_controls "${_src}/game_controls")
 
     # The lift must carry the controls hook stage, prepared by the current hook tools. The 2.12
     # engine has its own stage and record (tools/v212_controls_hooks.py, docs/native-controls.md 3.1).

@@ -24,12 +24,15 @@ struct ControlsSettingsRegistration {
     // Actions an older catalog had: loading a saved profile accepts bindings to them, and upgrade
     // must remove them (saving and validation never accept them).
     std::vector<ActionId> retired;
+    // The running backend can decline the marker after the settings catalog is registered.
+    bool (*gun_marker_available)() = nullptr;
 };
 void mag_controls_settings_register(ControlsSettingsRegistration);
 void mag_controls_settings_unregister();
 bool mag_controls_settings_available();
+bool mag_controls_gun_marker_available();
 ControlsSettingsRegistration mag_controls_settings_registration();
-ControlsProfile mag_controls_settings_load();
+ControlsProfile mag_controls_settings_load(bool* gun_marker_key=nullptr);
 void mag_controls_settings_save(const ControlsProfile&);
 // Slot 0=primary,1=secondary. conflict returns an action ID without mutating p.
 ActionId mag_controls_settings_edit(ControlsProfile& p,ControlBinding,unsigned slot,bool clear=false,bool replace=false);

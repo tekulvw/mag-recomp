@@ -1279,7 +1279,15 @@ and its feedback history. Repeated updates of the same gun in one poll spend no 
 The reader for retail 2.12 rejects motion-controller input and learns each axis's skill multiplier
 from moving samples, forgetting it when the gun changes. The optional picture marker uses this feedback on 2.12.
 
-**Retail 2.12 with the aim marker.** Set `MAG_GUN_AIM_MARKER=1` before launch. With game
+**Retail 2.12 with the aim marker.** Choose **Marker** under **Controls → Keyboard & Mouse →
+Mounted gun aiming**. **Direct** is the default. Apply controls in F10 to change modes at
+the next input update. Clear the published ring, pending mouse travel and steering on that
+boundary, even if the player stays at the same gun. A fresh turn starts from the gun's
+current direction. A controller keeps its usual aim. For lab runs, launch the engine with
+`MAG_GUN_AIM_MARKER=1` to force Marker or `0` to force Direct. This override wins over
+the saved choice and subsequent applications for that session.
+
+With game
 controls and a supported [picture backend](picture-marker.md), mouse motion sets a direction
 for the mounted weapon. The ring shows where the gun is going. When you stop moving the
 mouse, the gun keeps turning until it reaches the ring. Move the mouse back to bring the
@@ -1696,7 +1704,9 @@ cmake -S . -B build-engine -G Ninja -DMAG_IMAGE=mage_g \
 ```
 
 The stage combines with the render adapter's stages on one lift (list every `--stage`). CMake refuses
-a lift without the stage or prepared by different hook tools. The launcher image ignores the option.
+a lift without the stage or prepared by different hook tools. On macOS, the launcher
+also uses these two options to build the controls editor and catalog for setup. It saves the
+same profile the engine loads at handoff. Gameplay hooks are confined to the engine.
 
 An installer recipe builds it when its local configuration names the toolchain:
 `"game_controls": {"cargo": "<path>", "rustc": "<path>"}` (the toolchain's own executables, not
