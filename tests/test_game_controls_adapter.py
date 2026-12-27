@@ -249,7 +249,9 @@ class GameControlsAdapterTests(unittest.TestCase):
         portable = self.build('marker_cpp', '-DMAG_RETAIL_V212=1', '-DMAG_GUN_MARKER_PROVIDER=1',
                               '-DMAG_TEST_PORTABLE_INPUT')
         for binary in (self.v212(), portable):
-            for case in ('motion', 'hold', 'split', 'lifetime', 'threads', 'direct', 'off'):
+            self.run_scenario('capture-snapshot', binary)
+            for case in ('shake', 'picture', 'regressions', 'motion', 'hold', 'split',
+                         'lifetime', 'threads', 'direct', 'off'):
                 with self.subTest(engine=binary.name, case=case):
                     scenario = 'direct' if case == 'off' else case
                     env = dict(os.environ, MAG_GUN_AIM_MARKER='0' if case == 'off' else '1',
@@ -264,7 +266,7 @@ class GameControlsAdapterTests(unittest.TestCase):
                                          'd2e85dbb5f9362f9b8864f81695c5efebd698c2684864180c1d97ac3ec8e6ea5')
                     if case == 'hold':
                         lines = [s for s in run.stderr.splitlines() if b'trace marker:' in s]
-                        self.assertEqual(len(lines), 196)
+                        self.assertEqual(len(lines), 228)
                         self.assertIn(b'hold=camera', run.stderr)
                         self.assertIn(b'hold=correction', run.stderr)
                         for field in (b'target=', b'gun=', b'position=', b'state=', b'hold='):

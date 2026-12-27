@@ -1281,9 +1281,16 @@ from moving samples, forgetting it when the gun changes. The optional picture ma
 
 **Retail 2.12 with the aim marker.** Set `MAG_GUN_AIM_MARKER=1` before launch. With game
 controls and a supported [picture backend](picture-marker.md), mouse motion sets a direction
-for the mounted weapon. The ring shows where the gun is going. The dot appears within half
-a degree and stays until the error exceeds one degree. A broken ring means a mechanical stop.
-The passenger's camera keeps its speed stick.
+for the mounted weapon. The ring shows where the gun is going. When you stop moving the
+mouse, the gun keeps turning until it reaches the ring. Move the mouse back to bring the
+ring to the centre and stop the turn. The dot appears within half a degree and stays until
+the error exceeds one degree. A broken ring means a mechanical stop. The passenger's
+camera keeps its speed stick.
+
+During heavy shaking the ring can drift away from the spot you picked, especially if the
+vehicle rolls while the gun has a long way to turn. You can correct the aim with the
+mouse. When the picture steadies, the gun keeps your correction. If the gun has already
+arrived, it stays where it arrived.
 
 - Check the local gun and mouse ownership every poll. Start at the measured direction and
   apply the current sample's displacement. Each subsequent sample adds the difference of
@@ -1296,9 +1303,12 @@ The passenger's camera keeps its speed stick.
   the mount. The current gun direction fixes two axes of rotation. Estimate the remaining
   rotation about that direction from the last two measured mount orientations. Undo the
   previous estimate before projecting again so prediction errors do not accumulate.
-  During entry or shake, reject inconsistent camera readings and use the gun's latest
-  motion correction. A correction alone is approximate away from the sight. A sudden
-  roll about the sight can only be confirmed on the next poll.
+  If the same mount still explains two distinct gun directions, ignore apparent roll
+  during the sweep. During entry or shake, reject inconsistent camera readings and use
+  the gun's latest motion correction. This is approximate away from the sight. On
+  recovery, ease an unfinished turn back towards its world direction by at most
+  0.08 rad/s and 0.0015 rad per update. New mouse motion, arrival or clipping cancels
+  the remaining correction so an older target cannot pull the ring back.
 - Project with the live vertical field of view and picture aspect. Leave five percent of
   the picture clear beyond the ring. Discard motion beyond the picture or gun limits so a
   reversal works immediately. Steer each axis from the resulting relative angle error with
@@ -1307,8 +1317,10 @@ The passenger's camera keeps its speed stick.
   releases that axis's lead.
 - Bridge one missed measurement only for a verified, unchanged gun. A change of gun,
   vehicle, player or movement state, a missing seat update, losing capture or focus,
-  a menu or controller takeover ends the turn. If the backend is unavailable, use
-  the normal 2.12 rule below. The opt-in controls trace includes one marker record per
+  a menu or controller takeover ends the turn. A missing picture hides the ring.
+  Continue an existing turn with the last usable aspect for up to 250 ms. A longer
+  gap ends the turn. If the backend is unavailable, use the normal 2.12 rule below
+  immediately. The opt-in controls trace includes one marker record per
   active poll with target and gun angles (right and up positive), picture position,
   shape and source of the motion correction.
 

@@ -468,7 +468,7 @@ const HostInputFrame& mag_controls_attach_sample(InputFrameKey key,InputContext 
     auto& state=controls(); std::lock_guard lock(state.mutex);
     return attach_locked(state,key,context);
 }
-const HostInputFrame& mag_controls_attach_sample(InputFrameKey key,const InputInterpretation& interpretation) {
+HostInputFrame mag_controls_attach_sample(InputFrameKey key,const InputInterpretation& interpretation) {
     auto& state=controls(); std::lock_guard lock(state.mutex);
     return attach_locked(state,key,interpretation.context,interpretation.controller_neutral);
 }
