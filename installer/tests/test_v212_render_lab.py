@@ -213,6 +213,8 @@ class StagingTests(unittest.TestCase):
         native_v212.validate_source_tree(ROOT, pins, render_lab=True)
         real = native_v212.contained
         for missing in ('tools/anim_post_list_wait_hooks.py', 'src/mag_anim_post_list_wait.cpp',
+                        'tools/v212_wide_hooks.py', 'src/v212_wide_view.h',
+                        'src/v212_wide_view.cpp', 'src/v212_wide_window.cpp',
                         'tools/v212_fov_hooks.py', 'src/mag_field_of_view.h', 'src/mag_edge_smoothing.h',
                         'src/v212_field_of_view.h', 'src/v212_field_of_view.cpp',
                         'tools/v212_render_hooks.py', 'tools/render_hooks/cohort.py'):

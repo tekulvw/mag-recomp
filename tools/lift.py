@@ -154,10 +154,11 @@ def generate_lift(elf_path: Path, functions_path: Path, imports_path: Path, sdk_
     frame_end_bodies = 0
     camera = False
     if target != DEFAULT_TARGET and elf_path.stem == 'mage_g':
-        from tools import v212_fov_hooks as fov
+        from tools import v212_fov_hooks as fov, v212_wide_hooks as wide
         camera = image['elf_sha256'] == fov.ELF
     if camera:
         result[fov.KEY] = fov.review_record(image['elf_sha256'], generator_revision)
+        result[wide.KEY] = wide.review_record(image['elf_sha256'], generator_revision)
     camera_calls = 0
     anim = image['elf_sha256'] == anim_wait.ELF
     if anim:
@@ -179,7 +180,10 @@ def generate_lift(elf_path: Path, functions_path: Path, imports_path: Path, sdk_
         if camera:
             source = fov.instrument_source(source, image['elf_sha256'])
             camera_calls += source.count(fov.BEFORE)
+            source = wide.instrument_source(source, image['elf_sha256'])
         path.write_text(apply_hooks(instrument_graphics(instrument_source(source)), extension_hooks) if target == DEFAULT_TARGET and image['elf_sha256']==RETAIL_ELF else source)
+    if camera:
+        wide.validate_lift(output_dir, result, image['elf_sha256'])
     if camera and camera_calls != 1:
         raise ValueError('Field of view requires exactly one camera call')
     if anim and anim_bodies != 1:

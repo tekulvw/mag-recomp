@@ -1,6 +1,9 @@
 #include "v212_field_of_view.h"
 #include "ppu_recomp.h"
 #include <cstdio>
+#ifdef MAG_V212_WIDE_VIEW
+#include "v212_wide_view.h"
+#endif
 
 extern "C" {
 extern uint8_t* vm_base;
@@ -18,8 +21,11 @@ constexpr uint32_t renderer_state = 0x01785470;
 int vertical_degrees = MAG_FOV_DEFAULT;
 
 void adjust_view(double& angle) {
-    if (vm_read32(renderer_state) == 2)
-        angle = mag::map_vertical_fov(angle, vertical_degrees);
+    if (vm_read32(renderer_state) != 2) return;
+    angle = mag::map_vertical_fov(angle, vertical_degrees);
+#ifdef MAG_V212_WIDE_VIEW
+    if (mag_wide_enabled()) mag::project_wide_view();
+#endif
 }
 #endif
 }
@@ -39,3 +45,9 @@ void mag::install_v212_fov(const char* value) {
 #endif
     std::fprintf(stderr, "[mag] Vertical field of view: unavailable\n");
 }
+
+#ifdef MAG_V212_WIDE_VIEW
+void mag::install_v212_wide(const char* value) {
+    if (enable_wide_view(value)) mag_v212_fov_hook = adjust_view;
+}
+#endif

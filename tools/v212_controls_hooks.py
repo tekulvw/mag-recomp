@@ -46,6 +46,7 @@ KEY = 'v212_controls_hooks'
 SCHEMA_VERSION = 1
 
 NAME = 'controls'
+SHARED = {'00474954'}
 GUARD = 'defined(MAG_GAME_CONTROLS_HOOKS) && MAG_GAME_CONTROLS_HOOKS'
 # The movie picture stage of the base lift checks that its include is the file's first line.
 LEADING = MOVIE_INCLUDE
@@ -226,6 +227,11 @@ def validate_record(record, elf_hash):
     return record
 
 
+def carried_scopes(record):
+    from tools import v212_wide_hooks as wide
+    return (wide,) if wide.KEY in record else ()
+
+
 def prepare(base, output):
     base, output = Path(base).resolve(), Path(output).resolve()
     common.check_pins(sys.modules[__name__])
@@ -235,6 +241,7 @@ def prepare(base, output):
     partial = output.with_name(output.name + '.partial')
     if partial.exists():
         raise HookError(f'remove the stale partial output first: {partial}')
+    others = carried_scopes(record)
     stage = sys.modules[__name__]
     shutil.copytree(base, partial)
     try:
@@ -242,8 +249,8 @@ def prepare(base, output):
         for filename in common.locate(partial, stage):
             path = partial / filename
             source = path.read_text()
-            result = common.instrument_source(source, stage)
-            if common.instrument_source(result, stage) != result:
+            result = common.instrument_source(source, stage, others=others)
+            if common.instrument_source(result, stage, others=others) != result:
                 raise HookError(f'{NAME}: hooks are not idempotent in {filename}')
             if result != source:
                 path.write_text(result)
@@ -265,9 +272,11 @@ def prepare(base, output):
 
 def print_pins(directory):
     directory = Path(directory)
-    if KEY in json.loads((directory / 'provenance.json').read_text()):
+    from tools.v212_render_hooks import current_pins
+    record = json.loads((directory / 'provenance.json').read_text())
+    if KEY in record:
         raise HookError('print pins from an unprepared lift')
-    print(json.dumps({'functions': common.current_pins(directory, PINS),
+    print(json.dumps({'functions': current_pins(directory, PINS, carried_scopes(record)),
                       'dependencies': common.current_pins(directory, DEPENDENCIES)}, indent=2))
 
 

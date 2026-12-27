@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from tools import anim_post_list_wait_hooks as hook
 from tools import frame_end_free_hooks as frame
-from tools import provenance, v212_fov_hooks as fov, v212_render_hooks as render
+from tools import provenance, v212_wide_hooks as wide, v212_fov_hooks as fov, v212_render_hooks as render
 
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = """#pragma once
@@ -194,7 +194,8 @@ class Lift(unittest.TestCase):
             def generate(command, output):
                 output.mkdir()
                 camera = 'void func_00000100(ppu_context* ctx) {\n' + fov.CALL + '}\n'
-                (output / 'ppu_recomp_000.cpp').write_text(self.source + camera)
+                consumers = ''.join(f'void func_{name}(ppu_context* ctx) {{\n}}\n' for name in wide.FUNCTIONS)
+                (output / 'ppu_recomp_000.cpp').write_text(self.source + camera + consumers)
                 return dict(command=command, exit_code=0)
 
             out = root / 'out'
@@ -207,6 +208,7 @@ class Lift(unittest.TestCase):
                  patch('tools.v212_movie_picture_hooks.verify_source', return_value=None):
                 meta = lift.generate_lift(elf, functions, imports, root / 'sdk', out, target='retail-v2.12')
             self.assertEqual(meta[hook.KEY], hook.review_record(hook.ELF, self.rev))
+            self.assertEqual(meta[wide.KEY], wide.review_record(hook.ELF, self.rev))
             self.assertEqual(meta[fov.KEY], fov.review_record(hook.ELF, self.rev))
             self.assertEqual(meta[frame.KEY], frame.review_record(hook.ELF))
             changed = (out / 'ppu_recomp_000.cpp').read_text()

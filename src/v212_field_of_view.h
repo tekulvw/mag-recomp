@@ -19,4 +19,5 @@ inline double map_vertical_fov(double angle, int setting) {
 }
 
 void install_v212_fov(const char* value);
+void install_v212_wide(const char* value);
 }
