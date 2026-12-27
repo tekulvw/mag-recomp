@@ -14,6 +14,8 @@ struct MagPictureMarker {
 using MagPictureMarkerProvider = bool (*)(void* user, MagPictureMarker* out);
 void mag_picture_marker_set_provider(MagPictureMarkerProvider provider, void* user);
 bool mag_picture_marker_available();
+// Width / height of the latest supported picture, zero without a usable flip.
+double mag_picture_marker_aspect();
 
 struct rsx_draw_backend;
 const rsx_draw_backend* mag_picture_marker_backend(const rsx_draw_backend* backend);

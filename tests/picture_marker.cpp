@@ -169,6 +169,7 @@ int main() {
     source = picture(160, 80);
     flip("pipeline present ");
     assert(shown == source && mag_picture_marker_available());
+    assert(mag_picture_marker_aspect() == 2.0);
     mag_picture_marker_set_provider(provide, &queries);
     flip("present ");
     assert(queries == 1 && shown == source);
@@ -187,6 +188,7 @@ int main() {
     engine->color_target_release(engine->user, source);
     source = picture(320, 180);
     flip("release depth-free create depth " + draw);
+    assert(mag_picture_marker_aspect() == 320.0 / 180);
     assert(shown == target && target != first && width == 320 * scale && height == 180 * scale);
     mag_picture_marker_set_provider(nullptr, nullptr);
     flip("present ");

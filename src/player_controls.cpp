@@ -19,6 +19,7 @@ struct ControlsState {
     InputCaptureState capture;
     InputPolicy policy;
     uint64_t generation=1, next_token=1;
+    MouseMotionTotal mouse_total{0,0,generation};
     double mouse_dx=0, mouse_dy=0;
     bool mouse_motion_seen=false, controller_axes_rearmed=false, last_native_neutral=true;
     std::optional<ControllerAxes> controller_axes;
@@ -77,6 +78,7 @@ void release_locked(ControlsState& state, std::optional<InputSource> source={}) 
     if(!source || *source==InputSource::Mouse) { state.mouse_dx=0; state.mouse_dy=0; state.mouse_motion_seen=false; }
     if(!source || *source==InputSource::Controller) { state.controller_axes.reset(); state.controller_axes_rearmed=false; state.last_native_neutral=true; }
     ++state.generation;
+    state.mouse_total={0,0,state.generation};
 }
 void update_capture_locked(ControlsState& state,const InputCaptureState& capture) {
     state.host.focus(capture.focused);
@@ -309,6 +311,13 @@ void mag_controls_push_relative_mouse(double dx,double dy) {
     state.mouse_motion_seen |= dx!=0 || dy!=0;
     try { state.mouse_dx=add_counts(state.mouse_dx,dx); state.mouse_dy=add_counts(state.mouse_dy,dy); }
     catch(...) { release_locked(state); throw; }
+    state.mouse_total.total_dx+=dx;
+    state.mouse_total.total_dy+=dy;
+}
+std::optional<MouseMotionTotal> mag_controls_try_mouse_total() noexcept {
+    auto& state=controls(); std::unique_lock lock(state.mutex,std::try_to_lock);
+    if(!lock || !enabled(state) || !state.capture.mouse_captured) return {};
+    return state.mouse_total;
 }
 void mag_controls_push_mouse(int64_t dx,int64_t dy) {mag_controls_push_relative_mouse(double(dx),double(dy));}
 namespace {
@@ -363,6 +372,7 @@ const PhysicalInputSample& seal_locked(ControlsState& state,InputFrameKey key) {
     PhysicalInputSample sample; sample.key=key; sample.capture_generation=state.generation;
     sample.capture=state.capture;
     sample.mouse_dx=state.mouse_dx; sample.mouse_dy=state.mouse_dy;
+    sample.mouse_total=state.mouse_total;
     sample.mouse_motion_seen=state.mouse_motion_seen; sample.controller_axes=state.controller_axes;
     state.mouse_dx=0; state.mouse_dy=0; state.mouse_motion_seen=false;
     state.capture.fresh_stick_deflection=false;
@@ -384,9 +394,13 @@ const HostInputFrame& attach_locked(ControlsState& state,InputFrameKey key,Input
     const bool mouse_revoked=state.sample_revoked_sources & (1u<<unsigned(InputSource::Mouse));
     const bool controller_revoked=state.sample_revoked_sources & (1u<<unsigned(InputSource::Controller));
     const bool context_changed=state.context && *state.context!=context;
+    const bool same_capture=sample.capture_generation==state.generation;
     if(context_changed) { release_locked(state); state.sampled_queue.clear(); }
     state.context=context;
     HostInputFrame frame; frame.key=key; frame.context=context; frame.capture_generation=state.generation;
+    frame.mouse_total=sample.capture_generation==state.generation ? sample.mouse_total : MouseMotionTotal{0,0,state.generation};
+    frame.mouse_captured=same_capture && sample.capture.focused && sample.capture.supported_context &&
+        sample.capture.mouse_captured && enabled(state) && state.capture.mouse_captured;
     frame.policy=state.policy; frame.policy.mode=state.profile.mode;
     frame.events=std::move(state.releases); state.releases.clear();
     bool kbm=false;

@@ -50,7 +50,9 @@ and CI scripts are out of scope.
 
 The engine-only switch `MAG_GUN_AIM_MARKER=1` opts into the
 [picture marker](picture-marker.md) when Metal or Vulkan registers its backend,
-including on retail 2.12. It defaults to off. No provider is installed by default.
+and defaults to off. On retail 2.12 with game controls, it also enables mouse
+target steering for mounted weapons while the marker is available. Otherwise
+the usual seat controls apply. Retail v1.0 keeps its own gun steering.
 The marker declines when `PS3RECOMP_RSX_NATIVE_OWNER=1` because native presentation
 requires the original surface handle.
 

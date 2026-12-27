@@ -1,5 +1,6 @@
 """Game controls adapter against the real Rust input engine, over a synthetic guest memory."""
 from pathlib import Path
+import hashlib
 import os
 import shutil
 import subprocess
@@ -37,13 +38,16 @@ class GameControlsAdapterTests(unittest.TestCase):
     @classmethod
     def build(cls, name, *defines):
         src = ROOT / 'src'
-        sources = [ROOT / 'tests/game_controls_adapter.cpp', src / 'player_controls_rust.cpp',
+        portable = '-DMAG_TEST_PORTABLE_INPUT' in defines
+        engine = 'player_controls.cpp' if portable else 'player_controls_rust.cpp'
+        sources = [ROOT / 'tests/game_controls_adapter.cpp', src / engine,
                    src / 'player_input_capture.cpp', src / 'player_desktop_capture_core.cpp'] + [src / 'game_controls' / f'{name}.cpp' for name in CONTROLS]
         binary = cls.work / name
         args = [cls.compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-pthread',
                 '-DMAG_GAME_CONTROLS_TEST_POLL_TIME', *defines, f'-I{src}',
-                f'-I{src / "game_controls"}', *map(str, sources), str(cls.work / 'cargo/release/libmag_input.a'),
-                '-o', str(binary)]
+                f'-I{src / "game_controls"}', *map(str, sources), '-o', str(binary)]
+        if not portable:
+            args.append(str(cls.work / 'cargo/release/libmag_input.a'))
         if sys.platform == 'darwin':
             args += ['-framework', 'Security', '-framework', 'SystemConfiguration', '-liconv', '-lresolv']
         else:
@@ -80,7 +84,8 @@ class GameControlsAdapterTests(unittest.TestCase):
     def v212(cls):
         """The adapter and the synthetic world, both by the retail 2.12 layout table."""
         if GameControlsAdapterTests.v212_binary is None:
-            GameControlsAdapterTests.v212_binary = cls.build('game_controls_adapter_v212', '-DMAG_RETAIL_V212=1')
+            GameControlsAdapterTests.v212_binary = cls.build(
+                'game_controls_adapter_v212', '-DMAG_RETAIL_V212=1', '-DMAG_GUN_MARKER_PROVIDER=1')
         return GameControlsAdapterTests.v212_binary
 
     def test_aim_assist_is_denied_after_kbm_until_a_clean_cleanup(self):
@@ -239,6 +244,33 @@ class GameControlsAdapterTests(unittest.TestCase):
 
     def test_the_mouse_turns_a_gunners_seat_and_the_passenger_seat_around_it(self):
         self.run_scenario('gunner-seat')
+
+    def test_mounted_marker_on_both_input_engines(self):
+        portable = self.build('marker_cpp', '-DMAG_RETAIL_V212=1', '-DMAG_GUN_MARKER_PROVIDER=1',
+                              '-DMAG_TEST_PORTABLE_INPUT')
+        for binary in (self.v212(), portable):
+            for case in ('motion', 'hold', 'split', 'lifetime', 'threads', 'direct', 'off'):
+                with self.subTest(engine=binary.name, case=case):
+                    scenario = 'direct' if case == 'off' else case
+                    env = dict(os.environ, MAG_GUN_AIM_MARKER='0' if case == 'off' else '1',
+                               MAG_GAME_CONTROLS_TRACE='1' if case == 'hold' else '0')
+                    run = subprocess.run([binary, 'marker-' + scenario], capture_output=True,
+                                         env=env, timeout=30)
+                    self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                    if scenario == 'direct':
+                        # Five channel values per update, 240 updates on b0295992
+                        # with the same injected clock and synthetic seat.
+                        self.assertEqual(hashlib.sha256(run.stdout).hexdigest(),
+                                         'd2e85dbb5f9362f9b8864f81695c5efebd698c2684864180c1d97ac3ec8e6ea5')
+                    if case == 'hold':
+                        lines = [s for s in run.stderr.splitlines() if b'trace marker:' in s]
+                        self.assertEqual(len(lines), 196)
+                        self.assertIn(b'hold=camera', run.stderr)
+                        self.assertIn(b'hold=correction', run.stderr)
+                        for field in (b'target=', b'gun=', b'position=', b'state=', b'hold='):
+                            self.assertTrue(all(field in line for line in lines))
+                    else:
+                        self.assertNotIn(b'trace marker:', run.stderr)
 
     def test_gun_readers_and_steering(self):
         self.on_both_images('gun-reader')

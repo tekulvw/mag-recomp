@@ -20,7 +20,7 @@ class GameControlsAimMarkerTests(unittest.TestCase):
                             str(ROOT / 'tests/game_controls_aim_marker.cpp'),
                             str(controls / 'mag_game_controls_aim_marker.cpp'), '-o', str(binary)],
                            cwd=tmp, check=True)
-            subprocess.run([str(binary)], cwd=tmp, check=True)
+            subprocess.run([str(binary)], cwd=tmp, check=True, timeout=10)
 
 
 if __name__ == '__main__':

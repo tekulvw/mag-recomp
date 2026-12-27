@@ -404,9 +404,9 @@ std::optional<MagGun> MagGameControlsGuest::gun(uint32_t handler, MagGunSkills& 
     if (!equals(r.u32(g), GunVtable) || !equals(r.u32(g + GunOwner), GunController)) return {};
     const auto vehicle = r.u16(g + GunVehicle).value_or(0);
     if (!vehicle) return {};
-    if (identity) *identity = {*pointer, vehicle};
     if constexpr (GunMotionController != 0)
         if (!equals(r.u32(GunMotionController), 0xFFFFFFFFu)) return {};
+    if (identity) *identity = {*pointer, vehicle};
     if (!equals(r.u32(GunInvertState), 2u)) return {};
     const auto inverted = r.u8(GunInvert);
     if (!inverted) return {};

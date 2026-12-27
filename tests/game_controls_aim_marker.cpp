@@ -190,6 +190,35 @@ void edges() {
     CHECK(close(marker(behind.aim).x, behind.x));
 }
 
+void clipping_boundaries() {
+    // A wide lens puts the depth cutoff inside the horizontal margins.
+    auto s = initial();
+    s.tan_half_h = 30;
+    s.target_yaw = std::acos(0.05001);
+    CHECK(close(marker(s).aim.target_yaw, s.target_yaw));
+    s.target_yaw = std::acos(0.04999);
+    CHECK(close(marker(s).aim.target_yaw, std::acos(0.05)));
+
+    // Looking straight up, a yaw sweep traces an ellipse. Start on the
+    // right edge a quarter degree before its widest point. The sweep exits
+    // immediately and re-enters before the first whole degree.
+    s = initial();
+    s.camera_pitch = pi / 2;
+    s.target_yaw = pi / 2 - 0.25 * degree;
+    s.target_pitch = std::atan(std::sin(s.target_yaw) / 0.88);
+    CHECK(close(marker(s).x, 0.94));
+    CHECK(std::abs(marker(s, motion(2, 0)).aim.target_yaw - s.target_yaw) < 1e-8);
+    CHECK(marker(s, motion(-2, 0)).x < 0.94);
+
+    // A smaller ellipse stays entirely inside. Only one revolution needs
+    // probing even with a huge count total. Keep the actual wrapped endpoint.
+    s.target_pitch = pi / 2 - 0.1;
+    s.target_yaw = 0;
+    const auto sweep = marker(s, motion(1e12, 0));
+    CHECK(close(sweep.aim.target_yaw, std::remainder(1e10, 2 * pi)));
+    CHECK(close(sweep.aim.target_pitch, s.target_pitch));
+}
+
 void splits(MagGunAimState s, double dx, double dy) {
     const auto whole = marker(s, motion(dx, dy));
     for (int i = 0; i <= 100; ++i) {
@@ -417,8 +446,10 @@ void hidden() {
     CHECK(!mag_gun_aim_marker(s, current, 0.02, 2));
     s = initial();
     CHECK(!mag_gun_aim_marker(s, motion(nan_value, 0), 0.02, 2));
+    CHECK(!mag_gun_aim_marker(s, current, -0.01, 2));
     CHECK(!mag_gun_aim_marker(s, current, 0.46, 2));
     CHECK(!mag_gun_aim_marker(s, current, 0.02, 0));
+    CHECK(!mag_gun_aim_marker(s, current, 0.02, std::numeric_limits<double>::infinity()));
     for (double bad : {nan_value, 0.0, -1.0, std::numeric_limits<double>::infinity()}) {
         s.tan_half_v = bad;
         CHECK(!mag_gun_aim_marker(s, current, 0.02, 2));
@@ -461,6 +492,7 @@ int main() {
         projection();
         moving_mount();
         edges();
+        clipping_boundaries();
         movement();
         free_axes();
         stops();

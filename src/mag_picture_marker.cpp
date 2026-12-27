@@ -19,6 +19,7 @@ std::mutex provider_mutex;
 MagPictureMarkerProvider provider;
 void* provider_user;
 std::atomic<bool> available;
+std::atomic<double> aspect;
 
 struct Surface {
     rsx_be_format format;
@@ -34,6 +35,7 @@ MarkerBackend marker{};
 
 void decline(const char* reason) {
     available = false;
+    aspect = 0;
     if (!marker.failed)
         std::fprintf(stderr, "[MAG picture marker] not available: %s\n", reason);
     marker.failed = true;
@@ -147,18 +149,20 @@ u32 composite(void* user, u32 surface) {
         available = true;
     }
 
+    const auto it = marker.surfaces.find(surface);
+    const bool usable = it != marker.surfaces.end() && it->second.format == RSX_BE_FMT_R8G8B8A8 &&
+                        it->second.width && it->second.height;
+    aspect = usable ? double(it->second.width) / it->second.height : 0;
     MagPictureMarker m{};
     try {
-        std::lock_guard lock(provider_mutex);
-        if (!provider || !provider(provider_user, &m)) return surface;
+        std::unique_lock lock(provider_mutex, std::try_to_lock);
+        if (!lock || !provider || !provider(provider_user, &m)) return surface;
     } catch (...) {
         // Do not unwind through the SDK's C callback on a bad provider.
         return skip(surface, "provider failed");
     }
     if (!valid(m)) return skip(surface, "invalid marker");
-    const auto it = marker.surfaces.find(surface);
-    if (it == marker.surfaces.end() || it->second.format != RSX_BE_FMT_R8G8B8A8 ||
-        !it->second.width || !it->second.height) {
+    if (!usable) {
         return skip(surface, "unknown or unsupported picture");
     }
     const auto [format, w, h] = it->second;
@@ -209,6 +213,7 @@ void present(void* user, u32 surface) {
 
 void shutdown(void* user) {
     available = false;
+    aspect = 0;
     release_targets(user);
     if (marker.pipeline) marker.sdk.pipeline_release(user, marker.pipeline);
     marker.pipeline = 0;
@@ -228,12 +233,17 @@ void mag_picture_marker_set_provider(MagPictureMarkerProvider fn, void* user) {
     provider_user = user;
 }
 
+double mag_picture_marker_aspect() {
+    return aspect.load();
+}
+
 bool mag_picture_marker_available() {
     return available.load();
 }
 
 const rsx_draw_backend* mag_picture_marker_backend(const rsx_draw_backend* backend) {
     available = false;
+    aspect = 0;
     marker = {};
     if (!backend || !enabled("MAG_GUN_AIM_MARKER")) return backend;
     if (enabled("PS3RECOMP_RSX_NATIVE_OWNER")) {

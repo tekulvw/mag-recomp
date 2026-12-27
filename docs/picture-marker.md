@@ -2,8 +2,11 @@
 
 `MAG_GUN_AIM_MARKER=1` enables a generic marker on the Metal and Vulkan draw
 backends for both retail targets. The engine reads the switch at backend
-registration. Leave it unset or set it to `0` to disable it. There is no
-built-in provider or player setting yet, so the switch alone draws nothing.
+registration. Leave it unset or set it to `0` to disable it. On retail 2.12 with game
+controls enabled, the [mounted gun provider](native-controls.md#75-actor-update-and-mouse-look)
+draws a light ring at the mouse target while the gun catches up. A dot indicates arrival
+and a broken ring indicates a stop. The radius is 2.2% of picture height. There is no
+player setting. Retail v1.0 installs no gun provider.
 
 Register a provider with `mag_picture_marker_set_provider` in
 [`mag_picture_marker.h`](../src/mag_picture_marker.h). The presenting thread
@@ -12,6 +15,14 @@ marker. Use normalized top-left picture coordinates and a radius relative to
 picture height. Styles 0, 1 and 2 select a ring, a ring with a centre dot and a
 broken ring. Each has a dark outline. Unregister with `nullptr` before freeing
 provider data. Keep the callback short and follow the restrictions in the header.
+
+Before asking the provider, the wrapper publishes the physical picture width divided
+by height through `mag_picture_marker_aspect()`. This excludes window bars. A zero
+aspect indicates a missing or unsupported picture. The gun provider uses the current
+aspect even if the window changed between polls. The poll supplies the last valid
+vertical field of view from the gun camera, starting at 50 degrees. Presentation
+tries to copy the target and read the current motion total without waiting. If
+either is busy, that picture passes through. No guest reads occur at presentation.
 
 The first present requests a pipeline handle from the SDK. Vulkan translates
 the shaders then, but the driver builds its graphics pipeline on the first

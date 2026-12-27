@@ -8,6 +8,7 @@
 #include "player_input_capture.h"
 #include "player_desktop_capture_core.h"
 #include <array>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -26,7 +27,11 @@ using namespace mag;
 using Hook = MagControlsHook;
 
 // Nonzero only for scenarios that pace sample seals independently of the host clock.
-uint64_t test_poll_ns{};
+std::atomic<uint64_t> test_poll_ns{};
+
+#ifdef MAG_GUN_MARKER_PROVIDER
+#include "game_controls_marker_fixture.h"
+#endif
 
 namespace {
 void require(bool ok, const char* why) {
@@ -2367,7 +2372,8 @@ void device_in_menus() {
 struct FrontEndWindow final : DesktopCapturePlatform {
     bool window_attached() override { return true; }
     bool window_focused() override { return true; }
-    bool input_blocked() override { return false; }
+    bool blocked{};
+    bool input_blocked() override { return blocked; }
     bool raw_mouse_available() override { return true; }
     bool set_relative(bool) override { return true; }
     DesktopPressedState pressed() override { return {}; }
@@ -3031,6 +3037,9 @@ struct GunnerSeat {
 };
 
 #include "game_controls_gun.h"
+#ifdef MAG_GUN_MARKER_PROVIDER
+#include "game_controls_marker.h"
+#endif
 
 void gunner_seat() {
     GunnerSeat g;
@@ -4225,6 +4234,11 @@ int main(int argc, char** argv) {
         {"registered-on-foot", registered_handler_on_foot}, {"mounted-controller-mode", mounted_weapon_controller_mode},
         {"vehicle-driver", vehicle_driver}, {"seat-context", seat_context}, {"gunner-seat", gunner_seat},
         {"gunner-seat-trace", gunner_seat_trace},
+#ifdef MAG_GUN_MARKER_PROVIDER
+        {"marker-motion", markers::motion}, {"marker-hold", markers::hold},
+        {"marker-split", markers::split}, {"marker-lifetime", markers::lifetime},
+        {"marker-threads", markers::threads}, {"marker-direct", markers::direct},
+#endif
         {"gun-reader", guns::reader}, {"gun-steering", guns::steering}, {"gun-fallback", guns::fallback},
         {"gun-gap", guns::gap}, {"gun-invert", guns::inversion}, {"gun-delay", guns::delay},
         {"gun-polls", guns::polls}, {"gun-angles", guns::angles}, {"gun-handoff", gun_handoff},

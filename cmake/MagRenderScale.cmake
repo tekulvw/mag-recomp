@@ -17,7 +17,9 @@ function(mag_enable_player_render_scale target sdk backend)
     set_property(SOURCE "${_backend_source}" DIRECTORY "${sdk}"
         APPEND PROPERTY COMPILE_DEFINITIONS rsx_draw_engine_set_backend=mag_picture_marker_set_backend)
 
-    if(NOT MAG_RETAIL_V212)
+    if(MAG_RETAIL_V212)
+        target_compile_definitions(${target} PRIVATE MAG_GUN_MARKER_PROVIDER=1)
+    else()
         set(_adapter "${player_src}/player_render_scale.cpp")
         target_sources(${target} PRIVATE "${_adapter}")
         set_source_files_properties("${_adapter}" TARGET_DIRECTORY ${target}

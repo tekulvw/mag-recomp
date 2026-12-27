@@ -26,6 +26,9 @@ class RustControlsBridgeTests(unittest.TestCase):
         if sys.platform=='darwin':args+=['-framework','Security','-framework','SystemConfiguration','-liconv','-lresolv']
         else:args+=['-ldl','-lm']
         subprocess.run(args,check=True)
+    def test_motion_totals_match_sealed_samples_and_capture_lifetime(self):
+        subprocess.run([str(self.binary), 'motion-total'], check=True)
+
     def test_held_movement_survives_frame_retirement_without_new_edges(self):subprocess.run([str(self.binary),'held'],check=True)
     def test_source_and_input_releases_end_push_to_talk(self):subprocess.run([str(self.binary),'host-release'],check=True)
     def test_interaction_hold_and_release_reach_two_independent_consumers(self):subprocess.run([str(self.binary),'interaction'],check=True)

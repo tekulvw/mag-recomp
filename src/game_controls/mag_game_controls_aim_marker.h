@@ -13,6 +13,8 @@ struct MagGunAimPush {
 // One poll in the vehicle/emplacement frame. Zero is the gun's rest direction.
 // Target, gun, camera and limits all use radians, right and up positive. Convert
 // the whole camera basis into the mount frame before extracting its angles.
+// For a rigid gun camera at the same update, camera yaw and pitch equal the
+// gun's relative yaw and pitch, and camera roll is zero even on a tilted mount.
 // Positive roll raises camera right relative to that frame. Negate left/down
 // positive readings and corrections, exchanging low and high when negating.
 //

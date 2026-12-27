@@ -1277,10 +1277,42 @@ and its feedback history. Repeated updates of the same gun in one poll spend no 
   before changing direction and report a correction once per session.
 
 The reader for retail 2.12 rejects motion-controller input and learns each axis's skill multiplier
-from moving samples, forgetting it when the gun changes. Only the synthetic tests use that
-reader and steering calculation on 2.12. The live adapter continues to use the rule below.
+from moving samples, forgetting it when the gun changes. The optional picture marker uses this feedback on 2.12.
 
-**Retail 2.12.** The field hospital turret uses lifted pushes:
+**Retail 2.12 with the aim marker.** Set `MAG_GUN_AIM_MARKER=1` before launch. With game
+controls and a supported [picture backend](picture-marker.md), mouse motion sets a direction
+for the mounted weapon. The ring shows where the gun is going. The dot appears within half
+a degree and stays until the error exceeds one degree. A broken ring means a mechanical stop.
+The passenger's camera keeps its speed stick.
+
+- Check the local gun and mouse ownership every poll. Start at the measured direction and
+  apply the current sample's displacement. Each subsequent sample adds the difference of
+  accepted mouse totals in the same capture generation. At presentation use a temporary
+  copy and add only motion newer than that sample. This includes motion already sealed for
+  a poll that has yet to publish. A stale publication expires after 250 ms. Fresh polls
+  continue steering even if the mouse has been still for longer.
+- Hold the target in world space. The camera belongs to the preceding gun reading. Combining
+  its world axes with that reading's mount-relative yaw and pitch gives the orientation of
+  the mount. The current gun direction fixes two axes of rotation. Estimate the remaining
+  rotation about that direction from the last two measured mount orientations. Undo the
+  previous estimate before projecting again so prediction errors do not accumulate.
+  During entry or shake, reject inconsistent camera readings and use the gun's latest
+  motion correction. A correction alone is approximate away from the sight. A sudden
+  roll about the sight can only be confirmed on the next poll.
+- Project with the live vertical field of view and picture aspect. Leave five percent of
+  the picture clear beyond the ring. Discard motion beyond the picture or gun limits so a
+  reversal works immediately. Steer each axis from the resulting relative angle error with
+  the same speed and acceleration model as v1.0, without a deadline. Check the sign of
+  vertical feedback. A clear push that produces no turn for a second away from a stop
+  releases that axis's lead.
+- Bridge one missed measurement only for a verified, unchanged gun. A change of gun,
+  vehicle, player or movement state, a missing seat update, losing capture or focus,
+  a menu or controller takeover ends the turn. If the backend is unavailable, use
+  the normal 2.12 rule below. The opt-in controls trace includes one marker record per
+  active poll with target and gun angles (right and up positive), picture position,
+  shape and source of the motion correction.
+
+**Retail 2.12 by default.** The field hospital turret uses lifted pushes:
 
 - Each poll, the frame's motion converted as above is owed to the seat. Each radian of yaw or pitch
   adds 0.9 stick-seconds to that axis. Each axis's debt is kept within ±0.25 stick-seconds, and
@@ -1753,7 +1785,12 @@ drive the v1.0 stick tuples through a simulated gun whose next angles and speeds
 the following poll or one poll later. Tests also interrupt a sweep with missing feedback,
 contradict the inversion flag and vary the number of handler updates per poll. Both builds
 exercise the checked reader and pure steering. The 2.12 adapter also checks lifted pushes at
-0.1 s intervals. The round results scenario runs with
+0.1 s intervals. The marker scenarios simulate a delayed camera on a moving mount, read
+back the direction under the ring and exercise both sides of the sample boundary.
+They run with the Rust engine and again with the C++ engine, where a test stand-in
+passes analog values through the Rust-only recognition interface. A deterministic
+stream checks the default and backend-unavailable cases against the same 240 updates
+on the pre-marker adapter. The round results scenario runs with
 `MAG_GAME_CONTROLS_TEST_ROUND_RESULTS`, which gives the table a state machine at synthetic addresses
 (5.4), and without it, where the same words must change nothing.
 
