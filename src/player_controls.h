@@ -99,6 +99,12 @@ struct InputCaptureState {
     uint64_t time_ns=0;
 };
 struct PhysicalInputEvent { PhysicalControl control; bool down=false; uint64_t time_ns=0; uint64_t device=0; };
+// Accepted motion since the last capture-generation change. Only subtract totals
+// of the same generation. The total survives sealing and frame retirement.
+struct MouseMotionTotal {
+    double total_dx=0, total_dy=0;
+    uint64_t capture_generation=0;
+};
 // A completed input poll, before any gameplay or menu interpretation. Sealing
 // does not accept gameplay input or change Auto's KBM provenance.
 struct PhysicalInputSample {
@@ -109,6 +115,7 @@ struct PhysicalInputSample {
     bool mouse_motion_seen=false;
     std::optional<ControllerAxes> controller_axes;
     std::vector<PhysicalInputEvent> events;
+    MouseMotionTotal mouse_total; // through this physical poll
 };
 struct InputInterpretation {
     InputContext context=InputContext::OnFoot;
@@ -126,6 +133,8 @@ struct HostInputFrame {
     std::optional<ControllerAxes> controller_axes;
     std::vector<ActionValue> values;
     std::vector<ActionEvent> events;
+    MouseMotionTotal mouse_total; // sealed baseline, or zero if attachment reset capture
+    bool mouse_captured=false; // active at the poll and still captured at attachment
 };
 struct ConsumptionLedger {
     std::set<uint64_t> consumed;
@@ -161,6 +170,8 @@ void mag_controls_set_controller_connection(bool connected);
 void mag_controls_push_event(const PhysicalInputEvent& event);
 void mag_controls_push_mouse(int64_t dx, int64_t dy);
 void mag_controls_push_relative_mouse(double dx,double dy);
+// Present thread. No waiting and no consumption. Empty when busy or capture is inactive.
+std::optional<MouseMotionTotal> mag_controls_try_mouse_total() noexcept;
 // Backend reports neutral without changing the supplied sample. A reset requires
 // one neutral sample before accepting a new deflection. No host curve is added.
 void mag_controls_push_controller_axes(const ControllerAxes&, bool neutral);
@@ -178,7 +189,9 @@ const PhysicalInputSample& mag_controls_seal_sample(InputFrameKey key);
 // Attach one proven semantic context to the sealed sample. Events captured after
 // sealing remain queued for the next poll. No physical acquisition happens here.
 const HostInputFrame& mag_controls_attach_sample(InputFrameKey key, InputContext classified_context);
-const HostInputFrame& mag_controls_attach_sample(InputFrameKey key, const InputInterpretation&);
+// The native adapter needs an owned snapshot. Capture can revoke the cached
+// frame on another thread as soon as attachment releases the input mutex.
+HostInputFrame mag_controls_attach_sample(InputFrameKey key, const InputInterpretation&);
 // Convenience for callers whose physical poll and context are already proven
 // together; native phased integration uses seal/attach separately.
 const HostInputFrame& mag_controls_acquire_frame(InputFrameKey key, InputContext classified_context);
