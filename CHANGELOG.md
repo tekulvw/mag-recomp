@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.22.1](https://github.com/tekulvw/mag-recomp/compare/v0.22.0...v0.22.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **controls:** let the mouse aim mounted guns on retail v1.0 ([#626](https://github.com/tekulvw/mag-recomp/issues/626)) ([d20e989](https://github.com/tekulvw/mag-recomp/commit/d20e9898efcafa4a88d9f7748be5c2ff005e5887))
+* **controls:** start with a controls file from a newer version ([#633](https://github.com/tekulvw/mag-recomp/issues/633)) ([b646c04](https://github.com/tekulvw/mag-recomp/commit/b646c04302c84e76f6baeb82ee37869f5d064b24))
+* **windows:** show start messages in front of other windows ([#620](https://github.com/tekulvw/mag-recomp/issues/620)) ([b029599](https://github.com/tekulvw/mag-recomp/commit/b029599213a53e01da06e2fc5f352815483e8ca9))
+
 ## [0.22.0](https://github.com/tekulvw/mag-recomp/compare/v0.21.0...v0.22.0) (2026-12-26)
 
 

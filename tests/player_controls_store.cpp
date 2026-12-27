@@ -81,10 +81,11 @@ int main(int argc,char** argv) {
     for(const auto& newer:std::vector<std::string>{
         changed("{",R"({"future":{"values":[1,false,null]},)"),
         changed("\"schema_version\":3",R"("schema_version":3,"future":42)"),
-        changed("\"mouse\":{",R"("mouse":{"gun_aim_marker":true,)"),
-        changed("\"invert_y\":true",R"("invert_y":true,"gun_aim_marker":false)"),
+        changed("\"mouse\":{",R"("mouse":{"future":true,)"),
+        changed("\"invert_y\":true",R"("invert_y":true,"future":false)"),
         changed("\"controller\":{",R"("controller":{"rumble":0.75,)"),
-        changed("\"response\":\"linear\"",R"("response":"linear","layout":"alternate")")
+        changed("\"response\":\"linear\"",R"("response":"linear","layout":"alternate")"),
+        changed("\"controller\":{",R"("controller":{"gun_aim_marker":true,)") // known in mouse only
     }) {
         write(path,newer);
         const auto compatible=mag_controls_load_profile(path,catalog);
@@ -92,6 +93,9 @@ int main(int argc,char** argv) {
         check(mag_controls_save_profile(path,compatible,catalog) && read(path)==good,
               "saving drops only the extra fields and retains every known preference");
     }
+    write(path,changed("\"mouse\":{",R"("mouse":{"gun_aim_marker":true,"future":true,)"));
+    const auto newerMarker=mag_controls_load_profile(path,catalog,&has_key);
+    check(newerMarker.mouse.gun_aim_marker && has_key,"a new field beside Marker does not hide it");
     for(auto older:{legacy,schema2}) {
         older.insert(1,R"("future":true,)");
         write(path,older);
@@ -129,8 +133,6 @@ int main(int argc,char** argv) {
         changed("\"mouse\":{","\"mouse\":{\"gun_aim_marker\":1,"),
         changed("\"mouse\":{","\"mouse\":{\"gun_aim_marker\":\"true\","),
         changed("\"mouse\":{","\"mouse\":{\"gun_aim_marker\":true,\"gun_aim_marker\":false,"),
-        changed("\"mouse\":{","\"mouse\":{\"gun_aim_marker\":true,\"unknown\":true,"),
-        changed("\"controller\":{","\"controller\":{\"gun_aim_marker\":true,"),
         std::string(262145,' '), "[[[[[[[[[[0]]]]]]]]]]"
     };
     for(const auto& data:malformed) {
