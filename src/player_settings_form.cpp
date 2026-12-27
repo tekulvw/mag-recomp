@@ -16,7 +16,7 @@ struct ControlsSettingsRegistration {
 bool mag_controls_settings_available() { return false; }
 [[noreturn]] void unavailable() { throw std::runtime_error("Controls are not part of this build."); }
 ControlsSettingsRegistration mag_controls_settings_registration() { unavailable(); }
-ControlsProfile mag_controls_settings_load() { unavailable(); }
+ControlsProfile mag_controls_settings_load(bool*) { unavailable(); }
 void mag_controls_settings_save(const ControlsProfile&) { unavailable(); }
 ActionId mag_controls_settings_edit(ControlsProfile&, ControlBinding, unsigned, bool = false, bool = false) { unavailable(); }
 void mag_controls_settings_reset(ControlsProfile&, bool) { unavailable(); }
@@ -105,9 +105,12 @@ bool settings_form_load(const std::filesystem::path& settings, SettingsForm& for
     settings_form_fill_general(form, stored);
     form.controls = mag_controls_settings_available();
     if (form.controls) {
+#if MAG_CONTROLS_GUN_MARKER_SUPPORTED && defined(MAG_PLAYER_SETTINGS_CONTROLS)
+        form.gun_marker_available = mag_controls_gun_marker_available();
+#endif
         try {
             form.mode_override = mag_controls_settings_registration().mode_override;
-            form.profile = mag_controls_settings_load();
+            form.profile = mag_controls_settings_load(&form.saved_gun_marker_key);
         } catch (const std::exception& e) {
             // A damaged or newer profile stays on disk; Reset offers the defaults instead.
             form.controls_error = e.what();
@@ -182,6 +185,7 @@ bool settings_form_apply_controls(SettingsForm& form, std::string& error) {
         return false;
     }
     form.saved_profile = form.profile;
+    form.saved_gun_marker_key = form.profile.mouse.gun_aim_marker;
     form.controls_dirty = false;
     form.controls_error.clear();
     return true;
@@ -306,6 +310,11 @@ void settings_form_set_mouse_sensitivity(SettingsForm& form, double multiple) {
 }
 void settings_form_set_invert_y(SettingsForm& form, bool invert) {
     form.profile.mouse.invert_y = invert;
+    form.controls_dirty = true;
+}
+void settings_form_set_gun_marker(SettingsForm& form, bool marker) {
+    if (!form.gun_marker_available) return;
+    form.profile.mouse.gun_aim_marker = marker;
     form.controls_dirty = true;
 }
 void settings_form_set_mode(SettingsForm& form, InputMode mode) {

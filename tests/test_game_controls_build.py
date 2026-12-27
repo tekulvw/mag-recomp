@@ -79,6 +79,19 @@ class GameControlsBuild(unittest.TestCase):
         self.configure('-DMAG_GAME_CONTROLS=ON', image='EBOOT')
         self.assertEqual(self.report()['receipt'], '')
 
+    def test_macos_launcher_offers_controls_without_gameplay_hooks(self):
+        for retail in ('FALSE', 'TRUE'):
+            with self.subTest(v212=retail):
+                self.configure('-DAPPLE=TRUE', '-DMAG_GAME_CONTROLS=ON', '-DMAG_INPUT_RUST=ON',
+                               '-DMAG_RETAIL_V212=' + retail, image='EBOOT')
+                report = self.report()
+                self.assertEqual(report['setup'], 'MAG_CONTROLS_SETUP=1')
+                self.assertEqual({Path(f).name for f in report['sources'].split(';')},
+                                 {'fixture.cpp', 'mag_game_controls_catalog.cpp'})
+                self.assertIn('controls-catalog=', report['receipt'])
+                self.assertEqual(report['lifted'], 'ppu_recomp_000.cpp:NOTFOUND;ppu_recomp_001.cpp:NOTFOUND')
+                self.assert_sdk_untouched(report)
+
     def test_requires_the_rust_engine_and_a_controls_lift(self):
         self.assertIn('MAG_INPUT_RUST', self.configure('-DMAG_GAME_CONTROLS=ON', expected=1).stderr)
         self.assertIn('--stage controls', self.configure('-DMAG_GAME_CONTROLS=ON', '-DMAG_INPUT_RUST=ON', expected=1).stderr)

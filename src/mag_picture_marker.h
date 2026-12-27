@@ -1,6 +1,16 @@
 #pragma once
 
 #include <stdint.h>
+#include <cstdlib>
+#include <cstring>
+#include <optional>
+
+// The lab override also governs later profile applications in this session.
+inline std::optional<bool> mag_gun_marker_override() {
+    const char* value = std::getenv("MAG_GUN_AIM_MARKER");
+    if (!value || !*value) return {};
+    return !std::strcmp(value, "1");
+}
 
 struct MagPictureMarker {
     float x, y;       // 0..1 inside the picture, origin at top left
@@ -14,6 +24,8 @@ struct MagPictureMarker {
 // change providers or call the backend. Unsetting waits for a current call to finish.
 using MagPictureMarkerProvider = bool (*)(void* user, MagPictureMarker* out);
 void mag_picture_marker_set_provider(MagPictureMarkerProvider provider, void* user);
+// Settings may open before registration or before a pipeline has been requested.
+bool mag_picture_marker_supported();
 bool mag_picture_marker_available();
 // Storage width / height before display stretch, zero without a usable flip.
 double mag_picture_marker_aspect();

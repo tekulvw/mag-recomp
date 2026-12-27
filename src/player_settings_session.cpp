@@ -223,6 +223,7 @@ extern "C" int mag_player_settings_window_command(int argc, char** argv, int* co
     if (argc < 2 || (std::strcmp(argv[1], MAG_PLAYER_SETTINGS_SWITCH) && std::strcmp(argv[1], MAG_PLAYER_SETTINGS_SETUP_SWITCH)))
         return 0;
     mag::SettingsWindowOptions options;
+    bool no_marker = false;
     options.setup = !std::strcmp(argv[1], MAG_PLAYER_SETTINGS_SETUP_SWITCH);
     // Optional switches: the game window, the event that tells the game controls were saved, and
     // why setup opened again (the launcher needs a player name, or the server an account link).
@@ -231,6 +232,7 @@ extern "C" int mag_player_settings_window_command(int argc, char** argv, int* co
         const auto value = [&](const char* name) { return option.rfind(name, 0) == 0 ? option.substr(std::strlen(name)) : std::string(); };
         if (!value("--game-window=").empty()) options.game_window = reinterpret_cast<void*>(std::strtoull(value("--game-window=").c_str(), nullptr, 16));
         if (!value("--controls-event=").empty()) options.controls_saved = reinterpret_cast<void*>(std::strtoull(value("--controls-event=").c_str(), nullptr, 16));
+        if (option == "--no-gun-marker") no_marker = true;
         if (option == "--notice=player-name") options.notice = MAG_SETTINGS_NAME_NEEDED;
         if (option == "--notice=account-link") options.notice = MAG_SETTINGS_LINK_NEEDED;
 #ifndef _WIN32
@@ -257,6 +259,7 @@ extern "C" int mag_player_settings_window_command(int argc, char** argv, int* co
     std::string problem;
     if (!mag::settings_form_load(settings, form, problem))
         options.notice = settings.string() + ": " + problem + " " MAG_SETTINGS_RECOVERY_PLAY;
+    if (no_marker) form.gun_marker_available = false;
     switch (mag::settings_window_run(form, settings, options)) {
     case mag::SettingsWindowResult::Saved: *code = 0; break;
     case mag::SettingsWindowResult::Cancelled: *code = 3; break;
@@ -278,6 +281,10 @@ extern "C" void mag_player_settings_open(void) {
     say("settings window opened; gameplay input is held while it is open and the game window does not have the focus");
     std::thread([self] {
         std::string arguments = MAG_PLAYER_SETTINGS_SWITCH;
+#if defined(MAG_PLAYER_SETTINGS_CONTROLS) && MAG_CONTROLS_GUN_MARKER_SUPPORTED
+        // F10 runs in a child with no picture backend of its own.
+        if (!mag::mag_controls_gun_marker_available()) arguments += " --no-gun-marker";
+#endif
         void* event = nullptr;
 #ifdef _WIN32
         // The window previews display changes on the game window, and says when it saved controls.

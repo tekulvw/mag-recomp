@@ -201,7 +201,7 @@ class NativeV212Tests(unittest.TestCase):
                 for option in ('-DMAG_GAME_CONTROLS=ON', '-DMAG_INPUT_RUST=ON',
                                '-DMAG_INPUT_CARGO=/managed/cargo', '-DMAG_INPUT_RUSTC=/managed/rustc'):
                     self.assertIn(option, engine)
-                    self.assertNotIn(option, plan['configure-launcher'])
+                    self.assertEqual(option in plan['configure-launcher'], host.get('host') == 'macos-arm64')
                 self.assertIn('-DRECOMP_DIR=' + cmake_path(ROOT / 'generated/retail-v2.12/EBOOT'),
                               plan['configure-launcher'])
 

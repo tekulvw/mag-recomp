@@ -429,6 +429,7 @@ def build_stages(config, workspace, sdk, script, command, cmake_options):
         # The frontend's locked third-party crates, fetched once; CMake's cargo build runs offline.
         command('fetch-render-crates', lab['cargo'], 'fetch', '--manifest-path',
                 workspace / RENDER_LINK_CRATE / 'Cargo.toml', '--locked')
+    from .native_recipe import controls_cmake_options
     common, cmake_path = cmake_options(config, sdk[LINK_RUNTIME_ROLE], firmware)
     common += ['-DMAG_RETAIL_TARGET=' + TARGET, '-DMAG_V212_EXPERIMENTAL_BUILD=ON',
                '-DSPU_DIR=' + cmake_path(spu), '-DMAG_V212_PACE_DIR=' + cmake_path(pace)]
@@ -437,9 +438,7 @@ def build_stages(config, workspace, sdk, script, command, cmake_options):
     cmake = config['cmake']
     for name, image, build, options in (('launcher', 'EBOOT', 'build', launcher),
                                         ('engine', 'mage_g', 'build-engine', common)):
-        extra = (['-DMAG_GAME_CONTROLS=ON', '-DMAG_INPUT_RUST=ON',
-                  '-DMAG_INPUT_CARGO=' + cmake_path(controls['cargo']),
-                  '-DMAG_INPUT_RUSTC=' + cmake_path(controls['rustc'])] if name == 'engine' and controls else [])
+        extra = controls_cmake_options(config, name, cmake_path)
         # On by default once linked, as on v1.0; MAG_NATIVE_EDGEGEOM=0 restores the lifted job.
         extra += ['-DMAG_NATIVE_EDGEGEOM=ON'] if name == 'engine' else []
         # Lab only: the Windows frontend's Vulkan headers are the runtime's (PS3RECOMP_VULKAN_INCLUDE_DIR,

@@ -82,8 +82,9 @@ struct Parser {
         auto result=number(value); result.text=std::string(input.substr(begin,at-begin)); return result;
     }
 };
-void fields(const Json& j,std::initializer_list<const char*> names) {
-    if(j.kind!=Json::Object || j.object.size()!=names.size()) invalid();
+void fields(const Json& j,std::initializer_list<const char*> names,const char* optional=nullptr) {
+    const bool present=optional && j.object.contains(optional);
+    if(j.kind!=Json::Object || j.object.size()!=names.size()+present) invalid();
     for(auto name:names) if(!j.object.contains(name)) invalid();
 }
 const Json& get(const Json& j,const char* name) { auto it=j.object.find(name); if(j.kind!=Json::Object || it==j.object.end()) invalid(); return it->second; }
@@ -118,15 +119,18 @@ Json payload(const ControlsProfile& p) {
     Json bindings; bindings.kind=Json::Array;
     for(const auto& b:p.bindings) bindings.array.push_back(object({{"source",text(b.control.source==InputSource::Keyboard ? "keyboard" : b.control.source==InputSource::Mouse ? "mouse" : "controller")},
         {"code",number(b.control.code)},{"action",number(b.action)},{"contexts",number(b.contexts)},{"behavior",text(b.behavior==BindingBehavior::Hold ? "hold" : "toggle")}}));
+    auto mouse=object({{"radians_per_count",number(m.radians_per_count)},{"x_gain",number(m.x_gain)},{"y_gain",number(m.y_gain)},
+                       {"hip_gain",number(m.hip_gain)},{"ads_gain",number(m.ads_gain)},{"scoped_gain",number(m.scoped_gain)},{"invert_y",boolean(m.invert_y)}});
+    // Older controls readers reject unknown fields. Keep Direct byte-for-byte compatible.
+    if(m.gun_aim_marker) mouse.object.emplace("gun_aim_marker",boolean(true));
     return object({{"schema_version",number(3)},{"catalog_revision",number(p.catalog_revision)},{"controller_remap",boolean(p.controller_remap)},{"mode",text(p.mode==InputMode::Auto ? "auto" : p.mode==InputMode::KBM ? "kbm" : "controller")},
-        {"mouse",object({{"radians_per_count",number(m.radians_per_count)},{"x_gain",number(m.x_gain)},{"y_gain",number(m.y_gain)},
-                        {"hip_gain",number(m.hip_gain)},{"ads_gain",number(m.ads_gain)},{"scoped_gain",number(m.scoped_gain)},{"invert_y",boolean(m.invert_y)}})},
+        {"mouse",std::move(mouse)},
         {"controller",object({{"response",text(c.response==ControllerResponse::Native ? "native" : "linear")},
             {"inner_x",number(c.inner_x)},{"inner_y",number(c.inner_y)},{"outer_x",number(c.outer_x)},{"outer_y",number(c.outer_y)},
             {"x_gain",number(c.x_gain)},{"y_gain",number(c.y_gain)},{"hip_gain",number(c.hip_gain)},{"ads_gain",number(c.ads_gain)},{"scoped_gain",number(c.scoped_gain)},
             {"invert_x",boolean(c.invert_x)},{"invert_y",boolean(c.invert_y)}})}, {"bindings",std::move(bindings)}});
 }
-ControlsProfile decode(const std::string& bytes) {
+ControlsProfile decode(const std::string& bytes,bool* gun_marker_key) {
     Parser parser{bytes}; const auto root=parser.parse(); parser.space(); if(parser.at!=bytes.size()) invalid();
     const auto schema=integer(get(root,"schema_version"));
     if(schema==1) fields(root,{"schema_version","mode","mouse","controller","bindings"});
@@ -137,8 +141,11 @@ ControlsProfile decode(const std::string& bytes) {
     if(schema==3)p.catalog_revision=integer(get(root,"catalog_revision"));
     const auto& mode=str(get(root,"mode"));
     if(mode=="auto") p.mode=InputMode::Auto; else if(mode=="controller") p.mode=InputMode::Controller; else if(mode=="kbm") p.mode=InputMode::KBM; else invalid();
-    const auto& m=get(root,"mouse"); fields(m,{"radians_per_count","x_gain","y_gain","hip_gain","ads_gain","scoped_gain","invert_y"});
+    const auto& m=get(root,"mouse"); fields(m,{"radians_per_count","x_gain","y_gain","hip_gain","ads_gain","scoped_gain","invert_y"},"gun_aim_marker");
     p.mouse={num(get(m,"radians_per_count")),num(get(m,"x_gain")),num(get(m,"y_gain")),num(get(m,"hip_gain")),num(get(m,"ads_gain")),num(get(m,"scoped_gain")),flag(get(m,"invert_y"))};
+    const bool has_marker=m.object.contains("gun_aim_marker");
+    if(has_marker) p.mouse.gun_aim_marker=flag(get(m,"gun_aim_marker"));
+    if(gun_marker_key) *gun_marker_key=has_marker;
     const auto& c=get(root,"controller"); fields(c,{"response","inner_x","inner_y","outer_x","outer_y","x_gain","y_gain","hip_gain","ads_gain","scoped_gain","invert_x","invert_y"});
     const auto& response=str(get(c,"response")); if(response=="native") p.controller.response=ControllerResponse::Native; else if(response=="linear") p.controller.response=ControllerResponse::Linear; else invalid();
     p.controller.inner_x=num(get(c,"inner_x")); p.controller.inner_y=num(get(c,"inner_y")); p.controller.outer_x=num(get(c,"outer_x")); p.controller.outer_y=num(get(c,"outer_y"));
@@ -155,10 +162,12 @@ ControlsProfile decode(const std::string& bytes) {
     return p;
 }
 }
-ControlsProfile mag_controls_load_profile(const std::filesystem::path& path,std::span<const ActionId> catalog) {
+ControlsProfile mag_controls_load_profile(const std::filesystem::path& path,std::span<const ActionId> catalog,
+                                         bool* gun_marker_key) {
+    if(gun_marker_key) *gun_marker_key=false;
     const auto bytes=read_player_preferences_file(path,262144);
     if(!bytes) return {};
-    auto profile=decode(*bytes); validate(profile,catalog); return profile;
+    auto profile=decode(*bytes,gun_marker_key); validate(profile,catalog); return profile;
 }
 bool mag_controls_save_profile(const std::filesystem::path& path,const ControlsProfile& profile,std::span<const ActionId> catalog) {
     try { validate(profile,catalog); std::ostringstream out; out.imbue(std::locale::classic()); encode(out,payload(profile)); out<<'\n'; write_player_preferences_file(path,out.str()); return true; }

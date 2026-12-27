@@ -159,6 +159,18 @@ ControlsProfile mag_game_controls_default_profile() {
     return profile;
 }
 
+ControlsSettingsRegistration mag_game_controls_settings(const std::filesystem::path& path) {
+    ControlsSettingsRegistration registration;
+    registration.path = path;
+    registration.defaults = mag_game_controls_default_profile();
+    registration.validate = mag_game_controls_validate_profile;
+    registration.upgrade = mag_game_controls_upgrade_profile;
+    registration.actions = mag_game_controls_descriptors();
+    const auto retired = mag_game_controls_retired_actions();
+    registration.retired.assign(retired.begin(), retired.end());
+    return registration;
+}
+
 std::vector<ActionDescriptor> mag_game_controls_descriptors() {
     constexpr uint32_t Keyboard = 1, Mouse = 2, Controller = 4;
     std::vector<ActionDescriptor> result;

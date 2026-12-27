@@ -197,15 +197,47 @@ int main() {
     const auto sdk = recording();
     setting("PS3RECOMP_RSX_NATIVE_OWNER", "0");
     setting("MAG_PLAYER_RENDER_SCALE", "100");
-    for (auto value : {"", "0", "yes", "10"}) {
+    for (auto value : {"0", "yes", "10"}) {
         setting("MAG_GUN_AIM_MARKER", value);
         fixture_register(&sdk);
         assert(engine == &sdk && !mag_picture_marker_available());
     }
-    setting("MAG_GUN_AIM_MARKER", "1");
-    setting("PS3RECOMP_RSX_NATIVE_OWNER", "1");
+    setting("MAG_GUN_AIM_MARKER", "");
+    setting("MAG_GAME_CONTROLS", "0");
     fixture_register(&sdk);
     assert(engine == &sdk && !mag_picture_marker_available());
+    setting("MAG_GAME_CONTROLS", "1");
+    fixture_register(&sdk);
+#ifdef MAG_RETAIL_V212
+    // The target predates F10. Direct does no extra SDK work, then Marker can
+    // draw on that same target without restarting or resizing the window.
+    assert(mag_picture_marker_supported() && !mag_picture_marker_available());
+    source = picture(320, 180);
+    flip("present ");
+    assert(!queries && shown == source && !mag_picture_marker_available());
+    visible = true;
+    mag_picture_marker_set_provider(provide, &queries);
+    flip("pipeline create depth bind pipe texture untextured viewport scissor no-vs no-ps draw present ");
+    assert(queries == 1 && shown == target && shown != source && mag_picture_marker_available());
+    mag_picture_marker_set_provider(nullptr, nullptr);
+    flip("present ");
+    assert(queries == 1 && shown == source);
+    assert(mag_picture_marker_aspect() == 0);
+    mag_picture_marker_set_provider(provide, &queries);
+    flip("bind pipe texture untextured viewport scissor no-vs no-ps draw present ");
+    assert(queries == 2 && shown == target && mag_picture_marker_aspect() > 0);
+    mag_picture_marker_set_provider(nullptr, nullptr);
+    engine->shutdown(engine->user);
+    queries = 0;
+    visible = false;
+#else
+    assert(engine == &sdk && !mag_picture_marker_available());
+#endif
+    setting("MAG_GUN_AIM_MARKER", "1");
+    setting("PS3RECOMP_RSX_NATIVE_OWNER", "1");
+    assert(!mag_picture_marker_supported());
+    fixture_register(&sdk);
+    assert(engine == &sdk && !mag_picture_marker_available() && !mag_picture_marker_supported());
     setting("PS3RECOMP_RSX_NATIVE_OWNER", "0");
     setting("MAG_PLAYER_RENDER_SCALE", "200");
     fixture_register(&sdk);
@@ -276,6 +308,7 @@ int main() {
         fail_depth = fault == 2;
         flip(fail_depth ? "pipeline create depth release present " : fail_target ? "pipeline create present " : "pipeline present ");
         assert(shown == source && !mag_picture_marker_available());
+        assert(!mag_picture_marker_supported());
         fail_pipeline = fail_target = fail_depth = false;
         flip("present ");
         assert(shown == source && !mag_picture_marker_available());
@@ -317,7 +350,7 @@ int main() {
         if (fault == 1) incomplete.bind_vs_constants = nullptr;
         if (fault == 2) incomplete.bind_ps_constants = nullptr;
         fixture_register(&incomplete);
-        assert(engine == &incomplete && !mag_picture_marker_available());
+        assert(engine == &incomplete && !mag_picture_marker_available() && !mag_picture_marker_supported());
     }
     fixture_register(nullptr);
     assert(!engine && !mag_picture_marker_available());

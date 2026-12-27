@@ -46,6 +46,8 @@ struct SettingsForm {
     bool needs_save = false, recovery = false;
     // Controls, when the runtime registered its catalog.
     bool controls = false;
+    bool gun_marker_available = false;
+    bool saved_gun_marker_key = false;  // Go back: older versions reject even an explicit false
     std::string controls_error;  // the saved profile could not be read; Reset offers defaults
     ControlsProfile profile, saved_profile;
     bool controls_dirty = false;
@@ -88,10 +90,11 @@ bool settings_form_bind(SettingsForm&, uint32_t scope, ActionId, unsigned slot, 
                         std::string& conflict, std::string& error);
 bool settings_form_clear(SettingsForm&, SettingsDevice, uint32_t scope, ActionId, unsigned slot, std::string& error);
 bool settings_form_reset(SettingsForm&, SettingsDevice, std::string& error);
-// Mouse sensitivity as a multiple of the default look rate (0.1 to 5), and vertical inversion.
+// Mouse sensitivity as a multiple of the default look rate (0.1 to 5), inversion and mounted guns.
 double settings_form_mouse_sensitivity(const SettingsForm&);
 void settings_form_set_mouse_sensitivity(SettingsForm&, double multiple);
 void settings_form_set_invert_y(SettingsForm&, bool invert);
+void settings_form_set_gun_marker(SettingsForm&, bool marker);
 void settings_form_set_mode(SettingsForm&, InputMode);
 std::string settings_form_control_name(PhysicalControl);
 }  // namespace mag

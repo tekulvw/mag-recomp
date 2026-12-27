@@ -1,6 +1,6 @@
 # Intercept registration in the one SDK backend source, leaving the engine
 # unchanged. The marker sees physical pixels, inside the optional scale adapter.
-# With both switches off registration passes the SDK's own table through.
+# Live 2.12 controls need target dimensions even before the player selects Marker.
 function(mag_enable_player_render_scale target sdk backend)
     get_filename_component(player_src "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src" ABSOLUTE)
     set(_marker "${player_src}/mag_picture_marker.cpp")
@@ -19,6 +19,11 @@ function(mag_enable_player_render_scale target sdk backend)
 
     if(MAG_RETAIL_V212)
         target_compile_definitions(${target} PRIVATE MAG_GUN_MARKER_PROVIDER=1)
+        if(MAG_GAME_CONTROLS AND MAG_IMAGE STREQUAL "mage_g")
+            # Setup can edit the choice, but only the engine can switch during play.
+            set_property(SOURCE "${_marker}" TARGET_DIRECTORY ${target}
+                APPEND PROPERTY COMPILE_DEFINITIONS MAG_PICTURE_MARKER_LIVE=1)
+        endif()
     else()
         set(_adapter "${player_src}/player_render_scale.cpp")
         target_sources(${target} PRIVATE "${_adapter}")

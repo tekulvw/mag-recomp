@@ -5,6 +5,7 @@
 @protocol MAGControlsSettingsPane <NSObject>
 @property(nonatomic,copy) void (^controlsChanged)(void);
 - (BOOL)controlsDirty;
+- (NSString *)controlsRestoreWarning:(NSString *)version;
 - (BOOL)applyControls:(NSError **)error;
 - (void)discardControls;
 - (void)reloadControls;

@@ -35,11 +35,21 @@ void mag_controls_settings_register(ControlsSettingsRegistration r) {
 }
 void mag_controls_settings_unregister(){std::lock_guard lock(mutex);registration.reset();}
 bool mag_controls_settings_available(){std::lock_guard lock(mutex);return registration.has_value();}
+bool mag_controls_gun_marker_available() {
+    bool (*probe)();
+    {
+        std::lock_guard lock(mutex);
+        if (!registration) return false;
+        probe = registration->gun_marker_available;
+    }
+    return !probe || probe();
+}
 ControlsSettingsRegistration mag_controls_settings_registration(){std::lock_guard lock(mutex);if(!registration)throw std::runtime_error("Controls are unavailable in this runtime.");return *registration;}
-ControlsProfile mag_controls_settings_load(){
+ControlsProfile mag_controls_settings_load(bool* gun_marker_key){
+    if(gun_marker_key) *gun_marker_key=false;
     const auto r=mag_controls_settings_registration();
     auto loadable=catalog(r);loadable.insert(loadable.end(),r.retired.begin(),r.retired.end());
-    auto p=std::filesystem::exists(r.path)?mag_controls_load_profile(r.path,loadable):r.defaults;
+    auto p=std::filesystem::exists(r.path)?mag_controls_load_profile(r.path,loadable,gun_marker_key):r.defaults;
     // Schema1/native profiles did not store editable controller defaults. Fill
     // them only while Native still owns digital buttons; explicit unbound stays empty.
     if(r.upgrade)r.upgrade(p);

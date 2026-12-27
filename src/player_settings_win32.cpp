@@ -59,7 +59,7 @@ namespace {
 enum : int {
     IdGeneral = 100, IdControls, IdServer, IdName, IdAccount, IdAdvanced, IdTcp, IdUdp,
     IdDisplay, IdOutput, IdRendering, IdAntiAliasing, IdEdgeSmoothing, IdFov, IdSendReports, IdReportNow, IdReportComment, IdReportCounter,
-    IdKeyboardMouse = 200, IdController, IdMode, IdScope, IdSensitivity, IdInvert, IdReset, IdRows, IdHint,
+    IdKeyboardMouse = 200, IdController, IdMode, IdScope, IdSensitivity, IdInvert, IdReset, IdRows, IdHint, IdGunAiming,
     IdError = 300, IdRevert, IdKeep, IdCancel, IdApply, IdPlay, IdStatus, IdAccountStatus, IdReportStatus,
     IdPage = 320,  // the scrolling page: every control of General, Controls and Debug
     IdDebugPage = 120, IdDebugNote,
@@ -246,6 +246,7 @@ struct Window {
     // Controls.
     HWND device[2]{}, mode_label = nullptr, mode = nullptr, scope_label = nullptr, scope = nullptr, assist = nullptr;
     HWND sensitivity_label = nullptr, sensitivity = nullptr, gain = nullptr, invert = nullptr;
+    HWND gun_aiming_label = nullptr, gun_aiming = nullptr, gun_aiming_hint = nullptr;
     HWND column[3]{}, hint = nullptr, reset = nullptr, controls_note = nullptr;
     std::vector<SettingsBindingRow> bindings;
     std::vector<HWND> binding_controls;
@@ -636,7 +637,8 @@ void layout() {
     const bool menus = has_menus(), mouse = controls && !s->controller && page_scope() == settings_scope_on_foot;
     show(s->scope_label, controls && menus);
     show(s->scope, controls && menus);
-    for (HWND h : {s->sensitivity_label, s->sensitivity, s->gain, s->invert}) show(h, mouse);
+    for (HWND h : {s->sensitivity_label, s->sensitivity, s->gain, s->invert, s->gun_aiming_label, s->gun_aiming, s->gun_aiming_hint})
+        show(h, mouse);
     if (controls) {
         place(s->device[0], left, y, width / 2, 26);
         place(s->device[1], left + width / 2, y, width - width / 2, 26);
@@ -655,6 +657,12 @@ void layout() {
             place(s->gain, left + 279, y + 4, 48, 18);
             place(s->invert, left + 335, y + 2, 120, 22);
             y += 26 + spacing;
+            place(s->gun_aiming_label, left, y + 4, 144, 18);
+            place(s->gun_aiming, left + 152, y, 110, 200);
+            y += 24 + 4;
+            const int gun_hint = text_height(s->gun_aiming_hint, width);
+            place(s->gun_aiming_hint, left, y, width, gun_hint);
+            y += gun_hint + spacing;
         }
         place(s->column[0], left, y, 160, 18);
         place(s->column[1], left + 168, y, 176, 18);
@@ -875,6 +883,8 @@ void fill_controls() {
     SendMessageW(s->sensitivity, TBM_SETPOS, TRUE, LPARAM(std::lround(multiple * 100)));
     set_text(s->gain, gain_text(multiple));
     SendMessageW(s->invert, BM_SETCHECK, f.profile.mouse.invert_y ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(s->gun_aiming, CB_SETCURSEL, f.profile.mouse.gun_aim_marker ? 1 : 0, 0);
+    EnableWindow(s->gun_aiming, usable && f.gun_marker_available);
     for (HWND h : {s->mode, s->sensitivity, s->invert}) EnableWindow(h, usable);
     set_text(s->assist, s->controller ? MAG_CONTROLS_AIM_ASSIST_CONTROLLER : MAG_CONTROLS_AIM_ASSIST_KBM);
     set_text(s->reset, s->controller ? MAG_CONTROLS_RESET_CONTROLLER : MAG_CONTROLS_RESET_KBM);
@@ -1464,8 +1474,11 @@ void command(int id, int code) {
         refresh_updates(); layout(); return;
     case IdRestorePrevious: {
         if (!s->options.setup || s->pending || !s->restore || !s->restore->offer().available || s->download.current().active) return;
-        const std::string title = std::string(MAG_UPDATE_RESTORE) + s->restore->offer().version + "?";
-        if (!ask(title, MAG_UPDATE_RESTORE_WARNING, MAG_UPDATE_RESTORE_CONFIRM)) return;
+        const auto& version = s->restore->offer().version;
+        const std::string title = std::string(MAG_UPDATE_RESTORE) + version + "?";
+        const char* warning = mag_controls_restore_warning(version.c_str(), s->form->saved_gun_marker_key,
+            s->form->gun_marker_available && s->form->saved_profile.mouse.gun_aim_marker);
+        if (!ask(title, warning ? warning : MAG_UPDATE_RESTORE_WARNING, MAG_UPDATE_RESTORE_CONFIRM)) return;
         std::string error;
         if (s->restore->confirm(s->download, error)) {
             s->result = SettingsWindowResult::UpdateRequested;
@@ -1502,6 +1515,14 @@ void command(int id, int code) {
     case IdInvert:
         settings_form_set_invert_y(*s->form, SendMessageW(s->invert, BM_GETCHECK, 0, 0) == BST_CHECKED);
         changed();
+        return;
+    case IdGunAiming:
+        if (code == CBN_SELCHANGE) {
+            const auto selection = SendMessageW(s->gun_aiming, CB_GETCURSEL, 0, 0);
+            if (selection == CB_ERR) return;
+            settings_form_set_gun_marker(*s->form, selection == 1);
+            changed();
+        }
         return;
     case IdReset: reset_device(); return;
     default: return;
@@ -1878,6 +1899,9 @@ void build() {
     SendMessageW(w.sensitivity, TBM_SETRANGE, TRUE, MAKELPARAM(10, 500));
     w.gain = label(gain_text(1));
     w.invert = button(MAG_CONTROLS_INVERT_Y, IdInvert, BS_AUTOCHECKBOX);
+    w.gun_aiming_label = label(MAG_CONTROLS_GUN_AIMING);
+    w.gun_aiming = combo(IdGunAiming, mag_controls_gun_aiming_labels, MAG_CONTROLS_GUN_AIMING_MODES);
+    w.gun_aiming_hint = small_label(w.form->gun_marker_available ? MAG_CONTROLS_GUN_AIMING_HINT : MAG_CONTROLS_GUN_AIMING_UNAVAILABLE);
     w.column[0] = label(MAG_CONTROLS_COLUMN_ACTION);
     w.column[1] = small_label(MAG_CONTROLS_COLUMN_PRIMARY);
     w.column[2] = small_label(MAG_CONTROLS_COLUMN_SECONDARY);
