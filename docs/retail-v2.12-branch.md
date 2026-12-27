@@ -1355,8 +1355,10 @@ before a player build may select it.
 
 The installer generates the engine with the reviewed nonlocal and coherent-read
 profiles, then prepares its separate controls copy when managed controls are
-selected. Only the engine receives the controls/input flags; the launcher keeps
-its own lift and disables the movie decoder. The engine links the exact reviewed
+selected. As on retail v1.0, the macOS launcher also compiles the Rust input
+library and controls catalog for setup and [records them in its receipt](native-controls.md#10-building).
+Gameplay hooks stay in the engine on every platform. The
+launcher keeps its own lift and disables the movie decoder. The engine links the exact reviewed
 `runtime-v212` commit from `profiles/framework.json`; original SPU generation and
 the e019 PPU lifter keep their separate pins. Private recipe scripts and candidate
 runtime manifests are unnecessary for this path. On Windows and macOS a player who

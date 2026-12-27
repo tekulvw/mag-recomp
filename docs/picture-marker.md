@@ -1,12 +1,12 @@
 # Picture marker
 
-`MAG_GUN_AIM_MARKER=1` enables a generic marker on the Metal and Vulkan draw
-backends for both retail targets. The engine reads the switch at backend
-registration. Leave it unset or set it to `0` to disable it. On retail 2.12 with game
-controls enabled, the [mounted gun provider](native-controls.md#75-actor-update-and-mouse-look)
-draws a light ring at the mouse target while the gun catches up. A dot indicates arrival
-and a broken ring indicates a stop. The radius is 2.2% of picture height. There is no
-player setting. Retail v1.0 installs no gun provider.
+On retail 2.12 with game controls, **Mounted gun aiming → Marker** enables the
+[mounted gun provider](native-controls.md#75-actor-update-and-mouse-look) on Metal and Vulkan.
+It draws a light ring at the mouse target while the gun catches up. A dot indicates arrival
+and a broken ring indicates a stop. The radius is 2.2% of picture height. **Direct** is the
+default. The engine override `MAG_GUN_AIM_MARKER=1` forces Marker and `0` forces Direct,
+including after F10 changes. Retail v1.0 installs no gun provider. Its generic picture
+marker remains available to the lab with `MAG_GUN_AIM_MARKER=1`.
 
 Register a provider with `mag_picture_marker_set_provider` in
 [`mag_picture_marker.h`](../src/mag_picture_marker.h). The presenting thread
@@ -32,7 +32,13 @@ mouse total without waiting. It applies late motion and checks the edge margin
 with the same projection, even if the next camera update has already run. If
 either read is busy, the picture passes through. Presentation reads no guest memory.
 
-The first present requests a pipeline handle from the SDK. Vulkan translates
+Retail 2.12 tracks colour target dimensions from registration so F10 can enable the ring
+on an existing picture. In Direct the original surface passes straight through. No marker
+pipeline or private targets are created. Forcing Direct with the lab switch bypasses
+tracking as well.
+
+The first present with a provider (or the lab switch on) requests a pipeline handle
+from the SDK. Vulkan translates
 the shaders then, but the driver builds its graphics pipeline on the first
 visible draw. A cold cache can add latency to that draw. This keeps hidden
 flips free of private target allocations and extra draws, including when no
@@ -46,6 +52,9 @@ flushed staging buffer. Both backends then decline vertex constant reuse, so
 the engine uploads its constants again on the next draw. On v1.0 the
 render-scale adapter wraps the marker. Retail 2.12 omits scaling.
 
+The settings row uses `mag_picture_marker_supported()` to distinguish a known backend
+failure from a pipeline that has yet to be requested. The Windows and Linux F10 process
+receives the game's failure status when it opens. For steering,
 `mag_picture_marker_available()` becomes true when the SDK returns the
 pipeline handle. An unknown, empty or unsupported picture, invalid marker
 or provider exception passes the original surface through for that flip.

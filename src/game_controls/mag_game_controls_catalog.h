@@ -83,6 +83,8 @@ enum class MagPadButton { Cross, Circle, Square, Triangle, Start, Select, Up, Do
 uint32_t mag_game_controls_pad_layout_key(MagPadButton);
 
 mag::ControlsProfile mag_game_controls_default_profile();
+// The macOS launcher edits this same profile before the engine exists.
+mag::ControlsSettingsRegistration mag_game_controls_settings(const std::filesystem::path&);
 // Throws std::invalid_argument for a profile the adapter cannot implement.
 void mag_game_controls_validate_profile(const mag::ControlsProfile&);
 // One settings descriptor per catalog action: system buttons in OnFoot and Menu with their own

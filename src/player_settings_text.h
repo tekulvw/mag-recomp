@@ -13,7 +13,7 @@
  *             Voice { Voice chat, Voice volume }, note,
  *             Reports { [x] Send performance and error reports, Send report }
  *   Debug:    Diagnostics { one row per mag_settings_debug_items entry }, note
- *   Controls: [Keyboard & Mouse | Controller], Input mode + Bindings, aim assist, mouse row,
+ *   Controls: [Keyboard & Mouse | Controller], Input mode + Bindings, aim assist, mouse rows,
  *             Action / Primary / Secondary rows, hint, Reset, note
  *   error line, display confirmation (15 s), separator, footer: status, Cancel, Apply, Play MAG
  * The segments and everything from the error line down stay in place; when the window would be
@@ -176,14 +176,22 @@
 #define MAG_UPDATE_RESTORE_CONFIRM "Go back"
 #define MAG_UPDATE_RESTORE_HINT "Returns to the kept previous app after closing this window."
 #define MAG_UPDATE_RESTORE_WARNING "Your settings stay as they are. The older version may ignore or reset newer options it does not know."
-/* Go back leaves the saved file untouched. On macOS, releases before 0.23 refuse a file with a key
- * they do not know; Windows and Linux always ignored such keys. */
+/* Go back leaves both saved files untouched. Before 0.23, every controls reader rejected
+ * unknown mouse keys. Only macOS also rejected unknown graphics keys in settings.json. */
+static inline int mag_restore_reads_new_keys(const char *version) {
+    int major, minor;
+    return sscanf(version, "%d.%d", &major, &minor) == 2 && (major > 0 || minor >= 23);
+}
+static inline const char *mag_controls_restore_warning(const char *version, int has_key, int can_switch_to_direct) {
+    if (!has_key || mag_restore_reads_new_keys(version)) return NULL;
+    return can_switch_to_direct ?
+        "The game may not start with these controls. Click Cancel. Set Mounted gun aiming to Direct. Click Apply controls." :
+        "The game may not start with these controls. Click Cancel. Remove gun_aim_marker from controls.json first.";
+}
 #define MAG_UPDATE_RESTORE_RISK "The older version may not read your settings. Click Cancel. "
 static inline const char *mag_settings_restore_warning(const char *version, int edge_off, int vertical_fov) {
     const int wider = vertical_fov > MAG_FOV_DEFAULT;  /* zero for a missing key */
-    int major, minor;
-    const int reads_new_keys = sscanf(version, "%d.%d", &major, &minor) == 2 && (major > 0 || minor >= 23);
-    if (reads_new_keys || (!edge_off && !wider)) return MAG_UPDATE_RESTORE_WARNING;
+    if (mag_restore_reads_new_keys(version) || (!edge_off && !wider)) return MAG_UPDATE_RESTORE_WARNING;
 #if MAG_EDGE_SMOOTHING_SUPPORTED && MAG_FOV_SUPPORTED
     if (edge_off && wider) return MAG_UPDATE_RESTORE_RISK "Set Edge smoothing to On and Field of view to 86°, then click Apply.";
     if (edge_off) return MAG_UPDATE_RESTORE_RISK "Set Edge smoothing to On, then click Apply.";
@@ -327,6 +335,21 @@ static const char *const mag_controls_scope_labels[MAG_CONTROLS_SCOPES] = {"On f
 #define MAG_CONTROLS_SENSITIVITY "Mouse sensitivity"
 #define MAG_CONTROLS_SENSITIVITY_FORMAT "%.2f×"
 #define MAG_CONTROLS_INVERT_Y "Invert Y"
+#define MAG_CONTROLS_GUN_AIMING "Mounted gun aiming"
+#define MAG_CONTROLS_GUN_AIMING_MODES 2
+static const char *const mag_controls_gun_aiming_labels[MAG_CONTROLS_GUN_AIMING_MODES] = {"Direct", "Marker"};
+#define MAG_CONTROLS_GUN_AIMING_HINT \
+    "In Marker mode, a ring follows your mouse. The gun turns until it points at the ring. Controller aiming stays the same."
+#if defined(MAG_RETAIL_V212) && defined(MAG_GUN_MARKER_PROVIDER)
+#define MAG_CONTROLS_GUN_MARKER_SUPPORTED 1
+#else
+#define MAG_CONTROLS_GUN_MARKER_SUPPORTED 0
+#endif
+#ifdef MAG_RETAIL_V212
+#define MAG_CONTROLS_GUN_AIMING_UNAVAILABLE "Not available with this picture backend"
+#else
+#define MAG_CONTROLS_GUN_AIMING_UNAVAILABLE "Not available for retail v1.0"
+#endif
 #define MAG_CONTROLS_COLUMN_ACTION "Action"
 #define MAG_CONTROLS_COLUMN_PRIMARY "Primary"
 #define MAG_CONTROLS_COLUMN_SECONDARY "Secondary"

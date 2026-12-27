@@ -16,8 +16,10 @@ int main(int argc,char** argv) {
     const ActionId catalog[]={1,2};
     const std::string original=R"({"schema_version":1,"server_address":"example.test","render_scale":200})";
     write_player_preferences_file(old,original);
-    const auto defaults=mag_controls_load_profile(path,catalog);
+    bool has_key=true;
+    const auto defaults=mag_controls_load_profile(path,catalog,&has_key);
     check(defaults.mode==InputMode::Auto && defaults.bindings.empty(),"missing controls return defaults without changing old settings");
+    check(!defaults.mouse.gun_aim_marker && !has_key,"missing controls default to Direct");
     ControlsProfile profile; profile.controller_remap=true;profile.catalog_revision=7; profile.mode=InputMode::KBM; profile.mouse.ads_gain=.4; profile.mouse.scoped_gain=.2;
     profile.mouse.invert_y=true; profile.controller.response=ControllerResponse::Linear; profile.controller.inner_x=.15; profile.controller.outer_x=.1;
     profile.bindings={{{InputSource::Keyboard,26},1,1,BindingBehavior::Toggle},{{InputSource::Controller,0},2,1}};
@@ -26,13 +28,36 @@ int main(int argc,char** argv) {
     check(loaded.catalog_revision==7 && loaded.controller_remap && loaded.mode==profile.mode && loaded.mouse.ads_gain==.4 && loaded.mouse.invert_y && loaded.controller.inner_x==.15 &&
           loaded.bindings.size()==2 && loaded.bindings[0].behavior==BindingBehavior::Toggle && loaded.bindings[1].control.source==InputSource::Controller,"independent controller and KBM preferences round trip");
     check(read(old)==original,"controls save preserves existing settings bytes");
+    check(!loaded.mouse.gun_aim_marker && good.find("gun_aim_marker")==std::string::npos,"Direct must omit gun_aim_marker");
+    auto marker=loaded;
+    marker.mouse.gun_aim_marker=true;
+    check(mag_controls_save_profile(path,marker,catalog),"Marker saves");
+    auto marked=read(path);
+    const std::string key="\"gun_aim_marker\":true,";
+    const auto pos=marked.find(key);
+    const auto mouse=marked.find("\"mouse\":{");
+    check(mouse<pos && pos<marked.find('}',mouse),"Marker is a boolean in mouse");
+    check(marked.erase(pos,key.size())==good,"Marker adds only its own field");
+    auto reloaded=mag_controls_load_profile(path,catalog,&has_key);
+    check(reloaded.mouse.gun_aim_marker && has_key,"Marker survives reload");
+    reloaded.mouse.gun_aim_marker=false;
+    check(mag_controls_save_profile(path,reloaded,catalog) && read(path)==good,"Direct restores the original profile bytes");
+    write(path,std::string(good).insert(pos,"\"gun_aim_marker\":false,"));
+    has_key=false;
+    const auto direct=mag_controls_load_profile(path,catalog,&has_key);
+    check(!direct.mouse.gun_aim_marker && has_key && mag_controls_save_profile(path,direct,catalog) && read(path)==good,
+          "Explicit false reads as Direct and saves without the key");
+    (void)mag_controls_load_profile(path,catalog,&has_key);
+    check(!has_key,"Saving Direct removes the downgrade risk");
     auto schema2=good;auto revAt=schema2.find("\"catalog_revision\":7,");schema2.erase(revAt,std::string("\"catalog_revision\":7,").size());
     schema2.replace(schema2.find("\"schema_version\":3"),18,"\"schema_version\":2");write(path,schema2);
     auto old2=mag_controls_load_profile(path,catalog);check(old2.catalog_revision==0 && old2.controller_remap,"schema2 revision remains unspecified");
+    check(!old2.mouse.gun_aim_marker,"schema2 without the setting uses Direct");
     auto legacy=schema2;auto schemaAt=legacy.find("\"schema_version\":2");legacy.replace(schemaAt,18,"\"schema_version\":1");
     const auto schema1WithRemap=legacy;
     auto remapAt=legacy.find("\"controller_remap\":true,");check(remapAt!=std::string::npos,"schema2 field present");legacy.erase(remapAt,24);
-    write(path,legacy);check(!mag_controls_load_profile(path,catalog).controller_remap,"schema1 keeps original native controller ownership");write(path,good);
+    write(path,legacy);const auto old1=mag_controls_load_profile(path,catalog);
+    check(!old1.controller_remap && !old1.mouse.gun_aim_marker,"schema1 keeps native controller ownership and Direct");write(path,good);
     auto invalid=profile; invalid.bindings[0].action=99;
     check(!mag_controls_save_profile(path,invalid,catalog) && read(path)==good,"unknown action rejects before replacing previous profile");
     invalid=profile; invalid.mouse.radians_per_count=std::numeric_limits<double>::quiet_NaN();
@@ -56,10 +81,11 @@ int main(int argc,char** argv) {
     for(const auto& newer:std::vector<std::string>{
         changed("{",R"({"future":{"values":[1,false,null]},)"),
         changed("\"schema_version\":3",R"("schema_version":3,"future":42)"),
-        changed("\"mouse\":{",R"("mouse":{"gun_aim_marker":true,)"),
-        changed("\"invert_y\":true",R"("invert_y":true,"gun_aim_marker":false)"),
+        changed("\"mouse\":{",R"("mouse":{"future":true,)"),
+        changed("\"invert_y\":true",R"("invert_y":true,"future":false)"),
         changed("\"controller\":{",R"("controller":{"rumble":0.75,)"),
-        changed("\"response\":\"linear\"",R"("response":"linear","layout":"alternate")")
+        changed("\"response\":\"linear\"",R"("response":"linear","layout":"alternate")"),
+        changed("\"controller\":{",R"("controller":{"gun_aim_marker":true,)") // known in mouse only
     }) {
         write(path,newer);
         const auto compatible=mag_controls_load_profile(path,catalog);
@@ -67,6 +93,9 @@ int main(int argc,char** argv) {
         check(mag_controls_save_profile(path,compatible,catalog) && read(path)==good,
               "saving drops only the extra fields and retains every known preference");
     }
+    write(path,changed("\"mouse\":{",R"("mouse":{"gun_aim_marker":true,"future":true,)"));
+    const auto newerMarker=mag_controls_load_profile(path,catalog,&has_key);
+    check(newerMarker.mouse.gun_aim_marker && has_key,"a new field beside Marker does not hide it");
     for(auto older:{legacy,schema2}) {
         older.insert(1,R"("future":true,)");
         write(path,older);
@@ -101,6 +130,9 @@ int main(int argc,char** argv) {
         changed("\"mode\":\"kbm\"","\"mode\":\"kbm\",\"mode\":\"auto\""),
         changed("\"contexts\":1","\"contexts\":1.5"),
         changed("\"response\":\"linear\"","\"response\":\"quadratic\""),
+        changed("\"mouse\":{","\"mouse\":{\"gun_aim_marker\":1,"),
+        changed("\"mouse\":{","\"mouse\":{\"gun_aim_marker\":\"true\","),
+        changed("\"mouse\":{","\"mouse\":{\"gun_aim_marker\":true,\"gun_aim_marker\":false,"),
         std::string(262145,' '), "[[[[[[[[[[0]]]]]]]]]]"
     };
     for(const auto& data:malformed) {

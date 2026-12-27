@@ -184,6 +184,21 @@ Existing schema-version-1 preferences without `render_scale` load at 100% and pr
 
 **Shader and pipeline caches (Windows).** The Vulkan renderer keeps two caches on the player's computer so later sessions skip work the first one did: translated shaders in `%LOCALAPPDATA%\MAG\cache\shaders` (about 1.75 s less translation per map load in our measurement) and the GPU driver's compiled pipelines in `%LOCALAPPDATA%\MAG\cache\pipelines`, for drivers such as AMD's that keep no pipeline cache of their own. MAG creates the folders when missing; the pipeline file belongs to one GPU and driver, and the runtime ignores it after a driver update or on another GPU and builds a new one. The files are derived from the game's own shaders, so they stay on that computer and are never shipped; deleting the folders is safe, and the next session fills them again. `MAG_SHADER_CACHE=0` or `MAG_PIPELINE_CACHE=0` in the environment that starts MAG turns one off, and `PS3RECOMP_SPIRV_CACHE` or `PS3RECOMP_VK_PIPELINE_CACHE` set to another existing folder is used instead. The game log says what each did (`[mag] shader cache: …`, `[mag] pipeline cache: …`). The installer fills the shader cache right after a Windows build, so the first session already finds most shaders translated ([shader-warm.md](shader-warm.md)); `MAG_SHADER_CACHE=0` skips that too. Linux and macOS do not use them yet. See [ps3recomp-flags.md](ps3recomp-flags.md) for the measurements.
 
+## Mounted gun aiming
+
+In **Controls → Keyboard & Mouse**, look below **Mouse sensitivity** and **Invert Y**.
+**Direct** is the default and keeps the usual mouse controls. Choose **Marker** to see a
+ring that follows your mouse. The gun keeps turning until it points at the ring. A controller
+aims as before.
+
+Press **F10** and choose **Apply controls** to switch during a game. The change ends the
+current turn and takes effect at the next input update. The row is disabled on retail v1.0
+and on builds without a supported picture backend. Retail 2.12 supports Metal and Vulkan.
+
+MAG saves this choice in `controls.json` with your other mouse settings. Direct leaves out
+the key. For lab runs, [the engine override](ps3recomp-flags.md) takes priority over the
+saved choice, including changes made with F10.
+
 ## Voice
 
 MAG Settings → General → **Voice** holds in-match voice chat. It is **off by default**.
@@ -538,6 +553,10 @@ MAG Settings → General → **Updates** says whether a newer MAG is out. The de
   to **86° (game default)** as indicated, then click **Apply** before going back.
   In retail v1.0 these controls are disabled. If you copied settings from retail 2.12,
   remove any fields named in the warning from `settings.json` before going back.
+  On all three platforms, versions before 0.23 also reject the new mouse key in
+  `controls.json`. If warned, cancel, set **Mounted gun aiming** to **Direct** and
+  click **Apply controls**. If the row is disabled or the key was added by hand with
+  a value of `false`, remove `gun_aim_marker` from the `mouse` object in `controls.json`.
   Cancel any active download and wait for it to stop first. MAG closes and hands off to
   the same installer to perform the journaled swap.
   This action is unavailable during a game session.
@@ -582,7 +601,7 @@ Windows has the macOS panel, page for page: the same **General** and **Controls*
 - **General:** Connection (Game server, Player name, Account, and **Advanced connection settings** with the TCP and UDP ports), Graphics (Display mode, Output resolution, Rendering resolution, Anti-aliasing, Edge smoothing, Field of view), Voice (Voice chat, Voice volume) and Reports. **Apply** saves General and keeps the window open. Changing the display mode or the windowed output size previews it at once, on the game window (or, before the game, on a **MAG Display Preview** window), with **Keep changes** and **Revert** and a 15-second countdown back to the previous display. A size that does not fit the screen is refused with the macOS message.
 - **Rendering resolution** works as on macOS (the Vulkan renderer, "Applies on the next launch"). **Anti-aliasing** is shown, disabled, with the hint "FXAA is available on macOS (Metal) only": the Vulkan renderer has no FXAA pass yet. Its saved value is kept. A build without the Vulkan renderer (the parked D3D12 one) shows Rendering resolution disabled too, with the hint "Needs the Metal or Vulkan renderer", and the launch says it renders at 100%.
 - **Output resolution** is the game window's client size in physical pixels, as on macOS (1280 × 720 is 1280 × 720 pixels whatever the display scaling). The game window takes it when it opens (`MAG_PLAYER_OUTPUT_SIZE`, applied through the controls adapter's window seam, so a build with `MAG_GAME_CONTROLS=0` keeps the runtime's size). Borderless uses the desktop size (`PS3RECOMP_VK_FULLSCREEN`).
-- **Controls:** **Keyboard & Mouse** and **Controller**, the Input mode and Bindings (On foot, Menus) selectors, aim assist, Mouse sensitivity and **Invert Y**, then the Action / Primary / Secondary rows: click a binding and press the key, mouse button or controller button; **×** clears it. Escape, focus loss or 15 seconds cancel a capture, and keys or buttons held when it starts must be released first. A conflict asks **Replace existing binding?**, and **Reset Keyboard & Mouse** or **Reset Controller** asks first, as macOS's alerts do. **Apply controls** saves only the controls, and the running game takes them at once.
+- **Controls:** **Keyboard & Mouse** and **Controller**, the Input mode and Bindings (On foot, Menus) selectors, aim assist, Mouse sensitivity, **Invert Y** and **Mounted gun aiming**, then the Action / Primary / Secondary rows: click a binding and press the key, mouse button or controller button; **×** clears it. Escape, focus loss or 15 seconds cancel a capture, and keys or buttons held when it starts must be released first. A conflict asks **Replace existing binding?**, and **Reset Keyboard & Mouse** or **Reset Controller** asks first, as macOS's alerts do. **Apply controls** saves only the controls, and the running game takes them at once.
 - **Cancel** discards everything not applied.
 - **In game** (F10), the settings window stays open beside the game until it is closed, and the game keeps running. Gameplay input (keyboard, mouse and controllers) is held while the settings window is open and the game window does not have the focus, so keys, buttons and controller presses made in the settings window, a binding capture among them, never reach the game. As soon as the game window has the focus again (a click on it, or Alt+Tab), the game takes its input as usual, with the selected input mode, mouse lock and controller; when the settings window takes the focus back, input is held again. The game's pump checks this every frame, and the log says each change (`[mag settings] the game window has the focus; gameplay input is live while the settings window stays open`, and `[mag settings] gameplay input is held while the settings window is open and the game window does not have the focus`). Applied controls, the input mode among them, take effect at once either way; nothing needs the window closed or a relaunch.
 

@@ -48,11 +48,13 @@ and CI scripts are out of scope.
   configure (or in an existing cache) wins. Options the installer recipe passes are arguments:
   drop them from the recipe, or override them with the recipe's `cmake_args`.
 
-The engine-only switch `MAG_GUN_AIM_MARKER=1` opts into the
-[picture marker](picture-marker.md) when Metal or Vulkan registers its backend,
-and defaults to off. On retail 2.12 with game controls, it also enables mouse
-target steering for mounted weapons while the marker is available. Otherwise
-the usual seat controls apply. Retail v1.0 keeps its own gun steering.
+On retail 2.12 with game controls, **Mounted gun aiming** defaults to **Direct**.
+**Marker** enables the [picture marker](picture-marker.md) and mouse target steering
+on Metal and Vulkan. For lab runs, launch the engine with `MAG_GUN_AIM_MARKER=1`
+to force Marker or `MAG_GUN_AIM_MARKER=0` to force Direct. The override takes
+priority over the saved choice and later F10 changes. Leave the variable unset
+to follow the player setting. If the backend declines, the usual seat controls
+apply. Retail v1.0 keeps its own gun steering.
 The marker declines when `PS3RECOMP_RSX_NATIVE_OWNER=1` because native presentation
 requires the original surface handle.
 
@@ -429,12 +431,14 @@ The runtime's own description of these switches is in its `docs/GCM_SEMAPHORE_AC
 
 The MAG-owned game controls adapter (keyboard and mouse play with mouse aim,
 [native-controls.md](native-controls.md)) is built into the engine of installer player builds on
-every v1.0 host and on Windows/Linux for the explicit experimental 2.12 target: the installer
-passes `-DMAG_GAME_CONTROLS=ON -DMAG_INPUT_RUST=ON` with a pinned Rust
-toolchain. It sets no runtime switch. `MAG_GAME_CONTROLS=0` in the installer's environment builds
-without it; in the engine's environment it turns a built adapter off. Its evidence and what is not
-yet measured are recorded in native-controls.md, section 10. macOS 2.12 controls remain unavailable;
-the 2.12 recipe uses its own source-bound hook stage and coherent-read profile, and retains
+all three hosts for retail v1.0 and the explicit experimental 2.12 target. The installer
+passes `-DMAG_GAME_CONTROLS=ON -DMAG_INPUT_RUST=ON` with a pinned Rust toolchain.
+On macOS both recipes also pass these options to the launcher, which builds the Rust input
+library and controls catalog for setup and [records them in its receipt](native-controls.md#10-building).
+Gameplay hooks stay in the engine. The installer sets no runtime switch. `MAG_GAME_CONTROLS=0`
+in the installer's environment builds without the adapter. At run time it disables the adapter in
+the engine and hides the Controls page in the macOS launcher. macOS 2.12 controls still need
+live verification. The 2.12 recipe uses its own source-bound hook stage and coherent-read profile, and retains
 experimental/unverified receipts ([recipe](retail-v2.12-branch.md#experimental-installer-engine-recipe)).
 The installer's lab-only 2.12 render adapter option (`v212_render_adapter_lab`,
 [Lab build](render-frontend/retail-v2.12.md#lab-build)) passes `-DMAG_V212_RENDER_ADAPTER_LAB=ON` and the

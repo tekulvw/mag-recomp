@@ -1283,7 +1283,15 @@ and its feedback history. Repeated updates of the same gun in one poll spend no 
 The reader for retail 2.12 rejects motion-controller input and learns each axis's skill multiplier
 from moving samples, forgetting it when the gun changes. The optional picture marker uses this feedback on 2.12.
 
-**Retail 2.12 with the aim marker.** Set `MAG_GUN_AIM_MARKER=1` before launch. With game
+**Retail 2.12 with the aim marker.** Choose **Marker** under **Controls → Keyboard & Mouse →
+Mounted gun aiming**. **Direct** is the default. Apply controls in F10 to change modes at
+the next input update. Clear the published ring, pending mouse travel and steering on that
+boundary, even if the player stays at the same gun. A fresh turn starts from the gun's
+current direction. A controller keeps its usual aim. For lab runs, launch the engine with
+`MAG_GUN_AIM_MARKER=1` to force Marker or `0` to force Direct. This override wins over
+the saved choice and subsequent applications for that session.
+
+With game
 controls and a supported [picture backend](picture-marker.md), mouse motion sets a direction
 for the mounted weapon. The ring shows where the gun is going. When you stop moving the
 mouse, the gun keeps turning until it reaches the ring. Move the mouse back to bring the
@@ -1700,12 +1708,18 @@ cmake -S . -B build-engine -G Ninja -DMAG_IMAGE=mage_g \
 ```
 
 The stage combines with the render adapter's stages on one lift (list every `--stage`). CMake refuses
-a lift without the stage or prepared by different hook tools. The launcher image ignores the option.
+an engine lift without the stage or prepared by different hook tools.
 
 An installer recipe builds it when its local configuration names the toolchain:
 `"game_controls": {"cargo": "<path>", "rustc": "<path>"}` (the toolchain's own executables, not
-rustup proxies). The recipe then prepares `mage_g-controls` from the last spliced lift (`mage_g-ctr64`) and
-configures only the engine with the adapter.
+rustup proxies). The v1.0 recipe prepares `mage_g-controls` from the last spliced lift (`mage_g-ctr64`).
+Only the engine gets gameplay hooks.
+
+On macOS, both retail v1.0 and 2.12 recipes also pass `-DMAG_GAME_CONTROLS=ON -DMAG_INPUT_RUST=ON`
+to the launcher. Its build compiles a separate copy of the Rust input library and the controls
+catalog for the setup editor. The launcher receipt records `rust-input-*` entries for the library
+and its build inputs, plus `controls-catalog` and `controls-setup-build`. Setup saves the profile
+the engine loads at handoff. Windows and Linux run setup in the engine.
 
 **Player builds include it by default** on macOS, Windows and Linux. The installer downloads the
 Rust release of `rust-toolchain.toml` as the Rust project's official standalone `rustc`, `cargo`

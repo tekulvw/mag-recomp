@@ -25,8 +25,17 @@ static void descriptors() {
     }
 }
 static void defaults() {
-    auto profile = mag_game_controls_default_profile();
-    mag_game_controls_validate_profile(profile);
+    auto setup = mag_game_controls_settings("controls.json");
+    require(setup.path == "controls.json" && !setup.apply && setup.upgrade && setup.validate &&
+            setup.actions.size() == mag_game_controls_actions().size() &&
+            setup.retired.size() == mag_game_controls_retired_actions().size(), "setup needs the complete catalog");
+    auto profile = setup.defaults;
+    require(!profile.mouse.gun_aim_marker, "setup must default to Direct");
+    setup.validate(profile);
+    profile.mouse.gun_aim_marker = true;
+    setup.upgrade(profile);
+    setup.validate(profile);
+    require(profile.mouse.gun_aim_marker, "catalog upgrade dropped Marker");
     require(profile.catalog_revision == MagGameControlsCatalogRevision, "defaults are the current catalog");
     for (const auto& b : profile.bindings) require(mag_game_controls_action(b.action), "default binds a catalog action");
     // Every action has a keyboard or mouse default (the Controls page shows each one bound).
