@@ -39,7 +39,6 @@ class WorldHold {
     std::optional<Frame> measured, estimated;
     std::optional<Vec> recovery;
     bool acquired{};
-    double fov = 50;
 
     static std::optional<Vec> axis(MagGuestReads& r, uint32_t address) {
         const auto x = r.f32(address), y = r.f32(address + 4), z = r.f32(address + 8);
@@ -49,14 +48,29 @@ class WorldHold {
         return v;
     }
 
-    std::optional<Frame> read_mount(MagGuestReads& r) {
+    // At the poll the scene projection and the gun axes are both from the
+    // last camera update. Never pair a fresh angle with a stale aspect.
+    static bool read_projection(MagGuestReads& r, MagGunAimState& s) {
+        using namespace mag_guest;
+        if (r.u32(SceneCameraState) != 2u) return false;
+        const auto v = r.f32(SceneCameraTanHalfV), degrees = r.f32(SceneCameraDegrees);
+        const auto aspect = r.f32(SceneCameraAspect);
+        constexpr double aspect_tolerance = 0.001, degree_tolerance = 0.01;
+        if (!v || !degrees || !aspect || !(*v >= 0.01f && *v <= 2) ||
+            !(*aspect >= 16.0 / 9 - aspect_tolerance && *aspect <= 32.0 / 9 + aspect_tolerance) ||
+            !(std::abs(std::atan(*v) * 720 / Circle - *degrees) <= degree_tolerance)) return false;
+        s.tan_half_v = *v;
+        s.projection_aspect = *aspect;
+        s.tan_half_h = s.tan_half_v * s.projection_aspect;
+        return true;
+    }
+
+    std::optional<Frame> read_mount(MagGuestReads& r, MagGunAimState& s) {
         using namespace mag_guest;
         if (r.u32(GunCameraState) != 2u) return {};
         const auto camera = r.u32(GunCameraPointer);
         if (!camera || !mag_guest_pointer_like(*camera) || r.u32(*camera) != GunCameraVtable) return {};
-        const auto degrees = r.f32(GunCameraFov);
-        if (degrees && *degrees > 0 && *degrees < 180) fov = *degrees;
-        if (!previous) return {};
+        if (!read_projection(r, s) || !previous) return {};
 
         // The published axes belong to the *previous* gun reading. Reject
         // blended or shaken views, then take only roll from the camera.
@@ -117,7 +131,6 @@ class WorldHold {
         return true;
     }
 
-public:
     void gap(const MagGunAimState& s) {
         if (estimated && !recovery)
             recovery = estimated->apply(Frame::sight(-s.target_yaw, -s.target_pitch).forward);
@@ -126,11 +139,16 @@ public:
         estimated.reset();
     }
 
+public:
     void reanchor() { recovery.reset(); }
 
-    const char* update(MagGuestReads r, const MagGun& gun, MagGunAimState& s, double dt) {
-        const auto mount = read_mount(r);
-        s.tan_half_v = std::tan(fov * Circle / 720);
+    const char* update(MagGuestReads r, const std::optional<MagGun>& sample, MagGunAimState& s, double dt) {
+        const auto mount = read_mount(r, s);
+        if (!sample) {
+            gap(s);
+            return "bridge";
+        }
+        const auto& gun = *sample;
         s.gun_yaw = s.camera_yaw = -gun.yaw.relative;
         s.gun_pitch = s.camera_pitch = std::clamp(-gun.pitch.relative, -Circle / 4, Circle / 4);
         s.camera_roll = 0;

@@ -2,6 +2,23 @@
 // the picture API and the actual pushes through the seat's four control tuples.
 namespace markers {
 using namespace guns;
+constexpr double standard = 16.0 / 9, wide = 64.0 / 27, widest = 32.0 / 9;
+constexpr double half_degree = std::numbers::pi / 360;
+void projection(Memory& m, double v, double aspect) {
+    m.put32(SceneCameraState, 2);
+    m.putf(SceneCameraDegrees, std::atan(v) / half_degree);
+    m.putf(SceneCameraTanHalfV, v);
+    m.putf(SceneCameraAspect, aspect);
+}
+void mount_camera(GunnerSeat& g) {
+    mount_gun(g);
+    auto& m = g.h.m;
+    m.put32(GunCameraState, 2);
+    m.put32(GunCameraPointer, Object + 0x2000);
+    m.put32(Object + 0x2000, GunCameraVtable);
+    projection(m, std::tan(50 * half_degree), standard);
+}
+
 std::optional<MagPictureMarker> present() {
     MagPictureMarker m{};
     if (!provider || !provider(provider_user, &m)) return {};
@@ -13,11 +30,12 @@ MagPictureMarker picture() {
     return *m;
 }
 double yaw_at_centre(double fov = 50) {
-    return std::atan((picture().x * 2 - 1) * aspect * std::tan(fov * std::numbers::pi / 360));
+    const auto ring = picture();
+    return std::atan((ring.x * 2 - 1) * ring.aspect * std::tan(fov * half_degree));
 }
 void motion() {
     GunnerSeat g;
-    mount_gun(g);
+    mount_camera(g);
     auto& m = g.h.m;
     Axis yaw{0.3, 5, 0, 0}, pitch{0.4, 5, 0, 0};
     auto advance = [&] {
@@ -53,17 +71,19 @@ void motion() {
     for (int i = 0; i < 45; ++i) advance();
     require(std::abs(yaw.travel + .27) < .000101, "slow or reversed travel lost");
 
-    aspect = 4.0 / 3;
+    m.putf(SceneCameraAspect, wide);
+    g.poll(Tick);
     mag_controls_push_mouse(3000, 0);
-    require(std::abs(picture().x - (.95 - .022 / aspect)) < .00001, "late motion missed resized edge");
+    require(std::abs(picture().x - (.95 - .022 / wide)) < .00001, "late motion missed resized edge");
     g.poll(Tick);
     const float edge = picture().x;
-    require(std::abs(edge - (.95 - .022 / aspect)) < .00001 && !picture().style, "wrong picture margin");
+    require(std::abs(edge - (.95 - .022 / wide)) < .00001 && !picture().style, "wrong picture margin");
     mag_controls_push_mouse(-1, 0);
     require(picture().x < edge, "edge stored excess");
     g.poll(Tick);
     require(picture().x < edge - .0005 && picture().x > edge - .0013, "poll did not store edge reversal");
-    aspect = 16.0 / 9;
+    m.putf(SceneCameraAspect, widest);
+    g.poll(Tick);
     require(picture().x < .85, "poll stored offscreen travel on narrow picture");
     m.putf(Object + GunYaw.low, -.32);
     g.poll(Tick);
@@ -86,7 +106,7 @@ void motion() {
 
 void split() {
     GunnerSeat g;
-    mount_gun(g);
+    mount_camera(g);
     for (int n = 0; n <= 24; ++n) {
         mag_controls_push_mouse(n, 0);
         g.poll(Tick, true);
@@ -141,7 +161,7 @@ void split() {
 
 void marker_regressions() {
     GunnerSeat g;
-    mount_gun(g);
+    mount_camera(g);
     auto& m = g.h.m;
 
     // A full-circle gun can reach the ring across either end of the yaw scale.
@@ -214,7 +234,7 @@ void marker_regressions() {
 
 void lifetime() {
     GunnerSeat g;
-    mount_gun(g);
+    mount_camera(g);
     auto& m = g.h.m;
     const auto start = [&] {
         mag_controls_push_mouse(150, 0);
@@ -329,7 +349,7 @@ void lifetime() {
 
 void threads() {
     GunnerSeat g;
-    mount_gun(g);
+    mount_camera(g);
     g.poll(Tick);
     std::atomic<bool> done{}, bad{};
     std::atomic<unsigned> seen{};
@@ -404,9 +424,145 @@ struct Point {
     double yaw() const { return std::atan2(x, z); }
     double pitch() const { return std::atan2(-y, std::hypot(x, z)); }
 };
+
+void scene_projection() {
+    static_assert(SceneCameraState == 0x01785470 && SceneCameraDegrees == 0x01785734 &&
+                  SceneCameraTanHalfV == 0x01785740 && SceneCameraAspect == 0x01786104);
+    GunnerSeat g;
+    mount_camera(g);
+    auto& m = g.h.m;
+    constexpr Point forward{0, 0, 1};
+    // The synthetic camera applies the setting once, before publishing.
+    // Tilt the mount so a horizontal flick also changes world elevation.
+    const auto mount = [](Point p) { return p.turn(-.3, .17, .24); };
+    const auto mapped = [](double normal, double gun = 50) {
+        return std::tan(gun * half_degree) * std::tan(normal * half_degree) / std::tan(55 * half_degree);
+    };
+    auto run = [&](double normal, double aspect, bool changing = false) {
+        mag_controls_set_window_capture(true, false);
+        mag_controls_set_window_capture(true, true);
+        Axis yaw{.5, 5, 0, .23}, pitch{.35, 5, 0, .09};
+        const auto goal = mount(forward.turn(.23 - .48, .09 - .135));
+        auto scene = [&](int tick) {
+            const auto setting = changing && tick >= 6 ? 75 : normal;
+            const auto gun = changing && tick >= 17 && tick < 25 ? 36 : 50;
+            const auto ratio = changing && tick >= 12 ? widest : aspect;
+            return std::pair{mapped(setting, gun), ratio};
+        };
+        auto publish = [&](int tick) {
+            auto write = [&](Point p, uint32_t address) {
+                mount(p.turn(yaw.relative, pitch.relative)).write(m, address);
+            };
+            write({-1, 0, 0}, GunCameraRight);
+            write({0, 1, 0}, GunCameraUp);
+            write({0, 0, -1}, GunCameraBack);
+            const auto [v, ratio] = scene(tick);
+            projection(m, v, ratio);
+            // The degree field checks plausibility. It must never replace
+            // the tangent, even when their rounding differs slightly.
+            if (tick == 3) m.putf(SceneCameraDegrees, m.getf(SceneCameraDegrees) + .002f);
+        };
+        double peak = 0;
+        publish(-1);
+        for (int i = -1; i < 70; ++i) {
+            const auto sight = mount(forward.turn(yaw.relative, pitch.relative));
+            yaw.world = sight.yaw();
+            pitch.world = sight.pitch();
+            yaw.write(m, GunYaw);
+            pitch.write(m, GunPitch);
+            m.putf(Object + GunYaw.plain_speed, yaw.speed);
+            m.putf(Object + GunPitch.plain_speed, pitch.speed);
+            if (i == 0) mag_controls_push_mouse(480, -135);
+            const auto input = g.poll(Tick);
+            // The next camera is ready by presentation. The ring must still
+            // use the scene available at the poll.
+            publish(i + 1);
+            const auto [v, ratio] = scene(i);
+            if (i >= 0) {
+                const auto ring = picture();
+                require(ring.aspect == float(ratio), "ring received the wrong picture aspect");
+                const auto point = goal.local(-.3, .17, .24).local(yaw.relative, pitch.relative, 0);
+                const double x = .5 - .5 * point.x / (point.z * v * ratio);
+                const double y = .5 - .5 * point.y / (point.z * v);
+                const double pixels = 720 * std::hypot((x - ring.x) * ratio, y - ring.y);
+                peak = std::max(peak, pixels);
+                require(pixels < .001, "ring missed the projected world point");
+            }
+            yaw.advance(input.turret_left - input.turret_right, .02);
+            pitch.advance(input.turret_down - input.turret_up, .02);
+        }
+        const auto hit = mount(forward.turn(yaw.relative, pitch.relative));
+        const double miss = std::hypot(hit.yaw() - goal.yaw(), hit.pitch() - goal.pitch());
+        std::cout << "normal " << normal << " aspect " << aspect << " changes " << changing
+                  << " peak pixels " << peak << " final radians " << miss << "\n";
+        require(miss < .00015 && picture().style == 1, "gun missed the simulated point");
+    };
+    for (double normal : {55, 65, 75})
+        for (double aspect : {standard, wide, widest}) run(normal, aspect);
+    run(55, standard, true);
+
+    // The same flick can be visible at first, then far outside the zoomed
+    // picture. The rim is a display constraint until the mouse moves again.
+    mag_controls_set_window_capture(true, false);
+    mag_controls_set_window_capture(true, true);
+    install(m);
+    Axis yaw{1, 5, 0, 0};
+    mag_controls_push_mouse(900, 0);
+    for (int i = 0; i < 70; ++i) {
+        yaw.write(m, GunYaw);
+        m.putf(Object + GunYaw.plain_speed, yaw.speed);
+        projection(m, i < 5 ? mapped(75) : mapped(55, 25), i < 5 ? widest : standard);
+        const auto input = g.poll(Tick);
+        if (i == 5) require(std::abs(picture().x - (.95 - .022 / standard)) < 1e-6, "zoom lost the margin");
+        Point{-1, 0, 0}.turn(yaw.relative, 0).write(m, GunCameraRight);
+        Point{0, 1, 0}.write(m, GunCameraUp);
+        Point{0, 0, -1}.turn(yaw.relative, 0).write(m, GunCameraBack);
+        yaw.advance(input.turret_left - input.turret_right, .02);
+    }
+    require(std::abs(yaw.travel + .9) < .000101 && picture().style == 1, "zoom shortened the turn");
+}
+
+void invalid_projection() {
+    GunnerSeat g;
+    mount_camera(g);
+    auto& m = g.h.m;
+    m.put32(SceneCameraState, 1);
+    g.poll(Tick);
+    require(!present(), "invented a projection before the first camera");
+    Point{-1, 0, 0}.write(m, GunCameraRight);
+    Point{0, 1, 0}.write(m, GunCameraUp);
+    Point{0, 0, -1}.write(m, GunCameraBack);
+    const double v = std::tan(62 * half_degree);
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    auto check = [&](auto corrupt) {
+        mag_controls_set_window_capture(true, false);
+        mag_controls_set_window_capture(true, true);
+        projection(m, v, wide);
+        m.putf(Object + GunYaw.correction, 0);
+        mag_controls_push_mouse(200, 0);
+        g.poll(Tick);
+        g.poll(Tick);
+        projection(m, std::tan(71 * half_degree), widest);
+        corrupt();
+        m.putf(Object + GunYaw.correction, .012);
+        g.poll(Tick, true);
+        require(picture().aspect == float(wide) && std::abs(yaw_at_centre(62) - .188) < 1e-6,
+                "invalid scene mixed projections or ignored the gun correction");
+    };
+    check([&] { m.put32(SceneCameraState, 0); });
+    for (auto address : {SceneCameraAspect, SceneCameraDegrees, SceneCameraTanHalfV}) {
+        check([&] { m.bytes.erase(address); });
+        for (float bad : {nan, inf, -inf, 0.f, -1.f}) check([&] { m.putf(address, bad); });
+    }
+    for (double bad : {.009, 2.01}) check([&] { projection(m, bad, widest); });
+    for (float bad : {1.77f, 3.56f}) check([&] { m.putf(SceneCameraAspect, bad); });
+    check([&] { m.putf(SceneCameraDegrees, 70); });
+}
+
 void missing_picture() {
     GunnerSeat g;
-    mount_gun(g);
+    mount_camera(g);
     auto& m = g.h.m;
     for (int missing : {1, 5, 12, 13}) {
         mag_controls_set_window_capture(true, false);
@@ -415,7 +571,7 @@ void missing_picture() {
         mag_controls_push_mouse(500, 0);
         for (int i = 0; i < 65; ++i) {
             const bool gap = i >= 8 && i < 8 + missing;
-            aspect = gap ? 0 : 16.0 / 9;
+            storage_aspect = gap ? 0 : standard;
             yaw.write(m, GunYaw);
             m.putf(Object + GunYaw.plain_speed, yaw.speed);
             const auto r = g.poll(Tick);
@@ -437,27 +593,25 @@ void missing_picture() {
     install(m);
     mag_controls_set_window_capture(true, false);
     mag_controls_set_window_capture(true, true);
+    m.putf(SceneCameraAspect, widest);
     g.poll(Tick);
-    aspect = 4.0 / 3;
+    m.putf(SceneCameraAspect, standard);
     m.put32(GunInvertState, 0);
     g.poll(Tick);
+    require(picture().aspect == float(standard), "bridge missed the new projection");
     m.put32(GunInvertState, 2);
-    aspect = 0;
+    storage_aspect = 0;
     mag_controls_push_mouse(1000, 0);
     g.poll(Tick);
-    aspect = 16.0 / 9;
-    const double edge = std::atan((.9 * 4 / 3 - .044) * std::tan(25 * std::numbers::pi / 180));
+    storage_aspect = standard;
+    const double edge = std::atan((.9 * standard - .044) * std::tan(25 * std::numbers::pi / 180));
     require(std::abs(yaw_at_centre() - edge) < 1e-6, "lost the last usable picture aspect");
 }
 
 void shake() {
     GunnerSeat g;
-    mount_gun(g);
+    mount_camera(g);
     auto& m = g.h.m;
-    m.put32(GunCameraState, 2);
-    m.put32(GunCameraPointer, Object + 0x2000);
-    m.put32(Object + 0x2000, GunCameraVtable);
-    m.putf(GunCameraFov, 50);
     constexpr Point forward{0, 0, 1};
     constexpr double degree = std::numbers::pi / 180;
     const double v = std::tan(25 * degree);
@@ -489,7 +643,7 @@ void shake() {
             }
             const auto input = g.poll(Tick);
             const auto ring = picture();
-            const Point screen{(1 - 2 * ring.x) * aspect * v, (1 - 2 * ring.y) * v, 1};
+            const Point screen{(1 - 2 * ring.x) * standard * v, (1 - 2 * ring.y) * v, 1};
             const auto target = screen.turn(yaw.relative, pitch.relative);
             if (i >= recovery && i != adjust) {
                 const double error = std::hypot(target.yaw() - last_yaw, target.pitch() - last_pitch);
@@ -537,14 +691,11 @@ void shake() {
 
 void hold() {
     static_assert(GunCameraState == 0x01783F80 && GunCameraPointer == 0x01783FDC && GunCameraVtable == 0x015584B8);
-    static_assert(GunCameraFov == 0x01784028 && GunCameraRight == 0x01784050 &&
+    static_assert(GunCameraRight == 0x01784050 &&
                   GunCameraUp == 0x01784060 && GunCameraBack == 0x01784070);
     GunnerSeat g;
-    mount_gun(g);
+    mount_camera(g);
     auto& m = g.h.m;
-    m.put32(GunCameraState, 2);
-    m.put32(GunCameraPointer, Object + 0x2000);
-    m.put32(Object + 0x2000, GunCameraVtable);
     double worst = 0;
     constexpr Point forward{0, 0, 1};
     for (int axis = 0; axis < 4; ++axis) {
@@ -572,8 +723,8 @@ void hold() {
             m.putf(Object + GunYaw.plain_speed, yaw.speed);
             m.putf(Object + GunPitch.plain_speed, pitch.speed);
             const double fov = i < 10 ? 55 : 68;
-            aspect = i < 15 ? 16.0 / 9 : 4.0 / 3;
-            m.putf(GunCameraFov, fov);
+            const double aspect = i < 15 ? standard : wide;
+            projection(m, std::tan(fov * half_degree), aspect);
             const auto input = g.poll(Tick);
             const auto ring = picture();
             const double v = std::tan(fov * std::numbers::pi / 360);

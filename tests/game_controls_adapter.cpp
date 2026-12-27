@@ -4259,6 +4259,7 @@ int main(int argc, char** argv) {
         {"vehicle-driver", vehicle_driver}, {"seat-context", seat_context}, {"gunner-seat", gunner_seat},
         {"gunner-seat-trace", gunner_seat_trace},
 #ifdef MAG_GUN_MARKER_PROVIDER
+        {"marker-scene", markers::scene_projection}, {"marker-invalid", markers::invalid_projection},
         {"marker-shake", markers::shake}, {"marker-picture", markers::missing_picture},
         {"marker-regressions", markers::marker_regressions},
         {"marker-motion", markers::motion}, {"marker-hold", markers::hold},

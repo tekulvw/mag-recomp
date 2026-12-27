@@ -40,6 +40,11 @@ class GunMarker {
     std::mutex mutex;
     MagGunAimState published;
 
+    static bool usable_picture() {
+        const double storage = mag_picture_marker_aspect();
+        return storage > 0 && std::isfinite(storage);
+    }
+
     void publish(const MagGunAimState& aim) {
         std::lock_guard lock(mutex);
         published = aim;
@@ -63,17 +68,17 @@ public:
         }
         const auto total = mag::mag_controls_try_mouse_total();
         if (!total) return false;
-        // A resize can precede the next poll. The wrapper has already
-        // published the aspect of this flip, including any render scale.
-        const double aspect = mag_picture_marker_aspect();
-        aim.tan_half_h = aim.tan_half_v * aspect;
+        // Storage dimensions only tell us whether there is a usable flip.
+        // Late counts must see the same projection as the poll.
+        if (!usable_picture()) return false;
         const auto marker = mag_gun_aim_marker(aim, {total->total_dx, total->total_dy,
-            total->capture_generation, now}, Ring.radius, aspect);
+            total->capture_generation, now}, Ring.radius, aim.projection_aspect);
         if (!marker) return false;
         out = Ring;
         out.x = float(marker->x);
         out.y = float(marker->y);
         out.style = marker->aim.state;
+        out.aspect = float(aim.projection_aspect);
         return true;
     }
 
@@ -100,10 +105,8 @@ public:
         auto& a = turn.aim;
         // A missing flip hides the ring at present. Only an existing turn
         // may use the last good picture, for at most one publication lifetime.
-        const double aspect = mag_picture_marker_aspect();
-        if (aspect > 0 && std::isfinite(aspect)) {
+        if (usable_picture()) {
             turn.last_picture_ns = now;
-            a.projection_aspect = aspect;
         } else if (!turn.poll || now - turn.last_picture_ns > 250'000'000) {
             clear();
             return false;
@@ -128,14 +131,14 @@ public:
         a.time_ns = now;
         const bool moved = counts.total_dx != a.total_dx || counts.total_dy != a.total_dy;
         if (moved) turn.hold.reanchor();
-        const char* source = "bridge";
         bool corrected = false;
+        const double last_yaw = a.gun_yaw, last_pitch = a.gun_pitch;
+        const char* source = turn.hold.update(guest.reads(), gun, a, dt);
         if (gun) {
             turn.skills = skills;
             corrected = turn.direction.check(*gun, turn.push.y);
-            const double yaw_motion = std::remainder(gun->yaw.relative + a.gun_yaw - gun->yaw.correction, Circle);
-            const double pitch_motion = gun->pitch.relative + a.gun_pitch - gun->pitch.correction;
-            source = turn.hold.update(guest.reads(), *gun, a, dt);
+            const double yaw_motion = std::remainder(gun->yaw.relative + last_yaw - gun->yaw.correction, Circle);
+            const double pitch_motion = gun->pitch.relative + last_pitch - gun->pitch.correction;
             a.yaw_min = -gun->yaw.high;
             a.yaw_max = -gun->yaw.low;
             a.pitch_min = -gun->pitch.high;
@@ -146,11 +149,9 @@ public:
             if (pitch_stalled) a.target_pitch = a.gun_pitch;
             if (yaw_stalled || pitch_stalled) turn.hold.reanchor();
         } else {
-            turn.hold.gap(a);
             turn.direction.contradicted = false;
             turn.yaw = turn.pitch = {};
         }
-        a.tan_half_h = a.tan_half_v * a.projection_aspect;
         const auto marker = mag_gun_aim_marker(a, {counts.total_dx, counts.total_dy, counts.capture_generation, now},
                                                Ring.radius, a.projection_aspect);
         if (!marker) {

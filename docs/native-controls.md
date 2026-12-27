@@ -1309,8 +1309,19 @@ arrived, it stays where it arrived.
   recovery, ease an unfinished turn back towards its world direction by at most
   0.08 rad/s and 0.0015 rad per update. New mouse motion, arrival or clipping cancels
   the remaining correction so an older target cannot pull the ring back.
-- Project with the live vertical field of view and picture aspect. Leave five percent of
-  the picture clear beyond the ring. Discard motion beyond the picture or gun limits so a
+- Read the scene projection at the same poll as the gun camera axes. They describe the
+  preceding picture. On 2.12 require scene state 2 at `0x01785470`. Read the tangent of
+  half the vertical angle at `0x01785740` and the effective picture aspect at `0x01786104`.
+  The tangent already accounts for the field of view setting, zoom and camera blending.
+  Multiply it by the aspect for the horizontal tangent. Accept a finite vertical tangent
+  from 0.01 to 2 whose implied angle agrees with the degrees at `0x01785734` within
+  0.01°. Accept aspects from 16:9 to 32:9 with 0.001 tolerance. On failure keep the last
+  complete projection and use the gun correction as for a failed camera reading. Until
+  the first valid projection, leave the marker hidden and use normal seat controls.
+- Leave five percent of the picture clear beyond the ring. A change of zoom, field of
+  view or aspect moves the ring with the scene. If the point goes outside that margin,
+  show the ring at the edge while the gun continues towards the point. New mouse motion
+  starts from the visible ring. Discard motion beyond the picture or gun limits so a
   reversal works immediately. Steer each axis from the resulting relative angle error with
   the same speed and acceleration model as v1.0, without a deadline. Check the sign of
   vertical feedback. A clear push that produces no turn for a second away from a stop
@@ -1318,7 +1329,7 @@ arrived, it stays where it arrived.
 - Bridge one missed measurement only for a verified, unchanged gun. A change of gun,
   vehicle, player or movement state, a missing seat update, losing capture or focus,
   a menu or controller takeover ends the turn. A missing picture hides the ring.
-  Continue an existing turn with the last usable aspect for up to 250 ms. A longer
+  Continue an existing turn with the latest valid projection for up to 250 ms. A longer
   gap ends the turn. If the backend is unavailable, use the normal 2.12 rule below
   immediately. The opt-in controls trace includes one marker record per
   active poll with target and gun angles (right and up positive), picture position,
@@ -1799,6 +1810,9 @@ contradict the inversion flag and vary the number of handler updates per poll. B
 exercise the checked reader and pure steering. The 2.12 adapter also checks lifted pushes at
 0.1 s intervals. The marker scenarios simulate a delayed camera on a moving mount, read
 back the direction under the ring and exercise both sides of the sample boundary.
+They check a world point and the final gun direction for a 50° gun view with normal
+settings of 55°, 65° and 75° at 16:9, 64:27 and 32:9. Other cases change the projection
+during a turn, zoom past the margin and corrupt individual camera fields.
 They run with the Rust engine and again with the C++ engine, where a test stand-in
 passes analog values through the Rust-only recognition interface. A deterministic
 stream checks the default and backend-unavailable cases against the same 240 updates
