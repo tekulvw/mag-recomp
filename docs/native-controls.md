@@ -670,6 +670,10 @@ Caller return addresses on 2.12: basic yaw `0x00575684`, sprint yaw `0x0059CD44`
   keyboard ownership and desktop capture.
 - The preferences path is `MAG_GAME_CONTROLS_PATH`, else `controls.json` next to
   `MAG_PLAYER_SETTINGS_PATH`, else none (defaults only, nothing saved).
+- If an existing profile cannot be read, upgraded or validated, `start` logs one warning and uses
+  the game defaults for this session. The startup mode override still applies. The file stays
+  untouched and Settings still reports the error. See [Controls settings](player-controls-settings.md)
+  for the rules on fields added by newer builds.
 
 **Thread ownership.** The first thread that delivers `OuterEnter` after start owns the adapter for
 the session; events from every other thread are ignored entirely.
