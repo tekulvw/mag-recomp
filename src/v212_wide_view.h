@@ -5,14 +5,14 @@
 // Only the reviewed consumer entries construct this guard. A null entry
 // callback leaves the bound camera and even its pointer unread.
 struct MagWideScope {
-    static uint32_t (*enter)(uint32_t& saved);
+    static bool (*enter)(uint32_t function, uint32_t& saved);
     uint32_t saved;
-    const uint32_t address = enter ? enter(saved) : 0;
-    MagWideScope() = default;
+    const bool changed;
+    explicit MagWideScope(uint32_t function) : changed(enter && enter(function, saved)) {}
     MagWideScope(const MagWideScope&) = delete;
-    ~MagWideScope() { if (address) restore(address, saved); }
+    ~MagWideScope() { if (changed) restore(saved); }
 private:
-    static void restore(uint32_t address, uint32_t saved);
+    static void restore(uint32_t saved);
 };
 
 namespace mag {

@@ -3,6 +3,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -30,8 +31,11 @@ class WideLift(unittest.TestCase):
     def test_provenance(self):
         source = consumers()
         hooked = wide.instrument_source(source, fov.ELF)
-        self.assertEqual(hooked.count(wide.SCOPE), 4)
-        self.assertEqual(hooked.replace(wide.SCOPE, '').replace(wide.INCLUDE, ''), source)
+        restored = hooked.replace(wide.INCLUDE, '')
+        for name in wide.FUNCTIONS:
+            self.assertEqual(hooked.count(wide.scope(name)), 1)
+            restored = wide.strip_body(restored, name)
+        self.assertEqual(restored, source)
         record = {wide.KEY: wide.review_record(fov.ELF, fov.LIFTER), 'sdk_revision': fov.LIFTER}
         with self.assertRaises(ValueError):
             validate_v212_lift_extensions(record, fov.ELF)
@@ -43,11 +47,46 @@ class WideLift(unittest.TestCase):
             wide.validate_lift(tmp, record, fov.ELF)
             with self.assertRaises(ValueError):
                 wide.validate_lift(tmp, {}, fov.ELF)
-            for bad in (source, hooked * 2, hooked.replace(wide.SCOPE, '', 1),
+            for bad in (source, hooked * 2, hooked.replace(wide.scope('00474954'), ''),
                         hooked.replace('00474954', '00474958'), hooked.replace('mag_wide_scope', 'other')):
                 path.write_text(bad)
                 with self.assertRaises(ValueError):
                     wide.validate_lift(tmp, record, fov.ELF)
+
+    def test_finished_lift_checks_scopes_and_tail_exits(self):
+        # A trampoline in the caller is safe. Only an exit from a guarded body
+        # would restore the aspect before the continuation runs.
+        caller = common.signature('00474940') + '\n    g_trampoline_fn = func_00474954;\n}\n'
+        source = caller + consumers().replace('consumer_body(ctx);',
+                                               'if (g_trampoline_fn == nullptr) consumer_body(ctx);')
+        hooked = wide.instrument_source(source, fov.ELF)
+        record = dict(status='complete', exit_code=0, audit_exit=0, target='retail-v2.12',
+                      elf_sha256=fov.ELF, lifter_role='lifter-ppu-v212', sdk_revision=fov.LIFTER)
+        for stage in (fov, wide):
+            record[stage.KEY] = stage.review_record(fov.ELF, fov.LIFTER)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / 'ppu_recomp_000.cpp'
+
+            def validate(text):
+                # Rehash even the broken inputs so only the scope check can reject them.
+                text += fov.instrument_source(synthetic_calls(), fov.ELF)
+                path.write_bytes(text.encode())
+                record['outputs'] = {path.name: common.sha256_text(text)}
+                (root / 'provenance.json').write_text(json.dumps(record))
+                validate_lift(root, fov.ELF, 'retail-v2.12')
+
+            validate(hooked)
+            with self.assertRaisesRegex(ValueError, 'Misplaced wide view scope'):
+                validate(hooked.replace(wide.scope('00465A04'), ''))
+            for name in wide.FUNCTIONS:
+                with self.subTest(function=name):
+                    entry = common.signature(name)
+                    tail = '\n    if (ctx) { g_trampoline_fn\t=func_00000000; return; }'
+                    with self.assertRaisesRegex(ValueError, 'trampoline exit in ' + name):
+                        wide.instrument_source(source.replace(entry, entry + tail), fov.ELF)
+                    with self.assertRaisesRegex(ValueError, 'trampoline exit in ' + name):
+                        validate(hooked.replace(wide.scope(name), wide.scope(name) + tail))
 
     def test_controls_share_the_assist_pin(self):
         files, pins, deps = synthetic_lift(controls)
@@ -62,8 +101,9 @@ class WideLift(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / 'ppu_recomp_001.cpp').write_text(both)
             wide.validate_lift(tmp, {controls.KEY: {}, wide.KEY: {}}, fov.ELF)
+        scope = wide.scope('00474954')
         with self.assertRaisesRegex(ValueError, 'does not match its pin'):
-            prepare(base.replace(wide.SCOPE, wide.SCOPE + 'changed();\n', 1))
+            prepare(base.replace(scope, scope + 'changed();\n', 1))
 
     def test_control_preparation_preserves_scope_and_original_pin(self):
         files, pins, _ = synthetic_lift(controls)
@@ -106,7 +146,8 @@ class WideRuntime(unittest.TestCase):
             flags = ['-DMAG_WIDE_VULKAN=1'] if host == 'vulkan' else []
             subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++17', '-Wall', '-Wextra', '-Werror',
                             '-DMAG_RETAIL_V212=1', '-DMAG_V212_FOV_SITE=1', '-DMAG_V212_WIDE_VIEW=1',
-                            *flags, '-I' + str(root), '-I' + str(ROOT / 'src'), str(source),
+                            *flags, *([] if os.name == 'nt' else ['-pthread']),
+                            '-I' + str(root), '-I' + str(ROOT / 'src'), str(source),
                             str(ROOT / 'src/v212_field_of_view.cpp'), str(ROOT / 'src/v212_wide_view.cpp'),
                             '-o', str(binary)], check=True, timeout=60)
             cls.binaries.append(binary)
@@ -131,10 +172,62 @@ class WideRuntime(unittest.TestCase):
             changes = ['64:27'] if mode == '1' else ['32:9', '64:27']
             for setting in ('55', '65'):
                 self.run_camera(mode, setting, ['enabled up to ' + cap + ' when a window attaches'] +
-                                ['aspect ' + pair for pair in changes + ['3001:1440', '16:9']])
+                                ['aspect ' + pair for pair in changes] +
+                                ['off projection thread, first 00C6FE48, counts '
+                                 '00474954=2 00462E54=3 00465A04=4 00C6FE48=1',
+                                 'aspect 3001:1440', 'aspect 16:9'])
 
 
 class HostWiring(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('cmake') and shutil.which('ninja'), 'cmake and ninja required')
+    def test_cmake_renames_only_the_selected_sdk_keyboard(self):
+        # Configure the real block with an SDK subdirectory. The rename must
+        # land in that directory's source properties, outside the wrapper.
+        cmake = (ROOT / 'CMakeLists.txt').read_text()
+        start = cmake.index('    set(_mag_wide_host "")')
+        block = cmake[start:cmake.index('    string(JSON _mag_anim_hooks', start)]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sdk = root / 'sdk'
+            (sdk / 'libs/misc').mkdir(parents=True)
+            (sdk / 'CMakeLists.txt').touch()
+            for host in ('win32', 'sdl'):
+                (sdk / f'libs/misc/osk_{host}.c').touch()
+            (root / 'src').mkdir()
+            for name in ('main.cpp', 'v212_wide_view.cpp', 'v212_wide_window.cpp'):
+                (root / 'src' / name).touch()
+            (root / 'CMakeLists.txt').write_text('''
+cmake_minimum_required(VERSION 3.20)
+project(wide CXX)
+set(PS3RECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/sdk")
+add_subdirectory(sdk)
+add_library(wide OBJECT src/main.cpp)
+set(APPLE OFF)
+set(WIN32 "${TEST_WINDOWS}")
+set(CMAKE_SYSTEM_NAME Linux)
+set(PS3RECOMP_RSX_VULKAN ON)
+set(PS3RECOMP_NATIVE_OSK_WINDOWS ON)
+set(PS3RECOMP_NATIVE_OSK_SDL ON)
+set(_mag_lift_record [[{"v212_wide_hooks":{}}]])
+''' + block + '''
+foreach(host win32 sdl)
+    get_source_file_property(rename "sdk/libs/misc/osk_${host}.c" DIRECTORY sdk COMPILE_DEFINITIONS)
+    file(WRITE "${CMAKE_BINARY_DIR}/${host}.txt" "${rename}")
+endforeach()
+''')
+            build = root / 'build'
+            for selected in ('win32', 'sdl', None):
+                with self.subTest(selected=selected):
+                    result = subprocess.run(['cmake', '-S', root, '-B', build, '-G', 'Ninja',
+                                             '-DTEST_WINDOWS=' + str(selected == 'win32'),
+                                             '-D_mag_fov_missing=' + str(selected is None)],
+                                            capture_output=True, text=True, timeout=60)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    for host in ('win32', 'sdl'):
+                        expected = f'osk_native_{host}_set_window=mag_sdk_set_game_window'
+                        self.assertEqual((build / f'{host}.txt').read_text(),
+                                         expected if host == selected else 'NOTFOUND')
+
     def build(self, root, source):
         binary = root / ('fixture.exe' if os.name == 'nt' else 'fixture')
         fixture = root / 'fixture.cpp'
@@ -214,6 +307,31 @@ int main() {
                 (root / name).touch()
             for prefix in ('', '#define TEST_WIN32\n'):
                 subprocess.run([self.build(root, prefix + source)], check=True, timeout=10)
+
+    def test_metal_rollback_preserves_the_new_fit_only_when_enabled(self):
+        mac = (ROOT / 'src/player_settings_macos.m').read_text()
+        start = mac.index('    [self resizeLayer];', mac.index('- (void)restoreDisplay {'))
+        rollback = mac[start:mac.index('\n}', start)]
+        source = '''
+#define MAG_V212_WIDE_VIEW 1
+struct { int drawableSize; operator bool() const { return true; } } _metal;
+constexpr int _oldDrawable = 2560;
+bool enabled;
+bool mag_wide_enabled() { return enabled; }
+void restore() {
+''' + rollback.replace('[self resizeLayer]', '_metal.drawableSize = 3413') + '''
+}
+int main() {
+    restore();
+    if (_metal.drawableSize != _oldDrawable) return 1;
+    enabled = true;
+    restore();
+    if (_metal.drawableSize != 3413) return 2;
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run([self.build(Path(tmp), source)], timeout=10)
+            self.assertEqual(result.returncode, 0, 'rollback must keep the refitted drawable only in wide mode')
 
     def test_metal_fit_uses_parent_pixels_and_accepted_ratio(self):
         # Exercise resizeLayer's arithmetic with plain values. No AppKit or UI.
