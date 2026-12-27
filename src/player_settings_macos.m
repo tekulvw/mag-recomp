@@ -549,7 +549,7 @@ static NSStackView *row(NSString *title,NSString *hint,NSView *control) {
     NSAlert *alert=[NSAlert new];
     alert.messageText=[[@MAG_UPDATE_RESTORE stringByAppendingString:version] stringByAppendingString:@"?"];
     alert.informativeText=[NSString stringWithUTF8String:
-        mag_settings_restore_warning([_settings[@"edge_smoothing"] isEqual:@"off"],
+        mag_settings_restore_warning(version.UTF8String,[_settings[@"edge_smoothing"] isEqual:@"off"],
                                      [_settings[@"vertical_fov_degrees"] intValue])];
     [alert addButtonWithTitle:@"Cancel"];[alert addButtonWithTitle:@MAG_UPDATE_RESTORE_CONFIRM];
     return [alert runModal]==NSAlertSecondButtonReturn;

@@ -1465,9 +1465,7 @@ void command(int id, int code) {
     case IdRestorePrevious: {
         if (!s->options.setup || s->pending || !s->restore || !s->restore->offer().available || s->download.current().active) return;
         const std::string title = std::string(MAG_UPDATE_RESTORE) + s->restore->offer().version + "?";
-        const char* warning = mag_settings_restore_warning(s->form->saved.edge_smoothing == "off",
-                                                          s->form->saved.vertical_fov_degrees);
-        if (!ask(title, warning, MAG_UPDATE_RESTORE_CONFIRM)) return;
+        if (!ask(title, MAG_UPDATE_RESTORE_WARNING, MAG_UPDATE_RESTORE_CONFIRM)) return;
         std::string error;
         if (s->restore->confirm(s->download, error)) {
             s->result = SettingsWindowResult::UpdateRequested;

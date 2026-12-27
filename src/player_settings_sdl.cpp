@@ -928,7 +928,7 @@ void SettingsPanel::activate(const Item& item, uint64_t now_ms, int x) {
         else if (n == "button:restore_previous") {
             if (options_.setup && restore_ && restore_->offer().available && !download_.current().active)
                 ask(Question::Restore, std::string(MAG_UPDATE_RESTORE) + restore_->offer().version + "?",
-                    mag_settings_restore_warning(form_.saved.edge_smoothing == "off", form_.saved.vertical_fov_degrees),
+                    MAG_UPDATE_RESTORE_WARNING,
                     MAG_UPDATE_RESTORE_CONFIRM);
         }
         else if (n == "button:update_skip") { download_.cancel(); if (updates_) updates_->skip_version(update_view_.offer_tag); refresh_updates(); }

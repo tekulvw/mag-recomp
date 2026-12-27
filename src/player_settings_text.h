@@ -176,11 +176,14 @@
 #define MAG_UPDATE_RESTORE_CONFIRM "Go back"
 #define MAG_UPDATE_RESTORE_HINT "Returns to the kept previous app after closing this window."
 #define MAG_UPDATE_RESTORE_WARNING "Your settings stay as they are. The older version may ignore or reset newer options it does not know."
-/* Go back leaves the saved file untouched. Some older releases reject unknown keys. */
+/* Go back leaves the saved file untouched. On macOS, releases before 0.23 refuse a file with a key
+ * they do not know; Windows and Linux always ignored such keys. */
 #define MAG_UPDATE_RESTORE_RISK "The older version may not read your settings. Click Cancel. "
-static inline const char *mag_settings_restore_warning(int edge_off, int vertical_fov) {
-    const int wider = vertical_fov > MAG_FOV_DEFAULT;  /* zero for a missing key on macOS */
-    if (!edge_off && !wider) return MAG_UPDATE_RESTORE_WARNING;
+static inline const char *mag_settings_restore_warning(const char *version, int edge_off, int vertical_fov) {
+    const int wider = vertical_fov > MAG_FOV_DEFAULT;  /* zero for a missing key */
+    int major, minor;
+    const int reads_new_keys = sscanf(version, "%d.%d", &major, &minor) == 2 && (major > 0 || minor >= 23);
+    if (reads_new_keys || (!edge_off && !wider)) return MAG_UPDATE_RESTORE_WARNING;
 #if MAG_EDGE_SMOOTHING_SUPPORTED && MAG_FOV_SUPPORTED
     if (edge_off && wider) return MAG_UPDATE_RESTORE_RISK "Set Edge smoothing to On and Field of view to 86°, then click Apply.";
     if (edge_off) return MAG_UPDATE_RESTORE_RISK "Set Edge smoothing to On, then click Apply.";

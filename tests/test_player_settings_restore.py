@@ -18,10 +18,13 @@ class RestoreWarningTests(unittest.TestCase):
 #include "player_settings_text.h"
 int main() {
     for (int off = 0; off <= 1; ++off) {
-        puts(mag_settings_restore_warning(off, 0));
+        puts(mag_settings_restore_warning("0.22.1", off, 0));
         for (int degrees = 55; degrees <= 75; ++degrees)
-            puts(mag_settings_restore_warning(off, degrees));
+            puts(mag_settings_restore_warning("0.22.1", off, degrees));
     }
+    // These versions read the new keys, so nothing has to be reset.
+    for (const char *version : {"0.23.0", "0.100.2", "1.0.0"})
+        puts(mag_settings_restore_warning(version, 1, 75));
 }
 """
         with tempfile.TemporaryDirectory() as tmp:
@@ -33,6 +36,8 @@ int main() {
                 lines = subprocess.check_output([str(binary)], encoding='utf-8', timeout=10).splitlines()
                 # A missing key is zero on macOS and 55 in the portable store.
                 cases = [(off, angle) for off in (False, True) for angle in [0, *range(55, 76)]]
+                lines, newer = lines[:-3], lines[-3:]
+                self.assertEqual(newer, [lines[0]] * 3)
                 self.assertEqual(len(lines), len(cases))
                 for (off, angle), line in zip(cases, lines):
                     wider = angle > 55
@@ -50,10 +55,11 @@ int main() {
 
     def test_each_confirmation_reads_the_saved_values(self):
         # Check the wiring without opening any of the native dialogs.
-        for host, saved in [('win32.cpp', 's->form->saved'), ('sdl.cpp', 'form_.saved')]:
+        # Windows and Linux releases always ignored unknown keys, so they need no reset.
+        for host in ('win32.cpp', 'sdl.cpp'):
             source = (SRC / ('player_settings_' + host)).read_text()
-            self.assertIn(f'mag_settings_restore_warning({saved}.edge_smoothing == "off", {saved}.vertical_fov_degrees)',
-                          ' '.join(source.split()))
+            self.assertIn('MAG_UPDATE_RESTORE_WARNING, MAG_UPDATE_RESTORE_CONFIRM', ' '.join(source.split()))
+            self.assertNotIn('mag_settings_restore_warning', source)
         mac = (SRC / 'player_settings_macos.m').read_text()
-        self.assertIn('mag_settings_restore_warning([_settings[@"edge_smoothing"] isEqual:@"off"], '
+        self.assertIn('mag_settings_restore_warning(version.UTF8String,[_settings[@"edge_smoothing"] isEqual:@"off"], '
                       '[_settings[@"vertical_fov_degrees"] intValue])', ' '.join(mac.split()))

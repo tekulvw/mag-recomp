@@ -533,8 +533,8 @@ MAG Settings → General → **Updates** says whether a newer MAG is out. The de
   setup window; a completed update normally restarts MAG. The message is shown once.
 - **Go back:** before play, Updates offers **Go back to the previous version** when the kept
   previous app and the independently verified cached installer are available. It asks for
-  confirmation and names the version. Older macOS versions can block Play if they find
-  unfamiliar settings. If prompted, cancel, set **Edge smoothing** to **On** or **Field of view**
+  confirmation and names the version. On macOS, versions before 0.23 block Play if they
+  find unfamiliar settings. MAG warns about that there. If it does, cancel, set **Edge smoothing** to **On** or **Field of view**
   to **86° (game default)** as indicated, then click **Apply** before going back.
   In retail v1.0 these controls are disabled. If you copied settings from retail 2.12,
   remove any fields named in the warning from `settings.json` before going back.
