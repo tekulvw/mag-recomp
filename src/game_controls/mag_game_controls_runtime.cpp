@@ -192,26 +192,39 @@ bool hook_owned(MagControlsHook event, ppu_context* ctx) noexcept {
 void prepare(const char*) {
     if (enabled()) register_settings(preferences_path(), 0);
 }
+mag::ControlsProfile startup_profile(const std::filesystem::path& path) {
+    auto defaults = mag_game_controls_default_profile();
+    if (path.empty()) return defaults;
+    std::vector<mag::ActionId> catalog;
+    for (const auto& binding : defaults.bindings) catalog.push_back(binding.action);
+    // A profile saved by an older catalog may bind retired actions; the upgrade below removes them.
+    for (const auto action : mag_game_controls_retired_actions()) catalog.push_back(action);
+    std::sort(catalog.begin(), catalog.end());
+    catalog.erase(std::unique(catalog.begin(), catalog.end()), catalog.end());
+    try {
+        if (std::filesystem::exists(std::filesystem::symlink_status(path))) {
+            auto saved = mag::mag_controls_load_profile(path, catalog);
+            mag_game_controls_upgrade_profile(saved);
+            mag_game_controls_validate_profile(saved);
+            return saved;
+        }
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "[game-controls] Could not load controls.json, using default controls for this session (%s)\n",
+                     error.what());
+        return defaults;
+    }
+    if (!mag::mag_controls_save_profile(path, defaults, catalog))
+        throw std::runtime_error("cannot create the controls preferences file");
+    return defaults;
+}
 void start(const char*) {
     if (!enabled()) {
         std::fprintf(stderr, "[game-controls] off (MAG_GAME_CONTROLS=0)\n");
         return;
     }
     if (adapter) throw std::runtime_error("game controls already active");
-    auto profile = mag_game_controls_default_profile();
     const auto path = preferences_path();
-    if (!path.empty()) {
-        std::vector<mag::ActionId> catalog;
-        for (const auto& binding : profile.bindings) catalog.push_back(binding.action);
-        // A profile saved by an older catalog may bind retired actions; the upgrade below removes them.
-        for (const auto action : mag_game_controls_retired_actions()) catalog.push_back(action);
-        std::sort(catalog.begin(), catalog.end());
-        catalog.erase(std::unique(catalog.begin(), catalog.end()), catalog.end());
-        if (std::filesystem::exists(path)) profile = mag::mag_controls_load_profile(path, catalog);
-        else if (!mag::mag_controls_save_profile(path, profile, catalog))
-            throw std::runtime_error("cannot create the controls preferences file");
-    }
-    mag_game_controls_upgrade_profile(profile);
+    auto profile = startup_profile(path);
     if (auto mode = startup_mode()) profile.mode = *mode;
     owner_thread.store(UINT64_MAX, std::memory_order_release);
     last_status.clear();

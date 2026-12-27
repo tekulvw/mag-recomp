@@ -30,6 +30,7 @@ int main(int argc,char** argv) {
     schema2.replace(schema2.find("\"schema_version\":3"),18,"\"schema_version\":2");write(path,schema2);
     auto old2=mag_controls_load_profile(path,catalog);check(old2.catalog_revision==0 && old2.controller_remap,"schema2 revision remains unspecified");
     auto legacy=schema2;auto schemaAt=legacy.find("\"schema_version\":2");legacy.replace(schemaAt,18,"\"schema_version\":1");
+    const auto schema1WithRemap=legacy;
     auto remapAt=legacy.find("\"controller_remap\":true,");check(remapAt!=std::string::npos,"schema2 field present");legacy.erase(remapAt,24);
     write(path,legacy);check(!mag_controls_load_profile(path,catalog).controller_remap,"schema1 keeps original native controller ownership");write(path,good);
     auto invalid=profile; invalid.bindings[0].action=99;
@@ -51,7 +52,44 @@ int main(int argc,char** argv) {
         auto data=good; const auto found=data.find(before); check(found!=std::string::npos,"test payload key exists");
         data.replace(found,before.size(),after); return data;
     };
+    // New fields can precede or follow known ones. Only an explicit save discards them.
+    for(const auto& newer:std::vector<std::string>{
+        changed("{",R"({"future":{"values":[1,false,null]},)"),
+        changed("\"schema_version\":3",R"("schema_version":3,"future":42)"),
+        changed("\"mouse\":{",R"("mouse":{"gun_aim_marker":true,)"),
+        changed("\"invert_y\":true",R"("invert_y":true,"gun_aim_marker":false)"),
+        changed("\"controller\":{",R"("controller":{"rumble":0.75,)"),
+        changed("\"response\":\"linear\"",R"("response":"linear","layout":"alternate")")
+    }) {
+        write(path,newer);
+        const auto compatible=mag_controls_load_profile(path,catalog);
+        check(read(path)==newer,"loading a newer profile preserves the original bytes");
+        check(mag_controls_save_profile(path,compatible,catalog) && read(path)==good,
+              "saving drops only the extra fields and retains every known preference");
+    }
+    for(auto older:{legacy,schema2}) {
+        older.insert(1,R"("future":true,)");
+        write(path,older);
+        const auto compatible=mag_controls_load_profile(path,catalog);
+        check(compatible.catalog_revision==0 && compatible.mode==InputMode::KBM && read(path)==older,
+              "older schemas also tolerate extra fields");
+    }
     const std::vector<std::string> malformed={
+        changed("\"schema_version\":3","\"schema_version\":2"), // catalog_revision requires schema 3
+        schema1WithRemap,
+        changed("\"mode\":","\"future_mode\":"),
+        changed("\"controller_remap\":","\"future_remap\":"),
+        changed("\"catalog_revision\":","\"future_revision\":"),
+        changed("\"radians_per_count\":","\"gun_aim_marker\":"),
+        changed("\"inner_x\":","\"rumble\":"),
+        changed("\"invert_y\":true",R"("invert_y":1,"gun_aim_marker":true)"),
+        changed("\"response\":\"linear\"",R"("response":null,"rumble":true)"),
+        changed("\"x_gain\":1",R"("x_gain":-1,"rumble":true)"),
+        changed("\"mouse\":{",R"("mouse":{"future":[1,],)"),
+        changed("\"mouse\":{",R"("mouse":{"future":1,"future":2,)"),
+        changed("\"action\":1",R"("modifier":true,"action":1)"),
+        changed("\"source\":\"controller\"",R"("source":"controller","modifier":"shift")"),
+        changed("\"behavior\":\"toggle\"",R"("modifier":"shift")"),
         changed("\"schema_version\":3","\"schema_version\":4"),
         changed("\"schema_version\":3","\"schema_version\":1.00000000000000001"),
         changed("\"schema_version\":3","\"schema_version\":1e0"),
@@ -68,7 +106,7 @@ int main(int argc,char** argv) {
     for(const auto& data:malformed) {
         write(path,data); bool bad=false;
         try { (void)mag_controls_load_profile(path,catalog); } catch(const std::exception&) { bad=true; }
-        check(bad && read(path)==data,"unsupported schema, duplicate/type/number/size/depth errors stay visible without overwriting stored data");
+        check(bad && read(path)==data,"invalid profiles must be rejected without overwriting stored data");
     }
     write(path,good);
     auto unknown=good; const auto at=unknown.find("\"action\":1"); check(at!=std::string::npos,"saved action field present");
