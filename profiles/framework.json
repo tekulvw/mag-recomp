@@ -9,7 +9,7 @@
       "path": "local/ps3recomp-runtime"
     },
     "runtime-v212": {
-      "commit": "0b68a8ac137378e0e35921664862278adfe57397",
+      "commit": "0309b64b2e66bda63734baa2f9203c9ce5fd4ffe",
       "path": "local/ps3recomp-runtime-v212",
       "optional": true
     },

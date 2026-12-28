@@ -3,7 +3,7 @@
 Native builds for the explicit `retail-v2.12` target select the optional
 `runtime-v212` role in `profiles/framework.json`:
 
-- Source commit: `0b68a8ac137378e0e35921664862278adfe57397`
+- Source commit: `0309b64b2e66bda63734baa2f9203c9ce5fd4ffe`
 - Checkout: `local/ps3recomp-runtime-v212`
 - Fetch explicitly: `python3 tools/fetch_ps3recomp.py --role runtime-v212`
 
@@ -115,6 +115,13 @@ backend uses paced MAILBOX. `PS3RECOMP_VK_WAYLAND_GUARD=0` restores the old path
 source and none of the coherent-read SDK semantic sources.
 [PR241](https://github.com/tekulvw/ps3recomp/pull/241) is a draft, pinned on this lab branch only. With the
 Vulkan backend it shows the picture undistorted, with black bars, in windows of another shape. It has no switch.
+Two more commits, from the fork branch `lab/sampler-proof`, have no PR and no review yet and are pinned on this
+lab branch only. They change only the Vulkan backend's sampler cache and its test. `484ebaef` keeps 256
+sampler states and replaces the least recently used one, where the 65th and later states used to sample
+nearest, repeat, level 0. `0309b64b` is for lab comparisons and must not reach a release:
+`PS3RECOMP_VK_SAMPLER_LIMIT=64` restores the old cache and the log counts states and fallbacks once a minute
+([ps3recomp-flags.md](ps3recomp-flags.md#retail-212-ab-switches-mag-recomp-does-not-set)). They change no SPU
+lifter source and none of the coherent-read SDK semantic sources.
 
 This is a full source commit pin without a tag or release. Fetching it produces
 a clean detached checkout. The default fetch continues to fetch the original
