@@ -51,8 +51,7 @@ int main(int argc,char**argv){@autoreleasepool{
     assert(!strcmp(getenv("PS3_NET_ONLINE"),"1")&&!strcmp(getenv("MAG_LOCAL_NO_TICKET"),"1"));
     assert(!strcmp(getenv("MAG_SERVER_ADDRESS"),"127.0.0.1"));
     assert(!strcmp(getenv("MAG_LOCAL_ACCOUNT_NAME"),"Rook_212")&&!strcmp(getenv("PS3_NP_ONLINE_ID"),"Rook_212"));
-    // No rendering-resolution adapter in a 2.12 build: nothing for it in the environment.
-    assert(!getenv("MAG_PLAYER_RENDER_SCALE"));
+    assert(!strcmp(getenv("MAG_PLAYER_RENDER_SCALE"),"200"));
     // Only the HDD settings archive is in the overlay, rewritten; the installed one is unchanged.
     NSArray *files=[NSFileManager.defaultManager subpathsOfDirectoryAtPath:overlay error:nil];
     NSUInteger regular=0;for(NSString *file in files){BOOL folder=NO;[NSFileManager.defaultManager fileExistsAtPath:[overlay stringByAppendingPathComponent:file] isDirectory:&folder];if(!folder)regular++;}
@@ -78,6 +77,16 @@ int main(int argc,char**argv){@autoreleasepool{
     assert(mag_player_settings_prepare()==1);assert(!getenv("PS3_HDD0_OVERLAY"));
     assert(!getenv("MAG_EDGE_SMOOTHING"));
     assert(!getenv("MAG_VERTICAL_FOV_DEGREES"));
+    // Edge smoothing On (the default) reaches the engine at 100% only.
+    unsetenv("MAG_PLAYER_SETUP");unsetenv("MAG_SKIP_SETUP");
+    assert(mag_player_settings_prepare()==1);
+    assert(!strcmp(getenv("MAG_PLAYER_RENDER_SCALE"),"200")&&!strcmp(getenv("MAG_EDGE_SMOOTHING"),"0"));
+    settings[@"render_scale"]=@100;assert(MAGSettingsSave(path,settings,&error));
+    setenv("MAG_PLAYER_SETUP","1",1);setenv("MAG_SKIP_SETUP","1",1);
+    assert(mag_player_settings_prepare()==1);
+    unsetenv("MAG_PLAYER_SETUP");unsetenv("MAG_SKIP_SETUP");
+    assert(mag_player_settings_prepare()==1);
+    assert(!strcmp(getenv("MAG_PLAYER_RENDER_SCALE"),"100")&&!getenv("MAG_EDGE_SMOOTHING"));
     puts("2.12 runtime snapshot and HDD settings overlay passed");
     fflush(stdout);
     return 0;

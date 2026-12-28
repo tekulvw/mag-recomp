@@ -266,7 +266,7 @@ class PortablePlayerSettingsTests(unittest.TestCase):
             self.assertEqual(path.read_text(), '{"edge_smoothing":"broken"}')
 
     def test_edge_smoothing_unsupported_build(self):
-        self.assertEqual(self.run_driver('edge-row').stdout.strip(), b'0 Retail 2.12 only')
+        self.assertEqual(self.run_driver('edge-row').stdout.splitlines(), [b'0 Retail 2.12 only', b'Applies on the next launch'])
         self.assertNotIn(b'edge smoothing', self.run_driver('saved-status').stdout)
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

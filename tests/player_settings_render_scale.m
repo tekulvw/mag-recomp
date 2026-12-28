@@ -1,7 +1,6 @@
-// The macOS panel's Rendering resolution row in a build without the render-scale adapter (retail
-// 2.12: MAG_PLAYER_RENDER_SCALE_SUPPORTED=0), headless: the controller's window is never ordered
-// front and the application may not activate, so nothing appears on screen. The row stays visible,
-// disabled, with its hint, and Apply keeps the value the file holds. Anti-aliasing still edits.
+// The macOS panel's graphics rows in a retail 2.12 build, headless: the controller's window is never
+// ordered front and the application may not activate, so nothing appears on screen. Rendering
+// resolution edits and saves, and its hint says that it turns edge smoothing off.
 #import "player_settings_macos.h"
 #include "player_settings_text.h"
 #include <assert.h>
@@ -45,16 +44,16 @@ int main(int argc, char **argv) { @autoreleasepool {
     [fov selectItemAtIndex:0]; [fov sendAction:fov.action to:fov.target];
     [controller apply:nil];
     assert(!controller.settings[@"vertical_fov_degrees"] && [controller.settings[@"edge_smoothing"] isEqual:@"off"]);
-    assert(rendering && aa && !rendering.enabled && aa.enabled);
-    assert(shows(content, @MAG_SETTINGS_SCALE_V212_HINT) && shows(content, @MAG_SETTINGS_GRAPHICS_NOTE_NO_SCALE));
-    assert(!shows(content, @MAG_SETTINGS_GRAPHICS_NOTE));
-    // Another edit, then Apply: the file keeps 200 and takes the anti-aliasing choice.
+    assert(rendering && aa && rendering.enabled && aa.enabled && rendering.indexOfSelectedItem == 2);
+    assert(shows(content, @MAG_SETTINGS_SCALE_HINT) && shows(content, @MAG_SETTINGS_GRAPHICS_NOTE));
     [aa selectItemAtIndex:1]; [aa sendAction:aa.action to:aa.target];
     [controller apply:nil];
-    assert(!rendering.enabled);  // apply re-enables the editable fields only
     BOOL exists = NO;
     NSDictionary *saved = MAGSettingsLoad(path, &exists, &error);
     assert(saved && [saved[@"render_scale"] isEqual:@200] && [saved[@"anti_aliasing"] isEqual:@"fxaa"]);
+    [rendering selectItemAtIndex:3]; [rendering sendAction:rendering.action to:rendering.target];
+    [controller apply:nil];
+    assert([MAGSettingsLoad(path, &exists, &error)[@"render_scale"] isEqual:@300]);
     assert(!controller.window.visible);
     puts("native panel render scale row passed");
 } }

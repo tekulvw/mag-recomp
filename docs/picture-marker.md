@@ -49,8 +49,9 @@ physical size, with matching depth storage. The engine can present or read its
 original surface again. Vertex attributes carry the marker data. Empty vertex
 and pixel constant bindings keep the draw from using offsets left over from a
 flushed staging buffer. Both backends then decline vertex constant reuse, so
-the engine uploads its constants again on the next draw. On v1.0 the
-render-scale adapter wraps the marker. Retail 2.12 omits scaling.
+the engine uploads its constants again on the next draw. The render-scale
+adapter wraps the marker, so above 100% the marker sees the enlarged picture.
+Its position and size are fractions of that picture and look the same at every scale.
 
 The settings row uses `mag_picture_marker_supported()` to distinguish a known backend
 failure from a pipeline that has yet to be requested. The Windows and Linux F10 process

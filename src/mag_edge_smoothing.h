@@ -12,8 +12,12 @@
 #include <string.h>
 
 namespace mag {
-inline bool edge_smoothing_disabled(const char *setting, bool launcher) {
-    return MAG_EDGE_SMOOTHING_SUPPORTED && !launcher && setting && !strcmp(setting, "off");
+// The pass runs on the CPU over a 1280x720 copy of the finished world, and the game then draws
+// that copy. Above 100% rendering resolution it would throw the added detail away again, so the
+// engine runs without it there whatever the setting says.
+inline bool edge_smoothing_disabled(const char *setting, bool launcher, int render_scale) {
+    return MAG_EDGE_SMOOTHING_SUPPORTED && !launcher &&
+           (render_scale > 100 || (setting && !strcmp(setting, "off")));
 }
 
 #if MAG_EDGE_SMOOTHING_SUPPORTED

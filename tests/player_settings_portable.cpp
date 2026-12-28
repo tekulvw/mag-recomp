@@ -141,7 +141,8 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (mode == "edge-row") {
-        std::cout << MAG_EDGE_SMOOTHING_SUPPORTED << ' ' << MAG_SETTINGS_EDGE_SMOOTHING_HINT << '\n';
+        std::cout << MAG_EDGE_SMOOTHING_SUPPORTED << ' ' << MAG_SETTINGS_EDGE_SMOOTHING_HINT << '\n'
+                  << MAG_SETTINGS_SCALE_HINT << '\n';
         return 0;
     }
     if (mode == "edge-byte" && argc == 4) {

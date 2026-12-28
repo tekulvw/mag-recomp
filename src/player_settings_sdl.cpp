@@ -340,7 +340,7 @@ SettingsPanel::Layout SettingsPanel::layout() const {
         group({{MAG_SETTINGS_DISPLAY_MODE, "", "choice:display", Kind::Choice, "", true},
                {MAG_SETTINGS_OUTPUT, MAG_SETTINGS_OUTPUT_HINT, "choice:output", Kind::Choice, "", !form_.borderless},
 #if MAG_PLAYER_RENDER_SCALE_SUPPORTED
-               {MAG_SETTINGS_RENDERING, MAG_SETTINGS_NEXT_LAUNCH_HINT, "choice:rendering", Kind::Choice, "", true},
+               {MAG_SETTINGS_RENDERING, MAG_SETTINGS_SCALE_HINT, "choice:rendering", Kind::Choice, "", true},
 #else
                {MAG_SETTINGS_RENDERING, MAG_SETTINGS_SCALE_UNSUPPORTED_HINT, "choice:rendering", Kind::Choice, "", false},
 #endif

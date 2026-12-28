@@ -200,11 +200,11 @@ class PlayerSettingsSeedTests(unittest.TestCase):
         self.assertEqual((seeded['tcp_port'], seeded['udp_port']), (0, 0))
         # With no port of its own, the launch connects to the 2.12 world's MAPS port.
         self.assertEqual(self.run_driver('v212', 'launch-port', self.own / 'settings.json')['tcp_port'], '11073')
-        for dropped in ('ticket_file', 'portal_url', 'render_scale', 'anti_aliasing', 'edge_smoothing', 'vertical_fov_degrees'):
+        for dropped in ('ticket_file', 'portal_url', 'anti_aliasing', 'edge_smoothing', 'vertical_fov_degrees'):
             self.assertNotIn(dropped, seeded)
         # The player's identity and own choices stay.
         self.assertEqual(seeded['player_name'], 'Rook_7')
-        for kept in ('display_mode', 'output_width', 'output_height', 'send_reports', 'check_updates',
+        for kept in ('display_mode', 'output_width', 'output_height', 'render_scale', 'send_reports', 'check_updates',
                      'voice_chat', 'voice_volume', 'voice_input'):
             self.assertEqual(seeded[kept], settings[kept], kept)
         self.assertEqual(json.loads((self.own / 'portal-link.json').read_text()), json.loads(link()))

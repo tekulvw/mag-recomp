@@ -98,12 +98,6 @@ static NSStackView *row(NSString *title,NSString *hint,NSView *control) {
 #ifndef MAG_PLAYER_VOICE_SUPPORTED
 #define MAG_PLAYER_VOICE_SUPPORTED 0
 #endif
-// The rendering resolution needs the Metal render-scale adapter, which every retail v1.0 build has
-// (cmake/MagPlayerSettings.cmake). A retail 2.12 build has none, as on Windows and Linux: the row
-// stays visible, disabled, and the saved value is kept.
-#ifndef MAG_PLAYER_RENDER_SCALE_SUPPORTED
-#define MAG_PLAYER_RENDER_SCALE_SUPPORTED 1
-#endif
 
 @interface MAGSettingsController () <NSTextViewDelegate>
 @property(nonatomic,readwrite) NSDictionary *settings;
@@ -267,20 +261,11 @@ static NSStackView *row(NSString *title,NSString *hint,NSView *control) {
     NSStackView *graphics=stack(NSUserInterfaceLayoutOrientationVertical,5);
     add(graphics,row(@MAG_SETTINGS_DISPLAY_MODE,@"",_mode));add(graphics,separator());
     add(graphics,row(@MAG_SETTINGS_OUTPUT,@MAG_SETTINGS_OUTPUT_HINT,_resolution));add(graphics,separator());
-#if MAG_PLAYER_RENDER_SCALE_SUPPORTED
-    add(graphics,row(@MAG_SETTINGS_RENDERING,@MAG_SETTINGS_NEXT_LAUNCH_HINT,_rendering));add(graphics,separator());
-#else
-    _rendering.enabled=NO;
-    add(graphics,row(@MAG_SETTINGS_RENDERING,@MAG_SETTINGS_SCALE_V212_HINT,_rendering));add(graphics,separator());
-#endif
+    add(graphics,row(@MAG_SETTINGS_RENDERING,@MAG_SETTINGS_SCALE_HINT,_rendering));add(graphics,separator());
     add(graphics,row(@MAG_SETTINGS_ANTI_ALIASING,@MAG_SETTINGS_ANTI_ALIASING_HINT,_aa));add(graphics,separator());
     add(graphics,row(@MAG_SETTINGS_EDGE_SMOOTHING,@MAG_SETTINGS_EDGE_SMOOTHING_HINT,_edge));add(graphics,separator());
     add(graphics,row(@MAG_SETTINGS_FOV,@MAG_SETTINGS_FOV_HINT,_fov));add(_general,group(graphics));
-#if MAG_PLAYER_RENDER_SCALE_SUPPORTED
     add(_general,label(@MAG_SETTINGS_GRAPHICS_NOTE,11,YES));
-#else
-    add(_general,label(@MAG_SETTINGS_GRAPHICS_NOTE_NO_SCALE,11,YES));
-#endif
     gap=[NSView new];[gap.heightAnchor constraintEqualToConstant:6].active=YES;add(_general,gap);
     heading=label(@MAG_SETTINGS_HEADING_VOICE,14,NO);heading.font=[NSFont boldSystemFontOfSize:14];add(_general,heading);
     _voice=[NSPopUpButton new];[_voice addItemsWithTitles:titles(mag_settings_voice_labels,MAG_SETTINGS_VOICE_MODES)];_voice.identifier=@"voice_chat";
@@ -347,11 +332,7 @@ static NSStackView *row(NSString *title,NSString *hint,NSView *control) {
     _applyButton.keyEquivalent=@"\r";
     _playButton=[NSButton buttonWithTitle:@MAG_SETTINGS_PLAY target:self action:@selector(play:)];_playButton.keyEquivalent=@"\r";_playButton.hidden=YES;_playButton.enabled=!_recovery;_playButton.identifier=@"play";
     for(NSButton *button in @[_cancelButton,_applyButton,_playButton])[footer addArrangedSubview:button];
-#if MAG_PLAYER_RENDER_SCALE_SUPPORTED
     add(_root,footer);_fields=@[_server,_name,_tcp,_udp,_mode,_resolution,_rendering,_aa,_sendReports,_checkUpdates,_section];
-#else
-    add(_root,footer);_fields=@[_server,_name,_tcp,_udp,_mode,_resolution,_aa,_sendReports,_checkUpdates,_section];
-#endif
     if(MAG_EDGE_SMOOTHING_SUPPORTED)_fields=[_fields arrayByAddingObject:_edge];
     if(MAG_FOV_SUPPORTED)_fields=[_fields arrayByAddingObject:_fov];
     if(MAG_PLAYER_VOICE_SUPPORTED)_fields=[_fields arrayByAddingObjectsFromArray:@[_voice,_voiceVolume]];
@@ -492,11 +473,7 @@ static NSStackView *row(NSString *title,NSString *hint,NSView *control) {
     draft[@"display_mode"]=_mode.indexOfSelectedItem==1?@"borderless":@"windowed";
     NSInteger index=_resolution.indexOfSelectedItem;
     draft[@"output_width"]=@(mag_settings_output_widths[index]);draft[@"output_height"]=@(mag_settings_output_heights[index]);
-#if MAG_PLAYER_RENDER_SCALE_SUPPORTED
     draft[@"render_scale"]=@(mag_settings_render_scales[_rendering.indexOfSelectedItem]);
-#else
-    if(_settings[@"render_scale"])draft[@"render_scale"]=_settings[@"render_scale"];  // no adapter here; keep it
-#endif
     draft[@"anti_aliasing"]=_aa.indexOfSelectedItem==1?@"fxaa":@"off";
     if(MAG_EDGE_SMOOTHING_SUPPORTED)draft[@"edge_smoothing"]=_edge.indexOfSelectedItem==1?@"off":@"on";
     else if(_settings[@"edge_smoothing"])draft[@"edge_smoothing"]=_settings[@"edge_smoothing"];

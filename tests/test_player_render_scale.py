@@ -107,6 +107,8 @@ int main(int argc,char**argv){
 ''')
             (root/'CMakeLists.txt').write_text(f'''cmake_minimum_required(VERSION 3.20)
 project(MAGRenderScaleFixture LANGUAGES C CXX)
+set(MAG_GAME_CONTROLS ON)
+set(MAG_IMAGE mage_g)
 set(CMAKE_CXX_STANDARD 20)
 add_subdirectory(sdk)
 add_executable(wiring "${{CMAKE_CURRENT_SOURCE_DIR}}/main.cpp")
@@ -114,12 +116,17 @@ target_link_libraries(wiring PRIVATE ps3recomp_runtime)
 include("{ROOT}/cmake/MagRenderScale.cmake")
 mag_enable_player_render_scale(wiring "${{CMAKE_CURRENT_SOURCE_DIR}}/sdk" vulkan)
 ''')
-            for command in (['cmake','-S',str(root),'-B',str(root/'build')],['cmake','--build',str(root/'build')]):
-                result=subprocess.run(command,capture_output=True,text=True,timeout=120)
-                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-            for value in ('100','150','200','300'):
-                result=subprocess.run([str(root/'build/wiring'),value],capture_output=True,text=True,timeout=10)
-                self.assertEqual((result.returncode,result.stdout.strip()),(0,'wired'),value+' '+result.stderr)
+            # Retail v1.0 and 2.12 get the same adapter: the backend itself at 100%, wrapped above.
+            for v212 in ('OFF','ON'):
+                build=root/('build-'+v212)
+                for command in (['cmake','-S',str(root),'-B',str(build),'-DMAG_RETAIL_V212='+v212],['cmake','--build',str(build)]):
+                    result=subprocess.run(command,capture_output=True,text=True,timeout=120)
+                    self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                # Without the 2.12 controls there is no live marker to track targets for.
+                environ={**os.environ,'MAG_GAME_CONTROLS':'0','MAG_GUN_AIM_MARKER':''}
+                for value in ('100','150','200','300'):
+                    result=subprocess.run([str(build/'wiring'),value],capture_output=True,text=True,timeout=10,env=environ)
+                    self.assertEqual((result.returncode,result.stdout.strip()),(0,'wired'),f'{v212} {value} '+result.stderr)
 
     def test_public_runtime_without_optional_target_callbacks_still_compiles(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -149,13 +156,17 @@ mag_enable_player_render_scale(wiring "${{CMAKE_CURRENT_SOURCE_DIR}}/sdk" vulkan
         image size or a fragment program must be wrapped (scaled to the physical grid) or
         disabled by the adapter, unless it is listed here as guest-sized by design. A new SDK
         callback that passes through unreviewed would mix guest and physical sizes."""
-        sdk=os.environ.get('MAG_TEST_SDK')
-        if not sdk:
+        # The retail 2.12 pin too, where tools/fetch_ps3recomp.py has put it.
+        checkouts=[os.environ.get('MAG_TEST_SDK'),ROOT/'local/ps3recomp-runtime-v212']
+        headers=[pathlib.Path(sdk)/'libs/video/rsx_draw_engine.h' for sdk in checkouts if sdk]
+        headers=[header for header in headers if header.is_file()]
+        if not headers:
             self.skipTest('Set MAG_TEST_SDK to the public runtime checkout')
-        header=pathlib.Path(sdk)/'libs/video/rsx_draw_engine.h'
-        if not header.is_file():
-            self.skipTest('Public runtime checkout is unavailable')
-        text=header.read_text()
+        for header in headers:
+            with self.subTest(header=str(header)):
+                self.check_target_geometry(header.read_text())
+
+    def check_target_geometry(self,text):
         body=text[text.index('typedef struct rsx_draw_backend {'):]
         body=re.sub(r'/\*.*?\*/','',body[:body.index('} rsx_draw_backend;')],flags=re.S)
         geometry=re.compile(r'\b(?:u32|float)\s+(?:x|y|w|h|width|height)\b')

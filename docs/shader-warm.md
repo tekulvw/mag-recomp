@@ -64,6 +64,10 @@ The rest are fragment programs drawn with an sRGB texture on another unit or on 
 unit, alpha test, depth comparison, or none of the stored programs (7 of 190). The engine
 translates those on first use, as before.
 
+The names are for the Native (100%) rendering resolution. Above it, the text of a fragment program
+that reads its window position carries the scale, so the first session at a new resolution
+translates those programs on first use and keeps them in the cache.
+
 ## Retail 2.12
 
 Retail 2.12 installs (Windows) are warmed too. The 2.12 engine uses the same cache folder, and its

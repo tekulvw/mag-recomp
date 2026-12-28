@@ -1826,7 +1826,7 @@ void build() {
     w.output = combo(IdOutput, mag_settings_output_labels, MAG_SETTINGS_OUTPUT_SIZES);
     row(w.graphics_rows, MAG_SETTINGS_OUTPUT, MAG_SETTINGS_OUTPUT_HINT, w.output);
     w.rendering = combo(IdRendering, mag_settings_render_scale_labels, MAG_SETTINGS_RENDER_SCALES);
-    row(w.graphics_rows, MAG_SETTINGS_RENDERING, scale_supported() ? MAG_SETTINGS_NEXT_LAUNCH_HINT : MAG_SETTINGS_SCALE_UNSUPPORTED_HINT,
+    row(w.graphics_rows, MAG_SETTINGS_RENDERING, scale_supported() ? MAG_SETTINGS_SCALE_HINT : MAG_SETTINGS_SCALE_UNSUPPORTED_HINT,
         w.rendering);
     w.anti_aliasing = combo(IdAntiAliasing, mag_settings_anti_aliasing_labels, MAG_SETTINGS_ANTI_ALIASING_MODES);
     row(w.graphics_rows, MAG_SETTINGS_ANTI_ALIASING, MAG_SETTINGS_METAL_ONLY_HINT, w.anti_aliasing);

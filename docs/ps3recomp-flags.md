@@ -493,7 +493,9 @@ see [player-settings.md](player-settings.md).
 | `PS3_AA` | env | the anti-aliasing setting (`fxaa` or off) | macOS | `src/player_settings_runtime.mm` | FXAA on the display buffer; only the Metal backend reads it (#11). | the setting |
 
 MAG handles `MAG_EDGE_SMOOTHING=0` itself. Only a retail 2.12 engine launch with
-**Edge smoothing** set to **Off** in the launch snapshot sets it. After the image
+**Edge smoothing** set to **Off**, or a **Rendering resolution** above 100%, in the
+launch snapshot sets it. The smoothing jobs work on a 1280x720 copy of the picture and
+would undo a higher resolution ([player settings](player-settings.md#graphics)). After the image
 loads and before guest execution, the engine checks that the single byte at
 `0x01620300` is in range and equals 1. Only then does it write 0 so the game
 takes its own path without smoothing jobs. The game reads the byte five times

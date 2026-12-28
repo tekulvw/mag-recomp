@@ -26,11 +26,6 @@ static MAGControlsSettingsController *controlsController;
 #import <QuartzCore/CAMetalLayer.h>
 #include <cstring>
 #include <cstdlib>
-// The rendering-resolution adapter comes with the Metal player settings (cmake/MagPlayerSettings.cmake);
-// a retail 2.12 build has none, as on Windows and Linux.
-#ifndef MAG_PLAYER_RENDER_SCALE_SUPPORTED
-#define MAG_PLAYER_RENDER_SCALE_SUPPORTED 1
-#endif
 
 static MAGSettingsController *controller;
 static BOOL attached;
@@ -228,9 +223,12 @@ int mag_player_settings_prepare(void) { @autoreleasepool {
             }
         }
         setenv("PS3_AA",[settings[@"anti_aliasing"] UTF8String],1);
-        if(mag::edge_smoothing_disabled([settings[@"edge_smoothing"] UTF8String],launcherPhase))
+        const int renderScale=[settings[@"render_scale"] intValue];
+        if(mag::edge_smoothing_disabled([settings[@"edge_smoothing"] UTF8String],launcherPhase,renderScale)){
             setenv("MAG_EDGE_SMOOTHING","0",1);
-        else unsetenv("MAG_EDGE_SMOOTHING");
+            if(![settings[@"edge_smoothing"] isEqual:@"off"])
+                fprintf(stderr,"[mag settings] Rendering resolution %d%%: " MAG_SETTINGS_SMOOTHING_SCALED_LOG "\n",renderScale);
+        }else unsetenv("MAG_EDGE_SMOOTHING");
         NSNumber *fov=settings[@"vertical_fov_degrees"];
         if(MAG_FOV_SUPPORTED&&!launcherPhase&&fov.intValue>MAG_FOV_DEFAULT)
             setenv("MAG_VERTICAL_FOV_DEGREES",fov.stringValue.UTF8String,1);
@@ -238,13 +236,7 @@ int mag_player_settings_prepare(void) { @autoreleasepool {
         // In the community no-ticket profile the launcher signs in to the server with this name.
         if(environment("MAG_LOCAL_NO_TICKET")&&[settings[@"player_name"] length])
             setenv("MAG_LOCAL_ACCOUNT_NAME",[settings[@"player_name"] UTF8String],1);
-#if MAG_PLAYER_RENDER_SCALE_SUPPORTED
         setenv("MAG_PLAYER_RENDER_SCALE",[settings[@"render_scale"] stringValue].UTF8String,1);
-#else
-        if([settings[@"render_scale"] intValue]!=100)
-            fprintf(stderr,"[mag settings] Rendering resolution %d%% is not available in this build; it renders at 100%%.\n",
-                    [settings[@"render_scale"] intValue]);
-#endif
 #if MAG_PLAYER_VOICE_SUPPORTED
         // The voice service (docs/player-settings.md, "Voice"): nothing at all with voice chat off.
         NSDictionary<NSString*,NSString*> *voice=MAGSettingsVoiceEnvironment(settings);

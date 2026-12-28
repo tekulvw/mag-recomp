@@ -61,13 +61,7 @@ function(mag_enable_player_settings target sdk)
     set_property(SOURCE "${sdk}/libs/input/pad_macos.m" DIRECTORY "${sdk}"
         APPEND PROPERTY COMPILE_DEFINITIONS ps3recomp_pad_macos_state=mag_sdk_pad_macos_state
         ps3recomp_pad_macos_buttons=mag_sdk_pad_macos_buttons)
-    if(MAG_RETAIL_V212)
-        # No rendering-resolution adapter for retail 2.12, as on Windows and Linux: the window shows
-        # the row disabled and the game renders at 100%.
-        set_property(SOURCE "${player_src}/player_settings_macos.m" "${player_src}/player_settings_runtime.mm"
-            TARGET_DIRECTORY ${target} APPEND PROPERTY COMPILE_DEFINITIONS MAG_PLAYER_RENDER_SCALE_SUPPORTED=0)
-    endif()
-    # Both retail targets support the opt-in marker. Only v1.0 also scales.
+    # Rendering resolution and the opt-in marker, for both retail targets.
     include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MagRenderScale.cmake")
     mag_enable_player_render_scale(${target} "${sdk}" metal)
 endfunction()
