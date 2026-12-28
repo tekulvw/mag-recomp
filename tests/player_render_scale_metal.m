@@ -16,6 +16,9 @@ void ppu_resv_break_store(uint64_t address) { (void)address; abort(); }
 void ps3_ww_report_inline(uint32_t address, uint64_t value, int width)
 { (void)address; (void)value; (void)width; abort(); }
 u32 cellGcmResolveLocated(int local, u32 offset) { (void)local; return offset; }
+/* Large enough to be scaled: targets of at most 64x64 keep their size. */
+#define GUEST 72u
+#define LARGEST (GUEST * 3u)
 static int checks, failures;
 #define CHECK(value, label) do { checks++; if (!(value)) { \
     failures++; fprintf(stderr, "FAIL %s\n", label); } } while (0)
@@ -28,7 +31,7 @@ static const char* fragment_shader =
 static const char* position_fragment_shader =
     "struct PSInput { float4 position : SV_Position; };"
     "float4 main(PSInput input) : SV_Target0 {"
-    "return float4(input.position.x/4.0,input.position.y/4.0,0,1); }";
+    "return float4(input.position.x/72.0,input.position.y/72.0,0,1); }";
 
 static u32 depth_pipeline(const rsx_draw_backend* backend, const char* fragment)
 {
@@ -48,7 +51,7 @@ static int render_triangle(const rsx_draw_backend* backend, u32 color, u32 depth
     const u32 pipeline = depth_pipeline(backend, fragment_shader);
     if (!pipeline) return 0;
     const float black[4] = {0, 0, 0, 1};
-    /* The sloping edge crosses subpixels hidden by a nearest-scaled 4x4. */
+    /* The sloping edge crosses subpixels hidden by nearest scaling. */
     const float triangle[3][4] = {
         {-0.91f, -0.87f, 0.25f, 1}, {0.79f, -0.87f, 0.25f, 1},
         {-0.91f, 0.83f, 0.25f, 1}
@@ -57,8 +60,8 @@ static int render_triangle(const rsx_draw_backend* backend, u32 color, u32 depth
     backend->clear_depth_stencil(backend->user, depth, 3, 1, 0);
     backend->bind_targets(backend->user, &color, 1, depth);
     backend->bind_pipeline(backend->user, pipeline);
-    backend->set_viewport(backend->user, 0, 0, 4, 4);
-    backend->set_scissor(backend->user, 0, 0, 4, 4);
+    backend->set_viewport(backend->user, 0, 0, GUEST, GUEST);
+    backend->set_scissor(backend->user, 0, 0, GUEST, GUEST);
     backend->draw(backend->user, RSX_TOPOLOGY_TRIANGLES, triangle, 3, 16, NULL, 0);
     backend->submit_and_wait(backend->user, RSX_BE_FLUSH_GUEST_REFERENCE);
     CHECK(s_eng_checked_completed && !atomic_load(&s_eng_checked_failed),
@@ -89,11 +92,11 @@ static void fragment_coordinates(const rsx_draw_backend* backend, u32 color,
     const float fullscreen[3][4] = {{-1,-1,0,1}, {3,-1,0,1}, {-1,3,0,1}};
     backend->bind_targets(backend->user, &color, 1, depth);
     backend->bind_pipeline(backend->user, pipeline);
-    backend->set_viewport(backend->user, 0, 0, 4, 4);
-    backend->set_scissor(backend->user, 0, 0, 4, 4);
+    backend->set_viewport(backend->user, 0, 0, GUEST, GUEST);
+    backend->set_scissor(backend->user, 0, 0, GUEST, GUEST);
     backend->draw(backend->user, RSX_TOPOLOGY_TRIANGLES, fullscreen, 3, 16, NULL, 0);
     backend->submit_and_wait(backend->user, RSX_BE_FLUSH_GUEST_REFERENCE);
-    u8 pixels[12 * 12 * 4]; copy_physical_rgba(color, pixels, extent);
+    static u8 pixels[LARGEST * LARGEST * 4]; copy_physical_rgba(color, pixels, extent);
     int good = 1;
     for (u32 y = 0; y < extent; y++) for (u32 x = 0; x < extent; x++) {
         const u8* pixel = pixels + (y * extent + x) * 4;
@@ -119,7 +122,7 @@ static void logical_readback(const rsx_draw_backend* backend, u32 color, u32 dep
     backend->clear_depth_stencil(backend->user, depth, 3, .75f, 0);
     backend->bind_targets(backend->user, &color, 1, depth);
     backend->bind_pipeline(backend->user, pipeline);
-    backend->set_viewport(backend->user, 0, 0, 4, 4);
+    backend->set_viewport(backend->user, 0, 0, GUEST, GUEST);
     backend->set_scissor(backend->user, 1, 1, 1, 2);
     backend->draw(backend->user, RSX_TOPOLOGY_TRIANGLES, fullscreen, 3, 16, NULL, 0);
     backend->submit_and_wait(backend->user, RSX_BE_FLUSH_GUEST_REFERENCE);
@@ -142,24 +145,59 @@ static void logical_readback(const rsx_draw_backend* backend, u32 color, u32 dep
           z[2] == -9 && z[5] == -9, "logical depth ROI preserves values and padding");
 }
 
+/* A target of the exposure chain's size keeps it, is drawn whole, and depth
+ * tests against the large depth target bound with it follow that one's clears. */
+static void small_target(const rsx_draw_backend* backend, u32 depth)
+{
+    u32 one = backend->color_target_create(backend->user, RSX_BE_FMT_R8G8B8A8, 1, 1, NULL, 0);
+    CHECK([eng_obj(one) width] == 1 && [eng_obj(one) height] == 1, "a 1x1 target keeps its size");
+    rsx_vertex_layout_plan layout = {0};
+    layout.mask = 1; layout.count = 1; layout.stride = 16;
+    rsx_be_render_state state = {0};
+    state.color_mask = 0xffffffffu;
+    state.depth_test = 1; state.depth_func = 0x201;   /* LESS */
+    const u32 pipeline = backend->pipeline_create(backend->user, vertex_shader,
+        fragment_shader, &state, &layout, 16, RSX_BE_FMT_R8G8B8A8, 1);
+    CHECK(pipeline != 0, "depth-tested pipeline");
+    if (!pipeline) return;
+    const float black[4] = {0, 0, 0, 1};
+    const float fullscreen[3][4] = {{-1,-1,.5f,1}, {3,-1,.5f,1}, {-1,3,.5f,1}};
+    for (int pass = 0; pass < 3; pass++) {
+        const float cleared = pass == 1 ? .25f : 1;
+        backend->clear_color(backend->user, one, black);
+        backend->clear_depth_stencil(backend->user, depth, 3, cleared, 0);
+        backend->bind_targets(backend->user, &one, 1, depth);
+        backend->bind_pipeline(backend->user, pipeline);
+        backend->set_viewport(backend->user, 0, 0, 1, 1);
+        backend->set_scissor(backend->user, 0, 0, 1, 1);
+        backend->draw(backend->user, RSX_TOPOLOGY_TRIANGLES, fullscreen, 3, 16, NULL, 0);
+        backend->submit_and_wait(backend->user, RSX_BE_FLUSH_GUEST_REFERENCE);
+        u8 texel[4] = {0x39};
+        backend->readback(backend->user, one, 0, 0, 1, 1, texel, 4);
+        CHECK(texel[0] == (pass == 1 ? 0 : 255), "depth tests in a small target follow the depth target's clears");
+    }
+    backend->pipeline_release(backend->user, pipeline);
+    backend->color_target_release(backend->user, one);
+}
+
 int main(int argc, char** argv)
 {
     @autoreleasepool {
         if (argc != 2) { fprintf(stderr, "usage: test percentage\n"); return 2; }
         const unsigned percent = (unsigned)strtoul(argv[1], NULL, 10);
-        const u32 extent = percent == 100 ? 4 : percent == 150 ? 6 :
-                           percent == 200 ? 8 : percent == 300 ? 12 : 0;
+        const u32 extent = percent == 100 || percent == 150 || percent == 200 || percent == 300
+                           ? GUEST * percent / 100 : 0;
         if (!extent) return 2;
         s_dev = MTLCreateSystemDefaultDevice();
         CHECK(s_dev != nil, "Metal device available"); if (!s_dev) return 1;
         s_queue = [s_dev newCommandQueue]; s_guest_shaders = 1;
         s_headless = 1;
-        CHECK(s_engine_backend.init(NULL, 4, 4) == 0, "native backend initializes");
+        CHECK(s_engine_backend.init(NULL, GUEST, GUEST) == 0, "native backend initializes");
         u32 native_color = s_engine_backend.color_target_create(NULL,
-            RSX_BE_FMT_R8G8B8A8, 4, 4, NULL, 0);
-        u32 native_depth = s_engine_backend.depth_target_create(NULL, 4, 4);
+            RSX_BE_FMT_R8G8B8A8, GUEST, GUEST, NULL, 0);
+        u32 native_depth = s_engine_backend.depth_target_create(NULL, GUEST, GUEST);
         if (!render_triangle(&s_engine_backend, native_color, native_depth)) return 1;
-        u8 native_pixels[64]; copy_physical_rgba(native_color, native_pixels, 4);
+        static u8 native_pixels[GUEST * GUEST * 4]; copy_physical_rgba(native_color, native_pixels, GUEST);
         s_engine_backend.color_target_release(NULL, native_color);
         s_engine_backend.depth_target_release(NULL, native_depth);
         s_engine_backend.shutdown(NULL);
@@ -168,21 +206,21 @@ int main(int argc, char** argv)
         const rsx_draw_backend* backend = mag_player_render_backend(&s_engine_backend);
         CHECK(backend != NULL, "player backend available"); if (!backend) return 1;
         CHECK((backend == &s_engine_backend) == (percent == 100), "native scale preserves identity backend");
-        CHECK(backend->init(backend->user, 4, 4) == 0, "player backend initializes");
+        CHECK(backend->init(backend->user, GUEST, GUEST) == 0, "player backend initializes");
         u32 color = backend->color_target_create(backend->user,
-            RSX_BE_FMT_R8G8B8A8, 4, 4, NULL, 0);
-        u32 depth = backend->depth_target_create(backend->user, 4, 4);
+            RSX_BE_FMT_R8G8B8A8, GUEST, GUEST, NULL, 0);
+        u32 depth = backend->depth_target_create(backend->user, GUEST, GUEST);
         const int physical_size = [eng_obj(color) width] == extent &&
             [eng_obj(color) height] == extent && [eng_obj(depth) width] == extent &&
             [eng_obj(depth) height] == extent;
         CHECK(physical_size, "actual color and depth GPU target dimensions");
         if (!physical_size) return 1;
         if (!render_triangle(backend, color, depth)) return 1;
-        u8 pixels[12 * 12 * 4]; copy_physical_rgba(color, pixels, extent);
+        static u8 pixels[LARGEST * LARGEST * 4]; copy_physical_rgba(color, pixels, extent);
         unsigned lit = 0, detail = 0;
         for (u32 y = 0; y < extent; y++) for (u32 x = 0; x < extent; x++) {
             lit += pixels[(y * extent + x) * 4] > 127;
-            u32 source = ((y * 4 / extent) * 4 + x * 4 / extent) * 4;
+            u32 source = ((y * GUEST / extent) * GUEST + x * GUEST / extent) * 4;
             detail += memcmp(pixels + (y * extent + x) * 4, native_pixels + source, 4) != 0;
         }
         CHECK(lit > 0 && lit < extent * extent, "triangle covers a proper subset of target");
@@ -190,6 +228,7 @@ int main(int argc, char** argv)
               "higher resolution rasterizes diagonal detail absent from nearest-scaled native image");
         fragment_coordinates(backend, color, depth, extent);
         logical_readback(backend, color, depth);
+        small_target(backend, depth);
         backend->color_target_release(backend->user, color);
         backend->depth_target_release(backend->user, depth);
         backend->shutdown(backend->user);

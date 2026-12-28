@@ -22,6 +22,7 @@ std::unordered_map<u32,Image> images;
 rsx_draw_backend original,scaled;
 u32 percent=100;
 constexpr u32 maxDimension=16384;
+constexpr u32 smallTarget=64;
 constexpr size_t maxTransfer=512ull*1024*1024;
 
 [[noreturn]] void fail(const char *why) {
@@ -32,6 +33,18 @@ u32 dimension(u32 n) {
     const u64 value=((u64)n*percent+50)/100;
     if(!n||!value||value>maxDimension)fail("render target dimensions exceed the supported GPU limit");
     return (u32)value;
+}
+// The one size rule for colour and depth targets: a target of at most 64x64
+// keeps the game's own size. A target that small is not a picture but a
+// measurement, such as the chain of ever smaller targets the game averages its
+// exposure in. The game places each step's rectangle and samples for exactly
+// these pixel counts. On a larger grid the first row and column of a step are
+// never drawn and stay black, and at 150% and 300% the last step reads them:
+// the whole picture then takes the wrong brightness. Nothing on screen gains
+// detail from scaling them.
+bool keepsGuestSize(u32 w,u32 h){return w<=smallTarget&&h<=smallTarget;}
+Image target(u32 w,u32 h,bool guestSize,u32 bytes) {
+    return guestSize&&w&&h?Image{w,h,w,h,bytes}:Image{w,h,dimension(w),dimension(h),bytes};
 }
 u32 bytesPerPixel(rsx_be_format fmt) {
     switch(fmt){
@@ -64,8 +77,8 @@ Image &image(u32 handle) {
 }
 u32 remember(u32 handle,const Image &im){if(handle)images[handle]=im;return handle;}
 // Guest-to-physical mapping along one axis of one image. An image's physical
-// size is its guest size times the scale, rounded; at 150% a guest dimension
-// that is odd (a 1x1 exposure target, say) has no exact physical size, so
+// size is its guest size times the scale, rounded, or its guest size when it is
+// small; at 150% a guest dimension that is odd has no exact physical size. So
 // every coordinate on that image follows the image's own guest:physical ratio
 // rather than the nominal percentage. For every exactly scaled image the two
 // agree, and nothing changes. n is a guest pixel edge; the result rounds half up.
@@ -88,17 +101,57 @@ u32 targetCreated(u32 handle,const Image &im,const char *kind) {
     return remember(handle,im);
 }
 u32 colorCreate(void *user,rsx_be_format fmt,u32 w,u32 h,const void *seed,u32 pitch) {
-    const Image im={w,h,dimension(w),dimension(h),bytesPerPixel(fmt)};
+    const Image im=target(w,h,keepsGuestSize(w,h),bytesPerPixel(fmt));
     std::vector<u8> rows;if(seed)rows=expand(seed,pitch,w,h,im.pw,im.ph,im.bytes);
     return targetCreated(original.color_target_create(user,fmt,im.pw,im.ph,seed?rows.data():nullptr,
                     seed?im.pw*im.bytes:0),im,"color");
 }
 u32 depthCreate(void *user,u32 w,u32 h) {
-    const Image im={w,h,dimension(w),dimension(h),4};
+    const Image im=target(w,h,keepsGuestSize(w,h),4);
     return targetCreated(original.depth_target_create(user,im.pw,im.ph),im,"depth");
 }
+// The draw engine binds a depth target with every draw and makes it at least
+// as large as the display, so a small colour target nearly always comes with a
+// large depth target, and the rule above would give the two different grids.
+// Such a pair is never bound: the colour target gets a stand-in for that depth
+// target on its own grid. A stand-in starts from, and follows, the clears of the
+// depth target it stands for, so clearing and then drawing with depth tests
+// works. It does not share what was drawn: a small pass does not see depth
+// drawn with a large colour target, nor does reading the depth target give
+// what a small pass wrote. The game's small targets do not use depth at all.
+struct Depth { u32 standIn=0;float clear=1;u8 stencil=0; };
+std::unordered_map<u32,Depth> depths;
+u32 matchingDepth(void*u,const Image &colour,u32 depth) {
+    const Image own=image(depth);const bool guestSize=keepsGuestSize(colour.w,colour.h);
+    if(guestSize==keepsGuestSize(own.w,own.h))return depth;
+    Depth &d=depths[depth];
+    if(!d.standIn){
+        // 64x64 covers every target that keeps its size.
+        const Image im=guestSize?target(std::min(own.w,smallTarget),std::min(own.h,smallTarget),true,4)
+                                :target(own.w,own.h,false,4);
+        d.standIn=remember(original.depth_target_create(u,im.pw,im.ph),im);
+        if(!d.standIn)fail("could not create a depth target for a small render target");
+        original.clear_depth_stencil(u,d.standIn,RSX_BE_CLEAR_DEPTH|RSX_BE_CLEAR_STENCIL,d.clear,d.stencil);
+    }
+    return d.standIn;
+}
+void noteClear(Depth &d,u32 flags,float value,u8 stencil) {
+    if(flags&RSX_BE_CLEAR_DEPTH)d.clear=value;
+    if(flags&RSX_BE_CLEAR_STENCIL)d.stencil=stencil;
+}
+void depthClear(void*u,u32 depth,u32 flags,float value,u8 stencil) {
+    Depth &d=depths[depth];noteClear(d,flags,value,stencil);
+    original.clear_depth_stencil(u,depth,flags,value,stencil);
+    if(d.standIn)original.clear_depth_stencil(u,d.standIn,flags,value,stencil);
+}
 void colorRelease(void*u,u32 h){images.erase(h);original.color_target_release(u,h);}
-void depthRelease(void*u,u32 h){images.erase(h);original.depth_target_release(u,h);}
+void depthRelease(void*u,u32 h) {
+    if(const auto it=depths.find(h);it!=depths.end()){
+        if(const u32 standIn=it->second.standIn){images.erase(standIn);original.depth_target_release(u,standIn);}
+        depths.erase(it);
+    }
+    images.erase(h);original.depth_target_release(u,h);
+}
 void textureRelease(void*u,u32 h){images.erase(h);original.texture_release(u,h);}
 u32 surfaceView(void*u,u32 h,u32 remap,u32 format) {
     const Image im=image(h);return remember(original.surface_view(u,h,remap,format),im);
@@ -128,7 +181,7 @@ void rectangle(const Image &im,u32 &x,u32 &y,u32 &w,u32 &h) {
 }
 Image nominal(){return {100,100,percent,percent,4};}
 void bindTargets(void*u,const u32 *surfaces,u32 count,u32 depth) {
-    if(count&&surfaces[0]){bound=image(surfaces[0]);haveBound=true;}
+    if(count&&surfaces[0]){bound=image(surfaces[0]);haveBound=true;if(depth)depth=matchingDepth(u,bound,depth);}
     else if(depth){bound=image(depth);haveBound=true;}
     original.bind_targets(u,surfaces,count,depth);
 }
@@ -142,6 +195,15 @@ template<class Backend> void colorRect(void*u,u32 surface,const float *rgba,u32 
     rectangle(image(surface),x,y,w,h);static_cast<Backend&>(original).clear_color_rect(u,surface,rgba,x,y,w,h);
 }
 template<class Backend> void depthRect(void*u,u32 depth,u32 flags,float value,u8 stencil,u32 x,u32 y,u32 w,u32 h) {
+    Depth &d=depths[depth];
+    if(d.standIn){
+        const Image im=image(d.standIn);
+        const u32 right=(u32)std::min<u64>(im.w,(u64)x+w),bottom=(u32)std::min<u64>(im.h,(u64)y+h);
+        if(x<right&&y<bottom){
+            u32 px=x,py=y,pw=right-x,ph=bottom-y;rectangle(im,px,py,pw,ph);
+            static_cast<Backend&>(original).clear_depth_stencil_rect(u,d.standIn,flags,value,stencil,px,py,pw,ph);
+        }
+    }else if(!x&&!y&&w>=smallTarget&&h>=smallTarget)noteClear(d,flags,value,stencil);
     rectangle(image(depth),x,y,w,h);static_cast<Backend&>(original).clear_depth_stencil_rect(u,depth,flags,value,stencil,x,y,w,h);
 }
 void colorWrite(void*u,u32 h,u32 x,u32 y,u32 w,u32 ht,const void *rows,u32 pitch) {
@@ -156,6 +218,10 @@ void colorWrite(void*u,u32 h,u32 x,u32 y,u32 w,u32 ht,const void *rows,u32 pitch
 // The divisor is the nominal scale: on an image whose guest size the scale
 // does not divide (odd sizes at 150%) the far edge lands within half a guest
 // pixel of its exact place, while its viewport and scissor still cover it.
+// A target that keeps the guest size would need no division, but this program
+// is translated before its target is bound and serves other targets too. A
+// program that reads its window position in such a target gets it too small. The
+// exposure steps, the only targets that small in the game, do not read it.
 std::string guestFragment(const char *ps) {
     std::string text=ps;
     if(text.find("input.position")!=std::string::npos){
@@ -219,22 +285,24 @@ template<class Backend> void optionalCallbacks(Backend &target,const Backend &so
     if constexpr(requires { source.pipeline_create_host; })
         if(source.pipeline_create_host)target.pipeline_create_host=hostPipeline<Backend>;
 }
-void shutdown(void*u){if(original.shutdown)original.shutdown(u);images.clear();haveBound=false;}
+void shutdown(void*u){if(original.shutdown)original.shutdown(u);images.clear();depths.clear();haveBound=false;}
 }
 
 extern "C" const rsx_draw_backend *mag_player_render_backend(const rsx_draw_backend *backend) {
-    if(!backend){images.clear();return nullptr;}
+    if(!backend){images.clear();depths.clear();return nullptr;}
     const char *value=std::getenv("MAG_PLAYER_RENDER_SCALE");
     if(!value||!std::strcmp(value,"100"))return backend;
     if(std::strcmp(value,"150")&&std::strcmp(value,"200")&&std::strcmp(value,"300"))
         fail("invalid rendering resolution setting");
-    percent=(u32)std::atoi(value);original=*backend;scaled=*backend;images.clear();haveBound=false;
+    percent=(u32)std::atoi(value);original=*backend;scaled=*backend;images.clear();depths.clear();haveBound=false;
     if(!original.color_target_create||!original.depth_target_create||!original.pipeline_create||
        !original.set_viewport||!original.set_scissor||!original.bind_targets||!original.readback||!original.depth_readback||
+       !original.clear_depth_stencil||
        !original.color_target_release||!original.depth_target_release||!original.texture_release)
         fail("Selected backend does not support rendering resolution scaling");
     scaled.shutdown=shutdown;scaled.color_target_create=colorCreate;scaled.depth_target_create=depthCreate;
     scaled.color_target_release=colorRelease;scaled.depth_target_release=depthRelease;scaled.texture_release=textureRelease;
+    scaled.clear_depth_stencil=depthClear;
     if(original.color_target_write)scaled.color_target_write=colorWrite;
     if(original.surface_view)scaled.surface_view=surfaceView;
     if(original.color_snapshot)scaled.color_snapshot=colorSnapshot;

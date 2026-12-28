@@ -116,6 +116,7 @@ static rsx_draw_backend recording() {
         calls += "depth ";
         return fail_depth ? 0u : 99u;
     };
+    b.clear_depth_stencil = [](void*, u32, u32, float, u8) {};
     b.depth_target_release = [](void*, u32 id) { assert(id == 99); calls += "depth-free "; };
     // Additional callbacks required by the scale adapter.
     b.texture_release = b.color_target_release;

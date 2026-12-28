@@ -31,6 +31,22 @@ class PlayerRenderScaleTests(unittest.TestCase):
             self.assertNotEqual(result.returncode,0)
             self.assertIn('render target',result.stderr)
 
+    def test_exposure_measurement_does_not_depend_on_the_rendering_resolution(self):
+        """A chain of halving targets like the game's exposure measures the same at every scale."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp);header=root/'libs/video/rsx_draw_engine.h'
+            header.parent.mkdir(parents=True)
+            shutil.copyfile(ROOT/'tests/player_render_backend_fixture.h',header)
+            binary=root/'exposure'
+            result=subprocess.run(['clang++','-std=c++20','-O1','-Wall','-Wextra','-Werror',
+                '-I'+str(root),'-I'+str(ROOT/'src'),str(ROOT/'tests/player_render_scale_exposure.cpp'),
+                str(ROOT/'src/player_render_scale.cpp'),'-o',str(binary)],capture_output=True,text=True,timeout=60)
+            self.assertEqual(result.returncode,0,result.stderr)
+            for value in ('100','150','200','300'):
+                with self.subTest(scale=value):
+                    result=subprocess.run([str(binary),value],capture_output=True,text=True,timeout=30)
+                    self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
     def test_vulkan_registration_asks_for_the_enlarged_present_and_keeps_the_scaling_decisions(self):
         """The adapter as the Vulkan backend's registration builds it (MAG_PLAYER_RENDER_SCALE_VULKAN)."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -59,6 +75,7 @@ class PlayerRenderScaleTests(unittest.TestCase):
             (sdk/'libs/video/rsx_vulkan_backend.c').write_text('''#include "rsx_draw_engine.h"
 static u32 create(void*u,u32 w,u32 h){(void)u;return w*10000u+h;}
 static void release(void*u,u32 h){(void)u;(void)h;}
+static void zclear(void*u,u32 h,u32 f,float v,u8 s){(void)u;(void)h;(void)f;(void)v;(void)s;}
 static u32 color(void*u,rsx_be_format f,u32 w,u32 h,const void*s,u32 p){(void)u;(void)f;(void)s;(void)p;return w*10000u+h;}
 static u32 pipe(void*u,const char*v,const char*f,const rsx_be_render_state*r,const rsx_vertex_layout_plan*l,u32 s,rsx_be_format t,u32 n){
     (void)u;(void)v;(void)f;(void)r;(void)l;(void)s;(void)t;(void)n;return 1;}
@@ -73,7 +90,7 @@ int rsx_vulkan_backend_set_present_scale(u32 percent){fixture_present_percent=pe
 const rsx_draw_backend* fixture_vulkan_table(void){return &table;}
 void fixture_vulkan_init(void){
     table.depth_target_create=create;table.color_target_release=release;table.depth_target_release=release;
-    table.texture_release=release;table.color_target_create=color;table.pipeline_create=pipe;table.bind_targets=bind;
+    table.texture_release=release;table.clear_depth_stencil=zclear;table.color_target_create=color;table.pipeline_create=pipe;table.bind_targets=bind;
     table.set_viewport=vp;table.set_scissor=sc;table.readback=rb;table.depth_readback=drb;
     rsx_draw_engine_set_backend(&table);
 }
@@ -99,7 +116,7 @@ int main(int argc,char**argv){
     const bool scaled=std::atoi(argv[1])!=100;
     if((fixture_registered!=fixture_vulkan_table())!=scaled)return 3;
     if(fixture_present_percent!=(scaled?(u32)std::atoi(argv[1]):0u))return 4;
-    if(scaled&&fixture_registered->depth_target_create(nullptr,4,2)!=(4u*std::atoi(argv[1])/100)*10000u+2u*std::atoi(argv[1])/100)return 5;
+    if(scaled&&fixture_registered->depth_target_create(nullptr,400,200)!=(400u*std::atoi(argv[1])/100)*10000u+200u*std::atoi(argv[1])/100)return 5;
     fixture_other_init(fixture_vulkan_table());
     if(fixture_registered!=fixture_vulkan_table())return 6;
     std::puts("wired");return 0;
