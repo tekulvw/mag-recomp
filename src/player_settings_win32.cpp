@@ -1217,8 +1217,9 @@ bool fits(HWND window, const PortableSettings& settings) {
 
 void set_editing_enabled(bool enabled) {
     for (HWND h : {s->segment[0], s->segment[1], s->segment[2], s->server, s->name, s->tcp, s->udp, s->display, s->output, s->advanced_link,
-                   s->account_button, s->send_reports, s->report_button, s->cancel, s->play})
+                   s->account_button, s->send_reports, s->check_updates, s->report_button, s->cancel, s->play})
         EnableWindow(h, enabled);
+    EnableWindow(s->rendering, enabled && scale_supported());
     EnableWindow(s->edge_smoothing, enabled && MAG_EDGE_SMOOTHING_SUPPORTED);
     EnableWindow(s->fov, enabled && MAG_FOV_SUPPORTED);
     for (HWND h : {s->voice_chat, s->voice_volume}) EnableWindow(h, enabled && voice_supported());

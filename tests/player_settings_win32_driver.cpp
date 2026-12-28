@@ -298,12 +298,20 @@ static void in_game(const fs::path& folder) {
         CHECK(!enabled(window, IdOutput));  // borderless uses the desktop size
         click(window, IdApply);
         CHECK(visible(window, IdKeep) && visible(window, IdRevert) && !enabled(window, IdServer));
-        CHECK(!enabled(window, IdEdgeSmoothing));
-        CHECK(!enabled(window, IdFov));
+        // Keep saves the choices Apply read, so nothing it saves can change until then.
+        for (int id : {IdDisplay, IdOutput, IdRendering, IdAntiAliasing, IdEdgeSmoothing, IdFov, IdSendReports, IdCheckUpdates,
+                       IdVoiceChat, IdVoiceVolume})
+            CHECK(!enabled(window, id));
         CHECK(GetWindowLongPtrW(game, GWL_STYLE) & WS_POPUP);
         CHECK(read(settings).find("borderless") == std::string::npos);
         click(window, IdRevert);
         CHECK(!visible(window, IdKeep) && enabled(window, IdServer) && contains(window, IdStatus, "Display changes reverted"));
+#if MAG_PLAYER_RENDER_SCALE_SUPPORTED
+        CHECK(enabled(window, IdRendering));
+#else
+        CHECK(!enabled(window, IdRendering));
+#endif
+        CHECK(enabled(window, IdCheckUpdates) && !enabled(window, IdAntiAliasing));
         CHECK(!(GetWindowLongPtrW(game, GWL_STYLE) & WS_POPUP));
         RECT game_after;
         GetWindowRect(game, &game_after);

@@ -277,8 +277,9 @@ class PortablePlayerSettingsTests(unittest.TestCase):
             for phase in ({'MAG_PLAYER_SETUP': '1'}, {}):
                 code, values, err = self.prepare(root, **common, **phase)
                 self.assertEqual((code, values['MAG_EDGE_SMOOTHING']), (0, ''), err)
-            result = self.run_driver('edge-byte', 1, 'full', env={**os.environ, 'MAG_EDGE_SMOOTHING': '0'})
-            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b'1\n', b''))
+            for switch in ({'MAG_EDGE_SMOOTHING': '0'}, {'MAG_PLAYER_RENDER_SCALE': '200'}):
+                result = self.run_driver('edge-byte', 1, 'full', env={**os.environ, **switch})
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b'1\n', b''))
 
     def test_voice_settings_file_rules(self):
         with tempfile.TemporaryDirectory() as tmp:

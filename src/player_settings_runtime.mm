@@ -223,12 +223,10 @@ int mag_player_settings_prepare(void) { @autoreleasepool {
             }
         }
         setenv("PS3_AA",[settings[@"anti_aliasing"] UTF8String],1);
-        const int renderScale=[settings[@"render_scale"] intValue];
-        if(mag::edge_smoothing_disabled([settings[@"edge_smoothing"] UTF8String],launcherPhase,renderScale)){
+        // Above 100% rendering resolution the engine turns the pass off itself (src/mag_edge_smoothing.h).
+        if(mag::edge_smoothing_disabled([settings[@"edge_smoothing"] UTF8String],launcherPhase))
             setenv("MAG_EDGE_SMOOTHING","0",1);
-            if(![settings[@"edge_smoothing"] isEqual:@"off"])
-                fprintf(stderr,"[mag settings] Rendering resolution %d%%: " MAG_SETTINGS_SMOOTHING_SCALED_LOG "\n",renderScale);
-        }else unsetenv("MAG_EDGE_SMOOTHING");
+        else unsetenv("MAG_EDGE_SMOOTHING");
         NSNumber *fov=settings[@"vertical_fov_degrees"];
         if(MAG_FOV_SUPPORTED&&!launcherPhase&&fov.intValue>MAG_FOV_DEFAULT)
             setenv("MAG_VERTICAL_FOV_DEGREES",fov.stringValue.UTF8String,1);

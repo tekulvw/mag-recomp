@@ -4,6 +4,14 @@
 #include <unistd.h>
 
 int main(int argc, char **argv) { @autoreleasepool {
+    if (argc == 3) {  // load <settings.json>: what the loader makes of an existing file, as JSON
+        BOOL found = NO; NSError *why = nil;
+        NSDictionary *loaded = MAGSettingsLoad([NSString stringWithUTF8String:argv[2]], &found, &why);
+        if (!loaded || !found) { fprintf(stderr, "%s\n", (why.localizedDescription ?: @"no file").UTF8String); return 1; }
+        NSData *json = [NSJSONSerialization dataWithJSONObject:loaded options:0 error:nil];
+        fwrite(json.bytes, 1, json.length, stdout);
+        return 0;
+    }
     assert(argc == 2);
     NSString *path = [[NSString stringWithUTF8String:argv[1]] stringByAppendingPathComponent:@"settings.json"];
     NSDictionary *defaults = MAGSettingsDefaults();
@@ -50,12 +58,24 @@ int main(int argc, char **argv) { @autoreleasepool {
     NSData *savedData = [NSData dataWithContentsOfFile:path];
     assert([[NSJSONSerialization JSONObjectWithData:savedData options:0 error:&error] isEqual:known]);
     // Extra keys cannot substitute for missing required fields or mask invalid values.
-    for (NSString *key in @[@"schema_version", @"server_address", @"tcp_port", @"udp_port",
-                            @"display_mode", @"output_width", @"output_height", @"anti_aliasing"]) {
+    for (NSString *key in @[@"schema_version", @"server_address", @"tcp_port", @"udp_port"]) {
         NSMutableDictionary *broken = future.mutableCopy;
         [broken removeObjectForKey:key];
         assert(!MAGSettingsValidate(broken, &error) && error);
     }
+    // The portable writer leaves graphics choices out at their defaults; a null is still damage.
+    for (NSString *key in @[@"display_mode", @"output_width", @"output_height", @"render_scale", @"anti_aliasing"]) {
+        NSMutableDictionary *sparse = known.mutableCopy;
+        [sparse removeObjectForKey:key];
+        NSMutableDictionary *expected = known.mutableCopy; expected[key] = defaults[key];
+        assert([MAGSettingsValidate(sparse, &error) isEqual:expected] && !error);
+        sparse[key] = NSNull.null;
+        assert(!MAGSettingsValidate(sparse, &error) && error);
+    }
+    // One missing dimension is not a supported size with a larger other one.
+    NSMutableDictionary *lopsided = known.mutableCopy;
+    [lopsided removeObjectForKey:@"output_width"]; lopsided[@"output_height"] = @1080;
+    assert(!MAGSettingsValidate(lopsided, &error) && error);
     for (NSDictionary *bad in @[@{@"schema_version":@2}, @{@"udp_port":@65536}, @{@"send_reports":@"no"},
                                 @{@"edge_smoothing":@"bad"}, @{@"vertical_fov_degrees":@54}]) {
         NSMutableDictionary *broken = future.mutableCopy;

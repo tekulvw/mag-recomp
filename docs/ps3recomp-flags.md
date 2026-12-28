@@ -493,14 +493,19 @@ see [player-settings.md](player-settings.md).
 | `PS3_AA` | env | the anti-aliasing setting (`fxaa` or off) | macOS | `src/player_settings_runtime.mm` | FXAA on the display buffer; only the Metal backend reads it (#11). | the setting |
 
 MAG handles `MAG_EDGE_SMOOTHING=0` itself. Only a retail 2.12 engine launch with
-**Edge smoothing** set to **Off**, or a **Rendering resolution** above 100%, in the
-launch snapshot sets it. The smoothing jobs work on a 1280x720 copy of the picture and
-would undo a higher resolution ([player settings](player-settings.md#graphics)). After the image
+**Edge smoothing** set to **Off** in the launch snapshot sets it. The engine does the same
+whenever `MAG_PLAYER_RENDER_SCALE` is above 100, from the settings or set by hand, because
+the smoothing jobs work on a 1280x720 copy of the picture and would undo a higher resolution
+([player settings](player-settings.md#graphics)); it logs that reason. Only an explicit
+`MAG_EDGE_SMOOTHING=1` keeps smoothing on above 100%, for comparisons without a settings
+file: the log then says that the world stays at 1280x720. At 100%, 1 changes nothing. With a
+settings file the launch replaces the variable, so players never run that combination.
+`src/mag_edge_smoothing.h` holds the whole decision. After the image
 loads and before guest execution, the engine checks that the single byte at
 `0x01620300` is in range and equals 1. Only then does it write 0 so the game
 takes its own path without smoothing jobs. The game reads the byte five times
 per picture, including before waiting for jobs, so the engine never changes it
-during play. It logs success or the reason it left memory unchanged. With the switch unset (On), it never reads the byte.
+during play. It logs success or the reason it left memory unchanged. With the switch unset (On) at 100%, it never reads the byte.
 The launcher and retail v1.0 have no override. Metal's `PS3_AA` is independent.
 
 MAG reads `MAG_VERTICAL_FOV_DEGREES` in the retail 2.12 engine. On all three

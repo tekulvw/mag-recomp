@@ -77,10 +77,11 @@ int main(int argc,char**argv){@autoreleasepool{
     assert(mag_player_settings_prepare()==1);assert(!getenv("PS3_HDD0_OVERLAY"));
     assert(!getenv("MAG_EDGE_SMOOTHING"));
     assert(!getenv("MAG_VERTICAL_FOV_DEGREES"));
-    // Edge smoothing On (the default) reaches the engine at 100% only.
+    // Edge smoothing On (the default): only the scale is passed on; the engine decides from it.
+    setenv("MAG_EDGE_SMOOTHING","1",1);
     unsetenv("MAG_PLAYER_SETUP");unsetenv("MAG_SKIP_SETUP");
     assert(mag_player_settings_prepare()==1);
-    assert(!strcmp(getenv("MAG_PLAYER_RENDER_SCALE"),"200")&&!strcmp(getenv("MAG_EDGE_SMOOTHING"),"0"));
+    assert(!strcmp(getenv("MAG_PLAYER_RENDER_SCALE"),"200")&&!getenv("MAG_EDGE_SMOOTHING"));
     settings[@"render_scale"]=@100;assert(MAGSettingsSave(path,settings,&error));
     setenv("MAG_PLAYER_SETUP","1",1);setenv("MAG_SKIP_SETUP","1",1);
     assert(mag_player_settings_prepare()==1);

@@ -265,18 +265,11 @@ extern "C" int mag_player_settings_prepare(void) {
         // (player_settings_session.h).
         export_variable("MAG_PLAYER_OUTPUT_SIZE", std::to_string(settings.output_width) + "x" + std::to_string(settings.output_height));
     }
-#if MAG_PLAYER_RENDER_SCALE_SUPPORTED
-    const int render_scale = settings.render_scale;
-#else
-    const int render_scale = 100;
-#endif
-    if (mag::edge_smoothing_disabled(settings.edge_smoothing.c_str(), launcher, render_scale)) {
+    // Above 100% rendering resolution the engine turns the pass off itself (src/mag_edge_smoothing.h).
+    if (mag::edge_smoothing_disabled(settings.edge_smoothing.c_str(), launcher))
         export_variable("MAG_EDGE_SMOOTHING", "0");
-        if (settings.edge_smoothing != "off")
-            say("Rendering resolution " + std::to_string(render_scale) + "%: " MAG_SETTINGS_SMOOTHING_SCALED_LOG);
-    } else {
+    else
         unset_variable("MAG_EDGE_SMOOTHING");
-    }
     if (MAG_FOV_SUPPORTED && !launcher && settings.vertical_fov_degrees != MAG_FOV_DEFAULT)
         export_variable("MAG_VERTICAL_FOV_DEGREES", std::to_string(settings.vertical_fov_degrees));
     else
@@ -284,7 +277,7 @@ extern "C" int mag_player_settings_prepare(void) {
 #if MAG_PLAYER_RENDER_SCALE_SUPPORTED
     // The rendering-resolution adapter on the Vulkan backend (src/player_render_scale.cpp) reads the
     // integer percentage; at 100 it hands the engine the backend unchanged.
-    export_variable("MAG_PLAYER_RENDER_SCALE", std::to_string(render_scale));
+    export_variable("MAG_PLAYER_RENDER_SCALE", std::to_string(settings.render_scale));
 #else
     if (settings.render_scale != 100)
         say("Rendering resolution " + std::to_string(settings.render_scale) +

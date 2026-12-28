@@ -80,12 +80,8 @@
 #if MAG_EDGE_SMOOTHING_SUPPORTED
 #define MAG_SETTINGS_EDGE_SMOOTHING_HINT \
     "Only at Native (100%) rendering. Off is faster but leaves harder edges. Applies on the next launch."
-/* The launch log's reason when the rendering resolution overrides On (mag_edge_smoothing.h). */
-#define MAG_SETTINGS_SMOOTHING_SCALED_LOG \
-    "the game's edge smoothing is off, because it would reduce the picture to 1280x720 again."
 #else
 #define MAG_SETTINGS_EDGE_SMOOTHING_HINT "Retail 2.12 only"
-#define MAG_SETTINGS_SMOOTHING_SCALED_LOG ""
 #endif
 #define MAG_SETTINGS_FOV "Field of view"
 #define MAG_SETTINGS_FOV_RULE "Use a whole number from 55 to 75 for vertical_fov_degrees."

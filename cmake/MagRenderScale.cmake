@@ -27,6 +27,9 @@ function(mag_enable_player_render_scale target sdk backend)
         endif()
     endif()
 
+    # main.cpp decides what the scale means for the game's own smoothing (src/mag_edge_smoothing.h).
+    set_property(SOURCE "${player_src}/main.cpp" TARGET_DIRECTORY ${target}
+        APPEND PROPERTY COMPILE_DEFINITIONS MAG_PLAYER_RENDER_SCALE_SUPPORTED=1)
     set(_adapter "${player_src}/player_render_scale.cpp")
     target_sources(${target} PRIVATE "${_adapter}")
     set_source_files_properties("${_adapter}" TARGET_DIRECTORY ${target}

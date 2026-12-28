@@ -128,6 +128,34 @@ mag_enable_player_render_scale(wiring "${{CMAKE_CURRENT_SOURCE_DIR}}/sdk" vulkan
                     result=subprocess.run([str(build/'wiring'),value],capture_output=True,text=True,timeout=10,env=environ)
                     self.assertEqual((result.returncode,result.stdout.strip()),(0,'wired'),f'{v212} {value} '+result.stderr)
 
+    def test_build_wires_the_adapter_for_both_retail_targets(self):
+        """Every condition around the adapter and its offer in the settings windows: Vulkan or not on
+        Windows and Linux, nothing on macOS, and never which retail version is built."""
+        def conditions(path,wanted):
+            """The enclosing if/elseif/else conditions of each command whose text matches `wanted`."""
+            text=re.sub(r'(?m)^\s*#.*$','',(ROOT/path).read_text());stack=[];found=[]
+            for name,arguments in re.findall(r'(?m)^[ \t]*(\w+)\s*\(((?:[^()"]|"[^"]*"|\([^()]*\))*)\)',text):
+                name=name.lower();arguments=' '.join(arguments.split())
+                if name in ('if','foreach','while','function','macro'):stack.append([name+' '+arguments])
+                elif name in ('elseif','else'):stack[-1].append(name+' '+arguments)
+                elif name in ('endif','endforeach','endwhile','endfunction','endmacro'):stack.pop()
+                elif re.search(wanted,name+' '+arguments):found.append([c for branch in stack for c in branch])
+            self.assertEqual(stack,[],path)
+            return found
+        portable=['if APPLE','else ','if PS3RECOMP_RSX_VULKAN']
+        self.assertEqual(conditions('CMakeLists.txt',r'^mag_enable_player_render_scale .*\bvulkan$'),[portable])
+        offer=r'player_settings_portable\.cpp src/player_settings_sdl\.cpp src/player_settings_win32\.cpp .*MAG_PLAYER_RENDER_SCALE_SUPPORTED=1$'
+        self.assertEqual(conditions('CMakeLists.txt',offer),[portable])
+        self.assertEqual(conditions('CMakeLists.txt','^mag_enable_player_settings '),[['if APPLE']])
+        macos=conditions('cmake/MagPlayerSettings.cmake',r'^mag_enable_player_render_scale .*\bmetal$')
+        self.assertEqual(macos,[['function mag_enable_player_settings target sdk']])
+        # The adapter itself, and the engine's rule for the game's own smoothing.
+        for wanted in (r'^target_sources .*\{_adapter\}',r'main\.cpp.*MAG_PLAYER_RENDER_SCALE_SUPPORTED=1$'):
+            self.assertEqual(conditions('cmake/MagRenderScale.cmake',wanted),
+                             [['function mag_enable_player_render_scale target sdk backend']])
+        for path in [ROOT/'CMakeLists.txt',*(ROOT/'cmake').glob('*.cmake')]:
+            self.assertNotIn('MAG_PLAYER_RENDER_SCALE_SUPPORTED=0',path.read_text(),path.name)
+
     def test_public_runtime_without_optional_target_callbacks_still_compiles(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=pathlib.Path(tmp);header=root/'libs/video/rsx_draw_engine.h'
