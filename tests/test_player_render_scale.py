@@ -83,7 +83,6 @@ class PlayerRenderScaleTests(unittest.TestCase):
             (sdk/'libs/video/rsx_vulkan_backend.c').write_text('''#include "rsx_draw_engine.h"
 static u32 create(void*u,u32 w,u32 h){(void)u;return w*10000u+h;}
 static void release(void*u,u32 h){(void)u;(void)h;}
-static void zclear(void*u,u32 h,u32 f,float v,u8 s){(void)u;(void)h;(void)f;(void)v;(void)s;}
 static u32 color(void*u,rsx_be_format f,u32 w,u32 h,const void*s,u32 p){(void)u;(void)f;(void)s;(void)p;return w*10000u+h;}
 static u32 pipe(void*u,const char*v,const char*f,const rsx_be_render_state*r,const rsx_vertex_layout_plan*l,u32 s,rsx_be_format t,u32 n){
     (void)u;(void)v;(void)f;(void)r;(void)l;(void)s;(void)t;(void)n;return 1;}
@@ -98,7 +97,7 @@ int rsx_vulkan_backend_set_present_scale(u32 percent){fixture_present_percent=pe
 const rsx_draw_backend* fixture_vulkan_table(void){return &table;}
 void fixture_vulkan_init(void){
     table.depth_target_create=create;table.color_target_release=release;table.depth_target_release=release;
-    table.texture_release=release;table.clear_depth_stencil=zclear;table.color_target_create=color;table.pipeline_create=pipe;table.bind_targets=bind;
+    table.texture_release=release;table.color_target_create=color;table.pipeline_create=pipe;table.bind_targets=bind;
     table.set_viewport=vp;table.set_scissor=sc;table.readback=rb;table.depth_readback=drb;
     rsx_draw_engine_set_backend(&table);
 }

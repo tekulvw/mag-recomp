@@ -45,13 +45,17 @@ class PlayerRenderScaleMetalTests(unittest.TestCase):
             for command in commands:
                 result = subprocess.run(command, capture_output=True, text=True, timeout=60)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            # Metal's API validation stops the process at the first misuse.
+            env = dict(os.environ, MTL_DEBUG_LAYER='1')
             # Each process starts with fresh Metal and adapter state.
             for percent in ('100', '150', '200', '300'):
                 with self.subTest(percent=percent):
                     result = subprocess.run([str(binary), percent], capture_output=True,
-                                            text=True, timeout=30)
+                                            text=True, timeout=30, env=env)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertIn('0 failures', result.stdout)
+                    self.assertIn('Metal API Validation Enabled', result.stderr)
+                    self.assertNotIn('failed assertion', result.stderr)
 
 
 if __name__ == '__main__':

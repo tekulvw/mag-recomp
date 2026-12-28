@@ -8,8 +8,9 @@
  *
  * It checks what PR #245 learned on Metal, on Vulkan: the physical target
  * sizes and added raster detail; fragment window positions in guest units;
- * guest-unit writes, scissors and colour/depth readbacks; a 1x1 target kept
- * at its size, with depth on the same grid; a depth target read as A8R8G8B8
+ * guest-unit writes, scissors and colour/depth readbacks; small targets kept
+ * at their size, drawn whole with the scaled depth target behind them and depth
+ * off; a depth target read as A8R8G8B8
  * words through a view on the physical grid; and the present reaching a
  * display image of the enlarged size pixel for pixel. */
 #ifdef NDEBUG
@@ -144,6 +145,33 @@ static int render_triangle(const rsx_draw_backend* b, u32 color, u32 depth, u8* 
     return 1;
 }
 
+/* Full-target and sloping draws with depth and stencil off, as the exposure
+ * steps are drawn, into a target of at most 64x64 with `depth` bound behind. */
+static void draw_small(const rsx_draw_backend* b, u32 size, u32 depth, u8* whole, u8* slope)
+{
+    const float black[4] = {0, 0, 0, 1};
+    const float triangle[3][4] = {{-0.91f,-0.87f,0.25f,1}, {0.79f,-0.87f,0.25f,1}, {-0.91f,0.83f,0.25f,1}};
+    rsx_vertex_layout_plan layout; memset(&layout, 0, sizeof layout);
+    layout.mask = 1; layout.count = 1; layout.stride = 16;
+    rsx_be_render_state state; memset(&state, 0, sizeof state);
+    state.color_mask = 0xffffffffu;
+    const u32 p = b->pipeline_create(b->user, vertex_shader, white_shader, &state, &layout, 16, RSX_BE_FMT_R8G8B8A8, 1);
+    CHECK(p != 0, "pipeline without depth");
+    if (!p) return;
+    u32 small = b->color_target_create(b->user, RSX_BE_FMT_R8G8B8A8, size, size, NULL, 0);
+    CHECK(s_eobj[small].w == size && s_eobj[small].h == size, "a small target keeps its size");
+    b->clear_color(b->user, small, black);
+    draw(b, p, small, depth, fullscreen, 0, 0, size, size, 0, 0, size, size);
+    CHECK(s_eng_bound.depth == depth, "the depth target reaches the backend as it is");
+    CHECK(!s_e2.scratch_depth.view, "the backend draws with that depth target, not with a scratch one");
+    physical_rgba(small, whole);
+    b->clear_color(b->user, small, black);
+    draw(b, p, small, depth, triangle, 0, 0, size, size, 0, 0, size, size);
+    physical_rgba(small, slope);
+    b->color_target_release(b->user, small);
+    b->pipeline_release(b->user, p);
+}
+
 static void marker_display(u8* out)
 {
     marker_wait_for_show(s_vpt.pt);
@@ -269,33 +297,37 @@ int main(int argc, char** argv)
         if (p) b->pipeline_release(b->user, p);
     }
 
-    /* A 1x1 target (an exposure chain's last step) keeps the game's size at
-     * every scale. The large depth target bound with it is on another grid, so
-     * the adapter binds one of its own, which follows the large one's clears. */
+    /* Small targets (an exposure chain's steps) keep the game's size at every
+     * scale, with the larger, scaled depth target bound behind them. With depth
+     * off they come out as on the native backend and leave the depth alone. The
+     * depth is 0 almost everywhere, so a depth test would reject the draws. */
     {
-        u32 one = b->color_target_create(b->user, RSX_BE_FMT_R8G8B8A8, 1, 1, NULL, 0);
-        CHECK(s_eobj[one].w == 1 && s_eobj[one].h == 1, "a 1x1 target keeps its size");
-        rsx_vertex_layout_plan layout; memset(&layout, 0, sizeof layout);
-        layout.mask = 1; layout.count = 1; layout.stride = 16;
-        rsx_be_render_state state; memset(&state, 0, sizeof state);
-        state.color_mask = 0xffffffffu;
-        state.depth_test = 1; state.depth_func = 0x201;   /* LESS */
-        const u32 p = b->pipeline_create(b->user, vertex_shader, white_shader, &state, &layout, 16, RSX_BE_FMT_R8G8B8A8, 1);
-        CHECK(p != 0, "depth-tested pipeline");
-        const float black[4] = {0, 0, 0, 1};
-        for (int pass = 0; p && pass < 3; pass++) {
-            b->clear_color(b->user, one, black);
-            b->clear_depth_stencil(b->user, depth, 3, pass == 1 ? .125f : 1, 0);
-            draw(b, p, one, depth, fullscreen, 0, 0, 1, 1, 0, 0, 1, 1);
-            CHECK(percent == 100 ? s_eng_bound.depth == depth
-                                 : s_eng_bound.depth != depth && s_eobj[s_eng_bound.depth].w <= 64,
-                  "colour and depth are bound on one grid");
-            u8 texel[4] = {0x39};
-            b->readback(b->user, one, 0, 0, 1, 1, texel, 4);
-            CHECK(texel[0] == (pass == 1 ? 0 : 255), "depth tests in a small target follow the depth target's clears");
+        static float before[GUEST * GUEST], after[GUEST * GUEST];
+        static u8 whole[64 * 64 * 4], slope[64 * 64 * 4], native_whole[64 * 64 * 4], native_slope[64 * 64 * 4];
+        const u32 plain = native->depth_target_create(NULL, GUEST, GUEST);
+        native->clear_depth_stencil(NULL, plain, 3, 0, 0);
+        b->clear_depth_stencil(b->user, depth, 3, 0, 0);
+        const u32 p = pipeline(b, red_shader, 1);
+        if (p) draw(b, p, color, depth, fullscreen, 0, 0, GUEST, GUEST, 3, 2, 20, 30);
+        CHECK(b->depth_readback(b->user, depth, 0, 0, GUEST, GUEST, before, GUEST * 4) == 0, "depth before the small draws");
+        CHECK(before[0] == 0 && before[2 * GUEST + 3] == .25f, "depth has two known values");
+        static const u32 sizes[] = {1, 2, 16, 64};
+        for (unsigned i = 0; i < sizeof sizes / sizeof *sizes; i++) {
+            const size_t bytes = (size_t)sizes[i] * sizes[i] * 4u;
+            memset(whole, 0x39, sizeof whole); memset(native_slope, 0x39, sizeof native_slope);
+            draw_small(b, sizes[i], depth, whole, slope);
+            draw_small(native, sizes[i], plain, native_whole, native_slope);
+            int white = 1;
+            for (size_t k = 0; k < bytes; k++) white &= whole[k] == 255;
+            CHECK(white, "a small target is drawn whole, first row and column included");
+            CHECK(!memcmp(whole, native_whole, bytes) && !memcmp(slope, native_slope, bytes),
+                  "a small target matches the native backend");
         }
+        CHECK(b->depth_readback(b->user, depth, 0, 0, GUEST, GUEST, after, GUEST * 4) == 0 &&
+              !memcmp(before, after, sizeof before), "small draws without depth leave the depth target alone");
+        CHECK(!atomic_load(&s_vk_eng_failed), "no engine failure");
         if (p) b->pipeline_release(b->user, p);
-        b->color_target_release(b->user, one);
+        native->depth_target_release(NULL, plain);
     }
 
     /* A depth target read as A8R8G8B8 words (a shadow map sampled as
@@ -314,22 +346,19 @@ int main(int argc, char** argv)
     b->color_target_release(b->user, color);
     b->depth_target_release(b->user, depth);
 
-    /* Shutdown with a small target, its depth target and the adapter's
-     * stand-in still alive, then a second start: nothing leaks (the validation
-     * layer reports it) and nothing of the first run is used again. */
+    /* Shutdown with targets still alive, then a second start: nothing leaks
+     * (the validation layer reports it) and small targets work again. */
     for (int run = 0; run < 2; run++) {
         if (run && rsx_vulkan_backend_init(GUEST, GUEST, "render scale synthetic")) { fprintf(stderr, "no second start\n"); return 1; }
         b = mag_player_render_backend(&s_vk_engine_backend);
-        u32 small = b->color_target_create(b->user, RSX_BE_FMT_R8G8B8A8, 2, 2, NULL, 0);
+        static u8 whole[2 * 2 * 4], slope[2 * 2 * 4];
+        b->color_target_create(b->user, RSX_BE_FMT_R8G8B8A8, 2, 2, NULL, 0);
         u32 large = b->depth_target_create(b->user, GUEST, GUEST);
-        const u32 p = pipeline(b, white_shader, 0);
-        const float black[4] = {0, 0, 0, 1};
-        b->clear_color(b->user, small, black);
-        b->clear_depth_stencil(b->user, large, 3, 1, 0);
-        draw(b, p, small, large, fullscreen, 0, 0, 2, 2, 0, 0, 2, 2);
-        u8 texel[16] = {0};
-        b->readback(b->user, small, 0, 0, 2, 2, texel, 8);
-        CHECK(texel[0] == 255 && texel[12] == 255, "a small target is drawn whole in each run");
+        CHECK(s_eobj[large].w == extent, "depth is scaled in each run");
+        b->clear_depth_stencil(b->user, large, 3, 0, 0);
+        memset(whole, 0, sizeof whole);
+        draw_small(b, 2, large, whole, slope);
+        CHECK(whole[0] == 255 && whole[12] == 255, "a small target is drawn whole in each run");
         CHECK(!atomic_load(&s_vk_eng_failed), "no engine failure");
         rsx_vulkan_backend_shutdown();
     }

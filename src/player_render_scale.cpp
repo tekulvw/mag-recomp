@@ -34,15 +34,14 @@ u32 dimension(u32 n) {
     if(!n||!value||value>maxDimension)fail("render target dimensions exceed the supported GPU limit");
     return (u32)value;
 }
-// The size rule for colour targets: a target of at most 64x64
-// keeps the game's own size. A target that small is not a picture but a
-// measurement, such as the chain of ever smaller targets the game averages its
-// exposure in. The game places each step's rectangle and samples for exactly
-// these pixel counts. On a larger grid the first row and column of a step are
-// never drawn and stay black, and at 150% and 300% the last step reads them:
-// the whole picture then takes the wrong brightness. Nothing on screen gains
-// detail from scaling them.
-// Depth targets always scale; see standInFor.
+// The size rule for colour targets: a target of at most 64x64 keeps the game's
+// own size. A target that small is not a picture but a measurement, such as the
+// chain of ever smaller targets the game averages its exposure in. The game
+// places each step's rectangle and samples for exactly these pixel counts. On a
+// larger grid the first row and column of a step are never drawn and stay black,
+// and at 150% and 300% the last step reads them: the whole picture then takes
+// the wrong brightness. Nothing on screen gains detail from scaling them. Depth
+// targets always scale; see bindPipeline.
 bool keepsGuestSize(u32 w,u32 h){return w&&h&&w<=smallTarget&&h<=smallTarget;}
 u32 bytesPerPixel(rsx_be_format fmt) {
     switch(fmt){
@@ -109,43 +108,8 @@ u32 depthCreate(void *user,u32 w,u32 h) {
     const Image im={w,h,dimension(w),dimension(h),4};
     return targetCreated(original.depth_target_create(user,im.pw,im.ph),im,"depth");
 }
-// The draw engine binds a depth target with every draw and makes it at least
-// as large as the display, so a small colour target comes with a scaled depth
-// target. Such a pair is never bound: the colour target gets a stand-in for that
-// depth target on its own grid, 64x64, which covers every small target. A
-// stand-in starts from, and follows, the clears of the depth target it stands
-// for, so clearing and then drawing with depth tests works. It does not share
-// what is drawn: a small target does not see depth drawn with a large one, and
-// reading the depth target does not give what a small one wrote. bindPipeline
-// logs a draw that would need either; the game's exposure steps use no depth.
-struct Depth { u32 standIn=0;float clear=1;u8 stencil=0; };
-std::unordered_map<u32,Depth> depths;
-bool standInBound=false;
-u32 standInFor(void*u,u32 depth) {
-    Depth &d=depths[depth];
-    if(!d.standIn){
-        const Image im={smallTarget,smallTarget,smallTarget,smallTarget,4};
-        d.standIn=remember(original.depth_target_create(u,im.pw,im.ph),im);
-        if(!d.standIn)fail("could not create a depth target for a small render target");
-        original.clear_depth_stencil(u,d.standIn,RSX_BE_CLEAR_DEPTH|RSX_BE_CLEAR_STENCIL,d.clear,d.stencil);
-    }
-    return d.standIn;
-}
-void depthClear(void*u,u32 depth,u32 flags,float value,u8 stencil) {
-    Depth &d=depths[depth];
-    if(flags&RSX_BE_CLEAR_DEPTH)d.clear=value;
-    if(flags&RSX_BE_CLEAR_STENCIL)d.stencil=stencil;
-    original.clear_depth_stencil(u,depth,flags,value,stencil);
-    if(d.standIn)original.clear_depth_stencil(u,d.standIn,flags,value,stencil);
-}
 void colorRelease(void*u,u32 h){images.erase(h);original.color_target_release(u,h);}
-void depthRelease(void*u,u32 h) {
-    if(const auto it=depths.find(h);it!=depths.end()){
-        if(const u32 standIn=it->second.standIn){images.erase(standIn);original.depth_target_release(u,standIn);}
-        depths.erase(it);
-    }
-    images.erase(h);original.depth_target_release(u,h);
-}
+void depthRelease(void*u,u32 h){images.erase(h);original.depth_target_release(u,h);}
 void textureRelease(void*u,u32 h){images.erase(h);original.texture_release(u,h);}
 u32 surfaceView(void*u,u32 h,u32 remap,u32 format) {
     const Image im=image(h);return remember(original.surface_view(u,h,remap,format),im);
@@ -174,13 +138,14 @@ void rectangle(const Image &im,u32 &x,u32 &y,u32 &w,u32 &h) {
     x=axis(x,im.w,im.pw);y=axis(y,im.h,im.ph);w=right-x;h=bottom-y;
 }
 Image nominal(){return {100,100,percent,percent,4};}
-// Cases the adapter does not support are logged, once per run each.
+// Draws the adapter does not place correctly are logged, once per run each.
 void reportOnce(bool &reported,const char *what) {
     if(!reported)std::fprintf(stderr,"[MAG rendering resolution] unsupported: %s\n",what);
     reported=true;
 }
+bool smallWithDepth=false;
 void bindTargets(void*u,const u32 *surfaces,u32 count,u32 depth) {
-    standInBound=false;
+    smallWithDepth=false;
     if(count&&surfaces[0]){
         bound=image(surfaces[0]);haveBound=true;
         const bool small=keepsGuestSize(bound.w,bound.h);
@@ -193,7 +158,7 @@ void bindTargets(void*u,const u32 *surfaces,u32 count,u32 depth) {
             if(keepsGuestSize(other.w,other.h)!=small)
                 reportOnce(reported,"one draw into color targets of different scales; the later targets are drawn at the wrong scale");
         }
-        if(depth&&small){depth=standInFor(u,depth);standInBound=true;}
+        smallWithDepth=small&&depth;
     }else if(depth){bound=image(depth);haveBound=true;}
     original.bind_targets(u,surfaces,count,depth);
 }
@@ -207,13 +172,6 @@ template<class Backend> void colorRect(void*u,u32 surface,const float *rgba,u32 
     rectangle(image(surface),x,y,w,h);static_cast<Backend&>(original).clear_color_rect(u,surface,rgba,x,y,w,h);
 }
 template<class Backend> void depthRect(void*u,u32 depth,u32 flags,float value,u8 stencil,u32 x,u32 y,u32 w,u32 h) {
-    if(x<smallTarget&&y<smallTarget&&w&&h){
-        // The part of it a stand-in covers, made now if need be: a later one
-        // starts from whole clears only.
-        const u32 standIn=standInFor(u,depth);
-        const u32 right=(u32)std::min<u64>(smallTarget,(u64)x+w),bottom=(u32)std::min<u64>(smallTarget,(u64)y+h);
-        static_cast<Backend&>(original).clear_depth_stencil_rect(u,standIn,flags,value,stencil,x,y,right-x,bottom-y);
-    }
     rectangle(image(depth),x,y,w,h);static_cast<Backend&>(original).clear_depth_stencil_rect(u,depth,flags,value,stencil,x,y,w,h);
 }
 void colorWrite(void*u,u32 h,u32 x,u32 y,u32 w,u32 ht,const void *rows,u32 pitch) {
@@ -251,12 +209,17 @@ u32 rememberDepthUse(u32 handle,const rsx_be_render_state *state) {
                                        (state->depth_test&&state->depth_write)||state->stencil_enable};
     return handle;
 }
-// The engine binds a draw's targets first, then its pipeline.
+// The draw engine binds a depth target with every draw and makes it at least as
+// large as the display, so behind a small colour target there is a scaled depth
+// target. That changes nothing for a draw without depth and stencil, which is
+// how the game draws its small targets. A draw that uses them would test and
+// write at unscaled positions of the scaled depth target. The engine binds a
+// draw's targets first, then its pipeline, so this is known here.
 void bindPipeline(void*u,u32 handle) {
-    if(standInBound)if(const auto it=depthUse.find(handle);it!=depthUse.end()){
+    if(smallWithDepth)if(const auto it=depthUse.find(handle);it!=depthUse.end()){
         static bool writes,reads;
-        if(it->second.writes)reportOnce(writes,"a target of at most 64x64 is drawn with depth or stencil writes; nothing else sees them");
-        else if(it->second.reads)reportOnce(reads,"a target of at most 64x64 is drawn with depth or stencil tests; they see clears, not depth drawn elsewhere");
+        if(it->second.writes)reportOnce(writes,"a target of at most 64x64 is drawn with depth or stencil writes; they land at the wrong place in the depth target");
+        else if(it->second.reads)reportOnce(reads,"a target of at most 64x64 is drawn with depth or stencil tests; they read the wrong place in the depth target");
     }
     original.bind_pipeline(u,handle);
 }
@@ -312,8 +275,7 @@ template<class Backend> void optionalCallbacks(Backend &target,const Backend &so
     if constexpr(requires { source.pipeline_create_host; })
         if(source.pipeline_create_host)target.pipeline_create_host=hostPipeline<Backend>;
 }
-// The backend's own shutdown frees every image it still holds, stand-ins too.
-void forget(){images.clear();depths.clear();depthUse.clear();haveBound=standInBound=false;}
+void forget(){images.clear();depthUse.clear();haveBound=smallWithDepth=false;}
 void shutdown(void*u){if(original.shutdown)original.shutdown(u);forget();}
 }
 
@@ -326,12 +288,10 @@ extern "C" const rsx_draw_backend *mag_player_render_backend(const rsx_draw_back
     percent=(u32)std::atoi(value);original=*backend;scaled=*backend;forget();
     if(!original.color_target_create||!original.depth_target_create||!original.pipeline_create||
        !original.set_viewport||!original.set_scissor||!original.bind_targets||!original.readback||!original.depth_readback||
-       !original.clear_depth_stencil||
        !original.color_target_release||!original.depth_target_release||!original.texture_release)
         fail("Selected backend does not support rendering resolution scaling");
     scaled.shutdown=shutdown;scaled.color_target_create=colorCreate;scaled.depth_target_create=depthCreate;
     scaled.color_target_release=colorRelease;scaled.depth_target_release=depthRelease;scaled.texture_release=textureRelease;
-    scaled.clear_depth_stencil=depthClear;
     if(original.color_target_write)scaled.color_target_write=colorWrite;
     if(original.surface_view)scaled.surface_view=surfaceView;
     if(original.color_snapshot)scaled.color_snapshot=colorSnapshot;

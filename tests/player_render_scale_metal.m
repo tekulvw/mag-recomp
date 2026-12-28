@@ -145,39 +145,75 @@ static void logical_readback(const rsx_draw_backend* backend, u32 color, u32 dep
           z[2] == -9 && z[5] == -9, "logical depth ROI preserves values and padding");
 }
 
-/* A target of the exposure chain's size keeps it, is drawn whole, and depth
- * tests against the large depth target bound with it follow that one's clears. */
-static void small_target(const rsx_draw_backend* backend, u32 depth)
+/* Full-target and sloping draws into a target of at most 64x64 with `depth`
+ * bound behind it. Without `use_depth`, depth and stencil are off, as in the
+ * exposure steps. */
+static void draw_small(const rsx_draw_backend* backend, u32 size, u32 depth, int use_depth,
+                       u8* whole, u8* slope)
 {
-    u32 one = backend->color_target_create(backend->user, RSX_BE_FMT_R8G8B8A8, 1, 1, NULL, 0);
-    CHECK([eng_obj(one) width] == 1 && [eng_obj(one) height] == 1, "a 1x1 target keeps its size");
     rsx_vertex_layout_plan layout = {0};
     layout.mask = 1; layout.count = 1; layout.stride = 16;
     rsx_be_render_state state = {0};
     state.color_mask = 0xffffffffu;
-    state.depth_test = 1; state.depth_func = 0x201;   /* LESS */
+    if (use_depth) { state.depth_test = 1; state.depth_write = 1; state.depth_func = 0x207; }
     const u32 pipeline = backend->pipeline_create(backend->user, vertex_shader,
         fragment_shader, &state, &layout, 16, RSX_BE_FMT_R8G8B8A8, 1);
-    CHECK(pipeline != 0, "depth-tested pipeline");
+    CHECK(pipeline != 0, "small-target pipeline");
     if (!pipeline) return;
+    const u32 small = backend->color_target_create(backend->user, RSX_BE_FMT_R8G8B8A8, size, size, NULL, 0);
+    CHECK([eng_obj(small) width] == size && [eng_obj(small) height] == size, "a small target keeps its size");
     const float black[4] = {0, 0, 0, 1};
-    const float fullscreen[3][4] = {{-1,-1,.5f,1}, {3,-1,.5f,1}, {-1,3,.5f,1}};
-    for (int pass = 0; pass < 3; pass++) {
-        const float cleared = pass == 1 ? .25f : 1;
-        backend->clear_color(backend->user, one, black);
-        backend->clear_depth_stencil(backend->user, depth, 3, cleared, 0);
-        backend->bind_targets(backend->user, &one, 1, depth);
+    const float shapes[2][3][4] = {
+        {{-1,-1,.5f,1}, {3,-1,.5f,1}, {-1,3,.5f,1}},
+        {{-0.91f,-0.87f,.5f,1}, {0.79f,-0.87f,.5f,1}, {-0.91f,0.83f,.5f,1}}};
+    for (int shape = 0; shape < 2; shape++) {
+        backend->clear_color(backend->user, small, black);
+        backend->bind_targets(backend->user, &small, 1, depth);
         backend->bind_pipeline(backend->user, pipeline);
-        backend->set_viewport(backend->user, 0, 0, 1, 1);
-        backend->set_scissor(backend->user, 0, 0, 1, 1);
-        backend->draw(backend->user, RSX_TOPOLOGY_TRIANGLES, fullscreen, 3, 16, NULL, 0);
+        backend->set_viewport(backend->user, 0, 0, size, size);
+        backend->set_scissor(backend->user, 0, 0, size, size);
+        backend->draw(backend->user, RSX_TOPOLOGY_TRIANGLES, shapes[shape], 3, 16, NULL, 0);
         backend->submit_and_wait(backend->user, RSX_BE_FLUSH_GUEST_REFERENCE);
-        u8 texel[4] = {0x39};
-        backend->readback(backend->user, one, 0, 0, 1, 1, texel, 4);
-        CHECK(texel[0] == (pass == 1 ? 0 : 255), "depth tests in a small target follow the depth target's clears");
+        CHECK(s_eng_checked_completed && !atomic_load(&s_eng_checked_failed), "GPU small-target submission completed");
+        copy_physical_rgba(small, shape ? slope : whole, size);
     }
+    backend->color_target_release(backend->user, small);
     backend->pipeline_release(backend->user, pipeline);
-    backend->color_target_release(backend->user, one);
+}
+
+/* Small targets (an exposure chain's steps) keep the game's size at every
+ * scale, with the larger, scaled depth target bound behind them. With depth off
+ * they come out as on the native backend and leave the depth alone. The depth
+ * is 0, so a depth test would reject the draws. */
+static void small_targets(const rsx_draw_backend* backend, u32 depth)
+{
+    static float before[GUEST * GUEST], after[GUEST * GUEST];
+    static u8 whole[64 * 64 * 4], slope[64 * 64 * 4], native_whole[64 * 64 * 4], native_slope[64 * 64 * 4];
+    const u32 plain = s_engine_backend.depth_target_create(NULL, GUEST, GUEST);
+    s_engine_backend.clear_depth_stencil(NULL, plain, 3, 0, 0);
+    backend->clear_depth_stencil(backend->user, depth, 3, 0, 0);
+    CHECK(backend->depth_readback(backend->user, depth, 0, 0, GUEST, GUEST, before, GUEST * 4) == 0 &&
+          before[0] == 0, "depth before the small draws");
+    static const u32 sizes[] = {1, 2, 16, 64};
+    for (unsigned i = 0; i < sizeof sizes / sizeof *sizes; i++) {
+        const size_t bytes = (size_t)sizes[i] * sizes[i] * 4u;
+        memset(whole, 0x39, sizeof whole); memset(native_slope, 0x39, sizeof native_slope);
+        draw_small(backend, sizes[i], depth, 0, whole, slope);
+        draw_small(&s_engine_backend, sizes[i], plain, 0, native_whole, native_slope);
+        int white = 1;
+        for (size_t k = 0; k < bytes; k++) white &= whole[k] == 255;
+        CHECK(white, "a small target is drawn whole, first row and column included");
+        CHECK(!memcmp(whole, native_whole, bytes) && !memcmp(slope, native_slope, bytes),
+              "a small target matches the native backend");
+    }
+    CHECK(backend->depth_readback(backend->user, depth, 0, 0, GUEST, GUEST, after, GUEST * 4) == 0 &&
+          !memcmp(before, after, sizeof before), "small draws without depth leave the depth target alone");
+    /* The backend really draws with that depth target, not with one of its own:
+     * with depth writes on, the same pair changes its first 64x64 texels only. */
+    draw_small(backend, 64, depth, 1, whole, slope);
+    CHECK(backend->depth_readback(backend->user, depth, 0, 0, GUEST, GUEST, after, GUEST * 4) == 0 &&
+          after[0] == .5f && after[GUEST * GUEST - 1] == 0, "the scaled depth target is the one attached");
+    s_engine_backend.depth_target_release(NULL, plain);
 }
 
 int main(int argc, char** argv)
@@ -228,7 +264,7 @@ int main(int argc, char** argv)
               "higher resolution rasterizes diagonal detail absent from nearest-scaled native image");
         fragment_coordinates(backend, color, depth, extent);
         logical_readback(backend, color, depth);
-        small_target(backend, depth);
+        small_targets(backend, depth);
         backend->color_target_release(backend->user, color);
         backend->depth_target_release(backend->user, depth);
         backend->shutdown(backend->user);

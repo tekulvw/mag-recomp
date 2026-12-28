@@ -34,7 +34,6 @@ static u32 create(void *, rsx_be_format format, u32 w, u32 h, const void *seed, 
 }
 static u32 create_depth(void *user, u32 w, u32 h) { return create(user, RSX_BE_FMT_R32F, w, h, nullptr, 0); }
 static void release(void *, u32) {}
-static void clear_depth(void *, u32, u32, float, u8) {}
 static u32 same(void *, u32 handle, u32, u32) { return handle; }
 static u32 pipeline(void *, const char *, const char *, const rsx_be_render_state *, const rsx_vertex_layout_plan *, u32, rsx_be_format, u32) { static u32 next = 1; return next++; }
 static void bind_pipeline(void *, u32) {}
@@ -106,7 +105,7 @@ int main(int argc, char **argv) {
     rsx_draw_backend base = {};
     base.color_target_create = create; base.color_target_release = release;
     base.depth_target_create = create_depth; base.depth_target_release = release; base.texture_release = release;
-    base.clear_depth_stencil = clear_depth; base.surface_view = same; base.pipeline_create = pipeline; base.bind_pipeline = bind_pipeline;
+    base.surface_view = same; base.pipeline_create = pipeline; base.bind_pipeline = bind_pipeline;
     base.bind_targets = bind; base.set_viewport = viewport; base.set_scissor = scissor; base.draw = draw;
     base.readback = readback; base.depth_readback = depth_readback;
     const rsx_draw_backend *scaled = mag_player_render_backend(&base);

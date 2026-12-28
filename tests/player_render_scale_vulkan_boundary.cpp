@@ -32,7 +32,6 @@ static u32 rect[4];
 static u32 color(void *, rsx_be_format, u32 w, u32 h, const void *, u32) { last_w = w; last_h = h; return next_handle++; }
 static u32 depth(void *, u32 w, u32 h) { last_w = w; last_h = h; return next_handle++; }
 static void release(void *, u32) {}
-static void zclear(void *, u32, u32, float, u8) {}
 static void target_write(void *, u32, u32 x, u32 y, u32 w, u32 h, const void *, u32) { rect[0] = x; rect[1] = y; rect[2] = w; rect[3] = h; }
 static u32 view(void *, u32, u32, u32) { return next_handle++; }
 static u32 snap(void *, u32) { return next_handle++; }
@@ -58,7 +57,7 @@ int main(int argc, char **argv) {
     rsx_draw_backend base = {};
     base.color_target_create = color; base.color_target_release = release; base.color_target_write = target_write;
     base.depth_target_create = depth; base.depth_target_release = release; base.texture_release = release;
-    base.clear_depth_stencil = zclear; base.surface_view = view; base.color_snapshot = snap; base.depth_snapshot = dsnap;
+    base.surface_view = view; base.color_snapshot = snap; base.depth_snapshot = dsnap;
     base.pipeline_create = pipeline; base.pipeline_create_host = host_pipeline; base.bind_targets = bind;
     base.set_viewport = vp; base.set_scissor = sc; base.readback = target_read; base.depth_readback = dread;
     base.depth_store_z24 = store; base.depth_z24_texture = ztex; base.depth_z24_view = zview;
@@ -92,13 +91,13 @@ int main(int argc, char **argv) {
     b->set_viewport(nullptr, 0, 0, 1280, 720);
     assert(viewport[2] == float(cw) && viewport[3] == float(ch));
     assert(bound_depth == d);
-    // A 1x1 exposure target keeps the game's size, and so does the depth bound with it.
+    // A 1x1 exposure target keeps the game's size; the scaled depth target stays bound behind it.
     const u32 one = b->color_target_create(nullptr, RSX_BE_FMT_R8G8B8A8, 1, 1, nullptr, 0);
     const u32 side = last_w;
     assert(side == 1 && last_h == 1);
     const u32 exposure[1] = {one};
     b->bind_targets(nullptr, exposure, 1, d);
-    assert(bound_depth != d && last_w == 64 && last_h == 64);
+    assert(bound_depth == d);
     b->set_viewport(nullptr, 0, 0, 1, 1);
     assert(viewport[0] == 0 && viewport[2] == float(side) && viewport[3] == float(side));
     b->set_scissor(nullptr, 0, 0, 1, 1);
