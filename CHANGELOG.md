@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.24.0](https://github.com/tekulvw/mag-recomp/compare/v0.23.0...v0.24.0) (2026-12-28)
+
+
+### Features
+
+* **render:** make rendering resolution work on retail 2.12 ([#636](https://github.com/tekulvw/mag-recomp/issues/636)) ([f8cba51](https://github.com/tekulvw/mag-recomp/commit/f8cba517e526dfe85c3b7485c97f7b4666d6d693))
+
+
+### Bug Fixes
+
+* **sdk:** keep old depth buffers from overwriting textures on retail 2.12 ([#637](https://github.com/tekulvw/mag-recomp/issues/637)) ([c35abf8](https://github.com/tekulvw/mag-recomp/commit/c35abf8922b78117d352825aed6328106ac79416))
+
 ## [0.23.0](https://github.com/tekulvw/mag-recomp/compare/v0.22.1...v0.23.0) (2026-12-27)
 
 
