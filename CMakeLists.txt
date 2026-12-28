@@ -681,7 +681,7 @@ if(APPLE)
     # MAG Settings (setup at every launch, the game's Settings menu and F10), the account link and
     # the keyboard and mouse capture, in both retail targets. Inert unless the packaged supervisor
     # supplies MAG_PLAYER_SETTINGS_PATH. Retail 2.12 applies its server choice to the installed HDD
-    # settings archive and has no rendering-resolution adapter (cmake/MagPlayerSettings.cmake).
+    # settings archive.
     enable_language(OBJC OBJCXX)
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MagPlayerSettings.cmake")
     mag_enable_player_settings(${PROJECT_NAME} "${PS3RECOMP_DIR}")
@@ -762,8 +762,6 @@ else()
     if(PS3RECOMP_RSX_VULKAN)
         include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MagRenderScale.cmake")
         mag_enable_player_render_scale(${PROJECT_NAME} "${PS3RECOMP_DIR}" vulkan)
-    endif()
-    if(PS3RECOMP_RSX_VULKAN AND NOT MAG_RETAIL_V212)
         set_property(SOURCE src/player_settings_portable.cpp src/player_settings_sdl.cpp src/player_settings_win32.cpp
             TARGET_DIRECTORY ${PROJECT_NAME} APPEND PROPERTY COMPILE_DEFINITIONS MAG_PLAYER_RENDER_SCALE_SUPPORTED=1)
     endif()

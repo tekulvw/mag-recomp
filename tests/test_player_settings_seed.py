@@ -200,11 +200,11 @@ class PlayerSettingsSeedTests(unittest.TestCase):
         self.assertEqual((seeded['tcp_port'], seeded['udp_port']), (0, 0))
         # With no port of its own, the launch connects to the 2.12 world's MAPS port.
         self.assertEqual(self.run_driver('v212', 'launch-port', self.own / 'settings.json')['tcp_port'], '11073')
-        for dropped in ('ticket_file', 'portal_url', 'render_scale', 'anti_aliasing', 'edge_smoothing', 'vertical_fov_degrees'):
+        for dropped in ('ticket_file', 'portal_url', 'anti_aliasing', 'edge_smoothing', 'vertical_fov_degrees'):
             self.assertNotIn(dropped, seeded)
         # The player's identity and own choices stay.
         self.assertEqual(seeded['player_name'], 'Rook_7')
-        for kept in ('display_mode', 'output_width', 'output_height', 'send_reports', 'check_updates',
+        for kept in ('display_mode', 'output_width', 'output_height', 'render_scale', 'send_reports', 'check_updates',
                      'voice_chat', 'voice_volume', 'voice_input'):
             self.assertEqual(seeded[kept], settings[kept], kept)
         self.assertEqual(json.loads((self.own / 'portal-link.json').read_text()), json.loads(link()))
@@ -217,6 +217,31 @@ class PlayerSettingsSeedTests(unittest.TestCase):
             for name in ('settings.json', 'portal-link.json', 'controls.json'):
                 self.assertEqual(stat.S_IMODE((self.own / name).stat().st_mode), 0o600, name)
             self.assertEqual(stat.S_IMODE(self.own.stat().st_mode), 0o700)
+
+    @unittest.skipUnless(sys.platform == 'darwin' and shutil.which('xcrun'), 'macOS settings loader')
+    def test_macos_loader_reads_the_seeded_file(self):
+        # The macOS game reads the seeded file with its own loader (src/player_settings_store.m).
+        loader = self.home / 'loader'
+        subprocess.run(['xcrun', 'clang', '-fobjc-arc', '-Wall', '-Wextra', '-Werror', '-DMAG_RETAIL_V212=1',
+                        '-I' + str(ROOT / 'src'), str(ROOT / 'tests/player_settings_store.m'),
+                        str(ROOT / 'src/player_settings_store.m'), '-framework', 'Foundation', '-o', str(loader)],
+                       check=True, capture_output=True, timeout=60)
+        defaults = {'schema_version': 1, 'server_address': V212_HOST, 'tcp_port': 0, 'udp_port': 0, 'player_name': 'Rook_7',
+                    'display_mode': 'windowed', 'output_width': 1280, 'output_height': 720, 'render_scale': 100,
+                    'anti_aliasing': 'off'}
+        # The first case is what the macOS v1.0 panel writes; each other one leaves other fields out.
+        for choices in ({'render_scale': 200, 'anti_aliasing': 'fxaa'}, {}, {'display_mode': 'borderless'},
+                        {'output_width': 1920, 'output_height': 1080, 'render_scale': 150},
+                        {'send_reports': False, 'voice_chat': 'ptt', 'voice_volume': 150}):
+            with self.subTest(choices):
+                v1 = {**defaults, 'server_address': V1_HOST, **choices}
+                self.write_v1(settings_json=json.dumps(v1).encode())
+                self.assertEqual(self.seed()['settings'], '1')
+                result = subprocess.run([str(loader), 'load', str(self.own / 'settings.json')],
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), {**defaults, **choices, 'anti_aliasing': 'off'})
+                (self.own / 'settings.json').unlink()
 
     def test_v1_public_server_is_replaced_too(self):
         self.write_v1(settings_json=json.dumps({'server_address': V1_HOST, 'player_name': 'Rook_7'}).encode())

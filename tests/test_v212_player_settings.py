@@ -83,14 +83,18 @@ int main() {
 """
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / 'startup'
-            for engine in (False, True):
-                flags = ['-DMAG_V212_ENGINE=1'] if engine else []
+            for engine, adapter in ((False, True), (True, False), (True, True)):
+                flags = ['-DMAG_V212_ENGINE=1'] * engine + ['-DMAG_PLAYER_RENDER_SCALE_SUPPORTED=1'] * adapter
                 subprocess.run([portable.COMPILER, '-std=c++20', '-DMAG_RETAIL_V212=1', *flags,
                                 '-I' + str(portable.ROOT / 'src'), '-x', 'c++', '-', '-o', str(binary)],
                                input=source, text=True, check=True, timeout=60)
-                env = dict(os.environ, MAG_EDGE_SMOOTHING='0', MAG_VERTICAL_FOV_DEGREES='68')
-                result = subprocess.run([str(binary)], env=env, capture_output=True, text=True, timeout=10)
-                self.assertEqual((result.returncode, result.stdout), (0, '0 1' if engine else '1 0'), result.stderr)
+                # The setting alone, and the rendering resolution alone: the second needs the adapter.
+                for name, value, applies in (('MAG_EDGE_SMOOTHING', '0', engine),
+                                             ('MAG_PLAYER_RENDER_SCALE', '200', engine and adapter)):
+                    env = {k: v for k, v in os.environ.items() if not k.startswith('MAG_')}
+                    env.update({name: value, 'MAG_VERTICAL_FOV_DEGREES': '68'})
+                    result = subprocess.run([str(binary)], env=env, capture_output=True, text=True, timeout=10)
+                    self.assertEqual((result.returncode, result.stdout), (0, '%d %d' % (not applies, engine)), result.stderr)
         self.assertEqual(main.count('mag::apply_edge_smoothing('), 1)
 
     def test_macos_snapshot_export(self):
@@ -108,14 +112,20 @@ class V212PlayerSettingsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         portable.PortablePlayerSettingsTests.setUpClass.__func__(cls)
+        # As Windows and Linux players build it: the Vulkan renderer, with rendering scale.
+        cls.binary = cls.build('driver-v212', '-DMAG_PLAYER_RENDER_SCALE_SUPPORTED=1')
+
+    @classmethod
+    def build(cls, name, *flags):
         root = cls.binary.parent
-        cls.binary = root / 'driver-v212'
+        binary = root / name
         subprocess.run([portable.COMPILER, '-std=c++20', '-Wall', '-Wextra', '-Werror',
-                        '-DMAG_RETAIL_V212=1', '-DMAG_PLAYER_ARCHIVE_NO_ZLIB=1',
+                        '-DMAG_RETAIL_V212=1', '-DMAG_PLAYER_ARCHIVE_NO_ZLIB=1', *flags,
                         '-DMAG_PLAYER_SETTINGS_MEMBER_SHA256="%s"' % hashlib.sha256(portable.RETAIL_LIKE).hexdigest(),
                         '-I' + str(portable.ROOT / 'src'), '-I' + str(root),
-                        *[str(portable.ROOT / p) for p in cls.sources], '-o', str(cls.binary)],
+                        *[str(portable.ROOT / p) for p in cls.sources], '-o', str(binary)],
                        check=True, capture_output=True, timeout=120)
+        return binary
 
     @classmethod
     def tearDownClass(cls):
@@ -146,7 +156,10 @@ class V212PlayerSettingsTests(unittest.TestCase):
 
     def test_graphics_text(self):
         row = subprocess.check_output([str(self.binary), 'edge-row'], text=True, timeout=30)
-        self.assertEqual(row.strip(), '1 Off is faster but leaves harder edges. Applies on the next launch.')
+        edge, scale = row.splitlines()
+        self.assertEqual(edge, '1 Only at Native (100%) rendering. Off is faster but leaves harder edges. '
+                               'Applies on the next launch.')
+        self.assertEqual(scale, 'Higher is sharper but slower, and turns edge smoothing off. Applies on the next launch.')
         saved = subprocess.check_output([str(self.binary), 'saved-status'], encoding='utf-8', timeout=30)
         self.assertEqual(saved.splitlines(), ['Saved · connection and graphics apply next launch'] * 3)
         hints = subprocess.check_output([str(self.binary), 'fov-hints'], encoding='utf-8', timeout=30)
@@ -154,6 +167,8 @@ class V212PlayerSettingsTests(unittest.TestCase):
         self.assertEqual(full, "How much you see from left to right. Wider makes distant things and your weapon "
                                "look smaller and can lower the frame rate. Aiming and scopes don't change. Applies next launch.")
         self.assertLessEqual(len(textwrap.wrap(short, int(columns))), 3)
+        for hint in (edge[2:], scale):
+            self.assertLessEqual(len(textwrap.wrap(hint, int(columns))), 3)
         for word in ('sides', 'weapon', 'distant', 'FPS', 'scopes', 'launch'):
             self.assertIn(word, short)
 
@@ -190,9 +205,52 @@ class V212PlayerSettingsTests(unittest.TestCase):
                 self.assertEqual(prepare(), expected)
                 self.assertEqual(prepare(**stale), expected)
 
+    def test_rendering_resolution_above_native_turns_edge_smoothing_off(self):
+        # The game smooths a 1280x720 copy on the CPU and draws that, so both cannot apply at once.
+        # The launch passes both choices on and the engine alone decides, as without a settings file.
+        root = self.binary.parent / self._testMethodName
+        root.mkdir()
+        settings = root / 'settings.json'
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('MAG_', 'PS3'))}
+        env.update(MAG_PLAYER_SETTINGS_PATH=str(settings), MAG_PLAYER_OVERLAY_ROOT=str(root / 'owned'))
+
+        def prepare(binary, **phase):
+            result = subprocess.run([str(binary), 'prepare'], env={**env, **phase},
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            values = dict(line.split('=', 1) for line in result.stdout.splitlines())
+            return (values['MAG_PLAYER_RENDER_SCALE'], values['MAG_EDGE_SMOOTHING']), result.stderr
+
+        def engine_byte(scale, smoothing):  # an unset variable prints as empty
+            named = {'MAG_PLAYER_RENDER_SCALE': scale, 'MAG_EDGE_SMOOTHING': smoothing}
+            extra = {k: v for k, v in named.items() if v}
+            result = subprocess.run([str(self.binary), 'edge-byte', '1', 'last'], env={**env, **extra},
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return int(result.stdout)
+
+        for scale in (100, 150, 200, 300):
+            for smoothing in ('on', 'off'):
+                with self.subTest(scale=scale, smoothing=smoothing):
+                    text = json.dumps({'server_address': '', 'render_scale': scale, 'edge_smoothing': smoothing})
+                    settings.write_text(text)
+                    # A leftover 1 in the environment never overrides the player's choices.
+                    values, _ = prepare(self.binary, MAG_PLAYER_SETUP='1', MAG_EDGE_SMOOTHING='1')
+                    self.assertEqual(values, (str(scale), ''))  # the launcher has no such pass
+                    values, _ = prepare(self.binary, MAG_EDGE_SMOOTHING='1')
+                    self.assertEqual(values, (str(scale), '0' if smoothing == 'off' else ''))
+                    self.assertEqual(engine_byte(*values), int(scale == 100 and smoothing == 'on'))
+                    self.assertEqual(settings.read_text(), text)  # the player's own choice stays
+        # Without the Vulkan adapter the game renders at 100%, so it keeps its smoothing.
+        plain = self.build('driver-v212-no-scale')
+        settings.write_text(json.dumps({'server_address': '', 'render_scale': 200}))
+        prepare(plain, MAG_PLAYER_SETUP='1')
+        values, log = prepare(plain)
+        self.assertEqual(values, ('', ''))
+        self.assertIn('Rendering resolution 200% needs the Vulkan renderer', log)
+
     def test_edge_smoothing_guest_byte(self):
-        env = dict(os.environ)
-        env.pop('MAG_EDGE_SMOOTHING', None)
+        env = {k: v for k, v in os.environ.items() if not k.startswith('MAG_')}
 
         def check(initial, bounds, switch, expected, message):
             with self.subTest(initial=initial, bounds=bounds, switch=switch):
@@ -211,6 +269,27 @@ class V212PlayerSettingsTests(unittest.TestCase):
         for switch in (None, '1', '00', ''):
             check(1, 'last', switch, 1, '')
             check(1, 'null', switch, 1, '')  # even the range check must be skipped
+
+    def test_rendering_resolution_from_the_environment_alone(self):
+        # MAG_PLAYER_RENDER_SCALE without a settings file (lab runs): the same rule applies.
+        env = {k: v for k, v in os.environ.items() if not k.startswith('MAG_')}
+        turned_off = ('[mag] Rendering resolution %s%%: turning off the game\'s edge smoothing, which would reduce '
+                      'the picture to 1280x720 again')
+        kept = ('[mag] Rendering resolution %s%% with MAG_EDGE_SMOOTHING=1: the game still smooths a 1280x720 copy '
+                'of the world, so the world stays at that resolution')
+        disabled = '[mag] Edge smoothing disabled'
+        for scale in (None, '', '100', '150', '200', '300'):
+            above = scale in ('150', '200', '300')
+            for switch in (None, '', '0', '1'):
+                with self.subTest(scale=scale, switch=switch):
+                    extra = {k: v for k, v in (('MAG_PLAYER_RENDER_SCALE', scale), ('MAG_EDGE_SMOOTHING', switch)) if v is not None}
+                    result = subprocess.run([str(self.binary), 'edge-byte', '1', 'last'], env={**env, **extra},
+                                            capture_output=True, text=True, timeout=30)
+                    if switch == '0': expected = 0, [disabled]
+                    elif not above: expected = 1, []
+                    elif switch == '1': expected = 1, [kept % scale]
+                    else: expected = 0, [turned_off % scale, disabled]
+                    self.assertEqual((result.returncode, int(result.stdout), result.stderr.splitlines()), (0, *expected))
 
     def test_server_name_without_an_address_ends_the_launch_with_a_note(self):
         root = self.binary.parent / self._testMethodName

@@ -78,7 +78,8 @@
 #define MAG_SETTINGS_ANTI_ALIASING_HINT "Metal FXAA. Applies on the next launch."
 #define MAG_SETTINGS_EDGE_SMOOTHING "Edge smoothing"
 #if MAG_EDGE_SMOOTHING_SUPPORTED
-#define MAG_SETTINGS_EDGE_SMOOTHING_HINT "Off is faster but leaves harder edges. Applies on the next launch."
+#define MAG_SETTINGS_EDGE_SMOOTHING_HINT \
+    "Only at Native (100%) rendering. Off is faster but leaves harder edges. Applies on the next launch."
 #else
 #define MAG_SETTINGS_EDGE_SMOOTHING_HINT "Retail 2.12 only"
 #endif
@@ -95,13 +96,16 @@
 #define MAG_SETTINGS_FOV_HINT_SHORT MAG_SETTINGS_FOV_HINT
 #endif
 #define MAG_SETTINGS_NEXT_LAUNCH_HINT "Applies on the next launch"
+#if MAG_EDGE_SMOOTHING_SUPPORTED
+#define MAG_SETTINGS_SCALE_HINT "Higher is sharper but slower, and turns edge smoothing off. Applies on the next launch."
+#else
+#define MAG_SETTINGS_SCALE_HINT MAG_SETTINGS_NEXT_LAUNCH_HINT
+#endif
 /* Where the renderer has no such option the control stays visible, disabled, with its hint: FXAA is
  * the Metal renderer's; rendering scale is the Metal and Vulkan renderers' (a build without the
  * Vulkan adapter, MAG_PLAYER_RENDER_SCALE_SUPPORTED, has none). */
 #define MAG_SETTINGS_METAL_ONLY_HINT "FXAA is available on macOS (Metal) only"
 #define MAG_SETTINGS_SCALE_UNSUPPORTED_HINT "Needs the Metal or Vulkan renderer"
-/* A retail 2.12 build has no rendering-scale adapter on any renderer (the macOS window says so). */
-#define MAG_SETTINGS_SCALE_V212_HINT "Not available for retail 2.12 yet"
 #define MAG_SETTINGS_GRAPHICS_NOTE \
     "Rendering percentages scale the game's 720p-height targets. Output resolution sets the window size."
 #define MAG_SETTINGS_GRAPHICS_NOTE_NO_SCALE "Output resolution sets the window size."

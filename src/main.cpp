@@ -583,7 +583,12 @@ int main(int argc, char** argv)
 
 #ifdef MAG_V212_ENGINE
     // The ELF is in guest RAM, before extension startup, guest callbacks or PPU dispatch.
-    mag::apply_edge_smoothing(getenv("MAG_EDGE_SMOOTHING"), vm_base, ppu_vm_size);
+#if MAG_PLAYER_RENDER_SCALE_SUPPORTED
+    const char* render_scale = getenv("MAG_PLAYER_RENDER_SCALE");
+#else
+    const char* render_scale = nullptr;  // no adapter (cmake/MagRenderScale.cmake): always 100%
+#endif
+    mag::apply_edge_smoothing(getenv("MAG_EDGE_SMOOTHING"), render_scale, vm_base, ppu_vm_size);
     mag::install_v212_fov(getenv("MAG_VERTICAL_FOV_DEGREES"));
 #endif
 #ifdef MAG_V212_WIDE_VIEW

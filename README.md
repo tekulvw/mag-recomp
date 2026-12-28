@@ -194,7 +194,7 @@ MAG has a [settings window](docs/player-settings.md) for the game server, player
 display, controls and voice chat on every system: press **F10** while playing. It also opens before
 the game at every launch, filled with your saved settings, so **Play MAG** is one click
 (`--no-prompt` skips it, for scripts). Rendering resolution (150%, 200% or 300% of the game's 720p)
-works for retail v1.0 on every system; a retail 2.12 build renders at 100% for now. macOS also has
+works on every system; in retail 2.12 it replaces the game's own edge smoothing. macOS also has
 **MAG → Settings…**, Command-comma and FXAA on its Metal renderer. Settings survive updates and
 rebuilds, and a 2.12 build keeps its own settings beside the v1.0 ones.
 

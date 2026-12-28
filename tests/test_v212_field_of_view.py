@@ -78,9 +78,9 @@ class CameraLift(unittest.TestCase):
         main = (ROOT / 'src/main.cpp').read_text()
         boot = main[main.index('uint32_t entry = ppu_load_elf'):main.index('if (auto start = mag_extension()->start)')]
         self.assertEqual(boot.count('#ifdef MAG_V212_ENGINE'), 1)
-        guarded = boot.split('#ifdef MAG_V212_ENGINE')[1].split('#endif')[0]
+        guarded = boot.split('#ifdef MAG_V212_ENGINE\n')[1].split('#ifdef MAG_V212_WIDE_VIEW')[0]
         self.assertIn('mag::install_v212_fov(getenv("MAG_VERTICAL_FOV_DEGREES"));', guarded)
-        self.assertIn('mag::apply_edge_smoothing(getenv("MAG_EDGE_SMOOTHING"), vm_base, ppu_vm_size);', guarded)
+        self.assertIn('mag::apply_edge_smoothing(getenv("MAG_EDGE_SMOOTHING"), render_scale, vm_base, ppu_vm_size);', guarded)
         self.assertEqual(main.count('mag::install_v212_fov('), 1)
         for name in ('mag_field_of_view.h', 'mag_edge_smoothing.h', 'v212_field_of_view.h', 'v212_field_of_view.cpp'):
             self.assertIn('=${CMAKE_CURRENT_SOURCE_DIR}/src/' + name + '"', block.split('\nendif()', 1)[0])

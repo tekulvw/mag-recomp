@@ -139,13 +139,13 @@ int main(int argc, char **argv) { @autoreleasepool {
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn('native panel voice rows passed', result.stdout)
 
-    def test_native_panel_render_scale_row_without_the_adapter(self):
+    def test_native_panel_render_scale_row_v212(self):
         # Headless, as a retail 2.12 build compiles the panel: the window is never ordered front.
         with tempfile.TemporaryDirectory() as tmp:
             binary = pathlib.Path(tmp) / 'render-scale-test'
             result = subprocess.run([
                 'xcrun', 'clang', '-fobjc-arc', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
-                '-DMAG_RETAIL_V212=1', '-DMAG_PLAYER_RENDER_SCALE_SUPPORTED=0', '-I' + str(ROOT / 'src'),
+                '-DMAG_RETAIL_V212=1', '-I' + str(ROOT / 'src'),
                 str(ROOT / 'tests/player_settings_render_scale.m'),
                 str(ROOT / 'src/player_settings_store.m'), str(ROOT / 'src/player_settings_macos.m'),
                 *self.debug_object(tmp), '-framework', 'AppKit', '-framework', 'QuartzCore', '-o', str(binary)],
@@ -245,19 +245,18 @@ mag_enable_player_settings(runtime-test "${{CMAKE_CURRENT_SOURCE_DIR}}/sdk")
         with tempfile.TemporaryDirectory() as tmp:
             self.assertTrue(self._build_runtime_fixture(pathlib.Path(tmp)).is_file())
 
-    def test_v212_fixture_builds_with_the_hdd_overlay_and_no_render_scale(self):
-        """A retail 2.12 build links MAG Settings with the HDD settings overlay and no Metal render-scale adapter."""
+    def test_v212_fixture_builds_with_the_hdd_overlay_and_render_scale(self):
+        """A retail 2.12 build links MAG Settings with the HDD settings overlay and the Metal render-scale adapter."""
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             self.assertTrue(self._build_runtime_fixture(root, v212=True).is_file())
             names = {path.name for path in (root / 'build/CMakeFiles/runtime-test.dir').rglob('*.o')}
             self.assertIn('player_server_overlay_portable.cpp.o', names)
             self.assertNotIn('player_server_overlay.mm.o', names)
-            self.assertNotIn('player_render_scale.cpp.o', names)
+            self.assertIn('player_render_scale.cpp.o', names)
             self.assertIn('mag_picture_marker.cpp.o', names)
             flags = (root / 'build/sdk/CMakeFiles/ps3recomp_runtime.dir/flags.make').read_text()
             self.assertIn('rsx_draw_engine_set_backend=mag_picture_marker_set_backend', flags)
-            self.assertNotIn('mag_player_set_render_backend', flags)
 
     def test_v212_runtime_snapshot_and_hdd_overlay(self):
         """Headless: setup skipped, no window. The server choice becomes PS3_HDD0_OVERLAY."""
@@ -277,7 +276,6 @@ mag_enable_player_settings(runtime-test "${{CMAKE_CURRENT_SOURCE_DIR}}/sdk")
                                     capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('2.12 runtime snapshot and HDD settings overlay passed', result.stdout)
-            self.assertIn('Rendering resolution 200%', result.stderr)
             payload = psarc.parse((work / 'owned/server-v212/overlay' / archive.relative_to(hdd)).read_bytes())[2](1)
             self.assertTrue(payload.startswith(RETAIL_LIKE))
             self.assertIn(b'MAPSServerAddr = "127.0.0.1"', payload)

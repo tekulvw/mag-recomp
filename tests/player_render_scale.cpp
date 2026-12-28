@@ -25,10 +25,12 @@ static u32 dsnap(void*p,u32,u32 w,u32 h){return depth(p,w,h);}
 static u32 dcolor(void*p,u32,u32 w,u32 h,u32){return depth(p,w,h);}
 static u32 view(void*,u32,u32,u32){return next_handle++;}
 static u32 zview(void*p,u32,u32 w,u32 h,u32,u32){return depth(p,w,h);}
-static std::string host_fragment;
-static u32 host_pipeline(void*,const char*,const char*ps,const rsx_be_render_state*,const rsx_vertex_layout_plan*,const u8*,rsx_be_format,u32){host_fragment=ps;return 1;}
+static std::string host_fragment;static u32 next_pipeline=1,bound_pipeline;
+static u32 host_pipeline(void*,const char*,const char*ps,const rsx_be_render_state*,const rsx_vertex_layout_plan*,const u8*,rsx_be_format,u32){host_fragment=ps;return next_pipeline++;}
 static void release(void*,u32){}
-static u32 pipeline(void*,const char*,const char*ps,const rsx_be_render_state*,const rsx_vertex_layout_plan*,u32,rsx_be_format,u32){fragment=ps;return 1;}
+static u32 pipeline(void*,const char*,const char*ps,const rsx_be_render_state*,const rsx_vertex_layout_plan*,u32,rsx_be_format,u32){fragment=ps;return next_pipeline++;}
+static void bindp(void*,u32 handle){bound_pipeline=handle;}
+static int shutdowns;static void shut(void*){shutdowns++;}
 static u32 bound_target,bound_depth;
 static void bind(void*,const u32*surfaces,u32 count,u32 depth){bound_target=count?surfaces[0]:0;bound_depth=depth;}
 static void vp(void*,float x,float y,float w,float h){viewport[0]=x;viewport[1]=y;viewport[2]=w;viewport[3]=h;}
@@ -49,7 +51,7 @@ int main(int argc,char**argv){
  base.texture_release=release;base.color_target_release=release;base.depth_target_release=release;
  base.color_snapshot=snap;base.surface_view=view;base.depth_snapshot=dsnap;base.depth_as_color=dcolor;
  base.depth_z24_view=zview;base.pipeline_create_host=host_pipeline;
- base.pipeline_create=pipeline;base.bind_targets=bind;base.set_viewport=vp;base.set_scissor=sc;
+ base.pipeline_create=pipeline;base.bind_pipeline=bindp;base.shutdown=shut;base.bind_targets=bind;base.set_viewport=vp;base.set_scissor=sc;
  base.clear_color_rect=clear;base.clear_depth_stencil_rect=dclear;base.readback=read;base.depth_readback=dread;
  const auto*b=mag_player_render_backend(&base);
  if(!strcmp(argv[1],"100")){assert(b==&base);puts("native backend identity passed");return 0;}
@@ -60,25 +62,25 @@ int main(int argc,char**argv){
  assert(b->pipeline_create_host&&b->pipeline_create_host!=base.pipeline_create_host);
  if(!strcmp(argv[1],"oversize")){b->depth_target_create(nullptr,16000,16000);assert(false);}
  const int percent=atoi(argv[1]);assert(percent==150||percent==200||percent==300);
- const u32 expected=percent==150?6:percent==200?8:12;
- unsigned char seeds[4*4*4];for(int i=0;i<16;i++)for(int c=0;c<4;c++)seeds[i*4+c]=i;
- const auto c=b->color_target_create(nullptr,RSX_BE_FMT_R8G8B8A8,4,4,seeds,16);
+ const u32 expected=68u*percent/100;
+ static unsigned char seeds[68*68*4];for(int i=0;i<68*68;i++)for(int c=0;c<4;c++)seeds[i*4+c]=(i/68/17)*4+i%68/17;
+ const auto c=b->color_target_create(nullptr,RSX_BE_FMT_R8G8B8A8,68,68,seeds,68*4);
  assert(last_w==expected&&last_h==expected&&seed_copy.size()==expected*expected*4);
  assert(seed_copy.front()==0&&seed_copy.back()==15);
- const auto d=b->depth_target_create(nullptr,4,4);assert(last_w==expected&&last_h==expected);
- b->set_viewport(nullptr,0,0,4,4);assert(viewport[2]==expected&&viewport[3]==expected);
- b->set_scissor(nullptr,0,0,4,4);assert(rect[2]==expected&&rect[3]==expected);
+ const auto d=b->depth_target_create(nullptr,68,68);assert(last_w==expected&&last_h==expected);
+ b->set_viewport(nullptr,0,0,68,68);assert(viewport[2]==expected&&viewport[3]==expected);
+ b->set_scissor(nullptr,0,0,68,68);assert(rect[2]==expected&&rect[3]==expected);
  if(percent==150){
   b->set_scissor(nullptr,0,0,1,4);assert(rect[0]==0&&rect[2]==2);
   b->set_scissor(nullptr,1,0,3,4);assert(rect[0]==2&&rect[2]==4);
  }
- float rgba[4]={};b->clear_color_rect(nullptr,c,rgba,0,0,4,4);assert(rect[2]==expected);
- b->clear_depth_stencil_rect(nullptr,d,3,1,0,0,0,4,4);assert(rect[3]==expected);
- b->depth_snapshot(nullptr,d,4,4);assert(last_w==expected);
- b->depth_as_color(nullptr,d,4,4,0x85);assert(last_h==expected);
+ float rgba[4]={};b->clear_color_rect(nullptr,c,rgba,0,0,68,68);assert(rect[2]==expected);
+ b->clear_depth_stencil_rect(nullptr,d,3,1,0,0,0,68,68);assert(rect[3]==expected);
+ b->depth_snapshot(nullptr,d,68,68);assert(last_w==expected);
+ b->depth_as_color(nullptr,d,68,68,0x85);assert(last_h==expected);
  // A depth target read as A8R8G8B8 words (a shadow map sampled as colour):
  // the view of its top-left guest rectangle covers the physical rectangle.
- b->depth_z24_view(nullptr,d,4,4,0xE4,0x85);assert(last_w==expected&&last_h==expected);
+ b->depth_z24_view(nullptr,d,68,68,0xE4,0x85);assert(last_w==expected&&last_h==expected);
  b->depth_z24_view(nullptr,d,2,3,0xE4,0x85);
  assert(last_w==(2u*percent+50)/100&&last_h==(3u*percent+50)/100);
  // A wide shadow atlas and the scene target that samples it scale alike.
@@ -107,25 +109,71 @@ int main(int argc,char**argv){
  // Optional GPU packed-depth shortcut is disabled; the engine's existing
  // float readback/conversion path must see guest-sized depth instead.
  assert(!b->depth_store_z24&&!b->depth_z24_texture);
- // A guest size the scale does not divide (a 1x1 exposure target at 150%)
- // rounds to whole physical pixels. Everything drawn into, cleared in or
- // read from it follows that image's own ratio, so the whole physical image
- // is covered and a normalized sample of it finds the pixels drawn.
- const auto one=b->color_target_create(nullptr,RSX_BE_FMT_R8G8B8A8,1,1,nullptr,0);
- const u32 side=last_w;assert(side==u32(percent+50)/100&&last_h==side);
- const u32 handles[1]={one};b->bind_targets(nullptr,handles,1,0);assert(bound_target==one);
- b->set_viewport(nullptr,0,0,1,1);assert(viewport[0]==0&&viewport[2]==float(side)&&viewport[3]==float(side));
- b->set_scissor(nullptr,0,0,1,1);assert(rect[0]==0&&rect[1]==0&&rect[2]==side&&rect[3]==side);
- b->clear_color_rect(nullptr,one,rgba,0,0,1,1);assert(rect[2]==side&&rect[3]==side);
- unsigned char texel[4]={};b->readback(nullptr,one,0,0,1,1,texel,4);
- assert(texel[0]==side/2&&texel[1]==side/2);
+ // A guest size the scale does not divide (65 at 150%) rounds to whole
+ // physical pixels. Everything drawn into, cleared in or read from it follows
+ // that image's own ratio, so the whole physical image is covered.
+ const auto odd=b->color_target_create(nullptr,RSX_BE_FMT_R8G8B8A8,65,1,nullptr,0);
+ const u32 wide=last_w,side=last_h;assert(wide==(65u*percent+50)/100&&side==u32(percent+50)/100);
+ const u32 handles[1]={odd};b->bind_targets(nullptr,handles,1,0);assert(bound_target==odd);
+ b->set_viewport(nullptr,0,0,65,1);assert(viewport[0]==0&&viewport[2]==float(wide)&&viewport[3]==float(side));
+ b->set_scissor(nullptr,0,0,65,1);assert(rect[0]==0&&rect[1]==0&&rect[2]==wide&&rect[3]==side);
+ b->clear_color_rect(nullptr,odd,rgba,0,0,65,1);assert(rect[2]==wide&&rect[3]==side);
+ unsigned char texel[4]={};b->readback(nullptr,odd,64,0,1,1,texel,4);
+ assert(texel[0]==(u8)(129u*wide/130u)&&texel[1]==side/2);
+ // Colour targets of at most 64x64 keep the game's own size at every scale; one
+ // more pixel in either direction scales again. Depth targets always scale.
+ for(const u32 small:{1u,2u,32u,64u}){
+  const auto t=b->color_target_create(nullptr,RSX_BE_FMT_R32G32B32A32F,small,small,nullptr,0);
+  assert(last_w==small&&last_h==small);
+  const u32 one[1]={t};b->bind_targets(nullptr,one,1,0);
+  b->set_viewport(nullptr,0,0,float(small),float(small));assert(viewport[2]==float(small)&&viewport[3]==float(small));
+  b->set_scissor(nullptr,0,0,small,small);assert(rect[2]==small&&rect[3]==small);
+  b->clear_color_rect(nullptr,t,rgba,0,0,small,small);assert(rect[2]==small&&rect[3]==small);
+  b->surface_view(nullptr,t,0,0);b->color_target_release(nullptr,t);
+  b->depth_target_create(nullptr,small,small);assert(last_w==(small*percent+50)/100&&last_h==last_w);
+ }
+ b->color_target_create(nullptr,RSX_BE_FMT_R8G8B8A8,64,65,nullptr,0);assert(last_w==64u*percent/100&&last_h==(65u*percent+50)/100);
+ // The draw engine binds a display-sized depth target with every draw. It is
+ // scaled and stays bound as it is, behind a small colour target too.
+ {
+  const auto little=b->color_target_create(nullptr,RSX_BE_FMT_R8G8B8A8,32,32,nullptr,0);const u32 l[1]={little};
+  const auto big=b->color_target_create(nullptr,RSX_BE_FMT_R8G8B8A8,1280,720,nullptr,0);const u32 g[1]={big};
+  const auto z=b->depth_target_create(nullptr,1280,720);const u32 before=next_handle;
+  b->bind_targets(nullptr,g,1,z);assert(bound_target==big&&bound_depth==z);
+  b->bind_targets(nullptr,l,1,z);assert(bound_target==little&&bound_depth==z&&next_handle==before);
+
+  // What stays unsupported is logged, once each (the Python side counts the
+  // lines). The engine binds targets first: the pipeline of the draw before is
+  // still bound then and says nothing about this draw.
+  rsx_be_render_state state={};const auto make=[&](u32 test,u32 write,u32 stencil){
+   state.depth_test=test;state.depth_write=write;state.stencil_enable=stencil;
+   return b->pipeline_create(nullptr,"vs",ps,&state,nullptr,16,RSX_BE_FMT_R8G8B8A8,1);};
+  const u32 none=make(0,1,0),tests=make(1,0,0),writes=make(1,1,0),stencils=make(0,0,1);
+  const auto log=[](const char*step){std::fflush(stderr);std::fprintf(stderr,"step %s\n",step);};
+  log("silent");
+  b->bind_targets(nullptr,g,1,z);b->bind_pipeline(nullptr,writes);assert(bound_pipeline==writes);
+  b->bind_targets(nullptr,l,1,z);b->bind_pipeline(nullptr,none);
+  b->bind_targets(nullptr,l,1,0);b->bind_pipeline(nullptr,writes);
+  const u32 pair[2]={big,c},smallPair[2]={little,b->color_target_create(nullptr,RSX_BE_FMT_R8G8B8A8,64,64,nullptr,0)};
+  b->bind_targets(nullptr,pair,2,z);b->bind_targets(nullptr,smallPair,2,z);
+  log("tests");for(int i=0;i<2;i++){b->bind_targets(nullptr,l,1,z);b->bind_pipeline(nullptr,tests);}
+  log("writes");for(int i=0;i<2;i++){b->bind_targets(nullptr,l,1,z);b->bind_pipeline(nullptr,writes);b->bind_pipeline(nullptr,stencils);}
+  // The engine reuses a larger surface for the second target of a set.
+  const u32 mixed[2]={little,b->color_target_create(nullptr,RSX_BE_FMT_R8G8B8A8,64,128,nullptr,0)};
+  log("mixed");for(int i=0;i<2;i++)b->bind_targets(nullptr,mixed,2,z);
+  log("end");
+ }
  // Exactly scaled targets keep the nominal mapping when bound, depth-only
  // passes take their depth target's grid, and both clamp nothing.
  const u32 four[1]={c};b->bind_targets(nullptr,four,1,d);
- b->set_viewport(nullptr,0,0,4,4);assert(viewport[2]==expected&&viewport[3]==expected);
+ b->set_viewport(nullptr,0,0,68,68);assert(viewport[2]==expected&&viewport[3]==expected);
  b->bind_targets(nullptr,nullptr,0,atlas);assert(bound_depth==atlas);
  b->set_viewport(nullptr,0,0,2048,1024);assert(viewport[2]==float(aw)&&viewport[3]==float(ah));
  b->set_scissor(nullptr,1024,0,1024,1024);assert(rect[0]==aw/2&&rect[2]==aw-aw/2&&rect[3]==ah);
+ // Shutdown reaches the backend, and a new start scales as before.
+ b->shutdown(nullptr);assert(shutdowns==1);
+ b=mag_player_render_backend(&base);assert(b!=&base);
+ b->color_target_create(nullptr,RSX_BE_FMT_R8G8B8A8,68,68,nullptr,0);assert(last_w==expected);
  assert(mag_player_render_backend(nullptr)==nullptr);
- puts("scaled resources, coordinates, WPOS and guest readbacks passed");
+ puts("scaled resources, small targets, coordinates, WPOS and guest readbacks passed");
 }

@@ -22,6 +22,7 @@ std::unordered_map<u32,Image> images;
 rsx_draw_backend original,scaled;
 u32 percent=100;
 constexpr u32 maxDimension=16384;
+constexpr u32 smallTarget=64;
 constexpr size_t maxTransfer=512ull*1024*1024;
 
 [[noreturn]] void fail(const char *why) {
@@ -33,6 +34,15 @@ u32 dimension(u32 n) {
     if(!n||!value||value>maxDimension)fail("render target dimensions exceed the supported GPU limit");
     return (u32)value;
 }
+// The size rule for colour targets: a target of at most 64x64 keeps the game's
+// own size. A target that small is not a picture but a measurement, such as the
+// chain of ever smaller targets the game averages its exposure in. The game
+// places each step's rectangle and samples for exactly these pixel counts. On a
+// larger grid the first row and column of a step are never drawn and stay black,
+// and at 150% and 300% the last step reads them: the whole picture then takes
+// the wrong brightness. Nothing on screen gains detail from scaling them. Depth
+// targets always scale; see bindPipeline.
+bool keepsGuestSize(u32 w,u32 h){return w&&h&&w<=smallTarget&&h<=smallTarget;}
 u32 bytesPerPixel(rsx_be_format fmt) {
     switch(fmt){
     case RSX_BE_FMT_R8:return 1;
@@ -64,8 +74,8 @@ Image &image(u32 handle) {
 }
 u32 remember(u32 handle,const Image &im){if(handle)images[handle]=im;return handle;}
 // Guest-to-physical mapping along one axis of one image. An image's physical
-// size is its guest size times the scale, rounded; at 150% a guest dimension
-// that is odd (a 1x1 exposure target, say) has no exact physical size, so
+// size is its guest size times the scale, rounded, or its guest size when it is
+// small; at 150% a guest dimension that is odd has no exact physical size. So
 // every coordinate on that image follows the image's own guest:physical ratio
 // rather than the nominal percentage. For every exactly scaled image the two
 // agree, and nothing changes. n is a guest pixel edge; the result rounds half up.
@@ -88,7 +98,8 @@ u32 targetCreated(u32 handle,const Image &im,const char *kind) {
     return remember(handle,im);
 }
 u32 colorCreate(void *user,rsx_be_format fmt,u32 w,u32 h,const void *seed,u32 pitch) {
-    const Image im={w,h,dimension(w),dimension(h),bytesPerPixel(fmt)};
+    const u32 bytes=bytesPerPixel(fmt);
+    const Image im=keepsGuestSize(w,h)?Image{w,h,w,h,bytes}:Image{w,h,dimension(w),dimension(h),bytes};
     std::vector<u8> rows;if(seed)rows=expand(seed,pitch,w,h,im.pw,im.ph,im.bytes);
     return targetCreated(original.color_target_create(user,fmt,im.pw,im.ph,seed?rows.data():nullptr,
                     seed?im.pw*im.bytes:0),im,"color");
@@ -127,9 +138,28 @@ void rectangle(const Image &im,u32 &x,u32 &y,u32 &w,u32 &h) {
     x=axis(x,im.w,im.pw);y=axis(y,im.h,im.ph);w=right-x;h=bottom-y;
 }
 Image nominal(){return {100,100,percent,percent,4};}
+// Draws the adapter does not place correctly are logged, once per run each.
+void reportOnce(bool &reported,const char *what) {
+    if(!reported)std::fprintf(stderr,"[MAG rendering resolution] unsupported: %s\n",what);
+    reported=true;
+}
+bool smallWithDepth=false;
 void bindTargets(void*u,const u32 *surfaces,u32 count,u32 depth) {
-    if(count&&surfaces[0]){bound=image(surfaces[0]);haveBound=true;}
-    else if(depth){bound=image(depth);haveBound=true;}
+    smallWithDepth=false;
+    if(count&&surfaces[0]){
+        bound=image(surfaces[0]);haveBound=true;
+        const bool small=keepsGuestSize(bound.w,bound.h);
+        // The engine asks for a set of targets at the first one's size but takes
+        // an existing larger surface for the others. Viewport and scissor have
+        // one scale, the first target's.
+        for(u32 i=1;i<count;i++)if(surfaces[i]){
+            const Image &other=image(surfaces[i]);
+            static bool reported;
+            if(keepsGuestSize(other.w,other.h)!=small)
+                reportOnce(reported,"one draw into color targets of different scales; the later targets are drawn at the wrong scale");
+        }
+        smallWithDepth=small&&depth;
+    }else if(depth){bound=image(depth);haveBound=true;}
     original.bind_targets(u,surfaces,count,depth);
 }
 void viewport(void*u,float x,float y,float w,float h) {
@@ -156,6 +186,10 @@ void colorWrite(void*u,u32 h,u32 x,u32 y,u32 w,u32 ht,const void *rows,u32 pitch
 // The divisor is the nominal scale: on an image whose guest size the scale
 // does not divide (odd sizes at 150%) the far edge lands within half a guest
 // pixel of its exact place, while its viewport and scissor still cover it.
+// A target that keeps the guest size would need no division, but this program
+// is translated before its target is bound and serves other targets too. A
+// program that reads its window position in such a target gets it too small. The
+// exposure steps, the only targets that small in the game, do not read it.
 std::string guestFragment(const char *ps) {
     std::string text=ps;
     if(text.find("input.position")!=std::string::npos){
@@ -167,15 +201,37 @@ std::string guestFragment(const char *ps) {
     }
     return text;
 }
+// Which pipelines use depth or stencil, for the report in bindPipeline.
+struct DepthUse { bool reads,writes; };
+std::unordered_map<u32,DepthUse> depthUse;
+u32 rememberDepthUse(u32 handle,const rsx_be_render_state *state) {
+    if(handle&&state)depthUse[handle]={state->depth_test||state->stencil_enable||state->depth_bounds_test,
+                                       (state->depth_test&&state->depth_write)||state->stencil_enable};
+    return handle;
+}
+// The draw engine binds a depth target with every draw and makes it at least as
+// large as the display, so behind a small colour target there is a scaled depth
+// target. That changes nothing for a draw without depth and stencil, which is
+// how the game draws its small targets. A draw that uses them would test and
+// write at unscaled positions of the scaled depth target. The engine binds a
+// draw's targets first, then its pipeline, so this is known here.
+void bindPipeline(void*u,u32 handle) {
+    if(smallWithDepth)if(const auto it=depthUse.find(handle);it!=depthUse.end()){
+        static bool writes,reads;
+        if(it->second.writes)reportOnce(writes,"a target of at most 64x64 is drawn with depth or stencil writes; they land at the wrong place in the depth target");
+        else if(it->second.reads)reportOnce(reads,"a target of at most 64x64 is drawn with depth or stencil tests; they read the wrong place in the depth target");
+    }
+    original.bind_pipeline(u,handle);
+}
 u32 pipeline(void*u,const char *vs,const char *ps,const rsx_be_render_state *state,
              const rsx_vertex_layout_plan *layout,u32 stride,rsx_be_format fmt,u32 count) {
-    return original.pipeline_create(u,vs,guestFragment(ps).c_str(),state,layout,stride,fmt,count);
+    return rememberDepthUse(original.pipeline_create(u,vs,guestFragment(ps).c_str(),state,layout,stride,fmt,count),state);
 }
 // Host-format vertex streams build the same fragment programs through their
 // own entry point; their fragment coordinates need the same guest grid.
 template<class Backend> u32 hostPipeline(void*u,const char *vs,const char *ps,const rsx_be_render_state *state,
              const rsx_vertex_layout_plan *layout,const u8 *formats,rsx_be_format fmt,u32 count) {
-    return static_cast<Backend&>(original).pipeline_create_host(u,vs,guestFragment(ps).c_str(),state,layout,formats,fmt,count);
+    return rememberDepthUse(static_cast<Backend&>(original).pipeline_create_host(u,vs,guestFragment(ps).c_str(),state,layout,formats,fmt,count),state);
 }
 struct Region { u32 x,y,w,h; };
 Region readRegion(const Image &im,u32 x,u32 y,u32 w,u32 h,u32 pitch) {
@@ -219,16 +275,17 @@ template<class Backend> void optionalCallbacks(Backend &target,const Backend &so
     if constexpr(requires { source.pipeline_create_host; })
         if(source.pipeline_create_host)target.pipeline_create_host=hostPipeline<Backend>;
 }
-void shutdown(void*u){if(original.shutdown)original.shutdown(u);images.clear();haveBound=false;}
+void forget(){images.clear();depthUse.clear();haveBound=smallWithDepth=false;}
+void shutdown(void*u){if(original.shutdown)original.shutdown(u);forget();}
 }
 
 extern "C" const rsx_draw_backend *mag_player_render_backend(const rsx_draw_backend *backend) {
-    if(!backend){images.clear();return nullptr;}
+    if(!backend){forget();return nullptr;}
     const char *value=std::getenv("MAG_PLAYER_RENDER_SCALE");
     if(!value||!std::strcmp(value,"100"))return backend;
     if(std::strcmp(value,"150")&&std::strcmp(value,"200")&&std::strcmp(value,"300"))
         fail("invalid rendering resolution setting");
-    percent=(u32)std::atoi(value);original=*backend;scaled=*backend;images.clear();haveBound=false;
+    percent=(u32)std::atoi(value);original=*backend;scaled=*backend;forget();
     if(!original.color_target_create||!original.depth_target_create||!original.pipeline_create||
        !original.set_viewport||!original.set_scissor||!original.bind_targets||!original.readback||!original.depth_readback||
        !original.color_target_release||!original.depth_target_release||!original.texture_release)
@@ -240,6 +297,7 @@ extern "C" const rsx_draw_backend *mag_player_render_backend(const rsx_draw_back
     if(original.color_snapshot)scaled.color_snapshot=colorSnapshot;
     if(original.depth_snapshot)scaled.depth_snapshot=depthSnapshot;
     optionalCallbacks(scaled,original);
+    if(original.bind_pipeline)scaled.bind_pipeline=bindPipeline;
     scaled.pipeline_create=pipeline;scaled.bind_targets=bindTargets;scaled.set_viewport=viewport;scaled.set_scissor=scissor;
     scaled.readback=readback;scaled.depth_readback=depthReadback;
     // The packed-depth shortcut operates directly in guest coordinates. Use

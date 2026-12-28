@@ -141,7 +141,8 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (mode == "edge-row") {
-        std::cout << MAG_EDGE_SMOOTHING_SUPPORTED << ' ' << MAG_SETTINGS_EDGE_SMOOTHING_HINT << '\n';
+        std::cout << MAG_EDGE_SMOOTHING_SUPPORTED << ' ' << MAG_SETTINGS_EDGE_SMOOTHING_HINT << '\n'
+                  << MAG_SETTINGS_SCALE_HINT << '\n';
         return 0;
     }
     if (mode == "edge-byte" && argc == 4) {
@@ -151,7 +152,8 @@ int main(int argc, char **argv) {
         vm[address] = uint8_t(std::atoi(argv[2]));
         const std::string bounds = argv[3];
         uint32_t size = bounds == "full" ? 0 : bounds == "short" ? address : address + 1;
-        mag::apply_edge_smoothing(std::getenv("MAG_EDGE_SMOOTHING"), bounds == "null" ? nullptr : vm.data(), size);
+        mag::apply_edge_smoothing(std::getenv("MAG_EDGE_SMOOTHING"), std::getenv("MAG_PLAYER_RENDER_SCALE"),
+                                  bounds == "null" ? nullptr : vm.data(), size);
         std::cout << int(vm[address]) << '\n';
         return vm[address - 1] == 42 && vm[address + 1] == 42 ? 0 : 1;
     }

@@ -4,7 +4,7 @@
 // present stops visibly. The fake backend has the Vulkan engine table's shape (no partial clears,
 // no depth_as_color; depth_z24_view, pipeline_create_host, the packed-depth shortcut), and the
 // scaling decisions PR #245 made on Metal hold for it: viewport and scissor by the bound target's
-// own ratio (a 1x1 exposure target at 150%), depth-only passes on their depth target's grid, and
+// own ratio, exposure targets at the game's size, depth-only passes on their depth target's grid, and
 // depth views on the physical grid. Argument: 100, 150, 200, 300 or "refused".
 #include "libs/video/rsx_draw_engine.h"
 #include "player_render_scale.h"
@@ -38,7 +38,8 @@ static u32 snap(void *, u32) { return next_handle++; }
 static u32 dsnap(void *, u32, u32 w, u32 h) { last_w = w; last_h = h; return next_handle++; }
 static u32 pipeline(void *, const char *, const char *, const rsx_be_render_state *, const rsx_vertex_layout_plan *, u32, rsx_be_format, u32) { return 1; }
 static u32 host_pipeline(void *, const char *, const char *, const rsx_be_render_state *, const rsx_vertex_layout_plan *, const u8 *, rsx_be_format, u32) { return 1; }
-static void bind(void *, const u32 *, u32, u32) {}
+static u32 bound_depth;
+static void bind(void *, const u32 *, u32, u32 depth_handle) { bound_depth = depth_handle; }
 static void vp(void *, float x, float y, float w, float h) { viewport[0] = x; viewport[1] = y; viewport[2] = w; viewport[3] = h; }
 static void sc(void *, u32 x, u32 y, u32 w, u32 h) { rect[0] = x; rect[1] = y; rect[2] = w; rect[3] = h; }
 static void target_read(void *, u32, u32, u32, u32, u32, void *, u32) {}
@@ -89,17 +90,19 @@ int main(int argc, char **argv) {
     b->bind_targets(nullptr, targets, 1, d);
     b->set_viewport(nullptr, 0, 0, 1280, 720);
     assert(viewport[2] == float(cw) && viewport[3] == float(ch));
-    // A 1x1 exposure target: at 150% it is 2x2, and the draw covers all of it.
+    assert(bound_depth == d);
+    // A 1x1 exposure target keeps the game's size; the scaled depth target stays bound behind it.
     const u32 one = b->color_target_create(nullptr, RSX_BE_FMT_R8G8B8A8, 1, 1, nullptr, 0);
     const u32 side = last_w;
-    assert(side == (percent + 50) / 100 && last_h == side);
+    assert(side == 1 && last_h == 1);
     const u32 exposure[1] = {one};
-    b->bind_targets(nullptr, exposure, 1, 0);
+    b->bind_targets(nullptr, exposure, 1, d);
+    assert(bound_depth == d);
     b->set_viewport(nullptr, 0, 0, 1, 1);
     assert(viewport[0] == 0 && viewport[2] == float(side) && viewport[3] == float(side));
     b->set_scissor(nullptr, 0, 0, 1, 1);
     assert(rect[0] == 0 && rect[2] == side && rect[3] == side);
-    // A guest 2D transfer into it is written over its whole physical image.
+    // A guest 2D transfer into it is written as it is.
     const u8 texel[4] = {1, 2, 3, 4};
     b->color_target_write(nullptr, one, 0, 0, 1, 1, texel, 4);
     assert(rect[2] == side && rect[3] == side);

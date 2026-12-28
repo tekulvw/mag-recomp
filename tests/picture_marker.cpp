@@ -1,4 +1,4 @@
-// A recording backend. Build both as retail 2.12 (alone) and with render scale.
+// A recording backend, built as retail v1.0 and as 2.12, both inside the render-scale adapter.
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
@@ -211,6 +211,7 @@ int main() {
 #ifdef MAG_RETAIL_V212
     // The target predates F10. Direct does no extra SDK work, then Marker can
     // draw on that same target without restarting or resizing the window.
+    assert(!requested);  // 100%: only the marker wraps the backend
     assert(mag_picture_marker_supported() && !mag_picture_marker_available());
     source = picture(320, 180);
     flip("present ");
@@ -244,12 +245,8 @@ int main() {
     fixture_register(&sdk);
     assert(engine != &sdk && !mag_picture_marker_available());
     setting("MAG_GUN_AIM_MARKER", "0"); // registration sampled it once
-    const u32 scale = requested ? 2 : 1;
-#ifdef MAG_RETAIL_V212
-    assert(requested == 0);
-#else
     assert(requested == 200);
-#endif
+    const u32 scale = 2;
     source = picture(160, 80);
     flip("pipeline present ");
     assert(shown == source && mag_picture_marker_available());

@@ -66,9 +66,11 @@ NSDictionary *MAGSettingsValidate(id value, NSError **error) {
     for (NSString *key in @[@"ticket_file", @"portal_url", @"send_reports", @"check_updates",
                             @"voice_chat", @"voice_volume", @"voice_input", @"edge_smoothing", @"vertical_fov_degrees"])
         if (d[key]) normalized[key] = d[key];
-    // Some schema 1 files predate rendering resolution and player names.
-    if (!normalized[@"render_scale"]) normalized[@"render_scale"] = @100;
-    if (!normalized[@"player_name"]) normalized[@"player_name"] = @"";
+    // Some schema 1 files predate rendering resolution and player names. The portable writer
+    // (format_portable_settings), which also carries v1.0 settings over to 2.12 on macOS, leaves
+    // out every graphics choice at its default.
+    for (NSString *key in @[@"player_name", @"display_mode", @"output_width", @"output_height", @"render_scale", @"anti_aliasing"])
+        if (!normalized[key]) normalized[key] = MAGSettingsDefaults()[key];
     // Older readers reject unknown keys, so omit both graphics options at their defaults.
     id smoothing = normalized[@"edge_smoothing"];
     if (smoothing && ![@[@"on",@"off"] containsObject:smoothing])

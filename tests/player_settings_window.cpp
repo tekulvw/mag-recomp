@@ -254,6 +254,9 @@ static void general(const fs::path& folder) {
     CHECK(panel.focus("text:name"));
     CHECK(send(panel, key(SDL_SCANCODE_RETURN)) == SettingsPanel::State::Open);  // Enter in a field is Play MAG here
     CHECK(panel.pending() && panel.shown("button:keep") && !panel.enabled("text:server"));
+    // Keep saves the choices Apply read, so nothing it saves can change until then.
+    for (const char* item : {"choice:display", "choice:rendering", "choice:edge_smoothing", "choice:fov", "check:updates", "check:reports"})
+        CHECK(panel.shown(item) && !panel.enabled(item));
     CHECK(display.calls == std::vector<std::string>{"borderless"} && !fs::exists(settings));
     click(panel, "button:keep");
     CHECK(!panel.pending() && display.calls.back() == "kept" && panel.status().find("Saved") == 0);

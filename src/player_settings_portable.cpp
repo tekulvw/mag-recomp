@@ -265,6 +265,7 @@ extern "C" int mag_player_settings_prepare(void) {
         // (player_settings_session.h).
         export_variable("MAG_PLAYER_OUTPUT_SIZE", std::to_string(settings.output_width) + "x" + std::to_string(settings.output_height));
     }
+    // Above 100% rendering resolution the engine turns the pass off itself (src/mag_edge_smoothing.h).
     if (mag::edge_smoothing_disabled(settings.edge_smoothing.c_str(), launcher))
         export_variable("MAG_EDGE_SMOOTHING", "0");
     else
