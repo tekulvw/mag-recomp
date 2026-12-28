@@ -11,7 +11,7 @@ it reads at run time and CMake options it reads at configure time. This page lis
 mag-recomp sets, with the value, the platforms, the file that sets it, the reason and how to turn
 it off for a comparison. It applies to the runtime pinned in
 [`profiles/framework.json`](../profiles/framework.json) (`mag-recomp/runtime-2026.12.24-textwrites`, `1ae24611`);
-retail 2.12 builds use the `runtime-v212` source commit (`0b68a8ac`, [v212-reviewed-runtime.md](v212-reviewed-runtime.md)).
+retail 2.12 builds use the `runtime-v212` source commit (`c9f8c386`, [v212-reviewed-runtime.md](v212-reviewed-runtime.md)).
 
 `tools/check_ps3recomp_flags.py` extracts the switches from the sources and fails when this page
 is missing one, lists one nothing sets any more, or gives a value or file the sources no longer
@@ -245,7 +245,7 @@ and v1.0 builds are not measured and keep the runtime defaults. `LWMUTEX_FAST=0`
 
 ### Retail 2.12 A/B switches mag-recomp does not set
 
-The `runtime-v212` pin (`0b68a8ac`) adds opt-in runtime switches for pricing two retail 2.12
+The `runtime-v212` pin (`c9f8c386`) adds opt-in runtime switches for pricing two retail 2.12
 costs: the semaphore wait `GCM_SEMA_ACQUIRE=1` adds, and the SPU Edge MLAA jobs it waits for
 (fork [#213](https://github.com/tekulvw/ps3recomp/pull/213) and
 [#214](https://github.com/tekulvw/ps3recomp/pull/214)), and two audio switches for the
@@ -257,6 +257,10 @@ mag-recomp sets none of the others, and they have no rows above. The packaged Wi
 clears inherited `PS3RECOMP_`, `PS3_`, `RSX_`, `SPU_` and `MAG_` variables but passes `GCM_` and
 `SPURS_` ones, so the `GCM_` and `SPURS_` switches reach a packaged engine; the `PS3RECOMP_AUDIO_`
 ones reach only an engine started with them in its own environment.
+
+This lab branch's pin also has `PS3RECOMP_RSX_DEPTH_STORE_COMPRESSED` (fork branch `fix/stale-depth-store`,
+no PR yet). `1` stores an old depth target into guest memory when a compressed texture is read at its
+address, as releases do. Unset, the texture is read from guest memory as it is.
 
 Fork [#233](https://github.com/tekulvw/ps3recomp/pull/233) adds `PS3RECOMP_VK_ORDER_HOLD_TIMEOUT_MS`
 (1 to 60000 ms), a deadline on the Vulkan backend's reserved-order holds, and the matching opt-in

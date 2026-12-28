@@ -3,7 +3,7 @@
 Native builds for the explicit `retail-v2.12` target select the optional
 `runtime-v212` role in `profiles/framework.json`:
 
-- Source commit: `0b68a8ac137378e0e35921664862278adfe57397`
+- Source commit: `c9f8c386f3db551d4c10d4209e74779d0106e265`
 - Checkout: `local/ps3recomp-runtime-v212`
 - Fetch explicitly: `python3 tools/fetch_ps3recomp.py --role runtime-v212`
 
@@ -115,6 +115,11 @@ backend uses paced MAILBOX. `PS3RECOMP_VK_WAYLAND_GUARD=0` restores the old path
 source and none of the coherent-read SDK semantic sources.
 [PR241](https://github.com/tekulvw/ps3recomp/pull/241) is a draft, pinned on this lab branch only. With the
 Vulkan backend it shows the picture undistorted, with black bars, in windows of another shape. It has no switch.
+One more commit, `c9f8c386` from the fork branch `fix/stale-depth-store`, has no PR and no review yet and is
+pinned on this lab branch only. The draw engine no longer stores an old depth target over compressed textures
+that now lie in its memory. `PS3RECOMP_RSX_DEPTH_STORE_COMPRESSED=1` restores the store
+([ps3recomp-flags.md](ps3recomp-flags.md#retail-212-ab-switches-mag-recomp-does-not-set)). It changes no SPU
+lifter source and none of the coherent-read SDK semantic sources.
 
 This is a full source commit pin without a tag or release. Fetching it produces
 a clean detached checkout. The default fetch continues to fetch the original
