@@ -27,6 +27,13 @@ class PlayerRenderScaleTests(unittest.TestCase):
             for value in ('100','150','200','300'):
                 result=subprocess.run([str(binary),value],capture_output=True,text=True,timeout=10)
                 self.assertEqual(result.returncode,0,result.stderr)
+                if value!='100':
+                    steps=dict(step.split('\n',1) for step in result.stderr.split('step ')[1:])
+                    counts={name:text.count('unsupported: ') for name,text in steps.items()}
+                    self.assertEqual(counts,{'silent':0,'tests':1,'writes':1,'mixed':1,'end':0},result.stderr)
+                    self.assertIn('depth or stencil writes',steps['writes'])
+                    self.assertIn('color targets of different scales',steps['mixed'])
+                    self.assertEqual(result.stderr.count('unsupported: '),3,result.stderr)
             result=subprocess.run([str(binary),'oversize'],capture_output=True,text=True,timeout=10)
             self.assertNotEqual(result.returncode,0)
             self.assertIn('render target',result.stderr)
@@ -46,6 +53,7 @@ class PlayerRenderScaleTests(unittest.TestCase):
                 with self.subTest(scale=value):
                     result=subprocess.run([str(binary),value],capture_output=True,text=True,timeout=30)
                     self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                    self.assertNotIn('unsupported',result.stderr)
 
     def test_vulkan_registration_asks_for_the_enlarged_present_and_keeps_the_scaling_decisions(self):
         """The adapter as the Vulkan backend's registration builds it (MAG_PLAYER_RENDER_SCALE_VULKAN)."""

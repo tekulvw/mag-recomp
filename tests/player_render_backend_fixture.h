@@ -6,7 +6,7 @@ typedef enum { RSX_BE_FMT_NONE, RSX_BE_FMT_R8, RSX_BE_FMT_R8G8, RSX_BE_FMT_R8G8B
  RSX_BE_FMT_R16G16F, RSX_BE_FMT_R16G16B16A16F, RSX_BE_FMT_R32F, RSX_BE_FMT_R32G32B32A32F } rsx_be_format;
 #define RSX_BE_CLEAR_DEPTH 0x1u
 #define RSX_BE_CLEAR_STENCIL 0x2u
-typedef struct rsx_be_render_state { u32 color_mask; } rsx_be_render_state;
+typedef struct rsx_be_render_state { u32 depth_test, depth_write, color_mask, stencil_enable, depth_bounds_test; } rsx_be_render_state;
 typedef struct rsx_vertex_layout_plan { u32 mask, stride; u8 count; } rsx_vertex_layout_plan;
 typedef struct rsx_be_sampler_desc { u8 wrap_s, wrap_t, wrap_r; } rsx_be_sampler_desc;
 typedef enum { RSX_TOPOLOGY_TRIANGLES = 4 } rsx_topology;

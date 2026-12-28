@@ -313,7 +313,26 @@ int main(int argc, char** argv)
 
     b->color_target_release(b->user, color);
     b->depth_target_release(b->user, depth);
-    rsx_vulkan_backend_shutdown();
+
+    /* Shutdown with a small target, its depth target and the adapter's
+     * stand-in still alive, then a second start: nothing leaks (the validation
+     * layer reports it) and nothing of the first run is used again. */
+    for (int run = 0; run < 2; run++) {
+        if (run && rsx_vulkan_backend_init(GUEST, GUEST, "render scale synthetic")) { fprintf(stderr, "no second start\n"); return 1; }
+        b = mag_player_render_backend(&s_vk_engine_backend);
+        u32 small = b->color_target_create(b->user, RSX_BE_FMT_R8G8B8A8, 2, 2, NULL, 0);
+        u32 large = b->depth_target_create(b->user, GUEST, GUEST);
+        const u32 p = pipeline(b, white_shader, 0);
+        const float black[4] = {0, 0, 0, 1};
+        b->clear_color(b->user, small, black);
+        b->clear_depth_stencil(b->user, large, 3, 1, 0);
+        draw(b, p, small, large, fullscreen, 0, 0, 2, 2, 0, 0, 2, 2);
+        u8 texel[16] = {0};
+        b->readback(b->user, small, 0, 0, 2, 2, texel, 8);
+        CHECK(texel[0] == 255 && texel[12] == 255, "a small target is drawn whole in each run");
+        CHECK(!atomic_load(&s_vk_eng_failed), "no engine failure");
+        rsx_vulkan_backend_shutdown();
+    }
     printf("render scale %u%%: physical %ux%u, lit %u, new-detail %u; %d checks, %d failures\n",
            percent, extent, extent, lit, detail, checks, failures);
     return failures ? 1 : 0;

@@ -36,7 +36,8 @@ static u32 create_depth(void *user, u32 w, u32 h) { return create(user, RSX_BE_F
 static void release(void *, u32) {}
 static void clear_depth(void *, u32, u32, float, u8) {}
 static u32 same(void *, u32 handle, u32, u32) { return handle; }
-static u32 pipeline(void *, const char *, const char *, const rsx_be_render_state *, const rsx_vertex_layout_plan *, u32, rsx_be_format, u32) { return 1; }
+static u32 pipeline(void *, const char *, const char *, const rsx_be_render_state *, const rsx_vertex_layout_plan *, u32, rsx_be_format, u32) { static u32 next = 1; return next++; }
+static void bind_pipeline(void *, u32) {}
 static void bind(void *, const u32 *handles, u32 count, u32 depth) { assert(count == 1); target = handles[0]; depth_target = depth; }
 static void viewport(void *, float x, float y, float w, float h) { view[0] = x; view[1] = y; view[2] = w; view[3] = h; }
 static void scissor(void *, u32 x, u32 y, u32 w, u32 h) { clip[0] = x; clip[1] = y; clip[2] = w; clip[3] = h; }
@@ -73,10 +74,18 @@ static float measure(const rsx_draw_backend *b, const std::vector<float> &scene,
     u32 source = b->color_target_create(nullptr, RSX_BE_FMT_R32F, scene_w, scene_h, scene.data(), scene_w * 4);
     // The draw engine's depth target is display-sized and bound with every draw.
     const u32 depth = b->depth_target_create(nullptr, 1280, 720);
+    // As in the game: the world is drawn with depth, the measurement without.
+    rsx_be_render_state world = {}, step_state = {};
+    world.depth_test = world.depth_write = 1;
+    const u32 world_pipeline = b->pipeline_create(nullptr, "", "", &world, nullptr, 0, RSX_BE_FMT_R32F, 1);
+    const u32 step_pipeline = b->pipeline_create(nullptr, "", "", &step_state, nullptr, 0, RSX_BE_FMT_R32F, 1);
+    b->bind_targets(nullptr, &source, 1, depth);
+    b->bind_pipeline(nullptr, world_pipeline);
     const auto run = [&](u32 size, double shift_x, double shift_y, double step, bool middle) {
         const u32 t = b->color_target_create(nullptr, RSX_BE_FMT_R32F, size, size, nullptr, 0);
         const Pass pass{b->surface_view(nullptr, source, 0, 0), shift_x, shift_y, step, middle};
         b->bind_targets(nullptr, &t, 1, depth);
+        b->bind_pipeline(nullptr, step_pipeline);
         b->set_viewport(nullptr, 0, 0, (float)size, (float)size);
         b->set_scissor(nullptr, 0, 0, size, size);
         b->draw(nullptr, RSX_TOPOLOGY_TRIANGLES, &pass, 4, sizeof pass, nullptr, 0);
@@ -97,7 +106,7 @@ int main(int argc, char **argv) {
     rsx_draw_backend base = {};
     base.color_target_create = create; base.color_target_release = release;
     base.depth_target_create = create_depth; base.depth_target_release = release; base.texture_release = release;
-    base.clear_depth_stencil = clear_depth; base.surface_view = same; base.pipeline_create = pipeline;
+    base.clear_depth_stencil = clear_depth; base.surface_view = same; base.pipeline_create = pipeline; base.bind_pipeline = bind_pipeline;
     base.bind_targets = bind; base.set_viewport = viewport; base.set_scissor = scissor; base.draw = draw;
     base.readback = readback; base.depth_readback = depth_readback;
     const rsx_draw_backend *scaled = mag_player_render_backend(&base);
