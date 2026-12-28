@@ -3,7 +3,7 @@
 Native builds for the explicit `retail-v2.12` target select the optional
 `runtime-v212` role in `profiles/framework.json`:
 
-- Source commit: `0b68a8ac137378e0e35921664862278adfe57397`
+- Source commit: `c9f8c386f3db551d4c10d4209e74779d0106e265`
 - Checkout: `local/ps3recomp-runtime-v212`
 - Fetch explicitly: `python3 tools/fetch_ps3recomp.py --role runtime-v212`
 
@@ -38,8 +38,10 @@ The source commit also carries fork PRs
 [233](https://github.com/tekulvw/ps3recomp/pull/233),
 [236](https://github.com/tekulvw/ps3recomp/pull/236),
 [238](https://github.com/tekulvw/ps3recomp/pull/238),
-[239](https://github.com/tekulvw/ps3recomp/pull/239) and
-[240](https://github.com/tekulvw/ps3recomp/pull/240). PR215's PPU hot-path fixes, PR221's
+[239](https://github.com/tekulvw/ps3recomp/pull/239),
+[240](https://github.com/tekulvw/ps3recomp/pull/240),
+[241](https://github.com/tekulvw/ps3recomp/pull/241) and
+[242](https://github.com/tekulvw/ps3recomp/pull/242). PR215's PPU hot-path fixes, PR221's
 indirect-call fast path and PR224's library-free VMX conversion scaling (`vmx_ldexpf`, bit-identical
 to the C library's `ldexpf`) have no switch and are active in every 2.12 build at this pin. PRs 213,
 214, 216, 219, 220 and 222 add opt-in semaphore, MLAA-pricing, audio, PPU read snapshot, SPU job
@@ -113,8 +115,14 @@ a present that blocks while the window is covered no longer stops the game; with
 backend uses paced MAILBOX. `PS3RECOMP_VK_WAYLAND_GUARD=0` restores the old path
 ([ps3recomp-flags.md](ps3recomp-flags.md#runtime-defaults-mag-recomp-relies-on)). It changes no SPU lifter
 source and none of the coherent-read SDK semantic sources.
-[PR241](https://github.com/tekulvw/ps3recomp/pull/241) is a draft, pinned on this lab branch only. With the
-Vulkan backend it shows the picture undistorted, with black bars, in windows of another shape. It has no switch.
+PR241 changes only the Vulkan window: it shows the picture undistorted, with black bars, in windows of another
+shape. It has no switch.
+PR242 changes the draw engine on every backend. A depth buffer the game no longer uses is not written back
+over compressed textures that now lie in its memory; those textures stayed striped blue for the rest of the
+match. Depth reads in uncompressed formats are served as before.
+`PS3RECOMP_RSX_DEPTH_STORE_COMPRESSED=1` restores the write
+([ps3recomp-flags.md](ps3recomp-flags.md#retail-212-ab-switches-mag-recomp-does-not-set)). It changes no SPU
+lifter source and none of the coherent-read SDK semantic sources.
 
 This is a full source commit pin without a tag or release. Fetching it produces
 a clean detached checkout. The default fetch continues to fetch the original
