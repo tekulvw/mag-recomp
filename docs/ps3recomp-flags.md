@@ -281,8 +281,8 @@ Fork [#242](https://github.com/tekulvw/ps3recomp/pull/242) stops the draw engine
 buffer the game no longer uses over compressed textures that now lie in its memory. It is on by default in
 the pin, and each write it holds back logs `not stored over a compressed texture` (at most 64 lines).
 `PS3RECOMP_RSX_DEPTH_STORE_COMPRESSED=1` brings the write back for a comparison; mag-recomp does not set
-it. On Linux two matches in one session held back three such writes and showed no damaged textures. It has
-not been run in a game on Windows yet. The v1.0 `runtime` pin does not include it.
+it. On Linux two matches in one session held back three such writes, and on Windows one match held back
+one; neither showed a damaged texture. The v1.0 `runtime` pin does not include it.
 
 The same pin also takes the runtime hot-path fixes of fork
 [#215](https://github.com/tekulvw/ps3recomp/pull/215): the out-of-line PPU read of an SPU-reserved
