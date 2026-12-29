@@ -18,7 +18,9 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 COMPILER = shutil.which('c++') or shutil.which('clang++') or shutil.which('g++')
 SOURCES = ['tests/player_reports.cpp', 'src/player_reports.cpp', 'src/player_gzip.cpp', 'src/player_portal.cpp',
-           'src/player_report_request.cpp']
+           'src/player_report_request.cpp',
+           # The monitor, whose largest summary the metrics' limit is tested with.
+           'src/mag_session_monitor.cpp', 'src/mag_session_network.cpp', 'src/mag_session_host.cpp']
 TOKEN = 'mgd_SyntheticDeviceToken0123456789abcdef'
 UUID = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')
 LOG_NAME = re.compile(r'^[a-z0-9][a-z0-9._-]{0,63}$')
@@ -80,7 +82,7 @@ def compile_reports(binary, definitions=()):
     main = SOURCES if platform else SOURCES + ['tests/player_reports_no_transport.cpp']
     build = subprocess.run([COMPILER, '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror', '-I' + str(ROOT / 'src'),
                             *(['-D_CRT_SECURE_NO_WARNINGS'] if os.name == 'nt' else []), *['-D' + d for d in definitions],
-                            *[str(ROOT / s) for s in main + sources], *flags, '-o', str(binary)],
+                            *[str(ROOT / s) for s in main + sources], *flags, '-pthread', '-o', str(binary)],
                            capture_output=True, text=True, timeout=300)
     if build.returncode:
         raise AssertionError(build.stderr)

@@ -123,6 +123,14 @@ Builds Builds::since(const Builds &e) const {
     return d;
 }
 
+bool Monitor::presented(uint64_t guest_flips) {
+    // One producer, as in frame().
+    presents_.store(presents_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+    if (guest_flips <= guest_flips_.load(std::memory_order_relaxed)) return false;
+    guest_flips_.store(guest_flips, std::memory_order_relaxed);
+    return true;
+}
+
 void Monitor::frame(uint64_t now_ns, const Builds *builds) {
     // One producer (the frame clock thread): plain relaxed loads and stores, no read-modify-write
     // on the previous time or the maxima. Readers only ever see slightly stale counters.
@@ -808,7 +816,10 @@ void Monitor::tick(uint64_t now_ns) {
                          now_ns - start_ns_ < boot_seconds * 1000000000ull || previous.ns <= loading_until_ns_;
     if (!skipped) {
         const double base = baseline(phase);
-        const double enter = std::min(c.ratio * base, c.floor_fps), leave = enter * c.recover_ratio / c.ratio;
+        // A display that waits for its refresh used to cap the presents counted, and with them the
+        // baseline: at 60 Hz a drop began below 36 presents a second, 19 frames. Keep it there.
+        const double display = vsync_ == 1 && refresh_hz_ > 0 ? c.ratio * refresh_hz_ / schema1_presents_per_frame : c.floor_fps;
+        const double enter = std::min({c.ratio * base, c.floor_fps, display}), leave = enter * c.recover_ratio / c.ratio;
         const bool low = base > 0 && fps < enter;
         auto start_candidate = [&](bool resume) {
             drop_state_ = DropState::Candidate;
@@ -900,6 +911,8 @@ Snapshot Monitor::snapshot(uint64_t now_ns) {
     for (size_t b = 0; b < bucket_count; ++b) cumulative[b] = buckets_[b].load(std::memory_order_relaxed);
     const uint64_t frames = frames_.load(std::memory_order_relaxed), frame_us = frame_us_.load(std::memory_order_relaxed);
     for (size_t i = 0; i < 4; ++i) s.slow[i] = slow_[i].load(std::memory_order_relaxed);
+    s.guest_flips = guest_flips_.load(std::memory_order_relaxed);
+    s.presents = presents_.load(std::memory_order_relaxed);
     std::lock_guard<std::mutex> lock(rare_);
     // Close the minutes that ended since the last snapshot. A late snapshot puts what it missed
     // into one record under the first minute it covers, with its real frame time.
@@ -910,6 +923,8 @@ Snapshot Monitor::snapshot(uint64_t now_ns) {
         Histogram delta{};
         for (size_t b = 0; b < bucket_count; ++b) delta[b] = cumulative[b] - minute_base_[b];
         m.frames = frames - minute_frames_base_;
+        m.guest_flips = s.guest_flips - minute_flips_base_;
+        m.presents = s.presents - minute_presents_base_;
         m.seconds = double(frame_us - minute_us_base_) / 1e6;
         m.p50_ms = percentile_ms(delta, 50);
         m.p95_ms = percentile_ms(delta, 95);
@@ -942,6 +957,8 @@ Snapshot Monitor::snapshot(uint64_t now_ns) {
         minute_index_ = minute;
         minute_base_ = cumulative;
         minute_frames_base_ = frames;
+        minute_flips_base_ = s.guest_flips;
+        minute_presents_base_ = s.presents;
         minute_us_base_ = frame_us;
         minute_slow_base_ = s.slow[1];
         minute_slow100_base_ = s.slow[2];
@@ -1384,7 +1401,7 @@ static std::string build_section_json(const Snapshot &s) {
 
 std::string summary_json(const Snapshot &s) {
     std::string j = "{\n";
-    j += "  \"schema_version\": 1,\n";
+    j += "  \"schema_version\": " + std::to_string(summary_schema) + ",\n";
     j += "  \"role\": " + word(s.role) + ",\n";
     j += "  \"state\": " + std::string(s.ending.empty() ? "\"running\"" : "\"ended\"") + ",\n";
     if (!s.ending.empty()) j += "  \"ending\": " + word(s.ending) + ",\n";
@@ -1393,6 +1410,9 @@ std::string summary_json(const Snapshot &s) {
     j += "  \"uptime_s\": " + number(s.uptime_s, 1) + ",\n";
     j += "  \"frames\": {\n";
     j += "    \"count\": " + number(s.frames) + ",\n";
+    // More presents than flips: repeats. More flips than presents: frames never shown.
+    j += "    \"guest_flips\": " + number(s.guest_flips) + ",\n";
+    j += "    \"presents\": " + number(s.presents) + ",\n";
     j += "    \"seconds\": " + number(s.frame_seconds, 1) + ",\n";
     j += "    \"mean_fps\": " + number(s.frame_seconds > 0 ? double(s.frames) / s.frame_seconds : 0.0) + ",\n";
     j += "    \"p50_ms\": " + number(percentile_ms(s.histogram, 50)) + ",\n";
@@ -1536,6 +1556,7 @@ std::string summary_json(const Snapshot &s) {
         j += std::string(i ? ",\n    " : "\n    ") + "{\"minute\": " + number(m.index) + ", \"phase\": \"" + phase_name(m.phase()) + "\"" +
              (mixed ? ", \"match_s\": " + number(match_s, 0) : std::string()) +
              map_json(s, m.map) + ", \"frames\": " + number(m.frames) +
+             ", \"guest_flips\": " + number(m.guest_flips) + ", \"presents\": " + number(m.presents) +
              ", \"fps\": " + number(m.seconds > 0 ? double(m.frames) / m.seconds : 0.0, 1) +
              ", \"p50_ms\": " + number(m.p50_ms, 1) + ", \"p95_ms\": " + number(m.p95_ms, 1) + ", \"p99_ms\": " + number(m.p99_ms, 1) +
              ", \"max_ms\": " + number(m.max_ms, 1) + ", \"over_50ms\": " + number(m.over_50ms) +
@@ -1828,9 +1849,9 @@ extern "C" void mag_session_monitor_start(const char *role) {
     }
 }
 
-extern "C" void mag_session_frame_presented(void) {
+extern "C" void mag_session_frame_presented(uint64_t guest_flips) {
     Monitor *m = g_monitor;
-    if (!m) return;
+    if (!m || !m->presented(guest_flips)) return;
 #ifdef MAG_SESSION_RSX_BUILD_STATS
     // A few relaxed loads: what the renderer built while this frame was being made.
     struct ps3recomp_rsx_build_stats st;

@@ -100,7 +100,8 @@ class SessionMonitorTests(unittest.TestCase):
                   f'one thread CPU reading: {walker[3]} ns')
 
             model = json.loads((scratch / 'model.json').read_text())
-            self.assertEqual(model['schema_version'], 1)
+            self.assertEqual(model['schema_version'], 2)
+            self.assertEqual((model['frames']['guest_flips'], model['frames']['presents']), (0, 0))  # frame() alone
             self.assertEqual(model['state'], 'ended')
             frames = model['frames']
             self.assertEqual(frames['count'], 1033)
@@ -278,7 +279,7 @@ class SessionMonitorTests(unittest.TestCase):
         main = (ROOT / 'src/main.cpp').read_text()
         self.assertIn('mag_session_monitor_start(', main)
         present = main[main.index('static void present_guest_frame'):main.index('static DWORD WINAPI frame_clock')]
-        self.assertIn('mag_session_frame_presented();', present)
+        self.assertIn('mag_session_frame_presented(receipt.flip_count);', present)
         self.assertIn('mag_session_walker(MAG_WALKER_PRESENT);', present)
         # The frame clock thread is the walker: it registers, and marks each part of its loop.
         clock = main[main.index('static DWORD WINAPI frame_clock'):main.index('int main(int argc')]
