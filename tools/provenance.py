@@ -409,8 +409,20 @@ def record_build(binary: Path, sdk: Path, recomp: Path, spu: Path | None = None,
     return record
 
 
+def expand_arguments_file(argv: list[str]) -> list[str]:
+    """Replace --arguments-file FILE with the arguments in FILE: UTF-8, one per line, each taken
+    literally. cmake/MagProvenance.cmake passes the build's arguments this way, because Windows
+    batch files mangle a command line past 8191 characters."""
+    if '--arguments-file' not in argv[:-1]:
+        return argv
+    at=argv.index('--arguments-file')
+    lines=Path(argv[at+1]).read_bytes().decode('utf-8').replace('\r\n','\n').removesuffix('\n')
+    return [*argv[:at], *(lines.split('\n') if lines else []), *argv[at+2:]]
+
+
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--arguments-file',metavar='FILE',help='Read further arguments from a UTF-8 file, one per line')
     parser.add_argument('--binary',type=Path)
     parser.add_argument('--sdk',type=Path)
     parser.add_argument('--recomp',type=Path,required=True)
@@ -424,7 +436,7 @@ if __name__=='__main__':
     parser.add_argument('--receipt-extra',action='append',default=[],metavar='NAME=PATH',help='Record an extension input in the receipt')
     parser.add_argument('--movie-playback',action='store_true',help='The binary was built with the runtime FFmpeg movie decoder')
     parser.add_argument('--x86-level',choices=['v4','v3','baseline'],help='The x86-64 code generation level the binary was built at')
-    args=parser.parse_args()
+    args=parser.parse_args(expand_arguments_file(sys.argv[1:]))
     if args.validate_runtime:
         if args.sdk is None:
             parser.error('--sdk is required to validate runtime identity')

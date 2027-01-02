@@ -54,6 +54,33 @@ class NativeBuildTests(unittest.TestCase):
             self.assertEqual(record['status'],'incomplete'); self.assertTrue((out/'logs').is_dir())
             with self.assertRaisesRegex(InstallerError,'resume is unsupported'): native.install('unused',out,resume=True)
 
+    def test_a_build_without_its_receipt_stops_with_the_end_of_its_log(self):
+        # A batch file cmd.exe misread: the last step fails, yet the build tool reports success.
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp).resolve(); source=root/'source'; disc=root/'disc'
+            source.mkdir(); disc.mkdir(); (source/'CMakeLists.txt').write_text('fixture')
+            for name in native.SOURCE_DIRS: (source/name).mkdir()
+            config={'source_tree':str(source),'python':'/usr/bin/python3','cmake':'/usr/bin/cmake','ninja':'/usr/bin/ninja','git':'/usr/bin/git','sdks':{}}
+            for key in ('eboot_elf','engine_elf','firmware'):
+                p=root/key; p.write_bytes(b'fixture'); config[key]=str(p)
+            out=root/'output'; ran=[]
+            plan=[{'id':'configure-launcher','argv':['cmake','-S','x']}]
+            plan+=[{'id':'build-'+name,'argv':['cmake','--build',str(out/'workspace'/build),'--target','MagRecomp','--parallel','2']}
+                   for name,build in (('launcher','build'),('engine','build-engine'))]
+            def stage(argv,cwd,log,token,env,events,name):
+                ran.append(name)
+                with Path(log).open('a') as stream: stream.write('[1/2] Compiling\n[2/2] Linking\nrecord.py: error: fixture receipt failure\n')
+                if name=='build-launcher':
+                    build=Path(argv[2]); build.mkdir(parents=True); (build/native.binary_name()).with_suffix('.receipt.json').write_text('{}')
+            with patch.object(native,'preflight',return_value={'config':config,'disc_root':str(disc)}), patch('mag_installer.native_recipe.framework_pins',return_value={}), patch('mag_installer.native_recipe.build_plan',return_value=plan), patch.object(native,'run_command',side_effect=stage):
+                with self.assertRaises(InstallerError) as caught: native.install(root/'config.json',out)
+            message=str(caught.exception)
+            self.assertEqual(ran,['configure-launcher','build-launcher','build-engine'])
+            self.assertIn('reported success, but its last step, writing the build receipt',message)
+            self.assertIn(str(out/'logs/build-engine.log'),message)
+            self.assertIn('record.py: error: fixture receipt failure',message)
+            self.assertNotIn('is missing',message)
+
     def test_mocked_success_and_cancellation_preserve_source_and_full_disc(self):
         from mag_installer.safety import Cancelled
         for cancel in (False, True):

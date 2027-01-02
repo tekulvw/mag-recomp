@@ -12,7 +12,7 @@ import tempfile
 import time
 
 from .model import InstallerError, host_key
-from .pipeline import _exclusive_lock, _write_json, run_command
+from .pipeline import _exclusive_lock, _write_json, log_tail, run_command
 from .platforms import private_directory
 from .safety import Cancellation
 from . import native_v212
@@ -492,6 +492,19 @@ def link_tree(source, destination, token, skip=()):
     return counts
 
 
+def _check_build_receipt(stage, log):
+    """Stop right after a MagRecomp compile that wrote no build receipt. The receipt is the build's
+    last step; a batch file cmd.exe misread can fail there while the build tool reports success
+    (cmake/MagProvenance.cmake), so name the log and what it says instead of a missing file."""
+    argv = [str(item) for item in stage['argv']]
+    if '--build' not in argv or 'MagRecomp' not in argv:
+        return
+    receipt = (Path(argv[argv.index('--build') + 1]) / binary_name()).with_suffix('.receipt.json')
+    if not receipt.is_file():
+        raise InstallerError(f'The build reported success, but its last step, writing the build receipt {receipt.name}, '
+                             f'failed; inspect {log}{log_tail(log)}')
+
+
 def _validate_receipts(workspace, runtime_revision, token=None):
     manifest = json.loads((workspace / 'profiles/retail-v1.0.json').read_text(encoding='utf-8'))
     results = []
@@ -578,7 +591,9 @@ def install(config_path, output, resume=False, token=None, events=None, retry_lo
             def run_stage(stage, stage_env=None):
                 token.check()
                 events({'event': 'stage-start', 'stage': stage['id']})
-                run_command(stage['argv'], workspace, logs / (stage['id'] + '.log'), token, stage_env or env, events, stage['id'])
+                log = logs / (stage['id'] + '.log')
+                run_command(stage['argv'], workspace, log, token, stage_env or env, events, stage['id'])
+                _check_build_receipt(stage, log)
             # Generation (prepare, inventory, lift, splices) runs before the first configure step.
             first_configure = next((i for i, stage in enumerate(plan) if stage['id'].startswith('configure-')), len(plan))
             if config.get('build_cache') and not is_v212:

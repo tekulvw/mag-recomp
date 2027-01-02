@@ -38,6 +38,18 @@ def _first_error(log, offset):
     return ''
 
 
+def log_tail(log, lines=5):
+    """The last lines a stage wrote to its log, for the player's message; else ''."""
+    try:
+        with Path(log).open('rb') as stream:
+            stream.seek(max(0, stream.seek(0, os.SEEK_END) - 8192))
+            text = stream.read().decode('utf-8', errors='replace')
+    except OSError:
+        return ''
+    found = [line.strip()[:400] for line in text.splitlines() if line.strip()][-lines:]
+    return '\nThe log ends with:\n' + '\n'.join(found) if found else ''
+
+
 def run_command(argv, cwd, log, token, env, events=None, stage=None):
     """Run explicit argv without a shell, with bounded cancellation polling."""
     token.check()
