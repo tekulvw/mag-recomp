@@ -3,6 +3,9 @@
 // Redirects are refused so the device token never follows one; the system proxy is honoured.
 #include "player_portal.h"
 #define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #include <winhttp.h>
 #include <algorithm>
@@ -72,11 +75,11 @@ private:
             session.h = WinHttpOpen(L"MAG-launcher", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
         if (!session.h) return failed();
         // WinHTTP bounds each step on its own, so what is left of the whole is set before each one.
-        const ULONGLONG allowed = limits_.total_seconds > 0 ? ULONGLONG((std::min)(limits_.total_seconds, 600)) * 1000 : 0;
+        const ULONGLONG allowed = limits_.total_seconds > 0 ? ULONGLONG(std::min(limits_.total_seconds, 600)) * 1000 : 0;
         const ULONGLONG started = GetTickCount64();
         auto bounded = [&](int ms) {
             const ULONGLONG used = GetTickCount64() - started;
-            return !allowed ? ms : used >= allowed ? 1 : int((std::min)(ULONGLONG(ms), allowed - used));
+            return !allowed ? ms : used >= allowed ? 1 : int(std::min(ULONGLONG(ms), allowed - used));
         };
         auto bound = [&](HINTERNET handle) { WinHttpSetTimeouts(handle, bounded(10000), bounded(10000), bounded(20000), bounded(20000)); };
         bound(session.h);
