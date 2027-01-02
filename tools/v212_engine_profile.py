@@ -68,7 +68,10 @@ def verify_engine(path):
         if struct.unpack('>I', virtual_bytes(data, address, 4))[0] != ticket['opd']:
             raise ValueError('Ticket getter vtable identity mismatch')
     tick_census={}
-    for tick in profile['dispatch']['state_ticks']:
+    stats_census={}
+    # The same identity rules for the career statistics adapter's entries (src/v212_stats_hooks.cpp).
+    stats=profile['dispatch'].get('stats_service', [])
+    for census,tick in [(tick_census,t) for t in profile['dispatch']['state_ticks']]+[(stats_census,t) for t in stats]:
         found=direct_branch_references(data,tick['code_start'],tick['code_end'],tick['code'])
         if tick['direct_branch_references'] != 0 or found:
             raise ValueError('State tick has direct branch references that bypass registry dispatch')
@@ -76,13 +79,14 @@ def verify_engine(path):
             raise ValueError('State tick descriptor identity mismatch')
         if struct.unpack('>I',virtual_bytes(data,tick['vtable_reference'],4))[0] != tick['opd']:
             raise ValueError('State tick vtable identity mismatch')
-        tick_census[tick['name']]=len(found)
+        census[tick['name']]=len(found)
     return dict(target=profile['target'], image_name=profile['image_name'],
                 elf_sha256=profile['elf_sha256'],
                 guard_spans_verified=len(profile['guard_spans']),
                 connect_direct_branch_references=len(references),
                 ticket_direct_branch_references=len(ticket_references),
-                state_tick_direct_branch_references=tick_census, runtime_accepted=False)
+                state_tick_direct_branch_references=tick_census,
+                stats_service_direct_branch_references=stats_census, runtime_accepted=False)
 
 
 def main():

@@ -8,6 +8,7 @@
 #ifdef MAG_V212_ENGINE
 #include "v212_engine_hooks.h"
 #include "v212_frontend_trace.h"
+#include "v212_stats_hooks.h"
 #endif
 #ifdef MAG_QUEUE_FIRMWARE
 extern "C" void mag_load_queue_firmware(void);
@@ -36,6 +37,7 @@ extern "C" void ps3_load_prx_modules(void) {
 #ifdef MAG_V212_ENGINE
     mag_v212_engine_register();
     mag_v212_frontend_register();
+    mag_v212_stats_register();
 #endif
 }
 extern "C" void mag_queue_snapshot(void) {}

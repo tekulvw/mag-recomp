@@ -50,6 +50,9 @@ Windows/Linux, the managed controls lift. The ordinary v1.0 runtime/lifter pins
 are unchanged. Further runtime fixes require their own source review and pin
 update; this pin alone is not a claim that intermittent hangs are resolved.
 
+The opt-in client side of the 2.12 career statistics page is described in
+[stats-service.md](stats-service.md).
+
 ## Inputs and isolated paths
 
 First [assemble and verify the complete installation](retail-v2.12-preparation.md).

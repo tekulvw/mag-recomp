@@ -91,6 +91,68 @@
         "code_end": 18227020,
         "direct_branch_references": 0
       }
+    ],
+    "stats_service": [
+      {
+        "name": "begin",
+        "code": 8730828,
+        "opd": 22876808,
+        "toc": 23120248,
+        "vtable_reference": 22501528,
+        "code_start": 65536,
+        "code_end": 18227020,
+        "direct_branch_references": 0
+      },
+      {
+        "name": "connect",
+        "code": 8738828,
+        "opd": 22876952,
+        "toc": 23120248,
+        "vtable_reference": 22501640,
+        "code_start": 65536,
+        "code_end": 18227020,
+        "direct_branch_references": 0
+      },
+      {
+        "name": "connected",
+        "code": 8738400,
+        "opd": 22876944,
+        "toc": 23120248,
+        "vtable_reference": 22501644,
+        "code_start": 65536,
+        "code_end": 18227020,
+        "direct_branch_references": 0
+      },
+      {
+        "name": "send",
+        "code": 8736224,
+        "opd": 22876920,
+        "toc": 23120248,
+        "vtable_reference": 22501648,
+        "code_start": 65536,
+        "code_end": 18227020,
+        "direct_branch_references": 0
+      },
+      {
+        "name": "receive",
+        "code": 8737232,
+        "opd": 22876936,
+        "toc": 23120248,
+        "vtable_reference": 22501652,
+        "code_start": 65536,
+        "code_end": 18227020,
+        "direct_branch_references": 0
+      },
+      {
+        "name": "close",
+        "code": 8736876,
+        "opd": 22876928,
+        "toc": 23120248,
+        "vtable_reference": 22501656,
+        "code_start": 65536,
+        "code_end": 18227020,
+        "direct_branch_references": 0
+      }
     ]
   },
   "policy": {
@@ -352,6 +414,42 @@
       "address": 22277764,
       "length": 12,
       "sha256": "a3938311c84d6d66db19e75be88591475175566c2ad9f2fc1bc58138b7f760bc"
+    },
+    {
+      "name": "stats_service_begin",
+      "address": 8730828,
+      "length": 32,
+      "sha256": "6b3279c14caf2327609d8c741fdc4256009f6a23ba444d592027e89089bf1798"
+    },
+    {
+      "name": "stats_service_connect",
+      "address": 8738828,
+      "length": 32,
+      "sha256": "ef53fef0cfbec275a19a962a5675710347d846439da4902a27c1cee55332c21f"
+    },
+    {
+      "name": "stats_service_connected",
+      "address": 8738400,
+      "length": 32,
+      "sha256": "74de05f6ac1406381eea6725a883c670c80a4d43accef985986b853cb78afcdc"
+    },
+    {
+      "name": "stats_service_send",
+      "address": 8736224,
+      "length": 32,
+      "sha256": "401fc719b6c5d8b7969a4e3ee839a3bf46d109d6e17283be68991900cbd37983"
+    },
+    {
+      "name": "stats_service_receive",
+      "address": 8737232,
+      "length": 32,
+      "sha256": "f86da662c73f737c2cc07f86c77eca7bd8e47880c9c48c200a75b611e1bcfb11"
+    },
+    {
+      "name": "stats_service_close",
+      "address": 8736876,
+      "length": 32,
+      "sha256": "c95307d4af1ad0c855ce1e8abed79f8fa49ac713210ebfe200b63cb93f023683"
     }
   ],
   "authored_lua": {

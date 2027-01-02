@@ -38,6 +38,7 @@ class EngineProfileTests(unittest.TestCase):
         profile['dispatch']['ticket'].update(code=0x10000,toc=0,opd=0x10008,code_start=0x10000,code_end=0x10004,vtable_references=[])
         profile['dispatch']['connect']['code_start'] = 0x10000
         profile['dispatch']['connect']['code_end'] = 0x10004
+        profile['dispatch']['stats_service']=[]
         profile['guard_spans'] = [dict(name='fixture', address=0x10000, length=7,
             sha256=hashlib.sha256(b'fixture').hexdigest())]
         with tempfile.TemporaryDirectory() as tmp:
@@ -65,6 +66,7 @@ class EngineProfileTests(unittest.TestCase):
         profile=engine.load_profile()
         profile['elf_sha256']=hashlib.sha256(data).hexdigest()
         profile['dispatch']['state_ticks']=[]
+        profile['dispatch']['stats_service']=[]
         profile['guard_spans']=[]
         profile['dispatch']['connect'].update(code=0x10014,code_start=0x10000,code_end=0x10004)
         profile['dispatch']['ticket'].update(code=0x10010,opd=0x10008,toc=0,
@@ -78,24 +80,31 @@ class EngineProfileTests(unittest.TestCase):
     def test_state_tick_descriptor_and_vtable_tamper_are_rejected(self):
         payload=struct.pack('>IIIII',0x60000000,0,0x10000,0,0x10008)
         profile=engine.load_profile()
+        profile['dispatch']['stats_service']=[]
         profile['guard_spans']=[]
         profile['dispatch']['connect'].update(code=0x10040,code_start=0x10000,code_end=0x10004)
         profile['dispatch']['ticket'].update(code=0x10000,toc=0,opd=0x10008,
             code_start=0x10000,code_end=0x10004,vtable_references=[])
-        profile['dispatch']['state_ticks']=[dict(name='fixture',code=0x10000,toc=0,
+        entry=dict(name='fixture',code=0x10000,toc=0,
             opd=0x10008,vtable_reference=0x10010,code_start=0x10000,code_end=0x10004,
-            direct_branch_references=0)]
+            direct_branch_references=0)
+        for section,census in (('state_ticks','state_tick_direct_branch_references'),
+                               ('stats_service','stats_service_direct_branch_references')):
+            profile['dispatch'].update(state_ticks=[],stats_service=[])
+            profile['dispatch'][section]=[entry]
+            with self.subTest(section=section): self.check_tamper(profile,payload,entry,census)
+
+    def check_tamper(self,profile,payload,entry,census):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'fixture.elf'
             for tamper in ('none','descriptor','vtable'):
                 data=elf_image(payload)
-                if tamper=='descriptor': profile['dispatch']['state_ticks'][0]['toc']=1
-                else: profile['dispatch']['state_ticks'][0]['toc']=0
+                entry['toc']=1 if tamper=='descriptor' else 0
                 if tamper=='vtable': data=elf_image(payload[:-4]+struct.pack('>I',0x10004))
                 path.write_bytes(data);profile['elf_sha256']=hashlib.sha256(data).hexdigest()
                 with patch.object(engine,'load_profile',return_value=profile):
                     if tamper=='none':
-                        self.assertEqual(engine.verify_engine(path)['state_tick_direct_branch_references'],{'fixture':0})
+                        self.assertEqual(engine.verify_engine(path)[census],{'fixture':0})
                     else:
                         with self.assertRaisesRegex(ValueError,'State tick.*identity'):
                             engine.verify_engine(path)

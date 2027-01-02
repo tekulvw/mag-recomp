@@ -2,6 +2,7 @@
 // panel's account link (MAGAccountLinking in player_settings_macos.h).
 #import "player_portal_macos.h"
 #include "player_portal.h"
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <memory>
@@ -24,15 +25,32 @@
     mag::portal::Response response;
     mag::portal::StreamHeaders head;
     mag::portal::StreamData data;
+    std::string *collected;  // receives the body when there is no `data` callback
     size_t limit, received;
     dispatch_semaphore_t done;
 }
 @end
+static mag::portal::Failure failure_of(NSError *error) {
+    using mag::portal::Failure;
+    if (![error.domain isEqualToString:NSURLErrorDomain]) return Failure::Other;
+    switch (error.code) {
+    case NSURLErrorCannotFindHost: case NSURLErrorDNSLookupFailed: return Failure::NameLookup;
+    case NSURLErrorCannotConnectToHost: case NSURLErrorNotConnectedToInternet: return Failure::Connect;
+    case NSURLErrorServerCertificateHasBadDate: case NSURLErrorServerCertificateUntrusted:
+    case NSURLErrorServerCertificateHasUnknownRoot: case NSURLErrorServerCertificateNotYetValid: return Failure::Certificate;
+    case NSURLErrorSecureConnectionFailed: return Failure::Tls;
+    case NSURLErrorTimedOut: return Failure::TimedOut;
+    case NSURLErrorNetworkConnectionLost: return Failure::Lost;
+    case NSURLErrorBadServerResponse: case NSURLErrorCannotParseResponse: return Failure::BadReply;
+    }
+    return Failure::Other;
+}
+
 @implementation MAGPortalStreamDelegate
 - (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task
         didReceiveResponse:(NSURLResponse *)meta completionHandler:(void (^)(NSURLSessionResponseDisposition))completion {
     if (![meta isKindOfClass:NSHTTPURLResponse.class]) {
-        response.error="the reply was not HTTP"; completion(NSURLSessionResponseCancel); return;
+        response.error="the reply was not HTTP"; response.failure=mag::portal::Failure::BadReply; completion(NSURLSessionResponseCancel); return;
     }
     NSHTTPURLResponse *http=(NSHTTPURLResponse *)meta;
     response.status=int(http.statusCode);
@@ -48,12 +66,13 @@
 }
 - (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)chunk {
     if(!response.error.empty())return;
-    if(chunk.length>limit-received) {response.error="the reply was too large";[task cancel];return;}
+    if(chunk.length>limit-received) {response.error="the reply was too large";response.failure=mag::portal::Failure::TooLarge;[task cancel];return;}
     received+=chunk.length;
     if(data && !data((const char *)chunk.bytes,chunk.length)) {response.error="the stream was stopped";[task cancel];}
+    if(collected)collected->append((const char *)chunk.bytes,chunk.length);
 }
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
-    if(error && response.error.empty())response.error=error.localizedDescription.UTF8String ?: "the request failed";
+    if(error && response.error.empty()) {response.error=error.localizedDescription.UTF8String ?: "the request failed";response.failure=failure_of(error);}
     dispatch_semaphore_signal(done);
 }
 @end
@@ -70,19 +89,31 @@ public:
     }
     Response get_stream(const std::string &url,const Headers &headers,size_t bound,
                         const StreamHeaders &head,const StreamData &data) override {
+        return stream("GET",url,"",headers,bound,head,data,nullptr);
+    }
+    // One request whose reply arrives in chunks: to `data`, or into `collected`.
+    Response stream(const std::string &method,const std::string &url,const std::string &body,const Headers &headers,
+                    size_t bound,const StreamHeaders &head,const StreamData &data,std::string *collected) {
         @autoreleasepool {
             MAGPortalStreamDelegate *delegate=[MAGPortalStreamDelegate new];
-            delegate->head=head;delegate->data=data;delegate->limit=bound;delegate->received=0;
+            delegate->head=head;delegate->data=data;delegate->collected=collected;delegate->limit=bound;delegate->received=0;
+            const int total=limits_.total_seconds>0?std::min(limits_.total_seconds,600):600;
             delegate->done=dispatch_semaphore_create(0);
             NSURL *address=[NSURL URLWithString:[NSString stringWithUTF8String:url.c_str()]];
             if(!address) {Response r;r.error="invalid update URL";return r;}
-            NSMutableURLRequest *request=[NSMutableURLRequest requestWithURL:address cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:20];
+            NSMutableURLRequest *request=[NSMutableURLRequest requestWithURL:address cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:std::min(20,total)];
+            request.HTTPMethod=[NSString stringWithUTF8String:method.c_str()];
+            request.HTTPShouldHandleCookies=NO;
+            if(!body.empty() || (method!="GET" && method!="DELETE")) {
+                request.HTTPBody=[NSData dataWithBytes:body.data() length:body.size()];
+                [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+            }
             [request setValue:@"MAG-launcher" forHTTPHeaderField:@"User-Agent"];
             for(const auto &[name,value]:headers)
                 [request setValue:[NSString stringWithUTF8String:value.c_str()] forHTTPHeaderField:[NSString stringWithUTF8String:name.c_str()]];
             NSURLSessionConfiguration *config=NSURLSessionConfiguration.ephemeralSessionConfiguration;
             config.URLCache=nil;config.HTTPCookieStorage=nil;config.URLCredentialStorage=nil;
-            config.timeoutIntervalForRequest=20;config.timeoutIntervalForResource=600;
+            config.timeoutIntervalForRequest=std::min(20,total);config.timeoutIntervalForResource=total;
             NSOperationQueue *queue=[NSOperationQueue new];queue.maxConcurrentOperationCount=1;
             NSURLSession *session=[NSURLSession sessionWithConfiguration:config delegate:delegate delegateQueue:queue];
             [[session dataTaskWithRequest:request] resume];
@@ -92,6 +123,14 @@ public:
         }
     }
     Response send(const std::string &method, const std::string &url, const std::string &body, const Headers &headers) override {
+        if (limits_.total_seconds > 0 || limits_.reply_bytes) {
+            // Bounded while it arrives, rather than once it is here.
+            std::string collected;
+            Response bounded = stream(method, url, body, headers, limits_.reply_bytes ? limits_.reply_bytes : 1u << 20, {}, {}, &collected);
+            if (bounded.error.empty()) bounded.body = std::move(collected);
+            else bounded.status = 0;
+            return bounded;
+        }
         @autoreleasepool {
             Response response;
             NSURL *address = [NSURL URLWithString:[NSString stringWithUTF8String:url.c_str()]];
@@ -114,9 +153,9 @@ public:
             NSURLSession *session = [NSURLSession sessionWithConfiguration:configuration delegate:[MAGPortalSessionDelegate new] delegateQueue:nil];
             dispatch_semaphore_t done = dispatch_semaphore_create(0);
             __block NSInteger status = 0; __block NSData *data = nil; __block NSString *failure = nil, *retry = nil;
-            __block NSDictionary *fields = nil;
+            __block NSDictionary *fields = nil; __block Failure cause = Failure::None;
             [[session dataTaskWithRequest:request completionHandler:^(NSData *reply, NSURLResponse *meta, NSError *error) {
-                if (error) failure = error.localizedDescription ?: @"the request failed";
+                if (error) { failure = error.localizedDescription ?: @"the request failed"; cause = failure_of(error); }
                 else if ([meta isKindOfClass:NSHTTPURLResponse.class]) {
                     status = ((NSHTTPURLResponse *)meta).statusCode; data = reply;
                     retry = [((NSHTTPURLResponse *)meta) valueForHTTPHeaderField:@"Retry-After"];
@@ -127,7 +166,11 @@ public:
             }] resume];
             dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
             [session finishTasksAndInvalidate];
-            if (failure) { response.error = failure.UTF8String; return response; }
+            if (failure) {
+                response.error = failure.UTF8String;
+                response.failure = cause == Failure::None ? Failure::BadReply : cause;
+                return response;
+            }
             response.status = int(status);
             if (retry) response.retry_after = parse_retry_after(retry.UTF8String);
             for (id name in fields) {
@@ -135,7 +178,7 @@ public:
                 if ([name isKindOfClass:NSString.class] && [value isKindOfClass:NSString.class] && response.headers.size() < 64)
                     response.headers.emplace_back([name UTF8String] ?: "", [value UTF8String] ?: "");
             }
-            if (data.length > (1u << 20)) { response.status = 0; response.error = "the reply was too large"; return response; }
+            if (data.length > (1u << 20)) { response.status = 0; response.error = "the reply was too large"; response.failure = Failure::TooLarge; return response; }
             response.body.assign((const char *)data.bytes, data.length);
             return response;
         }

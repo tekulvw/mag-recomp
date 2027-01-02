@@ -3,13 +3,16 @@
 All inputs are synthetic: link codes, device tokens and tickets are made up by the test.
 """
 import http.server
+import os
 import pathlib
 import shutil
+import socket
 import ssl
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -87,8 +90,8 @@ class LocalServer:
         self.addCleanup(server.server_close); self.addCleanup(server.shutdown)
         return server.server_address[1], seen
 
-    def post(self, url, trust=None, method=None, body='{"a":1}'):
-        env = {'PATH': '/usr/bin:/bin'}
+    def post(self, url, trust=None, method=None, body='{"a":1}', **extra):
+        env = {**(os.environ if os.name == 'nt' else {'PATH': '/usr/bin:/bin'}), **extra}
         if trust:
             env['SSL_CERT_FILE'] = str(pathlib.Path(self.temp.name) / (trust + '.pem'))
         result = subprocess.run([str(self.binary), *([method] if method else []), url, body, 'value'],
@@ -103,6 +106,29 @@ class LocalServer:
         self.assertEqual(seen, [('GET', '/api/v1/social', None, 'value', b''),
                                 ('PUT', '/api/v1/social', 'application/json', 'value', b'{"state":"online"}'),
                                 ('DELETE', '/api/v1/social', None, 'value', b'')])
+
+    def check_limits(self):
+        """The caller's own content type, reply size and overall time (src/mag_stats_service.cpp)."""
+        port, seen = self.serve(None)
+        self.assertEqual(self.post(f'http://127.0.0.1:{port}/x', LIMITS='5 11', CONTENT_TYPE='application/octet-stream'), (0, '201\n{"ok":true}'))
+        self.assertEqual(seen, [('/x', 'application/octet-stream', 'value', b'{"a":1}')])
+        self.assertEqual(self.post(f'http://127.0.0.1:{port}/x', LIMITS='5 10')[0], 1)
+        self.assertEqual(self.post(f'http://127.0.0.1:{port}/x', LIMITS='0 0')[0], 0)
+        class Drip(http.server.BaseHTTPRequestHandler):  # never idle, never finished
+            def log_message(self, *args): pass
+            def do_POST(self):
+                self.send_response(200); self.send_header('Content-Length', '1000'); self.end_headers()
+                try:
+                    for _ in range(100):
+                        self.wfile.write(b'x'); self.wfile.flush(); time.sleep(0.1)
+                except OSError:
+                    pass
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Drip); server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close); self.addCleanup(server.shutdown)
+        began = time.monotonic()
+        code, out = self.post(f'http://127.0.0.1:{server.server_address[1]}/x', LIMITS='2 5000')
+        self.assertEqual(code, 1, out); self.assertLess(time.monotonic() - began, 7)
 
 
 @unittest.skipUnless(openssl_headers(), 'Linux with OpenSSL development headers')
@@ -136,6 +162,9 @@ class OpenSslTransportTests(LocalServer, unittest.TestCase):
     def test_other_methods(self):
         self.check_methods('https://localhost:{}', 'good')
 
+    def test_limits_and_content_type(self):
+        self.check_limits()
+
     def test_chunked_reply(self):
         port, _ = self.serve('good', chunked=True)
         self.assertEqual(self.post(f'https://localhost:{port}/x', 'good'), (0, '201\n{"ok":true}'))
@@ -157,6 +186,57 @@ class OpenSslTransportTests(LocalServer, unittest.TestCase):
         code, out = self.post(f'http://127.0.0.1:{closed}/x')
         self.assertEqual(code, 1); self.assertIn('cannot connect', out)
 
+
+
+@unittest.skipUnless(os.name == 'nt' and (os.environ.get('CXX') or COMPILER), 'Windows with a C++ compiler')
+class WinHttpTransportTests(LocalServer, unittest.TestCase):
+    """The Windows transport against a local server. Its trust store cannot be pointed at a test
+    certificate, so TLS is checked for refusals and time limits only."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory(); root = pathlib.Path(cls.temp.name)
+        cls.binary = root / 'https.exe'
+        build = subprocess.run([os.environ.get('CXX') or COMPILER, '-std=c++17', '-Wall', '-Wextra', '-Werror', '-D_CRT_SECURE_NO_WARNINGS',
+                                '-I' + str(ROOT / 'src'), str(ROOT / 'tests/player_portal_https.cpp'), str(ROOT / 'src/player_portal.cpp'),
+                                str(ROOT / 'src/player_portal_winhttp.cpp'), '-lwinhttp', '-ladvapi32', '-o', str(cls.binary)],
+                               capture_output=True, text=True, timeout=300)
+        if build.returncode:
+            raise AssertionError(build.stderr)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temp.cleanup()
+
+    def test_methods_limits_and_unreachable(self):
+        self.check_methods('http://127.0.0.1:{}')
+        self.check_limits()
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), http.server.BaseHTTPRequestHandler)
+        closed = server.server_address[1]; server.server_close()
+        self.assertEqual(self.post(f'http://127.0.0.1:{closed}/x', LIMITS='5 100')[0], 1)
+
+    def test_steps_together_stay_within_the_limit(self):
+        """Each step alone stays under the limit; all of them together do not."""
+        for scheme in ('http', 'https'):
+            with self.subTest(scheme=scheme):
+                listener = socket.create_server(('127.0.0.1', 0))
+                self.addCleanup(listener.close)
+                def talk():
+                    connection, _ = listener.accept()
+                    with connection:
+                        try:
+                            connection.recv(4096); time.sleep(1.5)
+                            head = b'HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n' if scheme == 'http' else b'\x16\x03\x03\x40\x00'
+                            for byte in head + b'x' * 100:
+                                connection.sendall(bytes([byte])); time.sleep(0.2)
+                        except OSError:
+                            pass
+                threading.Thread(target=talk, daemon=True).start()
+                began = time.monotonic()
+                code, out = self.post(f'{scheme}://localhost:{listener.getsockname()[1]}/x', LIMITS='3 5000')
+                took = time.monotonic() - began
+                self.assertEqual(code, 1, out); self.assertIn('timed out', out)
+                self.assertGreater(took, 2); self.assertLess(took, 5)
 
 
 @unittest.skipUnless(sys.platform == 'darwin' and shutil.which('xcrun') and shutil.which('openssl'), 'macOS')
@@ -196,6 +276,9 @@ class SessionTransportTests(LocalServer, unittest.TestCase):
 
     def test_other_methods(self):
         self.check_methods('http://127.0.0.1:{}')
+
+    def test_limits_and_content_type(self):
+        self.check_limits()
 
     def test_redirects_are_not_followed(self):
         hits = []
