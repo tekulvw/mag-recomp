@@ -1022,6 +1022,27 @@ Outcome import_device_token(Transport &transport, const std::string &portal, con
     return {};
 }
 
+const char *failure_text(Failure failure) {
+    switch (failure) {
+    case Failure::None: case Failure::Other: break;
+    case Failure::NameLookup: return "name not found";
+    case Failure::Connect: return "cannot connect";
+    case Failure::Certificate: return "certificate refused";
+    case Failure::Tls: return "secure connection failed";
+    case Failure::TimedOut: return "timed out";
+    case Failure::Lost: return "connection lost";
+    case Failure::TooLarge: return "reply too large";
+    case Failure::BadReply: return "invalid reply";
+    }
+    return "other";
+}
+
+void wipe(std::string &secret) {
+    volatile char *p = secret.empty() ? nullptr : &secret[0];
+    for (std::size_t i = 0; i < secret.size(); ++i) p[i] = 0;
+    secret.clear();
+}
+
 const std::string *find_header(const Headers &headers, const std::string &name) {
     for (const auto &h : headers) if (lower(h.first) == lower(name)) return &h.second;
     return nullptr;

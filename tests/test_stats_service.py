@@ -4,6 +4,7 @@ import json
 import os
 import pathlib
 import shutil
+import socket
 import ssl
 import subprocess
 import sys
@@ -32,14 +33,20 @@ def compile_to(binary, *arguments):
 
 
 def thread_sanitizer(tmp):
-    """Whether this computer can run a program built with it: some cannot run even an empty one."""
+    """How to start a program built with it on this computer ([] for directly), or None: some cannot
+    run even an empty one. Linux kernels with much address randomisation need it off."""
     source, binary = tmp / 'empty.cpp', tmp / 'empty'
     source.write_text('int main() { return 0; }\n')
+    setarch = shutil.which('setarch')
     try:
-        return (not subprocess.run([COMPILER, '-fsanitize=thread', str(source), '-o', str(binary)], capture_output=True, timeout=120).returncode
-                and not subprocess.run([str(binary)], capture_output=True, timeout=60).returncode)
+        if subprocess.run([COMPILER, '-fsanitize=thread', str(source), '-o', str(binary)], capture_output=True, timeout=120).returncode:
+            return None
+        for start in ([], [setarch, '-R'] if setarch else None):
+            if start is not None and not subprocess.run([*start, str(binary)], capture_output=True, timeout=60).returncode:
+                return start
     except (OSError, subprocess.TimeoutExpired):
-        return False
+        pass
+    return None
 
 
 @unittest.skipUnless(COMPILER and os.name == 'posix', 'C++ compiler')
@@ -47,13 +54,23 @@ class ServiceTests(unittest.TestCase):
     def test_service_with_a_fake_transport(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = pathlib.Path(tmp)
-            for name, extra in (('plain', []), ('threads', ['-g', '-fsanitize=thread'])):
-                if extra and not thread_sanitizer(tmp):
-                    continue
-                with self.subTest(build=name):
-                    compile_to(tmp / name, *extra, ROOT / 'tests/mag_stats_service.cpp', *SERVICE)
-                    result = subprocess.run([str(tmp / name)], capture_output=True, text=True, timeout=120)
-                    self.assertEqual((result.returncode, result.stdout), (0, 'stats service checks passed\n'), result.stderr)
+            compile_to(tmp / 'plain', ROOT / 'tests/mag_stats_service.cpp', *SERVICE)
+            result = subprocess.run([str(tmp / 'plain')], capture_output=True, text=True, timeout=120)
+            self.assertEqual((result.returncode, result.stdout), (0, 'stats service checks passed\n'), result.stderr)
+
+    def test_service_under_the_thread_sanitizer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            start = thread_sanitizer(tmp)
+            if start is None:
+                print('\nstats service race check: NOT RUN, the thread sanitizer does not work here', file=sys.stderr)
+                if sys.platform == 'linux' and os.environ.get('CI'):
+                    self.fail('the race check must run on Linux CI')
+                self.skipTest('the thread sanitizer does not work here')
+            compile_to(tmp / 'threads', '-g', '-fsanitize=thread', ROOT / 'tests/mag_stats_service.cpp', *SERVICE)
+            result = subprocess.run([*start, str(tmp / 'threads')], capture_output=True, text=True, timeout=300)
+            self.assertEqual((result.returncode, result.stdout), (0, 'stats service checks passed\n'), result.stderr)
+            print('\nstats service race check: ran, no race found', file=sys.stderr)
 
     def test_engine_adapter(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -68,6 +85,7 @@ class ServiceTests(unittest.TestCase):
                     logs[mode] = result.stderr
             self.assertEqual(logs['off'] + logs['zero'] + logs['other'], '')
             self.assertIn('not the reviewed 2.12 engine', logs['slot'])
+            self.assertEqual(logs['ip-server'], '[mag-stats] off: the game server is not set by a full host name\n')
             self.assertEqual(logs['no-server'], '[mag-stats] off: no game server is configured\n')
             self.assertIn('[mag-stats] on (lab address)\n', logs['lab'])
             self.assertIn('[mag-stats] #1 at=', logs['on'])
@@ -137,7 +155,7 @@ class HttpsTests(unittest.TestCase):
         result = subprocess.run([str(self.root / 'client'), 'localhost', str(port), str(seconds), *requests],
                                 capture_output=True, text=True, timeout=60, env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
-        for secret in ('made-up-ticket', 'session-secret', '777', 'Hidden', 'PlayerID', 'sig='):
+        for secret in ('made-up-ticket', 'session-secret', '777', 'Hidden', 'PlayerID', 'sig=', 'localhost', '127.0.0.1', f'{port}'):
             self.assertNotIn(secret, result.stderr)
         return result.stdout.splitlines(), result.stderr, time.monotonic() - began
 
@@ -173,7 +191,7 @@ class HttpsTests(unittest.TestCase):
                 port, seen = self.serve(lambda handler, _: self.reply(handler, 200), certificate)
                 out, log, _ = self.client(port, 'login', trust=trust)
                 self.assertEqual((out, seen), (['FAILED'], []))
-                self.assertIn('certificate was refused', log)
+                self.assertIn('status=0', log); self.assertRegex(log, 'error=certificate refused\n')
 
     def test_plain_http_server_gets_nothing(self):
         port, seen = self.serve(lambda handler, _: self.reply(handler, 200), certificate=None)
@@ -208,12 +226,92 @@ class HttpsTests(unittest.TestCase):
         port, _ = self.serve(lambda handler, _: self.reply(handler, 200, b'x' * (64 * 1024)))
         self.assertEqual(self.client(port, 'career')[0], ['200 ' + 'x' * 65536])
 
+    def raw_server(self, talk):
+        """A server that gets the bare TCP connection."""
+        listener = socket.create_server(('127.0.0.1', 0))
+        self.addCleanup(listener.close)
+        def accept():
+            while True:
+                try:
+                    connection, _ = listener.accept()
+                except OSError:
+                    return
+                with connection:
+                    try:
+                        talk(connection)
+                    except OSError:
+                        pass  # the client gave up, as it should
+        threading.Thread(target=accept, daemon=True).start()
+        return listener.getsockname()[1]
+
+    @staticmethod
+    def drip(connection, data):
+        for byte in data:
+            connection.sendall(bytes([byte])); time.sleep(0.2)
+
+    def test_dripped_tls_records_do_not_stretch_the_limit(self):
+        """OpenSSL hands over nothing until a record is whole, so the limit must hold inside its calls."""
+        def handshake(connection):
+            connection.recv(4096)
+            self.drip(connection, b'\x16\x03\x03\x40\x00' + b'\x02' * 60)
+        def silent(connection):
+            time.sleep(8)
+        def reply(connection):
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(self.root / 'good.pem', self.root / 'good.key')
+            incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+            tls = context.wrap_bio(incoming, outgoing, server_side=True)
+            def until(step):
+                while True:
+                    try:
+                        return step()
+                    except ssl.SSLWantReadError:
+                        connection.sendall(outgoing.read()); incoming.write(connection.recv(65536))
+            until(tls.do_handshake); connection.sendall(outgoing.read())
+            reached.append(until(lambda: tls.read(4096))[:3])
+            self.drip(connection, b'\x17\x03\x03\x40\x00' + b'\x02' * 60)
+        for talk in (handshake, silent, reply):
+            with self.subTest(talk=talk.__name__):
+                reached = []
+                out, log, seconds = self.client(self.raw_server(talk), 'career', seconds=2)
+                self.assertEqual(out, ['FAILED']); self.assertIn('error=timed out\n', log)
+                self.assertGreater(seconds, 1.5); self.assertLess(seconds, 3.5)
+                self.assertEqual(reached, [b'GET'] if talk is reply else [])
+
+    def test_slow_but_complete_handshake_works(self):
+        """Pieces that arrive in time are no failure."""
+        port, _ = self.serve(lambda handler, _: self.reply(handler, 200, b'<stats/>'))
+        def relay(connection):
+            with socket.create_connection(('127.0.0.1', port)) as server:
+                def back():
+                    try:
+                        while data := server.recv(200):
+                            connection.sendall(data); time.sleep(0.02)
+                        connection.shutdown(socket.SHUT_WR)
+                    except OSError:
+                        pass
+                thread = threading.Thread(target=back, daemon=True); thread.start()
+                while data := connection.recv(100):
+                    server.sendall(data); time.sleep(0.02)
+                thread.join(5)
+        self.assertEqual(self.client(self.raw_server(relay), 'career')[0], ['200 <stats/>'])
+
+    def test_exit_during_a_request(self):
+        """A normal exit with the worker anywhere in a request, OpenSSL included, never crashes."""
+        port, _ = self.serve(lambda handler, _: self.reply(handler, 200, b'ok'))
+        env = {'PATH': '/usr/bin:/bin', 'SSL_CERT_FILE': str(self.root / 'good.pem')}
+        codes = {}
+        for i in range(300):
+            result = subprocess.run([str(self.root / 'client'), 'localhost', str(port), '5', f'exit={200 + i * 50}', 'logout'],
+                                    capture_output=True, timeout=30, env=env)
+            codes[result.returncode] = codes.get(result.returncode, 0) + 1
+        self.assertEqual(codes, {0: 300})
+
     def test_offline_server(self):
-        port, _ = self.serve(lambda handler, _: self.reply(handler, 200))
         closed = http.server.ThreadingHTTPServer(('127.0.0.1', 0), http.server.BaseHTTPRequestHandler)
         port = closed.server_address[1]; closed.server_close()
         out, log, seconds = self.client(port, 'login', 'career')
-        self.assertEqual(out, ['FAILED', 'FAILED']); self.assertLess(seconds, 5); self.assertIn('status=0', log)
+        self.assertEqual(out, ['FAILED', 'FAILED']); self.assertLess(seconds, 5); self.assertIn('error=cannot connect\n', log)
 
 
 if __name__ == '__main__':

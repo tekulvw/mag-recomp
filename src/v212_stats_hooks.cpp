@@ -1,6 +1,8 @@
 #include "v212_stats_hooks.h"
 #include "mag_stats_service.h"
 #include "ppu_recomp.h"
+#include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -28,9 +30,10 @@ using mag::stats::Service;
 // A request's fields the adapter reads: its secure connection and its parsed address.
 constexpr unsigned request_connection = 0x0c, request_url = 0x34;
 constexpr unsigned url_host = 0x10, url_port = 0x90;
-// Documentation address (RFC 5737), which no network routes. The engine skips its name lookup for
-// a numeric address; its connection is replaced below, so nothing is sent there.
-constexpr char unrouted[] = "192.0.2.1";
+// A numeric address, for which the engine skips its name lookup. Its secure connection is replaced
+// below, so nothing is sent there; and no system opens a TCP connection to a multicast address, so
+// neither does the engine's plain one, which is used when the announced address is not https.
+constexpr char unrouted[] = "224.0.0.1";
 static_assert(sizeof unrouted <= sizeof "mag-stats.invalid", "written over the reserved name");
 
 // By the engine's connection object. Never destroyed: game threads may still run at process exit.
@@ -45,32 +48,49 @@ void log_line(const std::string& line) {
     std::fprintf(stderr, "[mag-stats] %s\n", line.c_str());
     std::fflush(stderr);
 }
-// The service for the server configured now. A different server gets a new one: nothing of an
-// earlier session (its cookie, its ticket) is carried over.
+struct Active {
+    std::mutex mutex;
+    std::shared_ptr<Service> service;
+    std::string host;
+    int port = 0;
+    bool reported = false, exiting = false;
+};
+Active& active = *new Active;  // never destroyed, as above
+
+// The service for the server configured now, or null. A different server gets a new one: nothing of
+// an earlier session (its cookie, its ticket) is carried over.
 std::shared_ptr<Service> service() {
-    static std::mutex& mutex = *new std::mutex;  // never destroyed, as above
-    static auto& current = *new std::shared_ptr<Service>;
-    static auto& host = *new std::string;
-    static int port = 0;
-    static bool reported = false;
-    std::lock_guard<std::mutex> lock(mutex);
+    std::lock_guard<std::mutex> lock(active.mutex);
+    if (active.exiting) return nullptr;
     const auto target = mag::stats::resolve_target(std::getenv("MAG_SERVER_ADDRESS"), std::getenv("MAG_LAB_STATS_HOST"));
+    const auto retire = [] { if (active.service) { active.service->stop(std::chrono::milliseconds(0)); active.service.reset(); } };
     if (!target.usable()) {
-        if (!reported) log_line("off: " + target.problem);
-        reported = true; host.clear();
-        if (current) { current->stop(false); current.reset(); }
+        if (!active.reported) log_line("off: " + target.problem);
+        active.reported = true;
+        retire();
         return nullptr;
     }
-    if (!current || host != target.host || port != target.port) {
+    if (!active.service || active.host != target.host || active.port != target.port) {
+        retire();
         mag::stats::Settings settings;
         settings.target = target;
         settings.log = log_line;
-        if (current) current->stop(false);
-        current = std::make_shared<Service>(std::move(settings));
-        host = target.host; port = target.port;
+        active.service = std::make_shared<Service>(std::move(settings));
+        active.host = target.host; active.port = target.port;
         log_line(std::string("on") + (target.lab ? " (lab address)" : ""));
     }
-    return current;
+    return active.service;
+}
+// At exit: no new requests, and a moment for the one in progress. The worker is not joined, so a
+// slow server cannot hold the game up; what it runs must survive the exit without it.
+void stop_at_exit() {
+    std::shared_ptr<Service> last;
+    {
+        std::lock_guard<std::mutex> lock(active.mutex);
+        active.exiting = true;
+        last = std::move(active.service);
+    }
+    if (last) last->stop(std::chrono::milliseconds(500));
 }
 std::shared_ptr<Exchange> find(uint64_t connection) {
     std::lock_guard<std::mutex> lock(table_mutex);
@@ -84,13 +104,13 @@ void set(uint32_t connection, std::shared_ptr<Exchange> exchange) {
     old = std::move(slot);
     if (exchange) slot = std::move(exchange); else table.erase(connection);
 }
-bool is_reserved(uint64_t url) {
-    const std::string scheme = "https", host = mag::stats::reserved_host;
-    if (!readable(url, url_port + 2) || vm_read16(url + url_port) != mag::stats::reserved_port) return false;
-    for (std::size_t i = 0; i <= scheme.size(); ++i) if (vm_read8(url + i) != uint8_t(scheme.c_str()[i])) return false;
-    for (std::size_t i = 0; i <= host.size(); ++i) if (vm_read8(url + url_host + i) != uint8_t(host.c_str()[i])) return false;
-    return true;
+// Guest text equal to `text`, ignoring case and, with `dot`, one final dot.
+bool same_text(uint64_t at, const char* text, bool dot) {
+    for (; *text; ++text, ++at) if (std::tolower(vm_read8(at)) != *text) return false;
+    return !vm_read8(at) || (dot && vm_read8(at) == '.' && !vm_read8(at + 1));
 }
+bool is_reserved_name(uint64_t url) { return readable(url, url_port + 2) && same_text(url + url_host, mag::stats::reserved_host, true); }
+bool is_service(uint64_t url) { return same_text(url, "https", false) && vm_read16(url + url_port) == mag::stats::reserved_port; }
 
 // The engine starts a request: afterwards the request holds its address and its connection object.
 void begin(ppu_context* ctx) {
@@ -100,8 +120,10 @@ void begin(ppu_context* ctx) {
     const uint32_t connection = vm_read32(request + request_connection);
     if (!connection) return;
     std::shared_ptr<Exchange> exchange;
-    if (is_reserved(request + request_url))
-        if (auto current = service()) exchange = std::make_shared<Exchange>(std::move(current));
+    // The reserved name never reaches the engine's own lookup, which some networks would answer:
+    // when it cannot be served (the service is off, or the address is not the exact one), the
+    // exchange has no service and the connection fails.
+    if (is_reserved_name(request + request_url)) exchange = std::make_shared<Exchange>(is_service(request + request_url) ? service() : nullptr);
     if (exchange)
         for (std::size_t i = 0; i < sizeof unrouted; ++i) vm_write8(request + request_url + url_host + i, uint8_t(unrouted[i]));
     // Also drops an exchange left by an earlier connection object at the same address.
@@ -112,8 +134,9 @@ void connect(ppu_context* ctx) {
     ctx->gpr[3] = 1;
 }
 void connected(ppu_context* ctx) {
-    if (!find(ctx->gpr[3])) return func_00855660(ctx);
-    ctx->gpr[3] = 1;
+    const auto exchange = find(ctx->gpr[3]);
+    if (!exchange) return func_00855660(ctx);
+    ctx->gpr[3] = exchange->usable() ? 1 : 2;  // connected, or failed
 }
 // (connection, data, size, sent*)
 void send(ppu_context* ctx) {
@@ -164,4 +187,5 @@ extern "C" void mag_v212_stats_register() {
             return;
         }
     for (const auto& entry : entries) ppu_register_function(entry.code, entry.replacement);
+    std::atexit(stop_at_exit);
 }

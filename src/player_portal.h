@@ -20,6 +20,9 @@ namespace mag::portal {
 
 // ---- Transport ----
 using Headers = std::vector<std::pair<std::string, std::string>>;
+// Why no response arrived, as one of a fixed set: for logs that must not carry an address.
+enum class Failure { None, Other, NameLookup, Connect, Certificate, Tls, TimedOut, Lost, TooLarge, BadReply };
+const char *failure_text(Failure failure);
 struct Response {
     int status = 0;     // HTTP status; 0 when no HTTP response arrived
     std::string body;
@@ -28,15 +31,18 @@ struct Response {
     // The reply's headers as received (names in any case; player_update.h reads ETag, Location
     // and the rate-limit headers). The platform transports fill it; fakes may leave it empty.
     Headers headers = {};
+    Failure failure = Failure::None;  // the platform transports set it with `error`
 };
+// Overwrites a secret before letting it go. Copies the system's own libraries made stay out of reach.
+void wipe(std::string &secret);
 // A Retry-After value: whole seconds (at most a day); -1 for anything else.
 int parse_retry_after(const std::string &value);
 using StreamHeaders = std::function<bool(const Response &)>;
 // The value of a header given to a transport (its name in any case), or nullptr.
 const std::string *find_header(const Headers &headers, const std::string &name);
 // Tighter bounds for a transport's requests; 0 keeps its own. `total_seconds` covers a whole
-// request, however slowly the other side answers (a name lookup or TLS handshake in progress can
-// run a little over it); `reply_bytes` is the largest reply body accepted.
+// request, however slowly the other side answers (on Linux the system's name lookup, which cannot be
+// interrupted, can run over it); `reply_bytes` is the largest reply body accepted.
 struct Limits { int total_seconds = 0; std::size_t reply_bytes = 0; };
 using StreamData = std::function<bool(const char *, std::size_t)>;
 class Transport {

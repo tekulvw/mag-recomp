@@ -39,11 +39,7 @@ const Route *find_route(const std::string &path) {
     return nullptr;
 }
 
-void wipe(std::string &secret) {
-    volatile char *p = secret.empty() ? nullptr : &secret[0];
-    for (std::size_t i = 0; i < secret.size(); ++i) p[i] = 0;
-    secret.clear();
-}
+using portal::wipe;
 
 bool whole_number(const std::string &text) {
     return !text.empty() && text.size() <= 10 && std::all_of(text.begin(), text.end(), [](char c) { return c >= '0' && c <= '9'; });
@@ -73,11 +69,10 @@ std::string lowered(std::string s) {
     return s;
 }
 
-// A transport's reason for the log: printable and short.
-std::string plain(const std::string &text) {
-    std::string out;
-    for (char c : text.substr(0, 120)) out += c >= ' ' && c < 127 ? c : '?';
-    return out;
+// Whether the request so far is, or may be, a sign-in or sign-out.
+bool changes_session(const std::string &bytes) {
+    const std::string target = bytes.substr(0, bytes.find("\r\n"));
+    return target.find("/account/") != std::string::npos;
 }
 }  // namespace
 
@@ -176,12 +171,28 @@ std::string session_cookie(const std::string &set_cookie) {
     return pair;
 }
 
+int count_cookies(const portal::Headers &headers) {
+    int count = 0;
+    for (const auto &[name, value] : headers) {
+        if (lowered(name) != "set-cookie") continue;
+        ++count;
+        // A comma starts another cookie when a name and "=" follow; the one in a date does not.
+        for (std::size_t at = value.find(','); at != std::string::npos; at = value.find(',', at + 1)) {
+            const auto start = value.find_first_not_of(' ', at + 1);
+            const auto end = start == std::string::npos ? start : value.find_first_of("=;, ", start);
+            if (end != std::string::npos && end > start && value[end] == '=') ++count;
+        }
+    }
+    return count;
+}
+
 struct Exchange::State {
     std::mutex mutex;
     enum class Stage { Collecting, Waiting, Ready, Failed } stage = Stage::Collecting;
     std::string bytes;  // the request, then the reply
     std::size_t taken = 0;
     Request request;
+    unsigned epoch = 0;
     bool abandoned = false;  // the game closed the connection
     Clock::time_point began = Clock::now(), queued{};
     ~State() { wipe(bytes); wipe(request.body); }
@@ -191,9 +202,17 @@ Exchange::Exchange(std::shared_ptr<Service> service) : service_(std::move(servic
 Exchange::~Exchange() {
     std::lock_guard<std::mutex> lock(state_->mutex);
     state_->abandoned = true;
+    if (state_->stage == State::Stage::Collecting) gave_up_collecting();
+}
+// The request never became whole. With the state's lock held.
+void Exchange::gave_up_collecting() {
+    state_->stage = State::Stage::Failed;
+    if (service_ && changes_session(state_->bytes)) service_->session_change_lost();
+    wipe(state_->bytes);
 }
 
 bool Exchange::send(const char *data, std::size_t size) {
+    if (!service_) return false;
     {
         std::lock_guard<std::mutex> lock(state_->mutex);
         if (state_->stage != State::Stage::Collecting) return false;
@@ -201,34 +220,36 @@ bool Exchange::send(const char *data, std::size_t size) {
         if (state_->bytes.capacity() < request_limit) state_->bytes.reserve(request_limit + 1);
         const char *reason = "";
         Parse parsed = Parse::Refused;
-        if (size > request_limit - state_->bytes.size()) reason = "request too large";
-        else {
-            state_->bytes.append(data, size);
-            parsed = parse_request(state_->bytes, state_->request, reason);
-        }
+        const std::size_t room = request_limit - state_->bytes.size();
+        state_->bytes.append(data, std::min(size, room));
+        if (size > room) reason = "request too large";
+        else parsed = parse_request(state_->bytes, state_->request, reason);
         if (parsed == Parse::Incomplete) return true;
-        wipe(state_->bytes);
         if (parsed == Parse::Refused) {
-            state_->stage = State::Stage::Failed;
+            gave_up_collecting();
             service_->note(std::string("refused a request: ") + reason);
             return false;
         }
+        wipe(state_->bytes);
         state_->stage = State::Stage::Waiting;
         state_->queued = Clock::now();
     }
     if (service_->submit(state_)) return true;
     std::lock_guard<std::mutex> lock(state_->mutex);
     state_->stage = State::Stage::Failed;
+    wipe(state_->request.body);
     return false;
 }
 
 Exchange::Read Exchange::receive(char *out, std::size_t capacity, std::size_t &count) {
     count = 0;
+    if (!service_) return Read::Failed;
     std::lock_guard<std::mutex> lock(state_->mutex);
     switch (state_->stage) {
     case State::Stage::Failed: return Read::Failed;
     case State::Stage::Collecting: case State::Stage::Waiting:
         if (Clock::now() - state_->began < std::chrono::seconds(service_->settings_.exchange_seconds)) return Read::Pending;
+        if (state_->stage == State::Stage::Collecting) gave_up_collecting();
         state_->stage = State::Stage::Failed;
         return Read::Failed;
     case State::Stage::Ready: break;
@@ -243,22 +264,41 @@ Exchange::Read Exchange::receive(char *out, std::size_t capacity, std::size_t &c
 Service::Service(Settings settings) : settings_(std::move(settings)), started_(Clock::now()) {}
 Service::~Service() { forget_session(); }
 
-void Service::stop(bool wait) {
+void Service::stop(std::chrono::milliseconds most) {
     std::unique_lock<std::mutex> lock(mutex_);
     stopping_ = true;
     wake_.notify_all();
-    if (wait) idle_.wait(lock, [&] { return !running_; });
+    if (most.count() > 0) idle_.wait_for(lock, most, [&] { return !running_; });
 }
 
 void Service::note(const std::string &line) const { if (settings_.log) settings_.log(line); }
 
+void Service::session_change_lost() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    ++epoch_;
+    stale_ = true;
+    wake_.notify_all();
+}
+
+bool Service::still_current(unsigned epoch) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return !stopping_ && epoch == epoch_;
+}
+
 bool Service::submit(Work work) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (stopping_ || !settings_.target.usable() || queue_.size() >= queue_limit) return false;
+    const bool change = work->request.kind != Kind::Stats;
+    if (change) ++epoch_;
+    work->epoch = epoch_;
+    auto refuse = [&] {
+        if (change) { stale_ = true; wake_.notify_all(); }
+        return false;
+    };
+    if (stopping_ || !settings_.target.usable() || queue_.size() >= queue_limit) return refuse();
     if (!running_) {
-        // Detached, and holding the service: the game's exit never waits for the network.
+        // Detached, and holding the service: the game's exit waits for it only briefly (stop).
         try { std::thread([self = shared_from_this()] { self->run(); }).detach(); }
-        catch (const std::system_error &) { return false; }
+        catch (const std::system_error &) { return refuse(); }
         running_ = true;
     }
     queue_.push_back(std::move(work));
@@ -271,12 +311,17 @@ void Service::run() {
         Work work;
         {
             std::unique_lock<std::mutex> lock(mutex_);
-            wake_.wait(lock, [&] { return stopping_ || !queue_.empty(); });
+            wake_.wait(lock, [&] { return stopping_ || stale_ || !queue_.empty(); });
             if (stopping_) {
                 forget_session();
                 queue_.clear(); running_ = false;
                 idle_.notify_all();
                 return;
+            }
+            if (queue_.empty()) {  // stale: nothing queued before the lost change needs the session now
+                stale_ = false;
+                if (session_epoch_ != epoch_) forget_session();
+                continue;
             }
             work = std::move(queue_.front());
             queue_.pop_front();
@@ -300,8 +345,7 @@ portal::Response Service::transfer(const Request &request, bool repeat) {
     const auto began = Clock::now();
     portal::Response response;
     if (!transport_) transport_ = settings_.transport();
-    if (!transport_) response.error = "no HTTPS in this build";
-    else {
+    if (transport_) {
         transport_->set_limits({settings_.request_seconds, route.reply_limit});
         portal::Headers headers{{"Accept", "*/*"}};
         if (request.kind == Kind::SignIn) headers.push_back({"Content-Type", "application/octet-stream"});
@@ -310,49 +354,67 @@ portal::Response Service::transfer(const Request &request, bool repeat) {
                                     "https://" + settings_.target.host + ":" + std::to_string(settings_.target.port) + base_path +
                                         request.path + (request.query.empty() ? "" : "?" + request.query),
                                     request.body, headers);
+        for (auto &header : headers) wipe(header.second);
     }
     const auto ms = [](Clock::duration d) { return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(d).count(); };
     char line[256];
     std::snprintf(line, sizeof line, "#%u at=%.1fs %s %s%s status=%d ms=%lld bytes=%zu", ++requests_,
                   double(ms(began - started_)) / 1000, request.method.c_str(), request.path.c_str(), repeat ? " (again)" : "",
                   response.status, ms(Clock::now() - began), response.body.size());
-    note(line + (response.status ? std::string() : " error=" + plain(response.error)));
-    unreachable_at_ = response.status ? Clock::time_point{} : Clock::now();
+    // Only the reason's fixed name: the transport's own text can carry the server's address.
+    note(line + (response.status ? std::string() : std::string(" error=") + portal::failure_text(response.failure)));
+    const bool answered = response.status || response.failure == portal::Failure::TooLarge || response.failure == portal::Failure::BadReply;
+    unreachable_at_ = answered ? Clock::time_point{} : Clock::now();
     return response;
 }
 
+// False when there is no session afterwards: response.status is then the server's answer, or 0.
 bool Service::sign_in(const std::string &ticket, bool repeat, portal::Response &response) {
     Request request;
     request.kind = Kind::SignIn; request.method = "POST"; request.path = routes[0].path; request.body = ticket;
     response = transfer(request, repeat);
     wipe(request.body);
     wipe(cookie_);
-    if (response.status != 200) return false;
-    if (const auto *header = portal::find_header(response.headers, "set-cookie")) cookie_ = session_cookie(*header);
-    return true;
+    if (response.status == 200) {
+        const int cookies = count_cookies(response.headers);
+        if (cookies == 1) cookie_ = session_cookie(*portal::find_header(response.headers, "set-cookie"));
+        if (cookie_.empty()) {
+            note(cookies > 1 ? "refused the sign-in reply: more than one cookie" : "refused the sign-in reply: no usable session cookie");
+            response.status = 0;
+        }
+    }
+    for (auto &header : response.headers) wipe(header.second);
+    return response.status == 200;
 }
 
 void Service::perform(Exchange::State &work) {
     Request request;
+    unsigned epoch;
+    bool wanted;  // the game still waits for the answer
     {
         std::lock_guard<std::mutex> lock(work.mutex);
-        if (work.stage != Exchange::State::Stage::Waiting) return;
-        // A sign-out counts even when the game no longer waits for its answer.
-        if (work.abandoned && work.request.kind != Kind::SignOut) return;
+        epoch = work.epoch;
+        wanted = work.stage == Exchange::State::Stage::Waiting && !work.abandoned;
         std::swap(request, work.request);
     }
+    // Before anything can return early: a sign-in ends the session before it, and any other request
+    // may use only its own epoch's session (a sign-out, the one it ends).
+    if (request.kind == Kind::SignIn || session_epoch_ != epoch - (request.kind == Kind::SignOut ? 1 : 0)) forget_session();
+    // A sign-out counts even when the game no longer waits for its answer.
+    const bool sign_out_left = request.kind == Kind::SignOut && !cookie_.empty();
     // One failed connection answers everything already waiting, so an unreachable server costs the
     // game one wait and not one for each request of a page.
-    if (unreachable_at_ != Clock::time_point{} && work.queued < unreachable_at_) {
-        if (request.kind != Kind::Stats) forget_session();
+    const bool unreachable = unreachable_at_ != Clock::time_point{} && work.queued < unreachable_at_;
+    if ((!wanted && !sign_out_left) || unreachable) {
+        if (request.kind == Kind::SignOut) forget_session();
         wipe(request.body);
         return finish(work, "");
     }
     portal::Response response;
     if (request.kind == Kind::SignIn) {
-        forget_session();
         if (sign_in(request.body, false, response)) {
-            ticket_ = request.body;
+            std::swap(ticket_, request.body);
+            session_epoch_ = epoch;
             may_sign_in_again_ = true;
         }
         wipe(request.body);
@@ -360,9 +422,10 @@ void Service::perform(Exchange::State &work) {
         response = transfer(request, false);
         if (request.kind == Kind::SignOut) forget_session();
         else if (response.status == 401) {
-            // The server no longer knows the session. Once, and not again until a request has
-            // worked: the same ticket, then the same request.
-            if (may_sign_in_again_ && !ticket_.empty()) {
+            // The server no longer knows the session (it lasts an hour at most): one new sign-in
+            // with the same ticket, and the same request once more. Another sign-in is allowed only
+            // after that repeat was answered with 200, and none once the game has signed in or out.
+            if (may_sign_in_again_ && !ticket_.empty() && still_current(epoch)) {
                 may_sign_in_again_ = false;
                 portal::Response again;
                 if (sign_in(ticket_, true, again)) {

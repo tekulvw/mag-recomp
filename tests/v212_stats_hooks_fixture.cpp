@@ -91,12 +91,19 @@ const std::string login = "POST /svo/account/SP_Login_Submit_MAG.do?sig=ff HTTP/
 const std::string stats = "GET /svo/stats/Stats_CareerStatsByID.do?PlayerID=5&gameMode=0 HTTP/1.0\r\n\r\n";
 std::string exchange(const std::string& r) {
     address("https", "mag-stats.invalid", 443);
-    CHECK(call(0x8538cc, request) == 1 && host() == "192.0.2.1");
+    CHECK(call(0x8538cc, request) == 1 && host() == "224.0.0.1");
     CHECK(call(0x85580c, connection, 443) == 1 && call(0x855660, connection) == 1);
     CHECK(send(r) == 1 && vm_read32(count) == r.size());
     const auto answer = receive_all();
     CHECK(call(0x85506c, connection) == 1);
     return answer;
+}
+void never_connects() {
+    CHECK(call(0x8538cc, request) == 1 && host() == "224.0.0.1");
+    CHECK(call(0x85580c, connection, 443) == 1 && call(0x855660, connection) == 2);
+    CHECK(send(login) == 0 && vm_read32(count) == 0 && call(0x8551d0, connection, buffer, 16, count, ended) == 0);
+    CHECK(call(0x85506c, connection) == 1 && urls.empty());
+    CHECK(original[0x8538cc] == 1 && original[0x85506c] == 1 && !original[0x85580c] && !original[0x855660] && !original[0x854de0] && !original[0x8551d0]);
 }
 int main(int argc, char** argv) {
     CHECK(argc == 2);
@@ -115,16 +122,15 @@ int main(int argc, char** argv) {
     mag_v212_stats_register();
     if (mode == "slot" || mode == "code" || mode == "toc") { CHECK(callbacks.empty()); return 0; }
     CHECK(callbacks.size() == 6);
-    if (mode == "no-server" || mode == "ip-server") {  // the game keeps its own connection
+    if (mode == "no-server" || mode == "ip-server") {  // the connection fails, without the engine looking the name up
         address("https", "mag-stats.invalid", 443);
-        CHECK(call(0x8538cc, request) == 1 && host() == "mag-stats.invalid");
-        CHECK(call(0x855660, connection) == 2 && original[0x855660] == 1 && urls.empty());
+        never_connects();
         return 0;
     }
     if (mode == "other") {
         // Any other address is the engine's business, whatever a server announces.
         struct { const char* scheme; const char* name; unsigned port; } others[] = {
-            {"https", "evil.example.test", 443}, {"http", "mag-stats.invalid", 443}, {"https", "mag-stats.invalid", 444},
+            {"https", "evil.example.test", 443}, 
             {"https", "mag-stats.invalid.test", 443}, {"https", "one.example.test", 443}};
         int n = 0;
         for (const auto& o : others) {
@@ -134,6 +140,10 @@ int main(int argc, char** argv) {
             CHECK(call(0x8551d0, connection, buffer, 16, count, ended) == 0); call(0x85506c, connection);
             ++n; for (const auto& e : entries) CHECK(original[e.code] == n);
         }
+        // The reserved name with anything else wrong is never looked up either.
+        struct { const char* scheme; const char* name; unsigned port; } wrong[] = {
+            {"http", "mag-stats.invalid", 443}, {"https", "mag-stats.invalid", 444}, {"https", "mag-stats.invalid", 0}, {"http", "Mag-Stats.invalid.", 80}};
+        for (const auto& o : wrong) { original.clear(); address(o.scheme, o.name, o.port); never_connects(); }
         // A begin that failed attaches nothing.
         begin_result = 0; address("https", "mag-stats.invalid", 443);
         CHECK(call(0x8538cc, request) == 0 && host() == "mag-stats.invalid");

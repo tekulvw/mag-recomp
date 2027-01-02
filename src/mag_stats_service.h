@@ -59,6 +59,8 @@ Parse parse_request(const std::string &bytes, Request &out, const char *&reason)
 
 // One session cookie, "name=value", from a Set-Cookie header; empty when it is not a plain one.
 std::string session_cookie(const std::string &set_cookie);
+// How many cookies a reply sets. macOS joins several headers into one, separated by commas.
+int count_cookies(const portal::Headers &headers);
 
 struct Settings {
     Target target;
@@ -73,7 +75,9 @@ class Service;
 // One game connection: bytes in, the reply out. Never blocks on the network.
 class Exchange {
 public:
+    // Without a service (the configured server cannot be used), the exchange fails at once.
     explicit Exchange(std::shared_ptr<Service> service);
+    bool usable() const { return service_ != nullptr; }
     ~Exchange();
     Exchange(const Exchange &) = delete;
     Exchange &operator=(const Exchange &) = delete;
@@ -84,6 +88,7 @@ public:
 private:
     friend class Service;
     struct State;
+    void gave_up_collecting();
     std::shared_ptr<Service> service_;
     std::shared_ptr<State> state_;
 };
@@ -91,16 +96,22 @@ private:
 // Sends requests one at a time, in order, from its own thread, which starts with the first
 // request. Holds the session: the cookie the server set at sign-in, and the ticket of that sign-in
 // for one repeat when the server has forgotten the session.
+//
+// Every sign-in and sign-out the game makes starts a new epoch, also one that is lost on the way
+// (refused, given up, queue full). A session serves only requests of the epoch its sign-in began,
+// so a lost sign-out or sign-in can never leave the earlier account's session in use.
 class Service : public std::enable_shared_from_this<Service> {
 public:
     explicit Service(Settings settings);
     ~Service();
-    // Ends the worker and forgets the session; with `wait`, after the request in progress.
-    void stop(bool wait = true);
+    // Ends the worker, which forgets the session. Waits at most `most` for a request in progress.
+    void stop(std::chrono::milliseconds most);
 private:
     friend class Exchange;
     using Work = std::shared_ptr<Exchange::State>;
     bool submit(Work work);
+    void session_change_lost();
+    bool still_current(unsigned epoch);
     void run();
     void perform(Exchange::State &work);
     portal::Response transfer(const Request &request, bool repeat);
@@ -110,13 +121,16 @@ private:
     void note(const std::string &line) const;
 
     const Settings settings_;
-    std::mutex mutex_;  // queue_, running_, stopping_
+    std::mutex mutex_;  // queue_, running_, stopping_, epoch_, stale_
     std::condition_variable wake_, idle_;
     std::deque<Work> queue_;
     bool running_ = false, stopping_ = false;
+    unsigned epoch_ = 0;
+    bool stale_ = false;  // a sign-in or sign-out was lost: forget its session without waiting for a request
     // Used by the worker only.
     std::unique_ptr<portal::Transport> transport_;
     std::string cookie_, ticket_;
+    unsigned session_epoch_ = 0;
     bool may_sign_in_again_ = false;
     unsigned requests_ = 0;
     std::chrono::steady_clock::time_point started_, unreachable_at_{};
