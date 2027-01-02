@@ -413,6 +413,9 @@ if(MAG_RETAIL_V212)
         endif()
         target_sources(${PROJECT_NAME} PRIVATE src/v212_engine_hooks.cpp src/v212_movie_picture_hooks.cpp
             src/v212_frontend_trace.cpp)
+        # The career statistics service (docs/stats-service.md); off unless MAG_V212_STATS_SERVICE=1.
+        # Its HTTPS is the player portal's, which the player settings below link on every platform.
+        target_sources(${PROJECT_NAME} PRIVATE src/v212_stats_hooks.cpp src/mag_stats_service.cpp)
         # A timer-table observer needs only this small TU and main's startup seam;
         # generated PPU compile definitions and source bodies remain unchanged.
         set(MAG_V212_WWS_FENCE_GUARD "${CMAKE_CURRENT_BINARY_DIR}/mag_v212_wws_fence_guards.h")
@@ -565,6 +568,8 @@ if(MAG_RETAIL_V212)
         list(APPEND MAG_RECEIPT_EXTRA
             "v212-engine-network-profile=${CMAKE_CURRENT_SOURCE_DIR}/profiles/retail-v2.12-engine-network.json"
             "v212-engine-network-hooks=${CMAKE_CURRENT_SOURCE_DIR}/src/v212_engine_hooks.cpp"
+            "v212-stats-hooks=${CMAKE_CURRENT_SOURCE_DIR}/src/v212_stats_hooks.cpp"
+            "v212-stats-service=${CMAKE_CURRENT_SOURCE_DIR}/src/mag_stats_service.cpp"
             "v212-movie-picture-profile=${CMAKE_CURRENT_SOURCE_DIR}/profiles/retail-v2.12-movie-picture.json"
             "v212-movie-picture-tool=${CMAKE_CURRENT_SOURCE_DIR}/tools/v212_movie_picture_hooks.py"
             "v212-movie-picture-adapter=${CMAKE_CURRENT_SOURCE_DIR}/src/v212_movie_picture_hooks.cpp")

@@ -32,14 +32,20 @@ struct Response {
 // A Retry-After value: whole seconds (at most a day); -1 for anything else.
 int parse_retry_after(const std::string &value);
 using StreamHeaders = std::function<bool(const Response &)>;
+// The value of a header given to a transport (its name in any case), or nullptr.
+const std::string *find_header(const Headers &headers, const std::string &name);
+// Tighter bounds for a transport's requests; 0 keeps its own. `total_seconds` covers a whole
+// request, however slowly the other side answers (a name lookup or TLS handshake in progress can
+// run a little over it); `reply_bytes` is the largest reply body accepted.
+struct Limits { int total_seconds = 0; std::size_t reply_bytes = 0; };
 using StreamData = std::function<bool(const char *, std::size_t)>;
 class Transport {
 public:
     virtual ~Transport() = default;
     // POST a JSON body (Content-Type: application/json) with these extra headers. Implementations
     // verify TLS certificates and the host name, time out rather than hang, and never follow a
-    // redirect (a 3xx reply is returned as it is). An Accept header given here replaces the
-    // default (application/json).
+    // redirect (a 3xx reply is returned as it is). An Accept or Content-Type header given here
+    // replaces the default (application/json). No cookie is kept between requests.
     virtual Response post(const std::string &url, const std::string &json_body, const Headers &headers) = 0;
     // Any of GET, POST, PUT and DELETE. A request without a body (an empty `json_body` on GET or
     // DELETE) carries no Content-Type. The platform transports answer every method; this default
@@ -66,6 +72,9 @@ public:
         }
         return r;
     }
+    void set_limits(Limits limits) { limits_ = limits; }
+protected:
+    Limits limits_;
 };
 // The platform's HTTPS transport, where one is built in; nullptr otherwise.
 std::unique_ptr<Transport> make_platform_transport();

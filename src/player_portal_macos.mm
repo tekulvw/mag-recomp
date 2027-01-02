@@ -2,6 +2,7 @@
 // panel's account link (MAGAccountLinking in player_settings_macos.h).
 #import "player_portal_macos.h"
 #include "player_portal.h"
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <memory>
@@ -24,6 +25,7 @@
     mag::portal::Response response;
     mag::portal::StreamHeaders head;
     mag::portal::StreamData data;
+    std::string *collected;  // receives the body when there is no `data` callback
     size_t limit, received;
     dispatch_semaphore_t done;
 }
@@ -51,6 +53,7 @@
     if(chunk.length>limit-received) {response.error="the reply was too large";[task cancel];return;}
     received+=chunk.length;
     if(data && !data((const char *)chunk.bytes,chunk.length)) {response.error="the stream was stopped";[task cancel];}
+    if(collected)collected->append((const char *)chunk.bytes,chunk.length);
 }
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
     if(error && response.error.empty())response.error=error.localizedDescription.UTF8String ?: "the request failed";
@@ -70,19 +73,31 @@ public:
     }
     Response get_stream(const std::string &url,const Headers &headers,size_t bound,
                         const StreamHeaders &head,const StreamData &data) override {
+        return stream("GET",url,"",headers,bound,head,data,nullptr);
+    }
+    // One request whose reply arrives in chunks: to `data`, or into `collected`.
+    Response stream(const std::string &method,const std::string &url,const std::string &body,const Headers &headers,
+                    size_t bound,const StreamHeaders &head,const StreamData &data,std::string *collected) {
         @autoreleasepool {
             MAGPortalStreamDelegate *delegate=[MAGPortalStreamDelegate new];
-            delegate->head=head;delegate->data=data;delegate->limit=bound;delegate->received=0;
+            delegate->head=head;delegate->data=data;delegate->collected=collected;delegate->limit=bound;delegate->received=0;
+            const int total=limits_.total_seconds>0?std::min(limits_.total_seconds,600):600;
             delegate->done=dispatch_semaphore_create(0);
             NSURL *address=[NSURL URLWithString:[NSString stringWithUTF8String:url.c_str()]];
             if(!address) {Response r;r.error="invalid update URL";return r;}
-            NSMutableURLRequest *request=[NSMutableURLRequest requestWithURL:address cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:20];
+            NSMutableURLRequest *request=[NSMutableURLRequest requestWithURL:address cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:std::min(20,total)];
+            request.HTTPMethod=[NSString stringWithUTF8String:method.c_str()];
+            request.HTTPShouldHandleCookies=NO;
+            if(!body.empty() || (method!="GET" && method!="DELETE")) {
+                request.HTTPBody=[NSData dataWithBytes:body.data() length:body.size()];
+                [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+            }
             [request setValue:@"MAG-launcher" forHTTPHeaderField:@"User-Agent"];
             for(const auto &[name,value]:headers)
                 [request setValue:[NSString stringWithUTF8String:value.c_str()] forHTTPHeaderField:[NSString stringWithUTF8String:name.c_str()]];
             NSURLSessionConfiguration *config=NSURLSessionConfiguration.ephemeralSessionConfiguration;
             config.URLCache=nil;config.HTTPCookieStorage=nil;config.URLCredentialStorage=nil;
-            config.timeoutIntervalForRequest=20;config.timeoutIntervalForResource=600;
+            config.timeoutIntervalForRequest=std::min(20,total);config.timeoutIntervalForResource=total;
             NSOperationQueue *queue=[NSOperationQueue new];queue.maxConcurrentOperationCount=1;
             NSURLSession *session=[NSURLSession sessionWithConfiguration:config delegate:delegate delegateQueue:queue];
             [[session dataTaskWithRequest:request] resume];
@@ -92,6 +107,14 @@ public:
         }
     }
     Response send(const std::string &method, const std::string &url, const std::string &body, const Headers &headers) override {
+        if (limits_.total_seconds > 0 || limits_.reply_bytes) {
+            // Bounded while it arrives, rather than once it is here.
+            std::string collected;
+            Response bounded = stream(method, url, body, headers, limits_.reply_bytes ? limits_.reply_bytes : 1u << 20, {}, {}, &collected);
+            if (bounded.error.empty()) bounded.body = std::move(collected);
+            else bounded.status = 0;
+            return bounded;
+        }
         @autoreleasepool {
             Response response;
             NSURL *address = [NSURL URLWithString:[NSString stringWithUTF8String:url.c_str()]];

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -87,8 +88,8 @@ class LocalServer:
         self.addCleanup(server.server_close); self.addCleanup(server.shutdown)
         return server.server_address[1], seen
 
-    def post(self, url, trust=None, method=None, body='{"a":1}'):
-        env = {'PATH': '/usr/bin:/bin'}
+    def post(self, url, trust=None, method=None, body='{"a":1}', **extra):
+        env = {'PATH': '/usr/bin:/bin', **extra}
         if trust:
             env['SSL_CERT_FILE'] = str(pathlib.Path(self.temp.name) / (trust + '.pem'))
         result = subprocess.run([str(self.binary), *([method] if method else []), url, body, 'value'],
@@ -103,6 +104,29 @@ class LocalServer:
         self.assertEqual(seen, [('GET', '/api/v1/social', None, 'value', b''),
                                 ('PUT', '/api/v1/social', 'application/json', 'value', b'{"state":"online"}'),
                                 ('DELETE', '/api/v1/social', None, 'value', b'')])
+
+    def check_limits(self):
+        """The caller's own content type, reply size and overall time (src/mag_stats_service.cpp)."""
+        port, seen = self.serve(None)
+        self.assertEqual(self.post(f'http://127.0.0.1:{port}/x', LIMITS='5 11', CONTENT_TYPE='application/octet-stream'), (0, '201\n{"ok":true}'))
+        self.assertEqual(seen, [('/x', 'application/octet-stream', 'value', b'{"a":1}')])
+        self.assertEqual(self.post(f'http://127.0.0.1:{port}/x', LIMITS='5 10')[0], 1)
+        self.assertEqual(self.post(f'http://127.0.0.1:{port}/x', LIMITS='0 0')[0], 0)
+        class Drip(http.server.BaseHTTPRequestHandler):  # never idle, never finished
+            def log_message(self, *args): pass
+            def do_POST(self):
+                self.send_response(200); self.send_header('Content-Length', '1000'); self.end_headers()
+                try:
+                    for _ in range(100):
+                        self.wfile.write(b'x'); self.wfile.flush(); time.sleep(0.1)
+                except OSError:
+                    pass
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Drip); server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close); self.addCleanup(server.shutdown)
+        began = time.monotonic()
+        code, out = self.post(f'http://127.0.0.1:{server.server_address[1]}/x', LIMITS='2 5000')
+        self.assertEqual(code, 1, out); self.assertLess(time.monotonic() - began, 7)
 
 
 @unittest.skipUnless(openssl_headers(), 'Linux with OpenSSL development headers')
@@ -135,6 +159,9 @@ class OpenSslTransportTests(LocalServer, unittest.TestCase):
 
     def test_other_methods(self):
         self.check_methods('https://localhost:{}', 'good')
+
+    def test_limits_and_content_type(self):
+        self.check_limits()
 
     def test_chunked_reply(self):
         port, _ = self.serve('good', chunked=True)
@@ -196,6 +223,9 @@ class SessionTransportTests(LocalServer, unittest.TestCase):
 
     def test_other_methods(self):
         self.check_methods('http://127.0.0.1:{}')
+
+    def test_limits_and_content_type(self):
+        self.check_limits()
 
     def test_redirects_are_not_followed(self):
         hits = []

@@ -65,20 +65,26 @@ public:
     }
 };
 
-int connect_to(const Url &url, std::string &error) {
+using Clock = std::chrono::steady_clock;
+int seconds_left(Clock::time_point deadline, int most) {
+    const auto left = std::chrono::duration_cast<std::chrono::seconds>(deadline - Clock::now()).count();
+    return int(std::clamp<long long>(left, 1, most));
+}
+
+int connect_to(const Url &url, Clock::time_point deadline, std::string &error) {
     addrinfo hints{}, *found = nullptr;
     hints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_STREAM;
     int rc = getaddrinfo(url.host.c_str(), std::to_string(url.port).c_str(), &hints, &found);
     if (rc) { error = "cannot find " + url.host + " (" + gai_strerror(rc) + ")"; return -1; }
     int fd = -1;
     error = "cannot connect to " + url.host;
-    for (addrinfo *a = found; a; a = a->ai_next) {
+    for (addrinfo *a = found; a && Clock::now() < deadline; a = a->ai_next) {
         fd = socket(a->ai_family, a->ai_socktype | SOCK_CLOEXEC | SOCK_NONBLOCK, a->ai_protocol);
         if (fd < 0) continue;
         if (connect(fd, a->ai_addr, a->ai_addrlen) == 0 || errno == EINPROGRESS) {
             pollfd p{fd, POLLOUT, 0};
             int soerr = 0; socklen_t len = sizeof soerr;
-            if (poll(&p, 1, connect_seconds * 1000) == 1 && getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &len) == 0 && soerr == 0) break;
+            if (poll(&p, 1, seconds_left(deadline, connect_seconds) * 1000) == 1 && getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &len) == 0 && soerr == 0) break;
             error = "cannot connect to " + url.host + (soerr ? std::string(" (") + std::strerror(soerr) + ")" : std::string(" (timed out)"));
         }
         close(fd); fd = -1;
@@ -87,7 +93,7 @@ int connect_to(const Url &url, std::string &error) {
     if (fd < 0) return -1;
     // Blocking from here on, with timeouts, so OpenSSL can read and write simply.
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
-    timeval tv{io_seconds, 0};
+    timeval tv{seconds_left(deadline, io_seconds), 0};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
     return fd;
@@ -100,7 +106,7 @@ public:
     }
     Response send(const std::string &method, const std::string &url_text, const std::string &body,
                   const Headers &headers) override {
-        return perform(method,url_text,body,headers,reply_limit,{},{});
+        return perform(method,url_text,body,headers,limits_.reply_bytes ? limits_.reply_bytes : reply_limit,{},{});
     }
     Response get_stream(const std::string &url,const Headers &headers,size_t limit,
                         const StreamHeaders &head,const StreamData &data) override {
@@ -114,7 +120,9 @@ private:
         if (!split_request_url(url_text, url)) { response.error = "the portal address is not a valid URL"; return response; }
         NoSigpipe guard;
         std::string error;
-        int fd = connect_to(url, error);
+        const auto deadline = Clock::now() + (limits_.total_seconds > 0 ? std::chrono::seconds(limits_.total_seconds)
+                                                                        : std::chrono::seconds(600));
+        int fd = connect_to(url, deadline, error);
         if (fd < 0) { response.error = error; return response; }
         SSL_CTX *context = nullptr; SSL *ssl = nullptr;
         if (url.scheme == "https") {
@@ -141,13 +149,15 @@ private:
         std::string request = method + " " + url.path + " HTTP/1.1\r\nHost: " + url.host +
                               (url.port == (url.scheme == "https" ? 443 : 80) ? std::string() : ":" + std::to_string(url.port)) +
                               "\r\nUser-Agent: MAG-launcher\r\n" + (accept ? std::string() : "Accept: application/json\r\n") +
-                              (content ? "Content-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) + "\r\n"
+                              (content ? std::string(find_header(headers, "content-type") ? "" : "Content-Type: application/json\r\n") +
+                                             "Content-Length: " + std::to_string(body.size()) + "\r\n"
                                        : std::string()) +
                               "Connection: close\r\n";
         for (const auto &[name, value] : headers) request += name + ": " + value + "\r\n";
         request += "\r\n" + body;
         bool sent = true;
         for (size_t done = 0; sent && done < request.size();) {
+            if (Clock::now() > deadline) { sent = false; break; }
             const int chunk = int(std::min<size_t>(request.size() - done, 1 << 16));
             const long n = ssl ? SSL_write(ssl, request.data() + done, chunk) : ::send(fd, request.data() + done, size_t(chunk), MSG_NOSIGNAL);
             if (n < 0 && !ssl && errno == EINTR) continue;
@@ -155,7 +165,6 @@ private:
         }
         // Incremental HTTP framing: at most a header or one socket chunk is retained.
         std::string buffer; bool eof=false, framing=true, stopped=false; size_t total=0;
-        const auto deadline=std::chrono::steady_clock::now()+std::chrono::minutes(10);
         auto read_more=[&]() {
             if(eof || std::chrono::steady_clock::now()>deadline)return false;
             char bytes[16384]; long n;

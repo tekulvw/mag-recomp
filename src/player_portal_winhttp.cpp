@@ -51,7 +51,7 @@ public:
     }
     Response send(const std::string &method, const std::string &url_text, const std::string &body,
                   const Headers &headers) override {
-        return perform(method,url_text,body,headers,1u<<20,{},{});
+        return perform(method,url_text,body,headers,limits_.reply_bytes ? limits_.reply_bytes : 1u<<20,{},{});
     }
     Response get_stream(const std::string &url,const Headers &headers,size_t limit,
                         const StreamHeaders &head,const StreamData &data) override {
@@ -71,7 +71,15 @@ private:
         if (!session.h)  // before Windows 8.1
             session.h = WinHttpOpen(L"MAG-launcher", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
         if (!session.h) return failed();
-        WinHttpSetTimeouts(session.h, 10000, 10000, 20000, 20000);
+        // WinHTTP bounds each step on its own, so what is left of the whole is set before each one.
+        const ULONGLONG allowed = limits_.total_seconds > 0 ? ULONGLONG((std::min)(limits_.total_seconds, 600)) * 1000 : 0;
+        const ULONGLONG started = GetTickCount64();
+        auto bounded = [&](int ms) {
+            const ULONGLONG used = GetTickCount64() - started;
+            return !allowed ? ms : used >= allowed ? 1 : int((std::min)(ULONGLONG(ms), allowed - used));
+        };
+        auto bound = [&](HINTERNET handle) { WinHttpSetTimeouts(handle, bounded(10000), bounded(10000), bounded(20000), bounded(20000)); };
+        bound(session.h);
         DWORD protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
         if (!WinHttpSetOption(session.h, WINHTTP_OPTION_SECURE_PROTOCOLS, &protocols, sizeof protocols)) {
             protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;  // Windows without TLS 1.3
@@ -84,17 +92,21 @@ private:
         if (!request.h) return failed();
         DWORD never = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
         WinHttpSetOption(request.h, WINHTTP_OPTION_REDIRECT_POLICY, &never, sizeof never);
+        // Cookies are the caller's own: WinHTTP neither keeps nor adds any.
+        DWORD no_cookies = WINHTTP_DISABLE_COOKIES;
+        WinHttpSetOption(request.h, WINHTTP_OPTION_DISABLE_FEATURE, &no_cookies, sizeof no_cookies);
         const bool content = !body.empty() || (method != "GET" && method != "DELETE");
         const bool accept = std::any_of(headers.begin(), headers.end(), [](const auto &h) {
             return h.first.size() == 6 && _strnicmp(h.first.c_str(), "accept", 6) == 0;
         });
-        std::string extra = std::string(content ? "Content-Type: application/json\r\n" : "") + (accept ? "" : "Accept: application/json\r\n");
+        std::string extra = std::string(content && !find_header(headers, "content-type") ? "Content-Type: application/json\r\n" : "") + (accept ? "" : "Accept: application/json\r\n");
         for (const auto &[name, value] : headers) extra += name + ": " + value + "\r\n";
         const std::wstring header_text = wide(extra);
         if (!WinHttpSendRequest(request.h, header_text.c_str(), DWORD(header_text.size()), (LPVOID)body.data(), DWORD(body.size()),
-                                DWORD(body.size()), 0) ||
-            !WinHttpReceiveResponse(request.h, nullptr))
+                                DWORD(body.size()), 0))
             return failed();
+        if (allowed) bound(request.h);
+        if (!WinHttpReceiveResponse(request.h, nullptr)) return failed();
         DWORD status = 0, size = sizeof status;
         if (!WinHttpQueryHeaders(request.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
                                  &status, &size, WINHTTP_NO_HEADER_INDEX))
@@ -137,6 +149,10 @@ private:
         size_t total=0; char buffer[65536];
         for (;;) {
             DWORD read=0;
+            if(allowed) {
+                if(GetTickCount64()-started>=allowed) {response.status=0;response.body.clear();response.error="no reply (timed out)";return response;}
+                bound(request.h);
+            }
             if(!WinHttpReadData(request.h,buffer,sizeof buffer,&read)) return failed();
             if(!read) break;
             if(read>limit-total) {response.status=0;response.error="the reply was too large";return response;}

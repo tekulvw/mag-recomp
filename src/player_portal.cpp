@@ -1022,6 +1022,11 @@ Outcome import_device_token(Transport &transport, const std::string &portal, con
     return {};
 }
 
+const std::string *find_header(const Headers &headers, const std::string &name) {
+    for (const auto &h : headers) if (lower(h.first) == lower(name)) return &h.second;
+    return nullptr;
+}
+
 int parse_retry_after(const std::string &value) {
     size_t a = value.find_first_not_of(" \t"), b = value.find_last_not_of(" \t\r\n");
     if (a == std::string::npos) return -1;
