@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.24.1](https://github.com/tekulvw/mag-recomp/compare/v0.24.0...v0.24.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **build:** write the build receipt from long Windows folders with a space ([#639](https://github.com/tekulvw/mag-recomp/issues/639)) ([7af00f2](https://github.com/tekulvw/mag-recomp/commit/7af00f206af4b23b865dff239b60f200bcdeac1c))
+
 ## [0.24.0](https://github.com/tekulvw/mag-recomp/compare/v0.23.0...v0.24.0) (2026-12-28)
 
 
