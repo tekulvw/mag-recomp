@@ -967,6 +967,7 @@ install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION bin)
 
 # Refuse to record a runnable diagnostic unless image, lift and runtime agree.
 find_package(Python3 3.11 COMPONENTS Interpreter REQUIRED)
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MagProvenance.cmake")
 set_property(TARGET ${PROJECT_NAME} APPEND PROPERTY LINK_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/tools/provenance.py"
     "${MAG_WORKSPACE}/profiles/${MAG_RETAIL_TARGET}.json"
@@ -1044,12 +1045,10 @@ endif()
 foreach(extra IN LISTS MAG_RECEIPT_EXTRA)
     list(APPEND MAG_EXTENSION_RECEIPT_ARGS --receipt-extra "${extra}")
 endforeach()
-add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
-    COMMAND ${MAG_TOOL_ENV} "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/provenance.py"
-            --binary "$<TARGET_FILE:${PROJECT_NAME}>"
-            --sdk "${PS3RECOMP_DIR}" --recomp "${RECOMP_DIR}"
-            --target "${MAG_RETAIL_TARGET}" --image "${MAG_IMAGE}" ${MAG_SPU_RECEIPT_ARGS} ${MAG_EXTENSION_RECEIPT_ARGS} ${MAG_RUNTIME_CANDIDATE_ARGS}
-    VERBATIM)
+mag_record_build(${PROJECT_NAME} ARGUMENTS
+    --sdk "${PS3RECOMP_DIR}" --recomp "${RECOMP_DIR}"
+    --target "${MAG_RETAIL_TARGET}" --image "${MAG_IMAGE}"
+    ${MAG_SPU_RECEIPT_ARGS} ${MAG_EXTENSION_RECEIPT_ARGS} ${MAG_RUNTIME_CANDIDATE_ARGS})
 
 if(APPLE)
     # CoreGraphics: the display's refresh rate for the session summary (src/mag_display_info.cpp).

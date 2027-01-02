@@ -87,6 +87,8 @@ jobs:
         env:
           MAG_TEST_SDK: ${{ github.workspace }}/local/ps3recomp-runtime
         run: python -m unittest tests.test_native_edgegeom tests.test_payload_override_hooks tests.test_extension_registry -v
+      - name: Receipt step from long folders and folders with spaces (cmd.exe's command limits)
+        run: python -m unittest tests.test_provenance_step -v
   runtime-pin-gates-windows:
     # The runtime pin gates (tools/check_runtime_pin_gates.py) on Windows, the 2.12 build host, and
     # their synthetic tests; the python job runs both on Linux.

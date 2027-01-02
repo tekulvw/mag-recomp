@@ -221,6 +221,8 @@ PKG selection explicitly, include `--target retail-v2.12` with `--packages` or
   would need paths over 259 characters, and says how to turn long paths on. The MAG
   installation location has its own, shorter limit, whether or not long paths are on: the
   build's tools and the game runtime need short paths.
+- **Folder names on Windows.** Spaces are fine. Folders with `&` or `^` in their name are not
+  supported: the build tools cannot work inside them.
 
 ### Build the prepared 2.12 installation
 
